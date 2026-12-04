@@ -488,7 +488,14 @@ impl Library {
     /// its transaction already removed the old HTML, so a card not yet
     /// rendered reads correctly (on the fly) and counts in `stale_renders`,
     /// across quits too. A render failure is therefore not the command's.
+    /// A changed card the current pass skipped is skipped no longer, so the
+    /// pass looks at it again.
     fn render_soon(&mut self, cards: &BTreeSet<uuid::Uuid>) {
+        if !self.render_skipped.is_empty() {
+            for id in cards {
+                self.render_skipped.remove(id);
+            }
+        }
         if cards.len() <= RENDER_AT_ONCE {
             let ids: Vec<_> = cards.iter().copied().collect();
             let _ = render::fill(&mut self.conn, &self.renderer, &ids);

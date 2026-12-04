@@ -426,3 +426,40 @@ fn a_skipped_card_gone_never_hides_a_stale_one() {
     while lib.rerender(64).unwrap() > 0 {}
     assert_eq!(lib.stale_renders().unwrap(), 0);
 }
+
+/// A card the pass skipped as undecodable is looked at again once an edit
+/// reaches it, even in a sync too big to render at once (found by review:
+/// the skipped card waited for the next session).
+#[test]
+fn a_skipped_card_edited_since_is_rendered_in_the_same_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..200).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    let mut other = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    send(&lib, &mut other);
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    let bad = format!("X'{}'", ids[150].as_uuid().simple());
+    raw(
+        &path,
+        &format!(
+            "UPDATE cards SET kind = 'future' WHERE id = {bad}; DELETE FROM rendered WHERE card = {bad};"
+        ),
+    );
+    assert_eq!(lib.rerender(64).unwrap(), 1, "looks at the card it can't render");
+    // The card is mended, then edited on another device with 49 others.
+    raw(&path, &format!("UPDATE cards SET kind = 'basic' WHERE id = {bad};"));
+    for &id in &ids[150..] {
+        other.edit_card(id, vec![CardField::Front("edited".into())]).unwrap();
+    }
+    send(&other, &mut lib);
+    let mut calls = 0;
+    while lib.rerender(64).unwrap() > 0 {
+        calls += 1;
+        assert!(calls < 20, "the catch-up never ends");
+    }
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}
