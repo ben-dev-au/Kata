@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Daily backups in the sync folder: one export of the library a day, kept
+//! 30 days. Days are UTC dates, so every device agrees on them.
+
+use std::io::ErrorKind;
+
+use kata_core::store::Library;
+
+use crate::folder::Folder;
+use crate::transport::SyncError;
+
+/// How many days a backup is kept, by the device's own clock.
+pub const KEEP_DAYS: i64 = 30;
+
+const DAY_MS: i64 = 86_400_000;
+
+/// A day, as the number of days since 1 January 1970 (UTC).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Day(i64);
+
+/// What a backup step did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Backup {
+    /// Whether it wrote today's backup.
+    pub wrote: bool,
+    /// How many old backups it removed.
+    pub removed: u32,
+}
+
+/// The UTC day a wall clock reading falls on.
+#[must_use]
+pub fn day_of(ms: i64) -> Day {
+    Day(ms.div_euclid(DAY_MS))
+}
+
+/// `backups/<yyyy-mm-dd>.jsonl`.
+#[must_use]
+pub fn backup_path(day: Day) -> String {
+    let (y, m, d) = civil(day.0);
+    format!("backups/{y:04}-{m:02}-{d:02}.jsonl")
+}
+
+/// The day a name in `backups/` is for: Kata's own name, or a provider's
+/// conflict copy of one (`2026-12-05 2.jsonl`), so copies expire too.
+fn backup_day(name: &str) -> Option<Day> {
+    let rest = name.strip_suffix(".jsonl")?;
+    let (date, copy) = rest.split_at_checked(10)?;
+    if !(copy.is_empty() || copy.starts_with(' ')) {
+        return None;
+    }
+    let mut parts = date.split('-');
+    let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+    if y.len() != 4 || m.len() != 2 || d.len() != 2 || !date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    let (y, m, d) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+    let day = days_from_civil(y, m, d)?;
+    (civil(day) == (y, m, d)).then_some(Day(day))
+}
+
+/// Write today's backup unless one exists, and remove backups dated more
+/// than `KEEP_DAYS` before today. Today comes from `now_ms`, the device's
+/// clock; a backup dated in the future is kept.
+///
+/// # Errors
+/// Folder or database errors.
+pub fn back_up<F: Folder + ?Sized>(folder: &F, library: &Library, now_ms: i64) -> Result<Backup, SyncError> {
+    let today = day_of(now_ms);
+    let path = backup_path(today);
+    let mut done = Backup::default();
+    let listed = folder.list("backups")?;
+    if !listed.iter().any(|l| format!("backups/{}", l.name) == path) {
+        let mut bytes = Vec::new();
+        library.export(&mut bytes)?;
+        match folder.create(&path, &bytes) {
+            Ok(()) => done.wrote = true,
+            // Another device wrote today's first.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    for entry in listed {
+        if backup_day(&entry.name).is_some_and(|day| today.0 - day.0 > KEEP_DAYS) {
+            folder.remove(&format!("backups/{}", entry.name))?;
+            done.removed += 1;
+        }
+    }
+    Ok(done)
+}
+
+/// Year, month and day of a day number (Howard Hinnant's algorithm).
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    // `d` is 1 to 31 and `m` 1 to 12 by construction.
+    (y, u32::try_from(m).unwrap_or(1), u32::try_from(d).unwrap_or(1))
+}
+
+/// The day number of a date, if the month is 1 to 12 and the day 1 to 31.
+fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(m);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_round_trip() {
+        for days in -800_000..800_000 {
+            let (y, m, d) = civil(days);
+            assert_eq!(days_from_civil(y, m, d), Some(days));
+        }
+    }
+
+    #[test]
+    fn only_real_dates_and_their_copies_are_backups() {
+        assert_eq!(backup_day("2026-12-05.jsonl"), days_from_civil(2026, 12, 5).map(Day));
+        assert!(backup_day("2026-12-05 2.jsonl").is_some());
+        for odd in [
+            "2026-02-30.jsonl",
+            "2026-13-01.jsonl",
+            "26-12-05.jsonl",
+            "2026-12-5.jsonl",
+            "2026-12-05x.jsonl",
+            "notes.txt",
+            "+026-12-05.jsonl",
+        ] {
+            assert_eq!(backup_day(odd), None, "{odd}");
+        }
+    }
+}

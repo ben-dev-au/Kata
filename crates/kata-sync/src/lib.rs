@@ -2,6 +2,7 @@
 //! Sync through a folder that a cloud provider keeps in step between
 //! devices (iCloud Drive, Dropbox, any synced folder).
 
+pub mod backup;
 pub mod folder;
 pub mod format;
 pub mod transport;
