@@ -219,9 +219,15 @@ pub(crate) fn highlight(language: &str, code: &str) -> Option<Vec<(Range<usize>,
 /// hold more than a few kilobytes.
 pub(crate) const HIGHLIGHT_ALLOWANCE: usize = 32 * 1024;
 
+/// The longest line highlighted. A grammar's time grows with the square of a
+/// line's length (a 32 KB line of shell quotes takes about a second), so a
+/// longer line, minified code for instance, ends highlighting for the rest of
+/// the block. Real code lines are far shorter.
+pub(crate) const LONGEST_LINE: usize = 1024;
+
 /// comrak's hook for fenced code: writes the `<pre>` and `<code>` tags and
 /// the highlighted, escaped code, keeping cloze sentinels where they were.
-/// Create one per render: its allowance is shared by every block in the card.
+/// Create one per card: its allowance is shared by every block in every field.
 pub(crate) struct Highlighter {
     /// Bytes of code still to highlight. comrak calls the adapter through a
     /// shared `&self` and requires it to be `Sync`, so the count is atomic.
@@ -235,14 +241,17 @@ impl Highlighter {
     }
 
     /// Take whole lines from the start of `code` that fit in the allowance,
-    /// and return their length.
+    /// stopping at the first line longer than `LONGEST_LINE`, and return
+    /// their length.
     fn take_allowance(&self, code: &str) -> usize {
         let left = self.allowance.load(Ordering::Relaxed);
-        let cut = if code.len() <= left {
-            code.len()
-        } else {
-            code.as_bytes()[..left].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
-        };
+        let mut cut = 0;
+        for line in code.split_inclusive('\n') {
+            if line.len() > LONGEST_LINE || cut + line.len() > left {
+                break;
+            }
+            cut += line.len();
+        }
         self.allowance.store(left - cut, Ordering::Relaxed);
         cut
     }

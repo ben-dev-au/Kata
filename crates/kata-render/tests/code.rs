@@ -217,3 +217,16 @@ fn code_past_the_allowance_stays_whole_and_plain() {
     }
     assert_eq!(cloze_text(&html, 1).0, "tail");
 }
+
+/// Highlighting time grows with the square of a line's length, so a very long
+/// line ends highlighting for the rest of the block.
+#[test]
+fn a_long_line_ends_highlighting() {
+    let short = "let x = 1;\n";
+    let long = format!("let s = \"{}\";\n", "a".repeat(4096));
+    let html = render(&format!("```rust\n{short}{long}{short}```"), false);
+    let pieces = classed_text(&html);
+    assert!(pieces.iter().take(3).any(|(c, _)| c.is_some()), "the first line is highlighted: {html}");
+    let at_long = pieces.iter().position(|(_, t)| t.contains("let s")).unwrap();
+    assert!(pieces[at_long..].iter().all(|(c, _)| c.is_none()), "{html}");
+}

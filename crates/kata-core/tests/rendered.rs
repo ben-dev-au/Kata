@@ -190,3 +190,16 @@ fn rendering_does_not_hold_the_write_lock() {
     assert_eq!(other.stale_renders().unwrap(), 0);
     assert!(other.card(ids[13]).unwrap().unwrap().front_html.contains("tok-keyword"));
 }
+
+/// One card highlights at most one allowance of code across all its fields.
+#[test]
+fn a_card_shares_one_highlighting_allowance() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let mut new = card(CardKind::Basic, &format!("```rust\n{}```", "let x = 1;\n".repeat(4_000)));
+    new.back = "```rust\nlet y = 2;\n```".into();
+    let id = lib.add_card(deck, new).unwrap();
+    let detail = lib.card(id).unwrap().unwrap();
+    assert!(detail.front_html.contains("tok-keyword"));
+    assert!(!detail.back_html.contains("tok-"), "the front used the card's allowance: {}", detail.back_html);
+}

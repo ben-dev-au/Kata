@@ -4,7 +4,7 @@ How the `kata-render` crate turns a card field into safe HTML, and what the fron
 
 ## The pipeline
 
-One call, `Renderer::render_field(text, clozes)`, runs five steps:
+One call, `Renderer::render_field(text, clozes)` (or the same on `Renderer::card()` for each field of one card), runs five steps:
 
 1. **Mark clozes** (`cloze.rs`, only when `clozes` is on). Each `{{cN::answer::hint}}` becomes marker characters. Any marker character already in the text, typed or written as an HTML entity, becomes U+FFFD first, so a card can't forge one.
 2. **Markdown** (`markdown.rs`, comrak). GitHub-style Markdown: tables, strikethrough, task lists, autolinks, footnotes, maths. Maths becomes one marked form (`math.rs`). Link and image addresses lose any cloze markers.
@@ -70,7 +70,9 @@ Ten classes. The frontend styles them, light and dark:
 - **Common aliases** work too (`js`, `py`, `rs`, `sh`, `c++`, `yml` and others).
 - **An unknown language** gives plain, escaped code with no class.
 - Comments, strings and numbers colour their own markers too (`//`, quotes, a decimal point).
-- **Each card highlights at most 32 KB of code** (`HIGHLIGHT_ALLOWANCE`), in whole lines, shared by all its blocks. The slowest grammars (TypeScript, TSX) take about half a second for that much. Code past it is plain, escaped text; clozes in it still work.
+- **Each card highlights at most 32 KB of code** (`HIGHLIGHT_ALLOWANCE`), in whole lines, shared by all its blocks in all its fields. Render a card's fields through one `Renderer::card()` to share it; `Renderer::render` treats a field as a card of its own. The slowest grammars (TypeScript, TSX) take about half a second for that much.
+- **A line over 1 KB ends highlighting** for the rest of its block (`LONGEST_LINE`): a grammar's time grows with the square of a line's length.
+- Code past either limit is plain, escaped text; clozes in it still work.
 
 ## The allowlist
 

@@ -35,15 +35,17 @@ pub(crate) struct CardText<'a> {
     pub choices: &'a [String],
 }
 
-/// Render a card's fields. Turn clozes on for the front of a cloze card only,
-/// since prompts come from the front alone.
+/// Render a card's fields, sharing one highlighting allowance. Turn clozes
+/// on for the front of a cloze card only, since prompts come from the front
+/// alone.
 pub(crate) fn render(renderer: &Renderer, card: &CardText<'_>) -> CardHtml {
-    let front = renderer.render_field(card.front, card.kind == CardKind::Cloze);
+    let fields = renderer.card();
+    let front = fields.render_field(card.front, card.kind == CardKind::Cloze);
     CardHtml {
         front: front.html,
-        back: renderer.render(card.back, false),
-        extra: renderer.render(card.extra, false),
-        choices: card.choices.iter().map(|c| renderer.render(c, false)).collect(),
+        back: fields.render(card.back, false),
+        extra: fields.render(card.extra, false),
+        choices: card.choices.iter().map(|c| fields.render(c, false)).collect(),
         unhideable: front.unhideable.into_iter().map(std::num::NonZero::get).collect(),
     }
 }

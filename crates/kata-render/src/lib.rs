@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 
 use comrak::Options;
+use highlight::Highlighter;
 use sanitise::Sanitiser;
 
 /// Goes up by one whenever the HTML for any input changes, so stored
@@ -44,25 +45,55 @@ impl Renderer {
         Self { markdown: markdown::options(), sanitiser: Sanitiser::new() }
     }
 
-    /// Renders one field to HTML. With `clozes` off, cloze syntax is plain
+    /// Start rendering one card. Render all its fields through the result,
+    /// so they share one allowance of highlighted code.
+    #[must_use]
+    pub fn card(&self) -> CardRenderer<'_> {
+        CardRenderer { renderer: self, highlighter: Highlighter::new() }
+    }
+
+    /// Render a field that stands alone, as a card of its own. With `clozes`
+    /// off, cloze syntax is plain text.
+    #[must_use]
+    pub fn render(&self, markdown: &str, clozes: bool) -> String {
+        self.card().render(markdown, clozes)
+    }
+
+    /// Render a field that stands alone and report the clozes it couldn't
+    /// hide.
+    #[must_use]
+    pub fn render_field(&self, markdown: &str, clozes: bool) -> Rendered {
+        self.card().render_field(markdown, clozes)
+    }
+}
+
+/// Renders the fields of one card. They share one allowance of highlighted
+/// code, so a card full of long code blocks still renders quickly.
+pub struct CardRenderer<'r> {
+    renderer: &'r Renderer,
+    highlighter: Highlighter,
+}
+
+impl CardRenderer<'_> {
+    /// Render one field to HTML. With `clozes` off, cloze syntax is plain
     /// text.
     #[must_use]
     pub fn render(&self, markdown: &str, clozes: bool) -> String {
         self.render_field(markdown, clozes).html
     }
 
-    /// Renders one field and reports the clozes it couldn't hide.
+    /// Render one field and report the clozes it couldn't hide.
     #[must_use]
     pub fn render_field(&self, markdown: &str, clozes: bool) -> Rendered {
+        let Renderer { markdown: options, sanitiser } = self.renderer;
+        let to_html = |text: &str| sanitiser.clean(&markdown::to_html(text, options, &self.highlighter));
         if !clozes {
-            let html = self.sanitiser.clean(&markdown::to_html(markdown, &self.markdown));
-            return Rendered { html, unhideable: BTreeSet::new() };
+            return Rendered { html: to_html(markdown), unhideable: BTreeSet::new() };
         }
         // Clozes become sentinels before Markdown, survive it and the
         // sanitiser as plain characters, then become spans.
         let marked = cloze::mark(markdown);
-        let clean = self.sanitiser.clean(&markdown::to_html(&marked, &self.markdown));
-        let (html, placed) = segment::segment(&clean);
+        let (html, placed) = segment::segment(&to_html(&marked));
         let unhideable = cloze::cloze_counts(markdown)
             .into_iter()
             .filter(|(number, count)| placed.get(number).copied().unwrap_or(0) < *count)

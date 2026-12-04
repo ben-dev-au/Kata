@@ -29,17 +29,16 @@ pub(crate) fn options() -> Options<'static> {
     options
 }
 
-/// Renders with maths in Kata's one form and fenced code going through
-/// Kata's highlighter.
-pub(crate) fn to_html(text: &str, options: &Options<'_>) -> String {
+/// Render with maths in Kata's one form and fenced code going through
+/// Kata's highlighter, which holds the card's highlighting allowance.
+pub(crate) fn to_html(text: &str, options: &Options<'_>, highlighter: &Highlighter) -> String {
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, text, options);
     math::mark(root);
     end_autolinks_at_markers(&arena, root);
     clean_addresses(root);
-    let highlighter = Highlighter::new();
     let mut plugins = Plugins::default();
-    plugins.render.codefence_syntax_highlighter = Some(&highlighter);
+    plugins.render.codefence_syntax_highlighter = Some(highlighter);
     let mut html = String::with_capacity(text.len() * 2);
     // Writing to a String can't fail.
     let _ = comrak::format_html_with_plugins(root, options, &mut html, &plugins);
