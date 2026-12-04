@@ -10,9 +10,17 @@ An event has three parts:
 
 | Part | Meaning |
 |---|---|
-| `id` | The device that made the change and its sequence number. Each device counts from 1 with no gaps. |
+| `id` | Who made the change (see "Writer ids" below) and its sequence number. Each writer counts from 1 with no gaps. |
 | `hlc` | A hybrid logical clock reading: wall time in milliseconds, a counter, and the device. It orders every change, even when device clocks disagree. |
 | `op` | What changed. |
+
+### Writer ids
+
+The `device` in an event's `id` names a **writer**: one opening of the library on one device. Each time the library is opened it gets a new random id, which is never stored in the file.
+
+**Why:** a library file can be copied: a backup restored, a Mac migrated, a file duplicated. If the id lived in the file, both copies would number their next change the same, and each would skip the other's as already held. A fresh id per opening rules that out without having to detect copies. The same approach is used by Yjs and Automerge.
+
+**Cost:** each opening that writes adds one entry to the version vector. Ten thousand writers make it about 400 KB and finding new events about 26 ms, well within the sync budget.
 
 ### Kinds of change
 
@@ -128,4 +136,4 @@ Each device applies the events it gets from other devices. Every device that has
 
 **A batch of events is all or nothing.** If one event in it can't be read, none of the batch is kept, and it can be fetched again.
 
-**Version vectors.** Each device keeps, for every device it has heard from, the highest sequence number it holds with no gaps before it. Another device sends it only the events after that number. If an event goes missing in transit, the number stops before it, so it is sent again.
+**Version vectors.** Each device keeps, for every writer it has heard from, the highest sequence number it holds with no gaps before it. Another device sends it only the events after that number. If an event goes missing in transit, the number stops before it, so it is sent again.

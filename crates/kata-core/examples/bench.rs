@@ -140,9 +140,11 @@ fn main() -> ExitCode {
         median(|| assert_eq!(lib.cards_page(decks[3], Some(middle), 100).unwrap().len(), 100)),
         3.0,
     );
+    // The writer that built the library; this opening has its own id and
+    // hasn't written yet.
     let mut seen = lib.version_vector().unwrap();
-    let device = lib.device();
-    seen.set(device, seen.get(device) - 1);
+    let (builder, last) = seen.iter().max_by_key(|(_, seq)| *seq).unwrap();
+    seen.set(builder, last - 1);
     gate.check("events_since (1 new)", median(|| assert_eq!(lib.events_since(&seen).unwrap().len(), 1)), 1.0);
     gate.check(
         "review then next_prompt",

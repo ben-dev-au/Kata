@@ -73,21 +73,19 @@ impl Library {
         // smaller than that re-prepares them on every event.
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         schema::prepare(&mut conn)?;
-        conn.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('device', ?1)",
-            params![DeviceId::random().as_uuid()],
-        )?;
-        let device =
-            DeviceId::from_uuid(
-                conn.query_row("SELECT value FROM meta WHERE key = 'device'", [], |r| r.get(0))?,
-            );
+        // A new writer id every time the library is opened, never stored in
+        // the file. A copied, restored or rewound file then can't number its
+        // changes the same as the original, so no copy goes unnoticed. The
+        // cost is one more entry in the version vector per session that writes.
+        let device = DeviceId::random();
         // Another handle on this file (a command line tool beside the app)
         // waits for a write to finish rather than failing at once.
         conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Self { conn, device, wall, scheduler: Scheduler::new(DEFAULT_RETENTION)? })
     }
 
-    /// This device's id.
+    /// The id this session writes under. Each opening of the library gets a
+    /// new one, so it is not stable across restarts.
     #[must_use]
     pub fn device(&self) -> DeviceId {
         self.device

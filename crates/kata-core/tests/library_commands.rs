@@ -70,7 +70,7 @@ fn collections_group_decks() {
 }
 
 #[test]
-fn reopen_file_keeps_data_and_device() {
+fn reopen_file_keeps_data_and_writes_under_a_new_id() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.kata");
     let clock = ManualClock::new(T0);
@@ -79,7 +79,7 @@ fn reopen_file_keeps_data_and_device() {
         (lib.device(), lib.create_deck("Kept", None).unwrap())
     };
     let lib = Library::open(&path, Box::new(clock)).unwrap();
-    assert_eq!(lib.device(), device);
+    assert_ne!(lib.device(), device, "each opening writes under its own id");
     assert_eq!(deck_summary(&lib, deck).map(|d| d.name).as_deref(), Some("Kept"));
 }
 
@@ -192,8 +192,9 @@ fn hlc_survives_reopen() {
     lib.create_deck("B", None).unwrap();
     let events = lib.events_since(&VersionVector::default()).unwrap();
     assert_eq!(events.len(), 2);
-    assert!(events[1].hlc > first);
-    assert_eq!(events[1].id.seq, 2);
+    let second = events.iter().find(|e| e.id.device == lib.device()).unwrap();
+    assert!(second.hlc > first, "the clock carries over though the writer id is new");
+    assert_eq!(second.id.seq, 1);
 }
 
 #[test]
@@ -260,7 +261,10 @@ fn two_handles_on_one_file_can_both_write() {
     app.create_deck("C", None).unwrap();
     let names: Vec<String> = app.decks().unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(names, ["A", "B", "C"]);
-    let seqs: Vec<u64> =
-        app.events_since(&VersionVector::default()).unwrap().iter().map(|e| e.id.seq).collect();
-    assert_eq!(seqs, [1, 2, 3]);
+    let events = app.events_since(&VersionVector::default()).unwrap();
+    assert_eq!(events.len(), 3);
+    for (writer, expected) in [(app.device(), vec![1, 2]), (tool.device(), vec![1])] {
+        let seqs: Vec<u64> = events.iter().filter(|e| e.id.device == writer).map(|e| e.id.seq).collect();
+        assert_eq!(seqs, expected);
+    }
 }

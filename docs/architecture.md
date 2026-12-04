@@ -29,7 +29,7 @@ Inside `store/`:
 Every command (add a card, review, delete...) runs as **one transaction**:
 
 1. Check what the command needs is live (for example, the deck a card goes into).
-2. Start a write transaction and read the device's clock and next sequence number from the file. Reading them here, not from memory, means a second program writing the same file is never overtaken.
+2. Start a write transaction and read the clock and this writer's next sequence number from the file (each opening of the library writes under a new random id; see "Writer ids" in the data model). Reading them here, not from memory, means a second program writing the same file is never overtaken.
 3. Build one event per change, numbered with the next sequence number. Its clock reading is later than both the device's clock and the latest change to what it changes (see "Merging" in the data model).
 4. Apply each event to the tables (`apply.rs`).
 5. Store each event in the log.

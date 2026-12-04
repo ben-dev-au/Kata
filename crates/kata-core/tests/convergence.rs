@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Property tests: whatever devices do, and however their events are delivered
 //! (in part, out of order, twice), every device ends with the same library.
+//! Devices also restart, and have their file replaced by a copy of another
+//! device's file (a migration or a restored backup).
 
 mod common;
 
 use common::{T0, card};
 use kata_core::clock::ManualClock;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use kata_core::clock::{Hlc, MAX_DRIFT_MS, WallClock};
 use kata_core::event::{CardField, DeckField, EntityRef, Event, Op};
@@ -94,6 +97,16 @@ enum Action {
         device: usize,
         ms: i64,
     },
+    /// Closes and reopens the library, which then writes under a new id.
+    Restart {
+        device: usize,
+    },
+    /// Replaces `to`'s file with a copy of `from`'s. Anything `to` hadn't
+    /// sent anywhere is gone, as when a user restores another copy.
+    Copy {
+        from: usize,
+        to: usize,
+    },
 }
 
 fn local() -> impl Strategy<Value = Local> {
@@ -124,12 +137,17 @@ fn action() -> impl Strategy<Value = Action> {
         3 => (0..DEVICES, 0..DEVICES, any::<u64>(), 0..64usize, any::<bool>())
             .prop_map(|(from, to, take, rotate, duplicate)| Action::Deliver { from, to, take, rotate, duplicate }),
         1 => (0..DEVICES, -3_600_000..3_600_000i64).prop_map(|(device, ms)| Action::Skew { device, ms }),
+        1 => (0..DEVICES).prop_map(|device| Action::Restart { device }),
+        1 => (0..DEVICES, 0..DEVICES).prop_map(|(from, to)| Action::Copy { from, to }),
     ]
 }
 
 struct Device {
     lib: Library,
     clock: ManualClock,
+    dir: tempfile::TempDir,
+    path: PathBuf,
+    files: usize,
     /// The furthest this device's clock may legitimately have reached: its
     /// wall clock plus the drift allowance, at the latest of the moments it
     /// made or received events.
@@ -137,6 +155,22 @@ struct Device {
 }
 
 impl Device {
+    fn new(clock: ManualClock) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0.kata");
+        let lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+        Device { lib, ceiling: clock.now_ms() + MAX_DRIFT_MS, clock, dir, path, files: 0 }
+    }
+
+    /// Closes the library, so its file is complete on disk, then runs `f`.
+    fn closed<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let placeholder = Library::open_in_memory(Box::new(self.clock.clone())).unwrap();
+        drop(std::mem::replace(&mut self.lib, placeholder));
+        let result = f(self);
+        self.lib = Library::open(&self.path, Box::new(self.clock.clone())).unwrap();
+        result
+    }
+
     fn raise_ceiling(&mut self) {
         self.ceiling = self.ceiling.max(self.clock.now_ms() + MAX_DRIFT_MS);
     }
@@ -288,13 +322,8 @@ fn assert_clock_rules(device: &Device, before: &[Event]) {
 }
 
 fn run(actions: &[Action]) -> Vec<Device> {
-    let mut devices: Vec<Device> = (0..DEVICES)
-        .map(|i| {
-            let clock = ManualClock::new(T0 + i64::try_from(i).unwrap() * 17);
-            let lib = Library::open_in_memory(Box::new(clock.clone())).unwrap();
-            Device { lib, ceiling: clock.now_ms() + MAX_DRIFT_MS, clock }
-        })
-        .collect();
+    let mut devices: Vec<Device> =
+        (0..DEVICES).map(|i| Device::new(ManualClock::new(T0 + i64::try_from(i).unwrap() * 17))).collect();
     // A shared starting library, so card actions and reviews have targets.
     let deck = devices[0].lib.create_deck("shared", None).unwrap();
     let start =
@@ -331,6 +360,20 @@ fn run(actions: &[Action]) -> Vec<Device> {
                 }
             }
             Action::Skew { device, ms } => devices[device].clock.advance(ms),
+            Action::Restart { device } => devices[device].closed(|_| ()),
+            Action::Copy { from, to } => {
+                if from != to {
+                    let source = devices[from].closed(|d| (d.path.clone(), d.ceiling));
+                    let target = &mut devices[to];
+                    target.closed(|d| {
+                        d.files += 1;
+                        d.path = d.dir.path().join(format!("{}.kata", d.files));
+                        std::fs::copy(&source.0, &d.path).unwrap();
+                        // The copy carries the source's clock.
+                        d.ceiling = d.ceiling.max(source.1);
+                    });
+                }
+            }
         }
     }
     devices

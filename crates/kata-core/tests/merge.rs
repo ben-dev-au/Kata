@@ -242,10 +242,10 @@ fn deck_delete_includes_card_known_only_from_a_move() {
     assert!(!one.is_live(EntityRef::Card(id)).unwrap());
 }
 
-/// Found by review: this device's own events, arriving from a copy of the
-/// file that went further, left the next sequence number stale.
+/// Found by review: a restored backup that then received the original's
+/// later changes reused their numbers for its own next change.
 #[test]
-fn own_events_from_elsewhere_advance_the_sequence() {
+fn a_restored_backup_never_reuses_a_number() {
     let dir = tempfile::tempdir().unwrap();
     let (path, backup) = (dir.path().join("library.kata"), dir.path().join("backup.kata"));
     let clock = kata_core::clock::ManualClock::new(T0);
@@ -260,7 +260,9 @@ fn own_events_from_elsewhere_advance_the_sequence() {
     let mut restored = Library::open(&backup, Box::new(clock)).unwrap();
     restored.apply_remote(&later).unwrap();
     restored.create_deck("4", None).unwrap();
-    assert_eq!(all_events(&restored).last().unwrap().id.seq, 4);
+    let ids: std::collections::HashSet<_> = all_events(&restored).iter().map(|e| e.id).collect();
+    assert_eq!(ids.len(), 4);
+    assert!(later.iter().all(|e| e.id.device != restored.device()));
 }
 
 /// Found by the final review: editing a card last changed by a device with a
@@ -291,4 +293,27 @@ fn a_fast_clock_does_not_spread_through_an_edit() {
         assert!(lib.is_live(EntityRef::Card(z)).unwrap(), "the later edit must bring Z back");
         assert_eq!(lib.card(x).unwrap().unwrap().back, "mac", "the edit made after syncing still wins");
     }
+}
+
+/// A copied library file (a backup, a new machine, a duplicate) must write as
+/// a device of its own. With one stored id, both copies numbered their next
+/// change the same, and each skipped the other's as already held.
+#[test]
+fn a_copied_file_writes_as_its_own_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, copy) = (dir.path().join("library.kata"), dir.path().join("copy.kata"));
+    let clock = kata_core::clock::ManualClock::new(T0);
+    Library::open(&path, Box::new(clock.clone())).unwrap().create_deck("before", None).unwrap();
+    std::fs::copy(&path, &copy).unwrap();
+    let mut original = Library::open(&path, Box::new(clock.clone())).unwrap();
+    let mut copied = Library::open(&copy, Box::new(clock)).unwrap();
+    original.create_deck("original", None).unwrap();
+    copied.create_deck("copy", None).unwrap();
+    exchange(&mut original, &mut copied);
+    for lib in [&original, &copied] {
+        let mut names: Vec<String> = lib.decks().unwrap().into_iter().map(|d| d.name).collect();
+        names.sort();
+        assert_eq!(names, ["before", "copy", "original"]);
+    }
+    assert_eq!(original.snapshot().unwrap(), copied.snapshot().unwrap());
 }
