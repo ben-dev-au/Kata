@@ -8,6 +8,7 @@
 mod apply;
 mod codec;
 mod queries;
+mod render;
 mod schema;
 mod snapshot;
 
@@ -49,6 +50,7 @@ pub struct Library {
     device: DeviceId,
     wall: Box<dyn WallClock>,
     scheduler: Scheduler,
+    renderer: kata_render::Renderer,
 }
 
 impl Library {
@@ -81,7 +83,13 @@ impl Library {
         // Another handle on this file (a command line tool beside the app)
         // waits for a write to finish rather than failing at once.
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        Ok(Self { conn, device, wall, scheduler: Scheduler::new(DEFAULT_RETENTION)? })
+        Ok(Self {
+            conn,
+            device,
+            wall,
+            scheduler: Scheduler::new(DEFAULT_RETENTION)?,
+            renderer: kata_render::Renderer::new(),
+        })
     }
 
     /// The id this session writes under. Each opening of the library gets a
@@ -341,6 +349,7 @@ impl Library {
         // read from the log at each command.
         let (mut hlc, _) = position(&tx, self.device)?;
         let mut report = ApplyReport::default();
+        let mut applied = Vec::with_capacity(events.len());
         for event in events {
             if event.id.seq == 0 || event.hlc.device != event.id.device {
                 return Err(CoreError::InvalidInput(format!(
@@ -359,13 +368,17 @@ impl Library {
             apply_event(&tx, &self.scheduler, event)?;
             insert_event(&tx, event)?;
             report.applied += 1;
+            applied.push(event);
         }
+        // Render each changed card once, however many of its edits arrived.
+        render::refresh(&tx, &self.renderer, render::cards_to_render(applied))?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
         Ok(report)
     }
 
-    /// Clears every projection table and re-applies all stored events.
+    /// Clears every projection table and the rendered cache, re-applies all
+    /// stored events, and renders every card.
     ///
     /// # Errors
     /// Database or decoding errors.
@@ -374,6 +387,7 @@ impl Library {
         for (table, _) in SHARED_TABLES.iter().filter(|(t, _)| *t != "events") {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
+        tx.execute("DELETE FROM rendered", [])?;
         {
             let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;
             for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -381,8 +395,30 @@ impl Library {
                 apply_event(&tx, &self.scheduler, &event)?;
             }
         }
+        render::refresh_all(&tx, &self.renderer)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Count live cards whose rendered HTML is missing or from an older
+    /// renderer. Those still read correctly, rendered on the fly.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn stale_renders(&self) -> Result<u32> {
+        render::stale_count(&self.conn)
+    }
+
+    /// Re-render up to `limit` stale cards in one transaction and return how
+    /// many. Call it in small batches when the app is idle.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn rerender(&mut self, limit: u32) -> Result<u32> {
+        let tx = self.conn.transaction()?;
+        let count = render::rerender_stale(&tx, &self.renderer, limit)?;
+        tx.commit()?;
+        Ok(count)
     }
 
     // ---------- internals ----------
@@ -406,6 +442,7 @@ impl Library {
             seq += 1;
             events.push(event);
         }
+        render::refresh(&tx, &self.renderer, render::cards_to_render(&events))?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
         Ok(events)

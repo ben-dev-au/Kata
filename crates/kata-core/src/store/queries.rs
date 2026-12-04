@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::Library;
 use super::apply::DECK_IS_LIVE;
 use super::codec::{kind_from_text, list_from_json};
+use super::render::{self, CardText};
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::CardKind;
@@ -28,6 +29,15 @@ pub struct CardDetail {
     pub tags: Vec<String>,
     pub suspended: bool,
     pub choices: Vec<String>,
+    /// The fields as safe HTML, ready to show.
+    pub front_html: String,
+    pub back_html: String,
+    pub extra_html: String,
+    pub choices_html: Vec<String>,
+    /// Cloze numbers on the front that sit where they can't be hidden (an
+    /// image's alt text, a link address). Their prompts still exist; the
+    /// editor warns about them.
+    pub unhideable_clozes: Vec<u16>,
     /// Active prompts in card order: front, back, then clozes by number.
     pub prompts: Vec<(PromptKey, PromptSchedule)>,
 }
@@ -70,6 +80,11 @@ pub struct PromptView {
     pub back: String,
     pub extra: String,
     pub choices: Vec<String>,
+    /// The fields as safe HTML, ready to show.
+    pub front_html: String,
+    pub back_html: String,
+    pub extra_html: String,
+    pub choices_html: Vec<String>,
 }
 
 /// One line of a deck's card list.
@@ -124,16 +139,29 @@ impl Library {
             let (key, schedule) = row?;
             prompts.push((parse_key(&key)?, schedule));
         }
+        let kind = kind_from_text(&kind)?;
+        let choices = list_from_json(&choices)?;
+        let html = render::load(
+            &self.conn,
+            &self.renderer,
+            id.as_uuid(),
+            &CardText { kind, front: &front, back: &back, extra: &extra, choices: &choices },
+        )?;
         Ok(Some(CardDetail {
             id,
             deck: DeckId::from_uuid(deck),
-            kind: kind_from_text(&kind)?,
+            kind,
             front,
             back,
             extra,
             tags: list_from_json(&tags)?,
             suspended,
-            choices: list_from_json(&choices)?,
+            choices,
+            front_html: html.front,
+            back_html: html.back,
+            extra_html: html.extra,
+            choices_html: html.choices,
+            unhideable_clozes: html.unhideable,
             prompts,
         }))
     }
@@ -227,14 +255,26 @@ impl Library {
                 ))
             })?;
         let (deck, kind, front, back, extra, choices) = row;
+        let kind = kind_from_text(&kind)?;
+        let choices = list_from_json(&choices)?;
+        let html = render::load(
+            &self.conn,
+            &self.renderer,
+            card,
+            &CardText { kind, front: &front, back: &back, extra: &extra, choices: &choices },
+        )?;
         Ok(Some(PromptView {
             prompt: PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? },
             deck: DeckId::from_uuid(deck),
-            kind: kind_from_text(&kind)?,
+            kind,
             front,
             back,
             extra,
-            choices: list_from_json(&choices)?,
+            choices,
+            front_html: html.front,
+            back_html: html.back,
+            extra_html: html.extra,
+            choices_html: html.choices,
         }))
     }
 

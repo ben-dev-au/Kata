@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -100,6 +100,22 @@ CREATE INDEX prompts_to_study ON prompts (due, card, ord) WHERE active = 1 AND s
 CREATE INDEX prompts_to_study_by_deck ON prompts (deck, due, card, ord) WHERE active = 1 AND studyable = 1;
 ";
 
+/// Version 2: each card's rendered HTML. Device-local, derived from the card
+/// and the renderer version, so it is left out of snapshots and never shared.
+const V2: &str = "
+CREATE TABLE rendered (
+    card BLOB PRIMARY KEY,
+    version INTEGER NOT NULL,
+    front TEXT NOT NULL,
+    back TEXT NOT NULL,
+    extra TEXT NOT NULL,
+    -- JSON list of HTML strings.
+    choices TEXT NOT NULL,
+    -- JSON list of cloze numbers the renderer couldn't hide.
+    unhideable TEXT NOT NULL
+) STRICT;
+";
+
 /// Checks the schema version and creates the schema in a new database.
 /// A database from a newer Kata is refused before anything is written.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
@@ -113,9 +129,14 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     // Apple's stronger `fullfsync` (against power loss) costs about 6 ms, over
     // the review budget, so it is not used.
     conn.pragma_update(None, "synchronous", "FULL")?;
-    if found == 0 {
+    if found < SCHEMA_VERSION {
+        // Bring the file up a version at a time. A version 1 file gains the
+        // rendered table empty; its cards render on read until re-rendered.
         let tx = conn.transaction()?;
-        tx.execute_batch(V1)?;
+        if found < 1 {
+            tx.execute_batch(V1)?;
+        }
+        tx.execute_batch(V2)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }

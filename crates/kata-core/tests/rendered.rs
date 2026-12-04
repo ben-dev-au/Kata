@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Each card's rendered HTML, cached beside it and redone when it changes.
+
+mod common;
+
+use std::path::Path;
+
+use common::{T0, card, device_at, send};
+use kata_core::clock::ManualClock;
+use kata_core::event::CardField;
+use kata_core::model::CardKind;
+use kata_core::store::{Library, Scope};
+use rusqlite::Connection;
+
+fn open(path: &Path) -> Library {
+    Library::open(path, Box::new(ManualClock::new(T0))).unwrap()
+}
+
+/// Runs SQL on the library file directly, the way an older or broken copy
+/// might have left it.
+fn raw(path: &Path, sql: &str) {
+    Connection::open(path).unwrap().execute_batch(sql).unwrap();
+}
+
+#[test]
+fn added_card_has_html() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let mut new = card(CardKind::MultipleChoice, "What is **bold**?");
+    new.back = "`code`".into();
+    new.extra = "An *aside*".into();
+    let id = lib.add_card(deck, new).unwrap();
+    lib.edit_card(id, vec![CardField::Choices(vec!["*one*".into(), "two".into()])]).unwrap();
+    let detail = lib.card(id).unwrap().unwrap();
+    assert_eq!(detail.front_html, "<p>What is <strong>bold</strong>?</p>\n");
+    assert_eq!(detail.back_html, "<p><code>code</code></p>\n");
+    assert_eq!(detail.extra_html, "<p>An <em>aside</em></p>\n");
+    assert_eq!(detail.choices_html, ["<p><em>one</em></p>\n", "<p>two</p>\n"]);
+    let view = lib.next_prompt(Scope::All).unwrap().unwrap();
+    assert_eq!(view.front_html, detail.front_html);
+    assert_eq!(view.choices_html, detail.choices_html);
+}
+
+#[test]
+fn edit_re_renders() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "old")).unwrap();
+    lib.edit_card(id, vec![CardField::Front("*new*".into())]).unwrap();
+    assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>new</em></p>\n");
+}
+
+#[test]
+fn remote_edit_re_renders() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Basic, "old")).unwrap();
+    send(&a, &mut b);
+    a.edit_card(id, vec![CardField::Front("**new**".into())]).unwrap();
+    send(&a, &mut b);
+    assert_eq!(b.card(id).unwrap().unwrap().front_html, "<p><strong>new</strong></p>\n");
+    assert_eq!(b.stale_renders().unwrap(), 0, "rendered when applied, not on read");
+}
+
+#[test]
+fn cloze_card_html_marks_clozes() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Cloze, "The {{c1::sun}} is hot.")).unwrap();
+    let detail = lib.card(id).unwrap().unwrap();
+    assert!(
+        detail.front_html.contains(r#"<span class="kata-cloze" data-cloze="1" data-first="">sun</span>"#)
+    );
+    assert_eq!(detail.unhideable_clozes, Vec::<u16>::new());
+}
+
+#[test]
+fn basic_card_shows_cloze_syntax() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "The {{c1::sun}} is hot.")).unwrap();
+    let detail = lib.card(id).unwrap().unwrap();
+    assert_eq!(detail.front_html, "<p>The {{c1::sun}} is hot.</p>\n");
+}
+
+#[test]
+fn changing_kind_re_renders() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "The {{c1::sun}}")).unwrap();
+    lib.edit_card(id, vec![CardField::Kind(CardKind::Cloze)]).unwrap();
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("kata-cloze"));
+}
+
+#[test]
+fn clozes_that_cannot_be_hidden_are_listed() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Cloze, "![{{c2::cat}}](cat.png) {{c1::dog}}")).unwrap();
+    let detail = lib.card(id).unwrap().unwrap();
+    assert_eq!(detail.unhideable_clozes, [2]);
+}
+
+#[test]
+fn version_one_file_opens_and_renders_on_the_fly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let id = {
+        let mut lib = open(&path);
+        let deck = lib.create_deck("D", None).unwrap();
+        lib.add_card(deck, card(CardKind::Basic, "*hi*")).unwrap()
+    };
+    // What a Phase 1 build left: no rendered table, schema version 1.
+    raw(&path, "DROP TABLE rendered; PRAGMA user_version = 1;");
+    let lib = open(&path);
+    assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>hi</em></p>\n");
+    assert_eq!(lib.stale_renders().unwrap(), 1, "read on the fly, not stored");
+    let version: u32 =
+        Connection::open(&path).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(version, 2);
+}
+
+#[test]
+fn stale_cards_re_render_in_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    {
+        let mut lib = open(&path);
+        let deck = lib.create_deck("D", None).unwrap();
+        let cards = (0..150).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+        lib.add_cards(deck, cards).unwrap();
+        assert_eq!(lib.stale_renders().unwrap(), 0);
+    }
+    raw(&path, "UPDATE rendered SET version = 0;");
+    let mut lib = open(&path);
+    assert_eq!(lib.stale_renders().unwrap(), 150);
+    assert_eq!(lib.rerender(100).unwrap(), 100);
+    assert_eq!(lib.stale_renders().unwrap(), 50);
+    assert_eq!(lib.rerender(100).unwrap(), 50);
+    assert_eq!(lib.rerender(100).unwrap(), 0);
+}
+
+#[test]
+fn rendered_is_not_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pa, pb) = (dir.path().join("a.kata"), dir.path().join("b.kata"));
+    let mut a = open(&pa);
+    let mut b = open(&pb);
+    let deck = a.create_deck("D", None).unwrap();
+    a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    send(&a, &mut b);
+    raw(&pb, "UPDATE rendered SET front = 'something else', version = 0;");
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+}
+
+#[test]
+fn rebuild_renders_every_card() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "*x*")).unwrap();
+    lib.rebuild_projection().unwrap();
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>x</em></p>\n");
+}

@@ -169,11 +169,11 @@ fn newer_schema_is_refused() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
-        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
     }
     let before = std::fs::read(&path).unwrap();
     let result = Library::open(&path, Box::new(ManualClock::new(T0)));
-    assert!(matches!(result, Err(CoreError::NewerSchema { found: 2, supported: 1 })));
+    assert!(matches!(result, Err(CoreError::NewerSchema { found: 3, supported: 2 })));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
