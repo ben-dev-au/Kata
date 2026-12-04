@@ -212,3 +212,21 @@ fn reviewing_later_uses_elapsed_time() {
     let second = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
     assert!(second.due_ms.unwrap() - (T0 + 30 * DAY_MS) > first.due_ms.unwrap() - T0);
 }
+
+#[test]
+fn counts_and_next_follow_moves_suspends_and_deletes() {
+    let (mut lib, _) = library();
+    let from = lib.create_deck("From", None).unwrap();
+    let to = lib.create_deck("To", None).unwrap();
+    let ids = lib.add_cards(from, vec![card(CardKind::Reversed, "r"), card(CardKind::Basic, "b")]).unwrap();
+    lib.edit_card(ids[0], vec![CardField::Deck(to)]).unwrap();
+    assert_eq!((summary(&lib, "From").new, summary(&lib, "To").new), (1, 2));
+    assert_eq!(lib.next_prompt(Scope::Deck(to)).unwrap().unwrap().prompt, front(ids[0]));
+    lib.edit_card(ids[0], vec![CardField::Suspended(true)]).unwrap();
+    assert_eq!(lib.next_prompt(Scope::Deck(to)).unwrap(), None);
+    lib.edit_card(ids[0], vec![CardField::Suspended(false)]).unwrap();
+    assert_eq!(summary(&lib, "To").new, 2);
+    lib.delete(EntityRef::Card(ids[1])).unwrap();
+    assert_eq!(lib.next_prompt(Scope::Deck(from)).unwrap(), None);
+    assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(ids[0]));
+}

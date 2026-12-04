@@ -30,6 +30,9 @@ pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, Pro
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 
+/// Prepared statements kept per connection.
+const STATEMENT_CACHE: usize = 128;
+
 /// What [`Library::apply_remote`] did with a batch.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ApplyReport {
@@ -67,6 +70,9 @@ impl Library {
     }
 
     fn init(mut conn: Connection, wall: Box<dyn WallClock>) -> Result<Self> {
+        // Applying one event uses a few dozen distinct statements; a cache
+        // smaller than that re-prepares them on every event.
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         schema::prepare(&mut conn)?;
         conn.execute(
             "INSERT OR IGNORE INTO meta (key, value) VALUES ('device', ?1)",

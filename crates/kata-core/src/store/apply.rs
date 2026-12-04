@@ -75,19 +75,22 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
                 set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
             refresh_live(conn, Table::Cards, id)?;
-            refresh_prompts(conn, id)
+            refresh_prompts(conn, id)?;
+            copy_card_to_prompts(conn, id)
         }
         Op::Delete { target } => {
             let (table, id) = Table::of(*target);
             mark_deleted(conn, table, id, &hlc)?;
-            refresh_live(conn, table, id)
+            refresh_live(conn, table, id)?;
+            if let Table::Cards = table { copy_card_to_prompts(conn, id) } else { Ok(()) }
         }
         Op::Review(review) => {
             let card = review.prompt.card.as_uuid();
             insert_review(conn, event.id, review)?;
             touch(conn, Table::Cards, card, &hlc)?;
             refresh_live(conn, Table::Cards, card)?;
-            refold(conn, scheduler, review.prompt.card, review.prompt.key)
+            refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
+            copy_card_to_prompts(conn, card)
         }
     }
 }
@@ -180,6 +183,20 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     }
     conn.prepare_cached("DELETE FROM prompts WHERE card = ?1 AND active = 0 AND reps = 0")?
         .execute(params![card])?;
+    Ok(())
+}
+
+/// Copies the card's deck, and whether it can be studied, onto its prompts.
+/// Runs after every change to the card, so the copies always match it.
+fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
+    let (deck, studyable): (Option<Uuid>, bool) = conn
+        .prepare_cached("SELECT deck, live = 1 AND suspended = 0 FROM cards WHERE id = ?1")?
+        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    conn.prepare_cached(
+        "UPDATE prompts SET deck = ?2, studyable = ?3
+         WHERE card = ?1 AND (deck IS NOT ?2 OR studyable IS NOT ?3)",
+    )?
+    .execute(params![card, deck, studyable])?;
     Ok(())
 }
 

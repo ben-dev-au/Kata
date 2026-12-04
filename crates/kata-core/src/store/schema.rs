@@ -61,7 +61,7 @@ CREATE TABLE cards (
     live INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
-CREATE INDEX cards_by_deck ON cards (deck, id);
+CREATE INDEX cards_by_deck ON cards (deck, id) WHERE live = 1;
 
 CREATE TABLE reviews (
     device BLOB NOT NULL,
@@ -82,6 +82,10 @@ CREATE TABLE prompts (
     key TEXT NOT NULL,
     ord INTEGER NOT NULL,
     active INTEGER NOT NULL DEFAULT 0,
+    -- Copies of the card's deck and of whether it can be studied (live and
+    -- not suspended), kept in step by apply so counts need no join.
+    deck BLOB,
+    studyable INTEGER NOT NULL DEFAULT 0,
     due INTEGER,
     last_review INTEGER,
     reps INTEGER NOT NULL DEFAULT 0,
@@ -92,8 +96,8 @@ CREATE TABLE prompts (
     PRIMARY KEY (card, key)
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX prompts_due ON prompts (due) WHERE active = 1 AND due IS NOT NULL;
-CREATE INDEX prompts_new ON prompts (card, ord) WHERE active = 1 AND due IS NULL;
+CREATE INDEX prompts_to_study ON prompts (due, card, ord) WHERE active = 1 AND studyable = 1;
+CREATE INDEX prompts_to_study_by_deck ON prompts (deck, due, card, ord) WHERE active = 1 AND studyable = 1;
 ";
 
 /// Checks the schema version and creates the schema in a new database.

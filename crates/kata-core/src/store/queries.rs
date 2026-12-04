@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Read models.
 
-use rusqlite::{OptionalExtension, Row, params};
+use std::fmt::Write as _;
+
+use rusqlite::types::Value;
+use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -78,8 +81,9 @@ pub struct CardRow {
     pub suspended: bool,
 }
 
-/// SQL for "card `k` can be studied": live, complete and not suspended.
-const STUDYABLE: &str = "k.live = 1 AND k.kind IS NOT NULL AND k.deck IS NOT NULL AND k.suspended = 0";
+/// SQL for "prompt `p` can be asked": the card asks it now, and the card is
+/// live and not suspended (copied onto the prompt by apply).
+const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
 
 impl Library {
     /// A live, complete card. A card whose creating event hasn't arrived yet
@@ -142,11 +146,9 @@ impl Library {
         let now = self.wall.now_ms();
         let sql = format!(
             "SELECT d.id, d.name, c.id,
-               (SELECT COUNT(*) FROM prompts p JOIN cards k ON k.id = p.card
-                WHERE k.deck = d.id AND {STUDYABLE} AND p.active = 1 AND p.due <= ?1),
-               (SELECT COUNT(*) FROM prompts p JOIN cards k ON k.id = p.card
-                WHERE k.deck = d.id AND {STUDYABLE} AND p.active = 1 AND p.due IS NULL),
-               (SELECT COUNT(*) FROM cards k WHERE k.deck = d.id AND k.live = 1 AND k.kind IS NOT NULL)
+               (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
+               (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
+               (SELECT COUNT(*) FROM cards k WHERE k.deck = d.id AND k.live = 1)
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
              WHERE {DECK_IS_LIVE}
              ORDER BY d.name, d.id"
@@ -184,25 +186,31 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn next_prompt(&self, scope: Scope) -> Result<Option<PromptView>> {
-        let deck = match scope {
-            Scope::All => None,
-            Scope::Deck(d) => Some(d.as_uuid()),
-        };
-        let pick = |filter: &str, order: &str| -> Result<Option<(Uuid, String)>> {
-            let sql = format!(
-                "SELECT p.card, p.key FROM prompts p JOIN cards k ON k.id = p.card
-                 WHERE p.active = 1 AND {filter} AND {STUDYABLE} AND (?2 IS NULL OR k.deck = ?2)
-                 ORDER BY {order} LIMIT 1"
-            );
+        let now = self.wall.now_ms();
+        // One statement per scope and kind, with no optional terms, so each
+        // walks its index in order and stops at the first row.
+        let pick = |due: bool| -> Result<Option<(Uuid, String)>> {
+            let mut args: Vec<Value> = Vec::new();
+            let mut sql = format!("SELECT p.card, p.key FROM prompts p WHERE {ASKABLE}");
+            if let Scope::Deck(deck) = scope {
+                args.push(Value::Blob(deck.as_uuid().as_bytes().to_vec()));
+                let _ = write!(sql, " AND p.deck = ?{}", args.len());
+            }
+            if due {
+                args.push(Value::Integer(now));
+                let _ = write!(sql, " AND p.due <= ?{} ORDER BY p.due, p.card, p.ord LIMIT 1", args.len());
+            } else {
+                sql.push_str(" AND p.due IS NULL ORDER BY p.card, p.ord LIMIT 1");
+            }
             Ok(self
                 .conn
                 .prepare_cached(&sql)?
-                .query_row(params![self.wall.now_ms(), deck], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_row(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?)
         };
-        let found = match pick("p.due <= ?1", "p.due, p.card, p.ord")? {
+        let found = match pick(true)? {
             Some(found) => Some(found),
-            None => pick("p.due IS NULL", "p.card, p.ord")?,
+            None => pick(false)?,
         };
         let Some((card, key)) = found else { return Ok(None) };
         let row = self
