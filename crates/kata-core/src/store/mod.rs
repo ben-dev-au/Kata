@@ -56,8 +56,8 @@ pub struct Library {
     /// previous batch took. In memory only, so a new session starts again
     /// from the first card.
     render_from: Option<uuid::Uuid>,
-    /// Cards the current pass of idle rendering looked at but couldn't
-    /// store (gone, won't decode, or changed by another program).
+    /// Cards the current pass of idle rendering found won't decode
+    /// (damaged, or from a newer Kata).
     render_skipped: HashSet<uuid::Uuid>,
 }
 
@@ -438,9 +438,9 @@ impl Library {
         let mut ids = render::stale_ids(&self.conn, self.render_from, limit)?;
         if ids.is_empty() && self.render_from.take().is_some() {
             // End of a pass, which ran from the first card. Start another
-            // only if a card it didn't skip is stale: one that went stale
-            // behind it (an edit, a rebuild, another program). Cards it
-            // skipped would only be skipped again.
+            // only if a card that decoded is stale: one that went stale
+            // behind it (an edit, a rebuild, another program). Cards that
+            // won't decode would only be skipped again.
             let skipped = std::mem::take(&mut self.render_skipped);
             if !render::stale_besides(&self.conn, &skipped)? {
                 return Ok(0);

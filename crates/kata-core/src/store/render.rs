@@ -127,8 +127,10 @@ struct Read {
     choices: String,
 }
 
-/// Render these cards and store the HTML, returning the cards left stale:
-/// gone, won't decode, or changed while they rendered.
+/// Render these cards and store the HTML, returning the cards that won't
+/// decode (damaged, or from a newer Kata): those stay stale until they
+/// change. Every other card not stored is gone, has newer HTML already, or
+/// changed while it rendered and is the changing writer's to render.
 ///
 /// Render outside any transaction, so another program writing the same file
 /// is never held up by rendering; then store each batch in one short write
@@ -137,22 +139,29 @@ struct Read {
 /// the writer that changed it renders it. Skip a card whose kind isn't known
 /// yet (only an edit has arrived); its creating event renders it.
 pub(crate) fn fill(conn: &mut Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<Vec<Uuid>> {
-    let mut stored = HashSet::with_capacity(ids.len());
+    let mut undecodable = Vec::new();
     for batch in ids.chunks(FILL_BATCH) {
-        let done = render_batch(conn, renderer, batch)?;
-        stored.extend(store_batch(conn, &done)?);
+        let done = render_batch(conn, renderer, batch, &mut undecodable)?;
+        store_batch(conn, &done)?;
     }
-    Ok(ids.iter().copied().filter(|id| !stored.contains(id)).collect())
+    Ok(undecodable)
 }
 
-/// Read and render cards, with no transaction held.
-fn render_batch(conn: &Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<Vec<(Read, CardHtml)>> {
+/// Read and render cards, with no transaction held, adding the cards that
+/// won't decode to `undecodable`.
+fn render_batch(
+    conn: &Connection,
+    renderer: &Renderer,
+    ids: &[Uuid],
+    undecodable: &mut Vec<Uuid>,
+) -> Result<Vec<(Read, CardHtml)>> {
     let mut done = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(card) = read(conn, id)? else { continue };
         // A card that won't decode (damaged, or from a newer Kata) can't be
         // rendered here; leave it stale and render the rest of the batch.
         let (Ok(kind), Ok(choices)) = (kind_from_text(&card.kind), list_from_json(&card.choices)) else {
+            undecodable.push(id);
             continue;
         };
         let html = render(
@@ -165,7 +174,7 @@ fn render_batch(conn: &Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<
 }
 
 /// Store rendered cards in one short write transaction, skipping any whose
-/// fields changed after they were read. Return how many were stored.
+/// fields changed after they were read. Return the cards stored.
 fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml)]) -> Result<Vec<Uuid>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut stored = Vec::with_capacity(rendered.len());
@@ -289,13 +298,13 @@ mod tests {
         super::super::schema::prepare(&mut conn).unwrap();
         let id = Uuid::from_u128(1);
         conn.execute("INSERT INTO cards (id, kind, front) VALUES (?1, 'basic', 'old')", params![id]).unwrap();
-        let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
+        let rendered = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
         conn.execute("UPDATE cards SET front = 'new' WHERE id = ?1", params![id]).unwrap();
         assert_eq!(store_batch(&mut conn, &rendered).unwrap(), Vec::<Uuid>::new());
         let rows: u32 = conn.query_row("SELECT COUNT(*) FROM rendered", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0);
         // Unchanged, it is stored.
-        let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
+        let rendered = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
         assert_eq!(store_batch(&mut conn, &rendered).unwrap(), [id]);
     }
 
@@ -312,13 +321,29 @@ mod tests {
         conn
     }
 
+    /// `fill` names only the cards that won't decode. A card it didn't store
+    /// for another reason (newer HTML there already, or changed while it
+    /// rendered) must not be skipped for the rest of the pass.
+    #[test]
+    fn fill_names_only_cards_that_wont_decode() {
+        let mut conn = library_with(&[(1, "not a list"), (2, "[]")]);
+        conn.execute(
+            "INSERT INTO rendered (card, version, front, back, extra, choices, unhideable)
+             VALUES (?1, ?2, 'newer', '', '', '[]', '[]')",
+            params![Uuid::from_u128(2), RENDER_VERSION + 1],
+        )
+        .unwrap();
+        let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        assert_eq!(fill(&mut conn, &Renderer::new(), &ids).unwrap(), [Uuid::from_u128(1)]);
+    }
+
     /// An older build racing a newer one never stores its HTML over the
     /// newer build's.
     #[test]
     fn a_newer_render_is_never_overwritten() {
         let mut conn = library_with(&[(1, "[]")]);
         let id = Uuid::from_u128(1);
-        let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
+        let rendered = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
         conn.execute(
             "INSERT INTO rendered (card, version, front, back, extra, choices, unhideable)
              VALUES (?1, ?2, 'newer', '', '', '[]', '[]')",
