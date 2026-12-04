@@ -70,12 +70,9 @@ fn deep_quotes_do_not_overflow() {
 
 #[test]
 fn deep_lists_do_not_overflow() {
-    let mut input = String::new();
-    for depth in 0..10_000 {
-        input.push_str(&"  ".repeat(depth));
-        input.push_str("- item\n");
-    }
-    timed(&input);
+    // A list item can start with another list, so this nests 10,000 deep.
+    let html = timed(&format!("{}item", "- ".repeat(10_000)));
+    assert!(html.contains("item"));
 }
 
 #[test]

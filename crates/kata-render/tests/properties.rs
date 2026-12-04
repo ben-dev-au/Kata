@@ -78,5 +78,7 @@ proptest! {
     fn render_never_panics_and_stays_safe(text in card_text(), clozes in any::<bool>()) {
         let html = Renderer::new().render(&text, clozes);
         assert_safe(&html);
+        common::assert_balanced(&html);
+        assert!(!html.contains(['\u{E000}', '\u{E001}', '\u{E002}']) || !clozes, "sentinel left in {html:?}");
     }
 }

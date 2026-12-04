@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Clozes in prose and inline code.
+
+mod common;
+use common::{Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use kata_render::{Renderer, cloze_numbers};
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+fn render(text: &str) -> String {
+    let html = Renderer::new().render(text, true);
+    assert_safe(&html);
+    assert_balanced(&html);
+    assert!(!html.contains(['\u{E000}', '\u{E001}', '\u{E002}']), "sentinel left in {html:?}");
+    html
+}
+
+fn data_cloze_numbers(html: &str) -> BTreeSet<u16> {
+    tokens(html)
+        .into_iter()
+        .filter_map(|t| match t {
+            Tok::Start { attrs, .. } => {
+                attrs.into_iter().find(|(k, _)| k == "data-cloze").map(|(_, v)| v.parse().unwrap())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn simple_cloze_is_a_marked_span() {
+    let html = render("The {{c1::sun}} is hot.");
+    assert_eq!(
+        html,
+        "<p>The <span class=\"kata-cloze\" data-cloze=\"1\" data-first=\"\">sun</span> is hot.</p>\n"
+    );
+}
+
+#[test]
+fn hint_moves_to_an_attribute() {
+    let html = render("{{c2::Canberra::a capital}}");
+    assert!(html.contains(r#"data-cloze="2" data-first="" data-hint="a capital">Canberra</span>"#), "{html}");
+    assert!(!html.contains(">a capital<"), "{html}");
+}
+
+#[test]
+fn hint_is_escaped() {
+    let html = render(r#"{{c1::x::say "hi" & 1 < 2}}"#);
+    let (inside, _) = cloze_text(&html, 1);
+    assert_eq!(inside, "x");
+    let hint = tokens(&html).into_iter().find_map(|t| match t {
+        Tok::Start { attrs, .. } => attrs.into_iter().find(|(k, _)| k == "data-hint").map(|(_, v)| v),
+        _ => None,
+    });
+    assert_eq!(hint.as_deref(), Some(r#"say "hi" & 1 < 2"#), "{html}");
+}
+
+#[test]
+fn markup_in_a_hint_is_cleaned_first() {
+    let html = render(r#"{{c1::x::"><img src=y onerror=alert(1)>}}"#);
+    assert!(!html.contains("onerror"), "{html}");
+}
+
+#[test]
+fn cloze_in_a_footnote_keeps_its_number() {
+    let html = render("Text {{c1::one}}.[^n]\n\n[^n]: Note {{c2::two}}.\n\nMore {{c3::three}}.");
+    for (number, word) in [(1, "one"), (2, "two"), (3, "three")] {
+        let (inside, _) = cloze_text(&html, number);
+        assert_eq!(inside, word, "{html}");
+    }
+}
+
+#[test]
+fn separator_inside_inline_code_is_part_of_the_answer() {
+    let html = render("`{{c1::std::io::Read}}`");
+    let (inside, outside) = cloze_text(&html, 1);
+    assert_eq!(inside, "std::io::Read");
+    assert_eq!(outside.trim(), "");
+    assert!(!html.contains("data-hint"), "{html}");
+}
+
+#[test]
+fn hint_followed_by_markup_stays_in_the_answer() {
+    let html = render("{{c1::a::b **c**}}");
+    let (inside, _) = cloze_text(&html, 1);
+    assert_eq!(inside, "a::b c");
+}
+
+#[test]
+fn overlapping_markup_stays_well_formed() {
+    for text in
+        ["**{{c1::bold** more}}", "{{c1::para one\n\npara two}}", "- {{c1::one\n- two}}", "*a {{c1::b* c}}"]
+    {
+        let html = render(text);
+        let (inside, outside) = cloze_text(&html, 1);
+        for word in ["bold", "more", "one", "two", "para", "b", "c"] {
+            if text.contains(word) && word.len() > 1 {
+                assert!(inside.contains(word), "{word} not hidden in {html}");
+                assert!(!outside.contains(word), "{word} left visible in {html}");
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_answer_still_marks_its_place() {
+    let html = render("Before {{c1::}} after");
+    assert!(html.contains(r#"<span class="kata-cloze" data-cloze="1" data-first=""></span>"#), "{html}");
+}
+
+#[test]
+fn every_occurrence_marks_its_first_run() {
+    let html = render("{{c1::a}} and {{c1::b}}");
+    assert_eq!(html.matches("data-first").count(), 2, "{html}");
+}
+
+#[test]
+fn basic_cards_show_cloze_syntax() {
+    let html = Renderer::new().render("{{c1::x}}", false);
+    assert_eq!(html, "<p>{{c1::x}}</p>\n");
+}
+
+#[test]
+fn forged_cloze_spans_are_removed() {
+    let html = render(r#"<span class="kata-cloze" data-cloze="9">fake</span> {{c1::real}}"#);
+    assert_eq!(data_cloze_numbers(&html), BTreeSet::from([1]), "{html}");
+}
+
+#[test]
+fn clozes_in_attributes_leave_no_sentinels() {
+    for text in
+        ["[link]({{c1::https://example.com}})", "![{{c1::alt}}](a.png)", "<abbr title=\"{{c1::t}}\">x</abbr>"]
+    {
+        render(text);
+    }
+}
+
+#[test]
+fn rendered_clozes_match_prompts() {
+    for text in [
+        "{{c1::a}} {{c3::b}}",
+        "{{c1::a {{c2::b}} c}}",
+        "{{c1::never closed",
+        "`{{c4::code}}` and {{c5::text::hint}}",
+        "**{{c1::bold** more}}",
+        "{{c1::fn f() { x }}}",
+    ] {
+        let html = render(text);
+        let prompts: BTreeSet<u16> = cloze_numbers(text).into_iter().map(std::num::NonZero::get).collect();
+        assert_eq!(data_cloze_numbers(&html), prompts, "{text:?} gave {html}");
+    }
+}
+
+#[test]
+fn thousand_clozes() {
+    let text = (1..=1000)
+        .map(|n| format!("Item {{{{c{n}::answer {n}::hint {n}}}}}."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let start = Instant::now();
+    let html = render(&text);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(data_cloze_numbers(&html).len(), 1000);
+}

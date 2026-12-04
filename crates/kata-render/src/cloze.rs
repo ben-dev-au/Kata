@@ -7,24 +7,14 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 
-/// Stands in for a cloze's opening `{{cN::` while the text is rendered.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the cloze rendering pass"))]
+/// Stands in for a cloze's opening `{{cN::` while the text is rendered. It is
+/// written as OPEN, the number in digits, OPEN, so each cloze carries its own
+/// number wherever Markdown moves it (footnotes move to the end).
 pub(crate) const OPEN: char = '\u{E000}';
 /// Stands in for the last `::` inside a cloze (where a hint would start).
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the cloze rendering pass"))]
 pub(crate) const HINT: char = '\u{E001}';
 /// Stands in for a cloze's closing `}}`.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the cloze rendering pass"))]
 pub(crate) const CLOSE: char = '\u{E002}';
-
-/// Text with each cloze's markers swapped for sentinels.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the cloze rendering pass"))]
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Marked {
-    pub(crate) text: String,
-    /// The number of each `OPEN`, in order.
-    pub(crate) numbers: Vec<NonZeroU16>,
-}
 
 /// The cloze numbers a field asks, sorted and unique.
 #[must_use]
@@ -34,8 +24,7 @@ pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
 
 /// Swaps each cloze's markers for the sentinels. Any sentinel characters
 /// already in the text become U+FFFD first, so only real clozes carry them.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the cloze rendering pass"))]
-pub(crate) fn mark(text: &str) -> Marked {
+pub(crate) fn mark(text: &str) -> String {
     let clean: String;
     let text = if text.contains([OPEN, HINT, CLOSE]) {
         clean = text.replace([OPEN, HINT, CLOSE], "\u{FFFD}");
@@ -49,6 +38,8 @@ pub(crate) fn mark(text: &str) -> Marked {
     for c in &clozes {
         out.push_str(&text[at..c.open_start]);
         out.push(OPEN);
+        out.push_str(&c.number.to_string());
+        out.push(OPEN);
         match c.hint {
             Some(hint) => {
                 out.push_str(&text[c.content_start..hint]);
@@ -61,7 +52,7 @@ pub(crate) fn mark(text: &str) -> Marked {
         at = c.close_start + 2;
     }
     out.push_str(&text[at..]);
-    Marked { text: out, numbers: clozes.iter().map(|c| c.number).collect() }
+    out
 }
 
 /// Where one cloze sits in the text (byte offsets).
@@ -118,80 +109,70 @@ fn opener(text: &str, at: usize) -> Option<(usize, NonZeroU16)> {
 mod tests {
     use super::*;
 
-    fn n(v: u16) -> NonZeroU16 {
-        NonZeroU16::new(v).unwrap()
-    }
-
     fn numbers(text: &str) -> Vec<u16> {
         cloze_numbers(text).into_iter().map(NonZeroU16::get).collect()
     }
 
     #[test]
     fn simple_cloze_is_marked() {
-        let m = mark("The {{c1::sun}} is hot.");
-        assert_eq!(m.text, format!("The {OPEN}sun{CLOSE} is hot."));
-        assert_eq!(m.numbers, [n(1)]);
+        assert_eq!(mark("The {{c1::sun}} is hot."), format!("The {OPEN}1{OPEN}sun{CLOSE} is hot."));
     }
 
     #[test]
     fn hint_follows_the_last_separator() {
-        let m = mark("{{c2::std::io::Read}}");
-        assert_eq!(m.text, format!("{OPEN}std::io{HINT}Read{CLOSE}"));
-        assert_eq!(m.numbers, [n(2)]);
+        assert_eq!(mark("{{c2::std::io::Read}}"), format!("{OPEN}2{OPEN}std::io{HINT}Read{CLOSE}"));
     }
 
     #[test]
     fn closing_run_keeps_braces() {
-        let m = mark("{{c1::fn f() { x }}}");
-        assert_eq!(m.text, format!("{OPEN}fn f() {{ x }}{CLOSE}"));
+        assert_eq!(mark("{{c1::fn f() { x }}}"), format!("{OPEN}1{OPEN}fn f() {{ x }}{CLOSE}"));
         assert_eq!(numbers("{{c1::fn f() { x }}}"), [1]);
     }
 
     #[test]
     fn unclosed_is_text() {
         assert_eq!(numbers("{{c1::never closed"), Vec::<u16>::new());
-        assert_eq!(mark("{{c1::never closed").text, "{{c1::never closed");
+        assert_eq!(mark("{{c1::never closed"), "{{c1::never closed");
     }
 
     #[test]
     fn nested_outer_is_text() {
         assert_eq!(numbers("{{c1::a {{c2::b}} c}}"), [2]);
-        assert_eq!(mark("{{c1::a {{c2::b}} c}}").text, format!("{{{{c1::a {OPEN}b{CLOSE} c}}}}"));
+        assert_eq!(mark("{{c1::a {{c2::b}} c}}"), format!("{{{{c1::a {OPEN}2{OPEN}b{CLOSE} c}}}}"));
     }
 
     #[test]
     fn go_template_is_not_a_cloze() {
         assert_eq!(numbers("Hello {{.Name}} and {{ .Age }}"), Vec::<u16>::new());
-        assert_eq!(mark("{{.Name}}").text, "{{.Name}}");
+        assert_eq!(mark("{{.Name}}"), "{{.Name}}");
     }
 
     #[test]
     fn sentinels_in_input_are_replaced() {
-        let m = mark("a\u{E000}b\u{E001}c\u{E002}d");
-        assert_eq!(m.text, "a\u{FFFD}b\u{FFFD}c\u{FFFD}d");
-        assert_eq!(m.numbers, []);
+        assert_eq!(mark("a\u{E000}b\u{E001}c\u{E002}d"), "a\u{FFFD}b\u{FFFD}c\u{FFFD}d");
     }
 
     #[test]
     fn number_limits() {
         assert_eq!(numbers("{{c0::a}} {{c65536::b}} {{c65535::c}} {{c99999999999999999999::d}}"), [65535]);
-        assert_eq!(mark("{{c0::a}}").text, "{{c0::a}}");
+        assert_eq!(mark("{{c0::a}}"), "{{c0::a}}");
     }
 
     #[test]
     fn malformed_openers_are_text() {
         for text in ["{{c::x}}", "{c1::x}", "{{c1:x}}", "{{ c1::x}}", "{{C1::x}}", "{{c1"] {
             assert_eq!(numbers(text), Vec::<u16>::new(), "{text:?}");
-            assert_eq!(mark(text).text, text, "{text:?}");
+            assert_eq!(mark(text), text, "{text:?}");
         }
     }
 
     #[test]
     fn several_clozes_keep_their_order() {
-        let m = mark("{{c2::b}} then {{c1::a}} then {{c2::c::hint}}");
-        assert_eq!(m.numbers, [n(2), n(1), n(2)]);
         assert_eq!(numbers("{{c2::b}} then {{c1::a}} then {{c2::c::hint}}"), [1, 2]);
-        assert_eq!(m.text, format!("{OPEN}b{CLOSE} then {OPEN}a{CLOSE} then {OPEN}c{HINT}hint{CLOSE}"));
+        assert_eq!(
+            mark("{{c2::b}} then {{c1::a}} then {{c2::c::hint}}"),
+            format!("{OPEN}2{OPEN}b{CLOSE} then {OPEN}1{OPEN}a{CLOSE} then {OPEN}2{OPEN}c{HINT}hint{CLOSE}")
+        );
     }
 
     #[test]
@@ -208,7 +189,7 @@ mod tests {
     fn huge_input_is_linear() {
         let text = "{{c1::x}} {{".repeat(100_000);
         let start = std::time::Instant::now();
-        assert_eq!(mark(&text).numbers.len(), 100_000);
+        assert_eq!(mark(&text).matches(CLOSE).count(), 100_000);
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
     }
 }

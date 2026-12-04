@@ -121,3 +121,49 @@ fn the_checker_catches_what_it_should() {
     }
     assert_safe(r#"<p>javascript: style= <img alt="javascript:x" src="a.png"></p>"#);
 }
+
+/// Panics unless every end tag closes the most recent open element
+/// (void elements aside), so the markup is well-formed.
+pub fn assert_balanced(html: &str) {
+    const VOID: &[&str] = &["br", "hr", "img", "input", "wbr"];
+    let mut open: Vec<String> = Vec::new();
+    for tok in tokens(html) {
+        match tok {
+            Tok::Start { name, .. } if !VOID.contains(&name.as_str()) => open.push(name),
+            Tok::End { name } => {
+                let top = open.pop();
+                assert_eq!(top.as_deref(), Some(name.as_str()), "mismatched </{name}> in {html}");
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_empty(), "unclosed {open:?} in {html}");
+}
+
+/// The text inside `kata-cloze` spans for cloze `number`, and the text
+/// outside every cloze span.
+pub fn cloze_text(html: &str, number: u16) -> (String, String) {
+    let wanted = number.to_string();
+    let (mut inside, mut outside) = (String::new(), String::new());
+    let mut stack: Vec<Option<bool>> = Vec::new();
+    for tok in tokens(html) {
+        match tok {
+            Tok::Start { name, attrs } => {
+                let cloze = attrs.iter().any(|(k, v)| k == "class" && v == "kata-cloze");
+                let this = attrs.iter().any(|(k, v)| k == "data-cloze" && *v == wanted);
+                if !["br", "hr", "img", "input", "wbr"].contains(&name.as_str()) {
+                    stack.push(cloze.then_some(this));
+                }
+            }
+            Tok::End { .. } => {
+                stack.pop();
+            }
+            Tok::Text(t) => match stack.iter().rev().find_map(|s| *s) {
+                Some(true) => inside.push_str(&t),
+                Some(false) => {}
+                None => outside.push_str(&t),
+            },
+        }
+    }
+    (inside, outside)
+}
