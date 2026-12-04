@@ -1,0 +1,69 @@
+# Kata core architecture
+
+How the `kata-core` crate is put together. For the stored format and the merge rules, see [data-model.md](data-model.md).
+
+## Layers
+
+Each layer uses only the ones above it.
+
+| Layer | Files | What it does |
+|---|---|---|
+| Ids and clocks | `ids.rs`, `clock.rs`, `version_vector.rs` | Ids for devices, collections, decks and cards. Hybrid logical clocks. Which events a device has seen. |
+| Events | `event.rs`, `model.rs` | Every kind of change, and its JSON form. |
+| Rules | `prompts.rs`, `scheduler.rs` | Which prompts a card asks. FSRS schedules worked out from reviews. |
+| Store | `store/` | The SQLite database: commands, applying events, read models, merging. |
+
+Inside `store/`:
+
+| File | What it does |
+|---|---|
+| `mod.rs` | `Library`: opening, commands, `apply_remote`, `events_since`, rebuilding. |
+| `apply.rs` | Applying one event to the tables. The only code that changes them. |
+| `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
+| `schema.rs` | Tables and the schema version. |
+| `codec.rs` | How values are stored in columns, including clocks as sortable bytes. |
+| `snapshot.rs` | A complete, ordered copy of the state, for comparing devices. |
+
+## One command, start to finish
+
+Every command (add a card, review, delete...) runs as **one transaction**:
+
+1. Check what the command needs is live (for example, the deck a card goes into).
+2. Tick the device's clock.
+3. Build one event per change, numbered with the device's next sequence number.
+4. Apply each event to the tables (`apply.rs`).
+5. Store each event in the log.
+6. Save the clock.
+7. Commit.
+
+If any step fails, nothing is kept: not the event, not the table changes, not the clock or sequence number.
+
+An edit that changes nothing writes no event.
+
+## Events from other devices
+
+`apply_remote` takes a batch of events, also in one transaction. For each event it:
+
+1. skips it if the log already holds it;
+2. lets the device's clock observe it;
+3. applies it through the **same `apply.rs` code** a local command uses;
+4. stores it in the log.
+
+Because both paths share one apply step, there is one set of merge rules to get right. The rules never depend on the order events arrive in. Property tests (`tests/convergence.rs`) check this with random actions on three devices and random, partial, repeated delivery.
+
+## The log is the truth
+
+The tables (collections, decks, cards, prompts, reviews, field clocks) are a **projection**: a view worked out from the event log.
+
+- `rebuild_projection` clears every table and re-applies the whole log. The result equals the tables built event by event; a property test checks that too.
+- So a bug in the projection can be fixed by rebuilding, and a rewind (planned) is a rebuild from part of the log.
+- Some projection columns are copies kept for speed. For example, each prompt holds its card's deck and whether it can be studied, so deck counts need no join. `apply.rs` refreshes them after every change to the card, so a rebuild produces them too.
+
+## Performance
+
+`cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed.
+
+## Builds
+
+- `scripts/check.sh`: formatting, lints, tests and the dash check.
+- `scripts/check-web.sh`: builds the core for the browser (`wasm32-unknown-unknown`). Needs Homebrew's LLVM for SQLite's C code.

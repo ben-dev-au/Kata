@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The performance gate: a made-up library of 35,000 cards, timed against the
+//! budgets in the roadmap. Exits 1 if any budget is missed.
+//!
+//! Run with `cargo run --release -p kata-core --example bench`.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use kata_core::clock::ManualClock;
+use kata_core::ids::{CardId, DeckId, PromptRef};
+use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
+use kata_core::scheduler::DAY_MS;
+use kata_core::store::{Library, Scope};
+
+const CARDS: usize = 35_000;
+const DECKS: usize = 20;
+const REVIEWED: usize = 5_000;
+const RUNS: usize = 200;
+const T0: i64 = 1_764_800_000_000;
+const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
+
+struct Gate {
+    missed: bool,
+}
+
+impl Gate {
+    fn check(&mut self, what: &str, took: Duration, budget_ms: f64) {
+        let ms = took.as_secs_f64() * 1_000.0;
+        let ok = ms <= budget_ms;
+        self.missed |= !ok;
+        println!(
+            "{:<34} {:>10.3} ms   budget {:>7.1} ms   {}",
+            what,
+            ms,
+            budget_ms,
+            if ok { "ok" } else { "MISSED" }
+        );
+    }
+}
+
+/// The median of `RUNS` timed calls.
+fn median(mut f: impl FnMut()) -> Duration {
+    let mut times: Vec<Duration> = (0..RUNS)
+        .map(|_| {
+            let start = Instant::now();
+            f();
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    times[RUNS / 2]
+}
+
+/// Made-up content: numbered questions, every fifth card reversed, every
+/// seventh a cloze, every eleventh with a code block.
+fn made_up(n: usize) -> NewCard {
+    let (kind, front) = if n.is_multiple_of(7) {
+        (CardKind::Cloze, format!("Term {n} means {{{{c1::meaning {n}}}}} and {{{{c2::use {n}}}}}"))
+    } else if n.is_multiple_of(5) {
+        (CardKind::Reversed, format!("Word {n}"))
+    } else if n.is_multiple_of(11) {
+        (CardKind::Basic, format!("What does this print?\n\n```rust\nprintln!(\"{{}}\", {n} * 2);\n```"))
+    } else {
+        (CardKind::Basic, format!("Question number {n}?"))
+    };
+    NewCard {
+        kind,
+        front,
+        back: format!("Answer {n}"),
+        extra: String::new(),
+        tags: vec![format!("t{}", n % 9)],
+    }
+}
+
+fn build(path: &Path, clock: &ManualClock, gate: &mut Gate) -> Vec<DeckId> {
+    let mut lib = Library::open(path, Box::new(clock.clone())).unwrap();
+    let start = Instant::now();
+    let decks: Vec<DeckId> =
+        (0..DECKS).map(|d| lib.create_deck(&format!("Deck {d}"), None).unwrap()).collect();
+    let per_deck = CARDS / DECKS;
+    for (d, deck) in decks.iter().enumerate() {
+        lib.add_cards(*deck, (0..per_deck).map(|i| made_up(d * per_deck + i)).collect()).unwrap();
+    }
+    gate.check("building 35,000 cards", start.elapsed(), 2_000.0);
+
+    // 1 to 8 reviews for each of 5,000 cards, spread over two months.
+    let start = Instant::now();
+    let mut reviews = 0;
+    let cards: Vec<Vec<CardId>> = decks
+        .iter()
+        .map(|deck| lib.cards_page(*deck, None, u32::MAX).unwrap().into_iter().map(|c| c.id).collect())
+        .collect();
+    for n in 0..REVIEWED {
+        let card = lib.card(cards[n % DECKS][n / DECKS]).unwrap().unwrap();
+        let prompt = PromptRef { card: card.id, key: card.prompts[0].0 };
+        for r in 0..=(n % 8) {
+            clock.set(T0 + i64::try_from(r).unwrap() * 7 * DAY_MS + i64::try_from(n).unwrap() * 1_000);
+            lib.review(prompt, GRADES[(n + r) % 4], StudyMode::Flip, 4_000).unwrap();
+            reviews += 1;
+        }
+    }
+    println!(
+        "{:<34} {:>10.0} ms   ({reviews} reviews, not budgeted)",
+        "adding reviews",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+    decks
+}
+
+fn main() -> ExitCode {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bench.kata");
+    let clock = ManualClock::new(T0);
+    let mut gate = Gate { missed: false };
+    let decks = build(&path, &clock, &mut gate);
+    // A month after the last review, so plenty is due.
+    clock.set(T0 + 90 * DAY_MS);
+
+    gate.check(
+        "reopening the file",
+        median(|| drop(Library::open(&path, Box::new(clock.clone())).unwrap())),
+        50.0,
+    );
+
+    let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    let due: u32 = lib.decks().unwrap().iter().map(|d| d.due).sum();
+    println!("{:<34} {due} prompts due", "state");
+    gate.check("decks()", median(|| assert_eq!(lib.decks().unwrap().len(), DECKS)), 5.0);
+    gate.check("next_prompt(All)", median(|| assert!(lib.next_prompt(Scope::All).unwrap().is_some())), 1.0);
+    gate.check(
+        "next_prompt(Deck)",
+        median(|| assert!(lib.next_prompt(Scope::Deck(decks[7])).unwrap().is_some())),
+        1.0,
+    );
+    let middle = lib.cards_page(decks[3], None, 800).unwrap().last().unwrap().id;
+    gate.check(
+        "cards_page(100)",
+        median(|| assert_eq!(lib.cards_page(decks[3], Some(middle), 100).unwrap().len(), 100)),
+        3.0,
+    );
+    let mut seen = lib.version_vector().unwrap();
+    let device = lib.device();
+    seen.set(device, seen.get(device) - 1);
+    gate.check("events_since (1 new)", median(|| assert_eq!(lib.events_since(&seen).unwrap().len(), 1)), 1.0);
+    gate.check(
+        "review then next_prompt",
+        median(|| {
+            let next = lib.next_prompt(Scope::All).unwrap().unwrap();
+            lib.review(next.prompt, Grade::Good, StudyMode::Flip, 3_000).unwrap();
+            assert!(lib.next_prompt(Scope::All).unwrap().is_some());
+        }),
+        5.0,
+    );
+
+    if gate.missed {
+        println!("A budget was missed.");
+        ExitCode::FAILURE
+    } else {
+        println!("All budgets met.");
+        ExitCode::SUCCESS
+    }
+}

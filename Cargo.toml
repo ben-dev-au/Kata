@@ -18,6 +18,8 @@ serde_json = "1"
 tempfile = "3"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+# Browser builds only: random numbers from the browser's crypto API.
+getrandom = "0.4"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
