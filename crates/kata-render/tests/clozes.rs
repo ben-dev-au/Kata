@@ -272,3 +272,29 @@ fn a_web_address_as_the_answer_is_hidden_whole() {
     assert!(html.contains(r#"data-hint="a site""#), "{html}");
     assert!(html.contains(r#"href="https://x.example""#), "{html}");
 }
+
+/// Inside code, a hidden answer hides its line breaks and indentation too,
+/// so the blank doesn't give away the answer's shape.
+#[test]
+fn a_multi_line_code_answer_hides_its_shape() {
+    let html = render("```python\ndef f():\n{{c1::    a = 1\n\n    return a}}\n```");
+    assert_eq!(cloze_text(&html, 1).0, "    a = 1\n\n    return a", "{html}");
+}
+
+/// Between table cells there is nowhere a span may go.
+#[test]
+fn no_span_lands_between_table_cells() {
+    let html = render("<table><tr><td>{{c1::a</td> <td>b}}</td></tr></table>");
+    assert!(!html.contains("</td><span") && !html.contains("<tr><span"), "{html}");
+}
+
+/// Display maths is a block, so the cloze around it is a block too.
+#[test]
+fn display_maths_in_a_cloze_is_wrapped_in_a_block() {
+    let html = render("```math\n{{c1::E=mc^2}}\n```");
+    assert!(
+        html.starts_with(r#"<div class="kata-cloze" data-cloze="1" data-first=""><div class="kata-math""#),
+        "{html}"
+    );
+    assert!(html.trim_end().ends_with("</div></div>"), "{html}");
+}

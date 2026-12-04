@@ -56,6 +56,7 @@ pub(crate) fn segment(html: &str) -> (String, BTreeMap<u16, usize>) {
         active: None,
         wrapped_until: None,
         pre_depth: 0,
+        open: Vec::new(),
     };
     let mut at = 0;
     while at < pieces.len() {
@@ -87,6 +88,8 @@ struct Writer<'a> {
     wrapped_until: Option<usize>,
     /// How deep inside `<pre>` the next piece is.
     pre_depth: usize,
+    /// The names of the elements open around the next piece, innermost last.
+    open: Vec<String>,
 }
 
 impl Writer<'_> {
@@ -101,11 +104,16 @@ impl Writer<'_> {
             && end < a.close_piece
             && is_inline(&name, self.pre_depth)
         {
-            a.open_span(&mut self.out);
+            a.open(&mut self.out, "span");
             self.wrapped_until = Some(end.max(at));
         }
         if name == "pre" {
             self.pre_depth = if closing { self.pre_depth.saturating_sub(1) } else { self.pre_depth + 1 };
+        }
+        if closing {
+            self.open.pop();
+        } else if !tag.ends_with("/>") && !VOID.contains(&name.as_str()) {
+            self.open.push(name);
         }
         self.out.push_str(&cloze::strip(tag));
     }
@@ -113,6 +121,13 @@ impl Writer<'_> {
     fn text(&mut self, text: &str) {
         // Inside an element already wrapped whole, the text needs no spans.
         let wrapped = self.wrapped_until.is_some();
+        let place = Place {
+            in_pre: self.pre_depth > 0,
+            in_table: self
+                .open
+                .last()
+                .is_some_and(|n| matches!(n.as_str(), "table" | "thead" | "tbody" | "tfoot" | "tr")),
+        };
         let mut run = String::new();
         let mut rest = text;
         while let Some((before, marker, after)) = cloze::next_marker(rest) {
@@ -122,22 +137,22 @@ impl Writer<'_> {
             match marker {
                 Marker::Open(_) => {
                     if let Some(c) = self.clozes.get(&index) {
-                        flush(&mut self.out, &mut run, self.active.as_mut().filter(|_| !wrapped));
+                        flush(&mut self.out, &mut run, self.active.as_mut().filter(|_| !wrapped), place);
                         self.active = Some(Active::new(c));
                     }
                 }
                 Marker::Hint => match self.active.as_mut() {
                     Some(a) if a.hint_marker == Some(index) => {
-                        flush(&mut self.out, &mut run, Some(a));
+                        flush(&mut self.out, &mut run, Some(a), place);
                         a.skipping = true;
                     }
                     _ => run.push_str("::"),
                 },
                 Marker::Close(_) => {
                     if let Some(mut a) = self.take_if_closed_by(index) {
-                        flush(&mut self.out, &mut run, Some(&mut a));
+                        flush(&mut self.out, &mut run, Some(&mut a), place);
                         if a.first_pending {
-                            a.open_span(&mut self.out);
+                            a.open(&mut self.out, "span");
                             self.out.push_str("</span>");
                         }
                     }
@@ -146,16 +161,21 @@ impl Writer<'_> {
             }
         }
         run.push_str(rest);
-        flush(&mut self.out, &mut run, self.active.as_mut().filter(|_| !wrapped));
+        flush(&mut self.out, &mut run, self.active.as_mut().filter(|_| !wrapped), place);
     }
 
     /// Writes a maths element as one unit: TeX can't be split into spans, so
     /// every cloze active anywhere inside it wraps the whole element.
     fn maths(&mut self, element: &[Piece<'_>]) {
+        // Display maths in a div is a block, so its wrappers are blocks too.
+        let wrapper = match element.first() {
+            Some(Piece::Tag(tag)) if tag_name(tag) == "div" => "div",
+            _ => "span",
+        };
         let mut wrappers = String::new();
         let mut opened = 0;
         if let Some(a) = self.active.as_mut() {
-            a.open_span(&mut wrappers);
+            a.open(&mut wrappers, wrapper);
             opened += 1;
         }
         let mut body = String::new();
@@ -175,7 +195,7 @@ impl Writer<'_> {
                     Marker::Open(_) => {
                         if let Some(c) = self.clozes.get(&index) {
                             let mut a = Active::new(c);
-                            a.open_span(&mut wrappers);
+                            a.open(&mut wrappers, wrapper);
                             opened += 1;
                             self.active = Some(a);
                         }
@@ -193,7 +213,9 @@ impl Writer<'_> {
         self.out.push_str(&wrappers);
         self.out.push_str(&body);
         for _ in 0..opened {
-            self.out.push_str("</span>");
+            self.out.push_str("</");
+            self.out.push_str(wrapper);
+            self.out.push('>');
         }
     }
 
@@ -233,8 +255,10 @@ impl Active {
         }
     }
 
-    fn open_span(&mut self, out: &mut String) {
-        let _ = write!(out, r#"<span class="kata-cloze" data-cloze="{}""#, self.number);
+    /// Write the opening tag of a wrapper (`span`, or `div` around display
+    /// maths). The first one carries `data-first` and the hint.
+    fn open(&mut self, out: &mut String, tag: &str) {
+        let _ = write!(out, r#"<{tag} class="kata-cloze" data-cloze="{}""#, self.number);
         if self.first_pending {
             out.push_str(r#" data-first="""#);
             if let Some(hint) = &self.hint {
@@ -248,19 +272,32 @@ impl Active {
     }
 }
 
-/// Writes the pending text: wrapped when inside a cloze (unless it is only
-/// whitespace across a line break, which sits between block tags), dropped
-/// when it is a hint.
-fn flush(out: &mut String, run: &mut String, active: Option<&mut Active>) {
+/// Where a run of text sits, for deciding whether its whitespace may be
+/// wrapped.
+#[derive(Clone, Copy)]
+struct Place {
+    in_pre: bool,
+    in_table: bool,
+}
+
+/// Whether a whitespace-only run must stay unwrapped: between table parts no
+/// span may go, and outside `<pre>` whitespace across a line break sits
+/// between blocks. Inside `<pre>` it is part of the answer's shape, so it is
+/// hidden with the rest.
+fn bare_whitespace(run: &str, place: Place) -> bool {
+    run.trim().is_empty() && (place.in_table || (run.contains('\n') && !place.in_pre))
+}
+
+/// Write the pending text: wrapped when inside a cloze, dropped when it is a
+/// hint.
+fn flush(out: &mut String, run: &mut String, active: Option<&mut Active>, place: Place) {
     if run.is_empty() {
         return;
     }
     match active {
         Some(a) if a.skipping => {}
-        // Whitespace with a line break sits between blocks; a span there
-        // would be misplaced. Spaces between words or tokens are hidden too.
-        Some(a) if !(run.trim().is_empty() && run.contains('\n')) => {
-            a.open_span(out);
+        Some(a) if !bare_whitespace(run, place) => {
+            a.open(out, "span");
             out.push_str(run);
             out.push_str("</span>");
         }
