@@ -8,7 +8,7 @@ One call, `Renderer::render_field(text, clozes)` (or the same on `Renderer::card
 
 1. **Mark clozes** (`cloze.rs`, only when `clozes` is on). Each `{{cN::answer::hint}}` becomes marker characters. Any marker character already in the text, typed or written as an HTML entity, becomes U+FFFD first, so a card can't forge one.
 2. **Markdown** (`markdown.rs`, comrak). GitHub-style Markdown: tables, strikethrough, task lists, autolinks, footnotes, maths. Maths becomes one marked form (`math.rs`). Link and image addresses lose any cloze markers.
-3. **Highlight code** (`highlight.rs`, syntect with the two-face grammars), inside step 2.
+3. **Highlight code** (`highlight.rs`, syntect with the two-face grammars), inside step 2. The apps use syntect's Oniguruma engine; the web demo can't build it (it's C) and uses the pure-Rust engine, 2 to 4 times slower. Both give the same HTML: `check.sh` runs the render tests on each, golden fingerprint included.
 4. **Sanitise** (`sanitise.rs`, ammonia). Everything the card contains passes an explicit allowlist.
 5. **Cloze spans** (`segment.rs`). The markers become `kata-cloze` spans. This step only adds spans it builds itself and removes marker characters.
 
@@ -72,7 +72,7 @@ Ten classes. The frontend styles them, light and dark:
 - **Common aliases** work too (`js`, `py`, `rs`, `sh`, `c++`, `yml` and others).
 - **An unknown language** gives plain, escaped code with no class.
 - Comments, strings and numbers colour their own markers too (`//`, quotes, a decimal point).
-- **Each card highlights at most 32 KB of code** (`HIGHLIGHT_ALLOWANCE`), in whole lines, shared by all its blocks in all its fields. Render a card's fields through one `Renderer::card()` to share it; `Renderer::render` treats a field as a card of its own. The slowest grammars (TypeScript, TSX) take about half a second for that much.
+- **Each card highlights at most 32 KB of code** (`HIGHLIGHT_ALLOWANCE`), in whole lines, shared by all its blocks in all its fields. Render a card's fields through one `Renderer::card()` to share it; `Renderer::render` treats a field as a card of its own. The slowest grammars (TypeScript, TSX) take about 0.11 s for that much in the apps, and about 0.4 s in the web demo.
 - **A line over 1 KB ends highlighting** for the rest of its block (`LONGEST_LINE`): a grammar's time grows with the square of a line's length.
 - Code past either limit is plain, escaped text; clozes in it still work.
 
@@ -104,6 +104,6 @@ After an update, older renders still read correctly: the core renders them on th
 
 ## Performance
 
-- `cargo run --release -p kata-render --example render_bench` renders 35,000 made-up cards and every golden card. Budget: 1 s. Measured: about 0.3 s on an M1 Max.
+- `cargo run --release -p kata-render --example render_bench` renders 35,000 made-up cards and every golden card. Budget: 1 s. Measured: about 0.2 s on an M1 Max.
 - The first block in each language loads its grammar once per app run (about 15 to 250 ms).
 - `cargo run -p kata-render --example render_preview` writes every golden card into one HTML page to look at.

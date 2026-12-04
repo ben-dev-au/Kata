@@ -13,6 +13,14 @@ comrak.workspace = true
 syntect.workspace = true
 two-face.workspace = true
 
+# The apps highlight with Oniguruma: 2 to 4 times faster than the pure-Rust
+# engine, which stays for the web demo (Oniguruma is C and needs a C library
+# that wasm32-unknown-unknown lacks). Both give the same HTML; check.sh runs
+# the render tests with each (`--cfg kata_fancy_regex` picks the web engine).
+[target.'cfg(not(any(target_arch = "wasm32", kata_fancy_regex)))'.dependencies]
+syntect = { workspace = true, features = ["regex-onig"] }
+two-face = { workspace = true, features = ["syntect-onig"] }
+
 [dev-dependencies]
 html5ever.workspace = true
 proptest.workspace = true
