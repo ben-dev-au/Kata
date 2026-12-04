@@ -3,9 +3,16 @@
 //! code runs on the local file system, on a simulated cloud folder in tests,
 //! and through the iPhone's folder plugin.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+/// How old a temporary file must be before it counts as left by a crash.
+/// Younger ones may be another device's, still being written.
+const STALE_TEMPORARY: Duration = Duration::from_hours(24);
 
 /// One entry in a folder listing.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -60,15 +67,16 @@ pub trait Folder: Send {
 }
 
 /// Whether `path` is safe to use inside the sync folder: one to three parts,
-/// each 1 to 255 bytes, none hidden (starting with `.`, which also rules out
-/// `.` and `..`), and no control characters, `\` or `:`. Anything that could
-/// leave the folder or name a temporary file is refused.
+/// each 1 to 200 bytes (leaving room for a temporary name within the usual
+/// 255), none hidden (starting with `.`, which also rules out `.` and `..`),
+/// and no control characters, `\` or `:`. Anything that could leave the
+/// folder or name a temporary file is refused.
 #[must_use]
 pub fn valid_path(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     (1..=3).contains(&parts.len())
         && parts.iter().all(|part| {
-            (1..=255).contains(&part.len())
+            (1..=200).contains(&part.len())
                 && !part.starts_with('.')
                 && !part.chars().any(|c| c.is_control() || c == '\\' || c == ':')
         })
@@ -83,25 +91,75 @@ fn checked(path: &str) -> io::Result<&str> {
 }
 
 /// A sync folder on the local file system: the Mac's iCloud Drive folder, a
-/// Dropbox folder, or any other synced folder.
+/// Dropbox folder, or any other synced folder. Links inside it are never
+/// followed, and only plain files and folders are listed or read, so nothing
+/// outside it is reached and nothing can make a read wait.
 pub struct LocalFolder {
     root: PathBuf,
+    /// Folders already cleared of stale temporary files.
+    cleared: Mutex<HashSet<PathBuf>>,
 }
 
 impl LocalFolder {
     /// The folder whose `Kata` root is `root`.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self { root, cleared: Mutex::new(HashSet::new()) }
     }
 
+    /// `path` under the root, refusing a path through a link.
     fn full(&self, path: &str) -> io::Result<PathBuf> {
-        Ok(checked(path)?.split('/').fold(self.root.clone(), |full, part| full.join(part)))
+        let mut full = self.root.clone();
+        for part in checked(path)?.split('/') {
+            full.push(part);
+            if fs::symlink_metadata(&full).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(io::Error::new(ErrorKind::InvalidInput, format!("{path} goes through a link")));
+            }
+        }
+        Ok(full)
     }
 
     fn dir(&self, dir: &str) -> io::Result<PathBuf> {
         if dir.is_empty() { Ok(self.root.clone()) } else { self.full(dir) }
     }
+
+    /// Remove temporary files a crash left in `dir`, once per folder.
+    fn clear_stale(&self, dir: &Path) {
+        let Ok(mut cleared) = self.cleared.lock() else { return };
+        if !cleared.insert(dir.to_path_buf()) {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let stale = entry.metadata().ok().filter(fs::Metadata::is_file).and_then(|m| m.modified().ok());
+            if name.starts_with('.')
+                && name.contains(".tmp-")
+                && stale.is_some_and(|at| now.duration_since(at).is_ok_and(|age| age > STALE_TEMPORARY))
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// Write a new file whole and durably.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+}
+
+/// Whether a failed hard link means the file system has none, rather than
+/// a real failure (no space, no folder, an I/O error).
+fn no_hard_links(e: &io::Error) -> bool {
+    // EPERM: what Linux file systems without hard links return.
+    const EPERM: i32 = 1;
+    e.kind() == ErrorKind::Unsupported || (cfg!(unix) && e.raw_os_error() == Some(EPERM))
 }
 
 impl Folder for LocalFolder {
@@ -119,8 +177,18 @@ impl Folder for LocalFolder {
             if name.starts_with('.') {
                 continue;
             }
-            let meta = entry.metadata()?;
-            listed.push(Listed { name, ready: true, len: if meta.is_file() { meta.len() } else { 0 } });
+            // Not following links. An entry gone since the listing began
+            // (another device removed it) is simply not listed.
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            if meta.is_file() {
+                listed.push(Listed { name, ready: true, len: meta.len() });
+            } else if meta.is_dir() {
+                listed.push(Listed { name, ready: true, len: 0 });
+            }
         }
         listed.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(listed)
@@ -131,7 +199,15 @@ impl Folder for LocalFolder {
     }
 
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
-        let file = fs::File::open(self.full(path)?)?;
+        let full = self.full(path)?;
+        // Only a plain file: opening a pipe would wait for a writer.
+        if !fs::symlink_metadata(&full)?.is_file() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, format!("{path} is not a file")));
+        }
+        let file = fs::File::open(&full)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, format!("{path} is not a file")));
+        }
         let mut bytes = Vec::new();
         // Read one byte past the limit, so a file that grew since it was
         // listed is still caught.
@@ -144,16 +220,14 @@ impl Folder for LocalFolder {
 
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let target = self.full(path)?;
-        let dir = target.parent().unwrap_or(&self.root);
-        fs::create_dir_all(dir)?;
+        let dir = target.parent().unwrap_or(&self.root).to_path_buf();
+        fs::create_dir_all(&dir)?;
+        // Check again: a link could have taken a folder's place meanwhile.
+        let target = self.full(path)?;
+        self.clear_stale(&dir);
         let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
         let temporary = dir.join(format!(".{name}.tmp-{}", uuid::Uuid::new_v4().simple()));
-        let written = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
-        if let Err(e) = written {
+        if let Err(e) = write_new(&temporary, bytes) {
             let _ = fs::remove_file(&temporary);
             return Err(e);
         }
@@ -162,17 +236,26 @@ impl Folder for LocalFolder {
         let linked = fs::hard_link(&temporary, &target);
         let _ = fs::remove_file(&temporary);
         match linked {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(e),
-            // No hard links on this file system: still never overwrite, but a
-            // reader may see the file while it is written. Sync validates
-            // every file, so it skips one that is incomplete.
-            Err(_) => OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-                .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all())),
+            Ok(()) => {}
+            // No hard links on this file system: still never overwrite, but
+            // a reader may see the file while it is written. Sync checks
+            // every file's length against its name, so it skips one that is
+            // incomplete; one that fails part-way is removed.
+            Err(e) if no_hard_links(&e) => {
+                if let Err(e) = write_new(&target, bytes) {
+                    if e.kind() != ErrorKind::AlreadyExists {
+                        let _ = fs::remove_file(&target);
+                    }
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
         }
+        // Make the new name itself durable, not only the file's bytes.
+        if let Ok(dir) = fs::File::open(&dir) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
     }
 
     fn remove(&self, path: &str) -> io::Result<()> {
