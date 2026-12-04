@@ -124,7 +124,19 @@ fn main() -> ExitCode {
         50.0,
     );
 
+    // Mark every stored render as from an older renderer, as an app update
+    // that raises RENDER_VERSION would, then re-render them all.
+    rusqlite::Connection::open(&path).unwrap().execute("UPDATE rendered SET version = 0", []).unwrap();
     let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    assert_eq!(lib.stale_renders().unwrap(), u32::try_from(CARDS).unwrap());
+    let start = Instant::now();
+    assert_eq!(lib.rerender(u32::MAX).unwrap(), u32::try_from(CARDS).unwrap());
+    println!(
+        "{:<34} {:>10.0} ms   (not budgeted; runs in idle batches)",
+        "re-rendering 35,000 cards",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+
     let due: u32 = lib.decks().unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "state");
     gate.check("decks()", median(|| assert_eq!(lib.decks().unwrap().len(), DECKS)), 5.0);

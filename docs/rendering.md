@@ -1,0 +1,98 @@
+# Kata rendering
+
+How the `kata-render` crate turns a card field into safe HTML, and what the frontend can rely on.
+
+## The pipeline
+
+One call, `Renderer::render_field(text, clozes)`, runs five steps:
+
+1. **Mark clozes** (`cloze.rs`, only when `clozes` is on). Each `{{cN::answer::hint}}` becomes marker characters. Any marker character already in the text, typed or written as an HTML entity, becomes U+FFFD first, so a card can't forge one.
+2. **Markdown** (`markdown.rs`, comrak). GitHub-style Markdown: tables, strikethrough, task lists, autolinks, footnotes, maths. Maths becomes one marked form (`math.rs`). Link and image addresses lose any cloze markers.
+3. **Highlight code** (`highlight.rs`, syntect with the two-face grammars), inside step 2.
+4. **Sanitise** (`sanitise.rs`, ammonia). Everything the card contains passes an explicit allowlist.
+5. **Cloze spans** (`segment.rs`). The markers become `kata-cloze` spans. This step only adds spans it builds itself and removes marker characters.
+
+`Renderer::render(text, clozes)` returns just the HTML.
+
+The same input always gives the same bytes, on every device.
+
+## Clozes: the contract for the frontend
+
+Each run of answer text sits in its own span:
+
+```html
+<span class="kata-cloze" data-cloze="2" data-first="" data-hint="capital">Canberra</span>
+```
+
+- **`data-cloze`:** the cloze number. To ask cloze 2, hide every span with `data-cloze="2"` and show the others.
+- **`data-first`:** on the first span of each occurrence. Put the blank (or the hint) there.
+- **`data-hint`:** the hint, on the first span, when the cloze has one. It is plain text.
+- **One cloze can be several spans,** when it crosses bold, list items or code tokens. Hide them all.
+- **Spans nest around maths.** A cloze inside a formula wraps the whole formula. Two clozes in one formula give two nested spans; hiding either hides the formula.
+- **An empty answer** still gets an empty first span, to mark its place.
+
+**Rules for what counts as a cloze:**
+- A cloze ends at the end of the first run of two or more `}`.
+- A new opener abandons an earlier unclosed one. An unclosed cloze stays as text.
+- Numbers run from 1 to 65535.
+- The hint starts at the last `::`, in prose only. In code and maths, `::` is part of the answer.
+
+**Clozes that can't be hidden.** A cloze inside an image's alt text, a link address, a comment or a `<style>` block can't become a span. Its prompt still exists, because prompts come from the text alone and never change with the renderer. `Rendered::unhideable` lists these numbers, and `CardDetail::unhideable_clozes` carries them to the editor, which warns.
+
+## Maths: the contract for the frontend
+
+Maths stays TeX. The frontend typesets each element with KaTeX when it shows the card.
+
+```html
+<span class="kata-math" data-math-style="inline">E = mc^2</span>
+<div class="kata-math" data-math-style="display">\int_0^1 x^2 \, dx</div>
+```
+
+- Inline: `$...$` and `` $`...`$ ``. Display: `$$...$$` (a span) and a ```` ```math ```` block (a div).
+- Dollar rules are strict, so `$5 and $10` stays text.
+- The TeX is escaped text. Bad TeX is the frontend's to show (KaTeX with `throwOnError: false`).
+
+## Code: token classes
+
+A fenced block in a known language becomes:
+
+```html
+<pre><code class="language-rust"><span class="tok-keyword">fn</span> ...</code></pre>
+```
+
+Ten classes. The frontend styles them, light and dark:
+
+`tok-comment`, `tok-keyword`, `tok-string`, `tok-number`, `tok-function`, `tok-type`, `tok-variable`, `tok-property`, `tok-tag`, `tok-punctuation`.
+
+- **23 languages:** bash, c, cpp, csharp, css, go, html, java, javascript, json, kotlin, lua, markdown, php, python, ruby, rust, sql, swift, toml, tsx, typescript, yaml.
+- **Common aliases** work too (`js`, `py`, `rs`, `sh`, `c++`, `yml` and others).
+- **An unknown language** gives plain, escaped code with no class.
+- Comments, strings and numbers colour their own markers too (`//`, quotes, a decimal point).
+
+## The allowlist
+
+Only these survive sanitising:
+
+- **Tags:** a, abbr, b, blockquote, br, code, dd, del, details, div, dl, dt, em, h1 to h6, hr, i, img, input, ins, kbd, li, mark, ol, p, pre, q, s, samp, section, small, span, strong, sub, summary, sup, table, tbody, td, tfoot, th, thead, tr, u, ul, var.
+- **Attributes:** `lang` and `dir` anywhere; `href`, `title`, `id` on links; `src`, `alt`, `title`, `width`, `height` on images; `checked`, `disabled` on checkboxes; `title` on abbreviations; `start` on lists; `align` on table cells; `id` on list items and footnote marks; `data-math-style` on maths elements.
+- **Classes:** the token classes and `kata-math` on spans, `kata-math` on divs, `language-<name>` on code.
+- **Links:** `https:`, `http:` and `mailto:` only, with `rel="noopener noreferrer nofollow"`.
+- **Images:** relative or `https:` only. Addresses that name another host without a scheme (`//host`, or the same written with tabs or backslashes) are dropped.
+- **Ids** get a `kata-` prefix, and in-page `#` links follow them.
+- **Removed with their content:** script, style, template, textarea, title, noscript.
+
+A `kata-cloze` class written into a card is removed, so a card can't fake a cloze.
+
+## `RENDER_VERSION`
+
+The HTML is cached per card in the core (see the data model). Each stored render carries the version that made it.
+
+**Raise `RENDER_VERSION` by one whenever any input would render differently.** For example: a new Markdown extension, a highlighter or grammar update, an allowlist change, or a change to the cloze markup.
+
+After an update, older renders still read correctly: the core renders them on the fly. `Library::stale_renders` counts them and `Library::rerender(limit)` redoes them in small batches when the app is idle.
+
+## Performance
+
+- `cargo run --release -p kata-render --example render_bench` renders 35,000 made-up cards and every golden card. Budget: 1 s. Measured: about 0.3 s on an M1 Max.
+- The first block in each language loads its grammar once per app run (about 15 to 250 ms).
+- `cargo run -p kata-render --example render_preview` writes every golden card into one HTML page to look at.
