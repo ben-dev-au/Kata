@@ -6,7 +6,6 @@
 //! cloze spans. Everything a card contains passes the allowlist; the only
 //! markup added after it is the cloze spans this crate builds itself.
 
-mod autolink;
 mod cloze;
 mod highlight;
 mod html;

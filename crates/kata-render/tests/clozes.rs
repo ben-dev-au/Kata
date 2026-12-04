@@ -376,3 +376,133 @@ fn links_in_clozes_keep_their_surroundings() {
     let html = render("see {{c1::https://x.example/a}}, then");
     assert!(html.contains(r#"href="https://x.example/a""#), "{html}");
 }
+
+/// Each link's text inside `html`, with its address.
+fn links(html: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut open: Option<(String, String)> = None;
+    for tok in tokens(html) {
+        match tok {
+            Tok::Start { name, attrs } if name == "a" => {
+                let href = attrs.into_iter().find(|(k, _)| k == "href").map_or_else(String::new, |(_, v)| v);
+                open = Some((href, String::new()));
+            }
+            Tok::Text(t) => {
+                if let Some((_, shown)) = &mut open {
+                    shown.push_str(&t);
+                }
+            }
+            Tok::End { name } if name == "a" => found.extend(open.take()),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Only bare addresses become links. Escaped link syntax stays text, so a
+/// link never shows one address and goes to another. (comrak links
+/// `www.a.com\](...)` after `[` and the sanitiser drops the bad address,
+/// leaving a link that goes nowhere.)
+#[test]
+fn escaped_link_syntax_stays_text() {
+    for text in [
+        r"\[a\](http://x.com)",
+        r"\[www.a.com\](http://other.example)",
+        r"\[x\](//other.example/@)",
+        "&#91;a&#93;(http://x.com)",
+        r"{{c1::\[www.a.com\](http://other.example)}}",
+        r"{{c1::x}} \[a\](http://x.com)",
+    ] {
+        let html = render(text);
+        for (href, shown) in links(&html).into_iter().filter(|(href, _)| !href.is_empty()) {
+            let plain =
+                href.strip_prefix("http://").or_else(|| href.strip_prefix("mailto:")).unwrap_or(&href);
+            assert!(plain == shown || href == shown, "{text}: link to {href} shows {shown:?}: {html}");
+        }
+    }
+}
+
+/// An address holding Markdown characters is linked whole, as comrak links
+/// it, in a field with clozes or without.
+#[test]
+fn addresses_with_markdown_characters_link_whole() {
+    for (text, href) in [
+        ("https://a.com/a*b*c", "https://a.com/a*b*c"),
+        ("www.a.com/~user~x", "http://www.a.com/~user~x"),
+        ("https://a.com/?q=$x$", "https://a.com/?q=$x$"),
+        // comrak leaves a closing `_` out of the address, as GitHub does.
+        ("https://x.com/_u_", "https://x.com/_u"),
+        ("https://a.com/`x`", "https://a.com/%60x%60"),
+        ("{{c1::x}} https://a.com/a*b*c", "https://a.com/a*b*c"),
+        ("{{c1::x}} www.a.com/~user~x", "http://www.a.com/~user~x"),
+    ] {
+        let html = render(text);
+        assert!(html.contains(&format!(r#"href="{href}""#)), "{text}: {html}");
+        assert!(
+            !html.contains("<em>") && !html.contains("<del>") && !html.contains("<code>"),
+            "{text}: {html}"
+        );
+    }
+    for text in ["see<www.a.com>", "x<www.a.com", "$x$www.a.com"] {
+        let html = render(text);
+        assert!(!html.contains("<a"), "{text}: {html}");
+    }
+}
+
+/// An address on the hint's second line keeps the hint whole.
+#[test]
+fn an_address_after_a_line_break_in_a_hint_stays_in_the_hint() {
+    let html = render("{{c1::a::b\nwww.a.com}}");
+    assert!(html.contains("data-hint=\"b\nwww.a.com\""), "{html}");
+    assert!(!html.contains("<a "), "{html}");
+}
+
+/// An address straight after a cloze links, as it would after a space.
+#[test]
+fn an_address_straight_after_a_cloze_links() {
+    let html = render("{{c1::x}}www.a.com");
+    assert!(html.contains(r#"href="http://www.a.com""#), "{html}");
+}
+
+/// Addresses end at their cloze in every kind of block, and with any line
+/// ending.
+#[test]
+fn links_end_at_clozes_in_every_block() {
+    for text in [
+        "- {{c1::**www.a.com**}}",
+        "> see {{c1::(www.a.com)}}",
+        "| a |\n|---|\n| {{c1::**www.a.com**}} |",
+        "x[^1]\n\n[^1]: {{c1::(www.a.com)}}",
+        "one\r\ntwo {{c1::(www.a.com)}}\r\n",
+        "one\rtwo {{c1::(https://a.com/b)}}",
+        "1. x\n\n   > {{c1::**https://a.com/b**}}",
+    ] {
+        let html = render(text);
+        // Footnotes add their own links, to `#` targets.
+        let found: Vec<_> = links(&html).into_iter().filter(|(href, _)| !href.starts_with('#')).collect();
+        assert_eq!(found.len(), 1, "{text:?}: {html}");
+        let (href, shown) = &found[0];
+        assert!(["http://www.a.com", "https://a.com/b"].contains(&href.as_str()), "{text:?}: {html}");
+        assert!(!shown.contains(['*', ')']), "{text:?}: {html}");
+        assert!(!html.contains('\t') && !html.contains("**"), "{text:?}: {html}");
+    }
+}
+
+/// A card's own tabs stay. Where a tab already sits before a marker, the
+/// address still ends at the cloze, keeping what comes before the marker.
+#[test]
+fn tabs_in_a_card_stay() {
+    let html = render("a\tb {{c1::**www.a.com**}}");
+    assert!(html.contains("a\tb") && html.contains(r#"<strong><a href="http://www.a.com""#), "{html}");
+    let html = render("{{c1::https://a.com/b\t}} and `x\t{{c2::y}}`");
+    assert!(html.contains(r#"href="https://a.com/b""#) && html.contains("x\t"), "{html}");
+}
+
+#[test]
+fn many_addresses_ending_at_clozes_are_linear() {
+    let text = "{{c1::(https://a.com/x)}} ".repeat(20_000);
+    let start = Instant::now();
+    let html = render(&text);
+    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    assert!(!html.contains("x)\""), "an address kept its bracket");
+}
