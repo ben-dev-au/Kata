@@ -27,7 +27,8 @@ Each run of answer text sits in its own span:
 - **`data-cloze`:** the cloze number. To ask cloze 2, hide every span with `data-cloze="2"` and show the others.
 - **`data-first`:** on the first span of each occurrence. Put the blank (or the hint) there.
 - **`data-hint`:** the hint, on the first span, when the cloze has one. It is plain text.
-- **One cloze can be several spans,** when it crosses bold, list items or code tokens. Hide them all.
+- **One cloze can be several spans,** when it crosses paragraphs, list items or code tokens. Hide them all.
+- **Inline elements are wrapped whole.** An image, link, checkbox, bold word or code token that sits wholly inside a cloze is inside its span, so its address, alt text or tick hides with it.
 - **Spans nest around maths.** A cloze inside a formula wraps the whole formula. Two clozes in one formula give two nested spans; hiding either hides the formula.
 - **An empty answer** still gets an empty first span, to mark its place.
 
@@ -77,7 +78,7 @@ Only these survive sanitising:
 - **Attributes:** `lang` and `dir` anywhere; `href`, `title`, `id` on links; `src`, `alt`, `title`, `width`, `height` on images; `checked`, `disabled` on checkboxes; `title` on abbreviations; `start` on lists; `align` on table cells; `id` on list items and footnote marks; `data-math-style` on maths elements.
 - **Classes:** the token classes and `kata-math` on spans, `kata-math` on divs, `language-<name>` on code.
 - **Links:** `https:`, `http:` and `mailto:` only, with `rel="noopener noreferrer nofollow"`.
-- **Images:** relative or `https:` only. Addresses that name another host without a scheme (`//host`, or the same written with tabs or backslashes) are dropped.
+- **Images:** relative or `https:` only. Addresses that name another host without a scheme (`//host`, or the same written with tabs or backslashes) are dropped, and so is any address holding a control character, since browsers skip those.
 - **Ids** get a `kata-` prefix, and in-page `#` links follow them.
 - **Removed with their content:** script, style, template, textarea, title, noscript.
 

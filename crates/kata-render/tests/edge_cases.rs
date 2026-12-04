@@ -16,9 +16,11 @@ fn timed(input: &str) -> String {
     html
 }
 
+/// Record the current version, so raising it is a deliberate, reviewed change.
+/// Version 2 wraps inline elements inside a cloze whole.
 #[test]
-fn version_starts_at_one() {
-    assert_eq!(RENDER_VERSION, 1);
+fn version_is_recorded() {
+    assert_eq!(RENDER_VERSION, 2);
 }
 
 #[test]

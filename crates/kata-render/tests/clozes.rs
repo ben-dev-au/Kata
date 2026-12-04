@@ -200,3 +200,57 @@ fn render_field_html_matches_render() {
     assert_eq!(renderer.render_field(text, true).html, renderer.render(text, true));
     assert!(renderer.render_field("![{{c1::a}}](x.png)", false).unhideable.is_empty());
 }
+
+/// For each start tag named `name`, whether it sits inside a cloze span.
+fn tags_in_clozes(html: &str, name: &str) -> Vec<bool> {
+    let mut stack: Vec<bool> = Vec::new();
+    let mut found = Vec::new();
+    for tok in tokens(html) {
+        match tok {
+            Tok::Start { name: tag, attrs } => {
+                if tag == name {
+                    found.push(stack.contains(&true));
+                }
+                if !["br", "hr", "img", "input", "wbr"].contains(&tag.as_str()) {
+                    stack.push(attrs.iter().any(|(k, v)| k == "class" && v == "kata-cloze"));
+                }
+            }
+            Tok::End { .. } => {
+                stack.pop();
+            }
+            Tok::Text(_) => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn elements_inside_a_cloze_are_hidden_with_it() {
+    for (text, tag) in [
+        ("{{c1::![Paris](https://example.com/paris.jpg)}}", "img"),
+        (r#"{{c1::<img src="https://example.com/p.png">}}"#, "img"),
+        ("{{c1::[Paris](https://en.wikipedia.org/wiki/Paris)}}", "a"),
+        (r#"{{c1::<abbr title="Paris">P</abbr>}}"#, "abbr"),
+        ("{{c1::\n- [x] done\n}}", "input"),
+        ("{{c1::a  \nb}}", "br"),
+        ("{{c1::spanning **two** words}}", "strong"),
+    ] {
+        let html = render(text);
+        let found = tags_in_clozes(&html, tag);
+        assert!(!found.is_empty() && found.iter().all(|&inside| inside), "{text}: {html}");
+    }
+}
+
+#[test]
+fn deep_elements_inside_a_cloze_are_linear() {
+    let (open, close) = ("<em>".repeat(20_000), "</em>".repeat(20_000));
+    for text in [
+        format!("{{{{c1::{open}x{close}}}}}"),
+        format!("{{{{c1::{open}x}}}}{close}"),
+        format!("{{{{c1::{}}}}}", "<em>x</em>".repeat(20_000)),
+    ] {
+        let start = Instant::now();
+        render(&text);
+        assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    }
+}

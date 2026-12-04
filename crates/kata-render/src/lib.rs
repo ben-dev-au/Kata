@@ -24,7 +24,7 @@ use sanitise::Sanitiser;
 
 /// Goes up by one whenever the HTML for any input changes, so stored
 /// renders from an older version can be found and redone.
-pub const RENDER_VERSION: u32 = 1;
+pub const RENDER_VERSION: u32 = 2;
 
 /// Renders card fields. Build one and reuse it: setting up is the costly part.
 pub struct Renderer {

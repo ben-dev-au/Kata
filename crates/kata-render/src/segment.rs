@@ -7,6 +7,8 @@
 //! first run of each cloze also carries `data-first` and, when there is one,
 //! `data-hint`. The review screen hides or shows clozes by number. A maths
 //! element is one unit: every cloze active inside it wraps the whole element.
+//! An inline element that sits wholly inside a cloze (an image, a link, a
+//! checkbox, bold text) is wrapped whole too, so its attributes hide with it.
 //!
 //! This runs after sanitising, on HTML the sanitiser serialised itself: tags
 //! are well-formed, attribute values are double-quoted, and text never holds
@@ -30,6 +32,8 @@ struct Cloze<'a> {
     number: u16,
     /// The marker index of its close.
     close: usize,
+    /// The index of the piece that holds its close.
+    close_piece: usize,
     /// The marker index of its hint separator and the hint text, if the text
     /// after it becomes a `data-hint`.
     hint: Option<(usize, &'a str)>,
@@ -39,23 +43,33 @@ struct Cloze<'a> {
 /// placed.
 pub(crate) fn segment(html: &str) -> (String, BTreeMap<u16, usize>) {
     let pieces = split(html);
-    let clozes = pair(&pieces);
+    let ends = element_ends(&pieces);
+    let clozes = pair(&pieces, &ends);
     let mut placed = BTreeMap::new();
     for c in clozes.values() {
         *placed.entry(c.number).or_insert(0) += 1;
     }
-    let mut writer =
-        Writer { clozes, out: String::with_capacity(html.len() + html.len() / 4), marker: 0, active: None };
+    let mut writer = Writer {
+        clozes,
+        out: String::with_capacity(html.len() + html.len() / 4),
+        marker: 0,
+        active: None,
+        wrapped_until: None,
+        pre_depth: 0,
+    };
     let mut at = 0;
     while at < pieces.len() {
         match pieces[at] {
             Piece::Tag(tag) if is_maths(tag) => {
-                let end = element_end(&pieces, at);
+                let end = ends[at];
                 writer.maths(&pieces[at..=end]);
                 at = end;
             }
-            Piece::Tag(tag) => writer.out.push_str(&cloze::strip(tag)),
+            Piece::Tag(tag) => writer.tag(tag, at, ends[at]),
             Piece::Text(text) => writer.text(text),
+        }
+        if writer.wrapped_until.take_if(|until| *until <= at).is_some() {
+            writer.out.push_str("</span>");
         }
         at += 1;
     }
@@ -69,10 +83,36 @@ struct Writer<'a> {
     /// The index of the next marker, counted as in `pair`.
     marker: usize,
     active: Option<Active>,
+    /// The piece that ends the element a cloze span wraps whole, if any.
+    wrapped_until: Option<usize>,
+    /// How deep inside `<pre>` the next piece is.
+    pre_depth: usize,
 }
 
 impl Writer<'_> {
+    /// Write a tag. Wrap an inline element whole when it starts and ends
+    /// inside the active cloze, so whatever its attributes hold is hidden too.
+    fn tag(&mut self, tag: &str, at: usize, end: usize) {
+        let name = tag_name(tag);
+        let closing = tag.starts_with("</");
+        if let Some(a) = self.active.as_mut().filter(|a| !a.skipping)
+            && self.wrapped_until.is_none()
+            && !closing
+            && end < a.close_piece
+            && is_inline(&name, self.pre_depth)
+        {
+            a.open_span(&mut self.out);
+            self.wrapped_until = Some(end.max(at));
+        }
+        if name == "pre" {
+            self.pre_depth = if closing { self.pre_depth.saturating_sub(1) } else { self.pre_depth + 1 };
+        }
+        self.out.push_str(&cloze::strip(tag));
+    }
+
     fn text(&mut self, text: &str) {
+        // Inside an element already wrapped whole, the text needs no spans.
+        let wrapped = self.wrapped_until.is_some();
         let mut run = String::new();
         let mut rest = text;
         while let Some((before, marker, after)) = cloze::next_marker(rest) {
@@ -82,7 +122,7 @@ impl Writer<'_> {
             match marker {
                 Marker::Open(_) => {
                     if let Some(c) = self.clozes.get(&index) {
-                        flush(&mut self.out, &mut run, self.active.as_mut());
+                        flush(&mut self.out, &mut run, self.active.as_mut().filter(|_| !wrapped));
                         self.active = Some(Active::new(c));
                     }
                 }
@@ -106,7 +146,7 @@ impl Writer<'_> {
             }
         }
         run.push_str(rest);
-        flush(&mut self.out, &mut run, self.active.as_mut());
+        flush(&mut self.out, &mut run, self.active.as_mut().filter(|_| !wrapped));
     }
 
     /// Writes a maths element as one unit: TeX can't be split into spans, so
@@ -172,6 +212,7 @@ impl Writer<'_> {
 struct Active {
     number: u16,
     close_marker: usize,
+    close_piece: usize,
     hint_marker: Option<usize>,
     hint: Option<String>,
     first_pending: bool,
@@ -184,6 +225,7 @@ impl Active {
         Self {
             number: c.number,
             close_marker: c.close,
+            close_piece: c.close_piece,
             hint_marker: c.hint.map(|(at, _)| at),
             hint: c.hint.map(|(_, text)| text.to_owned()),
             first_pending: true,
@@ -232,7 +274,7 @@ fn flush(out: &mut String, run: &mut String, active: Option<&mut Active>) {
 /// close was lost (moved into an attribute, or removed with unsafe markup) is
 /// dropped, so it can never wrap the rest of the card. Keyed by the opener's
 /// marker index. Linear: each hint's text is read only up to the next marker.
-fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
+fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze<'a>> {
     struct Seen<'a> {
         piece: usize,
         marker: Marker,
@@ -250,7 +292,7 @@ fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
         }
         match p {
             Piece::Tag(tag) if maths_until.is_none() && is_maths(tag) => {
-                maths_until = Some(element_end(pieces, piece));
+                maths_until = Some(ends[piece]);
             }
             Piece::Tag(tag) => code_depth = next_code_depth(code_depth, tag),
             Piece::Text(text) => {
@@ -283,7 +325,7 @@ fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
                     let h_seen = &seen[h];
                     (!h_seen.literal && h_seen.piece == s.piece).then_some(h).zip(h_seen.tail)
                 });
-                clozes.insert(at, Cloze { number, close: i, hint });
+                clozes.insert(at, Cloze { number, close: i, close_piece: s.piece, hint });
             }
             Marker::Stray => {}
         }
@@ -300,28 +342,47 @@ fn is_maths(tag: &str) -> bool {
             .is_some_and(|(classes, _)| classes.split_ascii_whitespace().any(|c| c == math::CLASS))
 }
 
-/// The index of the tag that closes the element `pieces[start]` opens,
-/// counting nested tags of the same name; the last piece if it never closes.
-fn element_end(pieces: &[Piece<'_>], start: usize) -> usize {
-    let name = tag_name(match pieces[start] {
-        Piece::Tag(t) | Piece::Text(t) => t,
-    });
-    let mut depth = 0usize;
-    for (i, piece) in pieces.iter().enumerate().skip(start) {
+/// For each piece, the index of the piece that ends it: an element's closing
+/// tag, or the piece itself for text, void elements and closing tags. An
+/// element that never closes runs to the last piece. One pass with a stack,
+/// so every lookup after it is O(1).
+fn element_ends(pieces: &[Piece<'_>]) -> Vec<usize> {
+    let mut ends: Vec<usize> = (0..pieces.len()).collect();
+    let mut open: Vec<(String, usize)> = Vec::new();
+    for (i, piece) in pieces.iter().enumerate() {
         let Piece::Tag(tag) = piece else { continue };
-        if tag_name(tag) != name || tag.ends_with("/>") {
-            continue;
-        }
+        let name = tag_name(tag);
         if tag.starts_with("</") {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return i;
+            // Sanitised HTML is balanced, so this pops only the matching tag;
+            // anything left open above it closes here too.
+            while let Some((top, at)) = open.pop() {
+                ends[at] = i;
+                if top == name {
+                    break;
+                }
             }
-        } else {
-            depth += 1;
+        } else if !tag.ends_with("/>") && !VOID.contains(&name.as_str()) {
+            open.push((name, i));
         }
     }
-    pieces.len() - 1
+    for (_, at) in open {
+        ends[at] = pieces.len().saturating_sub(1);
+    }
+    ends
+}
+
+/// Elements with no closing tag.
+const VOID: &[&str] =
+    &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+
+/// Whether a span may wrap the element whole: inline elements only. `code`
+/// counts only outside `<pre>`, where it is inline code rather than a block.
+fn is_inline(name: &str, pre_depth: usize) -> bool {
+    const INLINE: &[&str] = &[
+        "a", "abbr", "b", "br", "del", "em", "i", "img", "input", "ins", "kbd", "mark", "q", "s", "samp", "small",
+        "span", "strong", "sub", "sup", "u", "var",
+    ];
+    INLINE.contains(&name) || (name == "code" && pre_depth == 0)
 }
 
 /// A tag's name, lowercased.
