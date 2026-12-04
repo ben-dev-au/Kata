@@ -191,3 +191,85 @@ fn heavy_raw_html_shows_as_text() {
     let html = r.render(&table, false);
     assert!(html.contains("<b>a</b>") && !html.contains("&lt;"));
 }
+
+/// Each end tag and each block makes the parser walk the open tags, so
+/// deep nesting followed by many of either is heavy too (found by review:
+/// up to 3 seconds).
+#[test]
+fn deep_raw_html_before_many_tags_or_blocks_is_fast() {
+    let r = Renderer::new();
+    for text in [
+        "<span>".repeat(5000) + &"</x>".repeat(100_000),
+        "<div>".repeat(5000) + &"x\n\n".repeat(80_000),
+        "<blockquote>".repeat(5000) + &"\n- x".repeat(80_000),
+    ] {
+        let start = Instant::now();
+        let _ = r.render(&text, false);
+        assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    }
+}
+
+/// Raw HTML as Anki writes it stays HTML, however long: what is heavy is
+/// depth and formatting left open, not the number of tags.
+#[test]
+fn long_ordinary_raw_html_stays_html() {
+    let r = Renderer::new();
+    for text in [
+        r##"<div><b>term</b>: <font color="#ff0000">def</font><br></div>"##.repeat(400),
+        "<table>".to_string() + &"<tr><td><b>1</b></td><td><i>x</i></td></tr>".repeat(400) + "</table>",
+        "<div></div>".repeat(20_000),
+        // Paragraphs and list items left open close at the next one.
+        "<p>x".repeat(20_000),
+        "<ul>".to_string() + &"<li>x".repeat(20_000) + "</ul>",
+    ] {
+        let html = r.render(&text, false);
+        assert!(!html.contains("&lt;"), "shown as text: {}", &html[..200.min(html.len())]);
+    }
+}
+
+/// The sanitiser's writer searches the rest of a text or attribute for the
+/// next `<`, `>` or quote at every `&` and every character from U+0080 to
+/// U+00BF, so a long stretch full of them is heavy (found by review: 2.3 s).
+#[test]
+fn text_full_of_ampersands_is_fast() {
+    let r = Renderer::new();
+    for text in [
+        "&amp;x ".repeat(200_000),
+        "&nbsp;".repeat(200_000),
+        "°".repeat(500_000),
+        "[x](u \"".to_string() + &"&amp;".repeat(200_000) + "\")",
+        "<div title=\"".to_string() + &"&amp;".repeat(200_000) + "\"></div>",
+    ] {
+        let start = Instant::now();
+        let html = r.render(&text, true);
+        assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+        assert_safe(&html);
+    }
+}
+
+/// Text with ordinary ampersands renders as usual.
+#[test]
+fn ordinary_ampersands_render_as_usual() {
+    let r = Renderer::new();
+    let text = "R&D and Q&A, 5 &lt; 6, caf\u{e9} at 20\u{b0}C\n\n".repeat(2_000);
+    let html = r.render(&text, false);
+    assert!(html.starts_with("<p>R&amp;D and Q&amp;A, 5 &lt; 6"), "{}", &html[..100]);
+}
+
+/// A small field never becomes megabytes of stored HTML (found by review: a
+/// 12 KB table grew 840 times).
+#[test]
+fn output_stays_in_proportion() {
+    let r = Renderer::new();
+    let mut attributes = String::new();
+    for i in 0..500 {
+        let _ = write!(attributes, "<b x={i}>");
+    }
+    for text in [
+        "|x".repeat(1000) + "|\n" + &"|-".repeat(1000) + "|\n" + &"x\n".repeat(1000),
+        attributes + &"<p>x</p>".repeat(1490),
+    ] {
+        let html = r.render(&text, false);
+        assert!(html.len() <= 1_000_000.max(64 * text.len()), "{} bytes from {}", html.len(), text.len());
+    }
+}

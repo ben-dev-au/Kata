@@ -25,10 +25,10 @@ pub(crate) const HINT: char = '\u{1D001}';
 /// only with its own opener.
 pub(crate) const CLOSE: char = '\u{1D002}';
 pub(crate) const SENTINELS: [char; 3] = [OPEN, HINT, CLOSE];
-/// Follows the tab Markdown puts before a marker to end an address there
-/// (see `markdown.rs`), so those tabs, and only those, can be taken out.
+/// Follows the tab Kata puts before a marker to end an address there (see
+/// `markdown.rs`), so those tabs, and only those, can be taken out.
 pub(crate) const BREAK_MARK: char = '\u{1D003}';
-/// What Markdown puts before a marker to end an address there.
+/// What Kata puts before a marker, for Markdown to end an address there.
 pub(crate) const BREAK: &str = "\t\u{1D003}";
 /// Characters only Kata may put in a field: a card's own become U+FFFD.
 const RESERVED: [char; 4] = [OPEN, HINT, CLOSE, BREAK_MARK];

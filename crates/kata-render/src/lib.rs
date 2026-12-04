@@ -68,6 +68,19 @@ impl Renderer {
     }
 }
 
+/// HTML any field may grow to, and how many times its text's length a
+/// longer field's may.
+const MAX_HTML_FLOOR: usize = 1_000_000;
+const MAX_GROWTH: usize = 64;
+
+/// Whether `html` is far longer than any field of `text` bytes needs.
+/// Highlighted code grows about 15 times; a table header a thousand columns
+/// wide, or formatting reopened in every block, grows hundreds of times,
+/// and every card's HTML is stored.
+fn is_bloated(html: usize, text: usize) -> bool {
+    html > MAX_HTML_FLOOR.max(text.saturating_mul(MAX_GROWTH))
+}
+
 /// What a paragraph holding only cloze markers becomes.
 const EMPTY_PARAGRAPH: &str = "<p></p>\n";
 
@@ -90,7 +103,14 @@ impl CardRenderer<'_> {
     #[must_use]
     pub fn render_field(&self, markdown: &str, clozes: bool) -> Rendered {
         let Renderer { markdown: options, sanitiser } = self.renderer;
-        let to_html = |text: &str| sanitiser.clean(&markdown::to_html(text, options, &self.highlighter));
+        let to_html = |text: &str| {
+            let html = markdown::to_html(text, options, &self.highlighter);
+            if sanitise::slow_to_write(&html) {
+                return sanitise::plain(text);
+            }
+            let html = sanitiser.clean(&html);
+            if is_bloated(html.len(), text.len()) { sanitise::plain(text) } else { html }
+        };
         if !clozes {
             return Rendered { html: to_html(markdown), unhideable: BTreeSet::new() };
         }

@@ -3,10 +3,9 @@
 
 use comrak::options::Plugins;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 
 use comrak::arena_tree::NodeEdge;
-use comrak::nodes::{AstNode, NodeValue};
+use comrak::nodes::{AstNode, LineColumn, NodeValue};
 use comrak::{Arena, Options};
 
 use crate::cloze;
@@ -44,31 +43,62 @@ const MAX_QUOTE_DEPTH: usize = 100;
 /// Render with maths in Kata's one form and fenced code going through
 /// Kata's highlighter, which holds the card's highlighting allowance.
 pub(crate) fn to_html(text: &str, options: &Options<'_>, highlighter: &Highlighter) -> String {
+    // Each parse that only places breaks gets its own arena, dropped once
+    // the breaks are known, so a field's trees never pile up.
+    let broken = {
+        let arena = Arena::new();
+        let root = comrak::parse_document(&arena, text, options);
+        match break_crossed_markers(root, text) {
+            Some(broken) => broken,
+            None => return finish(&arena, root, text, false, options, highlighter),
+        }
+    };
+    let broken = break_further(broken, options);
     let arena = Arena::new();
-    let mut root = comrak::parse_document(&arena, text, options);
-    let mut broken: Option<String> = None;
-    for _ in 0..MAX_REPARSES {
-        let Some(more) = break_crossed_markers(root, broken.as_deref().unwrap_or(text)) else { break };
-        root = comrak::parse_document(&arena, &more, options);
-        broken = Some(more);
+    let root = comrak::parse_document(&arena, &broken, options);
+    finish(&arena, root, &broken, true, options, highlighter)
+}
+
+/// Parse `broken` again up to `MAX_REPARSES` times in all, placing the
+/// breaks each parse shows are still needed.
+fn break_further(mut broken: String, options: &Options<'_>) -> String {
+    for _ in 1..MAX_REPARSES {
+        let arena = Arena::new();
+        let root = comrak::parse_document(&arena, &broken, options);
+        match break_crossed_markers(root, &broken) {
+            Some(more) => broken = more,
+            None => break,
+        }
     }
-    if broken.is_some() {
+    broken
+}
+
+/// Turn the parsed `source` into HTML; `broken` when it holds breaks.
+fn finish<'a>(
+    arena: &'a Arena<'a>,
+    root: &'a AstNode<'a>,
+    source: &str,
+    broken: bool,
+    options: &Options<'_>,
+    highlighter: &Highlighter,
+) -> String {
+    if broken {
         drop_breaks(root);
     }
     flatten_deep_quotes(root);
-    raw_html::escape_if_heavy(&arena, root);
+    raw_html::escape_if_heavy(arena, root);
     math::mark(root);
-    link_www_after_markers(&arena, root, options, text);
-    end_autolinks_at_markers(&arena, root);
+    link_www_after_markers(arena, root, options, source);
+    end_autolinks_at_markers(arena, root);
     unlink_hints(root);
     clean_addresses(root);
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(highlighter);
-    let mut html = String::with_capacity(text.len() * 2);
+    let mut html = String::with_capacity(source.len() * 2);
     // Writing to a String can't fail.
     let _ = comrak::format_html_with_plugins(root, options, &mut html, &plugins);
     // A break that landed outside text (in an image's alt text, say) goes too.
-    if broken.is_some() && html.contains(cloze::BREAK_MARK) {
+    if broken && html.contains(cloze::BREAK_MARK) {
         html = html.replace(cloze::BREAK_MARK, "");
     }
     html
@@ -88,16 +118,7 @@ fn break_crossed_markers<'a>(root: &'a AstNode<'a>, text: &str) -> Option<String
         if before.is_empty() || !url.ends_with(shown.as_str()) {
             continue;
         }
-        let at = link.data().sourcepos.start;
-        let Some(start) = at
-            .line
-            .checked_sub(1)
-            .and_then(|line| starts.get(line))
-            .zip(at.column.checked_sub(1))
-            .map(|(line, column)| line + column)
-        else {
-            continue;
-        };
+        let Some(start) = offset(link.data().sourcepos.start, &starts) else { continue };
         // Place a break only where the source holds the address up to the
         // marker exactly; any other link keeps the fallback repair.
         if text.get(start..).is_some_and(|rest| rest.starts_with(before)) {
@@ -132,6 +153,24 @@ fn line_starts(text: &str) -> Vec<usize> {
     starts
 }
 
+/// The byte offset of a position comrak gives.
+fn offset(at: LineColumn, starts: &[usize]) -> Option<usize> {
+    let line = starts.get(at.line.checked_sub(1)?)?;
+    Some(line + at.column.checked_sub(1)?)
+}
+
+/// The source a node was parsed from, if its position fits the source.
+fn source_of<'s>(node: &AstNode<'_>, source: &'s str, starts: &[usize]) -> Option<&'s str> {
+    let at = node.data().sourcepos;
+    let start = offset(at.start, starts)?;
+    // The end position is the node's last byte; run on to a whole character.
+    let mut end = offset(at.end, starts)?.checked_add(1)?.min(source.len());
+    while !source.is_char_boundary(end) {
+        end += 1;
+    }
+    source.get(start..end)
+}
+
 /// The breaks did their work in the parse; take them out of the text. A
 /// card's own tabs stay: only a break carries the mark.
 fn drop_breaks<'a>(root: &'a AstNode<'a>) {
@@ -144,7 +183,7 @@ fn drop_breaks<'a>(root: &'a AstNode<'a>) {
     }
 }
 
-/// Quotes nested deeper than `MAX_QUOTE_DEPTH` join the deepest one kept.
+/// Join quotes nested deeper than `MAX_QUOTE_DEPTH` into the deepest one kept.
 fn flatten_deep_quotes<'a>(root: &'a AstNode<'a>) {
     let mut depth = 0;
     let mut kept = Vec::new();
@@ -236,17 +275,18 @@ fn inline_text(value: &NodeValue) -> Option<&str> {
 /// after a cloze anyway, by comrak's own rule applied to that address
 /// alone, as if the marker were a space. A hint
 /// (`{{c1::answer::www.hint.org}}`) stays a hint. An address written with
-/// an escape or entity (`www\.a.com`) stays text, as comrak leaves it.
+/// an escape or entity (`www\.a.com`) stays text, as comrak leaves it:
+/// each address is checked against the source it was parsed from.
 fn link_www_after_markers<'a>(
     arena: &'a Arena<'a>,
     root: &'a AstNode<'a>,
     options: &Options<'_>,
     source: &str,
 ) {
-    let written = www_after_markers(source);
-    if written.is_empty() {
+    if !has_www_after_marker(source) {
         return;
     }
+    let starts = line_starts(source);
     // One walk, counting the links it is inside, so deep nesting stays linear.
     let mut texts = Vec::new();
     let mut in_link = 0usize;
@@ -266,7 +306,8 @@ fn link_www_after_markers<'a>(
             NodeValue::Text(t) => t.to_string(),
             _ => continue,
         };
-        let links = www_answers(&text, options, &written);
+        let Some(written) = source_of(node, source, &starts) else { continue };
+        let links = www_answers(&text, written, options);
         let Some(&(first, ..)) = links.first() else { continue };
         // Split the text in one pass: the node keeps what comes before the
         // first link; each link and the text after it follow in order.
@@ -296,18 +337,17 @@ fn link_www_after_markers<'a>(
     }
 }
 
-/// Each word starting `www.` straight after an opening or closing cloze
-/// marker in the source, as written.
-fn www_after_markers(source: &str) -> BTreeSet<&str> {
-    let mut words = BTreeSet::new();
+/// Whether the source holds a word starting `www.` straight after an
+/// opening or closing cloze marker.
+fn has_www_after_marker(source: &str) -> bool {
     let mut rest = source;
     while let Some((_, marker, after)) = cloze::next_marker(rest) {
         rest = after;
         if matches!(marker, cloze::Marker::Open(_) | cloze::Marker::Close(_)) && after.starts_with("www.") {
-            words.insert(&after[..address_end(after)]);
+            return true;
         }
     }
-    words
+    false
 }
 
 /// Where an address starting `text` must end: at whitespace, `<` or a
@@ -316,23 +356,19 @@ fn address_end(text: &str) -> usize {
     text.find(|c: char| c.is_whitespace() || c == '<' || cloze::SENTINELS.contains(&c)).unwrap_or(text.len())
 }
 
-/// Whether some word in `written` starts with `address`, so the address
-/// came from the source as is.
-fn is_written(written: &BTreeSet<&str>, address: &str) -> bool {
-    written.range(address..).next().is_some_and(|word| word.starts_with(address))
-}
-
-/// Each `www.` address straight after an opening or closing cloze marker in `text`:
-/// its byte offset, the link comrak makes of it, and the length it shows.
-fn www_answers(
-    text: &str,
-    options: &Options<'_>,
-    written: &BTreeSet<&str>,
-) -> Vec<(usize, NodeValue, usize)> {
+/// Each `www.` address straight after an opening or closing cloze marker in
+/// `text`, written so in `written`, the source `text` was parsed from: its
+/// byte offset, the link comrak makes of it, and the length it shows.
+/// Parsing keeps every marker, in order, so the source's markers pair off
+/// with the text's.
+fn www_answers(text: &str, written: &str, options: &Options<'_>) -> Vec<(usize, NodeValue, usize)> {
     let mut found = Vec::new();
     let mut rest = text;
+    let mut source = written;
     while let Some((_, marker, after)) = cloze::next_marker(rest) {
         rest = after;
+        let Some((_, _, source_after)) = cloze::next_marker(source) else { break };
+        source = source_after;
         if !matches!(marker, cloze::Marker::Open(_) | cloze::Marker::Close(_)) || !after.starts_with("www.") {
             continue;
         }
@@ -341,7 +377,7 @@ fn www_answers(
         // field full of them stays linear.
         let end = address_end(after);
         if let Some((value, shown)) = www_link(&after[..end], options)
-            && is_written(written, &after[..shown])
+            && source_after.starts_with(&after[..shown])
         {
             found.push((text.len() - after.len(), value, shown));
         }

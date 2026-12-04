@@ -548,3 +548,17 @@ fn escaped_addresses_after_a_cloze_stay_text() {
         assert!(!html.contains("<a "), "{text}: {html}");
     }
 }
+
+/// An address written plainly once doesn't make an escaped copy of it
+/// elsewhere link too (found by review).
+#[test]
+fn a_plain_address_never_links_an_escaped_one() {
+    for (text, links) in [
+        (r"{{c1::x}}www.a.com {{c2::y}}www\.a.com", 1),
+        (r"{{c1::x}}www.a.com.org {{c2::y}}www\.a.com", 1),
+        (r"`{{c1::x}}www.a.com` {{c2::y}}www\.a.com", 0),
+    ] {
+        let html = render(text);
+        assert_eq!(html.matches("<a ").count(), links, "{html}");
+    }
+}

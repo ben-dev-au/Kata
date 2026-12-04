@@ -6,6 +6,7 @@ use ammonia::Builder;
 
 use crate::cloze;
 use crate::highlight::{LANGUAGES, TokenClass};
+use crate::html;
 use crate::math;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -149,6 +150,59 @@ impl Sanitiser {
     pub(crate) fn clean(&self, html: &str) -> String {
         self.builder.clean(html).to_string()
     }
+}
+
+/// The most bytes the sanitiser's writer may search in one field, as
+/// `slow_to_write` estimates it (about 0.1 s).
+const MAX_SEARCHED: u64 = 2_500_000_000;
+
+/// Whether the sanitiser would be slow writing `html` out. Its writer (in
+/// `html5ever`) searches on to the next `<`, `>` or quote at every `&` and
+/// every character from U+0080 to U+00BF in a text or attribute, so a long
+/// stretch full of them costs its length for each. Every stretch between
+/// one `<` or `>` (or its escape) and the next counts whole. The estimate
+/// follows the text as written, not every way the parser can move it, so
+/// it guards against accidents and plain abuse, not every crafted field.
+pub(crate) fn slow_to_write(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let (mut searched, mut stretch, mut stops) = (0u64, 0u64, 0u64);
+    for (i, &b) in bytes.iter().enumerate() {
+        let ends = match b {
+            b'<' | b'>' => true,
+            b'&' => {
+                let entity = &bytes[i + 1..];
+                entity.starts_with(b"lt;") || entity.starts_with(b"gt;")
+            }
+            _ => false,
+        };
+        if ends {
+            searched = searched.saturating_add(stretch.saturating_mul(stops));
+            if searched > MAX_SEARCHED {
+                return true;
+            }
+            (stretch, stops) = (0, 0);
+            continue;
+        }
+        stretch += 1;
+        stops += u64::from(b == b'&' || b == 0xC2);
+    }
+    searched.saturating_add(stretch.saturating_mul(stops)) > MAX_SEARCHED
+}
+
+/// A field as plain text, for one the sanitiser would be slow on. Kata
+/// escapes it itself, so it is safe without the sanitiser.
+pub(crate) fn plain(text: &str) -> String {
+    let mut html = String::with_capacity(text.len() + text.len() / 4 + 16);
+    html.push_str("<p>");
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            html.push_str("<br>\n");
+        }
+        // Writing to a String can't fail.
+        let _ = html::escape_into(&mut html, line);
+    }
+    html.push_str("</p>\n");
+    html
 }
 
 /// Judge an attribute value after ammonia's own rules. Images load only the
