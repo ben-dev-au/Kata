@@ -13,7 +13,9 @@ pub fn prompt_keys(kind: CardKind, front: &str) -> Vec<PromptKey> {
     match kind {
         CardKind::Basic | CardKind::Typed | CardKind::MultipleChoice => vec![PromptKey::Front],
         CardKind::Reversed => vec![PromptKey::Front, PromptKey::Back],
-        // The renderer's scanner, so prompts always match what the card shows.
+        // From the text alone, with the renderer's own scanner, so prompts
+        // never change with the renderer. The renderer reports any cloze it
+        // can't hide (`Rendered::unhideable`) for the editor to warn about.
         CardKind::Cloze => kata_render::cloze_numbers(front).into_iter().map(PromptKey::Cloze).collect(),
     }
 }
@@ -22,6 +24,11 @@ pub fn prompt_keys(kind: CardKind, front: &str) -> Vec<PromptKey> {
 mod tests {
     use super::*;
     use PromptKey::{Back, Front};
+    use std::num::NonZeroU16;
+
+    fn cloze(number: u16) -> PromptKey {
+        PromptKey::Cloze(NonZeroU16::new(number).unwrap())
+    }
 
     #[test]
     fn basic_has_front_only() {
@@ -112,16 +119,36 @@ mod tests {
             "{{c1::}}",
             "{{{c1::x}}}",
             "{{c1::x}}}}",
-            "\u{E000}{{c1::x}}\u{E002}",
+            "\u{1D000}{{c1::x}}\u{1D002}",
+            "![{{c1::cat}}](cat.png) {{c2::dog}}",
+            "<!-- {{c3::hidden}} -->",
             "é{{c1::ü}}日本{{c2::🙂}}",
             "{{c1::a::b::c}}",
             "",
         ];
+        let kata = kata_render::Renderer::new();
         for front in fronts {
-            let from_rendering: Vec<PromptKey> =
-                kata_render::cloze_numbers(front).into_iter().map(PromptKey::Cloze).collect();
-            assert_eq!(prompt_keys(CardKind::Cloze, front), from_rendering, "{front:?}");
+            let rendered = kata.render_field(front, true);
+            let mut accounted: std::collections::BTreeSet<NonZeroU16> = rendered
+                .html
+                .split(r#"data-cloze=""#)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next()?.parse().ok())
+                .collect();
+            accounted.extend(rendered.unhideable);
+            let expected: Vec<PromptKey> = accounted.into_iter().map(PromptKey::Cloze).collect();
+            assert_eq!(prompt_keys(CardKind::Cloze, front), expected, "{front:?}");
         }
+    }
+
+    /// Prompts come from the text alone (owner's decision, 4 Dec 2026): a
+    /// cloze the renderer can't hide still asks, and the editor warns.
+    #[test]
+    fn a_cloze_that_cannot_be_hidden_still_asks() {
+        let front = "![{{c1::cat}}](cat.png) and {{c2::dog}}";
+        assert_eq!(prompt_keys(CardKind::Cloze, front), [cloze(1), cloze(2)]);
+        let rendered = kata_render::Renderer::new().render_field(front, true);
+        assert_eq!(rendered.unhideable.into_iter().collect::<Vec<_>>(), [NonZeroU16::new(1).unwrap()]);
     }
 
     #[test]

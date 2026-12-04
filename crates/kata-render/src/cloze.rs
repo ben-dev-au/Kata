@@ -5,7 +5,7 @@
 //! two always agree.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 
 // The sentinels stand in for cloze markers while the text is rendered. They
@@ -30,6 +30,15 @@ const SENTINELS: [char; 3] = [OPEN, HINT, CLOSE];
 #[must_use]
 pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
     scan(text).into_iter().map(|c| c.number).collect()
+}
+
+/// How many times each cloze number occurs in a field.
+pub(crate) fn cloze_counts(text: &str) -> BTreeMap<u16, usize> {
+    let mut counts = BTreeMap::new();
+    for c in scan(text) {
+        *counts.entry(c.number.get()).or_insert(0) += 1;
+    }
+    counts
 }
 
 /// Swaps each cloze's markers for the sentinels, after neutralising any

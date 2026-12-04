@@ -94,4 +94,22 @@ proptest! {
         common::assert_balanced(&html);
         assert!(!html.contains(common::SENTINELS) || !clozes, "sentinel left in {html:?}");
     }
+
+    /// Every cloze the text asks either renders as a span or is reported as
+    /// one that can't be hidden, and no span appears for a cloze not asked.
+    #[test]
+    fn rendered_clozes_account_for_every_prompt(text in card_text()) {
+        let rendered = Renderer::new().render_field(&text, true);
+        let asked: std::collections::BTreeSet<u16> = kata_render::cloze_numbers(&text).into_iter().map(std::num::NonZero::get).collect();
+        let shown: std::collections::BTreeSet<u16> = common::tokens(&rendered.html)
+            .into_iter()
+            .filter_map(|t| match t {
+                common::Tok::Start { attrs, .. } => attrs.into_iter().find(|(k, _)| k == "data-cloze").and_then(|(_, v)| v.parse().ok()),
+                _ => None,
+            })
+            .collect();
+        let reported: std::collections::BTreeSet<u16> = rendered.unhideable.iter().map(|n| n.get()).collect();
+        prop_assert!(shown.is_subset(&asked), "span for a cloze not asked: {shown:?} vs {asked:?}");
+        prop_assert!(asked.is_subset(&shown.union(&reported).copied().collect()), "unaccounted: {asked:?} {shown:?} {reported:?}");
+    }
 }

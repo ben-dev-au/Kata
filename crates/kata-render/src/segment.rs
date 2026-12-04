@@ -13,7 +13,7 @@
 //! a raw `<`. It only adds spans it builds itself and removes marker
 //! characters; it never removes anything else.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use crate::cloze::{self, CLOSE, HINT, Marker, OPEN};
@@ -35,14 +35,17 @@ struct Cloze<'a> {
     hint: Option<(usize, &'a str)>,
 }
 
-pub(crate) fn segment(html: &str) -> String {
+/// The HTML with clozes as spans, and how many times each cloze number was
+/// placed.
+pub(crate) fn segment(html: &str) -> (String, BTreeMap<u16, usize>) {
     let pieces = split(html);
-    let mut writer = Writer {
-        clozes: pair(&pieces),
-        out: String::with_capacity(html.len() + html.len() / 4),
-        marker: 0,
-        active: None,
-    };
+    let clozes = pair(&pieces);
+    let mut placed = BTreeMap::new();
+    for c in clozes.values() {
+        *placed.entry(c.number).or_insert(0) += 1;
+    }
+    let mut writer =
+        Writer { clozes, out: String::with_capacity(html.len() + html.len() / 4), marker: 0, active: None };
     let mut at = 0;
     while at < pieces.len() {
         match pieces[at] {
@@ -56,7 +59,7 @@ pub(crate) fn segment(html: &str) -> String {
         }
         at += 1;
     }
-    writer.out
+    (writer.out, placed)
 }
 
 /// The second pass: writes the HTML with clozes as spans.
@@ -379,13 +382,13 @@ mod tests {
     fn many_hints_are_linear() {
         let html = HINT.to_string().repeat(200_000);
         let start = Instant::now();
-        assert_eq!(segment(&html), "::".repeat(200_000));
+        assert_eq!(segment(&html).0, "::".repeat(200_000));
         assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
     }
 
     #[test]
     fn a_stray_marker_in_a_tag_keeps_the_tag_whole() {
         let html = format!(r#"<a title="{OPEN}">x</a> " onclick="y""#);
-        assert_eq!(segment(&html), r#"<a title="">x</a> " onclick="y""#);
+        assert_eq!(segment(&html).0, r#"<a title="">x</a> " onclick="y""#);
     }
 }

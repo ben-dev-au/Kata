@@ -162,3 +162,41 @@ fn thousand_clozes() {
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     assert_eq!(data_cloze_numbers(&html).len(), 1000);
 }
+
+fn unhideable(text: &str) -> Vec<u16> {
+    Renderer::new().render_field(text, true).unhideable.into_iter().map(std::num::NonZero::get).collect()
+}
+
+#[test]
+fn clozes_that_cannot_be_hidden_are_reported() {
+    for text in [
+        "![{{c1::cat}}](cat.png)",
+        "<!-- {{c1::x}} -->",
+        "[t]({{c1::https://a.com}})",
+        "{{c1::shown}} and ![{{c1::leaked}}](x.png)",
+        "<style>{{c1::x}}</style>",
+    ] {
+        assert_eq!(unhideable(text), [1], "{text}");
+    }
+}
+
+#[test]
+fn hidden_clozes_are_not_reported() {
+    for text in [
+        "{{c1::a}} and {{c2::b}}",
+        "`{{c1::code}}`",
+        "$x = {{c1::2}}$",
+        "Text.[^n]\n\n[^n]: {{c1::note}}",
+        "plain",
+    ] {
+        assert_eq!(unhideable(text), Vec::<u16>::new(), "{text}");
+    }
+}
+
+#[test]
+fn render_field_html_matches_render() {
+    let text = "The {{c1::sun}} is **hot**.";
+    let renderer = Renderer::new();
+    assert_eq!(renderer.render_field(text, true).html, renderer.render(text, true));
+    assert!(renderer.render_field("![{{c1::a}}](x.png)", false).unhideable.is_empty());
+}
