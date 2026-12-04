@@ -4,3 +4,6 @@
 
 pub mod folder;
 pub mod format;
+pub mod transport;
+
+pub use transport::{FolderTransport, SyncError, SyncReport, Transport};

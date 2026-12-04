@@ -72,6 +72,7 @@ fn listing_shows_files_and_folders_ready() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "w");
     assert!(listed[0].ready);
+    assert_eq!(folder.list("").unwrap().iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["log"]);
     let files = folder.list("log/w").unwrap();
     assert_eq!((files[0].len, files[0].ready), (3, true));
     folder.request("log/w/1-2.jsonl").unwrap();
