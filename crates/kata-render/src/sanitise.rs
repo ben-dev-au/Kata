@@ -153,9 +153,10 @@ impl Sanitiser {
 
 /// Judge an attribute value after ammonia's own rules. Images load only the
 /// deck's own media (relative paths), so a shared deck can't track who
-/// studies it. In-page links follow the id prefix. Drop any attribute holding a cloze marker: the markers come out after
-/// sanitising, so the value would change after it was judged (`java` and
-/// `script:` would join up).
+/// studies it. In-page links follow the id prefix. Drop any attribute
+/// holding a cloze marker: the markers come out after sanitising, so the
+/// value would change after it was judged (`java` and `script:` would join
+/// up).
 fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
     if value.contains(cloze::SENTINELS) {
         return None;

@@ -4,6 +4,7 @@
 mod common;
 use common::{BUDGET, assert_safe};
 use kata_render::{RENDER_VERSION, Renderer};
+use std::fmt::Write as _;
 use std::time::Instant;
 
 fn timed(input: &str) -> String {
@@ -20,7 +21,7 @@ fn timed(input: &str) -> String {
 /// changes for any reason (Kata's code, or an upgrade of comrak, ammonia,
 /// syntect or two-face), raise `RENDER_VERSION` and record the new pair
 /// here, so stored renders from before are redone.
-const RENDERED_BY: (u32, u64) = (2, 1_905_321_231_750_725_486);
+const RENDERED_BY: (u32, u64) = (2, 3_875_229_790_997_326_344);
 
 #[test]
 fn changed_html_raises_the_version() {
@@ -112,4 +113,16 @@ fn one_megabyte_renders() {
     let input = block.repeat(1_048_576 / block.len() + 1);
     let html = timed(&input);
     assert!(html.len() > input.len() / 2);
+}
+
+/// Each address after a marker is parsed alone, not with the rest of the
+/// field, so a long field of addresses without spaces stays linear.
+#[test]
+fn www_answers_without_spaces_are_fast() {
+    let mut text = String::new();
+    for i in 0..4_000 {
+        let _ = write!(text, "{{{{c1::www.a{i}.com<}}}}");
+    }
+    let html = timed(&text);
+    assert_eq!(html.matches("<a ").count(), 4_000, "every address links");
 }

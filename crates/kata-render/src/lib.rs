@@ -67,6 +67,9 @@ impl Renderer {
     }
 }
 
+/// What a paragraph holding only cloze markers becomes.
+const EMPTY_PARAGRAPH: &str = "<p></p>\n";
+
 /// Renders the fields of one card. They share one allowance of highlighted
 /// code, so a card full of long code blocks still renders quickly.
 pub struct CardRenderer<'r> {
@@ -94,6 +97,10 @@ impl CardRenderer<'_> {
         // sanitiser as plain characters, then become spans.
         let marked = cloze::mark(markdown);
         let (html, placed) = segment::segment(&to_html(&marked));
+        // A line holding only a marker (`{{c1::` above a list, `}}` below
+        // it) leaves an empty paragraph once its marker becomes a span
+        // boundary. Drop it, so it adds no space.
+        let html = if html.contains(EMPTY_PARAGRAPH) { html.replace(EMPTY_PARAGRAPH, "") } else { html };
         let unhideable = cloze::cloze_counts(markdown)
             .into_iter()
             .filter(|(number, count)| placed.get(number).copied().unwrap_or(0) < *count)

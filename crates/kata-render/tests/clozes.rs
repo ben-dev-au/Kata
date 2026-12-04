@@ -321,3 +321,30 @@ fn many_www_addresses_in_clozes_are_linear() {
     render(&text);
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
 }
+
+#[test]
+fn a_www_hint_stays_a_hint() {
+    let html = render("{{c1::answer::www.hint.org}}");
+    assert!(html.contains(r#"data-hint="www.hint.org""#), "{html}");
+    assert!(!html.contains("<a ") && !html.contains("::"), "{html}");
+}
+
+#[test]
+fn every_www_answer_links() {
+    for text in ["{{c1::www.}} {{c2::www.b.com}}", "{{c1::www.a.com}}{{c2::www.b.com}}"] {
+        let html = render(text);
+        assert!(html.contains(r#"href="http://www.b.com""#), "{text}: {html}");
+    }
+}
+
+/// A line holding only a marker (`{{c1::` above a block, `}}` below it)
+/// leaves no empty paragraph behind.
+#[test]
+fn a_marker_line_leaves_no_empty_paragraph() {
+    let html = render("{{c1::\n\n- one\n- two\n\n}}");
+    assert!(!html.contains("<p></p>"), "{html}");
+    assert!(
+        html.contains(r#"<li><span class="kata-cloze" data-cloze="1" data-first="">one</span></li>"#),
+        "{html}"
+    );
+}
