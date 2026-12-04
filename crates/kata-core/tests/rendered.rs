@@ -203,3 +203,23 @@ fn a_card_shares_one_highlighting_allowance() {
     assert!(detail.front_html.contains("tok-keyword"));
     assert!(!detail.back_html.contains("tok-"), "the front used the card's allowance: {}", detail.back_html);
 }
+
+/// An edit removes the card's stored render in its own transaction, so the
+/// old HTML is never read as current, even if rendering after the commit
+/// can't store anything.
+#[test]
+fn an_edit_never_leaves_the_old_render_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "old")).unwrap();
+    raw(
+        &path,
+        "CREATE TRIGGER no_insert BEFORE INSERT ON rendered BEGIN SELECT RAISE(ABORT, 'blocked'); END;
+         CREATE TRIGGER no_update BEFORE UPDATE ON rendered BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    );
+    lib.edit_card(id, vec![CardField::Front("new".into())]).unwrap();
+    assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p>new</p>\n");
+    assert_eq!(lib.stale_renders().unwrap(), 1);
+}
