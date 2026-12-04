@@ -342,3 +342,25 @@ fn a_card_gone_stale_mid_catch_up_still_renders() {
     while lib.rerender(64).unwrap() > 0 {}
     assert_eq!(lib.stale_renders().unwrap(), 0);
 }
+
+/// A catch-up ends, leaving only cards that can't render, even when a whole
+/// batch stores nothing.
+#[test]
+fn a_catch_up_ends_past_cards_that_wont_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..100).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    // The first whole batch, by id, can't be decoded.
+    let bad: Vec<String> = ids[..64].iter().map(|id| format!("X'{}'", id.as_uuid().simple())).collect();
+    raw(&path, &format!("UPDATE cards SET choices = 'not json' WHERE id IN ({});", bad.join(",")));
+    let mut calls = 0;
+    while lib.rerender(64).unwrap() > 0 {
+        calls += 1;
+        assert!(calls < 20, "the catch-up never ends");
+    }
+    assert_eq!(lib.stale_renders().unwrap(), 64);
+}

@@ -153,21 +153,35 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     // the review budget, so it is not used.
     conn.pragma_update(None, "synchronous", "FULL")?;
     if found < SCHEMA_VERSION {
-        // Bring the file up a version at a time. A version 1 file gains the
-        // rendered table empty; its cards render on read until re-rendered.
-        // Take the write lock first and read the version again: another
-        // program opening the file at the same moment may have upgraded it.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let found: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if found < 1 {
-            tx.execute_batch(V1)?;
-        }
-        if found < 2 {
-            tx.execute_batch(V2)?;
-        }
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
+        upgrade(conn)?;
     }
+    Ok(())
+}
+
+/// Bring the file up a version at a time. A version 1 file gains the
+/// rendered table empty; its cards render on read until re-rendered. Take
+/// the write lock first and read the version again: another program opening
+/// the file at the same moment may have upgraded it, perhaps further than
+/// this build knows.
+fn upgrade(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found > SCHEMA_VERSION {
+        // A newer Kata upgraded it meanwhile; dropping the transaction
+        // leaves the file untouched.
+        return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
+    }
+    if found == SCHEMA_VERSION {
+        return Ok(());
+    }
+    if found < 1 {
+        tx.execute_batch(V1)?;
+    }
+    if found < 2 {
+        tx.execute_batch(V2)?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -184,5 +198,20 @@ mod tests {
         prepare(&mut conn).unwrap();
         let level: u32 = conn.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
         assert_eq!(level, 2, "2 is FULL");
+    }
+
+    /// Another program may upgrade the file between the version check and
+    /// the write lock. If that program is a newer Kata, refuse the file and
+    /// leave its version alone.
+    #[test]
+    fn a_file_upgraded_by_a_newer_kata_meanwhile_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("library.kata")).unwrap();
+        prepare(&mut conn).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+        let refused = upgrade(&mut conn);
+        assert!(matches!(refused, Err(CoreError::NewerSchema { .. })), "{refused:?}");
+        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION + 1);
     }
 }

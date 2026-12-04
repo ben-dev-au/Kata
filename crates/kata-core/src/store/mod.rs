@@ -56,6 +56,8 @@ pub struct Library {
     /// previous batch took. In memory only, so a new session starts again
     /// from the first card.
     render_from: Option<uuid::Uuid>,
+    /// Whether the current pass of idle rendering has stored anything.
+    render_progressed: bool,
 }
 
 impl Library {
@@ -96,6 +98,7 @@ impl Library {
             scheduler: Scheduler::new(DEFAULT_RETENTION)?,
             renderer: kata_render::Renderer::new(),
             render_from: None,
+            render_progressed: false,
         })
     }
 
@@ -418,10 +421,12 @@ impl Library {
         render::stale_count(&self.conn)
     }
 
-    /// Re-render up to `limit` stale cards and return how many were stored.
+    /// Re-render up to `limit` stale cards and return how many it looked at.
     /// Call it in small batches when the app is idle, at launch and after an
-    /// import or sync, until it returns 0. Progress is saved batch by batch,
-    /// so a quit part-way resumes where it stopped.
+    /// import or sync, until it returns 0: nothing left that it can render.
+    /// A card that can't be rendered (damaged, or from a newer Kata) stays
+    /// stale and reads on the fly. Progress is saved batch by batch, so a
+    /// quit part-way resumes where it stopped.
     ///
     /// # Errors
     /// Database or decoding errors.
@@ -431,10 +436,18 @@ impl Library {
         // once, to catch any card that went stale behind the batches.
         let mut ids = render::stale_ids(&self.conn, self.render_from, limit)?;
         if ids.is_empty() && self.render_from.take().is_some() {
+            // End of a pass. Another pass is worth it only if this one
+            // stored something: a card it couldn't store won't store now.
+            if !std::mem::take(&mut self.render_progressed) {
+                return Ok(0);
+            }
             ids = render::stale_ids(&self.conn, None, limit)?;
         }
         self.render_from = ids.last().copied();
-        render::fill(&mut self.conn, &self.renderer, ids)
+        if render::fill(&mut self.conn, &self.renderer, ids.iter().copied())? > 0 {
+            self.render_progressed = true;
+        }
+        Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
     }
 
     // ---------- internals ----------

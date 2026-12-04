@@ -154,16 +154,14 @@ fn render_batch(conn: &Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<
     let mut done = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(card) = read(conn, id)? else { continue };
-        let choices = list_from_json(&card.choices)?;
+        // A card that won't decode (damaged, or from a newer Kata) can't be
+        // rendered here; leave it stale and render the rest of the batch.
+        let (Ok(kind), Ok(choices)) = (kind_from_text(&card.kind), list_from_json(&card.choices)) else {
+            continue;
+        };
         let html = render(
             renderer,
-            &CardText {
-                kind: kind_from_text(&card.kind)?,
-                front: &card.front,
-                back: &card.back,
-                extra: &card.extra,
-                choices: &choices,
-            },
+            &CardText { kind, front: &card.front, back: &card.back, extra: &card.extra, choices: &choices },
         );
         done.push((card, html));
     }
@@ -176,8 +174,7 @@ fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml)]) -> Result<u
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut stored = 0;
     for (card, html) in rendered {
-        if unchanged(&tx, card)? {
-            store(&tx, card.id, html)?;
+        if unchanged(&tx, card)? && store(&tx, card.id, html)? {
             stored += 1;
         }
     }
@@ -213,45 +210,63 @@ fn unchanged(conn: &Connection, card: &Read) -> Result<bool> {
         .exists(params![card.id, card.kind, card.front, card.back, card.extra, card.choices])?)
 }
 
-fn store(conn: &Connection, id: Uuid, html: &CardHtml) -> Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO rendered (card, version, front, back, extra, choices, unhideable)
+/// Store a card's HTML unless a newer Kata has stored its own; return
+/// whether it was stored.
+fn store(conn: &Connection, id: Uuid, html: &CardHtml) -> Result<bool> {
+    let written = conn
+        .prepare_cached(
+            "INSERT INTO rendered (card, version, front, back, extra, choices, unhideable)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (card) DO UPDATE SET
            version = excluded.version, front = excluded.front, back = excluded.back,
-           extra = excluded.extra, choices = excluded.choices, unhideable = excluded.unhideable",
-    )?
-    .execute(params![
-        id,
-        RENDER_VERSION,
-        html.front,
-        html.back,
-        html.extra,
-        serde_json::to_string(&html.choices)?,
-        serde_json::to_string(&html.unhideable)?,
-    ])?;
-    Ok(())
+           extra = excluded.extra, choices = excluded.choices, unhideable = excluded.unhideable
+         WHERE excluded.version >= rendered.version",
+        )?
+        .execute(params![
+            id,
+            RENDER_VERSION,
+            html.front,
+            html.back,
+            html.extra,
+            serde_json::to_string(&html.choices)?,
+            serde_json::to_string(&html.unhideable)?,
+        ])?;
+    Ok(written > 0)
 }
 
 /// SQL for live cards with no stored render, or one from an older renderer.
 /// A newer render is left alone: an older build reads that card on the fly
 /// rather than storing older HTML over it.
-const STALE: &str = "FROM cards c LEFT JOIN rendered r ON r.card = c.id
-     WHERE c.live = 1 AND (r.card IS NULL OR r.version < ?1)";
+macro_rules! stale {
+    () => {
+        "FROM cards c LEFT JOIN rendered r ON r.card = c.id
+         WHERE c.live = 1 AND (r.card IS NULL OR r.version < ?1)"
+    };
+}
+
+const STALE_COUNT: &str = concat!("SELECT COUNT(*) ", stale!());
+
+/// Stale cards in id order after a bookmark (`after_bookmark`).
+const STALE_IDS: &str = concat!("SELECT c.id ", stale!(), " AND c.id > ?2 ORDER BY c.id LIMIT ?3");
+
+/// The bookmark as the value `STALE_IDS` compares ids with. Ids are 16-byte
+/// blobs, and an empty blob sorts before every one, so no bookmark means
+/// from the start. A plain comparison lets SQLite seek straight to it.
+fn after_bookmark(after: Option<Uuid>) -> Vec<u8> {
+    after.map_or_else(Vec::new, |id| id.as_bytes().to_vec())
+}
 
 /// Count live cards whose stored render is missing or from an older version.
 pub(crate) fn stale_count(conn: &Connection) -> Result<u32> {
-    Ok(conn
-        .prepare_cached(&format!("SELECT COUNT(*) {STALE}"))?
-        .query_row(params![RENDER_VERSION], |r| r.get(0))?)
+    Ok(conn.prepare_cached(STALE_COUNT)?.query_row(params![RENDER_VERSION], |r| r.get(0))?)
 }
 
 /// Up to `limit` live cards with a missing or stale render, in id order,
 /// after `after` when given.
 pub(crate) fn stale_ids(conn: &Connection, after: Option<Uuid>, limit: u32) -> Result<Vec<Uuid>> {
     Ok(conn
-        .prepare_cached(&format!("SELECT c.id {STALE} AND (?2 IS NULL OR c.id > ?2) ORDER BY c.id LIMIT ?3"))?
-        .query_map(params![RENDER_VERSION, after, limit], |r| r.get(0))?
+        .prepare_cached(STALE_IDS)?
+        .query_map(params![RENDER_VERSION, after_bookmark(after), limit], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -275,5 +290,59 @@ mod tests {
         // Unchanged, it is stored.
         let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
         assert_eq!(store_batch(&mut conn, &rendered).unwrap(), 1);
+    }
+
+    fn library_with(cards: &[(u128, &str)]) -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        super::super::schema::prepare(&mut conn).unwrap();
+        for &(n, choices) in cards {
+            conn.execute(
+                "INSERT INTO cards (id, kind, front, choices, live) VALUES (?1, 'basic', 'x', ?2, 1)",
+                params![Uuid::from_u128(n), choices],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    /// An older build racing a newer one never stores its HTML over the
+    /// newer build's.
+    #[test]
+    fn a_newer_render_is_never_overwritten() {
+        let mut conn = library_with(&[(1, "[]")]);
+        let id = Uuid::from_u128(1);
+        let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
+        conn.execute(
+            "INSERT INTO rendered (card, version, front, back, extra, choices, unhideable)
+             VALUES (?1, ?2, 'newer', '', '', '[]', '[]')",
+            params![id, RENDER_VERSION + 1],
+        )
+        .unwrap();
+        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), 0);
+        let front: String = conn.query_row("SELECT front FROM rendered", [], |r| r.get(0)).unwrap();
+        assert_eq!(front, "newer");
+    }
+
+    /// One card that won't decode doesn't stop the others in its batch.
+    #[test]
+    fn a_card_that_wont_decode_is_skipped() {
+        let mut conn = library_with(&[(1, "[]"), (2, "not json"), (3, "[]")]);
+        let ids = [1, 2, 3].map(Uuid::from_u128);
+        assert_eq!(fill(&mut conn, &Renderer::new(), ids).unwrap(), 2);
+    }
+
+    /// From a bookmark, the catch-up query jumps to it rather than scanning
+    /// every card before it.
+    #[test]
+    fn catching_up_seeks_to_the_bookmark() {
+        let conn = library_with(&[]);
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {STALE_IDS}"))
+            .unwrap()
+            .query_map(params![RENDER_VERSION, after_bookmark(Some(Uuid::from_u128(1))), 64], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|step| step.contains("SEARCH c") && step.contains("id>?")), "{plan:?}");
     }
 }
