@@ -5,6 +5,7 @@
 //! the renderer version, so it is never shared or compared between devices.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU16;
 
 use kata_render::{RENDER_VERSION, Renderer};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -23,7 +24,7 @@ pub(crate) struct CardHtml {
     pub extra: String,
     pub choices: Vec<String>,
     /// Cloze numbers on the front that sit where they can't be hidden.
-    pub unhideable: Vec<u16>,
+    pub unhideable: Vec<NonZeroU16>,
 }
 
 /// A card's stored fields, as the renderer needs them.
@@ -46,7 +47,7 @@ pub(crate) fn render(renderer: &Renderer, card: &CardText<'_>) -> CardHtml {
         back: fields.render(card.back, false),
         extra: fields.render(card.extra, false),
         choices: card.choices.iter().map(|c| fields.render(c, false)).collect(),
-        unhideable: front.unhideable.into_iter().map(std::num::NonZero::get).collect(),
+        unhideable: front.unhideable.into_iter().collect(),
     }
 }
 

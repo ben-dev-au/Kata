@@ -73,7 +73,7 @@ fn cloze_card_html_marks_clozes() {
     assert!(
         detail.front_html.contains(r#"<span class="kata-cloze" data-cloze="1" data-first="">sun</span>"#)
     );
-    assert_eq!(detail.unhideable_clozes, Vec::<u16>::new());
+    assert_eq!(detail.unhideable_clozes, []);
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn clozes_that_cannot_be_hidden_are_listed() {
     let deck = lib.create_deck("D", None).unwrap();
     let id = lib.add_card(deck, card(CardKind::Cloze, "![{{c2::cat}}](cat.png) {{c1::dog}}")).unwrap();
     let detail = lib.card(id).unwrap().unwrap();
-    assert_eq!(detail.unhideable_clozes, [2]);
+    assert_eq!(detail.unhideable_clozes, [std::num::NonZeroU16::new(2).unwrap()]);
 }
 
 #[test]

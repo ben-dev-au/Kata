@@ -2,6 +2,7 @@
 //! Read models.
 
 use std::fmt::Write as _;
+use std::num::NonZeroU16;
 
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, params, params_from_iter};
@@ -11,7 +12,7 @@ use uuid::Uuid;
 use super::Library;
 use super::apply::DECK_IS_LIVE;
 use super::codec::{kind_from_text, list_from_json};
-use super::render::{self, CardText};
+use super::render::{self, CardHtml, CardText};
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::CardKind;
@@ -37,7 +38,7 @@ pub struct CardDetail {
     /// Cloze numbers on the front that sit where they can't be hidden (an
     /// image's alt text, a link address). Their prompts still exist; the
     /// editor warns about them.
-    pub unhideable_clozes: Vec<u16>,
+    pub unhideable_clozes: Vec<NonZeroU16>,
     /// Active prompts in card order: front, back, then clozes by number.
     pub prompts: Vec<(PromptKey, PromptSchedule)>,
 }
@@ -101,6 +102,26 @@ pub struct CardRow {
 const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
 
 impl Library {
+    /// Decode a card's stored kind and choices, and return them with its
+    /// HTML (cached, or rendered on the fly). The text is front, back, extra.
+    fn decode_with_html(
+        &self,
+        id: Uuid,
+        kind: &str,
+        choices: &str,
+        [front, back, extra]: [&str; 3],
+    ) -> Result<(CardKind, Vec<String>, CardHtml)> {
+        let kind = kind_from_text(kind)?;
+        let choices = list_from_json(choices)?;
+        let html = render::load(
+            &self.conn,
+            &self.renderer,
+            id,
+            &CardText { kind, front, back, extra, choices: &choices },
+        )?;
+        Ok((kind, choices, html))
+    }
+
     /// A live, complete card. A card whose creating event hasn't arrived yet
     /// (only a later edit has) is not complete.
     ///
@@ -139,14 +160,8 @@ impl Library {
             let (key, schedule) = row?;
             prompts.push((parse_key(&key)?, schedule));
         }
-        let kind = kind_from_text(&kind)?;
-        let choices = list_from_json(&choices)?;
-        let html = render::load(
-            &self.conn,
-            &self.renderer,
-            id.as_uuid(),
-            &CardText { kind, front: &front, back: &back, extra: &extra, choices: &choices },
-        )?;
+        let (kind, choices, html) =
+            self.decode_with_html(id.as_uuid(), &kind, &choices, [&front, &back, &extra])?;
         Ok(Some(CardDetail {
             id,
             deck: DeckId::from_uuid(deck),
@@ -255,14 +270,7 @@ impl Library {
                 ))
             })?;
         let (deck, kind, front, back, extra, choices) = row;
-        let kind = kind_from_text(&kind)?;
-        let choices = list_from_json(&choices)?;
-        let html = render::load(
-            &self.conn,
-            &self.renderer,
-            card,
-            &CardText { kind, front: &front, back: &back, extra: &extra, choices: &choices },
-        )?;
+        let (kind, choices, html) = self.decode_with_html(card, &kind, &choices, [&front, &back, &extra])?;
         Ok(Some(PromptView {
             prompt: PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? },
             deck: DeckId::from_uuid(deck),
