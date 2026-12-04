@@ -93,7 +93,8 @@ pub fn assert_safe(html: &str) {
                 // Browsers ignore tabs and newlines and read `\\` as `/`.
                 let path: String =
                     value.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-                let ok = matches!(scheme(&value).as_deref(), None | Some("https"))
+                let ok = !value.chars().any(char::is_control)
+                    && matches!(scheme(&value).as_deref(), None | Some("https"))
                     && !path.replace('\\', "/").starts_with("//");
                 assert!(ok, "src {value:?} in {html}");
             }
@@ -103,7 +104,8 @@ pub fn assert_safe(html: &str) {
 
 /// A URL's scheme, read the way a browser reads it.
 fn scheme(url: &str) -> Option<String> {
-    let cleaned: String = url.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let cleaned: String =
+        url.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
     let (scheme, _) = cleaned.split_once(':')?;
     let mut chars = scheme.chars();
     let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -121,6 +123,8 @@ fn the_checker_catches_what_it_should() {
         r#"<img src="http://x/y.png">"#,
         r#"<img src="/&#9;/x/y.png">"#,
         r#"<img src="\\x/y.png">"#,
+        "<img src=\"&#1;http://x/y.png\">",
+        "<img src=\"&#x1f;//x/y.png\">",
         r#"<img src="//x/y.png">"#,
         r#"<p style="x">a</p>"#,
         r#"<a id="config">a</a>"#,

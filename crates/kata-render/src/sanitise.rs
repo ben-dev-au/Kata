@@ -154,6 +154,9 @@ impl Sanitiser {
 /// In-page links follow the id prefix.
 fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
     match (element, attribute) {
+        // Browsers strip and skip control characters in URLs, so an address
+        // holding one can't be judged by its text. Drop it.
+        ("img", "src") if value.chars().any(char::is_control) => None,
         ("img", "src") => match scheme(value) {
             Some(scheme) if scheme != "https" => None,
             _ if network_path(value) => None,
@@ -167,18 +170,25 @@ fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, 
     }
 }
 
+/// Read a URL as the URL standard does: strip leading and trailing control
+/// characters and spaces, and skip tabs and newlines inside.
+fn as_read(url: &str) -> String {
+    url.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect()
+}
+
 /// Whether a URL with no scheme names another host (`//host/x`), read the
 /// way a browser reads it: leading spaces trimmed, tabs and newlines ignored,
 /// and `\\` taken as `/`.
 fn network_path(url: &str) -> bool {
-    let mut slashes = url.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r'));
+    let url = as_read(url);
+    let mut slashes = url.chars();
     matches!((slashes.next(), slashes.next()), (Some('/' | '\\'), Some('/' | '\\')))
 }
 
 /// The URL's scheme, lowercased, read the way a browser reads it: leading
 /// spaces trimmed and tabs or newlines ignored.
 fn scheme(url: &str) -> Option<String> {
-    let cleaned: String = url.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let cleaned = as_read(url);
     let (scheme, _) = cleaned.split_once(':')?;
     let mut chars = scheme.chars();
     let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())

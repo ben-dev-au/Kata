@@ -113,6 +113,10 @@ fn network_path_image_addresses_are_dropped() {
         r"\\evil.com/x.png",
         "/\n/evil.com/x.png",
         "\t//evil.com/x.png",
+        "&#1;http://evil.com/x.png",
+        "&#x1f;//evil.com/x.png",
+        "&#x7f;//evil.com/x.png",
+        "http://evil.com/x.png&#1;",
     ] {
         let html = Renderer::new().render(&format!(r#"<img src="{src}">"#), false);
         assert!(!html.contains("src="), "{src:?}: {html}");
