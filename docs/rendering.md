@@ -7,7 +7,7 @@ How the `kata-render` crate turns a card field into safe HTML, and what the fron
 One call, `Renderer::render_field(text, clozes)` (or the same on `Renderer::card()` for each field of one card), runs five steps:
 
 1. **Mark clozes** (`cloze.rs`, only when `clozes` is on). Each `{{cN::answer::hint}}` becomes marker characters. Any marker character already in the text, typed or written as an HTML entity, becomes U+FFFD first, so a card can't forge one.
-2. **Markdown** (`markdown.rs`, comrak). GitHub-style Markdown: tables, strikethrough, task lists, autolinks, footnotes, maths. Maths becomes one marked form (`math.rs`). Link and image addresses lose any cloze markers.
+2. **Markdown** (`markdown.rs`, comrak). GitHub-style Markdown: tables, strikethrough, task lists, autolinks, footnotes, maths. Maths becomes one marked form (`math.rs`). Link and image addresses lose any cloze markers. Bare addresses are linked after parsing (`autolink.rs`), one word at a time by comrak's own rule, with words split at spaces, `<` and cloze markers, so a link never crosses a cloze.
 3. **Highlight code** (`highlight.rs`, syntect with the two-face grammars), inside step 2. The apps use syntect's Oniguruma engine; the web demo can't build it (it's C) and uses the pure-Rust engine, 2 to 4 times slower. Both give the same HTML: `check.sh` runs the render tests on each, golden fingerprint included.
 4. **Sanitise** (`sanitise.rs`, ammonia). Everything the card contains passes an explicit allowlist.
 5. **Cloze spans** (`segment.rs`). The markers become `kata-cloze` spans. This step only adds spans it builds itself and removes marker characters.
@@ -29,7 +29,7 @@ Each run of answer text sits in its own span:
 - **`data-hint`:** the hint, on the first span, when the cloze has one. It is plain text.
 - **One cloze can be several spans,** when it crosses paragraphs, list items or code tokens. Hide them all.
 - **Inside code, line breaks and indentation are hidden too,** so a blank doesn't show the answer's shape.
-- **A web address ends where a cloze starts.** `{{c1::https://x.example}}` links the address and wraps the link whole; `https://x.example/{{c1::path}}` links `https://x.example/` and hides `path`.
+- **A web address ends where a cloze starts or ends.** `{{c1::https://x.example}}` links the address and wraps the link whole; `https://x.example/{{c1::path}}` links `https://x.example/` and hides `path`. Formatting and punctuation around an address in a cloze work as outside one: `{{c1::**www.a.com**}}` is a bold link.
 - **Inline elements are wrapped whole.** An image, link, checkbox, bold word or code token that sits wholly inside a cloze is inside its span, so its address, alt text or tick hides with it.
 - **Wrappers nest around maths.** A cloze inside a formula wraps the whole formula. Two clozes in one formula give two nested wrappers; hiding either hides the formula. Around display maths (a `div`) the wrapper is a `div` too, so select on the class, `.kata-cloze`, never on `span`.
 - **An empty answer** still gets an empty first span, to mark its place.
@@ -39,6 +39,7 @@ Each run of answer text sits in its own span:
 - A new opener abandons an earlier unclosed one. An unclosed cloze stays as text.
 - Numbers run from 1 to 65535.
 - The hint starts at the last `::`, in prose only. In code and maths, `::` is part of the answer.
+- A hint is plain text. If Markdown formats any of it (`{{c1::answer::*hint*}}`), it isn't taken as a hint: the `::` and the text stay in the answer. Addresses in a hint are not linked, so they don't break it.
 
 **Clozes that can't be hidden.** A cloze inside an image's alt text, a link address, a comment or a `<style>` block can't become a span. Its prompt still exists, because prompts come from the text alone and never change with the renderer. `Rendered::unhideable` lists these numbers, and `CardDetail::unhideable_clozes` carries them to the editor, which warns.
 

@@ -126,3 +126,14 @@ fn www_answers_without_spaces_are_fast() {
     let html = timed(&text);
     assert_eq!(html.matches("<a ").count(), 4_000, "every address links");
 }
+
+/// Every address is its own small parse, so a field of thousands stays fast.
+#[test]
+fn many_addresses_are_fast() {
+    let mut text = String::new();
+    for i in 0..16_000 {
+        let _ = write!(text, "www.a{i}.com x@y{i}.org ");
+    }
+    let html = timed(&text);
+    assert_eq!(html.matches("<a ").count(), 32_000);
+}

@@ -348,3 +348,31 @@ fn a_marker_line_leaves_no_empty_paragraph() {
         "{html}"
     );
 }
+
+/// A plain-text hint holding an address stays a hint: addresses in a hint
+/// are not linked.
+#[test]
+fn hints_with_addresses_stay_hints() {
+    for (text, hint) in [
+        ("{{c1::answer::(www.hint.org)}}", "(www.hint.org)"),
+        ("{{c1::answer:: www.hint.org}}", " www.hint.org"),
+        ("{{c1::answer::https://hint.org}}", "https://hint.org"),
+    ] {
+        let html = render(text);
+        assert!(html.contains(&format!(r#"data-hint="{hint}""#)), "{text}: {html}");
+        assert!(!html.contains("<a ") && !html.contains("::"), "{text}: {html}");
+    }
+}
+
+/// Links never cross a cloze marker, so formatting and punctuation around
+/// an address in a cloze behave as they do outside one.
+#[test]
+fn links_in_clozes_keep_their_surroundings() {
+    let html = render("{{c1::**www.a.com**}}");
+    assert!(html.contains(r#"<strong><a href="http://www.a.com""#), "{html}");
+    assert!(!html.contains("**"), "{html}");
+    let html = render("{{c1::(www.a.com)}}");
+    assert!(html.contains(r#"href="http://www.a.com" "#) && html.contains(">)</span>"), "{html}");
+    let html = render("see {{c1::https://x.example/a}}, then");
+    assert!(html.contains(r#"href="https://x.example/a""#), "{html}");
+}
