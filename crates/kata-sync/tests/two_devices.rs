@@ -3,12 +3,15 @@
 
 mod sim;
 
+use std::io::ErrorKind;
+
 use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, Event};
 use kata_core::ids::{DeviceId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
+use kata_sync::folder::Folder;
 use kata_sync::format::{self, Range};
 use kata_sync::{FolderTransport, SyncError, SyncReport, Transport};
 use sim::{Faults, Sim, SimFolder, conflict_name};
@@ -137,7 +140,8 @@ fn duplicates_and_conflict_copies_change_nothing() {
         }
     }
     let part = Range { writer: a.lib.device(), first: 2, last: 3 };
-    sim.put(&format::segment_path(&part), &format::encode_segment(&part, &events[1..3]));
+    let bytes = format::encode_segment(&part, &events[1..3]);
+    sim.put(&format::segment_path(&part, bytes.len() as u64), &bytes);
     settle(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
     assert_eq!(b.lib.events_since(&VersionVector::default()).unwrap(), events);
@@ -182,11 +186,13 @@ fn junk_files_are_ignored() {
     forged[0].id.device = stranger;
     let range = Range { writer: stranger, first: forged[0].id.seq, last: forged[0].id.seq };
     let writer = uuid::Uuid::new_v4();
+    let forged_bytes = format::encode_segment(&range, &forged);
+    let huge = 65 * 1024 * 1024;
     let junk: Vec<(String, Vec<u8>)> = vec![
-        (format::segment_path(&range), format::encode_segment(&range, &forged)),
-        ("log/not-a-writer/1-1.jsonl".into(), b"x".to_vec()),
-        (format!("log/{writer}/1-1.jsonl"), b"{\"kata_sync\":1}\n".to_vec()),
-        (format!("log/{writer}/2-2.jsonl"), vec![b'x'; 65 * 1024 * 1024]),
+        (format::segment_path(&range, forged_bytes.len() as u64), forged_bytes),
+        ("log/not-a-writer/1-1-1.jsonl".into(), b"x".to_vec()),
+        (format!("log/{writer}/1-1-16.jsonl"), b"{\"kata_sync\":1}\n".to_vec()),
+        (format!("log/{writer}/2-2-{huge}.jsonl"), vec![b'x'; huge]),
         (format!("archive/{writer}.jsonl"), b"no cover\n".to_vec()),
         (format!("archive/{}.cover.json", uuid::Uuid::new_v4()), b"{}\n".to_vec()),
         ("notes.txt".into(), b"hello".to_vec()),
@@ -201,4 +207,119 @@ fn junk_files_are_ignored() {
         assert!(paths.contains(path), "{path} was deleted");
     }
     assert!(b.lib.events_since(&VersionVector::default()).unwrap().iter().all(|e| e.id.device != stranger));
+}
+
+/// A file under one of Kata's names that stays damaged (emptied, or cut
+/// short) never stops its events reaching other devices: a device that
+/// holds them publishes them again.
+#[test]
+fn a_damaged_file_is_published_again() {
+    for keep in [0, 40] {
+        let sim = Sim::new(9, Faults::NONE);
+        let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+        a.add(3);
+        a.round();
+        let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+        let bytes = a.sync.folder().read(&path, u64::MAX).unwrap();
+        sim.damage(&path, &bytes[..keep]);
+        settle(&sim, &mut [&mut a, &mut b]);
+        same(&a, &b);
+    }
+}
+
+/// An entry that can't be listed or read, or that only looks like Kata's,
+/// never stops a round: it is skipped, and everything else syncs both ways.
+#[test]
+fn one_bad_entry_never_stops_a_round() {
+    let sim = Sim::new(10, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(1);
+    let unreadable = format!("log/{}/1-1-500.jsonl", uuid::Uuid::new_v4());
+    sim.put(&unreadable, &[b'x'; 500]);
+    sim.fail(&unreadable, ErrorKind::PermissionDenied);
+    let not_a_folder = format!("log/{}", uuid::Uuid::new_v4());
+    sim.put(&format!("{not_a_folder}/1-1-500.jsonl"), &[b'x'; 500]);
+    sim.fail(&not_a_folder, ErrorKind::NotADirectory);
+    // More events than any file could hold, under a writer the library knows.
+    sim.put(&format!("log/{}/1-{}-0.jsonl", a.lib.device(), i64::MAX), b"");
+    // A file from a newer Kata, in a folder of this format.
+    let newer = uuid::Uuid::new_v4();
+    let header =
+        format!("{{\"kind\":\"segment\",\"kata_sync\":2,\"writer\":\"{newer}\",\"first\":1,\"last\":1}}\n");
+    let padded = format!("{header}{}\n", "x".repeat(100));
+    sim.put(&format!("log/{newer}/1-1-{}.jsonl", padded.len()), padded.as_bytes());
+    settle(&sim, &mut [&mut a, &mut b]);
+    same(&a, &b);
+    b.add(1);
+    settle(&sim, &mut [&mut a, &mut b]);
+    same(&a, &b);
+}
+
+/// A `format.json` that stays unreadable is reported, so the app can say
+/// why nothing is published, instead of skipping it quietly for ever.
+#[test]
+fn a_damaged_format_file_is_reported() {
+    let sim = Sim::new(11, Faults::NONE);
+    sim.put("format.json", b"{\"format\":1");
+    let mut a = Device::new(&sim);
+    sim.step();
+    let mut last = None;
+    for _ in 0..5 {
+        last = Some(a.sync.sync(&mut a.lib));
+    }
+    assert!(matches!(last, Some(Err(SyncError::Damaged(ref path))) if path == "format.json"), "{last:?}");
+}
+
+/// While an archive's cover is still downloading, a device holds back from
+/// publishing: it can't tell which events the archive holds, and publishing
+/// them all again would undo compaction.
+#[test]
+fn a_cover_still_downloading_holds_back_publishing() {
+    let sim = Sim::new(12, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(3);
+    settle(&sim, &mut [&mut a, &mut b]);
+    // Compact by hand: one archive for the segments, then the segments go.
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let range = Range { writer: a.lib.device(), first: 1, last: events.len() as u64 };
+    let (archive, cover) = format::encode_archive(uuid::Uuid::new_v4(), vec![range], &events);
+    sim.stick(&format::cover_path(cover.id));
+    sim.put(&format::archive_path(cover.id), &archive);
+    sim.put(&format::cover_path(cover.id), &format::encode_cover(&cover));
+    for path in sim.paths().into_iter().filter(|p| p.starts_with("log/")) {
+        a.sync.folder().remove(&path).unwrap();
+    }
+    sim.step();
+    for _ in 0..2 {
+        for d in [&mut a, &mut b] {
+            let report = d.round();
+            assert_eq!(report.published, 0, "{report:?}");
+            assert!(report.waiting > 0, "{report:?}");
+        }
+        sim.step();
+    }
+}
+
+/// Folders that misbehave in every way at once still bring three devices
+/// into step once they calm down.
+#[test]
+fn rough_folders_converge() {
+    for seed in 0..20 {
+        let sim = Sim::new(seed, Faults::ROUGH);
+        let mut devices = [Device::new(&sim), Device::new(&sim), Device::new(&sim)];
+        for turn in 0..6 {
+            let d = &mut devices[turn % 3];
+            let ids = d.add(2);
+            d.lib.edit_card(ids[0], vec![CardField::Back(format!("Turn {turn}"))]).unwrap();
+            for d in &mut devices {
+                d.round();
+            }
+            sim.step();
+        }
+        sim.calm();
+        let [x, y, z] = &mut devices;
+        settle(&sim, &mut [x, y, z]);
+        same(x, y);
+        same(y, z);
+    }
 }

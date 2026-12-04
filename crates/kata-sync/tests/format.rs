@@ -8,7 +8,7 @@ use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
 use kata_sync::format::{
     self, Cover, FORMAT, FormatError, Range, decode_archive, decode_cover, decode_format, decode_segment,
-    encode_archive, encode_format, encode_segment, parse_archive_name, parse_segment_name,
+    encode_archive, encode_cover, encode_format, encode_segment, parse_archive_name, parse_segment_name,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -43,10 +43,56 @@ fn segment_round_trip() {
     let range = whole(&lib, &events);
     let bytes = encode_segment(&range, &events);
     assert_eq!(decode_segment(&range, &bytes).unwrap(), events);
-    let n = events.len();
+    let (n, len) = (events.len(), bytes.len() as u64);
     let writer = lib.device().to_string();
-    assert_eq!(format::segment_path(&range), format!("log/{writer}/1-{n}.jsonl"));
-    assert_eq!(parse_segment_name(&writer, &format!("1-{n}.jsonl")), Some(range));
+    assert_eq!(format::segment_path(&range, len), format!("log/{writer}/1-{n}-{len}.jsonl"));
+    assert_eq!(parse_segment_name(&writer, &format!("1-{n}-{len}.jsonl")), Some((range, len)));
+}
+
+/// A name's numbers fit what the core stores: sequence numbers up to
+/// `i64::MAX`, so a junk name can never make a round fail.
+#[test]
+fn sequence_numbers_past_the_core_s_limit_are_not_segments() {
+    let writer = Uuid::new_v4().to_string();
+    let max = i64::MAX;
+    assert!(parse_segment_name(&writer, &format!("{max}-{max}-100.jsonl")).is_some());
+    let past = max.cast_unsigned() + 1;
+    assert_eq!(parse_segment_name(&writer, &format!("{past}-{past}-100.jsonl")), None);
+    assert_eq!(parse_segment_name(&writer, "1-18446744073709551615-0.jsonl"), None);
+}
+
+/// A name promising more events than its length could hold is junk, so a
+/// junk name can't claim events the folder lacks.
+#[test]
+fn a_name_promising_too_many_events_is_not_a_segment() {
+    let writer = Uuid::new_v4().to_string();
+    assert!(parse_segment_name(&writer, "1-3-100.jsonl").is_some());
+    assert_eq!(parse_segment_name(&writer, "1-4-100.jsonl"), None);
+    assert_eq!(parse_segment_name(&writer, &format!("1-1-{}.jsonl", 64 * 1024 * 1024 + 1)), None);
+}
+
+/// Version 0 was never written; a file claiming it is junk.
+#[test]
+fn version_zero_is_invalid() {
+    assert!(matches!(decode_format(b"{\"format\":0}"), Err(FormatError::Invalid(_))));
+    let (lib, events) = library(1);
+    let range = whole(&lib, &events);
+    let bytes = String::from_utf8(encode_segment(&range, &events)).unwrap();
+    let zero = bytes.replacen(&format!("\"kata_sync\":{FORMAT}"), "\"kata_sync\":0", 1);
+    assert!(matches!(decode_segment(&range, zero.as_bytes()), Err(FormatError::Invalid(_))));
+}
+
+/// A file of 64 MB of empty lines is refused at its first event line, not
+/// after splitting all of them out (that took 1 GB of memory).
+#[test]
+fn a_flood_of_empty_lines_is_refused_at_once() {
+    let (lib, events) = library(1);
+    let range = Range { writer: lib.device(), first: 1, last: i64::MAX as u64 };
+    let mut bytes = encode_segment(&range, &events[..0]);
+    bytes.resize(64 * 1024 * 1024, b'\n');
+    let start = std::time::Instant::now();
+    assert!(decode_segment(&range, &bytes).is_err());
+    assert!(start.elapsed() < std::time::Duration::from_millis(100), "took {:?}", start.elapsed());
 }
 
 #[test]
@@ -71,10 +117,16 @@ fn truncated_file_is_invalid() {
     let (other, more) = library(2);
     let mut all = events.clone();
     all.extend(more.clone());
-    let cover = Cover { id: Uuid::new_v4(), ranges: vec![whole(&lib, &events), whole(&other, &more)] };
-    let (archive, cover_bytes) = encode_archive(&cover, &all);
+    let (archive, cover) =
+        encode_archive(Uuid::new_v4(), vec![whole(&lib, &events), whole(&other, &more)], &all);
+    let cover_bytes = encode_cover(&cover);
     for end in 0..archive.len() {
-        assert!(decode_archive(&cover, &archive[..end]).is_err(), "an archive cut at byte {end} was taken");
+        // Even with a cover that agrees on the length, the cut shows.
+        let agreeing = Cover { len: end as u64, ..cover.clone() };
+        assert!(
+            decode_archive(&agreeing, &archive[..end]).is_err(),
+            "an archive cut at byte {end} was taken"
+        );
     }
     for end in 0..cover_bytes.len() {
         assert!(decode_cover(&cover_bytes[..end]).is_err(), "a cover cut at byte {end} was taken");
@@ -103,9 +155,8 @@ fn events_from_another_writer_are_invalid() {
     let bytes = encode_segment(&claimed, &theirs);
     assert!(matches!(decode_segment(&claimed, &bytes), Err(FormatError::Invalid(_))));
     // An archive whose cover names one writer's events but holds another's.
-    let cover = Cover { id: Uuid::new_v4(), ranges: vec![whole(&lib, &events)] };
-    let (archive, _) =
-        encode_archive(&Cover { ranges: vec![whole(&other, &theirs)], ..cover.clone() }, &theirs);
+    let (archive, theirs_cover) = encode_archive(Uuid::new_v4(), vec![whole(&other, &theirs)], &theirs);
+    let cover = Cover { ranges: vec![whole(&lib, &events)], ..theirs_cover };
     assert!(decode_archive(&cover, &archive).is_err());
 }
 
@@ -115,10 +166,15 @@ fn archive_round_trip() {
     let (b, theirs) = library(2);
     let mut all = ours.clone();
     all.extend(theirs.clone());
-    let cover = Cover { id: Uuid::new_v4(), ranges: vec![whole(&a, &ours), whole(&b, &theirs)] };
-    let (archive, cover_bytes) = encode_archive(&cover, &all);
-    assert_eq!(decode_cover(&cover_bytes).unwrap(), cover);
+    let (archive, cover) = encode_archive(Uuid::new_v4(), vec![whole(&a, &ours), whole(&b, &theirs)], &all);
+    assert_eq!(cover.len, archive.len() as u64);
+    assert_eq!(decode_cover(&encode_cover(&cover)).unwrap(), cover);
     assert_eq!(decode_archive(&cover, &archive).unwrap(), all);
+    // Cut short by a byte, or a byte longer: not the archive its cover names.
+    assert!(decode_archive(&cover, &archive[..archive.len() - 1]).is_err());
+    let mut longer = archive.clone();
+    longer.extend_from_slice(b"\n");
+    assert!(decode_archive(&cover, &longer).is_err());
     let id = cover.id.to_string();
     assert_eq!(format::archive_path(cover.id), format!("archive/{id}.jsonl"));
     assert_eq!(format::cover_path(cover.id), format!("archive/{id}.cover.json"));
@@ -129,8 +185,7 @@ fn archive_round_trip() {
 #[test]
 fn an_archive_for_another_cover_is_invalid() {
     let (a, ours) = library(2);
-    let cover = Cover { id: Uuid::new_v4(), ranges: vec![whole(&a, &ours)] };
-    let (archive, _) = encode_archive(&cover, &ours);
+    let (archive, cover) = encode_archive(Uuid::new_v4(), vec![whole(&a, &ours)], &ours);
     let other = Cover { id: Uuid::new_v4(), ..cover };
     assert!(decode_archive(&other, &archive).is_err());
 }
@@ -138,15 +193,12 @@ fn an_archive_for_another_cover_is_invalid() {
 #[test]
 fn overlapping_cover_ranges_are_invalid() {
     let (a, ours) = library(3);
-    let cover = Cover {
-        id: Uuid::new_v4(),
-        ranges: vec![
-            Range { writer: a.device(), first: 1, last: 3 },
-            Range { writer: a.device(), first: 3, last: 4 },
-        ],
-    };
-    let (_, cover_bytes) = encode_archive(&cover, &ours);
-    assert!(decode_cover(&cover_bytes).is_err());
+    let ranges = vec![
+        Range { writer: a.device(), first: 1, last: 3 },
+        Range { writer: a.device(), first: 3, last: 4 },
+    ];
+    let (_, cover) = encode_archive(Uuid::new_v4(), ranges, &ours);
+    assert!(decode_cover(&encode_cover(&cover)).is_err());
 }
 
 #[test]
@@ -166,24 +218,28 @@ fn newer_format_is_newer() {
 fn conflict_copy_and_odd_names_are_ignored() {
     let writer = Uuid::new_v4().to_string();
     for file in [
-        "1-5 2.jsonl",
-        "1-5 (1).jsonl",
-        "1-5.jsonl.icloud",
-        "01-5.jsonl",
-        "1-05.jsonl",
-        "5-1.jsonl",
-        "0-3.jsonl",
-        "1-5.JSONL",
-        "1-5",
-        "-5.jsonl",
-        "1-.jsonl",
-        "+1-5.jsonl",
-        "1-99999999999999999999999.jsonl",
+        "1-5-9 2.jsonl",
+        "1-5-9 (1).jsonl",
+        "1-5-9.jsonl.icloud",
+        "01-5-9.jsonl",
+        "1-05-9.jsonl",
+        "1-5-09.jsonl",
+        "5-1-9.jsonl",
+        "0-3-9.jsonl",
+        "1-5-9.JSONL",
+        "1-5-9",
+        "1-5.jsonl",
+        "-5-9.jsonl",
+        "1--9.jsonl",
+        "1-5-.jsonl",
+        "+1-5-9.jsonl",
+        "1-5-9-9.jsonl",
+        "1-99999999999999999999999-9.jsonl",
     ] {
         assert_eq!(parse_segment_name(&writer, file), None, "{file}");
     }
-    assert!(parse_segment_name(&writer.to_uppercase(), "1-5.jsonl").is_none());
-    assert!(parse_segment_name(&writer.replace('-', ""), "1-5.jsonl").is_none());
+    assert!(parse_segment_name(&writer.to_uppercase(), "1-5-9.jsonl").is_none());
+    assert!(parse_segment_name(&writer.replace('-', ""), "1-5-9.jsonl").is_none());
     let id = Uuid::new_v4();
     for file in [format!("{id} 2.jsonl"), format!("{id}.cover 2.json"), format!("{}.jsonl", id.simple())] {
         assert_eq!(parse_archive_name(&file), None, "{file}");
@@ -194,7 +250,7 @@ proptest! {
     #[test]
     fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
         let range = Range { writer: kata_core::ids::DeviceId::from_uuid(Uuid::nil()), first: 1, last: 3 };
-        let cover = Cover { id: Uuid::nil(), ranges: vec![range] };
+        let cover = Cover { id: Uuid::nil(), ranges: vec![range], len: bytes.len() as u64 };
         let _ = decode_segment(&range, &bytes);
         let _ = decode_archive(&cover, &bytes);
         let _ = decode_cover(&bytes);

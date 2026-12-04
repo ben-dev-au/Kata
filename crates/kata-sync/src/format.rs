@@ -21,6 +21,13 @@ pub const FORMAT: u32 = 1;
 /// The most bytes sync reads from any one file in the folder.
 pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 
+/// Fewer bytes than any event line takes, so a name or cover promising more
+/// events than its file's length could hold is junk.
+pub const MIN_EVENT_LINE: u64 = 32;
+
+/// The highest sequence number the core stores.
+const MAX_SEQ: u64 = i64::MAX as u64;
+
 /// Why a file can't be used.
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {
@@ -46,10 +53,11 @@ pub struct Range {
 }
 
 impl Range {
-    /// Whether the numbers make a range: `first` from 1, `last` not before it.
+    /// Whether the numbers make a range: `first` from 1, `last` not before
+    /// it and within the core's sequence numbers.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.first >= 1 && self.last >= self.first
+        self.first >= 1 && self.last >= self.first && self.last <= MAX_SEQ
     }
 
     /// How many events it holds.
@@ -59,19 +67,27 @@ impl Range {
     }
 }
 
-/// What an archive holds: its id and the event ranges in it, in order.
+/// What an archive holds: its id, the event ranges in it, in order, and its
+/// length in bytes.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cover {
     pub id: Uuid,
     pub ranges: Vec<Range>,
+    pub len: u64,
+}
+
+/// Whether `len` bytes could hold `events` events.
+fn could_hold(len: u64, events: u64) -> bool {
+    len <= MAX_FILE && events <= len / MIN_EVENT_LINE
 }
 
 // ---------- names ----------
 
-/// `log/<writer>/<first>-<last>.jsonl`.
+/// `log/<writer>/<first>-<last>-<len>.jsonl`, where `len` is the file's
+/// length in bytes, so a file cut short shows in a listing, unread.
 #[must_use]
-pub fn segment_path(range: &Range) -> String {
-    format!("log/{}/{}-{}.jsonl", range.writer, range.first, range.last)
+pub fn segment_path(range: &Range, len: u64) -> String {
+    format!("log/{}/{}-{}-{len}.jsonl", range.writer, range.first, range.last)
 }
 
 /// `archive/<id>.jsonl`.
@@ -94,15 +110,21 @@ pub fn parse_writer(dir: &str) -> Option<DeviceId> {
     (id.hyphenated().to_string() == dir).then(|| DeviceId::from_uuid(id))
 }
 
-/// The range a segment file in `log/<writer_dir>/` holds, from its name.
-/// Anything but Kata's own spelling (conflict copies such as `1-5 2.jsonl`,
-/// leading zeros, placeholders) is not a segment.
+/// The range a segment file in `log/<writer_dir>/` holds and its length,
+/// from its name. Anything but Kata's own spelling (conflict copies such as
+/// `1-5-900 2.jsonl`, leading zeros, placeholders), or a name promising more
+/// events than its length could hold, is not a segment.
 #[must_use]
-pub fn parse_segment_name(writer_dir: &str, file: &str) -> Option<Range> {
+pub fn parse_segment_name(writer_dir: &str, file: &str) -> Option<(Range, u64)> {
     let writer = parse_writer(writer_dir)?;
-    let (first, last) = file.strip_suffix(".jsonl")?.split_once('-')?;
+    let mut numbers = file.strip_suffix(".jsonl")?.split('-');
+    let (first, last, len) = (numbers.next()?, numbers.next()?, numbers.next()?);
+    if numbers.next().is_some() {
+        return None;
+    }
     let range = Range { writer, first: number(first)?, last: number(last)? };
-    range.is_valid().then_some(range)
+    let len = number(len)?;
+    (range.is_valid() && could_hold(len, range.count())).then_some((range, len))
 }
 
 /// An archive file's id, and whether it is the cover (`<id>.cover.json`) or
@@ -136,7 +158,7 @@ struct FormatFile {
 enum Header {
     Segment { kata_sync: u32, writer: DeviceId, first: u64, last: u64 },
     Archive { kata_sync: u32, id: Uuid },
-    Cover { kata_sync: u32, id: Uuid, ranges: Vec<Range> },
+    Cover { kata_sync: u32, id: Uuid, len: u64, ranges: Vec<Range> },
 }
 
 /// The version a header or format file claims, read loosely so a newer
@@ -146,6 +168,7 @@ fn version(line: &str, field: &str) -> Result<u32, FormatError> {
     let version =
         value.get(field).and_then(serde_json::Value::as_u64).ok_or_else(|| invalid("no version"))?;
     match u32::try_from(version) {
+        Ok(0) => Err(invalid("version 0")),
         Ok(v) if v <= FORMAT => Ok(v),
         Ok(v) => Err(FormatError::Newer(v)),
         Err(_) => Err(FormatError::Newer(u32::MAX)),
@@ -156,15 +179,26 @@ fn strict<T: DeserializeOwned>(line: &str) -> Result<T, FormatError> {
     serde_json::from_str(line).map_err(|e| invalid(e.to_string()))
 }
 
-/// The header and the event lines of a whole file. A file must be UTF-8
-/// and end with a newline, so one cut short at any byte is refused.
-fn lines(bytes: &[u8]) -> Result<(Header, Vec<&str>), FormatError> {
+/// The header and the event lines of a whole file, the lines walked as they
+/// are needed. A file must be UTF-8 and end with a newline, so one cut short
+/// at any byte is refused.
+fn lines(bytes: &[u8]) -> Result<(Header, std::str::Split<'_, char>), FormatError> {
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8"))?;
     let body = text.strip_suffix('\n').ok_or_else(|| invalid("cut short"))?;
-    let mut lines = body.split('\n');
-    let head = lines.next().unwrap_or_default();
+    let (head, rest) = body.split_once('\n').unwrap_or((body, ""));
     version(head, "kata_sync")?;
-    Ok((strict(head)?, lines.collect()))
+    let mut lines = rest.split('\n');
+    if rest.is_empty() {
+        // No event lines: `split` would still yield one empty line.
+        lines.next();
+    }
+    Ok((strict(head)?, lines))
+}
+
+/// Room for a file's events: as many as promised, but never more than a
+/// few thousand up front, since a header can promise billions.
+fn room(promised: u64) -> Vec<Event> {
+    Vec::with_capacity(usize::try_from(promised.min(4096)).unwrap_or(4096))
 }
 
 // ---------- format.json ----------
@@ -207,7 +241,7 @@ pub fn decode_segment(range: &Range, bytes: &[u8]) -> Result<Vec<Event>, FormatE
             if Range { writer, first, last } == *range && range.is_valid() => {}
         _ => return Err(invalid("header doesn't match the name")),
     }
-    let mut events = Vec::with_capacity(lines.len());
+    let mut events = room(range.count());
     let mut expected = ExpectedEvents::new(std::slice::from_ref(range));
     for line in lines {
         let event: Event = strict(line)?;
@@ -220,23 +254,31 @@ pub fn decode_segment(range: &Range, bytes: &[u8]) -> Result<Vec<Event>, FormatE
 
 // ---------- archives and covers ----------
 
-/// An archive holding `events` (the cover's ranges, in order) and its cover.
+/// An archive `id` holding `events` (the events of `ranges`, in order), and
+/// the cover that describes it.
 #[must_use]
-pub fn encode_archive(cover: &Cover, events: &[Event]) -> (Vec<u8>, Vec<u8>) {
-    let archive = with_events(&Header::Archive { kata_sync: FORMAT, id: cover.id }, events);
-    let cover = to_line(&Header::Cover { kata_sync: FORMAT, id: cover.id, ranges: cover.ranges.clone() });
-    (archive, cover)
+pub fn encode_archive(id: Uuid, ranges: Vec<Range>, events: &[Event]) -> (Vec<u8>, Cover) {
+    let archive = with_events(&Header::Archive { kata_sync: FORMAT, id }, events);
+    let len = archive.len() as u64;
+    (archive, Cover { id, ranges, len })
+}
+
+/// A cover file's contents.
+#[must_use]
+pub fn encode_cover(cover: &Cover) -> Vec<u8> {
+    to_line(&Header::Cover { kata_sync: FORMAT, id: cover.id, len: cover.len, ranges: cover.ranges.clone() })
 }
 
 /// The cover a cover file holds. Its ranges must be valid and never
-/// overlap, so no event is listed twice.
+/// overlap, so no event is listed twice, and its archive's length must be
+/// able to hold them.
 ///
 /// # Errors
 /// `Newer` for a newer format, `Invalid` otherwise.
 pub fn decode_cover(bytes: &[u8]) -> Result<Cover, FormatError> {
-    let (header, lines) = lines(bytes)?;
-    let Header::Cover { id, ranges, .. } = header else { return Err(invalid("not a cover")) };
-    if !lines.is_empty() {
+    let (header, mut lines) = lines(bytes)?;
+    let Header::Cover { id, len, ranges, .. } = header else { return Err(invalid("not a cover")) };
+    if lines.next().is_some() {
         return Err(invalid("a cover holds one line"));
     }
     let mut by_writer: HashMap<DeviceId, Vec<&Range>> = HashMap::new();
@@ -252,21 +294,29 @@ pub fn decode_cover(bytes: &[u8]) -> Result<Cover, FormatError> {
             return Err(invalid("ranges overlap"));
         }
     }
-    Ok(Cover { id, ranges })
+    let events = ranges.iter().try_fold(0u64, |sum, r| sum.checked_add(r.count()));
+    if !events.is_some_and(|events| could_hold(len, events)) {
+        return Err(invalid("more events than the archive could hold"));
+    }
+    Ok(Cover { id, ranges, len })
 }
 
 /// The events of the archive `cover` describes.
 ///
 /// # Errors
-/// `Newer` for a newer format; `Invalid` unless the file is whole, names
-/// the cover's id, and holds exactly the covered events in the cover's order.
+/// `Newer` for a newer format; `Invalid` unless the file is whole, is the
+/// cover's length, names the cover's id, and holds exactly the covered
+/// events in the cover's order.
 pub fn decode_archive(cover: &Cover, bytes: &[u8]) -> Result<Vec<Event>, FormatError> {
+    if bytes.len() as u64 != cover.len {
+        return Err(invalid("not the length its cover says"));
+    }
     let (header, lines) = lines(bytes)?;
     match header {
         Header::Archive { id, .. } if id == cover.id => {}
         _ => return Err(invalid("not this cover's archive")),
     }
-    let mut events = Vec::with_capacity(lines.len());
+    let mut events = room(cover.ranges.iter().map(Range::count).fold(0, u64::saturating_add));
     let mut expected = ExpectedEvents::new(&cover.ranges);
     for line in lines {
         let event: Event = strict(line)?;
