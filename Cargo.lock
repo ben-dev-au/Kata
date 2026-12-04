@@ -651,7 +651,12 @@ dependencies = [
 name = "kata-sync"
 version = "0.1.0"
 dependencies = [
+ "kata-core",
+ "proptest",
+ "serde",
+ "serde_json",
  "tempfile",
+ "thiserror",
  "uuid",
 ]
 

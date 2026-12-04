@@ -3,3 +3,4 @@
 //! devices (iCloud Drive, Dropbox, any synced folder).
 
 pub mod folder;
+pub mod format;

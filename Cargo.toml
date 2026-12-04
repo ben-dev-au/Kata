@@ -10,6 +10,7 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+kata-core = { path = "crates/kata-core" }
 kata-render = { path = "crates/kata-render" }
 ammonia = "4.2"
 comrak = { version = "1.3", default-features = false }
