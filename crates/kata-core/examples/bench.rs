@@ -124,17 +124,26 @@ fn main() -> ExitCode {
         50.0,
     );
 
-    // Mark every stored render as from an older renderer, as an app update
-    // that raises RENDER_VERSION would, then re-render them all.
-    rusqlite::Connection::open(&path).unwrap().execute("UPDATE rendered SET version = 0", []).unwrap();
+    // A big import leaves its cards to render in idle batches. Render them
+    // as the app does, before timing study, which reads the stored HTML.
     let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
     assert_eq!(lib.stale_renders().unwrap(), u32::try_from(CARDS).unwrap());
-    let start = Instant::now();
-    assert_eq!(lib.rerender(u32::MAX).unwrap(), u32::try_from(CARDS).unwrap());
+    let (start, mut slowest, mut rendered) = (Instant::now(), Duration::ZERO, 0);
+    loop {
+        let batch = Instant::now();
+        let done = lib.rerender(64).unwrap();
+        slowest = slowest.max(batch.elapsed());
+        if done == 0 {
+            break;
+        }
+        rendered += done;
+    }
+    assert_eq!(rendered, u32::try_from(CARDS).unwrap());
     println!(
-        "{:<34} {:>10.0} ms   (not budgeted; runs in idle batches)",
-        "re-rendering 35,000 cards",
-        start.elapsed().as_secs_f64() * 1e3
+        "{:<34} {:>10.0} ms   (not budgeted; slowest batch of 64 {:.1} ms)",
+        "rendering 35,000 in idle batches",
+        start.elapsed().as_secs_f64() * 1e3,
+        slowest.as_secs_f64() * 1e3
     );
 
     let due: u32 = lib.decks().unwrap().iter().map(|d| d.due).sum();

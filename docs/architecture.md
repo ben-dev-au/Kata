@@ -20,7 +20,7 @@ Inside `store/`:
 | `mod.rs` | `Library`: opening, commands, `apply_remote`, `events_since`, rebuilding. |
 | `apply.rs` | Applying one event to the tables. The only code that changes them. |
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
-| `render.rs` | The rendered cache: each card's HTML, filled after commit and read with an on-the-fly fallback. |
+| `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
 | `codec.rs` | How values are stored in columns, including clocks as sortable bytes. |
 | `snapshot.rs` | A complete, ordered copy of the state, for comparing devices. |
@@ -40,7 +40,11 @@ Every command (add a card, review, delete...) runs as **one transaction**:
 
 If any step fails, nothing is kept: not the event, not the table changes, not the clock or sequence number.
 
-**After the commit, the changed cards are rendered, once each.** Rendering runs outside any transaction, so a slow render (a long code block) never holds up another program writing the same file. The HTML is then stored in short write transactions, 64 cards at a time, and only for cards that haven't changed since they were read. Until then, and if rendering fails, a card reads correctly: it is rendered on the fly, and it counts in `stale_renders` until `rerender` stores it.
+**After the commit, a small change's cards are rendered, once each** (up to 32 cards, `RENDER_AT_ONCE`). Rendering runs outside any transaction, so a slow render (a long code block) never holds up another program writing the same file. The HTML is then stored in short write transactions, 64 cards at a time, and only for cards that haven't changed since they were read.
+
+**A bigger change (an import, a large sync batch) returns without rendering.** Its cards render in idle batches: the app calls `rerender(64)` at launch, after an import or sync, and whenever it is idle, until it returns 0. Each batch starts where the last one stopped, so a long catch-up doesn't rescan finished cards; past the last card it goes back to the first once, to catch any card that went stale behind it.
+
+**Nothing is lost if the app quits part-way.** The command's own transaction deletes the old HTML, so the cards still to render are simply those with no current HTML, and the next session finds them again. Until a card is rendered, and if rendering fails, it reads correctly: it is rendered on the fly, and it counts in `stale_renders`.
 
 An edit that changes nothing writes no event.
 
@@ -63,12 +67,12 @@ The tables (collections, decks, cards, prompts, reviews, field clocks) are a **p
 
 - `rebuild_projection` clears every table and re-applies the whole log. The result equals the tables built event by event; a property test checks that too.
 - So a bug in the projection can be fixed by rebuilding, and a rewind (planned) is a rebuild from part of the log.
-- `rebuild_projection` also clears the rendered cache, then renders every card again after its commit.
+- `rebuild_projection` also clears the rendered cache; every card then renders in idle batches.
 - Some projection columns are copies kept for speed. For example, each prompt holds its card's deck and whether it can be studied, so deck counts need no join. `apply.rs` refreshes them after every change to the card, so a rebuild produces them too.
 
 ## Performance
 
-`cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed. Building the cards includes rendering them. It also reports re-rendering all 35,000 after a renderer update (not budgeted: that runs in idle batches).
+`cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed. Building the cards leaves them to render in idle batches, as an import does; the bench then times that catch-up and its slowest batch (not budgeted).
 
 ## Builds
 

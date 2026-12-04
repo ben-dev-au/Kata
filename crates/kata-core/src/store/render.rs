@@ -246,19 +246,12 @@ pub(crate) fn stale_count(conn: &Connection) -> Result<u32> {
         .query_row(params![RENDER_VERSION], |r| r.get(0))?)
 }
 
-/// Up to `limit` live cards with a missing or stale render.
-pub(crate) fn stale_ids(conn: &Connection, limit: u32) -> Result<Vec<Uuid>> {
+/// Up to `limit` live cards with a missing or stale render, in id order,
+/// after `after` when given.
+pub(crate) fn stale_ids(conn: &Connection, after: Option<Uuid>, limit: u32) -> Result<Vec<Uuid>> {
     Ok(conn
-        .prepare_cached(&format!("SELECT c.id {STALE} ORDER BY c.id LIMIT ?2"))?
-        .query_map(params![RENDER_VERSION, limit], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
-/// Every card with a known kind: after a rebuild, all of them.
-pub(crate) fn all_ids(conn: &Connection) -> Result<Vec<Uuid>> {
-    Ok(conn
-        .prepare("SELECT id FROM cards WHERE kind IS NOT NULL")?
-        .query_map([], |r| r.get(0))?
+        .prepare_cached(&format!("SELECT c.id {STALE} AND (?2 IS NULL OR c.id > ?2) ORDER BY c.id LIMIT ?3"))?
+        .query_map(params![RENDER_VERSION, after, limit], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 

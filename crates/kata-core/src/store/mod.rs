@@ -12,6 +12,7 @@ mod render;
 mod schema;
 mod snapshot;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -51,6 +52,10 @@ pub struct Library {
     wall: Box<dyn WallClock>,
     scheduler: Scheduler,
     renderer: kata_render::Renderer,
+    /// Where the next idle render batch starts: just after the last card the
+    /// previous batch took. In memory only, so a new session starts again
+    /// from the first card.
+    render_from: Option<uuid::Uuid>,
 }
 
 impl Library {
@@ -90,6 +95,7 @@ impl Library {
             wall,
             scheduler: Scheduler::new(DEFAULT_RETENTION)?,
             renderer: kata_render::Renderer::new(),
+            render_from: None,
         })
     }
 
@@ -376,12 +382,13 @@ impl Library {
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
-        self.fill(changed);
+        self.render_soon(&changed);
         Ok(report)
     }
 
-    /// Clears every projection table and the rendered cache, re-applies all
-    /// stored events, and renders every card.
+    /// Clears every projection table and the rendered cache and re-applies
+    /// all stored events. Every card then renders in idle batches
+    /// (`rerender`), reading correctly meanwhile.
     ///
     /// # Errors
     /// Database or decoding errors.
@@ -399,8 +406,6 @@ impl Library {
             }
         }
         tx.commit()?;
-        let all = render::all_ids(&self.conn).unwrap_or_default();
-        self.fill(all);
         Ok(())
     }
 
@@ -414,12 +419,21 @@ impl Library {
     }
 
     /// Re-render up to `limit` stale cards and return how many were stored.
-    /// Call it in small batches when the app is idle.
+    /// Call it in small batches when the app is idle, at launch and after an
+    /// import or sync, until it returns 0. Progress is saved batch by batch,
+    /// so a quit part-way resumes where it stopped.
     ///
     /// # Errors
     /// Database or decoding errors.
     pub fn rerender(&mut self, limit: u32) -> Result<u32> {
-        let ids = render::stale_ids(&self.conn, limit)?;
+        // Start after the previous batch, so a long catch-up doesn't rescan
+        // the cards it has done. Past the last card, go back to the first
+        // once, to catch any card that went stale behind the batches.
+        let mut ids = render::stale_ids(&self.conn, self.render_from, limit)?;
+        if ids.is_empty() && self.render_from.take().is_some() {
+            ids = render::stale_ids(&self.conn, None, limit)?;
+        }
+        self.render_from = ids.last().copied();
         render::fill(&mut self.conn, &self.renderer, ids)
     }
 
@@ -448,16 +462,20 @@ impl Library {
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
-        self.fill(changed);
+        self.render_soon(&changed);
         Ok(events)
     }
 
-    /// Render changed cards after their transaction has committed. The
-    /// change stands whatever happens here: a card left unrendered reads
-    /// correctly (rendered on the fly) and counts in `stale_renders` until
-    /// `rerender` stores it, so a failure is not reported as the command's.
-    fn fill(&mut self, cards: impl IntoIterator<Item = uuid::Uuid>) {
-        let _ = render::fill(&mut self.conn, &self.renderer, cards);
+    /// Render a small change's cards now, after its transaction has
+    /// committed; leave a bigger one (an import, a sync batch) to `rerender`
+    /// in idle batches, so it returns at once. Either way the change stands:
+    /// its transaction already removed the old HTML, so a card not yet
+    /// rendered reads correctly (on the fly) and counts in `stale_renders`,
+    /// across quits too. A render failure is therefore not the command's.
+    fn render_soon(&mut self, cards: &BTreeSet<uuid::Uuid>) {
+        if cards.len() <= RENDER_AT_ONCE {
+            let _ = render::fill(&mut self.conn, &self.renderer, cards.iter().copied());
+        }
     }
 
     /// Keeps only the fields whose value differs from what is stored. An edit
@@ -499,6 +517,10 @@ impl Library {
         if self.live(table, id)? { Ok(()) } else { Err(CoreError::NotFound(format!("{what} {id}"))) }
     }
 }
+
+/// The most cards a change renders before returning. Bigger changes render
+/// in idle batches instead.
+const RENDER_AT_ONCE: usize = 32;
 
 /// How long a write waits for another handle's write to finish.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

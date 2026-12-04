@@ -131,6 +131,7 @@ fn stale_cards_re_render_in_batches() {
         let deck = lib.create_deck("D", None).unwrap();
         let cards = (0..150).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
         lib.add_cards(deck, cards).unwrap();
+        while lib.rerender(64).unwrap() > 0 {}
         assert_eq!(lib.stale_renders().unwrap(), 0);
     }
     raw(&path, "UPDATE rendered SET version = 0;");
@@ -156,13 +157,15 @@ fn rendered_is_not_shared() {
 }
 
 #[test]
-fn rebuild_renders_every_card() {
+fn rebuild_leaves_every_card_to_render_in_batches() {
     let (mut lib, _) = device_at(T0);
     let deck = lib.create_deck("D", None).unwrap();
     let id = lib.add_card(deck, card(CardKind::Basic, "*x*")).unwrap();
     lib.rebuild_projection().unwrap();
-    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert_eq!(lib.stale_renders().unwrap(), 1);
     assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>x</em></p>\n");
+    assert_eq!(lib.rerender(64).unwrap(), 1);
+    assert_eq!(lib.stale_renders().unwrap(), 0);
 }
 
 /// A slow import must not lock out another program writing the same file:
@@ -284,4 +287,58 @@ fn a_newer_render_is_not_overwritten() {
     let front: String =
         Connection::open(&path).unwrap().query_row("SELECT front FROM rendered", [], |r| r.get(0)).unwrap();
     assert_eq!(front, "newer");
+}
+
+/// A big import saves and returns without rendering. Its cards read
+/// correctly at once (rendered on the fly) and render in idle batches. A quit
+/// part-way loses nothing: the rest are still waiting when the library opens
+/// again.
+#[test]
+fn a_big_import_renders_later_and_survives_a_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let last = {
+        let mut lib = open(&path);
+        let deck = lib.create_deck("D", None).unwrap();
+        let cards = (0..200).map(|i| card(CardKind::Basic, &format!("*card {i}*"))).collect();
+        let ids = lib.add_cards(deck, cards).unwrap();
+        assert_eq!(lib.stale_renders().unwrap(), 200, "nothing rendered during the import");
+        assert_eq!(lib.card(ids[0]).unwrap().unwrap().front_html, "<p><em>card 0</em></p>\n");
+        assert_eq!(lib.rerender(64).unwrap(), 64);
+        ids[199]
+        // The app quits here, part-way through.
+    };
+    let mut lib = open(&path);
+    assert_eq!(lib.stale_renders().unwrap(), 136);
+    while lib.rerender(64).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert_eq!(lib.card(last).unwrap().unwrap().front_html, "<p><em>card 199</em></p>\n");
+}
+
+/// A small change renders at once, so the cache stays warm while editing.
+#[test]
+fn a_small_change_renders_at_once() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..3).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    lib.add_cards(deck, cards).unwrap();
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}
+
+/// Idle batches pick up where the last one stopped, and still catch a card
+/// that went stale behind that point before reporting nothing left.
+#[test]
+fn a_card_gone_stale_mid_catch_up_still_renders() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..100).map(|i| card(CardKind::Basic, &format!("*card {i}*"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    assert_eq!(lib.rerender(64).unwrap(), 64);
+    raw(&path, &format!("DELETE FROM rendered WHERE card = X'{}';", ids[0].as_uuid().simple()));
+    assert_eq!(lib.stale_renders().unwrap(), 37);
+    while lib.rerender(64).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
 }

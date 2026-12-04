@@ -100,7 +100,7 @@ The HTML is cached per card in the core (see the data model). Each stored render
 
 A dependency upgrade (comrak, ammonia, syntect, two-face) counts too. The test `changed_html_raises_the_version` pins a fingerprint of every golden card's HTML to the version, so HTML that changes without a raise fails the checks. Raise the version and record the new pair in `RENDERED_BY`.
 
-After an update, older renders still read correctly: the core renders them on the fly. `Library::stale_renders` counts them and `Library::rerender(limit)` redoes them in small batches when the app is idle.
+After an update, older renders still read correctly: the core renders them on the fly. `Library::stale_renders` counts them and `Library::rerender(limit)` redoes them in small batches when the app is idle. Cards from an import or a large sync wait for the same batches (see the architecture doc).
 
 ## Performance
 
