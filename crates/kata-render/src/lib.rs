@@ -11,6 +11,7 @@ mod highlight;
 mod html;
 mod markdown;
 mod math;
+mod raw_html;
 mod sanitise;
 mod segment;
 

@@ -137,3 +137,57 @@ fn many_addresses_are_fast() {
     let html = timed(&text);
     assert_eq!(html.matches("<a ").count(), 32_000);
 }
+
+/// Deep nesting stays fast, with or without clozes (found by review: 3 to
+/// 9 seconds).
+#[test]
+fn deep_nesting_is_fast() {
+    let r = Renderer::new();
+    for text in [
+        "*a ".repeat(40_000) + "x" + &" a*".repeat(40_000),
+        ">".repeat(40_000) + &" *a*".repeat(40_000),
+        ">".repeat(40_000) + " {{c1::x}}",
+        "~~a ".repeat(20_000) + "x" + &" a~~".repeat(20_000),
+    ] {
+        for clozes in [false, true] {
+            let start = Instant::now();
+            let _ = r.render(&text, clozes);
+            assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+        }
+    }
+}
+
+/// Quotes nest at most 100 deep, as comrak nests lists; deeper levels join
+/// the 100th.
+#[test]
+fn quotes_nest_at_most_100_deep() {
+    let html = Renderer::new().render(&(">".repeat(120) + " deep"), false);
+    assert_eq!(html.matches("<blockquote>").count(), 100, "{html}");
+    assert!(html.contains("deep"));
+    let html = Renderer::new().render(&(">".repeat(5) + " shallow"), false);
+    assert_eq!(html.matches("<blockquote>").count(), 5);
+}
+
+/// Raw HTML that would make the sanitiser's HTML parser work hard renders
+/// as text: thousands of tags nested deep, or formatting the parser would
+/// reopen in every paragraph (input grows by the square). Ordinary raw
+/// HTML stays HTML.
+#[test]
+fn heavy_raw_html_shows_as_text() {
+    let r = Renderer::new();
+    let mut reopened = String::new();
+    for i in 0..1000 {
+        let _ = write!(reopened, "<b x={i}>");
+    }
+    reopened.push_str(&"<p>x</p>".repeat(2000));
+    for text in ["<div>".repeat(40_000), reopened] {
+        let start = Instant::now();
+        let html = r.render(&text, false);
+        assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+        assert!(html.len() < 8 * text.len(), "grew from {} to {} bytes", text.len(), html.len());
+        assert!(html.contains("&lt;"), "not shown as text");
+    }
+    let table = "<table>".to_string() + &"<tr><td><b>a</b></td><td>b</td></tr>".repeat(300) + "</table>";
+    let html = r.render(&table, false);
+    assert!(html.contains("<b>a</b>") && !html.contains("&lt;"));
+}

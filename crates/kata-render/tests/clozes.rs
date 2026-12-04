@@ -506,3 +506,45 @@ fn many_addresses_ending_at_clozes_are_linear() {
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     assert!(!html.contains("x)\""), "an address kept its bracket");
 }
+
+/// Found by review round 4: cases where an address still ran into its cloze,
+/// or where the break changed something else.
+#[test]
+fn addresses_end_at_clozes_whatever_else_the_card_holds() {
+    // A card's own tab before a marker.
+    for text in ["-\t{{c1::**www.a.com**}}", "a\t{{c2::y}} {{c1::**www.a.com**}}"] {
+        let html = render(text);
+        assert!(html.contains(r#"<strong><a href="http://www.a.com""#), "{text:?}: {html}");
+    }
+    assert!(render("a\t{{c2::y}} {{c1::**www.a.com**}}").contains("a\t"));
+    // An escape after the address that comrak drops.
+    let html = render("a\n|-|\n{{c1::**www.a.com**}}\\|x");
+    assert!(html.contains(r#"<strong><a href="http://www.a.com""#), "{html}");
+    // An address that was inside another's text until that one was ended.
+    let html = render("see www.a.com{{c1::y}}(**www.b.com**{{c2::z}})");
+    assert!(html.contains(r#"<strong><a href="http://www.b.com""#), "{html}");
+    // A tab written as an entity stays.
+    for text in ["a&#9;{{c1::x}} {{c2::(www.a.com)}}", "a&Tab;{{c1::x}} {{c2::(www.a.com)}}"] {
+        assert!(render(text).contains("a\t"), "{text}");
+    }
+}
+
+/// A hint ends at its cloze's close even when the close sits in code or
+/// maths, so an address after the cloze still links.
+#[test]
+fn a_hint_ends_at_a_close_in_code_or_maths() {
+    for text in ["{{c1::a::`b}}` www.c.org", "{{c1::a::b $x}}$ www.c.org"] {
+        let html = render(text);
+        assert!(html.contains(r#"href="http://www.c.org""#), "{text}: {html}");
+    }
+}
+
+/// An address written with an escape or an entity isn't linked after a
+/// cloze, as comrak doesn't link it after a space.
+#[test]
+fn escaped_addresses_after_a_cloze_stay_text() {
+    for text in [r"{{c1::x}}www\.a.com", "{{c1::x}}&#119;ww.a.com", r"{{c1::www\.a.com}}"] {
+        let html = render(text);
+        assert!(!html.contains("<a "), "{text}: {html}");
+    }
+}
