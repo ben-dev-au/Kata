@@ -7,5 +7,6 @@ mod error;
 pub mod event;
 pub mod ids;
 pub mod model;
+pub mod version_vector;
 
 pub use error::{CoreError, Result};
