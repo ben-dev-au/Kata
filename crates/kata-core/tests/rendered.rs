@@ -394,3 +394,35 @@ fn a_rebuild_after_a_fruitless_batch_still_renders_everything() {
     }
     assert_eq!(lib.stale_renders().unwrap(), 0);
 }
+
+/// A skipped card that stops being stale (deleted, or rendered by another
+/// copy of Kata) never hides a card that went stale behind the bookmark
+/// (found by review: the pass compared counts, not cards).
+#[test]
+fn a_skipped_card_gone_never_hides_a_stale_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..200).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    let hex = |i: usize| format!("X'{}'", ids[i].as_uuid().simple());
+    let bad = hex(150);
+    raw(
+        &path,
+        &format!(
+            "UPDATE cards SET kind = 'future' WHERE id = {bad}; DELETE FROM rendered WHERE card = {bad};"
+        ),
+    );
+    assert_eq!(lib.rerender(64).unwrap(), 1, "looks at the card it can't render");
+    // Elsewhere, the skipped card is deleted and an earlier card goes stale.
+    let early = hex(10);
+    raw(
+        &path,
+        &format!("UPDATE cards SET live = 0 WHERE id = {bad}; DELETE FROM rendered WHERE card = {early};"),
+    );
+    while lib.rerender(64).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}

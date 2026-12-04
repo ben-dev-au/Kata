@@ -12,7 +12,7 @@ mod render;
 mod schema;
 mod snapshot;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -57,8 +57,8 @@ pub struct Library {
     /// from the first card.
     render_from: Option<uuid::Uuid>,
     /// Cards the current pass of idle rendering looked at but couldn't
-    /// store (they won't decode, or another program changed them).
-    render_skipped: u32,
+    /// store (gone, won't decode, or changed by another program).
+    render_skipped: HashSet<uuid::Uuid>,
 }
 
 impl Library {
@@ -99,7 +99,7 @@ impl Library {
             scheduler: Scheduler::new(DEFAULT_RETENTION)?,
             renderer: kata_render::Renderer::new(),
             render_from: None,
-            render_skipped: 0,
+            render_skipped: HashSet::new(),
         })
     }
 
@@ -433,24 +433,23 @@ impl Library {
     /// Database or decoding errors.
     pub fn rerender(&mut self, limit: u32) -> Result<u32> {
         // Start after the previous batch, so a long catch-up doesn't rescan
-        // the cards it has done. Past the last card, go back to the first
-        // once, to catch any card that went stale behind the batches.
+        // the cards it has done. Past the last card, start a new pass from
+        // the first whenever cards went stale behind the batches.
         let mut ids = render::stale_ids(&self.conn, self.render_from, limit)?;
         if ids.is_empty() && self.render_from.take().is_some() {
             // End of a pass, which ran from the first card. Start another
-            // only if more cards are stale than it had to skip: the rest
-            // went stale behind it (an edit, a rebuild, another program).
-            // Cards it skipped would only be skipped again.
+            // only if a card it didn't skip is stale: one that went stale
+            // behind it (an edit, a rebuild, another program). Cards it
+            // skipped would only be skipped again.
             let skipped = std::mem::take(&mut self.render_skipped);
-            if render::stale_count(&self.conn)? <= skipped {
+            if !render::stale_besides(&self.conn, &skipped)? {
                 return Ok(0);
             }
             ids = render::stale_ids(&self.conn, None, limit)?;
         }
         self.render_from = ids.last().copied();
         let looked = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        let stored = render::fill(&mut self.conn, &self.renderer, ids)?;
-        self.render_skipped += looked - stored;
+        self.render_skipped.extend(render::fill(&mut self.conn, &self.renderer, &ids)?);
         Ok(looked)
     }
 
@@ -491,7 +490,8 @@ impl Library {
     /// across quits too. A render failure is therefore not the command's.
     fn render_soon(&mut self, cards: &BTreeSet<uuid::Uuid>) {
         if cards.len() <= RENDER_AT_ONCE {
-            let _ = render::fill(&mut self.conn, &self.renderer, cards.iter().copied());
+            let ids: Vec<_> = cards.iter().copied().collect();
+            let _ = render::fill(&mut self.conn, &self.renderer, &ids);
         }
     }
 

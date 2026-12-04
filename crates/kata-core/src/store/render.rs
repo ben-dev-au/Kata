@@ -4,7 +4,7 @@
 //! The cache is device-local. It derives entirely from the card's fields and
 //! the renderer version, so it is never shared or compared between devices.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::num::NonZeroU16;
 
 use kata_render::{RENDER_VERSION, Renderer};
@@ -127,7 +127,8 @@ struct Read {
     choices: String,
 }
 
-/// Render these cards and store the HTML, returning how many were stored.
+/// Render these cards and store the HTML, returning the cards left stale:
+/// gone, won't decode, or changed while they rendered.
 ///
 /// Render outside any transaction, so another program writing the same file
 /// is never held up by rendering; then store each batch in one short write
@@ -135,18 +136,13 @@ struct Read {
 /// rendered: a card changed in between was invalidated by that change, and
 /// the writer that changed it renders it. Skip a card whose kind isn't known
 /// yet (only an edit has arrived); its creating event renders it.
-pub(crate) fn fill(
-    conn: &mut Connection,
-    renderer: &Renderer,
-    cards: impl IntoIterator<Item = Uuid>,
-) -> Result<u32> {
-    let ids: Vec<Uuid> = cards.into_iter().collect();
-    let mut stored = 0;
+pub(crate) fn fill(conn: &mut Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+    let mut stored = HashSet::with_capacity(ids.len());
     for batch in ids.chunks(FILL_BATCH) {
         let done = render_batch(conn, renderer, batch)?;
-        stored += store_batch(conn, &done)?;
+        stored.extend(store_batch(conn, &done)?);
     }
-    Ok(stored)
+    Ok(ids.iter().copied().filter(|id| !stored.contains(id)).collect())
 }
 
 /// Read and render cards, with no transaction held.
@@ -170,12 +166,12 @@ fn render_batch(conn: &Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<
 
 /// Store rendered cards in one short write transaction, skipping any whose
 /// fields changed after they were read. Return how many were stored.
-fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml)]) -> Result<u32> {
+fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml)]) -> Result<Vec<Uuid>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut stored = 0;
+    let mut stored = Vec::with_capacity(rendered.len());
     for (card, html) in rendered {
         if unchanged(&tx, card)? && store(&tx, card.id, html)? {
-            stored += 1;
+            stored.push(card.id);
         }
     }
     tx.commit()?;
@@ -261,6 +257,17 @@ pub(crate) fn stale_count(conn: &Connection) -> Result<u32> {
     Ok(conn.prepare_cached(STALE_COUNT)?.query_row(params![RENDER_VERSION], |r| r.get(0))?)
 }
 
+/// Whether any live card is stale besides those in `skipped`. Reads at most
+/// as many cards as `skipped` holds.
+pub(crate) fn stale_besides(conn: &Connection, skipped: &HashSet<Uuid>) -> Result<bool> {
+    let count = stale_count(conn)?;
+    let Ok(within) = u32::try_from(skipped.len()) else { return Ok(true) };
+    if count > within {
+        return Ok(true);
+    }
+    Ok(stale_ids(conn, None, count)?.iter().any(|id| !skipped.contains(id)))
+}
+
 /// Up to `limit` live cards with a missing or stale render, in id order,
 /// after `after` when given.
 pub(crate) fn stale_ids(conn: &Connection, after: Option<Uuid>, limit: u32) -> Result<Vec<Uuid>> {
@@ -284,12 +291,12 @@ mod tests {
         conn.execute("INSERT INTO cards (id, kind, front) VALUES (?1, 'basic', 'old')", params![id]).unwrap();
         let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
         conn.execute("UPDATE cards SET front = 'new' WHERE id = ?1", params![id]).unwrap();
-        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), 0);
+        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), Vec::<Uuid>::new());
         let rows: u32 = conn.query_row("SELECT COUNT(*) FROM rendered", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0);
         // Unchanged, it is stored.
         let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
-        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), 1);
+        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), [id]);
     }
 
     fn library_with(cards: &[(u128, &str)]) -> Connection {
@@ -318,7 +325,7 @@ mod tests {
             params![id, RENDER_VERSION + 1],
         )
         .unwrap();
-        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), 0);
+        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), Vec::<Uuid>::new());
         let front: String = conn.query_row("SELECT front FROM rendered", [], |r| r.get(0)).unwrap();
         assert_eq!(front, "newer");
     }
@@ -328,7 +335,7 @@ mod tests {
     fn a_card_that_wont_decode_is_skipped() {
         let mut conn = library_with(&[(1, "[]"), (2, "not json"), (3, "[]")]);
         let ids = [1, 2, 3].map(Uuid::from_u128);
-        assert_eq!(fill(&mut conn, &Renderer::new(), ids).unwrap(), 2);
+        assert_eq!(fill(&mut conn, &Renderer::new(), &ids).unwrap(), [ids[1]]);
     }
 
     /// From a bookmark, the catch-up query jumps to it rather than scanning
