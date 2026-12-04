@@ -122,3 +122,21 @@ fn network_path_image_addresses_are_dropped() {
         assert!(!html.contains("src="), "{src:?}: {html}");
     }
 }
+
+/// A cloze inside an attribute must not let a scheme be joined back together
+/// after sanitising judged the value.
+#[test]
+fn a_cloze_cannot_rebuild_a_url_scheme() {
+    for text in [
+        r#"<a href="java{{c1::}}script:alert(1)">click</a>"#,
+        r#"<a href="java{{c1::x}}script:alert(1)">click</a>"#,
+        r#"<img src="ht{{c1::}}tp://tracker.example/p.png">"#,
+        r#"<img src="/{{c1::}}/tracker.example/p.png">"#,
+        r#"<img src="da{{c1::}}ta:image/png;base64,AAAA">"#,
+        r#"<a href="mail{{c1::}}to:x@example.org" title="{{c2::t}}">m</a>"#,
+    ] {
+        let html = Renderer::new().render(text, true);
+        assert_safe(&html);
+        assert!(!html.contains("href=") && !html.contains("src="), "{text}: {html}");
+    }
+}

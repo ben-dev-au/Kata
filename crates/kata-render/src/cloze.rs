@@ -24,7 +24,7 @@ pub(crate) const HINT: char = '\u{1D001}';
 /// Stands in for `}}`, written as CLOSE, the number, CLOSE, so a close pairs
 /// only with its own opener.
 pub(crate) const CLOSE: char = '\u{1D002}';
-const SENTINELS: [char; 3] = [OPEN, HINT, CLOSE];
+pub(crate) const SENTINELS: [char; 3] = [OPEN, HINT, CLOSE];
 
 /// The cloze numbers a field asks, sorted and unique.
 #[must_use]

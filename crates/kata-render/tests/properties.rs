@@ -8,6 +8,13 @@ use kata_render::Renderer;
 use proptest::prelude::*;
 
 const FRAGMENTS: &[&str] = &[
+    // A scheme split around a cloze, inside an attribute.
+    "<a href=\"java",
+    "script:x\">",
+    "<img src=\"ht",
+    "tp://x/p.png\">",
+    "<img src=\"/",
+    "/x/p.png\">",
     "# ",
     "\n",
     "\n\n",
@@ -76,6 +83,15 @@ const FRAGMENTS: &[&str] = &[
     "    ",
 ];
 
+/// Addresses the sanitiser refuses, all ASCII so any byte is a cut point.
+const UNSAFE_ADDRESSES: &[&str] = &[
+    "javascript:alert(1)",
+    "vbscript:x",
+    "data:image/png;base64,AAAA",
+    "http://tracker.example/p.png",
+    "//tracker.example/p.png",
+];
+
 fn card_text() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
         3 => proptest::sample::select(FRAGMENTS).prop_map(str::to_owned),
@@ -93,6 +109,21 @@ proptest! {
         assert_safe(&html);
         common::assert_balanced(&html);
         assert!(!html.contains(common::SENTINELS) || !clozes, "sentinel left in {html:?}");
+    }
+
+    /// A cloze anywhere inside an address never rebuilds a scheme or host
+    /// the sanitiser would refuse.
+    #[test]
+    fn a_cloze_never_rebuilds_an_address(
+        url in proptest::sample::select(UNSAFE_ADDRESSES),
+        at in any::<proptest::sample::Index>(),
+        answer in "\\PC{0,3}",
+        image in any::<bool>(),
+    ) {
+        let cut = at.index(url.len() + 1);
+        let value = format!("{}{{{{c1::{answer}}}}}{}", &url[..cut], &url[cut..]);
+        let text = if image { format!(r#"<img src="{value}">"#) } else { format!(r#"<a href="{value}">x</a>"#) };
+        assert_safe(&Renderer::new().render(&text, true));
     }
 
     /// Every cloze the text asks either renders as a span or is reported as

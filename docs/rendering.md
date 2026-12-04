@@ -85,6 +85,8 @@ Only these survive sanitising:
 
 A `kata-cloze` class written into a card is removed, so a card can't fake a cloze.
 
+**An attribute holding a cloze is removed whole** (an address, alt text, a title). Cloze markers come out after sanitising, so the value would otherwise change after it was checked: `java{{c1::}}script:` would join up into `javascript:`. The cloze is reported as one that can't be hidden.
+
 ## `RENDER_VERSION`
 
 The HTML is cached per card in the core (see the data model). Each stored render carries the version that made it.

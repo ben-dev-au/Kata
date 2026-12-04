@@ -4,6 +4,7 @@
 
 use ammonia::Builder;
 
+use crate::cloze;
 use crate::highlight::{LANGUAGES, TokenClass};
 use crate::math;
 use std::borrow::Cow;
@@ -152,7 +153,13 @@ impl Sanitiser {
 
 /// Images load only the card's own media (relative paths) or `https:`.
 /// In-page links follow the id prefix.
+/// Drop any attribute holding a cloze marker: the markers come out after
+/// sanitising, so the value would change after it was judged (`java` and
+/// `script:` would join up).
 fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
+    if value.contains(cloze::SENTINELS) {
+        return None;
+    }
     match (element, attribute) {
         // Browsers strip and skip control characters in URLs, so an address
         // holding one can't be judged by its text. Drop it.
