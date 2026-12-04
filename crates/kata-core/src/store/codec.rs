@@ -6,7 +6,7 @@ use rusqlite::types::Value;
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField};
-use crate::ids::PromptKey;
+use crate::ids::{DeviceId, PromptKey};
 use crate::model::{CardKind, Grade, StudyMode};
 
 /// Length of an encoded [`Hlc`].
@@ -21,6 +21,20 @@ pub(crate) fn hlc_key(hlc: &Hlc) -> Vec<u8> {
     key.extend_from_slice(&hlc.counter.to_be_bytes());
     key.extend_from_slice(hlc.device.as_uuid().as_bytes());
     key
+}
+
+/// Reverses [`hlc_key`].
+pub(crate) fn hlc_from_key(key: &[u8]) -> Result<Hlc> {
+    let bad = || CoreError::InvalidInput("stored clock value is malformed".into());
+    let key: &[u8; HLC_KEY_LEN] = key.try_into().map_err(|_| bad())?;
+    let (wall, rest) = key.split_at(8);
+    let (counter, device) = rest.split_at(4);
+    let wall = u64::from_be_bytes(wall.try_into().map_err(|_| bad())?) ^ (1 << 63);
+    Ok(Hlc {
+        wall_ms: wall.cast_signed(),
+        counter: u32::from_be_bytes(counter.try_into().map_err(|_| bad())?),
+        device: DeviceId::from_uuid(uuid::Uuid::from_slice(device).map_err(|_| bad())?),
+    })
 }
 
 pub(crate) fn kind_text(kind: CardKind) -> &'static str {
@@ -113,7 +127,6 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::ids::DeviceId;
 
     fn hlc(wall_ms: i64, counter: u32, device: u128) -> Hlc {
         Hlc { wall_ms, counter, device: DeviceId::from_uuid(Uuid::from_u128(device)) }
@@ -136,6 +149,14 @@ mod tests {
         by_key.sort_by_key(hlc_key);
         clocks.sort();
         assert_eq!(by_key, clocks);
+    }
+
+    #[test]
+    fn key_round_trips() {
+        for c in [hlc(-42, 7, 3), hlc(1_764_800_000_000, 0, u128::MAX), hlc(i64::MIN, u32::MAX, 0)] {
+            assert_eq!(hlc_from_key(&hlc_key(&c)).unwrap(), c);
+        }
+        assert!(hlc_from_key(&[0; 5]).is_err());
     }
 
     #[test]

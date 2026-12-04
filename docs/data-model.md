@@ -119,8 +119,8 @@ Each device applies the events it gets from other devices. Every device that has
 - Each field (a card's front, a deck's name and so on) remembers the clock reading of the change that set it.
 - A change is applied only if its clock reading is later. So two devices that edit the same field at once agree on one value: the later one.
 - Clock readings never tie. They include the device, and each device's readings only go up.
-- A device's clock can be wrong. Kata's clock never goes below a reading it has already seen from another device, so a change made after syncing is always ordered after what was synced.
-- One exception keeps a badly wrong clock from spreading. A reading more than an hour ahead of this device's own clock is still applied, but this device's clock doesn't jump forward to follow it.
+- A device's clock can be wrong. A change to a card, deck or collection is always ordered after every change to it that the device already holds. So an edit or delete made after syncing is never lost to what was synced, even on a device whose clock is slow.
+- To stop one badly wrong clock spreading, a device follows other devices' readings only up to an hour ahead of its own clock. It still applies every change, and it still orders its own change to something after that thing's latest reading, however far ahead.
 
 **Reviews are only added.** Every review from every device is kept. A prompt's schedule is worked out from all of its reviews, in the order they happened.
 

@@ -196,3 +196,69 @@ fn superseded_cloze_leaves_no_prompt_behind() {
     }
     assert_eq!(b.snapshot().unwrap(), a.snapshot().unwrap());
 }
+
+/// Found by review: a device more than an hour slow ignored what it synced
+/// for its own clock, so its later edits lost to the edits it had seen.
+#[test]
+fn slow_device_edits_and_deletes_after_sync_take_effect() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0 - 2 * HOUR_MS);
+    let deck = a.create_deck("D", None).unwrap();
+    let ids =
+        a.add_cards(deck, vec![card(CardKind::Basic, "from a"), card(CardKind::Basic, "doomed")]).unwrap();
+    send(&a, &mut b);
+    b.edit_card(ids[0], vec![CardField::Front("from b, later".into())]).unwrap();
+    b.delete(EntityRef::Card(ids[1])).unwrap();
+    exchange(&mut a, &mut b);
+    for lib in [&a, &b] {
+        assert_eq!(lib.card(ids[0]).unwrap().unwrap().front, "from b, later");
+        assert!(!lib.is_live(EntityRef::Card(ids[1])).unwrap());
+    }
+}
+
+/// Found by review: deleting a deck skipped a card known there only from a
+/// move, so the deck came back although it was deleted after all activity.
+#[test]
+fn deck_delete_includes_card_known_only_from_a_move() {
+    let (mut one, clock_one) = device_at(T0);
+    let (mut two, clock_two) = device_at(T0);
+    let (mut three, clock_three) = device_at(T0);
+    let gone = one.create_deck("D", None).unwrap();
+    let other = one.create_deck("E", None).unwrap();
+    send(&one, &mut two);
+    send(&one, &mut three);
+    clock_three.advance(1_000);
+    let id = three.add_card(other, card(CardKind::Basic, "Q")).unwrap();
+    send(&three, &mut two);
+    clock_two.advance(2_000);
+    two.edit_card(id, vec![CardField::Deck(gone)]).unwrap();
+    let only_twos: Vec<_> = all_events(&two).into_iter().filter(|x| x.id.device == two.device()).collect();
+    one.apply_remote(&only_twos).unwrap();
+    clock_one.advance(10_000);
+    one.delete(EntityRef::Deck(gone)).unwrap();
+    send(&three, &mut one);
+    send(&two, &mut one);
+    assert!(!one.is_live(EntityRef::Deck(gone)).unwrap());
+    assert!(!one.is_live(EntityRef::Card(id)).unwrap());
+}
+
+/// Found by review: this device's own events, arriving from a copy of the
+/// file that went further, left the next sequence number stale.
+#[test]
+fn own_events_from_elsewhere_advance_the_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, backup) = (dir.path().join("library.kata"), dir.path().join("backup.kata"));
+    let clock = kata_core::clock::ManualClock::new(T0);
+    Library::open(&path, Box::new(clock.clone())).unwrap().create_deck("1", None).unwrap();
+    std::fs::copy(&path, &backup).unwrap();
+    let later = {
+        let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+        lib.create_deck("2", None).unwrap();
+        lib.create_deck("3", None).unwrap();
+        all_events(&lib)
+    };
+    let mut restored = Library::open(&backup, Box::new(clock)).unwrap();
+    restored.apply_remote(&later).unwrap();
+    restored.create_deck("4", None).unwrap();
+    assert_eq!(all_events(&restored).last().unwrap().id.seq, 4);
+}

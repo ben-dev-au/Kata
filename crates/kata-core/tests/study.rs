@@ -230,3 +230,18 @@ fn counts_and_next_follow_moves_suspends_and_deletes() {
     assert_eq!(lib.next_prompt(Scope::Deck(from)).unwrap(), None);
     assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(ids[0]));
 }
+
+/// Found by review: with the wall clock set back, Again was folded before the
+/// earlier Good and the prompt stayed away for a day.
+#[test]
+fn again_after_clock_steps_back_brings_prompt_back() {
+    let (mut lib, clock) = library();
+    clock.set(T0 + DAY_MS);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
+    clock.set(T0);
+    let again = lib.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap();
+    assert!(again.due_ms.unwrap() < T0 + DAY_MS + 3_600_000, "due {:?}", again.due_ms);
+    assert_eq!(again.reps, 2);
+}

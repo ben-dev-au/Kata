@@ -16,7 +16,7 @@ use std::path::Path;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use self::apply::{DECK_IS_LIVE, Table, apply_event, seq_value};
+use self::apply::{DECK_IS_LIVE, Table, apply_event, entity_clock, seq_value, target};
 use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
@@ -147,15 +147,17 @@ impl Library {
     /// `NotFound` if the deck, or a collection it is moved to, isn't live.
     pub fn set_deck(&mut self, id: DeckId, fields: Vec<DeckField>) -> Result<()> {
         self.require_live(Table::Decks, id.as_uuid(), "deck")?;
-        for field in &fields {
-            if let DeckField::Collection(Some(c)) = field {
-                self.require_live(Table::Collections, c.as_uuid(), "collection")?;
-            }
-        }
+        // Unchanged fields go first, so resending a deck's current (deleted)
+        // collection is a no-op rather than an error.
         let fields =
             self.changed(Table::Decks, id.as_uuid(), fields, |f| Ok((f.name(), deck_field_value(f))))?;
         if fields.is_empty() {
             return Ok(());
+        }
+        for field in &fields {
+            if let DeckField::Collection(Some(c)) = field {
+                self.require_live(Table::Collections, c.as_uuid(), "collection")?;
+            }
         }
         self.commit(vec![Op::SetDeck { id, fields }]).map(drop)
     }
@@ -202,15 +204,15 @@ impl Library {
     /// `NotFound` if the card, or a deck it is moved to, isn't live.
     pub fn edit_card(&mut self, id: CardId, fields: Vec<CardField>) -> Result<()> {
         self.require_live(Table::Cards, id.as_uuid(), "card")?;
-        for field in &fields {
-            if let CardField::Deck(deck) = field {
-                self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
-            }
-        }
         let fields =
             self.changed(Table::Cards, id.as_uuid(), fields, |f| Ok((f.name(), card_field_value(f)?)))?;
         if fields.is_empty() {
             return Ok(());
+        }
+        for field in &fields {
+            if let CardField::Deck(deck) = field {
+                self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
+            }
         }
         self.commit(vec![Op::SetCard { id, fields }]).map(drop)
     }
@@ -227,7 +229,12 @@ impl Library {
         let mut ops = Vec::new();
         if let EntityRef::Deck(deck) = target {
             let mut stmt =
-                self.conn.prepare_cached("SELECT id FROM cards WHERE deck = ?1 AND live = 1 ORDER BY id")?;
+                // Every card with activity since its last delete, complete or not:
+                // one known here only from a move into this deck goes too.
+                self.conn.prepare_cached(
+                    "SELECT id FROM cards WHERE deck = ?1 AND touch IS NOT NULL
+                     AND (deleted IS NULL OR touch > deleted) ORDER BY id",
+                )?;
             for card in stmt.query_map(params![deck.as_uuid()], |r| r.get::<_, uuid::Uuid>(0))? {
                 ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card?)) });
             }
@@ -262,7 +269,10 @@ impl Library {
         if !self.prompt_active(prompt)? {
             return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
         }
-        let reviewed_at_ms = self.wall.now_ms();
+        // Never before this prompt's last review, even if the wall clock has
+        // stepped back: the schedule is worked out in review-time order.
+        let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
+        let reviewed_at_ms = last.map_or(self.wall.now_ms(), |last| self.wall.now_ms().max(last));
         self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
         self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
     }
@@ -330,6 +340,7 @@ impl Library {
     pub fn apply_remote(&mut self, events: &[Event]) -> Result<ApplyReport> {
         let now = self.wall.now_ms();
         let mut hlc = self.hlc.clone();
+        let mut next_seq = self.next_seq;
         let tx = self.conn.transaction()?;
         let mut report = ApplyReport::default();
         for event in events {
@@ -349,11 +360,17 @@ impl Library {
             hlc.observe(event.hlc, now);
             apply_event(&tx, &self.scheduler, event)?;
             insert_event(&tx, event)?;
+            if event.id.device == self.device {
+                // This device's own events, from a copy of its file that went
+                // further. New events must not reuse their numbers.
+                next_seq = next_seq.max(event.id.seq.saturating_add(1));
+            }
             report.applied += 1;
         }
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
         self.hlc = hlc;
+        self.next_seq = next_seq;
         Ok(report)
     }
 
@@ -388,6 +405,10 @@ impl Library {
         let tx = self.conn.transaction()?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
+            let (table, id) = target(&op);
+            if let Some(latest) = entity_clock(&tx, table, id)? {
+                hlc.follow(latest);
+            }
             let event = Event { id: EventId { device: self.device, seq }, hlc: hlc.tick(now), op };
             apply_event(&tx, &self.scheduler, &event)?;
             insert_event(&tx, &event)?;

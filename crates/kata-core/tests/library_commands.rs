@@ -235,3 +235,14 @@ fn command_failing_part_way_writes_nothing() {
         lib.events_since(&VersionVector::default()).unwrap().iter().map(|e| e.id.seq).collect();
     assert_eq!(seqs, [1, 2, 3, 4]);
 }
+
+#[test]
+fn resending_a_deleted_collection_unchanged_is_not_an_error() {
+    let (mut lib, _) = library();
+    let uni = lib.create_collection("Uni").unwrap();
+    let deck = lib.create_deck("D", Some(uni)).unwrap();
+    lib.delete(kata_core::event::EntityRef::Collection(uni)).unwrap();
+    let before = event_count(&lib);
+    lib.set_deck(deck, vec![DeckField::Name("D".into()), DeckField::Collection(Some(uni))]).unwrap();
+    assert_eq!(event_count(&lib), before);
+}

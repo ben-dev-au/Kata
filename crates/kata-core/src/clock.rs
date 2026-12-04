@@ -102,13 +102,19 @@ impl HlcClock {
     /// A reading more than [`MAX_DRIFT_MS`] ahead of `physical_ms` is ignored,
     /// so one device with a badly wrong clock can't drag every clock forward.
     pub fn observe(&mut self, remote: Hlc, physical_ms: i64) {
-        if remote.wall_ms > physical_ms.saturating_add(MAX_DRIFT_MS) {
-            return;
+        if remote.wall_ms <= physical_ms.saturating_add(MAX_DRIFT_MS) {
+            self.follow(remote);
         }
+    }
+
+    /// Makes the next tick later than `reading`, however far ahead it is.
+    /// Used before changing an entity, with that entity's latest clock, so a
+    /// change is always ordered after everything it was made on top of.
+    pub fn follow(&mut self, reading: Hlc) {
         let ahead =
-            self.last.is_none_or(|last| (remote.wall_ms, remote.counter) > (last.wall_ms, last.counter));
+            self.last.is_none_or(|last| (reading.wall_ms, reading.counter) > (last.wall_ms, last.counter));
         if ahead {
-            self.last = Some(Hlc { device: self.device, ..remote });
+            self.last = Some(Hlc { device: self.device, ..reading });
         }
     }
 

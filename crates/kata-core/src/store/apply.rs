@@ -9,9 +9,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::codec::{
-    card_field_value, collection_field_value, deck_field_value, grade_from_rating, hlc_key, kind_from_text,
-    mode_text, prompt_ord,
+    card_field_value, collection_field_value, deck_field_value, grade_from_rating, hlc_from_key, hlc_key,
+    kind_from_text, mode_text, prompt_ord,
 };
+use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
 use crate::event::{EntityRef, Event, Op, Review};
 use crate::ids::{CardId, DeviceId, EventId, PromptKey};
@@ -47,6 +48,28 @@ impl Table {
             Self::Cards => "cards",
         }
     }
+}
+
+/// The entity an op changes. A review changes its card.
+pub(crate) fn target(op: &Op) -> (Table, Uuid) {
+    match op {
+        Op::SetCollection { id, .. } => (Table::Collections, id.as_uuid()),
+        Op::SetDeck { id, .. } => (Table::Decks, id.as_uuid()),
+        Op::SetCard { id, .. } => (Table::Cards, id.as_uuid()),
+        Op::Delete { target } => Table::of(*target),
+        Op::Review(review) => (Table::Cards, review.prompt.card.as_uuid()),
+    }
+}
+
+/// The latest clock reading of any change or delete to an entity.
+pub(crate) fn entity_clock(conn: &Connection, table: Table, id: Uuid) -> Result<Option<Hlc>> {
+    let sql = format!("SELECT touch, deleted FROM {} WHERE id = ?1", table.name());
+    // Keys sort as their clocks do, so the larger key is the later reading.
+    let latest: Option<Option<Vec<u8>>> = conn
+        .prepare_cached(&sql)?
+        .query_row(params![id], |r| Ok(r.get::<_, Option<Vec<u8>>>(0)?.max(r.get(1)?)))
+        .optional()?;
+    latest.flatten().map(|key| hlc_from_key(&key)).transpose()
 }
 
 pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Event) -> Result<()> {

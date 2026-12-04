@@ -6,7 +6,10 @@ mod common;
 
 use common::{T0, card};
 use kata_core::clock::ManualClock;
-use kata_core::event::{CardField, DeckField, EntityRef, Event};
+use std::collections::HashMap;
+
+use kata_core::clock::Hlc;
+use kata_core::event::{CardField, DeckField, EntityRef, Event, Op};
 use kata_core::ids::{CardId, CollectionId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::Library;
@@ -34,6 +37,10 @@ enum Local {
     EditBack {
         card: usize,
         back: usize,
+    },
+    EditKind {
+        card: usize,
+        kind: usize,
     },
     Suspend {
         card: usize,
@@ -91,24 +98,23 @@ enum Action {
 
 fn local() -> impl Strategy<Value = Local> {
     let i = || 0..16usize;
+    // Card changes and reviews are weighted up: they are the busiest merge paths.
     prop_oneof![
-        Just(Local::CreateDeck),
-        (i(), 0..KINDS.len(), 0..FRONTS.len()).prop_map(|(deck, kind, front)| Local::AddCard {
-            deck,
-            kind,
-            front
-        }),
-        (i(), 0..FRONTS.len()).prop_map(|(card, front)| Local::EditFront { card, front }),
-        (i(), 0..3usize).prop_map(|(card, back)| Local::EditBack { card, back }),
-        (i(), any::<bool>()).prop_map(|(card, on)| Local::Suspend { card, on }),
-        (i(), i()).prop_map(|(card, deck)| Local::MoveCard { card, deck }),
-        i().prop_map(|card| Local::DeleteCard { card }),
-        i().prop_map(|deck| Local::DeleteDeck { deck }),
-        (i(), 0..GRADES.len()).prop_map(|(prompt, grade)| Local::Review { prompt, grade }),
-        Just(Local::CreateCollection),
-        (i(), prop::option::of(i())).prop_map(|(deck, collection)| Local::MoveDeck { deck, collection }),
-        (i(), 0..3usize).prop_map(|(deck, name)| Local::RenameDeck { deck, name }),
-        i().prop_map(|collection| Local::DeleteCollection { collection }),
+        1 => Just(Local::CreateDeck),
+        3 => (i(), 0..KINDS.len(), 0..FRONTS.len())
+            .prop_map(|(deck, kind, front)| Local::AddCard { deck, kind, front }),
+        3 => (i(), 0..FRONTS.len()).prop_map(|(card, front)| Local::EditFront { card, front }),
+        1 => (i(), 0..3usize).prop_map(|(card, back)| Local::EditBack { card, back }),
+        1 => (i(), 0..KINDS.len()).prop_map(|(card, kind)| Local::EditKind { card, kind }),
+        1 => (i(), any::<bool>()).prop_map(|(card, on)| Local::Suspend { card, on }),
+        1 => (i(), i()).prop_map(|(card, deck)| Local::MoveCard { card, deck }),
+        1 => i().prop_map(|card| Local::DeleteCard { card }),
+        1 => i().prop_map(|deck| Local::DeleteDeck { deck }),
+        4 => (i(), 0..GRADES.len()).prop_map(|(prompt, grade)| Local::Review { prompt, grade }),
+        1 => Just(Local::CreateCollection),
+        1 => (i(), prop::option::of(i())).prop_map(|(deck, collection)| Local::MoveDeck { deck, collection }),
+        1 => (i(), 0..3usize).prop_map(|(deck, name)| Local::RenameDeck { deck, name }),
+        1 => i().prop_map(|collection| Local::DeleteCollection { collection }),
     ]
 }
 
@@ -173,6 +179,7 @@ impl Device {
             }
             Local::EditFront { card, front } => self.edit(card, CardField::Front(FRONTS[front].into())),
             Local::EditBack { card, back } => self.edit(card, CardField::Back(back.to_string())),
+            Local::EditKind { card, kind } => self.edit(card, CardField::Kind(KINDS[kind])),
             Local::Suspend { card, on } => self.edit(card, CardField::Suspended(on)),
             Local::MoveCard { card, deck } => {
                 let decks = self.decks();
@@ -234,6 +241,38 @@ impl Device {
     }
 }
 
+/// The entity an event changes, as raw bytes. A review changes its card.
+#[allow(clippy::match_same_arms, reason = "the arms bind ids of different types")]
+fn target(op: &Op) -> Vec<u8> {
+    let id = match op {
+        Op::SetCollection { id, .. } => id.as_uuid(),
+        Op::SetDeck { id, .. } => id.as_uuid(),
+        Op::SetCard { id, .. } => id.as_uuid(),
+        Op::Delete { target: EntityRef::Collection(id) } => id.as_uuid(),
+        Op::Delete { target: EntityRef::Deck(id) } => id.as_uuid(),
+        Op::Delete { target: EntityRef::Card(id) } => id.as_uuid(),
+        Op::Review(review) => review.prompt.card.as_uuid(),
+    };
+    id.as_bytes().to_vec()
+}
+
+/// Intent, not just agreement: an event a device makes is ordered after every
+/// change to the same entity the device already held, whatever its wall clock
+/// says. Otherwise the change would silently lose.
+fn assert_made_after_what_it_saw(device: &Device, before: &[Event]) {
+    let mut latest: HashMap<Vec<u8>, Hlc> = HashMap::new();
+    for event in before {
+        let entry = latest.entry(target(&event.op)).or_insert(event.hlc);
+        *entry = (*entry).max(event.hlc);
+    }
+    let held: std::collections::HashSet<_> = before.iter().map(|e| e.id).collect();
+    for event in device.all_events().iter().filter(|e| !held.contains(&e.id)) {
+        if let Some(seen) = latest.get(&target(&event.op)) {
+            assert!(event.hlc > *seen, "{:?} was made after seeing {seen:?}", event.hlc);
+        }
+    }
+}
+
 fn run(actions: &[Action]) -> Vec<Device> {
     let mut devices: Vec<Device> = (0..DEVICES)
         .map(|i| {
@@ -241,9 +280,22 @@ fn run(actions: &[Action]) -> Vec<Device> {
             Device { lib: Library::open_in_memory(Box::new(clock.clone())).unwrap(), clock }
         })
         .collect();
+    // A shared starting library, so card actions and reviews have targets.
+    let deck = devices[0].lib.create_deck("shared", None).unwrap();
+    let start =
+        vec![card(CardKind::Basic, "a"), card(CardKind::Reversed, "b"), card(CardKind::Cloze, FRONTS[5])];
+    devices[0].lib.add_cards(deck, start).unwrap();
+    let shared = devices[0].all_events();
+    for device in &mut devices[1..] {
+        device.lib.apply_remote(&shared).unwrap();
+    }
     for action in actions {
         match *action {
-            Action::Local { device, ref op } => devices[device].act(op),
+            Action::Local { device, ref op } => {
+                let before = devices[device].all_events();
+                devices[device].act(op);
+                assert_made_after_what_it_saw(&devices[device], &before);
+            }
             Action::Deliver { from, to, take, rotate, duplicate } => {
                 let mut batch: Vec<Event> = devices[from]
                     .all_events()
@@ -280,7 +332,7 @@ fn deliver_everything(devices: &mut [Device]) {
 
 proptest! {
     #[test]
-    fn all_devices_converge(actions in prop::collection::vec(action(), 1..60)) {
+    fn all_devices_converge(actions in prop::collection::vec(action(), 1..80)) {
         let mut devices = run(&actions);
         deliver_everything(&mut devices);
         let first = devices[0].lib.snapshot().unwrap();
@@ -290,7 +342,7 @@ proptest! {
     }
 
     #[test]
-    fn rebuild_equals_incremental(actions in prop::collection::vec(action(), 1..60)) {
+    fn rebuild_equals_incremental(actions in prop::collection::vec(action(), 1..80)) {
         let mut devices = run(&actions);
         for device in &mut devices {
             let before = device.lib.snapshot().unwrap();
