@@ -71,6 +71,10 @@ const FORBIDDEN_ATTRS: &[&str] =
 /// Panics if `html` contains anything that could run script, restyle the
 /// page, shadow the app's own names or load a resource from outside the
 /// card's own media and `https:`.
+/// The characters the renderer uses for cloze markers; none may reach the
+/// output when clozes are on.
+pub const SENTINELS: [char; 3] = ['\u{1D000}', '\u{1D001}', '\u{1D002}'];
+
 pub fn assert_safe(html: &str) {
     for tok in tokens(html) {
         let Tok::Start { name, attrs } = tok else { continue };
@@ -86,8 +90,11 @@ pub fn assert_safe(html: &str) {
                 assert!(ok, "href {value:?} in {html}");
             }
             if attr == "src" {
+                // Browsers ignore tabs and newlines and read `\\` as `/`.
+                let path: String =
+                    value.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
                 let ok = matches!(scheme(&value).as_deref(), None | Some("https"))
-                    && !value.trim().starts_with("//");
+                    && !path.replace('\\', "/").starts_with("//");
                 assert!(ok, "src {value:?} in {html}");
             }
         }
@@ -112,6 +119,8 @@ fn the_checker_catches_what_it_should() {
         r#"<a href="javascript:x">a</a>"#,
         r#"<a href=" JaVa&#x09;Script:x">a</a>"#,
         r#"<img src="http://x/y.png">"#,
+        r#"<img src="/&#9;/x/y.png">"#,
+        r#"<img src="\\x/y.png">"#,
         r#"<img src="//x/y.png">"#,
         r#"<p style="x">a</p>"#,
         r#"<a id="config">a</a>"#,

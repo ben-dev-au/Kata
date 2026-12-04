@@ -2,7 +2,7 @@
 //! Clozes in prose and inline code.
 
 mod common;
-use common::{BUDGET, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_safe, cloze_text, tokens};
 use kata_render::{Renderer, cloze_numbers};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -11,7 +11,7 @@ fn render(text: &str) -> String {
     let html = Renderer::new().render(text, true);
     assert_safe(&html);
     assert_balanced(&html);
-    assert!(!html.contains(['\u{E000}', '\u{E001}', '\u{E002}']), "sentinel left in {html:?}");
+    assert!(!html.contains(SENTINELS), "sentinel left in {html:?}");
     html
 }
 

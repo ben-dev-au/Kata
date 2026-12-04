@@ -2,14 +2,14 @@
 //! Maths: kept as TeX in marked elements for the frontend to typeset.
 
 mod common;
-use common::{Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{SENTINELS, Tok, assert_balanced, assert_safe, cloze_text, tokens};
 use kata_render::Renderer;
 
 fn render(text: &str, clozes: bool) -> String {
     let html = Renderer::new().render(text, clozes);
     assert_safe(&html);
     assert_balanced(&html);
-    assert!(!html.contains(['\u{E000}', '\u{E001}', '\u{E002}']), "sentinel left in {html:?}");
+    assert!(!html.contains(SENTINELS), "sentinel left in {html:?}");
     html
 }
 

@@ -5,16 +5,18 @@
 //! `<span class="kata-cloze" data-cloze="N">`, so a cloze that crosses
 //! markup (bold, paragraphs, list items, code tokens) stays well-formed. The
 //! first run of each cloze also carries `data-first` and, when there is one,
-//! `data-hint`. The review screen hides or shows clozes by number.
+//! `data-hint`. The review screen hides or shows clozes by number. A maths
+//! element is one unit: every cloze active inside it wraps the whole element.
 //!
 //! This runs after sanitising, on HTML the sanitiser serialised itself: tags
 //! are well-formed, attribute values are double-quoted, and text never holds
-//! a raw `<`. It only adds spans it builds itself.
+//! a raw `<`. It only adds spans it builds itself and removes marker
+//! characters; it never removes anything else.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use crate::cloze::{CLOSE, HINT, OPEN};
+use crate::cloze::{self, CLOSE, HINT, Marker, OPEN};
 use crate::math;
 
 /// One piece of the HTML: a whole tag, or the text between tags.
@@ -23,145 +25,151 @@ enum Piece<'a> {
     Text(&'a str),
 }
 
-/// What a sentinel in the text stands for.
-#[derive(Clone, Copy)]
-enum Event {
-    Open(u16),
-    Hint,
-    Close,
-}
-
-/// What the first pass learns about each opener.
+/// What the first pass learns about each opener that has a close.
 struct Cloze<'a> {
     number: u16,
-    /// The event index of its closing sentinel.
+    /// The marker index of its close.
     close: usize,
-    /// The event index of its hint separator and the hint text, if the text
-    /// after it becomes a `data-hint` (prose only, plain text up to the close).
+    /// The marker index of its hint separator and the hint text, if the text
+    /// after it becomes a `data-hint`.
     hint: Option<(usize, &'a str)>,
 }
 
 pub(crate) fn segment(html: &str) -> String {
     let pieces = split(html);
-    let clozes = pair(&pieces);
-    let mut out = String::with_capacity(html.len() + html.len() / 4);
-    let mut event = 0;
-    let mut active: Option<Active> = None;
+    let mut writer = Writer {
+        clozes: pair(&pieces),
+        out: String::with_capacity(html.len() + html.len() / 4),
+        marker: 0,
+        active: None,
+    };
     let mut at = 0;
     while at < pieces.len() {
-        let piece = &pieces[at];
-        at += 1;
-        match piece {
+        match pieces[at] {
             Piece::Tag(tag) if is_maths(tag) => {
-                let end = element_end(&pieces, at - 1);
-                write_maths(&mut out, &pieces[at - 1..=end], &clozes, &mut event, &mut active);
-                at = end + 1;
+                let end = element_end(&pieces, at);
+                writer.maths(&pieces[at..=end]);
+                at = end;
             }
-            Piece::Tag(tag) => push_tag(&mut out, tag),
-            Piece::Text(text) => {
-                let mut run = String::new();
-                let mut rest = *text;
-                while let Some((before, ev, after)) = next_event(rest) {
-                    run.push_str(before);
-                    let index = event;
-                    event += 1;
-                    rest = after;
-                    match ev {
-                        Event::Open(_) => {
-                            if let Some(c) = clozes.get(&index) {
-                                flush(&mut out, &mut run, active.as_mut());
-                                active = Some(Active::new(c));
-                            }
-                        }
-                        Event::Hint => match active.as_mut() {
-                            Some(a) if a.hint_event == Some(index) => {
-                                flush(&mut out, &mut run, Some(a));
-                                a.skipping = true;
-                            }
-                            _ => run.push_str("::"),
-                        },
-                        Event::Close => {
-                            if active.as_ref().is_some_and(|a| a.close_event == index) {
-                                let mut a = active.take().expect("checked above");
-                                flush(&mut out, &mut run, Some(&mut a));
-                                if a.first_pending {
-                                    a.open_span(&mut out);
-                                    out.push_str("</span>");
-                                }
-                            }
-                        }
-                    }
-                }
-                run.push_str(rest);
-                flush(&mut out, &mut run, active.as_mut());
-            }
+            Piece::Tag(tag) => writer.out.push_str(&cloze::strip(tag)),
+            Piece::Text(text) => writer.text(text),
         }
+        at += 1;
     }
-    out
+    writer.out
 }
 
-/// Writes a maths element as one unit: TeX can't be split into spans, so
-/// every cloze active anywhere inside it wraps the whole element, and the
-/// sentinels leave the TeX.
-fn write_maths(
-    out: &mut String,
-    element: &[Piece<'_>],
-    clozes: &HashMap<usize, Cloze<'_>>,
-    event: &mut usize,
-    active: &mut Option<Active>,
-) {
-    let mut wrappers = String::new();
-    let mut opened = 0;
-    if let Some(a) = active.as_mut() {
-        a.open_span(&mut wrappers);
-        opened += 1;
-    }
-    let mut body = String::new();
-    for piece in element {
-        let text = match piece {
-            Piece::Tag(tag) => {
-                push_tag(&mut body, tag);
-                continue;
-            }
-            Piece::Text(text) => *text,
-        };
+/// The second pass: writes the HTML with clozes as spans.
+struct Writer<'a> {
+    clozes: HashMap<usize, Cloze<'a>>,
+    out: String,
+    /// The index of the next marker, counted as in `pair`.
+    marker: usize,
+    active: Option<Active>,
+}
+
+impl Writer<'_> {
+    fn text(&mut self, text: &str) {
+        let mut run = String::new();
         let mut rest = text;
-        while let Some((before, ev, after)) = next_event(rest) {
-            body.push_str(before);
-            let index = *event;
-            *event += 1;
+        while let Some((before, marker, after)) = cloze::next_marker(rest) {
+            run.push_str(before);
             rest = after;
-            match ev {
-                Event::Open(_) => {
-                    if let Some(c) = clozes.get(&index) {
-                        let mut a = Active::new(c);
-                        a.open_span(&mut wrappers);
-                        opened += 1;
-                        *active = Some(a);
+            let index = self.next_index();
+            match marker {
+                Marker::Open(_) => {
+                    if let Some(c) = self.clozes.get(&index) {
+                        flush(&mut self.out, &mut run, self.active.as_mut());
+                        self.active = Some(Active::new(c));
                     }
                 }
-                Event::Hint => body.push_str("::"),
-                Event::Close => {
-                    if active.as_ref().is_some_and(|a| a.close_event == index) {
-                        *active = None;
+                Marker::Hint => match self.active.as_mut() {
+                    Some(a) if a.hint_marker == Some(index) => {
+                        flush(&mut self.out, &mut run, Some(a));
+                        a.skipping = true;
+                    }
+                    _ => run.push_str("::"),
+                },
+                Marker::Close(_) => {
+                    if let Some(mut a) = self.take_if_closed_by(index) {
+                        flush(&mut self.out, &mut run, Some(&mut a));
+                        if a.first_pending {
+                            a.open_span(&mut self.out);
+                            self.out.push_str("</span>");
+                        }
                     }
                 }
+                Marker::Stray => {}
             }
         }
-        body.push_str(rest);
+        run.push_str(rest);
+        flush(&mut self.out, &mut run, self.active.as_mut());
     }
-    out.push_str(&wrappers);
-    out.push_str(&body);
-    for _ in 0..opened {
-        out.push_str("</span>");
+
+    /// Writes a maths element as one unit: TeX can't be split into spans, so
+    /// every cloze active anywhere inside it wraps the whole element.
+    fn maths(&mut self, element: &[Piece<'_>]) {
+        let mut wrappers = String::new();
+        let mut opened = 0;
+        if let Some(a) = self.active.as_mut() {
+            a.open_span(&mut wrappers);
+            opened += 1;
+        }
+        let mut body = String::new();
+        for piece in element {
+            let mut rest = match piece {
+                Piece::Tag(tag) => {
+                    body.push_str(&cloze::strip(tag));
+                    continue;
+                }
+                Piece::Text(text) => *text,
+            };
+            while let Some((before, marker, after)) = cloze::next_marker(rest) {
+                body.push_str(before);
+                rest = after;
+                let index = self.next_index();
+                match marker {
+                    Marker::Open(_) => {
+                        if let Some(c) = self.clozes.get(&index) {
+                            let mut a = Active::new(c);
+                            a.open_span(&mut wrappers);
+                            opened += 1;
+                            self.active = Some(a);
+                        }
+                    }
+                    // Inside maths `::` is TeX.
+                    Marker::Hint => body.push_str("::"),
+                    Marker::Close(_) => {
+                        self.take_if_closed_by(index);
+                    }
+                    Marker::Stray => {}
+                }
+            }
+            body.push_str(rest);
+        }
+        self.out.push_str(&wrappers);
+        self.out.push_str(&body);
+        for _ in 0..opened {
+            self.out.push_str("</span>");
+        }
+    }
+
+    fn next_index(&mut self) -> usize {
+        self.marker += 1;
+        self.marker - 1
+    }
+
+    /// Ends the active cloze if the close at `index` is its own.
+    fn take_if_closed_by(&mut self, index: usize) -> Option<Active> {
+        self.active.take_if(|a| a.close_marker == index)
     }
 }
 
 /// A cloze whose runs are being wrapped.
 struct Active {
     number: u16,
-    close_event: usize,
-    hint_event: Option<usize>,
+    close_marker: usize,
+    hint_marker: Option<usize>,
     hint: Option<String>,
     first_pending: bool,
     /// After a hint separator: the hint text is dropped from the output.
@@ -172,8 +180,8 @@ impl Active {
     fn new(c: &Cloze<'_>) -> Self {
         Self {
             number: c.number,
-            close_event: c.close,
-            hint_event: c.hint.map(|(at, _)| at),
+            close_marker: c.close,
+            hint_marker: c.hint.map(|(at, _)| at),
             hint: c.hint.map(|(_, text)| text.to_owned()),
             first_pending: true,
             skipping: false,
@@ -185,6 +193,8 @@ impl Active {
         if self.first_pending {
             out.push_str(r#" data-first="""#);
             if let Some(hint) = &self.hint {
+                // The hint is serialised text: `&`, `<` and `>` are already
+                // escaped, so only the quote is left.
                 let _ = write!(out, r#" data-hint="{}""#, hint.replace('"', "&quot;"));
             }
             self.first_pending = false;
@@ -214,22 +224,22 @@ fn flush(out: &mut String, run: &mut String, active: Option<&mut Active>) {
     run.clear();
 }
 
-/// The first pass: pairs each opener with the next sentinel if it is a close,
-/// and decides whether its hint separator starts a `data-hint`. An opener
-/// whose close was lost (moved into an attribute, or removed with unsafe
-/// markup) is dropped, so it can never wrap the rest of the card. Keyed by
-/// the opener's event index.
+/// The first pass: pairs each opener with a close of its own number, and
+/// decides whether its hint separator starts a `data-hint`. An opener whose
+/// close was lost (moved into an attribute, or removed with unsafe markup) is
+/// dropped, so it can never wrap the rest of the card. Keyed by the opener's
+/// marker index. Linear: each hint's text is read only up to the next marker.
 fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
     struct Seen<'a> {
         piece: usize,
-        event: Event,
-        in_code: bool,
-        /// For a hint: the text after it, up to a close in the same piece.
+        marker: Marker,
+        /// Inside code or maths, where `::` is part of the answer.
+        literal: bool,
+        /// For a hint: the text after it, up to the next marker.
         tail: Option<&'a str>,
     }
-    let mut events: Vec<Seen<'a>> = Vec::new();
+    let mut seen: Vec<Seen<'a>> = Vec::new();
     let mut code_depth = 0usize;
-    // Inside maths, as inside code, `::` is part of the answer.
     let mut maths_until: Option<usize> = None;
     for (piece, p) in pieces.iter().enumerate() {
         if maths_until.is_some_and(|end| piece > end) {
@@ -242,16 +252,11 @@ fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
             Piece::Tag(tag) => code_depth = next_code_depth(code_depth, tag),
             Piece::Text(text) => {
                 let mut rest: &'a str = text;
-                while let Some((_, event, after)) = next_event(rest) {
-                    let tail = matches!(event, Event::Hint)
-                        .then(|| after.find(CLOSE).map(|end| &after[..end]))
-                        .flatten();
-                    events.push(Seen {
-                        piece,
-                        event,
-                        in_code: code_depth > 0 || maths_until.is_some(),
-                        tail,
-                    });
+                while let Some((_, marker, after)) = cloze::next_marker(rest) {
+                    let tail = (marker == Marker::Hint)
+                        .then(|| &after[..after.find([OPEN, HINT, CLOSE]).unwrap_or(after.len())]);
+                    let literal = code_depth > 0 || maths_until.is_some();
+                    seen.push(Seen { piece, marker, literal, tail });
                     rest = after;
                 }
             }
@@ -259,64 +264,28 @@ fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
     }
     let mut clozes = HashMap::new();
     let mut open: Option<(usize, u16)> = None;
-    let mut hint: Option<(usize, &Seen<'a>)> = None;
-    for (i, seen) in events.iter().enumerate() {
-        match seen.event {
-            Event::Open(number) => {
+    let mut hint: Option<usize> = None;
+    for (i, s) in seen.iter().enumerate() {
+        match s.marker {
+            Marker::Open(number) => {
                 open = Some((i, number));
                 hint = None;
             }
-            Event::Hint => hint = Some((i, seen)),
-            Event::Close => {
-                if let Some((at, number)) = open.take() {
-                    let hint = hint
-                        .take()
-                        .filter(|(_, h)| !h.in_code && h.piece == seen.piece)
-                        .and_then(|(h, seen_hint)| seen_hint.tail.map(|text| (h, text)));
-                    clozes.insert(at, Cloze { number, close: i, hint });
-                }
+            Marker::Hint => hint = Some(i),
+            Marker::Close(number) => {
+                let Some((at, _)) = open.take_if(|(_, n)| *n == number) else { continue };
+                // A hint counts in prose when its close comes straight after
+                // it in the same text, so the hint is plain text.
+                let hint = hint.take().filter(|h| h + 1 == i).and_then(|h| {
+                    let h_seen = &seen[h];
+                    (!h_seen.literal && h_seen.piece == s.piece).then_some(h).zip(h_seen.tail)
+                });
+                clozes.insert(at, Cloze { number, close: i, hint });
             }
+            Marker::Stray => {}
         }
     }
     clozes
-}
-
-/// The next sentinel in `text`: the text before it, what it stands for, and
-/// the text after it.
-fn next_event(text: &str) -> Option<(&str, Event, &str)> {
-    let at = text.find([OPEN, HINT, CLOSE])?;
-    let (before, rest) = text.split_at(at);
-    let mut chars = rest.chars();
-    let event = match chars.next()? {
-        OPEN => {
-            let after_first = chars.as_str();
-            let digits = after_first.find(OPEN).unwrap_or(after_first.len());
-            let number = after_first[..digits].parse().unwrap_or(0);
-            let skip = (digits + OPEN.len_utf8()).min(after_first.len());
-            return Some((before, Event::Open(number), &after_first[skip..]));
-        }
-        HINT => Event::Hint,
-        _ => Event::Close,
-    };
-    Some((before, event, chars.as_str()))
-}
-
-/// Inside a tag's attributes a cloze can't be shown, so its sentinels go:
-/// the opener and its number vanish, a hint separator is `::` again.
-fn push_tag(out: &mut String, tag: &str) {
-    if !tag.contains([OPEN, HINT, CLOSE]) {
-        out.push_str(tag);
-        return;
-    }
-    let mut rest = tag;
-    while let Some((before, ev, after)) = next_event(rest) {
-        out.push_str(before);
-        if matches!(ev, Event::Hint) {
-            out.push_str("::");
-        }
-        rest = after;
-    }
-    out.push_str(rest);
 }
 
 /// Whether `tag` opens a maths element (its class list holds `kata-math`).
@@ -399,4 +368,24 @@ fn split(html: &str) -> Vec<Piece<'_>> {
         }
     }
     pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn many_hints_are_linear() {
+        let html = HINT.to_string().repeat(200_000);
+        let start = Instant::now();
+        assert_eq!(segment(&html), "::".repeat(200_000));
+        assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_stray_marker_in_a_tag_keeps_the_tag_whole() {
+        let html = format!(r#"<a title="{OPEN}">x</a> " onclick="y""#);
+        assert_eq!(segment(&html), r#"<a title="">x</a> " onclick="y""#);
+    }
 }

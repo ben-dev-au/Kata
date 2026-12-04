@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
-use crate::cloze::{CLOSE, HINT, OPEN};
+use crate::cloze::{self, CLOSE, HINT, Marker, OPEN};
 use crate::html::escape_into;
 
 /// The colours code can take. The card editor uses the same set.
@@ -245,35 +245,29 @@ impl SyntaxHighlighterAdapter for Highlighter {
     }
 }
 
-/// Takes the cloze sentinels out of the code so the grammar sees clean code.
-/// A hint separator is `::` again (inside code it is part of the answer).
-/// Returns the clean code and each removed sentinel with its byte offset.
+/// Takes the cloze markers out of the code so the grammar sees clean code.
+/// A hint separator is `::` again (inside code it is part of the answer) and
+/// a stray marker goes. Returns the clean code and each lifted marker, as
+/// written, with its byte offset in the clean code.
 fn lift_sentinels(code: &str) -> (String, Vec<(usize, String)>) {
     if !code.contains([OPEN, HINT, CLOSE]) {
         return (code.to_owned(), Vec::new());
     }
     let mut clean = String::with_capacity(code.len());
-    let mut sentinels: Vec<(usize, String)> = Vec::new();
-    let mut chars = code.char_indices().peekable();
-    while let Some((_, c)) = chars.next() {
-        match c {
-            OPEN => {
-                // OPEN, the number, OPEN: lifted as one unit.
-                let mut unit = String::from(OPEN);
-                for (_, d) in chars.by_ref() {
-                    unit.push(d);
-                    if d == OPEN {
-                        break;
-                    }
-                }
-                sentinels.push((clean.len(), unit));
-            }
-            CLOSE => sentinels.push((clean.len(), CLOSE.to_string())),
-            HINT => clean.push_str("::"),
-            other => clean.push(other),
+    let mut lifted: Vec<(usize, String)> = Vec::new();
+    let mut rest = code;
+    while let Some((before, marker, after)) = cloze::next_marker(rest) {
+        clean.push_str(before);
+        let unit = &rest[before.len()..rest.len() - after.len()];
+        match marker {
+            Marker::Open(_) | Marker::Close(_) => lifted.push((clean.len(), unit.to_owned())),
+            Marker::Hint => clean.push_str("::"),
+            Marker::Stray => {}
         }
+        rest = after;
     }
-    (clean, sentinels)
+    clean.push_str(rest);
+    (clean, lifted)
 }
 
 /// Writes escaped code with token spans, putting each sentinel back at its
@@ -338,9 +332,9 @@ mod tests {
 
     #[test]
     fn sentinels_are_lifted_and_restored() {
-        let code = format!("fn {OPEN}1{OPEN}a{HINT}b{CLOSE}()");
+        let code = format!("fn {OPEN}1{OPEN}a{HINT}b{CLOSE}1{CLOSE}(){CLOSE}");
         let (clean, sentinels) = lift_sentinels(&code);
         assert_eq!(clean, "fn a::b()");
-        assert_eq!(sentinels, [(3, format!("{OPEN}1{OPEN}")), (7, CLOSE.to_string())]);
+        assert_eq!(sentinels, [(3, format!("{OPEN}1{OPEN}")), (7, format!("{CLOSE}1{CLOSE}"))]);
     }
 }

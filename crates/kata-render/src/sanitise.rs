@@ -156,7 +156,7 @@ fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, 
     match (element, attribute) {
         ("img", "src") => match scheme(value) {
             Some(scheme) if scheme != "https" => None,
-            _ if value.trim_start().starts_with("//") => None,
+            _ if network_path(value) => None,
             _ => Some(Cow::Borrowed(value)),
         },
         // Maths elements: inline or display in a span, display in a div.
@@ -165,6 +165,14 @@ fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, 
         ("a", "href") if value.starts_with('#') => Some(Cow::Owned(format!("#{ID_PREFIX}{}", &value[1..]))),
         _ => Some(Cow::Borrowed(value)),
     }
+}
+
+/// Whether a URL with no scheme names another host (`//host/x`), read the
+/// way a browser reads it: leading spaces trimmed, tabs and newlines ignored,
+/// and `\\` taken as `/`.
+fn network_path(url: &str) -> bool {
+    let mut slashes = url.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r'));
+    matches!((slashes.next(), slashes.next()), (Some('/' | '\\'), Some('/' | '\\')))
 }
 
 /// The URL's scheme, lowercased, read the way a browser reads it: leading
@@ -186,6 +194,16 @@ mod tests {
     fn language_classes_match_the_highlighted_languages() {
         for ((name, _), class) in super::LANGUAGES.iter().zip(super::LANGUAGE_CLASSES) {
             assert_eq!(class, format!("language-{name}"));
+        }
+    }
+
+    #[test]
+    fn network_paths_are_read_like_a_browser() {
+        for url in ["//x", " //x", "/\t/x", "\\\\x", "/\\x", "\\/x", "/\n/x"] {
+            assert!(super::network_path(url), "{url:?}");
+        }
+        for url in ["/x", "x//y", "./x", "a.png"] {
+            assert!(!super::network_path(url), "{url:?}");
         }
     }
 

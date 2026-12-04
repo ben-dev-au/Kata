@@ -2,7 +2,7 @@
 //! Highlighted code blocks, with clozes inside.
 
 mod common;
-use common::{BUDGET, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_safe, cloze_text, tokens};
 use kata_render::Renderer;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -11,7 +11,7 @@ fn render(text: &str, clozes: bool) -> String {
     let html = Renderer::new().render(text, clozes);
     assert_safe(&html);
     assert_balanced(&html);
-    assert!(!html.contains(['\u{E000}', '\u{E001}', '\u{E002}']), "sentinel left in {html:?}");
+    assert!(!html.contains(SENTINELS), "sentinel left in {html:?}");
     html
 }
 

@@ -2,8 +2,12 @@
 //! Markdown to (unsanitised) HTML with comrak.
 
 use comrak::options::Plugins;
+use std::borrow::Cow;
+
+use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, Options};
 
+use crate::cloze;
 use crate::highlight::Highlighter;
 use crate::math;
 
@@ -31,6 +35,7 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>) -> String {
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, text, options);
     math::mark(root);
+    clean_addresses(root);
     let highlighter = Highlighter;
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&highlighter);
@@ -38,4 +43,19 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>) -> String {
     // Writing to a String can't fail.
     let _ = comrak::format_html_with_plugins(root, options, &mut html, &plugins);
     html
+}
+
+/// A cloze can't be hidden inside a link or image address or title, so its
+/// markers leave them before they are written (and percent-encoded).
+fn clean_addresses<'a>(root: &'a AstNode<'a>) {
+    for node in root.descendants() {
+        if let NodeValue::Link(link) | NodeValue::Image(link) = &mut node.data_mut().value {
+            if let Cow::Owned(url) = cloze::strip(&link.url) {
+                link.url = url;
+            }
+            if let Cow::Owned(title) = cloze::strip(&link.title) {
+                link.title = title;
+            }
+        }
+    }
 }

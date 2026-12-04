@@ -49,9 +49,22 @@ const FRAGMENTS: &[&str] = &[
     "$$",
     "\\(",
     "\\)",
-    "\u{E000}",
-    "\u{E001}",
-    "\u{E002}",
+    "\u{1D000}",
+    "\u{1D001}",
+    "\u{1D002}",
+    "\u{1D000}1\u{1D000}",
+    "\u{1D002}1\u{1D002}",
+    "&#x1D000;",
+    "&#118785",
+    "&#x1d002;",
+    "\"",
+    " title=\"",
+    "[a](https://x.com \"",
+    "<img alt=\"",
+    "\">",
+    "_",
+    "__",
+    "https://x.com/",
     "\0",
     "[^1]",
     "[^1]: ",
@@ -79,6 +92,6 @@ proptest! {
         let html = Renderer::new().render(&text, clozes);
         assert_safe(&html);
         common::assert_balanced(&html);
-        assert!(!html.contains(['\u{E000}', '\u{E001}', '\u{E002}']) || !clozes, "sentinel left in {html:?}");
+        assert!(!html.contains(common::SENTINELS) || !clozes, "sentinel left in {html:?}");
     }
 }

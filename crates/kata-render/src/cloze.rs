@@ -4,17 +4,27 @@
 //! One scanner serves both the prompts a card asks and how it renders, so the
 //! two always agree.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 
-/// Stands in for a cloze's opening `{{cN::` while the text is rendered. It is
-/// written as OPEN, the number in digits, OPEN, so each cloze carries its own
-/// number wherever Markdown moves it (footnotes move to the end).
-pub(crate) const OPEN: char = '\u{E000}';
+// The sentinels stand in for cloze markers while the text is rendered. They
+// are symbols (Unicode category So), as `{` and `:` are punctuation, so
+// Markdown reads emphasis and links beside a cloze exactly as it would
+// without one. Each is a rarely typed Byzantine musical symbol; any typed or
+// entity-encoded copy becomes U+FFFD before rendering, so only real clozes
+// carry them.
+
+/// Stands in for `{{cN::`, written as OPEN, the number in digits, OPEN, so
+/// each cloze carries its number wherever Markdown moves it (footnotes move
+/// to the end).
+pub(crate) const OPEN: char = '\u{1D000}';
 /// Stands in for the last `::` inside a cloze (where a hint would start).
-pub(crate) const HINT: char = '\u{E001}';
-/// Stands in for a cloze's closing `}}`.
-pub(crate) const CLOSE: char = '\u{E002}';
+pub(crate) const HINT: char = '\u{1D001}';
+/// Stands in for `}}`, written as CLOSE, the number, CLOSE, so a close pairs
+/// only with its own opener.
+pub(crate) const CLOSE: char = '\u{1D002}';
+const SENTINELS: [char; 3] = [OPEN, HINT, CLOSE];
 
 /// The cloze numbers a field asks, sorted and unique.
 #[must_use]
@@ -22,24 +32,16 @@ pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
     scan(text).into_iter().map(|c| c.number).collect()
 }
 
-/// Swaps each cloze's markers for the sentinels. Any sentinel characters
-/// already in the text become U+FFFD first, so only real clozes carry them.
+/// Swaps each cloze's markers for the sentinels, after neutralising any
+/// sentinel already in the text.
 pub(crate) fn mark(text: &str) -> String {
-    let clean: String;
-    let text = if text.contains([OPEN, HINT, CLOSE]) {
-        clean = text.replace([OPEN, HINT, CLOSE], "\u{FFFD}");
-        &clean
-    } else {
-        text
-    };
-    let clozes = scan(text);
-    let mut out = String::with_capacity(text.len());
+    let text = neutralise(text);
+    let clozes = scan(&text);
+    let mut out = String::with_capacity(text.len() + clozes.len() * 24);
     let mut at = 0;
     for c in &clozes {
         out.push_str(&text[at..c.open_start]);
-        out.push(OPEN);
-        out.push_str(&c.number.to_string());
-        out.push(OPEN);
+        push_unit(&mut out, OPEN, c.number);
         match c.hint {
             Some(hint) => {
                 out.push_str(&text[c.content_start..hint]);
@@ -48,11 +50,120 @@ pub(crate) fn mark(text: &str) -> String {
             }
             None => out.push_str(&text[c.content_start..c.close_start]),
         }
-        out.push(CLOSE);
+        push_unit(&mut out, CLOSE, c.number);
         at = c.close_start + 2;
     }
     out.push_str(&text[at..]);
     out
+}
+
+fn push_unit(out: &mut String, sentinel: char, number: NonZeroU16) {
+    out.push(sentinel);
+    out.push_str(&number.to_string());
+    out.push(sentinel);
+}
+
+/// Replaces every sentinel in `text` with U+FFFD: typed ones, and numeric
+/// character references to them (`&#x1D000;`, `&#118784;`, any case, any
+/// leading zeros, with or without `;`), which comrak or the HTML parser would
+/// otherwise decode into real sentinels.
+fn neutralise(text: &str) -> Cow<'_, str> {
+    if !text.contains(SENTINELS) && !text.contains("&#") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(|c| c == '&' || SENTINELS.contains(&c)) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(len) = sentinel_reference(rest) {
+            out.push('\u{FFFD}');
+            rest = &rest[len..];
+        } else {
+            let c = rest.chars().next().expect("found above");
+            out.push(if c == '&' { c } else { '\u{FFFD}' });
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// If `text` starts with a numeric character reference to a sentinel, its
+/// length in bytes.
+fn sentinel_reference(text: &str) -> Option<usize> {
+    let body = text.strip_prefix("&#")?;
+    let (digits, radix, prefix) = match body.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16, 3),
+        None => (body, 10, 2),
+    };
+    let len = digits.bytes().take_while(|b| (*b as char).is_digit(radix)).count();
+    if len == 0 {
+        return None;
+    }
+    // Saturates, so a huge number is simply not a sentinel.
+    let value = digits[..len]
+        .chars()
+        .fold(0u32, |v, d| v.saturating_mul(radix).saturating_add(d.to_digit(radix).unwrap_or(0)));
+    let is_sentinel = char::from_u32(value).is_some_and(|c| SENTINELS.contains(&c));
+    let semicolon = usize::from(digits[len..].starts_with(';'));
+    is_sentinel.then_some(prefix + len + semicolon)
+}
+
+/// One sentinel unit in rendered text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Marker {
+    Open(u16),
+    Hint,
+    Close(u16),
+    /// A sentinel that isn't part of a well-formed unit: dropped, alone.
+    Stray,
+}
+
+/// The next sentinel unit in `text`: the text before it, the unit, and the
+/// text after it. Strict: OPEN and CLOSE count only as the sentinel, 1 to 5
+/// ASCII digits (1 to 65535), the same sentinel; anything else is a `Stray`
+/// of one character, so a broken unit never swallows the text around it.
+pub(crate) fn next_marker(text: &str) -> Option<(&str, Marker, &str)> {
+    let at = text.find(SENTINELS)?;
+    let (before, rest) = text.split_at(at);
+    let sentinel = rest.chars().next().expect("found above");
+    let after = &rest[sentinel.len_utf8()..];
+    if sentinel == HINT {
+        return Some((before, Marker::Hint, after));
+    }
+    let digits = after.bytes().take(6).take_while(u8::is_ascii_digit).count();
+    let unit = (1..=5)
+        .contains(&digits)
+        .then(|| after[..digits].parse::<NonZeroU16>().ok())
+        .flatten()
+        .filter(|_| after[digits..].starts_with(sentinel));
+    match unit {
+        Some(number) => {
+            let marker =
+                if sentinel == OPEN { Marker::Open(number.get()) } else { Marker::Close(number.get()) };
+            Some((before, marker, &after[digits + sentinel.len_utf8()..]))
+        }
+        None => Some((before, Marker::Stray, after)),
+    }
+}
+
+/// `text` with every sentinel unit removed and hint separators back as `::`.
+pub(crate) fn strip(text: &str) -> Cow<'_, str> {
+    if !text.contains(SENTINELS) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, marker, after)) = next_marker(rest) {
+        out.push_str(before);
+        if marker == Marker::Hint {
+            out.push_str("::");
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 /// Where one cloze sits in the text (byte offsets).
@@ -115,17 +226,17 @@ mod tests {
 
     #[test]
     fn simple_cloze_is_marked() {
-        assert_eq!(mark("The {{c1::sun}} is hot."), format!("The {OPEN}1{OPEN}sun{CLOSE} is hot."));
+        assert_eq!(mark("The {{c1::sun}} is hot."), format!("The {OPEN}1{OPEN}sun{CLOSE}1{CLOSE} is hot."));
     }
 
     #[test]
     fn hint_follows_the_last_separator() {
-        assert_eq!(mark("{{c2::std::io::Read}}"), format!("{OPEN}2{OPEN}std::io{HINT}Read{CLOSE}"));
+        assert_eq!(mark("{{c2::std::io::Read}}"), format!("{OPEN}2{OPEN}std::io{HINT}Read{CLOSE}2{CLOSE}"));
     }
 
     #[test]
     fn closing_run_keeps_braces() {
-        assert_eq!(mark("{{c1::fn f() { x }}}"), format!("{OPEN}1{OPEN}fn f() {{ x }}{CLOSE}"));
+        assert_eq!(mark("{{c1::fn f() { x }}}"), format!("{OPEN}1{OPEN}fn f() {{ x }}{CLOSE}1{CLOSE}"));
         assert_eq!(numbers("{{c1::fn f() { x }}}"), [1]);
     }
 
@@ -138,7 +249,7 @@ mod tests {
     #[test]
     fn nested_outer_is_text() {
         assert_eq!(numbers("{{c1::a {{c2::b}} c}}"), [2]);
-        assert_eq!(mark("{{c1::a {{c2::b}} c}}"), format!("{{{{c1::a {OPEN}2{OPEN}b{CLOSE} c}}}}"));
+        assert_eq!(mark("{{c1::a {{c2::b}} c}}"), format!("{{{{c1::a {OPEN}2{OPEN}b{CLOSE}2{CLOSE} c}}}}"));
     }
 
     #[test]
@@ -149,7 +260,7 @@ mod tests {
 
     #[test]
     fn sentinels_in_input_are_replaced() {
-        assert_eq!(mark("a\u{E000}b\u{E001}c\u{E002}d"), "a\u{FFFD}b\u{FFFD}c\u{FFFD}d");
+        assert_eq!(mark(&format!("a{OPEN}b{HINT}c{CLOSE}d")), "a\u{FFFD}b\u{FFFD}c\u{FFFD}d");
     }
 
     #[test]
@@ -171,7 +282,9 @@ mod tests {
         assert_eq!(numbers("{{c2::b}} then {{c1::a}} then {{c2::c::hint}}"), [1, 2]);
         assert_eq!(
             mark("{{c2::b}} then {{c1::a}} then {{c2::c::hint}}"),
-            format!("{OPEN}2{OPEN}b{CLOSE} then {OPEN}1{OPEN}a{CLOSE} then {OPEN}2{OPEN}c{HINT}hint{CLOSE}")
+            format!(
+                "{OPEN}2{OPEN}b{CLOSE}2{CLOSE} then {OPEN}1{OPEN}a{CLOSE}1{CLOSE} then {OPEN}2{OPEN}c{HINT}hint{CLOSE}2{CLOSE}"
+            )
         );
     }
 
@@ -189,7 +302,42 @@ mod tests {
     fn huge_input_is_linear() {
         let text = "{{c1::x}} {{".repeat(100_000);
         let start = std::time::Instant::now();
-        assert_eq!(mark(&text).matches(CLOSE).count(), 100_000);
+        assert_eq!(mark(&text).matches(CLOSE).count(), 200_000);
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn encoded_sentinels_are_neutralised() {
+        for text in ["&#x1D000;", "&#X1d001", "&#118786;", "&#000118784", "&#x01D002;x"] {
+            assert!(!mark(text).contains(SENTINELS), "{text}");
+            assert!(mark(text).contains('\u{FFFD}'), "{text}");
+        }
+        assert_eq!(mark("&#x41; &amp; &#"), "&#x41; &amp; &#");
+        assert_eq!(mark("&#99999999999999999999;"), "&#99999999999999999999;");
+    }
+
+    #[test]
+    fn markers_parse_strictly() {
+        let unit = |s: char, n: &str| format!("{s}{n}{s}");
+        assert_eq!(next_marker(&unit(OPEN, "7")).map(|m| m.1), Some(Marker::Open(7)));
+        assert_eq!(next_marker(&unit(CLOSE, "65535")).map(|m| m.1), Some(Marker::Close(65535)));
+        for bad in [
+            unit(OPEN, ""),
+            unit(OPEN, "0"),
+            unit(OPEN, "65536"),
+            unit(OPEN, "123456"),
+            unit(OPEN, "a"),
+            format!("{OPEN}12{CLOSE}"),
+        ] {
+            let (before, marker, after) = next_marker(&bad).unwrap();
+            assert_eq!((before, marker), ("", Marker::Stray), "{bad:?}");
+            assert_eq!(after.len(), bad.len() - OPEN.len_utf8(), "a stray drops one character: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn strip_removes_units_and_restores_separators() {
+        assert_eq!(strip(&mark("a {{c1::b::c}} d")), "a b::c d");
+        assert_eq!(strip(&format!("x{OPEN}y\"z")), "xy\"z");
     }
 }
