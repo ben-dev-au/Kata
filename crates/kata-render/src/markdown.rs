@@ -35,6 +35,7 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>) -> String {
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, text, options);
     math::mark(root);
+    end_autolinks_at_markers(&arena, root);
     clean_addresses(root);
     let highlighter = Highlighter::new();
     let mut plugins = Plugins::default();
@@ -43,6 +44,36 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>) -> String {
     // Writing to a String can't fail.
     let _ = comrak::format_html_with_plugins(root, options, &mut html, &plugins);
     html
+}
+
+/// An autolink runs on to the next space, so it takes in the cloze markers
+/// after the address (`{{c1::https://x.example}}`) and the link would close
+/// after the cloze. End each autolink at its first marker instead: the marker
+/// and the rest move into text after the link, so the cloze wraps the link
+/// whole and a hint after the address still counts.
+fn end_autolinks_at_markers<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>) {
+    let links: Vec<_> = root.descendants().filter(|n| matches!(n.data().value, NodeValue::Link(_))).collect();
+    for link in links {
+        // An autolink holds exactly one text node, which its address ends with.
+        let Some(child) = link.first_child().filter(|c| c.next_sibling().is_none()) else { continue };
+        let text = match &child.data().value {
+            NodeValue::Text(t) => t.to_string(),
+            _ => continue,
+        };
+        let Some((before, _, _)) = cloze::next_marker(&text) else { continue };
+        let tail = &text[before.len()..];
+        {
+            let mut data = link.data_mut();
+            let NodeValue::Link(l) = &mut data.value else { continue };
+            if before.is_empty() || !l.url.ends_with(text.as_str()) {
+                continue;
+            }
+            let keep = l.url.len() - tail.len();
+            l.url.truncate(keep);
+        }
+        child.data_mut().value = NodeValue::Text(Cow::Owned(before.to_owned()));
+        link.insert_after(arena.alloc(AstNode::from(NodeValue::Text(Cow::Owned(tail.to_owned())))));
+    }
 }
 
 /// A cloze can't be hidden inside a link or image address or title, so its

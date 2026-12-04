@@ -254,3 +254,21 @@ fn deep_elements_inside_a_cloze_are_linear() {
         assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     }
 }
+
+#[test]
+fn a_web_address_as_the_answer_is_hidden_whole() {
+    for text in [
+        "Docs: {{c1::https://docs.example.org/guide}}",
+        "{{c1::see https://x.example}}",
+        "{{c1::https://x.example::a site}}",
+    ] {
+        let html = render(text);
+        let found = tags_in_clozes(&html, "a");
+        assert!(!found.is_empty() && found.iter().all(|&inside| inside), "{text}: {html}");
+    }
+    let html = render("Docs: {{c1::https://docs.example.org/guide}}");
+    assert!(html.contains(r#"href="https://docs.example.org/guide""#), "{html}");
+    let html = render("{{c1::https://x.example::a site}}");
+    assert!(html.contains(r#"data-hint="a site""#), "{html}");
+    assert!(html.contains(r#"href="https://x.example""#), "{html}");
+}

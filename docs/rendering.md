@@ -28,6 +28,7 @@ Each run of answer text sits in its own span:
 - **`data-first`:** on the first span of each occurrence. Put the blank (or the hint) there.
 - **`data-hint`:** the hint, on the first span, when the cloze has one. It is plain text.
 - **One cloze can be several spans,** when it crosses paragraphs, list items or code tokens. Hide them all.
+- **A web address ends where a cloze starts.** `{{c1::https://x.example}}` links the address and wraps the link whole; `https://x.example/{{c1::path}}` links `https://x.example/` and hides `path`.
 - **Inline elements are wrapped whole.** An image, link, checkbox, bold word or code token that sits wholly inside a cloze is inside its span, so its address, alt text or tick hides with it.
 - **Spans nest around maths.** A cloze inside a formula wraps the whole formula. Two clozes in one formula give two nested spans; hiding either hides the formula.
 - **An empty answer** still gets an empty first span, to mark its place.

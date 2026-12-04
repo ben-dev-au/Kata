@@ -98,7 +98,11 @@ fn hrefs(html: &str) -> Vec<Option<String>> {
 
 #[test]
 fn link_addresses_carry_no_markers() {
-    assert_eq!(hrefs(&render("visit https://x.com/{{c1::path}} now")), [Some("https://x.com/path".into())]);
+    // An autolink ends where a cloze starts, so the answer stays out of the
+    // address and hides with its span.
+    let html = render("visit https://x.com/{{c1::path}} now");
+    assert_eq!(hrefs(&html), [Some("https://x.com/".into())]);
+    assert_eq!(cloze_text(&html, 1).0, "path");
     assert_eq!(hrefs(&render("[t]({{c1::https://a.com}})")), [Some("https://a.com".into())]);
     for href in hrefs(&render("see {{c1::https://rust-lang.org}} now")) {
         assert_eq!(href.as_deref(), Some("https://rust-lang.org"));
