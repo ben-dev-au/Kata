@@ -158,7 +158,9 @@ fn refresh_live(conn: &Connection, table: Table, id: Uuid) -> Result<()> {
 }
 
 /// Makes the card's active prompts exactly those its current kind and front
-/// produce. Prompts no longer produced are kept, inactive, with their history.
+/// produce. Prompts no longer produced are kept, inactive, with their history;
+/// ones never reviewed are removed. So a prompt row exists exactly when it is
+/// asked now or has reviews, whichever fronts this device happened to see.
 fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     let row: Option<(Option<String>, String)> = conn
         .prepare_cached("SELECT kind, front FROM cards WHERE id = ?1")?
@@ -176,6 +178,8 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     for key in keys {
         activate.execute(params![card, key.to_string(), prompt_ord(key)])?;
     }
+    conn.prepare_cached("DELETE FROM prompts WHERE card = ?1 AND active = 0 AND reps = 0")?
+        .execute(params![card])?;
     Ok(())
 }
 

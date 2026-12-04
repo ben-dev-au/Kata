@@ -177,3 +177,22 @@ fn far_future_event_is_applied_but_does_not_drag_the_clock() {
     let mine = all_events(&a).into_iter().filter(|e| e.id.device == a.device()).last().unwrap();
     assert_eq!(mine.hlc.wall_ms, T0);
 }
+
+/// Found by the convergence property test: a device that saw an older cloze
+/// front kept an inactive, never-reviewed prompt that a device receiving the
+/// newer front first never made.
+#[test]
+fn superseded_cloze_leaves_no_prompt_behind() {
+    let (mut a, clock) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Cloze, "{{c1::x}}")).unwrap();
+    clock.advance(1_000);
+    a.edit_card(id, vec![CardField::Front("plain".into())]).unwrap();
+    let mut reversed = all_events(&a);
+    reversed.reverse();
+    let (mut b, _) = device_at(T0);
+    for event in reversed {
+        b.apply_remote(&[event]).unwrap();
+    }
+    assert_eq!(b.snapshot().unwrap(), a.snapshot().unwrap());
+}
