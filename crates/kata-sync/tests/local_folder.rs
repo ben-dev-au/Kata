@@ -77,3 +77,69 @@ fn listing_shows_files_and_folders_ready() {
     assert_eq!((files[0].len, files[0].ready), (3, true));
     folder.request("log/w/1-2.jsonl").unwrap();
 }
+
+/// Nothing outside the folder is reached through a link inside it: linked
+/// folders and files are neither listed, read, written through nor removed.
+#[cfg(unix)]
+#[test]
+fn links_are_never_followed() {
+    use std::os::unix::fs::symlink;
+    let (root, folder) = folder();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret"), b"x").unwrap();
+    symlink(outside.path(), root.path().join("log")).unwrap();
+    symlink(outside.path().join("secret"), root.path().join("format.json")).unwrap();
+    assert!(folder.list("").unwrap().is_empty(), "links are listed");
+    assert!(folder.list("log").is_err() || folder.list("log").unwrap().is_empty());
+    assert!(folder.read("format.json", 100).is_err());
+    assert!(folder.read("log/secret", 100).is_err());
+    assert!(folder.create("log/new", b"x").is_err());
+    assert!(!outside.path().join("new").exists(), "wrote through a link");
+    let _ = folder.remove("log/secret");
+    assert!(outside.path().join("secret").exists(), "removed through a link");
+}
+
+/// A pipe named like a sync file is skipped at once, never waited on.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_never_read() {
+    let (root, folder) = folder();
+    let status = std::process::Command::new("mkfifo").arg(root.path().join("format.json")).status().unwrap();
+    assert!(status.success());
+    assert!(folder.list("").unwrap().is_empty(), "a pipe is listed");
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(folder.read("format.json", 100).is_err()));
+    assert_eq!(
+        receive.recv_timeout(std::time::Duration::from_secs(2)),
+        Ok(true),
+        "the read hung or succeeded"
+    );
+}
+
+/// A name part long enough that the temporary name couldn't be made is
+/// refused up front.
+#[test]
+fn names_leave_room_for_the_temporary_name() {
+    assert!(valid_path(&"a".repeat(200)));
+    assert!(!valid_path(&"a".repeat(201)));
+}
+
+/// A temporary file a crash left behind (a day old or more) is removed when
+/// the session first makes a file beside it; a newer one may be another
+/// device's and stays.
+#[test]
+fn stale_temporary_files_are_cleared() {
+    let (root, folder) = folder();
+    let dir = root.path().join("log/w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = dir.join(".2.tmp-0123456789abcdef0123456789abcdef");
+    let new = dir.join(".3.tmp-0123456789abcdef0123456789abcdee");
+    for path in [&old, &new] {
+        std::fs::write(path, b"part").unwrap();
+    }
+    let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(48);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(two_days_ago).unwrap();
+    folder.create("log/w/4", b"x").unwrap();
+    assert!(!old.exists(), "the stale temporary file stayed");
+    assert!(new.exists(), "a recent temporary file was removed");
+}
