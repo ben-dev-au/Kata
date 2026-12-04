@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::cloze::{CLOSE, HINT, OPEN};
+use crate::math;
 
 /// One piece of the HTML: a whole tag, or the text between tags.
 enum Piece<'a> {
@@ -46,8 +47,16 @@ pub(crate) fn segment(html: &str) -> String {
     let mut out = String::with_capacity(html.len() + html.len() / 4);
     let mut event = 0;
     let mut active: Option<Active> = None;
-    for piece in &pieces {
+    let mut at = 0;
+    while at < pieces.len() {
+        let piece = &pieces[at];
+        at += 1;
         match piece {
+            Piece::Tag(tag) if is_maths(tag) => {
+                let end = element_end(&pieces, at - 1);
+                write_maths(&mut out, &pieces[at - 1..=end], &clozes, &mut event, &mut active);
+                at = end + 1;
+            }
             Piece::Tag(tag) => push_tag(&mut out, tag),
             Piece::Text(text) => {
                 let mut run = String::new();
@@ -89,6 +98,63 @@ pub(crate) fn segment(html: &str) -> String {
         }
     }
     out
+}
+
+/// Writes a maths element as one unit: TeX can't be split into spans, so
+/// every cloze active anywhere inside it wraps the whole element, and the
+/// sentinels leave the TeX.
+fn write_maths(
+    out: &mut String,
+    element: &[Piece<'_>],
+    clozes: &HashMap<usize, Cloze<'_>>,
+    event: &mut usize,
+    active: &mut Option<Active>,
+) {
+    let mut wrappers = String::new();
+    let mut opened = 0;
+    if let Some(a) = active.as_mut() {
+        a.open_span(&mut wrappers);
+        opened += 1;
+    }
+    let mut body = String::new();
+    for piece in element {
+        let text = match piece {
+            Piece::Tag(tag) => {
+                push_tag(&mut body, tag);
+                continue;
+            }
+            Piece::Text(text) => *text,
+        };
+        let mut rest = text;
+        while let Some((before, ev, after)) = next_event(rest) {
+            body.push_str(before);
+            let index = *event;
+            *event += 1;
+            rest = after;
+            match ev {
+                Event::Open(_) => {
+                    if let Some(c) = clozes.get(&index) {
+                        let mut a = Active::new(c);
+                        a.open_span(&mut wrappers);
+                        opened += 1;
+                        *active = Some(a);
+                    }
+                }
+                Event::Hint => body.push_str("::"),
+                Event::Close => {
+                    if active.as_ref().is_some_and(|a| a.close_event == index) {
+                        *active = None;
+                    }
+                }
+            }
+        }
+        body.push_str(rest);
+    }
+    out.push_str(&wrappers);
+    out.push_str(&body);
+    for _ in 0..opened {
+        out.push_str("</span>");
+    }
 }
 
 /// A cloze whose runs are being wrapped.
@@ -163,8 +229,16 @@ fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
     }
     let mut events: Vec<Seen<'a>> = Vec::new();
     let mut code_depth = 0usize;
+    // Inside maths, as inside code, `::` is part of the answer.
+    let mut maths_until: Option<usize> = None;
     for (piece, p) in pieces.iter().enumerate() {
+        if maths_until.is_some_and(|end| piece > end) {
+            maths_until = None;
+        }
         match p {
+            Piece::Tag(tag) if maths_until.is_none() && is_maths(tag) => {
+                maths_until = Some(element_end(pieces, piece));
+            }
             Piece::Tag(tag) => code_depth = next_code_depth(code_depth, tag),
             Piece::Text(text) => {
                 let mut rest: &'a str = text;
@@ -172,7 +246,12 @@ fn pair<'a>(pieces: &[Piece<'a>]) -> HashMap<usize, Cloze<'a>> {
                     let tail = matches!(event, Event::Hint)
                         .then(|| after.find(CLOSE).map(|end| &after[..end]))
                         .flatten();
-                    events.push(Seen { piece, event, in_code: code_depth > 0, tail });
+                    events.push(Seen {
+                        piece,
+                        event,
+                        in_code: code_depth > 0 || maths_until.is_some(),
+                        tail,
+                    });
                     rest = after;
                 }
             }
@@ -240,17 +319,52 @@ fn push_tag(out: &mut String, tag: &str) {
     out.push_str(rest);
 }
 
+/// Whether `tag` opens a maths element (its class list holds `kata-math`).
+fn is_maths(tag: &str) -> bool {
+    !tag.starts_with("</")
+        && tag
+            .split_once(r#" class=""#)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .is_some_and(|(classes, _)| classes.split_ascii_whitespace().any(|c| c == math::CLASS))
+}
+
+/// The index of the tag that closes the element `pieces[start]` opens,
+/// counting nested tags of the same name; the last piece if it never closes.
+fn element_end(pieces: &[Piece<'_>], start: usize) -> usize {
+    let name = tag_name(match pieces[start] {
+        Piece::Tag(t) | Piece::Text(t) => t,
+    });
+    let mut depth = 0usize;
+    for (i, piece) in pieces.iter().enumerate().skip(start) {
+        let Piece::Tag(tag) = piece else { continue };
+        if tag_name(tag) != name || tag.ends_with("/>") {
+            continue;
+        }
+        if tag.starts_with("</") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            depth += 1;
+        }
+    }
+    pieces.len() - 1
+}
+
+/// A tag's name, lowercased.
+fn tag_name(tag: &str) -> String {
+    tag.trim_start_matches('<')
+        .trim_start_matches('/')
+        .split(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 /// How deep inside `<code>` or `<pre>` the text after `tag` is.
 fn next_code_depth(depth: usize, tag: &str) -> usize {
-    let name = |t: &str| {
-        t.trim_start_matches('<')
-            .trim_start_matches('/')
-            .split(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-    };
-    if !matches!(name(tag).as_str(), "code" | "pre") {
+    if !matches!(tag_name(tag).as_str(), "code" | "pre") {
         depth
     } else if tag.starts_with("</") {
         depth.saturating_sub(1)

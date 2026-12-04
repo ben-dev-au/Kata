@@ -158,11 +158,15 @@ pub fn cloze_text(html: &str, number: u16) -> (String, String) {
             Tok::End { .. } => {
                 stack.pop();
             }
-            Tok::Text(t) => match stack.iter().rev().find_map(|s| *s) {
-                Some(true) => inside.push_str(&t),
-                Some(false) => {}
-                None => outside.push_str(&t),
-            },
+            // Inside when any enclosing cloze span (they can nest around
+            // maths) is this cloze; text in other clozes is neither.
+            Tok::Text(t) => {
+                if stack.contains(&Some(true)) {
+                    inside.push_str(&t);
+                } else if !stack.contains(&Some(false)) {
+                    outside.push_str(&t);
+                }
+            }
         }
     }
     (inside, outside)

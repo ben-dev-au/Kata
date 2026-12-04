@@ -8,7 +8,9 @@
 
 mod cloze;
 mod highlight;
+mod html;
 mod markdown;
+mod math;
 mod sanitise;
 mod segment;
 

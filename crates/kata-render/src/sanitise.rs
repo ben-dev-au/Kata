@@ -5,6 +5,7 @@
 use ammonia::Builder;
 
 use crate::highlight::{LANGUAGES, TokenClass};
+use crate::math;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -68,10 +69,12 @@ const TAGS: &[&str] = &[
 const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
     ("a", &["href", "title", "id"]),
     ("abbr", &["title"]),
+    ("div", &["data-math-style"]),
     ("img", &["src", "alt", "title", "width", "height"]),
     ("input", &["checked", "disabled"]),
     ("li", &["id"]),
     ("ol", &["start"]),
+    ("span", &["data-math-style"]),
     ("sup", &["id"]),
     ("td", &["align"]),
     ("th", &["align"]),
@@ -126,7 +129,8 @@ impl Sanitiser {
                     .collect::<HashMap<_, HashSet<_>>>(),
             )
             .allowed_classes(HashMap::from([
-                ("span", TokenClass::ALL.iter().map(|c| c.css_class()).collect()),
+                ("span", TokenClass::ALL.iter().map(|c| c.css_class()).chain([math::CLASS]).collect()),
+                ("div", HashSet::from([math::CLASS])),
                 ("code", LANGUAGE_CLASSES.iter().copied().collect()),
             ]))
             .generic_attributes(HashSet::from(["lang", "dir"]))
@@ -155,6 +159,9 @@ fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, 
             _ if value.trim_start().starts_with("//") => None,
             _ => Some(Cow::Borrowed(value)),
         },
+        // Maths elements: inline or display in a span, display in a div.
+        ("span", "data-math-style") => matches!(value, "inline" | "display").then_some(Cow::Borrowed(value)),
+        ("div", "data-math-style") => (value == "display").then_some(Cow::Borrowed(value)),
         ("a", "href") if value.starts_with('#') => Some(Cow::Owned(format!("#{ID_PREFIX}{}", &value[1..]))),
         _ => Some(Cow::Borrowed(value)),
     }

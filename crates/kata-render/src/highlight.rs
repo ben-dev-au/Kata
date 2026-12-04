@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 use crate::cloze::{CLOSE, HINT, OPEN};
+use crate::html::escape_into;
 
 /// The colours code can take. The card editor uses the same set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,33 +304,16 @@ fn write_tokens(
         match class {
             Some(c) => {
                 write!(out, r#"<span class="{}">"#, c.css_class())?;
-                escape(out, &code[start..end])?;
+                escape_into(out, &code[start..end])?;
                 out.write_str("</span>")?;
             }
-            None => escape(out, &code[start..end])?,
+            None => escape_into(out, &code[start..end])?,
         }
     }
     for (_, s) in sentinel {
         out.write_str(s)?;
     }
     Ok(())
-}
-
-fn escape(out: &mut dyn fmt::Write, text: &str) -> fmt::Result {
-    let mut last = 0;
-    for (i, c) in text.char_indices() {
-        let rep = match c {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '"' => "&quot;",
-            _ => continue,
-        };
-        out.write_str(&text[last..i])?;
-        out.write_str(rep)?;
-        last = i + 1;
-    }
-    out.write_str(&text[last..])
 }
 
 #[cfg(test)]
