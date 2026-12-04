@@ -268,3 +268,19 @@ fn again_after_a_synced_review_from_ahead_counts_as_later() {
     assert_eq!(again.lapses, 1, "the Again must be the latest answer: {again:?}");
     assert!(again.due_ms.unwrap() < T0 + 2 * DAY_MS, "due {:?}", again.due_ms);
 }
+
+/// Raised in the pull request review: when the last review is dated at the
+/// largest possible time, no later time exists, so a new review would tie
+/// with it and could fold first. It is refused instead.
+#[test]
+fn review_after_one_dated_at_the_end_of_time_is_refused() {
+    let mut remote = Library::open_in_memory(Box::new(ManualClock::new(i64::MAX))).unwrap();
+    let deck = remote.create_deck("D", None).unwrap();
+    let id = remote.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    remote.review(front(id), Grade::Easy, StudyMode::Flip, 0).unwrap();
+    let events = remote.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let (mut local, _) = library();
+    local.apply_remote(&events).unwrap();
+    let result = local.review(front(id), Grade::Again, StudyMode::Flip, 0);
+    assert!(matches!(result, Err(CoreError::InvalidInput(_))), "{result:?}");
+}

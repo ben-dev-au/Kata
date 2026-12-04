@@ -243,6 +243,8 @@ impl Library {
     ///
     /// # Errors
     /// `NotFound` if the card isn't live or doesn't ask this prompt now.
+    /// `InvalidInput` if the prompt's last review is dated at the largest
+    /// possible time, so no later one can be recorded.
     pub fn review(
         &mut self,
         prompt: PromptRef,
@@ -259,7 +261,14 @@ impl Library {
         // tie would be settled by writer id, not by which answer came later.
         let now = self.wall.now_ms();
         let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
-        let reviewed_at_ms = last.map_or(now, |last| now.max(last.saturating_add(1)));
+        let reviewed_at_ms = match last {
+            None => now,
+            Some(last) => now.max(last.checked_add(1).ok_or_else(|| {
+                CoreError::InvalidInput(
+                    "this prompt's last review is dated at the largest possible time".into(),
+                )
+            })?),
+        };
         self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
         self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
     }
