@@ -3,5 +3,6 @@
 //! log, a merge that makes every device converge, and FSRS scheduling.
 
 mod error;
+pub mod ids;
 
 pub use error::{CoreError, Result};
