@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Which prompts a card produces.
 
-use std::collections::BTreeSet;
-use std::num::NonZeroU16;
-
 use crate::ids::PromptKey;
 use crate::model::CardKind;
 
@@ -16,27 +13,9 @@ pub fn prompt_keys(kind: CardKind, front: &str) -> Vec<PromptKey> {
     match kind {
         CardKind::Basic | CardKind::Typed | CardKind::MultipleChoice => vec![PromptKey::Front],
         CardKind::Reversed => vec![PromptKey::Front, PromptKey::Back],
-        CardKind::Cloze => cloze_numbers(front).into_iter().map(PromptKey::Cloze).collect(),
+        // The renderer's scanner, so prompts always match what the card shows.
+        CardKind::Cloze => kata_render::cloze_numbers(front).into_iter().map(PromptKey::Cloze).collect(),
     }
-}
-
-/// Every `n` in `{{c<n>::` anywhere in the text, including inside code.
-/// Numbers outside 1 to 65535 are ignored.
-fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
-    const OPEN: &str = "{{c";
-    let mut found = BTreeSet::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(OPEN) {
-        rest = &rest[at + OPEN.len()..];
-        let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits_len > 0
-            && rest[digits_len..].starts_with("::")
-            && let Ok(n) = rest[..digits_len].parse::<NonZeroU16>()
-        {
-            found.insert(n);
-        }
-    }
-    found
 }
 
 #[cfg(test)]
@@ -102,6 +81,47 @@ mod tests {
             [PromptKey::cloze(65535).unwrap()]
         );
         assert_eq!(prompt_keys(CardKind::Cloze, "{{c99999999999999999999::x}}"), []);
+    }
+
+    #[test]
+    fn unclosed_cloze_asks_nothing() {
+        assert_eq!(prompt_keys(CardKind::Cloze, "{{c1::never closed"), []);
+    }
+
+    #[test]
+    fn nested_cloze_asks_only_the_inner_one() {
+        assert_eq!(prompt_keys(CardKind::Cloze, "{{c1::a {{c2::b}} c}}"), [PromptKey::cloze(2).unwrap()]);
+    }
+
+    #[test]
+    fn prompts_agree_with_rendering() {
+        let fronts = [
+            "{{c1::a}}",
+            "{{c2::b}} {{c1::a}}",
+            "{{c1::std::io::Read}}",
+            "{{c1::fn f() { x }}}",
+            "{{c1::never closed",
+            "{{c1::a {{c2::b}} c}}",
+            "{{.Name}} {{c3::x}}",
+            "```rust\nfn {{c1::main}}() {}\n```",
+            "`{{c4::inline}}`",
+            "$x = {{c1::2}}$",
+            "**{{c1::bold** more}}",
+            "{{c1::para one\n\npara two}}",
+            "{{c0::a}} {{c65536::b}} {{c65535::c}}",
+            "{{c1::}}",
+            "{{{c1::x}}}",
+            "{{c1::x}}}}",
+            "\u{E000}{{c1::x}}\u{E002}",
+            "é{{c1::ü}}日本{{c2::🙂}}",
+            "{{c1::a::b::c}}",
+            "",
+        ];
+        for front in fronts {
+            let from_rendering: Vec<PromptKey> =
+                kata_render::cloze_numbers(front).into_iter().map(PromptKey::Cloze).collect();
+            assert_eq!(prompt_keys(CardKind::Cloze, front), from_rendering, "{front:?}");
+        }
     }
 
     #[test]

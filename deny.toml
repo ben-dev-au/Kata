@@ -38,6 +38,8 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Our own crates are never published; they refer to each other by path.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

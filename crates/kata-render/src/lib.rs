@@ -4,8 +4,11 @@
 //! The pipeline is Markdown (comrak), then sanitising (ammonia) last, so
 //! nothing a card contains can skip the allowlist.
 
+mod cloze;
 mod markdown;
 mod sanitise;
+
+pub use cloze::cloze_numbers;
 
 use comrak::Options;
 use sanitise::Sanitiser;
