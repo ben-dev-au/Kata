@@ -145,13 +145,31 @@ impl LocalFolder {
     }
 }
 
-/// Write a new file whole and durably.
+/// Write a new file whole and durably. If writing fails after the file is
+/// created, remove it; a file this call didn't create is never touched.
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes).and_then(|()| file.sync_all()).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
+}
+
+/// Open a file to read without following a link in its place, and without
+/// waiting on a pipe for a writer.
+#[cfg(unix)]
+fn open_plain(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+}
+
+/// Open a file to read, refusing anything but a plain file. Elsewhere the
+/// check comes just before opening; links there need special rights.
+#[cfg(not(unix))]
+fn open_plain(path: &Path) -> io::Result<fs::File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "not a file"));
+    }
+    fs::File::open(path)
 }
 
 /// Whether a failed hard link means the file system has none, rather than
@@ -199,12 +217,8 @@ impl Folder for LocalFolder {
     }
 
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
-        let full = self.full(path)?;
-        // Only a plain file: opening a pipe would wait for a writer.
-        if !fs::symlink_metadata(&full)?.is_file() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, format!("{path} is not a file")));
-        }
-        let file = fs::File::open(&full)?;
+        let file = open_plain(&self.full(path)?)?;
+        // Only a plain file, as opened, so nothing can be swapped in between.
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(ErrorKind::InvalidInput, format!("{path} is not a file")));
         }
@@ -227,10 +241,7 @@ impl Folder for LocalFolder {
         self.clear_stale(&dir);
         let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
         let temporary = dir.join(format!(".{name}.tmp-{}", uuid::Uuid::new_v4().simple()));
-        if let Err(e) = write_new(&temporary, bytes) {
-            let _ = fs::remove_file(&temporary);
-            return Err(e);
-        }
+        write_new(&temporary, bytes)?;
         // A hard link appears whole and fails if the name is taken, so a
         // reader never sees a half-written file and nothing is overwritten.
         let linked = fs::hard_link(&temporary, &target);
@@ -241,14 +252,7 @@ impl Folder for LocalFolder {
             // a reader may see the file while it is written. Sync checks
             // every file's length against its name, so it skips one that is
             // incomplete; one that fails part-way is removed.
-            Err(e) if no_hard_links(&e) => {
-                if let Err(e) = write_new(&target, bytes) {
-                    if e.kind() != ErrorKind::AlreadyExists {
-                        let _ = fs::remove_file(&target);
-                    }
-                    return Err(e);
-                }
-            }
+            Err(e) if no_hard_links(&e) => write_new(&target, bytes)?,
             Err(e) => return Err(e),
         }
         // Make the new name itself durable, not only the file's bytes.

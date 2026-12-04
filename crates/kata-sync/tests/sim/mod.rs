@@ -237,7 +237,8 @@ impl Sim {
         }
     }
 
-    /// Make listing or reading `path` fail with `kind` on every device.
+    /// Make listing, reading or creating `path` (or creating anything inside
+    /// it) fail with `kind` on every device.
     pub fn fail(&self, path: &str, kind: ErrorKind) {
         self.state().failing.insert(path.to_owned(), kind);
     }
@@ -335,6 +336,17 @@ impl Folder for SimFolder {
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         check(path)?;
         let mut s = self.sim.state();
+        // A failing path fails creating it, or anything inside it.
+        let mut at = path;
+        loop {
+            if let Some(&kind) = s.failing.get(at) {
+                return Err(io::Error::from(kind));
+            }
+            match at.rsplit_once('/') {
+                Some((parent, _)) => at = parent,
+                None => break,
+            }
+        }
         if s.devices[self.device].contains_key(path) {
             return Err(io::Error::from(ErrorKind::AlreadyExists));
         }

@@ -135,3 +135,16 @@ fn a_bad_backups_folder_never_stops_a_round() {
     assert!(report.published > 0 && !report.backed_up, "{report:?}");
     assert!(report.skipped > 0, "the backup counts as skipped");
 }
+
+/// One entry that can't be removed never stops old backups going.
+#[test]
+fn a_bad_backup_entry_never_stops_pruning() {
+    let sim = Sim::new(5, Faults::NONE);
+    sim.put(&format!("backups/2020-01-01 {}.jsonl", "x".repeat(195)), b"junk\n");
+    sim.put(&name(-40), b"old\n");
+    let folder = sim.device();
+    sim.step();
+    let done = back_up(&folder, &library(), NOON).unwrap();
+    assert_eq!(done.removed, 1);
+    assert!(!sim.paths().contains(&name(-40)));
+}

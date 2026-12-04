@@ -81,8 +81,11 @@ pub fn back_up<F: Folder + ?Sized>(folder: &F, library: &Library, now_ms: i64) -
         }
     }
     for entry in listed {
-        if backup_day(&entry.name).is_some_and(|day| today.0 - day.0 > KEEP_DAYS) {
-            folder.remove(&format!("backups/{}", entry.name))?;
+        // One that can't be removed (a name the folder refuses, a folder
+        // under a backup's name) stays; the others still go.
+        if backup_day(&entry.name).is_some_and(|day| today.0 - day.0 > KEEP_DAYS)
+            && folder.remove(&format!("backups/{}", entry.name)).is_ok()
+        {
             done.removed += 1;
         }
     }
