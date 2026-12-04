@@ -1,0 +1,91 @@
+# Kata data model
+
+How Kata stores changes, and how devices that edit the same library end up with the same data.
+
+## Events
+
+Every change is an **event**. Each device keeps its own log of events and never edits an event once written. Other devices read the log and apply the events they haven't seen.
+
+An event has three parts:
+
+| Part | Meaning |
+|---|---|
+| `id` | The device that made the change and its sequence number. Each device counts from 1 with no gaps. |
+| `hlc` | A hybrid logical clock reading: wall time in milliseconds, a counter, and the device. It orders every change, even when device clocks disagree. |
+| `op` | What changed. |
+
+### Kinds of change
+
+| `op.type` | Meaning |
+|---|---|
+| `set_collection`, `set_deck`, `set_card` | Sets one or more fields. Creating something is a `set_*` with all its fields. |
+| `delete` | Deletes a collection, deck or card. |
+| `review` | One answer to one prompt. Reviews are only ever added. |
+
+A **prompt** is one thing a card asks. A basic card has one prompt (`front`). A reversed card has two (`front` and `back`). A cloze card has one per cloze number (`c1`, `c2` and so on).
+
+### Examples
+
+Events are stored as JSON, one event per line. They are shown here spread over several lines.
+
+Setting a card's fields:
+
+```json
+{
+  "id": { "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "seq": 7 },
+  "hlc": { "wall_ms": 1764800000000, "counter": 0, "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b" },
+  "op": {
+    "type": "set_card",
+    "id": "01938a6e-1f2a-7b3c-8d4e-5f6a7b8c9d0e",
+    "fields": [
+      { "field": "deck", "value": "01938a6d-0000-7000-8000-000000000001" },
+      { "field": "kind", "value": "cloze" },
+      { "field": "front", "value": "fn {{c1::main}}()" },
+      { "field": "tags", "value": ["rust"] }
+    ]
+  }
+}
+```
+
+A review:
+
+```json
+{
+  "id": { "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "seq": 8 },
+  "hlc": { "wall_ms": 1764800000000, "counter": 0, "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b" },
+  "op": {
+    "type": "review",
+    "prompt": { "card": "01938a6e-1f2a-7b3c-8d4e-5f6a7b8c9d0e", "key": "c1" },
+    "grade": "good",
+    "mode": "flip",
+    "reviewed_at_ms": 1764800060000,
+    "duration_ms": 4200
+  }
+}
+```
+
+Deleting a deck:
+
+```json
+{
+  "id": { "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "seq": 9 },
+  "hlc": { "wall_ms": 1764800000000, "counter": 0, "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b" },
+  "op": { "type": "delete", "target": { "kind": "deck", "id": "01938a6d-0000-7000-8000-000000000001" } }
+}
+```
+
+### Fields
+
+| Entity | Fields |
+|---|---|
+| Collection | `name` |
+| Deck | `name`, `collection` (or `null`) |
+| Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options) |
+
+Grades are `again`, `hard`, `good` and `easy`. Study modes are `flip`, `typed`, `multiple_choice`, `match` and `cram`.
+
+### Format version
+
+The format version is **1**. Files that carry events record the version they were written with.
+
+**Readers refuse what they don't understand.** An event with an unknown field, kind or value is an error, not something to skip. That way an older Kata never silently drops data written by a newer one.

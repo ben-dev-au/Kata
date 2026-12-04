@@ -57,6 +57,7 @@ impl WallClock for ManualClock {
 /// A hybrid logical clock reading. Orders by wall time, then counter, then
 /// device, so every pair of readings from different devices compares unequal.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Hlc {
     pub wall_ms: i64,
     pub counter: u32,

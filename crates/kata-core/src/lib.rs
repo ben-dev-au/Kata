@@ -4,6 +4,8 @@
 
 pub mod clock;
 mod error;
+pub mod event;
 pub mod ids;
+pub mod model;
 
 pub use error::{CoreError, Result};

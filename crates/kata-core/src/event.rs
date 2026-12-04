@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Events: every change to a library, as stored in the change log and synced.
+//!
+//! The JSON form is the documented sync format (`docs/data-model.md`). Readers
+//! refuse fields they don't know rather than dropping them, so an older Kata
+//! never silently loses data written by a newer one.
+
+use serde::{Deserialize, Serialize};
+
+use crate::clock::Hlc;
+use crate::ids::{CardId, CollectionId, DeckId, EventId, PromptRef};
+use crate::model::{CardKind, Grade, StudyMode};
+
+/// The version of the event format. Files that carry events record it.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// One change, from one device, at one point on the hybrid logical clock.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub id: EventId,
+    pub hlc: Hlc,
+    pub op: Op,
+}
+
+/// What changed. Creating an entity is a `Set*` op carrying all its fields.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    SetCollection {
+        id: CollectionId,
+        fields: Vec<CollectionField>,
+    },
+    SetDeck {
+        id: DeckId,
+        fields: Vec<DeckField>,
+    },
+    SetCard {
+        id: CardId,
+        fields: Vec<CardField>,
+    },
+    Delete {
+        target: EntityRef,
+    },
+    Review(Review),
+}
+
+/// A field of a collection. Each field is its own last-write-wins value.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "field",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum CollectionField {
+    Name(String),
+}
+
+/// A field of a deck. Each field is its own last-write-wins value.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "field",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum DeckField {
+    Name(String),
+    Collection(Option<CollectionId>),
+}
+
+/// A field of a card. Each field is its own last-write-wins value.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "field",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum CardField {
+    Deck(DeckId),
+    Kind(CardKind),
+    Front(String),
+    Back(String),
+    Extra(String),
+    Tags(Vec<String>),
+    Suspended(bool),
+    /// Multiple-choice options written by the user (or generated), stored on the card.
+    Choices(Vec<String>),
+}
+
+impl CollectionField {
+    /// The last-write-wins key.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Name(_) => "name",
+        }
+    }
+}
+
+impl DeckField {
+    /// The last-write-wins key.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Name(_) => "name",
+            Self::Collection(_) => "collection",
+        }
+    }
+}
+
+impl CardField {
+    /// The last-write-wins key.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Deck(_) => "deck",
+            Self::Kind(_) => "kind",
+            Self::Front(_) => "front",
+            Self::Back(_) => "back",
+            Self::Extra(_) => "extra",
+            Self::Tags(_) => "tags",
+            Self::Suspended(_) => "suspended",
+            Self::Choices(_) => "choices",
+        }
+    }
+}
+
+/// An entity that can be deleted.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum EntityRef {
+    Collection(CollectionId),
+    Deck(DeckId),
+    Card(CardId),
+}
+
+/// One answer to one prompt. Reviews are only ever added, never changed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub prompt: PromptRef,
+    pub grade: Grade,
+    pub mode: StudyMode,
+    /// When the answer was given, by the reviewing device's wall clock.
+    pub reviewed_at_ms: i64,
+    pub duration_ms: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::Hlc;
+    use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId, PromptKey, PromptRef};
+    use crate::model::{CardKind, Grade, StudyMode};
+    use uuid::Uuid;
+
+    const DEVICE: &str = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+    const CARD: &str = "01938a6e-1f2a-7b3c-8d4e-5f6a7b8c9d0e";
+    const DECK: &str = "01938a6d-0000-7000-8000-000000000001";
+
+    fn device() -> DeviceId {
+        DeviceId::from_uuid(Uuid::parse_str(DEVICE).unwrap())
+    }
+    fn card() -> CardId {
+        CardId::from_uuid(Uuid::parse_str(CARD).unwrap())
+    }
+    fn deck() -> DeckId {
+        DeckId::from_uuid(Uuid::parse_str(DECK).unwrap())
+    }
+    fn event(seq: u64, op: Op) -> Event {
+        Event {
+            id: EventId {
+                device: device(),
+                seq,
+            },
+            hlc: Hlc {
+                wall_ms: 1_764_800_000_000,
+                counter: 0,
+                device: device(),
+            },
+            op,
+        }
+    }
+
+    #[test]
+    fn set_card_json_is_stable() {
+        let e = event(
+            7,
+            Op::SetCard {
+                id: card(),
+                fields: vec![
+                    CardField::Deck(deck()),
+                    CardField::Kind(CardKind::Cloze),
+                    CardField::Front("fn {{c1::main}}()".into()),
+                    CardField::Tags(vec!["rust".into()]),
+                ],
+            },
+        );
+        let expected = r#"{"id":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":7},"hlc":{"wall_ms":1764800000000,"counter":0,"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"},"op":{"type":"set_card","id":"01938a6e-1f2a-7b3c-8d4e-5f6a7b8c9d0e","fields":[{"field":"deck","value":"01938a6d-0000-7000-8000-000000000001"},{"field":"kind","value":"cloze"},{"field":"front","value":"fn {{c1::main}}()"},{"field":"tags","value":["rust"]}]}}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), expected);
+    }
+
+    #[test]
+    fn review_json_is_stable() {
+        let e = event(
+            8,
+            Op::Review(Review {
+                prompt: PromptRef {
+                    card: card(),
+                    key: PromptKey::Cloze(1),
+                },
+                grade: Grade::Good,
+                mode: StudyMode::Flip,
+                reviewed_at_ms: 1_764_800_060_000,
+                duration_ms: 4_200,
+            }),
+        );
+        let expected = r#"{"id":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":8},"hlc":{"wall_ms":1764800000000,"counter":0,"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"},"op":{"type":"review","prompt":{"card":"01938a6e-1f2a-7b3c-8d4e-5f6a7b8c9d0e","key":"c1"},"grade":"good","mode":"flip","reviewed_at_ms":1764800060000,"duration_ms":4200}}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), expected);
+    }
+
+    #[test]
+    fn delete_json_is_stable() {
+        let e = event(
+            9,
+            Op::Delete {
+                target: EntityRef::Deck(deck()),
+            },
+        );
+        let expected = r#"{"id":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":9},"hlc":{"wall_ms":1764800000000,"counter":0,"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"},"op":{"type":"delete","target":{"kind":"deck","id":"01938a6d-0000-7000-8000-000000000001"}}}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), expected);
+    }
+
+    fn every_op() -> Vec<Op> {
+        let collection = CollectionId::new();
+        vec![
+            Op::SetCollection {
+                id: collection,
+                fields: vec![CollectionField::Name("Uni".into())],
+            },
+            Op::SetDeck {
+                id: deck(),
+                fields: vec![
+                    DeckField::Name("Rust".into()),
+                    DeckField::Collection(Some(collection)),
+                ],
+            },
+            Op::SetDeck {
+                id: deck(),
+                fields: vec![DeckField::Collection(None)],
+            },
+            Op::SetCard {
+                id: card(),
+                fields: vec![
+                    CardField::Deck(deck()),
+                    CardField::Kind(CardKind::MultipleChoice),
+                    CardField::Front("Q".into()),
+                    CardField::Back("A".into()),
+                    CardField::Extra("more".into()),
+                    CardField::Tags(vec![]),
+                    CardField::Suspended(true),
+                    CardField::Choices(vec!["B".into(), "C".into()]),
+                ],
+            },
+            Op::Delete {
+                target: EntityRef::Collection(collection),
+            },
+            Op::Delete {
+                target: EntityRef::Card(card()),
+            },
+            Op::Review(Review {
+                prompt: PromptRef {
+                    card: card(),
+                    key: PromptKey::Back,
+                },
+                grade: Grade::Again,
+                mode: StudyMode::Match,
+                reviewed_at_ms: -5,
+                duration_ms: 0,
+            }),
+        ]
+    }
+
+    #[test]
+    fn every_op_round_trips() {
+        for (seq, op) in (1..).zip(every_op()) {
+            let e = event(seq, op);
+            let json = serde_json::to_string(&e).unwrap();
+            assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), e, "{json}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let good = serde_json::to_value(event(
+            1,
+            Op::Delete {
+                target: EntityRef::Card(card()),
+            },
+        ))
+        .unwrap();
+        for path in [
+            &["future"][..],
+            &["op", "future"][..],
+            &["hlc", "future"][..],
+        ] {
+            let mut bad = good.clone();
+            let mut at = &mut bad;
+            for key in &path[..path.len() - 1] {
+                at = at.get_mut(*key).unwrap();
+            }
+            at.as_object_mut()
+                .unwrap()
+                .insert(path[path.len() - 1].into(), 1.into());
+            assert!(
+                serde_json::from_value::<Event>(bad).is_err(),
+                "accepted extra field at {path:?}"
+            );
+        }
+        let mut bad_review = serde_json::to_value(event(
+            2,
+            Op::Review(Review {
+                prompt: PromptRef {
+                    card: card(),
+                    key: PromptKey::Front,
+                },
+                grade: Grade::Easy,
+                mode: StudyMode::Typed,
+                reviewed_at_ms: 1,
+                duration_ms: 1,
+            }),
+        ))
+        .unwrap();
+        bad_review["op"]
+            .as_object_mut()
+            .unwrap()
+            .insert("future".into(), 1.into());
+        assert!(serde_json::from_value::<Event>(bad_review).is_err());
+        let unknown_field = r#"{"field":"colour","value":"red"}"#;
+        assert!(serde_json::from_str::<CardField>(unknown_field).is_err());
+    }
+
+    #[test]
+    fn field_names_are_unique_per_entity() {
+        let card_fields = [
+            CardField::Deck(deck()),
+            CardField::Kind(CardKind::Basic),
+            CardField::Front(String::new()),
+            CardField::Back(String::new()),
+            CardField::Extra(String::new()),
+            CardField::Tags(vec![]),
+            CardField::Suspended(false),
+            CardField::Choices(vec![]),
+        ];
+        let names: std::collections::BTreeSet<_> =
+            card_fields.iter().map(CardField::name).collect();
+        assert_eq!(names.len(), card_fields.len());
+        let deck_names: std::collections::BTreeSet<_> =
+            [DeckField::Name(String::new()), DeckField::Collection(None)]
+                .iter()
+                .map(DeckField::name)
+                .collect();
+        assert_eq!(deck_names.len(), 2);
+        assert_eq!(CollectionField::Name(String::new()).name(), "name");
+        assert_eq!(CardField::Front(String::new()).name(), "front");
+    }
+}

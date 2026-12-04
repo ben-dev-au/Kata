@@ -136,6 +136,7 @@ impl<'de> Deserialize<'de> for PromptKey {
 
 /// One prompt: a card and the part of it being asked.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PromptRef {
     pub card: CardId,
     pub key: PromptKey,
@@ -143,6 +144,7 @@ pub struct PromptRef {
 
 /// One event in a device's change log. `seq` starts at 1 on each device and has no gaps.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EventId {
     pub device: DeviceId,
     pub seq: u64,
