@@ -1,0 +1,19 @@
+[package]
+name = "kata-render"
+description = "Turns Kata card text (Markdown, clozes, code, maths) into safe HTML."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ammonia.workspace = true
+comrak.workspace = true
+
+[dev-dependencies]
+html5ever.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

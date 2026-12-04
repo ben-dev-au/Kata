@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The allowlist every render passes through last. Shared decks can contain
+//! anything, so only what cards need is kept.
+
+use ammonia::Builder;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+/// Prefix for every id a card produces, so a card can never shadow a name
+/// the app's own page uses (DOM clobbering).
+pub(crate) const ID_PREFIX: &str = "kata-";
+
+const TAGS: &[&str] = &[
+    "a",
+    "abbr",
+    "b",
+    "blockquote",
+    "br",
+    "code",
+    "dd",
+    "del",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "img",
+    "input",
+    "ins",
+    "kbd",
+    "li",
+    "mark",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "samp",
+    "section",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "u",
+    "ul",
+    "var",
+];
+
+const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
+    ("a", &["href", "title", "id"]),
+    ("abbr", &["title"]),
+    ("img", &["src", "alt", "title", "width", "height"]),
+    ("input", &["checked", "disabled"]),
+    ("li", &["id"]),
+    ("ol", &["start"]),
+    ("sup", &["id"]),
+    ("td", &["align"]),
+    ("th", &["align"]),
+];
+
+pub(crate) struct Sanitiser {
+    builder: Builder<'static>,
+}
+
+impl Sanitiser {
+    pub(crate) fn new() -> Self {
+        let mut builder = Builder::empty();
+        builder
+            .tags(TAGS.iter().copied().collect())
+            .clean_content_tags(HashSet::from([
+                "script", "style", "template", "textarea", "title", "noscript",
+            ]))
+            .tag_attributes(
+                TAG_ATTRIBUTES
+                    .iter()
+                    .map(|(tag, attrs)| (*tag, attrs.iter().copied().collect()))
+                    .collect::<HashMap<_, HashSet<_>>>(),
+            )
+            .generic_attributes(HashSet::from(["lang", "dir"]))
+            // Only one forced value: ammonia adds forced values in hash order, so
+            // forcing two would make the output differ between devices.
+            .set_tag_attribute_value("input", "type", "checkbox")
+            .url_schemes(HashSet::from(["https", "http", "mailto"]))
+            .link_rel(Some("noopener noreferrer nofollow"))
+            .id_prefix(Some(ID_PREFIX))
+            .strip_comments(true)
+            .attribute_filter(filter);
+        Self { builder }
+    }
+
+    pub(crate) fn clean(&self, html: &str) -> String {
+        self.builder.clean(html).to_string()
+    }
+}
+
+/// Images load only the card's own media (relative paths) or `https:`.
+/// In-page links follow the id prefix.
+fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
+    match (element, attribute) {
+        ("img", "src") => match scheme(value) {
+            Some(scheme) if scheme != "https" => None,
+            _ if value.trim_start().starts_with("//") => None,
+            _ => Some(Cow::Borrowed(value)),
+        },
+        ("a", "href") if value.starts_with('#') => Some(Cow::Owned(format!("#{ID_PREFIX}{}", &value[1..]))),
+        _ => Some(Cow::Borrowed(value)),
+    }
+}
+
+/// The URL's scheme, lowercased, read the way a browser reads it: leading
+/// spaces trimmed and tabs or newlines ignored.
+fn scheme(url: &str) -> Option<String> {
+    let cleaned: String = url.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let (scheme, _) = cleaned.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid.then(|| scheme.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scheme;
+
+    #[test]
+    fn schemes_are_read_like_a_browser() {
+        assert_eq!(scheme("https://x").as_deref(), Some("https"));
+        assert_eq!(scheme("  HTTP://x").as_deref(), Some("http"));
+        assert_eq!(scheme("ht\ttp://x").as_deref(), Some("http"));
+        assert_eq!(scheme("cell.png"), None);
+        assert_eq!(scheme("media/a:b.png"), None);
+        assert_eq!(scheme("1http://x"), None);
+    }
+}

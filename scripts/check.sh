@@ -10,6 +10,8 @@ echo "==> cargo clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> cargo test"
 cargo test --workspace
+echo "==> cargo deny (vulnerabilities, licences, sources)"
+cargo deny check
 echo "==> no long dashes"
 scripts/no-dashes.sh
 echo "All checks passed."
