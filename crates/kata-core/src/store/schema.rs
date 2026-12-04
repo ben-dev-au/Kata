@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The database schema and its version.
+
+use rusqlite::Connection;
+
+use crate::error::{CoreError, Result};
+
+/// The schema this build reads and writes.
+pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+const V1: &str = "
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value ANY NOT NULL
+) STRICT;
+
+CREATE TABLE events (
+    device BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    hlc BLOB NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (device, seq)
+) STRICT;
+
+CREATE TABLE field_clocks (
+    entity BLOB NOT NULL,
+    field TEXT NOT NULL,
+    hlc BLOB NOT NULL,
+    PRIMARY KEY (entity, field)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE collections (
+    id BLOB PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    touch BLOB,
+    deleted BLOB,
+    live INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE decks (
+    id BLOB PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    collection BLOB,
+    touch BLOB,
+    deleted BLOB,
+    live INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE cards (
+    id BLOB PRIMARY KEY,
+    deck BLOB,
+    kind TEXT,
+    front TEXT NOT NULL DEFAULT '',
+    back TEXT NOT NULL DEFAULT '',
+    extra TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    suspended INTEGER NOT NULL DEFAULT 0,
+    choices TEXT NOT NULL DEFAULT '[]',
+    touch BLOB,
+    deleted BLOB,
+    live INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX cards_by_deck ON cards (deck, id);
+";
+
+/// Checks the schema version and creates the schema in a new database.
+/// A database from a newer Kata is refused before anything is written.
+pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
+    let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found > SCHEMA_VERSION {
+        return Err(CoreError::NewerSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    if found == 0 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(V1)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
