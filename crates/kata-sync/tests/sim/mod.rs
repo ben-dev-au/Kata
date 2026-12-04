@@ -5,7 +5,7 @@
 //! into conflict copies. Seeded, so a failing run can be replayed.
 #![allow(dead_code, reason = "each test file uses a different part")]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -65,6 +65,10 @@ struct State {
     /// The latest step a delivery to (device, path) is due, so changes to
     /// one file reach a device in the order they were made.
     last_due: HashMap<(usize, String), u64>,
+    /// Paths whose listing or reading fails, and how.
+    failing: HashMap<String, ErrorKind>,
+    /// Paths that stay placeholders however often they are requested.
+    stuck: HashSet<String>,
 }
 
 impl State {
@@ -111,8 +115,9 @@ impl State {
     }
 
     /// A file as it first appears on a device that didn't write it.
-    fn arriving(&mut self, bytes: Arc<Vec<u8>>) -> File {
-        let ready_at = if self.chance(self.faults.placeholder) { None } else { Some(self.step) };
+    fn arriving(&mut self, path: &str, bytes: Arc<Vec<u8>>) -> File {
+        let placeholder = self.chance(self.faults.placeholder) || self.stuck.contains(path);
+        let ready_at = if placeholder { None } else { Some(self.step) };
         let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let (whole_at, part) = if !bytes.is_empty() && self.chance(self.faults.half_written) {
             (self.step + 1, usize::try_from(self.below(len)).unwrap_or(0))
@@ -131,12 +136,12 @@ impl State {
                 if self.devices[d.to].get(&d.path).is_some_and(|f| f.bytes == bytes) {
                     return;
                 }
-                let file = self.arriving(Arc::clone(&bytes));
+                let file = self.arriving(&d.path, Arc::clone(&bytes));
                 self.devices[d.to].insert(d.path.clone(), file);
                 if self.chance(self.faults.conflict_copy) {
                     let copy = conflict_name(&d.path);
                     self.cloud.insert(copy.clone(), Arc::clone(&bytes));
-                    let file = self.arriving(Arc::clone(&bytes));
+                    let file = self.arriving(&copy, Arc::clone(&bytes));
                     self.devices[d.to].insert(copy.clone(), file);
                     self.spread(Some(d.to), &copy, &Change::Put(bytes));
                 }
@@ -166,6 +171,8 @@ impl Sim {
             devices: Vec::new(),
             pending: Vec::new(),
             last_due: HashMap::new(),
+            failing: HashMap::new(),
+            stuck: HashSet::new(),
         })))
     }
 
@@ -180,7 +187,7 @@ impl Sim {
         let cloud: Vec<_> = s.cloud.iter().map(|(p, b)| (p.clone(), Arc::clone(b))).collect();
         let mut view = BTreeMap::new();
         for (path, bytes) in cloud {
-            let file = s.arriving(bytes);
+            let file = s.arriving(&path, bytes);
             view.insert(path, file);
         }
         s.devices.push(view);
@@ -213,6 +220,32 @@ impl Sim {
     /// Every path in the cloud.
     pub fn paths(&self) -> BTreeSet<String> {
         self.state().cloud.keys().cloned().collect()
+    }
+
+    /// Damage a file for good, everywhere at once and with no delivery, as
+    /// a provider that loses part of a file does: every device then reads
+    /// `bytes` under its name.
+    pub fn damage(&self, path: &str, bytes: &[u8]) {
+        let mut s = self.state();
+        let bytes = Arc::new(bytes.to_vec());
+        let step = s.step;
+        s.cloud.insert(path.to_owned(), Arc::clone(&bytes));
+        for view in &mut s.devices {
+            if let Some(file) = view.get_mut(path) {
+                *file = File { bytes: Arc::clone(&bytes), ready_at: Some(step), whole_at: step, part: 0 };
+            }
+        }
+    }
+
+    /// Make listing or reading `path` fail with `kind` on every device.
+    pub fn fail(&self, path: &str, kind: ErrorKind) {
+        self.state().failing.insert(path.to_owned(), kind);
+    }
+
+    /// Keep `path` a placeholder on every device it hasn't reached yet,
+    /// however often it is requested.
+    pub fn stick(&self, path: &str) {
+        self.state().stuck.insert(path.to_owned());
     }
 
     /// Put a file in the folder as another program would, reaching every
@@ -248,6 +281,9 @@ impl Folder for SimFolder {
             check(dir)?;
         }
         let s = self.sim.state();
+        if let Some(&kind) = s.failing.get(dir) {
+            return Err(io::Error::from(kind));
+        }
         let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
         let mut listed = BTreeMap::new();
         for (path, file) in s.devices[self.device].range(prefix.clone()..) {
@@ -269,8 +305,10 @@ impl Folder for SimFolder {
         let mut s = self.sim.state();
         let wait = 1 + s.below(3);
         let step = s.step;
+        let stuck = s.stuck.contains(path);
         if let Some(file) = s.devices[self.device].get_mut(path)
             && file.ready_at.is_none()
+            && !stuck
         {
             file.ready_at = Some(step + wait);
         }
@@ -280,6 +318,9 @@ impl Folder for SimFolder {
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
         check(path)?;
         let s = self.sim.state();
+        if let Some(&kind) = s.failing.get(path) {
+            return Err(io::Error::from(kind));
+        }
         let file = s.devices[self.device].get(path).ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
         if file.ready_at.is_none_or(|t| t > s.step) {
             return Err(io::Error::new(ErrorKind::WouldBlock, "not downloaded yet"));
