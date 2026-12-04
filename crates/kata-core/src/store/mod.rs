@@ -13,10 +13,11 @@ mod snapshot;
 
 use std::path::Path;
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use self::apply::{DECK_IS_LIVE, Table, apply_event, seq_value};
-use self::codec::hlc_key;
+use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review};
@@ -113,6 +114,12 @@ impl Library {
     /// `NotFound` if the collection isn't live.
     pub fn set_collection(&mut self, id: CollectionId, fields: Vec<CollectionField>) -> Result<()> {
         self.require_live(Table::Collections, id.as_uuid(), "collection")?;
+        let fields = self.changed(Table::Collections, id.as_uuid(), fields, |f| {
+            Ok((f.name(), collection_field_value(f)))
+        })?;
+        if fields.is_empty() {
+            return Ok(());
+        }
         self.commit(vec![Op::SetCollection { id, fields }]).map(drop)
     }
 
@@ -138,6 +145,11 @@ impl Library {
             if let DeckField::Collection(Some(c)) = field {
                 self.require_live(Table::Collections, c.as_uuid(), "collection")?;
             }
+        }
+        let fields =
+            self.changed(Table::Decks, id.as_uuid(), fields, |f| Ok((f.name(), deck_field_value(f))))?;
+        if fields.is_empty() {
+            return Ok(());
         }
         self.commit(vec![Op::SetDeck { id, fields }]).map(drop)
     }
@@ -188,6 +200,11 @@ impl Library {
             if let CardField::Deck(deck) = field {
                 self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
             }
+        }
+        let fields =
+            self.changed(Table::Cards, id.as_uuid(), fields, |f| Ok((f.name(), card_field_value(f)?)))?;
+        if fields.is_empty() {
+            return Ok(());
         }
         self.commit(vec![Op::SetCard { id, fields }]).map(drop)
     }
@@ -252,13 +269,20 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn events_since(&self, seen: &VersionVector) -> Result<Vec<Event>> {
-        let mut stmt = self.conn.prepare_cached("SELECT body FROM events ORDER BY device, seq")?;
+        let mut first = self.conn.prepare_cached("SELECT MIN(device) FROM events")?;
+        let mut next = self.conn.prepare_cached("SELECT MIN(device) FROM events WHERE device > ?1")?;
+        let mut after = self
+            .conn
+            .prepare_cached("SELECT body FROM events WHERE device = ?1 AND seq > ?2 ORDER BY seq")?;
         let mut events = Vec::new();
-        for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            let event: Event = serde_json::from_str(&body?)?;
-            if !seen.covers(&event.id) {
-                events.push(event);
+        // One index seek per device, then only the events `seen` lacks.
+        let mut device: Option<uuid::Uuid> = first.query_row([], |r| r.get(0))?;
+        while let Some(found) = device {
+            let known = seq_value(seen.get(DeviceId::from_uuid(found)))?;
+            for body in after.query_map(params![found, known], |r| r.get::<_, String>(0))? {
+                events.push(serde_json::from_str(&body?)?);
             }
+            device = next.query_row(params![found], |r| r.get(0))?;
         }
         Ok(events)
     }
@@ -298,6 +322,7 @@ impl Library {
     /// # Errors
     /// `InvalidInput` for a malformed event; database errors.
     pub fn apply_remote(&mut self, events: &[Event]) -> Result<ApplyReport> {
+        let now = self.wall.now_ms();
         let mut hlc = self.hlc.clone();
         let tx = self.conn.transaction()?;
         let mut report = ApplyReport::default();
@@ -315,7 +340,7 @@ impl Library {
                 report.duplicates += 1;
                 continue;
             }
-            hlc.observe(event.hlc);
+            hlc.observe(event.hlc, now);
             apply_event(&tx, &self.scheduler, event)?;
             insert_event(&tx, event)?;
             report.applied += 1;
@@ -368,6 +393,29 @@ impl Library {
         self.hlc = hlc;
         self.next_seq = seq;
         Ok(events)
+    }
+
+    /// Keeps only the fields whose value differs from what is stored. An edit
+    /// that changes nothing writes no event, so it can't bring back an entity
+    /// deleted on another device.
+    fn changed<F>(
+        &self,
+        table: Table,
+        id: uuid::Uuid,
+        fields: Vec<F>,
+        column: impl Fn(&F) -> Result<(&'static str, Value)>,
+    ) -> Result<Vec<F>> {
+        let mut kept = Vec::with_capacity(fields.len());
+        for field in fields {
+            let (name, value) = column(&field)?;
+            // `name` is one of the fixed names from the field enums, never user input.
+            let sql = format!("SELECT {name} FROM {} WHERE id = ?1", table.name());
+            let stored: Value = self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0))?;
+            if stored != value {
+                kept.push(field);
+            }
+        }
+        Ok(kept)
     }
 
     fn live(&self, table: Table, id: uuid::Uuid) -> Result<bool> {

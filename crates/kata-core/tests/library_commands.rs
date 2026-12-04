@@ -195,3 +195,43 @@ fn hlc_survives_reopen() {
     assert!(events[1].hlc > first);
     assert_eq!(events[1].id.seq, 2);
 }
+
+#[test]
+fn unchanged_edits_write_nothing() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let card = lib.add_card(deck, basic("Q", "A")).unwrap();
+    let before = event_count(&lib);
+    lib.edit_card(card, vec![]).unwrap();
+    lib.edit_card(card, vec![CardField::Front("Q".into()), CardField::Tags(vec![]), CardField::Deck(deck)])
+        .unwrap();
+    lib.set_deck(deck, vec![DeckField::Name("D".into()), DeckField::Collection(None)]).unwrap();
+    assert_eq!(event_count(&lib), before);
+    lib.edit_card(card, vec![CardField::Front("Q".into()), CardField::Back("B".into())]).unwrap();
+    let last = lib.events_since(&VersionVector::default()).unwrap().pop().unwrap();
+    assert!(matches!(last.op, Op::SetCard { fields, .. } if fields == [CardField::Back("B".into())]));
+}
+
+#[test]
+fn command_failing_part_way_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = Library::open(&path, Box::new(ManualClock::new(T0))).unwrap();
+    let deck = lib.create_deck("D", None).unwrap();
+    let sabotage = rusqlite::Connection::open(&path).unwrap();
+    sabotage
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON events WHEN NEW.seq = 3
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    let cards = vec![basic("1", "A"), basic("2", "A"), basic("3", "A")];
+    assert!(lib.add_cards(deck, cards.clone()).is_err());
+    assert_eq!(event_count(&lib), 1);
+    assert_eq!(deck_summary(&lib, deck).map(|d| (d.total, d.new)), Some((0, 0)));
+    sabotage.execute_batch("DROP TRIGGER fail").unwrap();
+    lib.add_cards(deck, cards).unwrap();
+    let seqs: Vec<u64> =
+        lib.events_since(&VersionVector::default()).unwrap().iter().map(|e| e.id.seq).collect();
+    assert_eq!(seqs, [1, 2, 3, 4]);
+}

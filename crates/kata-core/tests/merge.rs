@@ -76,6 +76,7 @@ fn out_of_order_delivery_converges() {
         b.apply_remote(&events[i..=i]).unwrap();
         if i == 2 {
             assert_eq!(b.card(id).unwrap(), None, "an edit alone is not a complete card");
+            assert!(!b.is_live(EntityRef::Card(id)).unwrap(), "nor a live one");
         }
     }
     assert_eq!(b.snapshot().unwrap(), a.snapshot().unwrap());
@@ -163,4 +164,16 @@ fn failed_batch_leaves_nothing() {
     // event is still timed by this device's own wall clock.
     a.create_deck("F", None).unwrap();
     assert_eq!(all_events(&a).last().unwrap().hlc.wall_ms, T0);
+}
+
+#[test]
+fn far_future_event_is_applied_but_does_not_drag_the_clock() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0 + 365 * 24 * HOUR_MS);
+    let future = b.create_deck("From a clock a year ahead", None).unwrap();
+    send(&b, &mut a);
+    assert!(a.is_live(EntityRef::Deck(future)).unwrap());
+    a.create_deck("Now", None).unwrap();
+    let mine = all_events(&a).into_iter().filter(|e| e.id.device == a.device()).last().unwrap();
+    assert_eq!(mine.hlc.wall_ms, T0);
 }

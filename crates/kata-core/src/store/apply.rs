@@ -140,11 +140,17 @@ fn set_field(
     Ok(())
 }
 
-/// Live when there has been activity and no delete since. For decks this is
-/// only the deck's own state; [`DECK_IS_LIVE`] adds the rule about live cards.
+/// Live when there has been activity and no delete since. A card must also be
+/// complete: one known only from an edit (its create not yet arrived) isn't live.
+/// For decks this is only the deck's own state; [`DECK_IS_LIVE`] adds the rule
+/// about live cards.
 fn refresh_live(conn: &Connection, table: Table, id: Uuid) -> Result<()> {
+    let complete = match table {
+        Table::Cards => " AND kind IS NOT NULL AND deck IS NOT NULL",
+        Table::Collections | Table::Decks => "",
+    };
     let sql = format!(
-        "UPDATE {} SET live = (touch IS NOT NULL AND (deleted IS NULL OR touch > deleted)) WHERE id = ?1",
+        "UPDATE {} SET live = (touch IS NOT NULL AND (deleted IS NULL OR touch > deleted){complete}) WHERE id = ?1",
         table.name()
     );
     conn.prepare_cached(&sql)?.execute(params![id])?;

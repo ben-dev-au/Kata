@@ -98,6 +98,7 @@ Two devices can disagree: one deletes a card while the other, not yet synced, ed
 - Each collection, deck and card remembers the clock reading of its latest change and of its latest delete.
 - It is **live** when it has never been deleted, or when its latest change is later than its latest delete.
 - A review counts as a change to its card.
+- Saving something without changing it is not a change. It writes nothing, so it can't bring back what another device deleted.
 
 **Why:** an edit is never silently lost. The worst case is a deleted card coming back, which can simply be deleted again.
 
@@ -119,6 +120,7 @@ Each device applies the events it gets from other devices. Every device that has
 - A change is applied only if its clock reading is later. So two devices that edit the same field at once agree on one value: the later one.
 - Clock readings never tie. They include the device, and each device's readings only go up.
 - A device's clock can be wrong. Kata's clock never goes below a reading it has already seen from another device, so a change made after syncing is always ordered after what was synced.
+- One exception keeps a badly wrong clock from spreading. A reading more than an hour ahead of this device's own clock is still applied, but this device's clock doesn't jump forward to follow it.
 
 **Reviews are only added.** Every review from every device is kept. A prompt's schedule is worked out from all of its reviews, in the order they happened.
 

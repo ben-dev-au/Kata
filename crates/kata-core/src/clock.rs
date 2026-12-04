@@ -63,6 +63,10 @@ pub struct Hlc {
     pub device: DeviceId,
 }
 
+/// How far ahead of this device's wall clock an observed reading may be and
+/// still be followed: one hour.
+pub const MAX_DRIFT_MS: i64 = 3_600_000;
+
 /// Issues increasing [`Hlc`] readings for one device, even when its wall clock
 /// jumps backwards, and stays ahead of every reading it has observed.
 #[derive(Clone, Debug)]
@@ -83,7 +87,9 @@ impl HlcClock {
         let (wall_ms, counter) = match self.last {
             Some(last) if physical_ms <= last.wall_ms => match last.counter.checked_add(1) {
                 Some(counter) => (last.wall_ms, counter),
-                None => (last.wall_ms + 1, 0),
+                // At the largest possible reading the clock holds still rather
+                // than wrap. Bounded `observe` keeps real clocks far from it.
+                None => last.wall_ms.checked_add(1).map_or((last.wall_ms, last.counter), |wall| (wall, 0)),
             },
             _ => (physical_ms, 0),
         };
@@ -93,7 +99,12 @@ impl HlcClock {
     }
 
     /// Takes in a reading from another device, so the next tick is later than it.
-    pub fn observe(&mut self, remote: Hlc) {
+    /// A reading more than [`MAX_DRIFT_MS`] ahead of `physical_ms` is ignored,
+    /// so one device with a badly wrong clock can't drag every clock forward.
+    pub fn observe(&mut self, remote: Hlc, physical_ms: i64) {
+        if remote.wall_ms > physical_ms.saturating_add(MAX_DRIFT_MS) {
+            return;
+        }
         let ahead =
             self.last.is_none_or(|last| (remote.wall_ms, remote.counter) > (last.wall_ms, last.counter));
         if ahead {
@@ -138,7 +149,7 @@ mod tests {
     fn tick_after_observe_exceeds_remote() {
         let mut clock = HlcClock::new(device(1), None);
         let remote = Hlc { wall_ms: 5_000, counter: 3, device: device(2) };
-        clock.observe(remote);
+        clock.observe(remote, 1_000);
         let next = clock.tick(1_000);
         assert!(next > remote);
         assert_eq!((next.wall_ms, next.counter), (5_000, 4));
@@ -148,7 +159,7 @@ mod tests {
     fn observe_never_moves_backwards() {
         let mut clock = HlcClock::new(device(1), None);
         let mine = clock.tick(9_000);
-        clock.observe(Hlc { wall_ms: 1_000, counter: 0, device: device(2) });
+        clock.observe(Hlc { wall_ms: 1_000, counter: 0, device: device(2) }, 9_000);
         assert!(clock.tick(0) > mine);
     }
 
@@ -177,6 +188,33 @@ mod tests {
         let next = clock.tick(10);
         assert!(next > last);
         assert_eq!(clock.last(), Some(next));
+    }
+
+    #[test]
+    fn reading_far_ahead_is_not_followed() {
+        let now = 1_764_800_000_000;
+        let mut clock = HlcClock::new(device(1), None);
+        clock.observe(Hlc { wall_ms: now + MAX_DRIFT_MS + 1, counter: 0, device: device(2) }, now);
+        assert_eq!(clock.tick(now), Hlc { wall_ms: now, counter: 0, device: device(1) });
+        let extreme = Hlc { wall_ms: i64::MAX, counter: u32::MAX, device: device(2) };
+        clock.observe(extreme, now);
+        assert_eq!(clock.tick(now).wall_ms, now);
+    }
+
+    #[test]
+    fn reading_within_drift_is_followed() {
+        let now = 1_764_800_000_000;
+        let mut clock = HlcClock::new(device(1), None);
+        let remote = Hlc { wall_ms: now + MAX_DRIFT_MS, counter: 4, device: device(2) };
+        clock.observe(remote, now);
+        assert!(clock.tick(now) > remote);
+    }
+
+    #[test]
+    fn tick_at_the_largest_reading_does_not_panic() {
+        let top = Hlc { wall_ms: i64::MAX, counter: u32::MAX, device: device(1) };
+        let mut clock = HlcClock::new(device(1), Some(top));
+        assert!(clock.tick(0) >= top);
     }
 
     #[test]
