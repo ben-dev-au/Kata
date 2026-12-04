@@ -13,5 +13,5 @@ fi
 export CC_wasm32_unknown_unknown="$llvm/bin/clang"
 export AR_wasm32_unknown_unknown="$llvm/bin/llvm-ar"
 
-cargo build -p kata-core -p kata-render --target wasm32-unknown-unknown --release
+cargo build -p kata-core -p kata-render -p kata-sync --target wasm32-unknown-unknown --release
 echo "Web build passed."
