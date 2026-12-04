@@ -7,6 +7,7 @@
 //! markup added after it is the cloze spans this crate builds itself.
 
 mod cloze;
+mod highlight;
 mod markdown;
 mod sanitise;
 mod segment;

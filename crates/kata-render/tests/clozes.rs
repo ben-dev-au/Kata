@@ -2,10 +2,10 @@
 //! Clozes in prose and inline code.
 
 mod common;
-use common::{Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{BUDGET, Tok, assert_balanced, assert_safe, cloze_text, tokens};
 use kata_render::{Renderer, cloze_numbers};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn render(text: &str) -> String {
     let html = Renderer::new().render(text, true);
@@ -159,6 +159,6 @@ fn thousand_clozes() {
         .join("\n\n");
     let start = Instant::now();
     let html = render(&text);
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     assert_eq!(data_cloze_numbers(&html).len(), 1000);
 }

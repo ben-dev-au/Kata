@@ -3,6 +3,8 @@
 //! anything, so only what cards need is kept.
 
 use ammonia::Builder;
+
+use crate::highlight::{LANGUAGES, TokenClass};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -75,6 +77,36 @@ const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
     ("th", &["align"]),
 ];
 
+/// `language-<name>` for each highlighted language.
+const LANGUAGE_CLASSES: [&str; LANGUAGES.len()] = {
+    // Spelled out so the allowlist is a fixed, reviewable list.
+    [
+        "language-bash",
+        "language-c",
+        "language-cpp",
+        "language-csharp",
+        "language-css",
+        "language-go",
+        "language-html",
+        "language-java",
+        "language-javascript",
+        "language-json",
+        "language-kotlin",
+        "language-lua",
+        "language-markdown",
+        "language-php",
+        "language-python",
+        "language-ruby",
+        "language-rust",
+        "language-sql",
+        "language-swift",
+        "language-toml",
+        "language-tsx",
+        "language-typescript",
+        "language-yaml",
+    ]
+};
+
 pub(crate) struct Sanitiser {
     builder: Builder<'static>,
 }
@@ -93,6 +125,10 @@ impl Sanitiser {
                     .map(|(tag, attrs)| (*tag, attrs.iter().copied().collect()))
                     .collect::<HashMap<_, HashSet<_>>>(),
             )
+            .allowed_classes(HashMap::from([
+                ("span", TokenClass::ALL.iter().map(|c| c.css_class()).collect()),
+                ("code", LANGUAGE_CLASSES.iter().copied().collect()),
+            ]))
             .generic_attributes(HashSet::from(["lang", "dir"]))
             // Only one forced value: ammonia adds forced values in hash order, so
             // forcing two would make the output differ between devices.
@@ -138,6 +174,13 @@ fn scheme(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::scheme;
+
+    #[test]
+    fn language_classes_match_the_highlighted_languages() {
+        for ((name, _), class) in super::LANGUAGES.iter().zip(super::LANGUAGE_CLASSES) {
+            assert_eq!(class, format!("language-{name}"));
+        }
+    }
 
     #[test]
     fn schemes_are_read_like_a_browser() {

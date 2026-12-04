@@ -2,11 +2,9 @@
 //! Odd, huge and pathological input.
 
 mod common;
-use common::assert_safe;
+use common::{BUDGET, assert_safe};
 use kata_render::{RENDER_VERSION, Renderer};
-use std::time::{Duration, Instant};
-
-const BUDGET: Duration = Duration::from_secs(1);
+use std::time::Instant;
 
 fn timed(input: &str) -> String {
     let renderer = Renderer::new();

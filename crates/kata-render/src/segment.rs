@@ -128,14 +128,17 @@ impl Active {
 }
 
 /// Writes the pending text: wrapped when inside a cloze (unless it is only
-/// whitespace, which may sit between block tags), dropped when it is a hint.
+/// whitespace across a line break, which sits between block tags), dropped
+/// when it is a hint.
 fn flush(out: &mut String, run: &mut String, active: Option<&mut Active>) {
     if run.is_empty() {
         return;
     }
     match active {
         Some(a) if a.skipping => {}
-        Some(a) if !run.trim().is_empty() => {
+        // Whitespace with a line break sits between blocks; a span there
+        // would be misplaced. Spaces between words or tokens are hidden too.
+        Some(a) if !(run.trim().is_empty() && run.contains('\n')) => {
             a.open_span(out);
             out.push_str(run);
             out.push_str("</span>");

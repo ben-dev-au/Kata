@@ -2,6 +2,9 @@
 //! Markdown to (unsanitised) HTML with comrak.
 
 use comrak::Options;
+use comrak::options::Plugins;
+
+use crate::highlight::Highlighter;
 
 /// GitHub-style Markdown. Every `CommonMark` emphasis style keeps its standard
 /// meaning, so `underline` stays off (it would turn `__x__` into underline).
@@ -17,6 +20,10 @@ pub(crate) fn options() -> Options<'static> {
     options
 }
 
+/// Renders with fenced code going through Kata's highlighter.
 pub(crate) fn to_html(text: &str, options: &Options<'_>) -> String {
-    comrak::markdown_to_html(text, options)
+    let highlighter = Highlighter;
+    let mut plugins = Plugins::default();
+    plugins.render.codefence_syntax_highlighter = Some(&highlighter);
+    comrak::markdown_to_html_with_plugins(text, options, &plugins)
 }

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Highlighted code blocks, with clozes inside.
+
+mod common;
+use common::{BUDGET, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use kata_render::Renderer;
+use std::fmt::Write as _;
+use std::time::Instant;
+
+fn render(text: &str, clozes: bool) -> String {
+    let html = Renderer::new().render(text, clozes);
+    assert_safe(&html);
+    assert_balanced(&html);
+    assert!(!html.contains(['\u{E000}', '\u{E001}', '\u{E002}']), "sentinel left in {html:?}");
+    html
+}
+
+/// The token class wrapping each piece of text, in order.
+fn classed_text(html: &str) -> Vec<(Option<String>, String)> {
+    let mut stack: Vec<Option<String>> = Vec::new();
+    let mut out = Vec::new();
+    for tok in tokens(html) {
+        match tok {
+            Tok::Start { name, attrs } => {
+                let class = attrs.into_iter().find(|(k, _)| k == "class").map(|(_, v)| v);
+                if name == "span" {
+                    stack.push(class.filter(|c| c.starts_with("tok-")));
+                }
+            }
+            Tok::End { name } if name == "span" => {
+                stack.pop();
+            }
+            Tok::Text(t) => out.push((stack.iter().rev().find_map(Clone::clone), t)),
+            Tok::End { .. } => {}
+        }
+    }
+    out
+}
+
+fn class_of(html: &str, word: &str) -> Option<String> {
+    classed_text(html).into_iter().find(|(_, t)| t.contains(word)).and_then(|(c, _)| c)
+}
+
+#[test]
+fn rust_keywords_and_functions_are_classed() {
+    let html = render("```rust\nfn main() { let x = \"hi\"; }\n```", false);
+    assert!(html.starts_with(r#"<pre><code class="language-rust">"#), "{html}");
+    assert_eq!(class_of(&html, "fn").as_deref(), Some("tok-keyword"), "{html}");
+    assert_eq!(class_of(&html, "main").as_deref(), Some("tok-function"), "{html}");
+    assert_eq!(class_of(&html, "hi").as_deref(), Some("tok-string"), "{html}");
+}
+
+#[test]
+fn comment_string_and_number_markers_take_their_colour() {
+    let html = render("```rust\n// note\nlet s = \"hi\"; let f = 0.5;\n```", false);
+    assert_eq!(class_of(&html, "// note").as_deref(), Some("tok-comment"), "{html}");
+    assert_eq!(class_of(&html, "\"hi\"").as_deref(), Some("tok-string"), "{html}");
+    assert_eq!(class_of(&html, "0.5").as_deref(), Some("tok-number"), "{html}");
+}
+
+#[test]
+fn aliases_pick_the_language() {
+    for (alias, name) in [
+        ("js", "javascript"),
+        ("ts", "typescript"),
+        ("py", "python"),
+        ("rs", "rust"),
+        ("sh", "bash"),
+        ("c++", "cpp"),
+        ("cs", "csharp"),
+        ("yml", "yaml"),
+        ("RUST", "rust"),
+    ] {
+        let html = render(&format!("```{alias}\nx\n```"), false);
+        assert!(html.contains(&format!(r#"class="language-{name}""#)), "{alias}: {html}");
+    }
+}
+
+#[test]
+fn every_listed_language_highlights() {
+    let samples = [
+        ("bash", "echo \"hi\" # c"),
+        ("c", "int x = 1; // c"),
+        ("cpp", "int x = 1; // c"),
+        ("csharp", "var x = 1; // c"),
+        ("css", "a { color: red; } /* c */"),
+        ("go", "var x = 1 // c"),
+        ("html", "<p class=\"x\">hi</p><!-- c -->"),
+        ("java", "int x = 1; // c"),
+        ("javascript", "let x = 1; // c"),
+        ("json", "{\"a\": 1}"),
+        ("kotlin", "val x = 1 // c"),
+        ("lua", "local x = 1 -- c"),
+        ("markdown", "# Title"),
+        ("php", "<?php $x = 1; // c"),
+        ("python", "x = 1  # c"),
+        ("ruby", "x = 1 # c"),
+        ("rust", "let x = 1; // c"),
+        ("sql", "SELECT 1; -- c"),
+        ("swift", "let x = 1 // c"),
+        ("toml", "a = 1 # c"),
+        ("tsx", "const x = <div />; // c"),
+        ("typescript", "let x: number = 1; // c"),
+        ("yaml", "a: 1 # c"),
+    ];
+    for (lang, code) in samples {
+        let html = render(&format!("```{lang}\n{code}\n```"), false);
+        assert!(html.contains("tok-"), "{lang} has no tokens: {html}");
+    }
+}
+
+#[test]
+fn unknown_language_is_plain_escaped_code() {
+    let html = render("```klingon\na < b && c\n```", false);
+    assert_eq!(html, "<pre><code>a &lt; b &amp;&amp; c\n</code></pre>\n");
+}
+
+#[test]
+fn language_name_is_not_injected() {
+    for info in [
+        "\"><script>alert(1)</script>",
+        "rust onload=x",
+        "rust\" onclick=\"x",
+        "language-rust\"><img src=x onerror=y>",
+    ] {
+        let html = render(&format!("```{info}\nx\n```"), false);
+        assert!(!html.contains("onload") && !html.contains("onclick") && !html.contains("onerror"), "{html}");
+    }
+}
+
+#[test]
+fn cloze_inside_code_keeps_highlighting() {
+    let plain = render("```rust\nfn main() {}\n```", true);
+    let html = render("```rust\nfn {{c1::main}}() {}\n```", true);
+    let (inside, _) = cloze_text(&html, 1);
+    assert_eq!(inside, "main");
+    assert_eq!(class_of(&html, "main"), class_of(&plain, "main"), "{html}");
+    assert_eq!(class_of(&html, "fn"), class_of(&plain, "fn"), "{html}");
+}
+
+#[test]
+fn cloze_across_tokens() {
+    let html = render("```rust\nfn f() { {{c1::let x = 1}}; }\n```", true);
+    let (inside, outside) = cloze_text(&html, 1);
+    assert_eq!(inside, "let x = 1");
+    assert!(!outside.contains("let"), "{html}");
+    assert!(html.matches(r#"data-cloze="1""#).count() >= 3, "each token is its own run: {html}");
+}
+
+#[test]
+fn separator_in_code_is_part_of_the_answer() {
+    let html = render("```rust\nuse {{c1::std::io::Read}};\n```", true);
+    let (inside, _) = cloze_text(&html, 1);
+    assert_eq!(inside, "std::io::Read");
+    assert!(!html.contains("data-hint"), "{html}");
+}
+
+#[test]
+fn cloze_closing_braces_in_code() {
+    let html = render("```rust\nfn f() {{c1::{ x }}}\n```", true);
+    let (inside, _) = cloze_text(&html, 1);
+    assert_eq!(inside, "{ x }");
+}
+
+#[test]
+fn indented_code_is_plain() {
+    let html = render("Text\n\n    plain code\n", false);
+    assert!(html.contains("<pre><code>plain code\n</code></pre>"), "{html}");
+}
+
+#[test]
+fn ten_thousand_lines() {
+    let mut code = String::new();
+    for i in 0..10_000 {
+        writeln!(code, "let x{i} = {i};").unwrap();
+    }
+    let text = format!("```rust\n{code}```");
+    let start = Instant::now();
+    let html = render(&text, true);
+    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    assert!(html.contains("x9999"));
+}

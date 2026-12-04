@@ -167,3 +167,12 @@ pub fn cloze_text(html: &str, number: u16) -> (String, String) {
     }
     (inside, outside)
 }
+
+/// The time limit for one pathological input. Optimised builds get the
+/// plan's 1 s. Debug builds get 5 s: our own code is unoptimised there and
+/// tests share the processor, yet anything quadratic still blows far past it.
+pub const BUDGET: std::time::Duration = if cfg!(debug_assertions) {
+    std::time::Duration::from_secs(5)
+} else {
+    std::time::Duration::from_secs(1)
+};
