@@ -6,7 +6,7 @@ use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, DeckField, Op};
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::{CardKind, NewCard};
-use kata_core::store::Library;
+use kata_core::store::{DeckSummary, Library};
 use kata_core::version_vector::VersionVector;
 
 const T0: i64 = 1_764_800_000_000;
@@ -30,14 +30,19 @@ fn event_count(lib: &Library) -> usize {
     lib.events_since(&VersionVector::default()).unwrap().len()
 }
 
+/// The live deck with this id, from `decks()`.
+fn deck_summary(lib: &Library, id: DeckId) -> Option<DeckSummary> {
+    lib.decks().unwrap().into_iter().find(|d| d.id == id)
+}
+
 #[test]
 fn create_and_read_back_deck() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("Rust", None).unwrap();
-    assert_eq!(lib.deck_name(deck).unwrap().as_deref(), Some("Rust"));
+    assert_eq!(deck_summary(&lib, deck).map(|d| d.name).as_deref(), Some("Rust"));
     lib.set_deck(deck, vec![DeckField::Name("Rust basics".into())]).unwrap();
-    assert_eq!(lib.deck_name(deck).unwrap().as_deref(), Some("Rust basics"));
-    assert_eq!(lib.deck_name(DeckId::new()).unwrap(), None);
+    assert_eq!(deck_summary(&lib, deck).map(|d| d.name).as_deref(), Some("Rust basics"));
+    assert_eq!(deck_summary(&lib, DeckId::new()).map(|d| d.name), None);
 }
 
 #[test]
@@ -59,9 +64,9 @@ fn collections_group_decks() {
     let (mut lib, _) = library();
     let uni = lib.create_collection("Uni").unwrap();
     let deck = lib.create_deck("Maths", Some(uni)).unwrap();
-    assert_eq!(lib.deck_collection(deck).unwrap(), Some(uni));
+    assert_eq!(deck_summary(&lib, deck).and_then(|d| d.collection), Some(uni));
     lib.set_deck(deck, vec![DeckField::Collection(None)]).unwrap();
-    assert_eq!(lib.deck_collection(deck).unwrap(), None);
+    assert_eq!(deck_summary(&lib, deck).and_then(|d| d.collection), None);
 }
 
 #[test]
@@ -75,7 +80,7 @@ fn reopen_file_keeps_data_and_device() {
     };
     let lib = Library::open(&path, Box::new(clock)).unwrap();
     assert_eq!(lib.device(), device);
-    assert_eq!(lib.deck_name(deck).unwrap().as_deref(), Some("Kept"));
+    assert_eq!(deck_summary(&lib, deck).map(|d| d.name).as_deref(), Some("Kept"));
 }
 
 #[test]
@@ -153,7 +158,7 @@ fn odd_content_round_trips() {
     assert_eq!(detail.back, long);
     assert_eq!(detail.extra, odd);
     assert_eq!(detail.tags, [odd]);
-    assert_eq!(lib.deck_name(deck).unwrap().as_deref(), Some(""));
+    assert_eq!(deck_summary(&lib, deck).map(|d| d.name).as_deref(), Some(""));
 }
 
 #[test]

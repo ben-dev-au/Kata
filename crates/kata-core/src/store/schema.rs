@@ -62,6 +62,38 @@ CREATE TABLE cards (
 ) STRICT;
 
 CREATE INDEX cards_by_deck ON cards (deck, id);
+
+CREATE TABLE reviews (
+    device BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    card BLOB NOT NULL,
+    key TEXT NOT NULL,
+    grade INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    duration INTEGER NOT NULL,
+    PRIMARY KEY (device, seq)
+) STRICT;
+
+CREATE INDEX reviews_by_prompt ON reviews (card, key);
+
+CREATE TABLE prompts (
+    card BLOB NOT NULL,
+    key TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 0,
+    due INTEGER,
+    last_review INTEGER,
+    reps INTEGER NOT NULL DEFAULT 0,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    stability REAL,
+    difficulty REAL,
+    stability_fast REAL,
+    PRIMARY KEY (card, key)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX prompts_due ON prompts (due) WHERE active = 1 AND due IS NOT NULL;
+CREATE INDEX prompts_new ON prompts (card, ord) WHERE active = 1 AND due IS NULL;
 ";
 
 /// Checks the schema version and creates the schema in a new database.

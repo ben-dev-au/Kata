@@ -5,8 +5,9 @@
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
 use kata_core::event::{EntityRef, Op};
+use kata_core::ids::DeckId;
 use kata_core::model::{CardKind, NewCard};
-use kata_core::store::Library;
+use kata_core::store::{DeckSummary, Library};
 use kata_core::version_vector::VersionVector;
 
 const T0: i64 = 1_764_800_000_000;
@@ -23,6 +24,11 @@ fn basic(front: &str) -> NewCard {
         extra: String::new(),
         tags: vec![],
     }
+}
+
+/// The live deck with this id, from `decks()`.
+fn deck_summary(lib: &Library, id: DeckId) -> Option<DeckSummary> {
+    lib.decks().unwrap().into_iter().find(|d| d.id == id)
 }
 
 #[test]
@@ -54,7 +60,7 @@ fn deck_delete_deletes_its_cards() {
         assert!(!lib.is_live(EntityRef::Card(card)).unwrap());
     }
     assert!(lib.is_live(EntityRef::Card(kept)).unwrap());
-    assert_eq!(lib.deck_name(deck).unwrap(), None);
+    assert_eq!(deck_summary(&lib, deck).map(|d| d.name), None);
 }
 
 #[test]
@@ -65,7 +71,7 @@ fn deleted_collection_ungroups_decks() {
     lib.delete(EntityRef::Collection(uni)).unwrap();
     assert!(!lib.is_live(EntityRef::Collection(uni)).unwrap());
     assert!(lib.is_live(EntityRef::Deck(deck)).unwrap());
-    assert_eq!(lib.deck_collection(deck).unwrap(), None);
+    assert_eq!(deck_summary(&lib, deck).and_then(|d| d.collection), None);
 }
 
 #[test]

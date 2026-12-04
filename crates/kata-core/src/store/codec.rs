@@ -7,8 +7,8 @@ use uuid::Uuid;
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField};
-use crate::ids::DeviceId;
-use crate::model::CardKind;
+use crate::ids::{DeviceId, PromptKey};
+use crate::model::{CardKind, Grade, StudyMode};
 
 /// Length of an encoded [`Hlc`].
 pub(crate) const HLC_KEY_LEN: usize = 28;
@@ -58,6 +58,35 @@ pub(crate) fn kind_from_text(text: &str) -> Result<CardKind> {
             return Err(CoreError::InvalidInput(format!("unknown card kind {other:?}")));
         }
     })
+}
+
+pub(crate) fn mode_text(mode: StudyMode) -> &'static str {
+    match mode {
+        StudyMode::Flip => "flip",
+        StudyMode::Typed => "typed",
+        StudyMode::MultipleChoice => "multiple_choice",
+        StudyMode::Match => "match",
+        StudyMode::Cram => "cram",
+    }
+}
+
+pub(crate) fn grade_from_rating(rating: i64) -> Result<Grade> {
+    Ok(match rating {
+        1 => Grade::Again,
+        2 => Grade::Hard,
+        3 => Grade::Good,
+        4 => Grade::Easy,
+        other => return Err(CoreError::InvalidInput(format!("stored grade {other} is not 1 to 4"))),
+    })
+}
+
+/// Where a prompt sorts among its card's prompts: front, back, then clozes by number.
+pub(crate) fn prompt_ord(key: PromptKey) -> i64 {
+    match key {
+        PromptKey::Front => 0,
+        PromptKey::Back => 1,
+        PromptKey::Cloze(n) => i64::from(n) + 1,
+    }
 }
 
 pub(crate) fn json_list(items: &[String]) -> Result<Value> {
@@ -126,6 +155,20 @@ mod tests {
             assert_eq!(hlc_from_key(&hlc_key(&c)).unwrap(), c);
         }
         assert!(hlc_from_key(&[0; 5]).is_err());
+    }
+
+    #[test]
+    fn modes_and_grades_match_serde() {
+        for mode in
+            [StudyMode::Flip, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match, StudyMode::Cram]
+        {
+            assert_eq!(serde_json::to_value(mode).unwrap(), mode_text(mode));
+        }
+        for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {
+            assert_eq!(grade_from_rating(i64::from(grade.rating())).unwrap(), grade);
+        }
+        assert!(grade_from_rating(0).is_err());
+        assert!(grade_from_rating(5).is_err());
     }
 
     #[test]

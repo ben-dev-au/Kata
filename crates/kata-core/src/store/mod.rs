@@ -14,16 +14,17 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use self::apply::{DECK_IS_LIVE, Table, apply_event};
+use self::apply::{DECK_IS_LIVE, Table, apply_event, seq_value};
 use self::codec::hlc_key;
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
-use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op};
-use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId};
-use crate::model::NewCard;
+use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review};
+use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId, PromptRef};
+use crate::model::{Grade, NewCard, StudyMode};
+use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
-pub use self::queries::CardDetail;
+pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 
 /// One device's copy of the library.
 pub struct Library {
@@ -32,6 +33,7 @@ pub struct Library {
     hlc: HlcClock,
     next_seq: u64,
     wall: Box<dyn WallClock>,
+    scheduler: Scheduler,
 }
 
 impl Library {
@@ -75,6 +77,7 @@ impl Library {
             hlc: HlcClock::new(device, last_hlc),
             next_seq: u64::try_from(last_seq).unwrap_or(0) + 1,
             wall,
+            scheduler: Scheduler::new(DEFAULT_RETENTION)?,
         })
     }
 
@@ -208,6 +211,27 @@ impl Library {
         self.live(table, id)
     }
 
+    /// Records one answer to one prompt, timed by this device's wall clock,
+    /// and returns the prompt's new schedule.
+    ///
+    /// # Errors
+    /// `NotFound` if the card isn't live or doesn't ask this prompt now.
+    pub fn review(
+        &mut self,
+        prompt: PromptRef,
+        grade: Grade,
+        mode: StudyMode,
+        duration_ms: u32,
+    ) -> Result<PromptSchedule> {
+        self.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
+        if !self.prompt_active(prompt)? {
+            return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
+        }
+        let reviewed_at_ms = self.wall.now_ms();
+        self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
+        self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
+    }
+
     // ---------- sync ----------
 
     /// Every stored event, this device's and others', that `seen` doesn't cover,
@@ -239,7 +263,7 @@ impl Library {
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
             let event = Event { id: EventId { device: self.device, seq }, hlc: hlc.tick(now), op };
-            apply_event(&tx, &event)?;
+            apply_event(&tx, &self.scheduler, &event)?;
             insert_event(&tx, &event)?;
             seq += 1;
             events.push(event);
@@ -278,8 +302,7 @@ fn insert_event(conn: &Connection, event: &Event) -> Result<()> {
     conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?.execute(
         params![
             event.id.device.as_uuid(),
-            i64::try_from(event.id.seq)
-                .map_err(|_| CoreError::InvalidInput("sequence number too large".into()))?,
+            seq_value(event.id.seq)?,
             hlc_key(&event.hlc),
             serde_json::to_string(event)?,
         ],

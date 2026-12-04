@@ -5,12 +5,18 @@
 //! independent of the order events arrive in, which is what makes devices converge.
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
+use super::codec::{
+    card_field_value, collection_field_value, deck_field_value, grade_from_rating, hlc_key, kind_from_text,
+    mode_text, prompt_ord,
+};
 use crate::error::{CoreError, Result};
-use crate::event::{EntityRef, Event, Op};
+use crate::event::{EntityRef, Event, Op, Review};
+use crate::ids::{CardId, DeviceId, EventId, PromptKey};
+use crate::prompts::prompt_keys;
+use crate::scheduler::{PromptSchedule, ReviewEntry, Scheduler};
 
 /// SQL for "deck `d` is live": its own state, or any live card still in it.
 /// A card added on another device to a deck deleted here brings the deck back.
@@ -43,7 +49,7 @@ impl Table {
     }
 }
 
-pub(crate) fn apply_event(conn: &Connection, event: &Event) -> Result<()> {
+pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Event) -> Result<()> {
     let hlc = hlc_key(&event.hlc);
     match &event.op {
         Op::SetCollection { id, fields } => {
@@ -68,14 +74,21 @@ pub(crate) fn apply_event(conn: &Connection, event: &Event) -> Result<()> {
             for field in fields {
                 set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
-            refresh_live(conn, Table::Cards, id)
+            refresh_live(conn, Table::Cards, id)?;
+            refresh_prompts(conn, id)
         }
         Op::Delete { target } => {
             let (table, id) = Table::of(*target);
             mark_deleted(conn, table, id, &hlc)?;
             refresh_live(conn, table, id)
         }
-        Op::Review(_) => Err(CoreError::InvalidInput("this kind of event is not supported yet".into())),
+        Op::Review(review) => {
+            let card = review.prompt.card.as_uuid();
+            insert_review(conn, event.id, review)?;
+            touch(conn, Table::Cards, card, &hlc)?;
+            refresh_live(conn, Table::Cards, card)?;
+            refold(conn, scheduler, review.prompt.card, review.prompt.key)
+        }
     }
 }
 
@@ -136,4 +149,102 @@ fn refresh_live(conn: &Connection, table: Table, id: Uuid) -> Result<()> {
     );
     conn.prepare_cached(&sql)?.execute(params![id])?;
     Ok(())
+}
+
+/// Makes the card's active prompts exactly those its current kind and front
+/// produce. Prompts no longer produced are kept, inactive, with their history.
+fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
+    let row: Option<(Option<String>, String)> = conn
+        .prepare_cached("SELECT kind, front FROM cards WHERE id = ?1")?
+        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let keys = match row {
+        Some((Some(kind), front)) => prompt_keys(kind_from_text(&kind)?, &front),
+        _ => Vec::new(),
+    };
+    conn.prepare_cached("UPDATE prompts SET active = 0 WHERE card = ?1")?.execute(params![card])?;
+    let mut activate = conn.prepare_cached(
+        "INSERT INTO prompts (card, key, ord, active) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT (card, key) DO UPDATE SET active = 1",
+    )?;
+    for key in keys {
+        activate.execute(params![card, key.to_string(), prompt_ord(key)])?;
+    }
+    Ok(())
+}
+
+/// Reviews are only ever added; a review already stored is ignored.
+fn insert_review(conn: &Connection, id: EventId, review: &Review) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO reviews (device, seq, card, key, grade, mode, at, duration)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        id.device.as_uuid(),
+        seq_value(id.seq)?,
+        review.prompt.card.as_uuid(),
+        review.prompt.key.to_string(),
+        review.grade.rating(),
+        mode_text(review.mode),
+        review.reviewed_at_ms,
+        review.duration_ms,
+    ])?;
+    Ok(())
+}
+
+/// Recomputes one prompt's schedule from all of its reviews. The fold sorts the
+/// reviews itself, so the result doesn't depend on the order they arrived in.
+fn refold(conn: &Connection, scheduler: &Scheduler, card: CardId, key: PromptKey) -> Result<()> {
+    let key_text = key.to_string();
+    let mut stmt =
+        conn.prepare_cached("SELECT device, seq, grade, at FROM reviews WHERE card = ?1 AND key = ?2")?;
+    let rows = stmt.query_map(params![card.as_uuid(), key_text], |r| {
+        Ok((r.get::<_, Uuid>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (device, seq, grade, at) = row?;
+        entries.push(ReviewEntry {
+            id: EventId {
+                device: DeviceId::from_uuid(device),
+                seq: u64::try_from(seq)
+                    .map_err(|_| CoreError::InvalidInput("stored sequence is negative".into()))?,
+            },
+            grade: grade_from_rating(grade)?,
+            reviewed_at_ms: at,
+        });
+    }
+    let schedule = scheduler.fold(&entries)?;
+    write_schedule(conn, card.as_uuid(), key, &schedule)
+}
+
+/// Writes a prompt's schedule without changing whether it is active. A prompt
+/// first seen through a review (its card not yet known) starts inactive.
+fn write_schedule(conn: &Connection, card: Uuid, key: PromptKey, s: &PromptSchedule) -> Result<()> {
+    let memory = s.memory;
+    conn.prepare_cached(
+        "INSERT INTO prompts (card, key, ord, active, due, last_review, reps, lapses, stability, difficulty, stability_fast)
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (card, key) DO UPDATE SET
+           due = excluded.due, last_review = excluded.last_review, reps = excluded.reps,
+           lapses = excluded.lapses, stability = excluded.stability, difficulty = excluded.difficulty,
+           stability_fast = excluded.stability_fast",
+    )?
+    .execute(params![
+        card,
+        key.to_string(),
+        prompt_ord(key),
+        s.due_ms,
+        s.last_review_ms,
+        s.reps,
+        s.lapses,
+        memory.map(|m| f64::from(m.stability)),
+        memory.map(|m| f64::from(m.difficulty)),
+        memory.map(|m| f64::from(m.stability_fast)),
+    ])?;
+    Ok(())
+}
+
+pub(crate) fn seq_value(seq: u64) -> Result<i64> {
+    i64::try_from(seq).map_err(|_| CoreError::InvalidInput("sequence number too large".into()))
 }
