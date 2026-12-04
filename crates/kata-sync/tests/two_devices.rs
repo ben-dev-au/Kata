@@ -27,7 +27,7 @@ impl Device {
     fn new(sim: &Sim) -> Self {
         Self {
             lib: Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap(),
-            sync: FolderTransport::new(sim.device()),
+            sync: FolderTransport::new(sim.device(), Box::new(ManualClock::new(T0))),
         }
     }
 
@@ -156,7 +156,8 @@ fn a_new_empty_folder_receives_everything() {
     settle(&old, &mut [&mut a, &mut b]);
     // The user picks a new folder; one device moves to it first.
     let new = Sim::new(6, Faults::NONE);
-    let mut moved = Device { lib: a.lib, sync: FolderTransport::new(new.device()) };
+    let mut moved =
+        Device { lib: a.lib, sync: FolderTransport::new(new.device(), Box::new(ManualClock::new(T0))) };
     let mut c = Device::new(&new);
     settle(&new, &mut [&mut moved, &mut c]);
     same(&moved, &b);

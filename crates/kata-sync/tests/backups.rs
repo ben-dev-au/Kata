@@ -3,13 +3,14 @@
 
 mod sim;
 
-use std::io::BufReader;
+use std::io::{BufReader, ErrorKind};
 
 use kata_core::clock::ManualClock;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_sync::backup::{back_up, backup_path, day_of};
 use kata_sync::folder::Folder;
+use kata_sync::{FolderTransport, Transport};
 use sim::{Faults, Sim, conflict_name};
 
 /// Noon UTC on 5 Dec 2026.
@@ -105,4 +106,32 @@ fn a_backup_restores_the_library() {
     )
     .unwrap();
     assert!(restored.snapshot().unwrap() == lib.snapshot().unwrap(), "the restore differs");
+}
+
+/// A sync round writes the day's backup once, and the next day's when that
+/// day comes.
+#[test]
+fn a_round_backs_up_once_a_day() {
+    let sim = Sim::new(3, Faults::NONE);
+    let clock = ManualClock::new(NOON);
+    let mut lib = library();
+    let mut sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    assert!(sync.sync(&mut lib).unwrap().backed_up);
+    assert!(sim.paths().contains(&name(0)));
+    assert!(!sync.sync(&mut lib).unwrap().backed_up);
+    clock.advance(DAY);
+    assert!(sync.sync(&mut lib).unwrap().backed_up);
+    assert!(sim.paths().contains(&name(1)));
+}
+
+/// A backup that can't be made never stops sync.
+#[test]
+fn a_bad_backups_folder_never_stops_a_round() {
+    let sim = Sim::new(4, Faults::NONE);
+    sim.fail("backups", ErrorKind::NotADirectory);
+    let mut lib = library();
+    let mut sync = FolderTransport::new(sim.device(), Box::new(ManualClock::new(NOON)));
+    let report = sync.sync(&mut lib).unwrap();
+    assert!(report.published > 0 && !report.backed_up, "{report:?}");
+    assert!(report.skipped > 0, "the backup counts as skipped");
 }

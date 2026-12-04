@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 
 use kata_core::CoreError;
+use kata_core::clock::WallClock;
 use kata_core::event::Event;
 use kata_core::ids::DeviceId;
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
 
+use crate::backup;
 use crate::folder::{Folder, Listed};
 use crate::format::{self, Cover, FormatError, MAX_FILE, Range};
 
@@ -101,6 +103,8 @@ struct Survey {
 /// Sync through a folder a cloud provider keeps in step.
 pub struct FolderTransport<F: Folder> {
     folder: F,
+    /// The device's own clock, which dates the daily backup.
+    wall: Box<dyn WallClock>,
     /// Files taken in this session, by path. A file never changes under its
     /// name, so none is read twice, even past a gap in the events.
     taken: HashSet<String>,
@@ -111,8 +115,8 @@ pub struct FolderTransport<F: Folder> {
 
 impl<F: Folder> FolderTransport<F> {
     #[must_use]
-    pub fn new(folder: F) -> Self {
-        Self { folder, taken: HashSet::new(), strikes: HashMap::new() }
+    pub fn new(folder: F, wall: Box<dyn WallClock>) -> Self {
+        Self { folder, wall, taken: HashSet::new(), strikes: HashMap::new() }
     }
 
     /// The folder this transport syncs through.
@@ -394,6 +398,12 @@ impl<F: Folder> Transport for FolderTransport<F> {
         self.pull(library, &survey.found, &mut report)?;
         if may_write {
             self.push(library, &survey, &mut report, &mut round)?;
+            // A backup that can't be made (a junk entry where `backups/`
+            // goes, say) is skipped: it never stops sync.
+            match backup::back_up(&self.folder, library, self.wall.now_ms()) {
+                Ok(done) => report.backed_up = done.wrote,
+                Err(_) => report.skipped += 1,
+            }
         }
         // A path not struck this round starts again from nothing.
         self.strikes = round.0;
