@@ -14,6 +14,8 @@ pub enum CoreError {
     NotFound(String),
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    #[error("could not read or write a file: {0}")]
+    Io(#[from] std::io::Error),
     #[error(
         "this library was written by a newer Kata (schema {found}; this version reads up to {supported})"
     )]
