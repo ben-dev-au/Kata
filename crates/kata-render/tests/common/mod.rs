@@ -94,7 +94,7 @@ pub fn assert_safe(html: &str) {
                 let path: String =
                     value.trim().chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
                 let ok = !value.chars().any(char::is_control)
-                    && matches!(scheme(&value).as_deref(), None | Some("https"))
+                    && scheme(&value).is_none()
                     && !path.replace('\\', "/").starts_with("//");
                 assert!(ok, "src {value:?} in {html}");
             }
@@ -121,6 +121,7 @@ fn the_checker_catches_what_it_should() {
         r#"<a href="javascript:x">a</a>"#,
         r#"<a href=" JaVa&#x09;Script:x">a</a>"#,
         r#"<img src="http://x/y.png">"#,
+        r#"<img src="https://x/y.png">"#,
         r#"<img src="/&#9;/x/y.png">"#,
         r#"<img src="\\x/y.png">"#,
         "<img src=\"&#1;http://x/y.png\">",

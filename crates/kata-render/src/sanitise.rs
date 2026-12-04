@@ -151,9 +151,9 @@ impl Sanitiser {
     }
 }
 
-/// Images load only the card's own media (relative paths) or `https:`.
-/// In-page links follow the id prefix.
-/// Drop any attribute holding a cloze marker: the markers come out after
+/// Judge an attribute value after ammonia's own rules. Images load only the
+/// deck's own media (relative paths), so a shared deck can't track who
+/// studies it. In-page links follow the id prefix. Drop any attribute holding a cloze marker: the markers come out after
 /// sanitising, so the value would change after it was judged (`java` and
 /// `script:` would join up).
 fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
@@ -164,11 +164,7 @@ fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, 
         // Browsers strip and skip control characters in URLs, so an address
         // holding one can't be judged by its text. Drop it.
         ("img", "src") if value.chars().any(char::is_control) => None,
-        ("img", "src") => match scheme(value) {
-            Some(scheme) if scheme != "https" => None,
-            _ if network_path(value) => None,
-            _ => Some(Cow::Borrowed(value)),
-        },
+        ("img", "src") => (scheme(value).is_none() && !network_path(value)).then_some(Cow::Borrowed(value)),
         // Maths elements: inline or display in a span, display in a div.
         ("span", "data-math-style") => matches!(value, "inline" | "display").then_some(Cow::Borrowed(value)),
         ("div", "data-math-style") => (value == "display").then_some(Cow::Borrowed(value)),

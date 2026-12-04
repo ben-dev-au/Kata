@@ -112,3 +112,15 @@ fn task_list_inputs_are_only_checkboxes() {
     let html = safe(r#"<input type="text" value="x"> <input type="checkbox" onclick="x()">"#);
     assert!(!html.contains(r#"type="text""#), "{html}");
 }
+
+/// Images load only the deck's own media, so a shared deck can't track who
+/// studies it or load content from elsewhere.
+#[test]
+fn images_from_other_sites_are_dropped() {
+    for text in ["![chart](https://tracker.example/p.png)", r#"<img src="https://tracker.example/p.png">"#] {
+        let html = Renderer::new().render(text, false);
+        assert!(!html.contains("src="), "{text}: {html}");
+    }
+    let html = Renderer::new().render("![chart](media/chart.png)", false);
+    assert!(html.contains(r#"src="media/chart.png""#), "{html}");
+}

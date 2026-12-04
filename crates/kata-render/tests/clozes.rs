@@ -227,8 +227,8 @@ fn tags_in_clozes(html: &str, name: &str) -> Vec<bool> {
 #[test]
 fn elements_inside_a_cloze_are_hidden_with_it() {
     for (text, tag) in [
-        ("{{c1::![Paris](https://example.com/paris.jpg)}}", "img"),
-        (r#"{{c1::<img src="https://example.com/p.png">}}"#, "img"),
+        ("{{c1::![Paris](paris.jpg)}}", "img"),
+        (r#"{{c1::<img src="p.png">}}"#, "img"),
         ("{{c1::[Paris](https://en.wikipedia.org/wiki/Paris)}}", "a"),
         (r#"{{c1::<abbr title="Paris">P</abbr>}}"#, "abbr"),
         ("{{c1::\n- [x] done\n}}", "input"),

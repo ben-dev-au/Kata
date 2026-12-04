@@ -82,7 +82,7 @@ Only these survive sanitising:
 - **Attributes:** `lang` and `dir` anywhere; `href`, `title`, `id` on links; `src`, `alt`, `title`, `width`, `height` on images; `checked`, `disabled` on checkboxes; `title` on abbreviations; `start` on lists; `align` on table cells; `id` on list items and footnote marks; `data-math-style` on maths elements.
 - **Classes:** the token classes and `kata-math` on spans, `kata-math` on divs, `language-<name>` on code.
 - **Links:** `https:`, `http:` and `mailto:` only, with `rel="noopener noreferrer nofollow"`.
-- **Images:** relative or `https:` only. Addresses that name another host without a scheme (`//host`, or the same written with tabs or backslashes) are dropped, and so is any address holding a control character, since browsers skip those.
+- **Images:** the deck's own media only (relative addresses), so a shared deck can't track who studies it or load content from elsewhere. Any address with a scheme (`https:`, `http:`, `data:`) is dropped. Addresses that name another host without a scheme (`//host`, or the same written with tabs or backslashes) are dropped, and so is any address holding a control character, since browsers skip those.
 - **Ids** get a `kata-` prefix, and in-page `#` links follow them.
 - **Removed with their content:** script, style, template, textarea, title, noscript.
 
