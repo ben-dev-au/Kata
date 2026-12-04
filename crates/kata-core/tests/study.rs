@@ -112,17 +112,20 @@ fn removing_a_cloze_deactivates_its_prompt_but_keeps_history() {
     let (mut lib, clock) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let id = lib.add_card(deck, card(CardKind::Cloze, "{{c1::a}} {{c2::b}}")).unwrap();
-    let c2 = PromptRef { card: id, key: PromptKey::Cloze(2) };
+    let c2 = PromptRef { card: id, key: PromptKey::cloze(2).unwrap() };
     let reviewed = lib.review(c2, Grade::Good, StudyMode::Flip, 0).unwrap();
     clock.advance(1_000);
     lib.edit_card(id, vec![CardField::Front("{{c1::a}} b".into())]).unwrap();
     let keys: Vec<_> = lib.card(id).unwrap().unwrap().prompts.into_iter().map(|(k, _)| k).collect();
-    assert_eq!(keys, [PromptKey::Cloze(1)]);
+    assert_eq!(keys, [PromptKey::cloze(1).unwrap()]);
     assert!(matches!(lib.review(c2, Grade::Good, StudyMode::Flip, 0), Err(CoreError::NotFound(_))));
     clock.advance(1_000);
     lib.edit_card(id, vec![CardField::Front("{{c1::a}} {{c2::b}}".into())]).unwrap();
     let prompts = lib.card(id).unwrap().unwrap().prompts;
-    assert_eq!(prompts, [(PromptKey::Cloze(1), PromptSchedule::default()), (PromptKey::Cloze(2), reviewed)]);
+    assert_eq!(
+        prompts,
+        [(PromptKey::cloze(1).unwrap(), PromptSchedule::default()), (PromptKey::cloze(2).unwrap(), reviewed)]
+    );
 }
 
 #[test]
@@ -244,4 +247,24 @@ fn again_after_clock_steps_back_brings_prompt_back() {
     let again = lib.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap();
     assert!(again.due_ms.unwrap() < T0 + DAY_MS + 3_600_000, "due {:?}", again.due_ms);
     assert_eq!(again.reps, 2);
+}
+
+/// Found by the pull request review: after a review synced from a device
+/// whose clock was ahead, a local Again was stamped at the same instant. Ties
+/// go to the writer id, so when this device's id sorted first, the synced
+/// Easy counted as the later answer and the Again was lost.
+#[test]
+fn again_after_a_synced_review_from_ahead_counts_as_later() {
+    let ahead = ManualClock::new(T0 + DAY_MS);
+    let mut remote = Library::open_in_memory(Box::new(ahead)).unwrap();
+    let deck = remote.create_deck("D", None).unwrap();
+    let id = remote.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    remote.review(front(id), Grade::Easy, StudyMode::Flip, 0).unwrap();
+    let events = remote.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    // A local writer whose id sorts before the remote one: the order that lost.
+    let (mut local, _) = std::iter::repeat_with(library).find(|(l, _)| l.device() < remote.device()).unwrap();
+    local.apply_remote(&events).unwrap();
+    let again = local.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap();
+    assert_eq!(again.lapses, 1, "the Again must be the latest answer: {again:?}");
+    assert!(again.due_ms.unwrap() < T0 + 2 * DAY_MS, "due {:?}", again.due_ms);
 }

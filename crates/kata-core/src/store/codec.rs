@@ -85,7 +85,7 @@ pub(crate) fn prompt_ord(key: PromptKey) -> i64 {
     match key {
         PromptKey::Front => 0,
         PromptKey::Back => 1,
-        PromptKey::Cloze(n) => i64::from(n) + 1,
+        PromptKey::Cloze(n) => i64::from(n.get()) + 1,
     }
 }
 

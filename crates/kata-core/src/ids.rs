@@ -2,6 +2,7 @@
 //! Identifiers for devices, entities, prompts and events.
 
 use std::fmt;
+use std::num::NonZeroU16;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -80,8 +81,20 @@ uuid_id!(
 pub enum PromptKey {
     Front,
     Back,
-    /// A cloze number, always 1 or more.
-    Cloze(u16),
+    /// A cloze number, 1 or more: zero can't be built, so every key that
+    /// exists can be written and read back.
+    Cloze(NonZeroU16),
+}
+
+impl PromptKey {
+    /// The key for cloze number `n`, or `None` for 0.
+    #[must_use]
+    pub const fn cloze(n: u16) -> Option<Self> {
+        match NonZeroU16::new(n) {
+            Some(n) => Some(Self::Cloze(n)),
+            None => None,
+        }
+    }
 }
 
 /// The text was not `front`, `back` or `c<n>` with `n` from 1 to 65535.
@@ -112,10 +125,7 @@ impl FromStr for PromptKey {
                 if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(bad());
                 }
-                match digits.parse::<u16>() {
-                    Ok(n) if n >= 1 => Ok(Self::Cloze(n)),
-                    _ => Err(bad()),
-                }
+                digits.parse::<NonZeroU16>().map(Self::Cloze).map_err(|_| bad())
             }
         }
     }
@@ -168,7 +178,23 @@ mod tests {
             let key: PromptKey = text.parse().unwrap();
             assert_eq!(key.to_string(), text);
         }
-        assert_eq!("c12".parse::<PromptKey>().unwrap(), PromptKey::Cloze(12));
+        assert_eq!("c12".parse::<PromptKey>().unwrap(), PromptKey::cloze(12).unwrap());
+    }
+
+    /// Found by the pull request review: `Cloze(0)` could be built and
+    /// written as "c0", which is then refused when read back.
+    #[test]
+    fn every_key_that_can_be_built_reads_back() {
+        assert_eq!(PromptKey::cloze(0), None, "zero can't be built");
+        for key in [
+            PromptKey::Front,
+            PromptKey::Back,
+            PromptKey::cloze(1).unwrap(),
+            PromptKey::cloze(u16::MAX).unwrap(),
+        ] {
+            let json = serde_json::to_string(&key).unwrap();
+            assert_eq!(serde_json::from_str::<PromptKey>(&json).ok(), Some(key), "{json}");
+        }
     }
 
     #[test]
@@ -182,7 +208,7 @@ mod tests {
     fn ids_serialise_as_strings() {
         let json = serde_json::to_string(&CardId::new()).unwrap();
         assert!(json.starts_with('"'), "{json}");
-        let key = serde_json::to_string(&PromptKey::Cloze(3)).unwrap();
+        let key = serde_json::to_string(&PromptKey::cloze(3).unwrap()).unwrap();
         assert_eq!(key, "\"c3\"");
         let back: PromptKey = serde_json::from_str("\"back\"").unwrap();
         assert_eq!(back, PromptKey::Back);

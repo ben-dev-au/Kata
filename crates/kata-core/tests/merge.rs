@@ -131,8 +131,13 @@ fn rebuild_matches_incremental() {
     let ids = a
         .add_cards(deck, vec![card(CardKind::Cloze, "{{c1::a}} {{c2::b}}"), card(CardKind::Basic, "gone")])
         .unwrap();
-    a.review(PromptRef { card: ids[0], key: PromptKey::Cloze(2) }, Grade::Again, StudyMode::Typed, 0)
-        .unwrap();
+    a.review(
+        PromptRef { card: ids[0], key: PromptKey::cloze(2).unwrap() },
+        Grade::Again,
+        StudyMode::Typed,
+        0,
+    )
+    .unwrap();
     clock.advance(1_000);
     a.edit_card(ids[0], vec![CardField::Front("{{c1::a}}".into()), CardField::Suspended(true)]).unwrap();
     a.delete(EntityRef::Card(ids[1])).unwrap();

@@ -175,7 +175,7 @@ mod tests {
         let e = event(
             8,
             Op::Review(Review {
-                prompt: PromptRef { card: card(), key: PromptKey::Cloze(1) },
+                prompt: PromptRef { card: card(), key: PromptKey::cloze(1).unwrap() },
                 grade: Grade::Good,
                 mode: StudyMode::Flip,
                 reviewed_at_ms: 1_764_800_060_000,

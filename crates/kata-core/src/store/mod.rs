@@ -254,10 +254,12 @@ impl Library {
         if !self.prompt_active(prompt)? {
             return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
         }
-        // Never before this prompt's last review, even if the wall clock has
-        // stepped back: the schedule is worked out in review-time order.
+        // Strictly after this prompt's last review, even if the wall clock is
+        // behind it: the schedule is worked out in review-time order, and a
+        // tie would be settled by writer id, not by which answer came later.
+        let now = self.wall.now_ms();
         let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
-        let reviewed_at_ms = last.map_or(self.wall.now_ms(), |last| self.wall.now_ms().max(last));
+        let reviewed_at_ms = last.map_or(now, |last| now.max(last.saturating_add(1)));
         self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
         self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
     }

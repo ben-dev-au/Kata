@@ -2,6 +2,7 @@
 //! Which prompts a card produces.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU16;
 
 use crate::ids::PromptKey;
 use crate::model::CardKind;
@@ -21,7 +22,7 @@ pub fn prompt_keys(kind: CardKind, front: &str) -> Vec<PromptKey> {
 
 /// Every `n` in `{{c<n>::` anywhere in the text, including inside code.
 /// Numbers outside 1 to 65535 are ignored.
-fn cloze_numbers(text: &str) -> BTreeSet<u16> {
+fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
     const OPEN: &str = "{{c";
     let mut found = BTreeSet::new();
     let mut rest = text;
@@ -30,7 +31,7 @@ fn cloze_numbers(text: &str) -> BTreeSet<u16> {
         let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
         if digits_len > 0
             && rest[digits_len..].starts_with("::")
-            && let Ok(n @ 1..) = rest[..digits_len].parse::<u16>()
+            && let Ok(n) = rest[..digits_len].parse::<NonZeroU16>()
         {
             found.insert(n);
         }
@@ -41,7 +42,7 @@ fn cloze_numbers(text: &str) -> BTreeSet<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use PromptKey::{Back, Cloze, Front};
+    use PromptKey::{Back, Front};
 
     #[test]
     fn basic_has_front_only() {
@@ -62,18 +63,24 @@ mod tests {
 
     #[test]
     fn cloze_numbers_are_unique_and_sorted() {
-        assert_eq!(prompt_keys(CardKind::Cloze, "{{c2::b}} {{c1::a}} {{c2::c}}"), [Cloze(1), Cloze(2)]);
+        assert_eq!(
+            prompt_keys(CardKind::Cloze, "{{c2::b}} {{c1::a}} {{c2::c}}"),
+            [PromptKey::cloze(1).unwrap(), PromptKey::cloze(2).unwrap()]
+        );
     }
 
     #[test]
     fn cloze_with_hint_counts() {
-        assert_eq!(prompt_keys(CardKind::Cloze, "{{c3::answer::hint}}"), [Cloze(3)]);
+        assert_eq!(prompt_keys(CardKind::Cloze, "{{c3::answer::hint}}"), [PromptKey::cloze(3).unwrap()]);
     }
 
     #[test]
     fn cloze_inside_code_fence_counts() {
         let front = "```rust\nfn {{c1::main}}() {\n    let x = {{c2::vec![1]}};\n}\n```";
-        assert_eq!(prompt_keys(CardKind::Cloze, front), [Cloze(1), Cloze(2)]);
+        assert_eq!(
+            prompt_keys(CardKind::Cloze, front),
+            [PromptKey::cloze(1).unwrap(), PromptKey::cloze(2).unwrap()]
+        );
     }
 
     #[test]
@@ -90,12 +97,18 @@ mod tests {
 
     #[test]
     fn cloze_number_above_u16_is_ignored() {
-        assert_eq!(prompt_keys(CardKind::Cloze, "{{c65536::x}} {{c65535::y}}"), [Cloze(65535)]);
+        assert_eq!(
+            prompt_keys(CardKind::Cloze, "{{c65536::x}} {{c65535::y}}"),
+            [PromptKey::cloze(65535).unwrap()]
+        );
         assert_eq!(prompt_keys(CardKind::Cloze, "{{c99999999999999999999::x}}"), []);
     }
 
     #[test]
     fn multibyte_text_around_clozes_is_fine() {
-        assert_eq!(prompt_keys(CardKind::Cloze, "é{{c1::ü}}日本{{c2::🙂}}"), [Cloze(1), Cloze(2)]);
+        assert_eq!(
+            prompt_keys(CardKind::Cloze, "é{{c1::ü}}日本{{c2::🙂}}"),
+            [PromptKey::cloze(1).unwrap(), PromptKey::cloze(2).unwrap()]
+        );
     }
 }
