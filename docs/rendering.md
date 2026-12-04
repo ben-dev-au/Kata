@@ -54,6 +54,7 @@ Maths stays TeX. The frontend typesets each element with KaTeX when it shows the
 - Inline: `$...$` and `` $`...`$ ``. Display: `$$...$$` (a span) and a ```` ```math ```` block (a div).
 - Dollar rules are strict, so `$5 and $10` stays text.
 - The TeX is escaped text. Bad TeX is the frontend's to show (KaTeX with `throwOnError: false`).
+- **Typeset from the element's `textContent`, with KaTeX's `trust: false`,** and replace the element's content. A card can write its own `kata-math` element holding other allowed markup, and TeX can ask for links (`\href`); with `trust` off neither gets through.
 
 ## Code: token classes
 
@@ -84,7 +85,7 @@ Only these survive sanitising:
 - **Classes:** the token classes and `kata-math` on spans, `kata-math` on divs, `language-<name>` on code.
 - **Links:** `https:`, `http:` and `mailto:` only, with `rel="noopener noreferrer nofollow"`.
 - **Images:** the deck's own media only (relative addresses), so a shared deck can't track who studies it or load content from elsewhere. Any address with a scheme (`https:`, `http:`, `data:`) is dropped. Addresses that name another host without a scheme (`//host`, or the same written with tabs or backslashes) are dropped, and so is any address holding a control character, since browsers skip those.
-- **Ids** get a `kata-` prefix, and in-page `#` links follow them.
+- **Ids** get a `kata-` prefix, and in-page `#` links follow them. Two rules for the frontend: its own element ids never start with `kata-`, and when several cards share one page (a list of cards), each card's HTML sits in its own scope (a shadow root), since footnote ids repeat from card to card.
 - **Removed with their content:** script, style, template, textarea, title, noscript.
 
 A `kata-cloze` class written into a card is removed, so a card can't fake a cloze.
