@@ -262,3 +262,33 @@ fn own_events_from_elsewhere_advance_the_sequence() {
     restored.create_deck("4", None).unwrap();
     assert_eq!(all_events(&restored).last().unwrap().id.seq, 4);
 }
+
+/// Found by the final review: editing a card last changed by a device with a
+/// fast clock pulled this device's clock forward for good, so its later
+/// delete of another card beat a genuinely later edit made elsewhere.
+#[test]
+fn a_fast_clock_does_not_spread_through_an_edit() {
+    let day = 24 * HOUR_MS;
+    let (mut fast, _) = device_at(T0 + day);
+    let (mut mac, mac_clock) = device_at(T0);
+    let (mut laptop, laptop_clock) = device_at(T0);
+    let deck = mac.create_deck("D", None).unwrap();
+    let ids = mac.add_cards(deck, vec![card(CardKind::Basic, "X"), card(CardKind::Basic, "Z")]).unwrap();
+    let (x, z) = (ids[0], ids[1]);
+    send(&mac, &mut fast);
+    send(&mac, &mut laptop);
+    fast.edit_card(x, vec![CardField::Back("fast".into())]).unwrap();
+    send(&fast, &mut mac);
+    mac_clock.advance(30_000);
+    mac.edit_card(x, vec![CardField::Back("mac".into())]).unwrap();
+    mac_clock.advance(30_000);
+    mac.delete(EntityRef::Card(z)).unwrap();
+    laptop_clock.advance(300_000);
+    laptop.edit_card(z, vec![CardField::Front("fixed".into())]).unwrap();
+    exchange(&mut mac, &mut laptop);
+    send(&fast, &mut laptop);
+    for lib in [&mac, &laptop] {
+        assert!(lib.is_live(EntityRef::Card(z)).unwrap(), "the later edit must bring Z back");
+        assert_eq!(lib.card(x).unwrap().unwrap().back, "mac", "the edit made after syncing still wins");
+    }
+}

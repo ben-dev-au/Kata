@@ -246,3 +246,21 @@ fn resending_a_deleted_collection_unchanged_is_not_an_error() {
     lib.set_deck(deck, vec![DeckField::Name("D".into()), DeckField::Collection(Some(uni))]).unwrap();
     assert_eq!(event_count(&lib), before);
 }
+
+/// Found by the final review: a second handle on the same file (a command
+/// line tool beside the app) kept a stale sequence number and failed for good.
+#[test]
+fn two_handles_on_one_file_can_both_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut app = Library::open(&path, Box::new(ManualClock::new(T0))).unwrap();
+    let mut tool = Library::open(&path, Box::new(ManualClock::new(T0))).unwrap();
+    app.create_deck("A", None).unwrap();
+    tool.create_deck("B", None).unwrap();
+    app.create_deck("C", None).unwrap();
+    let names: Vec<String> = app.decks().unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, ["A", "B", "C"]);
+    let seqs: Vec<u64> =
+        app.events_since(&VersionVector::default()).unwrap().iter().map(|e| e.id.seq).collect();
+    assert_eq!(seqs, [1, 2, 3]);
+}

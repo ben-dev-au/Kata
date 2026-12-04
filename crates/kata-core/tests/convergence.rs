@@ -8,7 +8,7 @@ use common::{T0, card};
 use kata_core::clock::ManualClock;
 use std::collections::HashMap;
 
-use kata_core::clock::Hlc;
+use kata_core::clock::{Hlc, MAX_DRIFT_MS, WallClock};
 use kata_core::event::{CardField, DeckField, EntityRef, Event, Op};
 use kata_core::ids::{CardId, CollectionId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
@@ -130,9 +130,17 @@ fn action() -> impl Strategy<Value = Action> {
 struct Device {
     lib: Library,
     clock: ManualClock,
+    /// The furthest this device's clock may legitimately have reached: its
+    /// wall clock plus the drift allowance, at the latest of the moments it
+    /// made or received events.
+    ceiling: i64,
 }
 
 impl Device {
+    fn raise_ceiling(&mut self) {
+        self.ceiling = self.ceiling.max(self.clock.now_ms() + MAX_DRIFT_MS);
+    }
+
     fn decks(&self) -> Vec<DeckId> {
         self.lib.decks().unwrap().into_iter().map(|d| d.id).collect()
     }
@@ -256,10 +264,13 @@ fn target(op: &Op) -> Vec<u8> {
     id.as_bytes().to_vec()
 }
 
-/// Intent, not just agreement: an event a device makes is ordered after every
-/// change to the same entity the device already held, whatever its wall clock
-/// says. Otherwise the change would silently lose.
-fn assert_made_after_what_it_saw(device: &Device, before: &[Event]) {
+/// Intent, not just agreement. An event a device makes is:
+/// - ordered after every change to the same entity the device already held,
+///   whatever its wall clock says, or the change would silently lose;
+/// - no further ahead than the device's own ceiling or that entity's latest
+///   reading, so a fast clock on one entity can't carry the device's other
+///   changes ahead of later changes made elsewhere.
+fn assert_clock_rules(device: &Device, before: &[Event]) {
     let mut latest: HashMap<Vec<u8>, Hlc> = HashMap::new();
     for event in before {
         let entry = latest.entry(target(&event.op)).or_insert(event.hlc);
@@ -267,9 +278,12 @@ fn assert_made_after_what_it_saw(device: &Device, before: &[Event]) {
     }
     let held: std::collections::HashSet<_> = before.iter().map(|e| e.id).collect();
     for event in device.all_events().iter().filter(|e| !held.contains(&e.id)) {
-        if let Some(seen) = latest.get(&target(&event.op)) {
+        let seen = latest.get(&target(&event.op));
+        if let Some(seen) = seen {
             assert!(event.hlc > *seen, "{:?} was made after seeing {seen:?}", event.hlc);
         }
+        let allowed = seen.map_or(device.ceiling, |seen| device.ceiling.max(seen.wall_ms));
+        assert!(event.hlc.wall_ms <= allowed, "{:?} is past the ceiling {allowed}", event.hlc);
     }
 }
 
@@ -277,7 +291,8 @@ fn run(actions: &[Action]) -> Vec<Device> {
     let mut devices: Vec<Device> = (0..DEVICES)
         .map(|i| {
             let clock = ManualClock::new(T0 + i64::try_from(i).unwrap() * 17);
-            Device { lib: Library::open_in_memory(Box::new(clock.clone())).unwrap(), clock }
+            let lib = Library::open_in_memory(Box::new(clock.clone())).unwrap();
+            Device { lib, ceiling: clock.now_ms() + MAX_DRIFT_MS, clock }
         })
         .collect();
     // A shared starting library, so card actions and reviews have targets.
@@ -294,7 +309,8 @@ fn run(actions: &[Action]) -> Vec<Device> {
             Action::Local { device, ref op } => {
                 let before = devices[device].all_events();
                 devices[device].act(op);
-                assert_made_after_what_it_saw(&devices[device], &before);
+                devices[device].raise_ceiling();
+                assert_clock_rules(&devices[device], &before);
             }
             Action::Deliver { from, to, take, rotate, duplicate } => {
                 let mut batch: Vec<Event> = devices[from]
@@ -308,6 +324,7 @@ fn run(actions: &[Action]) -> Vec<Device> {
                     let by = rotate % batch.len();
                     batch.rotate_left(by);
                 }
+                devices[to].raise_ceiling();
                 devices[to].lib.apply_remote(&batch).unwrap();
                 if duplicate {
                     devices[to].lib.apply_remote(&batch).unwrap();

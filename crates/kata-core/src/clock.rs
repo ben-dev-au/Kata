@@ -107,10 +107,27 @@ impl HlcClock {
         }
     }
 
-    /// Makes the next tick later than `reading`, however far ahead it is.
-    /// Used before changing an entity, with that entity's latest clock, so a
-    /// change is always ordered after everything it was made on top of.
-    pub fn follow(&mut self, reading: Hlc) {
+    /// A reading for a change made on top of `latest` (the changed entity's
+    /// latest reading): the next tick, or if that isn't later, a reading just
+    /// after `latest`. So a change is never lost to what it was made on top
+    /// of, even on a slow device. The clock itself follows that reading only
+    /// within [`MAX_DRIFT_MS`], as [`Self::observe`] does, so a fast device's
+    /// reading on one entity doesn't carry this device's other changes ahead.
+    pub fn tick_after(&mut self, latest: Hlc, physical_ms: i64) -> Hlc {
+        let next = self.tick(physical_ms);
+        if next > latest {
+            return next;
+        }
+        let (wall_ms, counter) = match latest.counter.checked_add(1) {
+            Some(counter) => (latest.wall_ms, counter),
+            None => latest.wall_ms.checked_add(1).map_or((latest.wall_ms, latest.counter), |wall| (wall, 0)),
+        };
+        let reading = Hlc { wall_ms, counter, device: self.device };
+        self.observe(reading, physical_ms);
+        reading
+    }
+
+    fn follow(&mut self, reading: Hlc) {
         let ahead =
             self.last.is_none_or(|last| (reading.wall_ms, reading.counter) > (last.wall_ms, last.counter));
         if ahead {
@@ -131,6 +148,25 @@ mod tests {
 
     fn device(n: u128) -> DeviceId {
         DeviceId::from_uuid(uuid::Uuid::from_u128(n))
+    }
+
+    #[test]
+    fn tick_after_passes_a_reading_far_ahead_without_following_it() {
+        let mut clock = HlcClock::new(device(1), None);
+        let far = Hlc { wall_ms: 10 * MAX_DRIFT_MS, counter: 4, device: device(2) };
+        let after = clock.tick_after(far, 1_000);
+        assert!(after > far);
+        assert_eq!((after.wall_ms, after.counter, after.device), (far.wall_ms, 5, device(1)));
+        assert_eq!(clock.tick(2_000).wall_ms, 2_000, "the clock itself stays put");
+    }
+
+    #[test]
+    fn tick_after_follows_a_reading_within_drift() {
+        let mut clock = HlcClock::new(device(1), None);
+        let near = Hlc { wall_ms: 5_000, counter: 0, device: device(2) };
+        let after = clock.tick_after(near, 1_000);
+        assert_eq!((after.wall_ms, after.counter), (5_000, 1));
+        assert!(clock.tick(2_000) > after);
     }
 
     #[test]

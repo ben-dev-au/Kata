@@ -12,9 +12,10 @@ mod schema;
 mod snapshot;
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use self::apply::{DECK_IS_LIVE, Table, apply_event, entity_clock, seq_value, target};
 use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
@@ -46,8 +47,6 @@ pub struct ApplyReport {
 pub struct Library {
     conn: Connection,
     device: DeviceId,
-    hlc: HlcClock,
-    next_seq: u64,
     wall: Box<dyn WallClock>,
     scheduler: Scheduler,
 }
@@ -82,22 +81,10 @@ impl Library {
             DeviceId::from_uuid(
                 conn.query_row("SELECT value FROM meta WHERE key = 'device'", [], |r| r.get(0))?,
             );
-        let last_hlc: Option<String> =
-            conn.query_row("SELECT value FROM meta WHERE key = 'hlc'", [], |r| r.get(0)).optional()?;
-        let last_hlc: Option<Hlc> = last_hlc.map(|json| serde_json::from_str(&json)).transpose()?;
-        let last_seq: i64 = conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE device = ?1",
-            params![device.as_uuid()],
-            |r| r.get(0),
-        )?;
-        Ok(Self {
-            conn,
-            device,
-            hlc: HlcClock::new(device, last_hlc),
-            next_seq: u64::try_from(last_seq).unwrap_or(0) + 1,
-            wall,
-            scheduler: Scheduler::new(DEFAULT_RETENTION)?,
-        })
+        // Another handle on this file (a command line tool beside the app)
+        // waits for a write to finish rather than failing at once.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(Self { conn, device, wall, scheduler: Scheduler::new(DEFAULT_RETENTION)? })
     }
 
     /// This device's id.
@@ -339,9 +326,11 @@ impl Library {
     /// `InvalidInput` for a malformed event; database errors.
     pub fn apply_remote(&mut self, events: &[Event]) -> Result<ApplyReport> {
         let now = self.wall.now_ms();
-        let mut hlc = self.hlc.clone();
-        let mut next_seq = self.next_seq;
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // This device's own events can arrive too, from a copy of its file that
+        // went further. Storing them is enough: the next sequence number is
+        // read from the log at each command.
+        let (mut hlc, _) = position(&tx, self.device)?;
         let mut report = ApplyReport::default();
         for event in events {
             if event.id.seq == 0 || event.hlc.device != event.id.device {
@@ -360,17 +349,10 @@ impl Library {
             hlc.observe(event.hlc, now);
             apply_event(&tx, &self.scheduler, event)?;
             insert_event(&tx, event)?;
-            if event.id.device == self.device {
-                // This device's own events, from a copy of its file that went
-                // further. New events must not reuse their numbers.
-                next_seq = next_seq.max(event.id.seq.saturating_add(1));
-            }
             report.applied += 1;
         }
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
-        self.hlc = hlc;
-        self.next_seq = next_seq;
         Ok(report)
     }
 
@@ -400,16 +382,16 @@ impl Library {
     /// changes (not even the clock or sequence) if any step fails.
     fn commit(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
         let now = self.wall.now_ms();
-        let mut hlc = self.hlc.clone();
-        let mut seq = self.next_seq;
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
             let (table, id) = target(&op);
-            if let Some(latest) = entity_clock(&tx, table, id)? {
-                hlc.follow(latest);
-            }
-            let event = Event { id: EventId { device: self.device, seq }, hlc: hlc.tick(now), op };
+            let reading = match entity_clock(&tx, table, id)? {
+                Some(latest) => hlc.tick_after(latest, now),
+                None => hlc.tick(now),
+            };
+            let event = Event { id: EventId { device: self.device, seq }, hlc: reading, op };
             apply_event(&tx, &self.scheduler, &event)?;
             insert_event(&tx, &event)?;
             seq += 1;
@@ -417,8 +399,6 @@ impl Library {
         }
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
-        self.hlc = hlc;
-        self.next_seq = seq;
         Ok(events)
     }
 
@@ -460,6 +440,23 @@ impl Library {
     fn require_live(&self, table: Table, id: uuid::Uuid, what: &str) -> Result<()> {
         if self.live(table, id)? { Ok(()) } else { Err(CoreError::NotFound(format!("{what} {id}"))) }
     }
+}
+
+/// How long a write waits for another handle's write to finish.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// This device's clock and next sequence number, as stored. Read inside each
+/// write transaction, so another handle on the same file is never overtaken.
+fn position(conn: &Connection, device: DeviceId) -> Result<(HlcClock, u64)> {
+    let stored: Option<String> = conn
+        .prepare_cached("SELECT value FROM meta WHERE key = 'hlc'")?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    let last: Option<Hlc> = stored.map(|json| serde_json::from_str(&json)).transpose()?;
+    let last_seq: i64 = conn
+        .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events WHERE device = ?1")?
+        .query_row(params![device.as_uuid()], |r| r.get(0))?;
+    Ok((HlcClock::new(device, last), u64::try_from(last_seq).unwrap_or(0) + 1))
 }
 
 fn save_hlc(conn: &Connection, hlc: &HlcClock) -> Result<()> {

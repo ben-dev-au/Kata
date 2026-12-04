@@ -29,12 +29,12 @@ Inside `store/`:
 Every command (add a card, review, delete...) runs as **one transaction**:
 
 1. Check what the command needs is live (for example, the deck a card goes into).
-2. Tick the device's clock.
-3. Build one event per change, numbered with the device's next sequence number.
+2. Start a write transaction and read the device's clock and next sequence number from the file. Reading them here, not from memory, means a second program writing the same file is never overtaken.
+3. Build one event per change, numbered with the next sequence number. Its clock reading is later than both the device's clock and the latest change to what it changes (see "Merging" in the data model).
 4. Apply each event to the tables (`apply.rs`).
 5. Store each event in the log.
 6. Save the clock.
-7. Commit.
+7. Commit. Every commit is synced to disk before the command returns.
 
 If any step fails, nothing is kept: not the event, not the table changes, not the clock or sequence number.
 

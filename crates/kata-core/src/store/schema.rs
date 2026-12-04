@@ -108,7 +108,11 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
         return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
     }
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // FULL syncs every commit, so an operating system crash can't lose a
+    // review the app already showed as saved. It costs about 0.04 ms a review.
+    // Apple's stronger `fullfsync` (against power loss) costs about 6 ms, over
+    // the review budget, so it is not used.
+    conn.pragma_update(None, "synchronous", "FULL")?;
     if found == 0 {
         let tx = conn.transaction()?;
         tx.execute_batch(V1)?;
@@ -116,4 +120,20 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Found by the final review: with `NORMAL`, an operating system crash
+    /// loses commits the app already reported as saved.
+    #[test]
+    fn every_commit_is_synced_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("library.kata")).unwrap();
+        prepare(&mut conn).unwrap();
+        let level: u32 = conn.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(level, 2, "2 is FULL");
+    }
 }
