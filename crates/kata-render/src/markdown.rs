@@ -35,6 +35,7 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>, highlighter: &Highlight
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, text, options);
     math::mark(root);
+    link_www_after_markers(&arena, root, options);
     end_autolinks_at_markers(&arena, root);
     clean_addresses(root);
     let mut plugins = Plugins::default();
@@ -43,6 +44,67 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>, highlighter: &Highlight
     // Writing to a String can't fail.
     let _ = comrak::format_html_with_plugins(root, options, &mut html, &plugins);
     html
+}
+
+/// comrak links `www.` only after a space or one of `*_~([`, so a cloze
+/// marker just before it (`{{c1::www.example.org}}`) stops the link. Link
+/// such an address anyway, using comrak's own rule on the text after the
+/// marker so the link's extent is exactly what comrak would give it.
+fn link_www_after_markers<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>, options: &Options<'_>) {
+    let texts: Vec<_> = root
+        .descendants()
+        .filter(|n| matches!(n.data().value, NodeValue::Text(_)))
+        .filter(|n| !n.ancestors().any(|a| matches!(a.data().value, NodeValue::Link(_))))
+        .collect();
+    for mut node in texts {
+        loop {
+            let text = match &node.data().value {
+                NodeValue::Text(t) => t.to_string(),
+                _ => break,
+            };
+            let Some((at, link)) = www_after_marker(&text, options) else { break };
+            let (link_value, shown) = link;
+            let rest = &text[at + shown.len()..];
+            node.data_mut().value = NodeValue::Text(Cow::Owned(text[..at].to_owned()));
+            let link_node = arena.alloc(AstNode::from(link_value));
+            link_node.append(arena.alloc(AstNode::from(NodeValue::Text(Cow::Owned(shown)))));
+            node.insert_after(link_node);
+            if rest.is_empty() {
+                break;
+            }
+            let rest_node = arena.alloc(AstNode::from(NodeValue::Text(Cow::Owned(rest.to_owned()))));
+            link_node.insert_after(rest_node);
+            node = rest_node;
+        }
+    }
+}
+
+/// The first `www.` address straight after a cloze marker in `text`: its
+/// byte offset, the link comrak makes of it, and the text the link shows.
+fn www_after_marker(text: &str, options: &Options<'_>) -> Option<(usize, (NodeValue, String))> {
+    let mut rest = text;
+    while let Some((_, _, after)) = cloze::next_marker(rest) {
+        if after.starts_with("www.") {
+            // An autolink never crosses a space, so parse only up to one:
+            // many addresses in a long text then stay linear.
+            let word = &after[..after.find(char::is_whitespace).unwrap_or(after.len())];
+            let arena = Arena::new();
+            let doc = comrak::parse_document(&arena, word, options);
+            let link = doc.first_child()?.first_child()?;
+            let value = link.data().value.clone();
+            if !matches!(value, NodeValue::Link(_)) {
+                return None;
+            }
+            let shown = match &link.first_child()?.data().value {
+                NodeValue::Text(t) => t.to_string(),
+                _ => return None,
+            };
+            // The link must show the source text exactly, to split it there.
+            return after.starts_with(&shown).then(|| (text.len() - after.len(), (value, shown)));
+        }
+        rest = after;
+    }
+    None
 }
 
 /// An autolink runs on to the next space, so it takes in the cloze markers

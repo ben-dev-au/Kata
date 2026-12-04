@@ -298,3 +298,26 @@ fn display_maths_in_a_cloze_is_wrapped_in_a_block() {
     );
     assert!(html.trim_end().ends_with("</div></div>"), "{html}");
 }
+
+/// A cloze doesn't change what Markdown links: `www.` addresses link inside
+/// a cloze just as they do outside one.
+#[test]
+fn a_www_address_in_a_cloze_still_links() {
+    for text in
+        ["{{c1::www.example.org}}", "see {{c1::www.example.org/a}} now", "{{c1::www.example.org::a site}}"]
+    {
+        let html = render(text);
+        let found = tags_in_clozes(&html, "a");
+        assert!(!found.is_empty() && found.iter().all(|&inside| inside), "{text}: {html}");
+        assert!(html.contains(r#"href="http://www.example.org"#), "{text}: {html}");
+    }
+    assert!(render("{{c1::www.example.org::a site}}").contains(r#"data-hint="a site""#));
+}
+
+#[test]
+fn many_www_addresses_in_clozes_are_linear() {
+    let text = "{{c1::www.example.org}} ".repeat(20_000);
+    let start = Instant::now();
+    render(&text);
+    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+}
