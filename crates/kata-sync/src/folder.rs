@@ -23,8 +23,9 @@ pub struct Listed {
 /// the sync folder's `Kata` root; every method refuses a path that fails
 /// `valid_path` with `InvalidInput`.
 pub trait Folder: Send {
-    /// The entries in `dir`, files and folders alike. A missing `dir` lists
-    /// as empty. Hidden entries (names starting with `.`) are left out.
+    /// The entries in `dir` (`""` for the top level), files and folders
+    /// alike. A missing `dir` lists as empty. Hidden entries (names starting
+    /// with `.`) are left out.
     ///
     /// # Errors
     /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
@@ -97,11 +98,15 @@ impl LocalFolder {
     fn full(&self, path: &str) -> io::Result<PathBuf> {
         Ok(checked(path)?.split('/').fold(self.root.clone(), |full, part| full.join(part)))
     }
+
+    fn dir(&self, dir: &str) -> io::Result<PathBuf> {
+        if dir.is_empty() { Ok(self.root.clone()) } else { self.full(dir) }
+    }
 }
 
 impl Folder for LocalFolder {
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
-        let entries = match fs::read_dir(self.full(dir)?) {
+        let entries = match fs::read_dir(self.dir(dir)?) {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
