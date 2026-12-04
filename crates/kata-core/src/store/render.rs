@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use kata_render::{RENDER_VERSION, Renderer};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::codec::{kind_from_text, list_from_json};
@@ -99,33 +99,114 @@ const fn changes_html(field: &CardField) -> bool {
     )
 }
 
-/// Render each card and store the result. Skip a card whose kind isn't
-/// known yet (only an edit has arrived); its creating event renders it.
-pub(crate) fn refresh(
-    conn: &Connection,
+/// Delete the stored renders of these cards. Run inside the transaction that
+/// changes them, so a stale render is never read; `fill` renders them after.
+pub(crate) fn invalidate(conn: &Connection, cards: &BTreeSet<Uuid>) -> Result<()> {
+    let mut stmt = conn.prepare_cached("DELETE FROM rendered WHERE card = ?1")?;
+    for id in cards {
+        stmt.execute(params![id])?;
+    }
+    Ok(())
+}
+
+/// Cards rendered between two short write transactions.
+const FILL_BATCH: usize = 64;
+
+/// A card's fields as read before rendering, kept to check at store time
+/// that the card hasn't changed since.
+struct Read {
+    id: Uuid,
+    kind: String,
+    front: String,
+    back: String,
+    extra: String,
+    choices: String,
+}
+
+/// Render these cards and store the HTML, returning how many were stored.
+///
+/// Render outside any transaction, so another program writing the same file
+/// is never held up by rendering; then store each batch in one short write
+/// transaction. Store a card only if its fields still match what was
+/// rendered: a card changed in between was invalidated by that change, and
+/// the writer that changed it renders it. Skip a card whose kind isn't known
+/// yet (only an edit has arrived); its creating event renders it.
+pub(crate) fn fill(
+    conn: &mut Connection,
     renderer: &Renderer,
     cards: impl IntoIterator<Item = Uuid>,
-) -> Result<()> {
-    for id in cards {
-        let row: Option<(Option<String>, String, String, String, String)> = conn
-            .prepare_cached("SELECT kind, front, back, extra, choices FROM cards WHERE id = ?1")?
-            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-            .optional()?;
-        let Some((Some(kind), front, back, extra, choices)) = row else { continue };
-        let choices = list_from_json(&choices)?;
+) -> Result<u32> {
+    let ids: Vec<Uuid> = cards.into_iter().collect();
+    let mut stored = 0;
+    for batch in ids.chunks(FILL_BATCH) {
+        let done = render_batch(conn, renderer, batch)?;
+        stored += store_batch(conn, &done)?;
+    }
+    Ok(stored)
+}
+
+/// Read and render cards, with no transaction held.
+fn render_batch(conn: &Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<Vec<(Read, CardHtml)>> {
+    let mut done = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let Some(card) = read(conn, id)? else { continue };
+        let choices = list_from_json(&card.choices)?;
         let html = render(
             renderer,
             &CardText {
-                kind: kind_from_text(&kind)?,
-                front: &front,
-                back: &back,
-                extra: &extra,
+                kind: kind_from_text(&card.kind)?,
+                front: &card.front,
+                back: &card.back,
+                extra: &card.extra,
                 choices: &choices,
             },
         );
-        store(conn, id, &html)?;
+        done.push((card, html));
     }
-    Ok(())
+    Ok(done)
+}
+
+/// Store rendered cards in one short write transaction, skipping any whose
+/// fields changed after they were read. Return how many were stored.
+fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml)]) -> Result<u32> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut stored = 0;
+    for (card, html) in rendered {
+        if unchanged(&tx, card)? {
+            store(&tx, card.id, html)?;
+            stored += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(stored)
+}
+
+fn read(conn: &Connection, id: Uuid) -> Result<Option<Read>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT kind, front, back, extra, choices FROM cards WHERE id = ?1 AND kind IS NOT NULL",
+        )?
+        .query_row(params![id], |r| {
+            Ok(Read {
+                id,
+                kind: r.get(0)?,
+                front: r.get(1)?,
+                back: r.get(2)?,
+                extra: r.get(3)?,
+                choices: r.get(4)?,
+            })
+        })
+        .optional()?)
+}
+
+/// Whether the card's fields still match what was read before rendering.
+fn unchanged(conn: &Connection, card: &Read) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM cards
+             WHERE id = ?1 AND kind = ?2 AND front = ?3 AND back = ?4 AND extra = ?5 AND choices = ?6",
+        )?
+        .exists(params![card.id, card.kind, card.front, card.back, card.extra, card.choices])?)
 }
 
 fn store(conn: &Connection, id: Uuid, html: &CardHtml) -> Result<()> {
@@ -159,22 +240,41 @@ pub(crate) fn stale_count(conn: &Connection) -> Result<u32> {
         .query_row(params![RENDER_VERSION], |r| r.get(0))?)
 }
 
-/// Re-render up to `limit` stale cards and return how many.
-pub(crate) fn rerender_stale(conn: &Connection, renderer: &Renderer, limit: u32) -> Result<u32> {
-    let ids: Vec<Uuid> = conn
+/// Up to `limit` live cards with a missing or stale render.
+pub(crate) fn stale_ids(conn: &Connection, limit: u32) -> Result<Vec<Uuid>> {
+    Ok(conn
         .prepare_cached(&format!("SELECT c.id {STALE} ORDER BY c.id LIMIT ?2"))?
         .query_map(params![RENDER_VERSION, limit], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-    refresh(conn, renderer, ids)?;
-    Ok(count)
+        .collect::<rusqlite::Result<_>>()?)
 }
 
-/// Render every complete card: after a rebuild, all of them.
-pub(crate) fn refresh_all(conn: &Connection, renderer: &Renderer) -> Result<()> {
-    let ids: Vec<Uuid> = conn
+/// Every card with a known kind: after a rebuild, all of them.
+pub(crate) fn all_ids(conn: &Connection) -> Result<Vec<Uuid>> {
+    Ok(conn
         .prepare("SELECT id FROM cards WHERE kind IS NOT NULL")?
         .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    refresh(conn, renderer, ids)
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A card edited between rendering and storing keeps no stale HTML: the
+    /// edit's own writer renders it.
+    #[test]
+    fn a_card_changed_after_rendering_is_not_stored() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        super::super::schema::prepare(&mut conn).unwrap();
+        let id = Uuid::from_u128(1);
+        conn.execute("INSERT INTO cards (id, kind, front) VALUES (?1, 'basic', 'old')", params![id]).unwrap();
+        let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
+        conn.execute("UPDATE cards SET front = 'new' WHERE id = ?1", params![id]).unwrap();
+        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), 0);
+        let rows: u32 = conn.query_row("SELECT COUNT(*) FROM rendered", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0);
+        // Unchanged, it is stored.
+        let rendered = render_batch(&conn, &Renderer::new(), &[id]).unwrap();
+        assert_eq!(store_batch(&mut conn, &rendered).unwrap(), 1);
+    }
 }

@@ -20,7 +20,7 @@ Inside `store/`:
 | `mod.rs` | `Library`: opening, commands, `apply_remote`, `events_since`, rebuilding. |
 | `apply.rs` | Applying one event to the tables. The only code that changes them. |
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
-| `render.rs` | The rendered cache: each card's HTML, filled before commit and read with an on-the-fly fallback. |
+| `render.rs` | The rendered cache: each card's HTML, filled after commit and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
 | `codec.rs` | How values are stored in columns, including clocks as sortable bytes. |
 | `snapshot.rs` | A complete, ordered copy of the state, for comparing devices. |
@@ -34,11 +34,13 @@ Every command (add a card, review, delete...) runs as **one transaction**:
 3. Build one event per change, numbered with the next sequence number. Its clock reading is later than both the device's clock and the latest change to what it changes (see "Merging" in the data model).
 4. Apply each event to the tables (`apply.rs`).
 5. Store each event in the log.
-6. Render each card whose kind, front, back, extra or choices changed, once, and store its HTML (`render.rs`).
+6. Delete the stored HTML of each card whose kind, front, back, extra or choices changed (`render.rs`).
 7. Save the clock.
 8. Commit. Every commit is synced to disk before the command returns.
 
 If any step fails, nothing is kept: not the event, not the table changes, not the clock or sequence number.
+
+**After the commit, the changed cards are rendered, once each.** Rendering runs outside any transaction, so a slow render (a long code block) never holds up another program writing the same file. The HTML is then stored in short write transactions, 64 cards at a time, and only for cards that haven't changed since they were read. Until then, and if rendering fails, a card reads correctly: it is rendered on the fly, and it counts in `stale_renders` until `rerender` stores it.
 
 An edit that changes nothing writes no event.
 
@@ -51,7 +53,7 @@ An edit that changes nothing writes no event.
 3. applies it through the **same `apply.rs` code** a local command uses;
 4. stores it in the log.
 
-Then it renders each card the batch changed, once, however many of its edits arrived.
+Then, after the commit, it renders each card the batch changed, once, however many of its edits arrived.
 
 Because both paths share one apply step, there is one set of merge rules to get right. The rules never depend on the order events arrive in. Property tests (`tests/convergence.rs`) check this with random actions on three devices and random, partial, repeated delivery.
 
@@ -61,7 +63,7 @@ The tables (collections, decks, cards, prompts, reviews, field clocks) are a **p
 
 - `rebuild_projection` clears every table and re-applies the whole log. The result equals the tables built event by event; a property test checks that too.
 - So a bug in the projection can be fixed by rebuilding, and a rewind (planned) is a rebuild from part of the log.
-- `rebuild_projection` also clears the rendered cache and renders every card again.
+- `rebuild_projection` also clears the rendered cache, then renders every card again after its commit.
 - Some projection columns are copies kept for speed. For example, each prompt holds its card's deck and whether it can be studied, so deck counts need no join. `apply.rs` refreshes them after every change to the card, so a rebuild produces them too.
 
 ## Performance

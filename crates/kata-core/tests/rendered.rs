@@ -4,6 +4,7 @@
 mod common;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use common::{T0, card, device_at, send};
 use kata_core::clock::ManualClock;
@@ -162,4 +163,30 @@ fn rebuild_renders_every_card() {
     lib.rebuild_projection().unwrap();
     assert_eq!(lib.stale_renders().unwrap(), 0);
     assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>x</em></p>\n");
+}
+
+/// A slow import must not lock out another program writing the same file:
+/// cards render outside the write lock.
+#[test]
+fn rendering_does_not_hold_the_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut other = open(&path);
+    let deck = other.create_deck("D", None).unwrap();
+    // Each front highlights for about half a second, so the import renders
+    // for longer than a write waits for the lock.
+    let code = "export async function load<T extends Item>(id: string, opts?: Options): Promise<T | undefined> { const r = await fetch(`/api/${id}`); return r.ok ? (await r.json()) as T : undefined; }\n".repeat(200);
+    let cards: Vec<_> =
+        (0..14).map(|i| card(CardKind::Basic, &format!("{i}\n\n```typescript\n{code}```"))).collect();
+    let import_path = path.clone();
+    let import = std::thread::spawn(move || open(&import_path).add_cards(deck, cards).unwrap());
+    std::thread::sleep(Duration::from_millis(500));
+    let start = Instant::now();
+    let written = other.create_deck("Other", None);
+    let waited = start.elapsed();
+    let ids = import.join().unwrap();
+    assert!(written.is_ok(), "{written:?} after {waited:?}");
+    assert!(waited < Duration::from_secs(2), "waited {waited:?} for the import's lock");
+    assert_eq!(other.stale_renders().unwrap(), 0);
+    assert!(other.card(ids[13]).unwrap().unwrap().front_html.contains("tok-keyword"));
 }

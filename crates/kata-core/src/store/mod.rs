@@ -371,9 +371,11 @@ impl Library {
             applied.push(event);
         }
         // Render each changed card once, however many of its edits arrived.
-        render::refresh(&tx, &self.renderer, render::cards_to_render(applied))?;
+        let changed = render::cards_to_render(applied);
+        render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
+        self.fill(changed);
         Ok(report)
     }
 
@@ -395,8 +397,9 @@ impl Library {
                 apply_event(&tx, &self.scheduler, &event)?;
             }
         }
-        render::refresh_all(&tx, &self.renderer)?;
         tx.commit()?;
+        let all = render::all_ids(&self.conn).unwrap_or_default();
+        self.fill(all);
         Ok(())
     }
 
@@ -409,16 +412,14 @@ impl Library {
         render::stale_count(&self.conn)
     }
 
-    /// Re-render up to `limit` stale cards in one transaction and return how
-    /// many. Call it in small batches when the app is idle.
+    /// Re-render up to `limit` stale cards and return how many were stored.
+    /// Call it in small batches when the app is idle.
     ///
     /// # Errors
     /// Database or decoding errors.
     pub fn rerender(&mut self, limit: u32) -> Result<u32> {
-        let tx = self.conn.transaction()?;
-        let count = render::rerender_stale(&tx, &self.renderer, limit)?;
-        tx.commit()?;
-        Ok(count)
+        let ids = render::stale_ids(&self.conn, limit)?;
+        render::fill(&mut self.conn, &self.renderer, ids)
     }
 
     // ---------- internals ----------
@@ -442,10 +443,20 @@ impl Library {
             seq += 1;
             events.push(event);
         }
-        render::refresh(&tx, &self.renderer, render::cards_to_render(&events))?;
+        let changed = render::cards_to_render(&events);
+        render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
+        self.fill(changed);
         Ok(events)
+    }
+
+    /// Render changed cards after their transaction has committed. The
+    /// change stands whatever happens here: a card left unrendered reads
+    /// correctly (rendered on the fly) and counts in `stale_renders` until
+    /// `rerender` stores it, so a failure is not reported as the command's.
+    fn fill(&mut self, cards: impl IntoIterator<Item = uuid::Uuid>) {
+        let _ = render::fill(&mut self.conn, &self.renderer, cards);
     }
 
     /// Keeps only the fields whose value differs from what is stored. An edit
