@@ -36,7 +36,7 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>) -> String {
     let root = comrak::parse_document(&arena, text, options);
     math::mark(root);
     clean_addresses(root);
-    let highlighter = Highlighter;
+    let highlighter = Highlighter::new();
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&highlighter);
     let mut html = String::with_capacity(text.len() * 2);

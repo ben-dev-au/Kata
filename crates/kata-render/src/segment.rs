@@ -379,8 +379,8 @@ const VOID: &[&str] =
 /// counts only outside `<pre>`, where it is inline code rather than a block.
 fn is_inline(name: &str, pre_depth: usize) -> bool {
     const INLINE: &[&str] = &[
-        "a", "abbr", "b", "br", "del", "em", "i", "img", "input", "ins", "kbd", "mark", "q", "s", "samp", "small",
-        "span", "strong", "sub", "sup", "u", "var",
+        "a", "abbr", "b", "br", "del", "em", "i", "img", "input", "ins", "kbd", "mark", "q", "s", "samp",
+        "small", "span", "strong", "sub", "sup", "u", "var",
     ];
     INLINE.contains(&name) || (name == "code" && pre_depth == 0)
 }

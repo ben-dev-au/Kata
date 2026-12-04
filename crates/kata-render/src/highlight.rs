@@ -8,6 +8,7 @@
 use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use comrak::adapters::{SyntaxHighlightMeta, SyntaxHighlighterAdapter};
 use std::borrow::Cow;
@@ -212,14 +213,47 @@ pub(crate) fn highlight(language: &str, code: &str) -> Option<Vec<(Range<usize>,
     Some(out)
 }
 
+/// How many bytes of code one card may highlight. The slowest grammars
+/// (TypeScript, TSX) take about half a second for this much; code past it is
+/// written plain, so a huge paste can't stall rendering. Real cards rarely
+/// hold more than a few kilobytes.
+pub(crate) const HIGHLIGHT_ALLOWANCE: usize = 32 * 1024;
+
 /// comrak's hook for fenced code: writes the `<pre>` and `<code>` tags and
 /// the highlighted, escaped code, keeping cloze sentinels where they were.
-pub(crate) struct Highlighter;
+/// Create one per render: its allowance is shared by every block in the card.
+pub(crate) struct Highlighter {
+    /// Bytes of code still to highlight. comrak calls the adapter through a
+    /// shared `&self` and requires it to be `Sync`, so the count is atomic.
+    /// Each render owns its own adapter, so it is never actually contended.
+    allowance: AtomicUsize,
+}
+
+impl Highlighter {
+    pub(crate) const fn new() -> Self {
+        Self { allowance: AtomicUsize::new(HIGHLIGHT_ALLOWANCE) }
+    }
+
+    /// Take whole lines from the start of `code` that fit in the allowance,
+    /// and return their length.
+    fn take_allowance(&self, code: &str) -> usize {
+        let left = self.allowance.load(Ordering::Relaxed);
+        let cut = if code.len() <= left {
+            code.len()
+        } else {
+            code.as_bytes()[..left].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
+        };
+        self.allowance.store(left - cut, Ordering::Relaxed);
+        cut
+    }
+}
 
 impl SyntaxHighlighterAdapter for Highlighter {
     fn write_highlighted(&self, output: &mut dyn fmt::Write, meta: &SyntaxHighlightMeta<'_>) -> fmt::Result {
         let (code, sentinels) = lift_sentinels(meta.code);
-        let tokens = language(meta.lang).and_then(|l| highlight(l, &code)).unwrap_or_default();
+        let tokens = language(meta.lang)
+            .and_then(|l| highlight(l, &code[..self.take_allowance(&code)]))
+            .unwrap_or_default();
         write_tokens(output, &code, &tokens, &sentinels)
     }
 

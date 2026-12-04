@@ -69,6 +69,7 @@ Ten classes. The frontend styles them, light and dark:
 - **Common aliases** work too (`js`, `py`, `rs`, `sh`, `c++`, `yml` and others).
 - **An unknown language** gives plain, escaped code with no class.
 - Comments, strings and numbers colour their own markers too (`//`, quotes, a decimal point).
+- **Each card highlights at most 32 KB of code** (`HIGHLIGHT_ALLOWANCE`), in whole lines, shared by all its blocks. The slowest grammars (TypeScript, TSX) take about half a second for that much. Code past it is plain, escaped text; clozes in it still work.
 
 ## The allowlist
 

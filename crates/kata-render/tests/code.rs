@@ -180,3 +180,40 @@ fn ten_thousand_lines() {
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     assert!(html.contains("x9999"));
 }
+
+/// A realistic line in the slowest grammar Kata highlights.
+const TS_LINE: &str = "export async function load<T extends Item>(id: string, opts?: Options): Promise<T | undefined> { const r = await fetch(`/api/${id}`); return r.ok ? (await r.json()) as T : undefined; }\n";
+
+#[test]
+fn a_huge_block_in_the_slowest_grammar_is_fast() {
+    let text = format!("```typescript\n{}```", TS_LINE.repeat(10_000));
+    let start = Instant::now();
+    render(&text, false);
+    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn many_blocks_share_one_highlighting_allowance() {
+    let text = format!("```typescript\n{}```\n\n", TS_LINE.repeat(100)).repeat(30);
+    let start = Instant::now();
+    render(&text, false);
+    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn code_past_the_allowance_stays_whole_and_plain() {
+    let code = TS_LINE.repeat(1_000);
+    let html = render(&format!("```typescript\n{code}{{{{c1::tail}}}}\n```"), true);
+    let pieces = classed_text(&html);
+    let all: String = pieces.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(all.trim_end(), format!("{code}tail"));
+    assert!(pieces.iter().take(5).any(|(c, _)| c.is_some()), "the start is highlighted");
+    // Past the first 64 KB of code (well beyond the allowance) nothing is
+    // highlighted.
+    let mut seen = 0;
+    for (class, text) in &pieces {
+        assert!(seen < 64 * 1024 || class.is_none(), "highlighted at byte {seen}");
+        seen += text.len();
+    }
+    assert_eq!(cloze_text(&html, 1).0, "tail");
+}
