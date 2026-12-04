@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The database schema and its version.
 
-use rusqlite::Connection;
+use std::time::Duration;
+
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+
+use super::BUSY_TIMEOUT;
 
 use crate::error::{CoreError, Result};
 
@@ -116,6 +120,25 @@ CREATE TABLE rendered (
 ) STRICT;
 ";
 
+/// Switch the file to write-ahead logging. SQLite refuses the switch at once,
+/// without waiting, while another program opening the same new file holds
+/// the lock, so retry in short steps for as long as any write would wait.
+/// Counting steps rather than reading a clock keeps this working on the web,
+/// where one connection means it is never busy.
+fn use_wal(conn: &Connection) -> Result<()> {
+    const STEP: Duration = Duration::from_millis(5);
+    let mut tries = BUSY_TIMEOUT.as_millis() / STEP.as_millis();
+    loop {
+        match conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(())) {
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::DatabaseBusy && tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(STEP);
+            }
+            done => return Ok(done?),
+        }
+    }
+}
+
 /// Checks the schema version and creates the schema in a new database.
 /// A database from a newer Kata is refused before anything is written.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
@@ -123,7 +146,7 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     if found > SCHEMA_VERSION {
         return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
     }
-    conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    use_wal(conn)?;
     // FULL syncs every commit, so an operating system crash can't lose a
     // review the app already showed as saved. It costs about 0.04 ms a review.
     // Apple's stronger `fullfsync` (against power loss) costs about 6 ms, over
@@ -132,11 +155,16 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     if found < SCHEMA_VERSION {
         // Bring the file up a version at a time. A version 1 file gains the
         // rendered table empty; its cards render on read until re-rendered.
-        let tx = conn.transaction()?;
+        // Take the write lock first and read the version again: another
+        // program opening the file at the same moment may have upgraded it.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if found < 1 {
             tx.execute_batch(V1)?;
         }
-        tx.execute_batch(V2)?;
+        if found < 2 {
+            tx.execute_batch(V2)?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }

@@ -66,16 +66,17 @@ pub(crate) fn load(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .optional()?;
-    match row {
-        Some((front, back, extra, choices, unhideable)) => Ok(CardHtml {
+    // The cache is derived data: a row that doesn't decode renders afresh.
+    let stored = row.and_then(|(front, back, extra, choices, unhideable)| {
+        Some(CardHtml {
             front,
             back,
             extra,
-            choices: list_from_json(&choices)?,
-            unhideable: serde_json::from_str(&unhideable)?,
-        }),
-        None => Ok(render(renderer, card)),
-    }
+            choices: list_from_json(&choices).ok()?,
+            unhideable: serde_json::from_str(&unhideable).ok()?,
+        })
+    });
+    Ok(stored.unwrap_or_else(|| render(renderer, card)))
 }
 
 /// Collect the cards whose rendered fields these events may change: those
@@ -231,11 +232,13 @@ fn store(conn: &Connection, id: Uuid, html: &CardHtml) -> Result<()> {
     Ok(())
 }
 
-/// SQL for live cards with no stored render from this renderer version.
+/// SQL for live cards with no stored render, or one from an older renderer.
+/// A newer render is left alone: an older build reads that card on the fly
+/// rather than storing older HTML over it.
 const STALE: &str = "FROM cards c LEFT JOIN rendered r ON r.card = c.id
-     WHERE c.live = 1 AND (r.card IS NULL OR r.version <> ?1)";
+     WHERE c.live = 1 AND (r.card IS NULL OR r.version < ?1)";
 
-/// Count live cards whose stored render is missing or from another version.
+/// Count live cards whose stored render is missing or from an older version.
 pub(crate) fn stale_count(conn: &Connection) -> Result<u32> {
     Ok(conn
         .prepare_cached(&format!("SELECT COUNT(*) {STALE}"))?

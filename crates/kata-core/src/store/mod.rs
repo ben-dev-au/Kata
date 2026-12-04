@@ -74,15 +74,16 @@ impl Library {
         // Applying one event uses a few dozen distinct statements; a cache
         // smaller than that re-prepares them on every event.
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        // Another handle on this file (a command line tool beside the app)
+        // waits for a write to finish rather than failing at once. Set it
+        // before preparing the schema, which may wait for another opener.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         schema::prepare(&mut conn)?;
         // A new writer id every time the library is opened, never stored in
         // the file. A copied, restored or rewound file then can't number its
         // changes the same as the original, so no copy goes unnoticed. The
         // cost is one more entry in the version vector per session that writes.
         let device = DeviceId::random();
-        // Another handle on this file (a command line tool beside the app)
-        // waits for a write to finish rather than failing at once.
-        conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Self {
             conn,
             device,

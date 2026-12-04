@@ -223,3 +223,62 @@ fn an_edit_never_leaves_the_old_render_current() {
     assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p>new</p>\n");
     assert_eq!(lib.stale_renders().unwrap(), 1);
 }
+
+/// Two programs opening the same old or new file at once both succeed: only
+/// one of them upgrades it.
+#[test]
+fn two_programs_can_upgrade_a_file_at_once() {
+    for round in 0..30 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.kata");
+        if round % 2 == 1 {
+            drop(open(&path));
+            raw(&path, "DROP TABLE rendered; PRAGMA user_version = 1;");
+        }
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let openers: Vec<_> = (0..2)
+            .map(|_| {
+                let (gate, path) = (gate.clone(), path.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    Library::open(&path, Box::new(ManualClock::new(T0))).map(drop)
+                })
+            })
+            .collect();
+        for opener in openers {
+            let opened = opener.join().unwrap();
+            assert!(opened.is_ok(), "round {round}: {opened:?}");
+        }
+    }
+}
+
+/// The cache is derived data: a damaged row renders afresh instead of making
+/// the card unreadable.
+#[test]
+fn a_damaged_render_falls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "*x*")).unwrap();
+    raw(&path, "UPDATE rendered SET choices = 'not json', unhideable = '{';");
+    assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>x</em></p>\n");
+    assert!(lib.next_prompt(Scope::All).unwrap().is_some());
+}
+
+/// A render from a newer renderer is left alone by an older build: it reads
+/// those cards on the fly rather than storing older HTML over them.
+#[test]
+fn a_newer_render_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    lib.add_card(deck, card(CardKind::Basic, "x")).unwrap();
+    raw(&path, &format!("UPDATE rendered SET version = {}, front = 'newer';", kata_render::RENDER_VERSION + 1));
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert_eq!(lib.rerender(10).unwrap(), 0);
+    let front: String =
+        Connection::open(&path).unwrap().query_row("SELECT front FROM rendered", [], |r| r.get(0)).unwrap();
+    assert_eq!(front, "newer");
+}
