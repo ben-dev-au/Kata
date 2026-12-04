@@ -1,0 +1,13 @@
+# Planning docs, design rounds and throwaway spikes. A separate private
+# repo lives in dev/; it is never part of this repo.
+dev/
+
+# Build output
+target/
+node_modules/
+dist/
+
+# OS and editor files
+.DS_Store
+.vscode/
+.idea/
