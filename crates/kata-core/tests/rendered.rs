@@ -364,3 +364,33 @@ fn a_catch_up_ends_past_cards_that_wont_render() {
     }
     assert_eq!(lib.stale_renders().unwrap(), 64);
 }
+
+/// Cards that go stale behind the bookmark still render, even when the
+/// batch before stored nothing (found by review: the pass ended there).
+#[test]
+fn a_rebuild_after_a_fruitless_batch_still_renders_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..200).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    let last = format!("X'{}'", ids[199].as_uuid().simple());
+    raw(
+        &path,
+        &format!(
+            "UPDATE cards SET kind = 'future' WHERE id = {last}; DELETE FROM rendered WHERE card = {last};"
+        ),
+    );
+    assert_eq!(lib.rerender(64).unwrap(), 1, "looks at the card it can't render");
+    // The rebuild replays the events, so every card is renderable again.
+    lib.rebuild_projection().unwrap();
+    let mut calls = 0;
+    while lib.rerender(64).unwrap() > 0 {
+        calls += 1;
+        assert!(calls < 20, "the catch-up never ends");
+    }
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}

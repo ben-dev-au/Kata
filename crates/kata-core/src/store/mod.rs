@@ -56,8 +56,9 @@ pub struct Library {
     /// previous batch took. In memory only, so a new session starts again
     /// from the first card.
     render_from: Option<uuid::Uuid>,
-    /// Whether the current pass of idle rendering has stored anything.
-    render_progressed: bool,
+    /// Cards the current pass of idle rendering looked at but couldn't
+    /// store (they won't decode, or another program changed them).
+    render_skipped: u32,
 }
 
 impl Library {
@@ -98,7 +99,7 @@ impl Library {
             scheduler: Scheduler::new(DEFAULT_RETENTION)?,
             renderer: kata_render::Renderer::new(),
             render_from: None,
-            render_progressed: false,
+            render_skipped: 0,
         })
     }
 
@@ -436,18 +437,21 @@ impl Library {
         // once, to catch any card that went stale behind the batches.
         let mut ids = render::stale_ids(&self.conn, self.render_from, limit)?;
         if ids.is_empty() && self.render_from.take().is_some() {
-            // End of a pass. Another pass is worth it only if this one
-            // stored something: a card it couldn't store won't store now.
-            if !std::mem::take(&mut self.render_progressed) {
+            // End of a pass, which ran from the first card. Start another
+            // only if more cards are stale than it had to skip: the rest
+            // went stale behind it (an edit, a rebuild, another program).
+            // Cards it skipped would only be skipped again.
+            let skipped = std::mem::take(&mut self.render_skipped);
+            if render::stale_count(&self.conn)? <= skipped {
                 return Ok(0);
             }
             ids = render::stale_ids(&self.conn, None, limit)?;
         }
         self.render_from = ids.last().copied();
-        if render::fill(&mut self.conn, &self.renderer, ids.iter().copied())? > 0 {
-            self.render_progressed = true;
-        }
-        Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
+        let looked = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        let stored = render::fill(&mut self.conn, &self.renderer, ids)?;
+        self.render_skipped += looked - stored;
+        Ok(looked)
     }
 
     // ---------- internals ----------
