@@ -118,8 +118,9 @@ fn a_half_written_file_is_skipped_then_applied() {
     a.add(2);
     a.round();
     sim.step();
+    // Waited on: it may yet come whole.
     let first = b.round();
-    assert!(first.skipped > 0 && first.applied == 0, "{first:?}");
+    assert!(first.waiting > 0 && first.applied == 0, "{first:?}");
     sim.step();
     assert!(b.round().applied > 0);
     same(&a, &b);
@@ -323,4 +324,181 @@ fn rough_folders_converge() {
         same(x, y);
         same(y, z);
     }
+}
+
+/// Damage `path` everywhere without changing its length.
+fn spoil(sim: &Sim, device: &Device, path: &str) {
+    let mut bytes = device.sync.folder().read(path, u64::MAX).unwrap();
+    let at = bytes.len() - 2;
+    bytes[at] = b'#';
+    sim.damage(path, &bytes);
+}
+
+/// A file damaged without changing its length still reaches every device:
+/// a device that can't use it asks, and one holding its events answers.
+#[test]
+fn a_file_damaged_at_its_length_is_published_again() {
+    let sim = Sim::new(11, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(3);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &path);
+    let mut c = Device::new(&sim);
+    settle(&sim, &mut [&mut a, &mut b, &mut c]);
+    same(&a, &c);
+}
+
+/// Junk under a writer's own folder, claiming events the writer hasn't
+/// made yet, never keeps them from other devices.
+#[test]
+fn junk_claiming_a_writer_s_events_never_hides_them() {
+    let sim = Sim::new(12, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    sim.put(&format!("log/{}/1-1000-32000.jsonl", a.lib.device()), &vec![b'x'; 32_000]);
+    a.add(5);
+    settle(&sim, &mut [&mut a, &mut b]);
+    same(&a, &b);
+    a.add(1);
+    settle(&sim, &mut [&mut a, &mut b]);
+    same(&a, &b);
+}
+
+/// A file that never downloads on one device still reaches it.
+#[test]
+fn a_file_that_never_downloads_is_published_again() {
+    let sim = Sim::new(13, Faults { placeholder: 1.0, ..Faults::NONE });
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    a.round();
+    for path in sim.paths() {
+        if path.starts_with("log/") {
+            sim.stick(&path);
+        }
+    }
+    for _ in 0..60 {
+        a.round();
+        b.round();
+        sim.step();
+    }
+    same(&a, &b);
+}
+
+/// A writer folder whose name a file system that ignores case shows in
+/// capitals still counts.
+#[test]
+fn a_writer_folder_named_in_capitals_still_counts() {
+    let sim = Sim::new(14, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    a.round();
+    for path in sim.paths() {
+        let Some((dir, file)) = path.strip_prefix("log/").and_then(|rest| rest.split_once('/')) else {
+            continue;
+        };
+        let bytes = a.sync.folder().read(&path, u64::MAX).unwrap();
+        a.sync.folder().remove(&path).unwrap();
+        sim.put(&format!("log/{}/{file}", dir.to_uppercase()), &bytes);
+    }
+    for _ in 0..5 {
+        sim.step();
+        b.round();
+    }
+    same(&a, &b);
+}
+
+/// A file where a folder belongs never stops a round.
+#[test]
+fn a_file_where_a_folder_belongs_never_stops_a_round() {
+    let sim = Sim::new(15, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(1);
+    sim.fail(&format!("log/{}", a.lib.device()), ErrorKind::NotADirectory);
+    let report = a.sync.sync(&mut a.lib).unwrap();
+    assert!(report.skipped > 0, "{report:?}");
+}
+
+/// A `format.json` the listing misses but the name is taken (a look-alike
+/// on a file system that ignores case) is reported, not silently waited on.
+#[test]
+fn a_format_file_kata_can_t_see_is_reported() {
+    let sim = Sim::new(16, Faults::NONE);
+    sim.fail("format.json", ErrorKind::AlreadyExists);
+    let mut a = Device::new(&sim);
+    a.add(1);
+    let outcome = (0..5).find_map(|_| a.sync.sync(&mut a.lib).err());
+    assert!(matches!(&outcome, Some(SyncError::Damaged(p)) if p == "format.json"), "{outcome:?}");
+}
+
+/// A cover that arrives cut short is waited on like one not downloaded:
+/// its archive may hold anything, so nothing is published meanwhile.
+#[test]
+fn a_cover_cut_short_holds_back_publishing() {
+    let sim = Sim::new(17, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let range = Range { writer: a.lib.device(), first: 1, last: events.len() as u64 };
+    let (archive, cover) = format::encode_archive(uuid::Uuid::new_v4(), vec![range], &events);
+    let cover_bytes = format::encode_cover(&cover);
+    sim.put(&format::archive_path(cover.id), &archive);
+    sim.put(&format::cover_path(cover.id), &cover_bytes[..cover_bytes.len() / 2]);
+    for path in sim.paths() {
+        if path.starts_with("log/") {
+            a.sync.folder().remove(&path).unwrap();
+        }
+    }
+    sim.step();
+    let report = b.round();
+    assert_eq!(report.published, 0, "{report:?}");
+}
+
+/// A transport given another library reads the folder again for it.
+#[test]
+fn a_transport_given_another_library_starts_afresh() {
+    let sim = Sim::new(18, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    settle(&sim, &mut [&mut a, &mut b]);
+    b.lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    settle(&sim, &mut [&mut a, &mut b]);
+    same(&a, &b);
+}
+
+/// A device that can't read `format.json` still takes in files that arrive
+/// late, though it reports the damage.
+#[test]
+fn a_damaged_format_file_still_lets_a_device_catch_up() {
+    let sim = Sim::new(19, Faults { placeholder: 1.0, ..Faults::NONE });
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    a.round();
+    sim.step();
+    sim.damage("format.json", b"{");
+    for _ in 0..3 {
+        let _ = b.sync.sync(&mut b.lib);
+    }
+    for _ in 0..6 {
+        sim.step();
+        let _ = b.sync.sync(&mut b.lib);
+    }
+    same(&a, &b);
+}
+
+/// Only the writer answers a request at once; other devices holding the
+/// events wait, so one damaged file costs one new archive.
+#[test]
+fn the_writer_answers_a_request_first() {
+    let sim = Sim::new(20, Faults::NONE);
+    let (mut a, mut b, mut c) = (Device::new(&sim), Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    settle(&sim, &mut [&mut a, &mut b, &mut c]);
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &path);
+    let mut d = Device::new(&sim);
+    settle(&sim, &mut [&mut a, &mut b, &mut c, &mut d]);
+    same(&a, &d);
+    let covers = sim.paths().into_iter().filter(|p| p.ends_with(".cover.json")).count();
+    assert_eq!(covers, 1);
 }

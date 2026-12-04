@@ -102,12 +102,41 @@ pub fn cover_path(id: Uuid) -> String {
     format!("archive/{id}.cover.json")
 }
 
-/// The writer a `log/` folder name stands for: a lowercase hyphenated id,
-/// exactly as Kata writes it.
+/// The device a `log/` or `wanted/` folder name stands for: a hyphenated
+/// id as Kata writes it, in any case, since a file system that ignores case
+/// keeps whichever case first made the folder.
 #[must_use]
 pub fn parse_writer(dir: &str) -> Option<DeviceId> {
     let id = Uuid::try_parse(dir).ok()?;
-    (id.hyphenated().to_string() == dir).then(|| DeviceId::from_uuid(id))
+    id.hyphenated().to_string().eq_ignore_ascii_case(dir).then(|| DeviceId::from_uuid(id))
+}
+
+/// `wanted/<requester>/<writer>-<first>-<last>.json`: a request from a device
+/// lacking those events of `writer` that some file claims but it can't use.
+#[must_use]
+pub fn wanted_path(requester: DeviceId, range: &Range) -> String {
+    format!("wanted/{requester}/{}-{}-{}.json", range.writer, range.first, range.last)
+}
+
+/// What a request file holds. Its name says everything; the line only makes
+/// it a valid file of this format.
+#[must_use]
+pub fn encode_wanted() -> Vec<u8> {
+    format!("{{\"kind\":\"wanted\",\"kata_sync\":{FORMAT}}}\n").into_bytes()
+}
+
+/// The range a request file in `wanted/<requester>/` asks for, from its name.
+#[must_use]
+pub fn parse_wanted_name(file: &str) -> Option<Range> {
+    let stem = file.strip_suffix(".json")?;
+    let (writer, numbers) = stem.split_at_checked(36)?;
+    let id = Uuid::try_parse(writer).ok()?;
+    if id.hyphenated().to_string() != writer {
+        return None;
+    }
+    let (first, last) = numbers.strip_prefix('-')?.split_once('-')?;
+    let range = Range { writer: DeviceId::from_uuid(id), first: number(first)?, last: number(last)? };
+    range.is_valid().then_some(range)
 }
 
 /// The range a segment file in `log/<writer_dir>/` holds and its length,

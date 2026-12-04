@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! One sync round through a shared folder: check the format, see what the
+//! folder holds, take in what the library lacks, publish what the folder
+//! lacks, ask for events no usable file holds, answer other devices'
+//! requests, and keep the day's backup.
+
+mod coverage;
+mod requests;
+mod survey;
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, ErrorKind};
+
+use kata_core::CoreError;
+use kata_core::clock::WallClock;
+use kata_core::event::Event;
+use kata_core::ids::DeviceId;
+use kata_core::store::Library;
+use kata_core::version_vector::VersionVector;
+
+use crate::backup;
+use crate::folder::Folder;
+use crate::format::{self, FormatError, MAX_FILE, Range};
+use coverage::Coverage;
+use survey::{CoverState, Fetched, Found, Survey};
+
+/// The most events applied in one transaction, so a big archive never holds
+/// the library's write lock for long.
+const APPLY_CHUNK: usize = 10_000;
+
+/// Roughly the most bytes in one published segment, well under `MAX_FILE`.
+const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Rounds in a row before giving up on waiting: for a needed file that is
+/// cut short, damaged or refused (then its events are asked for); for a
+/// cover that can't be read (then publishing goes ahead without it); for a
+/// request the events' writer hasn't answered (then any device holding
+/// them does); and for a damaged `format.json` (then it is reported).
+const PATIENCE: u32 = 3;
+
+/// Rounds in a row a needed file or a cover may stay undownloaded before
+/// giving up on waiting. Big files take a while.
+const DOWNLOAD_PATIENCE: u32 = 20;
+
+/// A way to keep a library in step with other devices.
+pub trait Transport {
+    /// Run one sync round.
+    ///
+    /// # Errors
+    /// `NewerFormat` when a newer Kata wrote the folder (nothing changes);
+    /// `Damaged` when `format.json` stays unreadable (files are still taken
+    /// in, but nothing is written); folder or database errors.
+    fn sync(&mut self, library: &mut Library) -> Result<SyncReport, SyncError>;
+}
+
+/// What one round did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SyncReport {
+    /// Events taken in from the folder for the first time.
+    pub applied: u64,
+    /// Events published to the folder.
+    pub published: u64,
+    /// Files needed but not downloaded or whole yet. The app shows quiet
+    /// progress.
+    pub waiting: u32,
+    /// Files needed but not usable (damaged, refused, or unreadable), and
+    /// files that couldn't be written.
+    pub skipped: u32,
+    /// Files removed by compaction.
+    pub compacted: u32,
+    /// Whether this round wrote today's backup.
+    pub backed_up: bool,
+}
+
+/// Why a round stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    /// A newer Kata wrote the folder, in this format version. Update to sync.
+    #[error("the sync folder was written by a newer Kata (format {0}); update Kata to keep syncing")]
+    NewerFormat(u32),
+    /// A file sync can't do without stayed unreadable.
+    #[error("the sync folder's {0} is damaged; delete it and Kata will write it again")]
+    Damaged(String),
+    #[error("sync folder error: {0}")]
+    Folder(#[from] io::Error),
+    #[error(transparent)]
+    Core(#[from] CoreError),
+}
+
+/// What a transport remembers between rounds about one library's folder.
+#[derive(Default)]
+struct Memory {
+    /// Files taken in, by path. A file never changes under its name, so
+    /// none is read twice, even past a gap in the events.
+    taken: HashSet<String>,
+    /// Whole files that wouldn't decode or apply, by path and length, so
+    /// they aren't read every round.
+    unusable: HashSet<(String, u64)>,
+    /// Covers read, by path: the length read, and what it gave.
+    covers: HashMap<String, (u64, CoverState)>,
+    /// Other devices' requests answered, by path.
+    answered: HashSet<String>,
+    /// How many rounds in a row each path has been struck.
+    strikes: HashMap<String, u32>,
+}
+
+/// Sync through a folder a cloud provider keeps in step.
+pub struct FolderTransport<F: Folder> {
+    folder: F,
+    /// The device's own clock, which dates the daily backup.
+    wall: Box<dyn WallClock>,
+    /// The library `memory` is about. Another library starts it afresh.
+    library: Option<DeviceId>,
+    memory: Memory,
+}
+
+/// What taking in one file gave.
+enum Taken {
+    Applied,
+    Waiting,
+    Gone,
+    Unusable,
+}
+
+impl<F: Folder> FolderTransport<F> {
+    #[must_use]
+    pub fn new(folder: F, wall: Box<dyn WallClock>) -> Self {
+        Self { folder, wall, library: None, memory: Memory::default() }
+    }
+
+    /// The folder this transport syncs through.
+    pub fn folder(&self) -> &F {
+        &self.folder
+    }
+
+    /// Check `format.json`, writing it into a new folder. `false` while it
+    /// can't be read yet: the round may read, but must not write.
+    fn check_format(&self, report: &mut SyncReport, round: &mut Strikes) -> Result<bool, SyncError> {
+        let top = self.folder.list("")?;
+        let Some(listed) = top.iter().find(|l| l.name == "format.json") else {
+            return match self.folder.create("format.json", &format::encode_format()) {
+                Ok(()) => Ok(true),
+                // Taken by something the listing doesn't show: a file
+                // arriving meanwhile, a look-alike name on a file system
+                // that ignores case, or a link. Damaged if it stays so.
+                Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::InvalidInput) => {
+                    self.format_unusable(report, round)
+                }
+                Err(e) => Err(e.into()),
+            };
+        };
+        if !listed.ready {
+            self.folder.request("format.json")?;
+            report.waiting += 1;
+            return Ok(false);
+        }
+        let decoded = match self.folder.read("format.json", 4096) {
+            Ok(bytes) => format::decode_format(&bytes),
+            Err(e) if is_passing(&e) || e.kind() == ErrorKind::NotFound => {
+                report.waiting += 1;
+                return Ok(false);
+            }
+            Err(e) => Err(FormatError::Invalid(e.to_string())),
+        };
+        match decoded {
+            Ok(_) => Ok(true),
+            Err(FormatError::Newer(v)) => Err(SyncError::NewerFormat(v)),
+            Err(FormatError::Invalid(_)) => self.format_unusable(report, round),
+        }
+    }
+
+    /// Count a round `format.json` couldn't be used: perhaps still arriving,
+    /// damaged once it stays this way.
+    fn format_unusable(&self, report: &mut SyncReport, round: &mut Strikes) -> Result<bool, SyncError> {
+        if round.strike(&self.memory.strikes, "format.json") >= PATIENCE {
+            return Err(SyncError::Damaged("format.json".into()));
+        }
+        report.skipped += 1;
+        Ok(false)
+    }
+
+    /// Take in every file holding events the library lacks: archives first
+    /// (they hold the most), then segments in order, so each file usually
+    /// extends what came before and later files covered by it are passed
+    /// over unread. Return what the library then holds, and the ranges of
+    /// files it still can't use after waiting, to ask for.
+    fn pull(
+        &mut self,
+        library: &mut Library,
+        found: &[Found],
+        report: &mut SyncReport,
+        round: &mut Strikes,
+    ) -> Result<(VersionVector, Vec<Range>), SyncError> {
+        let mut known = library.version_vector()?;
+        let mut order: Vec<&Found> = found.iter().collect();
+        order.sort_by_key(|f| (f.cover.is_none(), f.ranges.first().map(|r| (r.writer, r.first))));
+        let mut wants = Vec::new();
+        for file in order {
+            if self.memory.taken.contains(&file.path)
+                || file.ranges.iter().all(|r| r.last <= known.get(r.writer))
+            {
+                continue;
+            }
+            let patience = match self.take(library, file, report)? {
+                Taken::Applied => {
+                    self.memory.taken.insert(file.path.clone());
+                    for range in &file.ranges {
+                        if range.first <= known.get(range.writer) + 1 && range.last > known.get(range.writer)
+                        {
+                            known.set(range.writer, range.last);
+                        }
+                    }
+                    continue;
+                }
+                Taken::Gone => continue,
+                Taken::Waiting => DOWNLOAD_PATIENCE,
+                Taken::Unusable => PATIENCE,
+            };
+            // Waited on while it may still come right; then its events are
+            // asked for, and it counts as skipped.
+            let strikes = round.strike(&self.memory.strikes, &file.path);
+            if strikes < patience {
+                report.waiting += u32::from(patience == PATIENCE);
+            } else {
+                report.skipped += u32::from(patience == PATIENCE);
+                wants.extend(
+                    file.ranges
+                        .iter()
+                        .filter(|r| r.last > known.get(r.writer))
+                        .map(|r| Range { first: r.first.max(known.get(r.writer) + 1), ..*r }),
+                );
+            }
+        }
+        Ok((known, wants))
+    }
+
+    /// Read, check and apply one file. The caller counts a file it can't use.
+    fn take(
+        &mut self,
+        library: &mut Library,
+        file: &Found,
+        report: &mut SyncReport,
+    ) -> Result<Taken, SyncError> {
+        let seen = (file.path.clone(), file.len);
+        // Shorter than promised (still arriving, or damaged), or known bad.
+        if file.listed.len != file.len || self.memory.unusable.contains(&seen) {
+            return Ok(Taken::Unusable);
+        }
+        let bytes = match self.fetch(&file.path, &file.listed, report) {
+            Fetched::Bytes(bytes) => bytes,
+            Fetched::Waiting => return Ok(Taken::Waiting),
+            Fetched::Gone => return Ok(Taken::Gone),
+            Fetched::Unusable => return Ok(Taken::Unusable),
+        };
+        let decoded = match &file.cover {
+            Some(cover) => format::decode_archive(cover, &bytes),
+            None if bytes.len() as u64 == file.len => format::decode_segment(&file.ranges[0], &bytes),
+            None => Err(FormatError::Invalid("not the length its name says".into())),
+        };
+        // A file from a newer Kata in a folder of this format is passed
+        // over like any other this Kata can't use.
+        if let Ok(events) = decoded
+            && apply(library, &events, report)?
+        {
+            return Ok(Taken::Applied);
+        }
+        if bytes.len() as u64 == file.len {
+            // Whole, yet unusable: reading it again won't help.
+            self.memory.unusable.insert(seen);
+        }
+        Ok(Taken::Unusable)
+    }
+
+    /// Publish every event the library holds and the folder lacks, as
+    /// segments of consecutive events of one writer. Every file listed
+    /// counts as holding its events: a device that can't use one asks.
+    fn push(&self, library: &Library, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
+        if survey.cover_pending {
+            return Ok(());
+        }
+        let coverage = Coverage::of(survey.found.iter());
+        let mut runs = Runs::default();
+        for event in library.events_since(&coverage.unbroken())? {
+            if !coverage.covers(event.id.device, event.id.seq) {
+                runs.push(event);
+            }
+        }
+        for run in runs.finish() {
+            self.publish(&run, report)?;
+        }
+        Ok(())
+    }
+
+    /// Write one segment of consecutive events of one writer. If its name
+    /// is taken by anything but this very segment (a damaged copy, or a
+    /// look-alike name on a file system that ignores case), write the
+    /// events as an archive instead, under a fresh name.
+    fn publish(&self, run: &[Event], report: &mut SyncReport) -> Result<(), SyncError> {
+        let (Some(first), Some(last)) = (run.first(), run.last()) else { return Ok(()) };
+        let range = Range { writer: first.id.device, first: first.id.seq, last: last.id.seq };
+        let bytes = format::encode_segment(&range, run);
+        let len = bytes.len() as u64;
+        if len > MAX_FILE {
+            // One event too big for any file; it can't sync.
+            report.skipped += 1;
+            return Ok(());
+        }
+        let path = format::segment_path(&range, len);
+        match self.folder.create(&path, &bytes) {
+            Ok(()) => {
+                report.published += run.len() as u64;
+                Ok(())
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+                let there = match self.folder.list(dir) {
+                    Ok(listed) => listed.into_iter().any(|l| l.name == name && l.len == len),
+                    Err(e) => return failed(e, report),
+                };
+                // Another device published the same events under the same name.
+                if there {
+                    return Ok(());
+                }
+                self.publish_archive(run, report)
+            }
+            Err(e) => failed(e, report),
+        }
+    }
+}
+
+impl<F: Folder> Transport for FolderTransport<F> {
+    fn sync(&mut self, library: &mut Library) -> Result<SyncReport, SyncError> {
+        let me = library.device();
+        if self.library != Some(me) {
+            self.memory = Memory::default();
+            self.library = Some(me);
+        }
+        let mut report = SyncReport::default();
+        let mut round = Strikes::default();
+        // Reading is safe before the format is known (each file names its
+        // own version), so a new device asks for every file at once, and
+        // one whose `format.json` is damaged still takes files in.
+        let (may_write, damaged) = match self.check_format(&mut report, &mut round) {
+            Ok(may_write) => (may_write, None),
+            Err(SyncError::Damaged(path)) => (false, Some(path)),
+            Err(e) => return Err(e),
+        };
+        let survey = self.survey(me, &mut report, &mut round);
+        let (known, wants) = self.pull(library, &survey.found, &mut report, &mut round)?;
+        if may_write {
+            self.push(library, &survey, &mut report)?;
+            self.ask(me, &known, &wants, &survey.own, &mut report)?;
+            self.answer(library, &survey.requests, &mut report)?;
+            // A backup that can't be made (a junk entry where `backups/`
+            // goes, say) is skipped: it never stops sync.
+            match backup::back_up(&self.folder, library, self.wall.now_ms()) {
+                Ok(done) => report.backed_up = done.wrote,
+                Err(_) => report.skipped += 1,
+            }
+        }
+        // A path not struck this round starts again from nothing.
+        self.memory.strikes = round.0;
+        match damaged {
+            Some(path) => Err(SyncError::Damaged(path)),
+            None => Ok(report),
+        }
+    }
+}
+
+/// The strikes counted this round.
+#[derive(Default)]
+struct Strikes(HashMap<String, u32>);
+
+impl Strikes {
+    /// Count a strike against `path` this round, after `before`'s, and
+    /// return the count. A path is struck at most once a round.
+    fn strike(&mut self, before: &HashMap<String, u32>, path: &str) -> u32 {
+        if let Some(&count) = self.0.get(path) {
+            return count;
+        }
+        let count = before.get(path).copied().unwrap_or(0) + 1;
+        self.0.insert(path.to_owned(), count);
+        count
+    }
+}
+
+/// Events split into runs of consecutive events of one writer, each about
+/// `SEGMENT_BYTES` at most.
+#[derive(Default)]
+struct Runs {
+    runs: Vec<Vec<Event>>,
+    size: usize,
+}
+
+impl Runs {
+    fn push(&mut self, event: Event) {
+        let line = serde_json::to_vec(&event).map_or(0, |l| l.len() + 1);
+        let follows = self
+            .runs
+            .last()
+            .and_then(|run| run.last())
+            .is_some_and(|last| last.id.device == event.id.device && last.id.seq + 1 == event.id.seq);
+        match self.runs.last_mut() {
+            Some(run) if follows && self.size + line <= SEGMENT_BYTES => run.push(event),
+            _ => {
+                self.runs.push(vec![event]);
+                self.size = 0;
+            }
+        }
+        self.size += line;
+    }
+
+    fn finish(self) -> Vec<Vec<Event>> {
+        self.runs
+    }
+}
+
+/// A file that couldn't be written. Only a full folder stops the round; any
+/// other failure (a file where a folder belongs, a name refused) is this
+/// file's alone, and skipped.
+fn failed(e: io::Error, report: &mut SyncReport) -> Result<(), SyncError> {
+    if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
+        return Err(e.into());
+    }
+    report.skipped += 1;
+    Ok(())
+}
+
+/// Apply a file's events in chunks. `false` if the core refused them; the
+/// chunks before stay applied, since events never change.
+fn apply(library: &mut Library, events: &[Event], report: &mut SyncReport) -> Result<bool, SyncError> {
+    for chunk in events.chunks(APPLY_CHUNK) {
+        match library.apply_remote(chunk) {
+            Ok(done) => report.applied += done.applied as u64,
+            Err(CoreError::InvalidInput(_)) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(true)
+}
+
+/// A file that may become readable soon: a placeholder read too early.
+fn is_passing(e: &io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut)
+}
