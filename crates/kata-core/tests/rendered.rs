@@ -463,3 +463,34 @@ fn a_skipped_card_edited_since_is_rendered_in_the_same_pass() {
     }
     assert_eq!(lib.stale_renders().unwrap(), 0);
 }
+
+/// A small edit to a card that still won't decode keeps it skipped, so the
+/// pass doesn't start again just to look at it (found by review).
+#[test]
+fn a_skipped_card_edited_but_still_undecodable_stays_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..200).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    let mut other = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    send(&lib, &mut other);
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    let bad = format!("X'{}'", ids[10].as_uuid().simple());
+    raw(&path, &format!("UPDATE cards SET choices = 'not a list' WHERE id = {bad}; DELETE FROM rendered;"));
+    // The pass's first batch skips the card; then a small edit reaches it.
+    assert_eq!(lib.rerender(64).unwrap(), 64);
+    other.edit_card(ids[10], vec![CardField::Front("edited".into())]).unwrap();
+    send(&other, &mut lib);
+    let mut looked = 0;
+    loop {
+        let n = lib.rerender(64).unwrap();
+        if n == 0 {
+            break;
+        }
+        looked += n;
+    }
+    assert_eq!(looked, 136, "the pass looked at the card again");
+}

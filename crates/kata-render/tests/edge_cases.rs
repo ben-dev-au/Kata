@@ -198,7 +198,13 @@ fn heavy_raw_html_shows_as_text() {
 #[test]
 fn deep_raw_html_before_many_tags_or_blocks_is_fast() {
     let r = Renderer::new();
+    // The parser compares each new formatting tag with all formatting open.
+    let mut formatting = String::new();
+    for i in 0..20_000 {
+        let _ = write!(formatting, "<b x={i}>");
+    }
     for text in [
+        formatting,
         "<span>".repeat(5000) + &"</x>".repeat(100_000),
         "<div>".repeat(5000) + &"x\n\n".repeat(80_000),
         "<blockquote>".repeat(5000) + &"\n- x".repeat(80_000),
@@ -221,10 +227,71 @@ fn long_ordinary_raw_html_stays_html() {
         // Paragraphs and list items left open close at the next one.
         "<p>x".repeat(20_000),
         "<ul>".to_string() + &"<li>x".repeat(20_000) + "</ul>",
+        // Formatting nested deep but closed (found by review: shown as text).
+        "<div><p>Some <a href=\"x\"><b><i><code>code</code></i></b></a> text and <em><strong>bold</strong></em></p></div>\n"
+            .repeat(8000),
+        // Sloppy but common: the parser keeps three like formatting
+        // elements at most, and a table cell closes what it holds.
+        "<p><font color=\"red\">word</p>\n".repeat(400),
+        "<table>".to_string() + &"<tr><td><b>x</td><td>y</td></tr>".repeat(300) + "</table>",
+        // Tags in a comment, void and self-closed elements, custom names.
+        "<!-- ".to_string() + &"<b>".repeat(600) + " -->\n\n" + &"x\n\n".repeat(300),
+        "<image src=a.png>".repeat(8000),
+        "<svg>".to_string() + &"<path d=\"M0\"/>".repeat(20_000) + "</svg>",
+        "<a-b>x</a-b>".repeat(20_000),
     ] {
         let html = r.render(&text, false);
         assert!(!html.contains("&lt;"), "shown as text: {}", &html[..200.min(html.len())]);
     }
+}
+
+/// The parser's real rules decide how heavy raw HTML is, not tag names
+/// alone: it ignores an end tag whose name doesn't match (`</x-b>` for
+/// `<x-a>`), or one with an `object` or a table cell open above it, and
+/// reopens formatting left open in every block (found by review: up to 18
+/// seconds).
+#[test]
+fn end_tags_the_parser_ignores_are_fast() {
+    let mut reopened = "<p>".to_string();
+    for i in 0..2000 {
+        let _ = write!(reopened, "<b x={i}><object></b></object>");
+    }
+    reopened += &("</p>".to_string() + &"<div>x</div>".repeat(2000));
+    for text in [
+        "<x-a></x-b>".repeat(50_000),
+        "<span><object></span></object>".repeat(20_000) + &"</x>".repeat(20_000),
+        reopened,
+    ] {
+        timed(&text);
+    }
+}
+
+/// Inline tags in a table go before the table, and the sanitiser's tree
+/// searches for the table's place each time.
+#[test]
+fn many_tags_moved_before_a_table_are_fast() {
+    timed(&("<table>".to_string() + &"<i></i>".repeat(100_000)));
+}
+
+/// The parser joins text across tags it ignores into one text, which the
+/// sanitiser's writer is slow on when it is full of `&` (found by review:
+/// 3.4 seconds).
+#[test]
+fn text_the_parser_joins_is_fast() {
+    for text in ["&</q>".repeat(400_000), "\u{a9}</q>".repeat(200_000), "&nbsp;</q>".repeat(150_000)] {
+        timed(&text);
+    }
+}
+
+/// A long code block and long prose full of quotes stay formatted: a quote
+/// costs the writer nothing in text (found by review: shown as text).
+#[test]
+fn long_code_and_quoted_prose_stay_formatted() {
+    let r = Renderer::new();
+    let code = "```\n".to_string() + &"{\"key\": \"value\", \"n\": 1},\n".repeat(4500) + "```\n";
+    assert!(r.render(&code, false).starts_with("<pre"), "code shown as text");
+    let prose = "He said \"yes\" and \"no\" then \"maybe\". ".repeat(2500);
+    assert!(r.render(&prose, false).starts_with("<p>He said \"yes\""), "prose shown as text");
 }
 
 /// The sanitiser's writer searches the rest of a text or attribute for the

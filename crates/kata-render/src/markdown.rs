@@ -11,7 +11,6 @@ use comrak::{Arena, Options};
 use crate::cloze;
 use crate::highlight::Highlighter;
 use crate::math;
-use crate::raw_html;
 
 /// GitHub-style Markdown. Every `CommonMark` emphasis style keeps its standard
 /// meaning, so `underline` stays off (it would turn `__x__` into underline).
@@ -86,7 +85,6 @@ fn finish<'a>(
         drop_breaks(root);
     }
     flatten_deep_quotes(root);
-    raw_html::escape_if_heavy(arena, root);
     math::mark(root);
     link_www_after_markers(arena, root, options, source);
     end_autolinks_at_markers(arena, root);
@@ -153,13 +151,13 @@ fn line_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-/// The byte offset of a position comrak gives.
+/// Find the byte offset of a position comrak gives.
 fn offset(at: LineColumn, starts: &[usize]) -> Option<usize> {
     let line = starts.get(at.line.checked_sub(1)?)?;
     Some(line + at.column.checked_sub(1)?)
 }
 
-/// The source a node was parsed from, if its position fits the source.
+/// Find the source a node was parsed from, if its position fits the source.
 fn source_of<'s>(node: &AstNode<'_>, source: &'s str, starts: &[usize]) -> Option<&'s str> {
     let at = node.data().sourcepos;
     let start = offset(at.start, starts)?;

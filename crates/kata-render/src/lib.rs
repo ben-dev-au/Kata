@@ -11,7 +11,7 @@ mod highlight;
 mod html;
 mod markdown;
 mod math;
-mod raw_html;
+mod probe;
 mod sanitise;
 mod segment;
 
@@ -22,6 +22,7 @@ use std::num::NonZeroU16;
 
 use comrak::Options;
 use highlight::Highlighter;
+use probe::Verdict;
 use sanitise::Sanitiser;
 
 /// Goes up by one whenever the HTML for any input changes, so stored
@@ -31,6 +32,8 @@ pub const RENDER_VERSION: u32 = 2;
 /// Renders card fields. Build one and reuse it: setting up is the costly part.
 pub struct Renderer {
     markdown: Options<'static>,
+    /// The same, showing raw HTML as text.
+    escaped: Options<'static>,
     sanitiser: Sanitiser,
 }
 
@@ -43,7 +46,10 @@ impl Default for Renderer {
 impl Renderer {
     #[must_use]
     pub fn new() -> Self {
-        Self { markdown: markdown::options(), sanitiser: Sanitiser::new() }
+        let markdown = markdown::options();
+        let mut escaped = markdown.clone();
+        escaped.render.escape = true;
+        Self { markdown, escaped, sanitiser: Sanitiser::new() }
     }
 
     /// Start rendering one card. Render all its fields through the result,
@@ -102,11 +108,20 @@ impl CardRenderer<'_> {
     /// Render one field and report the clozes it couldn't hide.
     #[must_use]
     pub fn render_field(&self, markdown: &str, clozes: bool) -> Rendered {
-        let Renderer { markdown: options, sanitiser } = self.renderer;
+        let Renderer { markdown: options, escaped, sanitiser } = self.renderer;
         let to_html = |text: &str| {
-            let html = markdown::to_html(text, options, &self.highlighter);
-            if sanitise::slow_to_write(&html) {
-                return sanitise::plain(text);
+            let mut html = markdown::to_html(text, options, &self.highlighter);
+            match probe::judge(&html) {
+                Verdict::Light => {}
+                // Raw HTML is the cause: show it as text, keeping the Markdown.
+                Verdict::SlowToParse => {
+                    html = markdown::to_html(text, escaped, &self.highlighter);
+                    if probe::judge(&html) != Verdict::Light {
+                        return sanitise::plain(text);
+                    }
+                }
+                // Text full of `&`: shown as text, it would be the same.
+                Verdict::SlowToWrite => return sanitise::plain(text),
             }
             let html = sanitiser.clean(&html);
             if is_bloated(html.len(), text.len()) { sanitise::plain(text) } else { html }

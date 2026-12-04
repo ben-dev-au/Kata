@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 ammonia.workspace = true
 comrak.workspace = true
+# The sanitiser's own HTML parser (through ammonia), run alone to measure a
+# field's cost before sanitising it.
+html5ever.workspace = true
 syntect.workspace = true
 two-face.workspace = true
 
@@ -22,7 +25,6 @@ syntect = { workspace = true, features = ["regex-onig"] }
 two-face = { workspace = true, features = ["syntect-onig"] }
 
 [dev-dependencies]
-html5ever.workspace = true
 proptest.workspace = true
 
 [lints]
