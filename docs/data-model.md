@@ -98,6 +98,21 @@ The format version is **1**. Files that carry events record the version they wer
 
 **Readers refuse what they don't understand.** An event with an unknown field, kind or value is an error, not something to skip. That way an older Kata never silently drops data written by a newer one.
 
+## Export
+
+An export holds a whole library as plain text, and a library can be rebuilt from it alone. Kata's daily backups use the same format.
+
+- **JSON lines in UTF-8,** each line ending in a newline, the last one too.
+- **The first line is a header:** `{"kata_export":1,"events":<count>}`.
+- **Then every event,** one per line, exactly as described above, ordered by writer id and then sequence number.
+
+**Importing** makes a new library file and refuses a path that exists. It refuses the whole export, leaving no file, when:
+- the export is cut short, or holds a line that isn't an event;
+- the count differs from the header's;
+- the header is from a newer Kata.
+
+The export format version is **1**, separate from the event format version.
+
 ## Local tables
 
 The `rendered` table holds each card's fields as HTML, with the renderer version that made them. It is **local to each device**:

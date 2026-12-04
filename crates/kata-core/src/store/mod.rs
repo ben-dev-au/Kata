@@ -7,6 +7,7 @@
 
 mod apply;
 mod codec;
+mod export;
 mod queries;
 mod render;
 mod schema;
@@ -29,6 +30,7 @@ use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
+pub use self::export::EXPORT_FORMAT;
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
 use self::snapshot::SHARED_TABLES;
