@@ -109,3 +109,21 @@ Two devices can disagree: one deletes a card while the other, not yet synced, ed
 **Deleting a deck deletes its cards,** one delete event per card, so each card follows the rule on its own.
 
 **Collections only group decks.** Deleting a collection never deletes its decks; they show as not in any collection.
+
+## Merging
+
+Each device applies the events it gets from other devices. Every device that has the same events ends up with the same library, whatever order they arrived in.
+
+**Fields: the latest change wins.**
+- Each field (a card's front, a deck's name and so on) remembers the clock reading of the change that set it.
+- A change is applied only if its clock reading is later. So two devices that edit the same field at once agree on one value: the later one.
+- Clock readings never tie. They include the device, and each device's readings only go up.
+- A device's clock can be wrong. Kata's clock never goes below a reading it has already seen from another device, so a change made after syncing is always ordered after what was synced.
+
+**Reviews are only added.** Every review from every device is kept. A prompt's schedule is worked out from all of its reviews, in the order they happened.
+
+**Getting an event twice changes nothing.** An event already stored is skipped. This includes a device's own events coming back to it.
+
+**A batch of events is all or nothing.** If one event in it can't be read, none of the batch is kept, and it can be fetched again.
+
+**Version vectors.** Each device keeps, for every device it has heard from, the highest sequence number it holds with no gaps before it. Another device sends it only the events after that number. If an event goes missing in transit, the number stops before it, so it is sent again.

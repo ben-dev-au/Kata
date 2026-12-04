@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Deleting, and the rule that a later change brings an entity back.
-//! The cross-device cases live in `merge.rs`, beside `apply_remote`.
 
+mod common;
+
+use common::{device_at, exchange};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
-use kata_core::event::{EntityRef, Op};
+use kata_core::event::{CardField, EntityRef, Op};
 use kata_core::ids::DeckId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::{DeckSummary, Library};
@@ -93,4 +95,57 @@ fn deleting_what_is_not_there_is_not_found() {
 fn unknown_entities_are_not_live() {
     let lib = library();
     assert!(!lib.is_live(EntityRef::Deck(kata_core::ids::DeckId::new())).unwrap());
+}
+
+#[test]
+fn edit_after_delete_revives() {
+    let (mut mac, mac_clock) = device_at(T0);
+    let (mut phone, phone_clock) = device_at(T0);
+    let deck = mac.create_deck("D", None).unwrap();
+    let card = mac.add_card(deck, basic("Q")).unwrap();
+    exchange(&mut mac, &mut phone);
+    mac_clock.set(T0 + 10 * 60_000);
+    mac.delete(EntityRef::Card(card)).unwrap();
+    phone_clock.set(T0 + 15 * 60_000);
+    phone.edit_card(card, vec![CardField::Back("edited".into())]).unwrap();
+    exchange(&mut mac, &mut phone);
+    for lib in [&mac, &phone] {
+        assert_eq!(lib.card(card).unwrap().unwrap().back, "edited");
+    }
+}
+
+#[test]
+fn edit_before_delete_does_not_revive() {
+    let (mut mac, mac_clock) = device_at(T0);
+    let (mut phone, phone_clock) = device_at(T0);
+    let deck = mac.create_deck("D", None).unwrap();
+    let card = mac.add_card(deck, basic("Q")).unwrap();
+    exchange(&mut mac, &mut phone);
+    phone_clock.set(T0 + 10 * 60_000);
+    phone.edit_card(card, vec![CardField::Back("edited".into())]).unwrap();
+    mac_clock.set(T0 + 15 * 60_000);
+    mac.delete(EntityRef::Card(card)).unwrap();
+    exchange(&mut mac, &mut phone);
+    for lib in [&mac, &phone] {
+        assert!(!lib.is_live(EntityRef::Card(card)).unwrap());
+    }
+}
+
+#[test]
+fn card_added_elsewhere_revives_deleted_deck() {
+    let (mut mac, mac_clock) = device_at(T0);
+    let (mut phone, phone_clock) = device_at(T0);
+    let deck = mac.create_deck("D", None).unwrap();
+    let old = mac.add_card(deck, basic("old")).unwrap();
+    exchange(&mut mac, &mut phone);
+    phone_clock.set(T0 + 5 * 60_000);
+    let new = phone.add_card(deck, basic("new")).unwrap();
+    mac_clock.set(T0 + 10 * 60_000);
+    mac.delete(EntityRef::Deck(deck)).unwrap();
+    exchange(&mut mac, &mut phone);
+    for lib in [&mac, &phone] {
+        assert_eq!(deck_summary(lib, deck).map(|d| d.total), Some(1));
+        assert!(lib.is_live(EntityRef::Card(new)).unwrap());
+        assert!(!lib.is_live(EntityRef::Card(old)).unwrap());
+    }
 }

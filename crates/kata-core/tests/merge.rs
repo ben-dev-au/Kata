@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Merging events from other devices.
+
+mod common;
+
+use common::{HOUR_MS, T0, card, device_at, exchange, send};
+use kata_core::CoreError;
+use kata_core::event::{CardField, EntityRef};
+use kata_core::ids::{PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::store::{ApplyReport, Library};
+use kata_core::version_vector::VersionVector;
+
+fn all_events(lib: &Library) -> Vec<kata_core::event::Event> {
+    lib.events_since(&VersionVector::default()).unwrap()
+}
+
+#[test]
+fn two_devices_converge_after_exchange() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0 + 7);
+    let deck = a.create_deck("Shared", None).unwrap();
+    let ids = a.add_cards(deck, vec![card(CardKind::Basic, "1"), card(CardKind::Reversed, "2")]).unwrap();
+    a.review(PromptRef { card: ids[1], key: PromptKey::Back }, Grade::Hard, StudyMode::Flip, 900).unwrap();
+    let uni = b.create_collection("Uni").unwrap();
+    let other = b.create_deck("Other", Some(uni)).unwrap();
+    b.add_card(other, card(CardKind::Cloze, "{{c1::x}} {{c2::y}}")).unwrap();
+    exchange(&mut a, &mut b);
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+    assert_eq!(a.decks().unwrap().len(), 2);
+    assert_eq!(a.version_vector().unwrap(), b.version_vector().unwrap());
+}
+
+#[test]
+fn duplicate_delivery_changes_nothing() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    a.review(PromptRef { card: id, key: PromptKey::Front }, Grade::Good, StudyMode::Flip, 0).unwrap();
+    let batch = all_events(&a);
+    assert_eq!(b.apply_remote(&batch).unwrap(), ApplyReport { applied: 3, duplicates: 0 });
+    let before = b.snapshot().unwrap();
+    assert_eq!(b.apply_remote(&batch).unwrap(), ApplyReport { applied: 0, duplicates: 3 });
+    assert_eq!(b.snapshot().unwrap(), before);
+    let doubled: Vec<_> = batch.iter().chain(&batch).cloned().collect();
+    let (mut c, _) = device_at(T0);
+    assert_eq!(c.apply_remote(&doubled).unwrap(), ApplyReport { applied: 3, duplicates: 3 });
+    assert_eq!(c.snapshot().unwrap(), before);
+}
+
+#[test]
+fn own_events_echoed_back_change_nothing() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let before = a.snapshot().unwrap();
+    let echo = all_events(&a);
+    assert_eq!(a.apply_remote(&echo).unwrap(), ApplyReport { applied: 0, duplicates: 2 });
+    assert_eq!(a.snapshot().unwrap(), before);
+    let next = a.create_deck("E", None).unwrap();
+    assert!(a.is_live(EntityRef::Deck(next)).unwrap());
+    assert_eq!(all_events(&a).len(), 3);
+}
+
+#[test]
+fn out_of_order_delivery_converges() {
+    let (mut a, clock) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    clock.advance(1_000);
+    a.edit_card(id, vec![CardField::Front("Q2".into())]).unwrap();
+    let events = all_events(&a);
+    let (mut b, _) = device_at(T0);
+    for i in [2, 0, 1] {
+        b.apply_remote(&events[i..=i]).unwrap();
+        if i == 2 {
+            assert_eq!(b.card(id).unwrap(), None, "an edit alone is not a complete card");
+        }
+    }
+    assert_eq!(b.snapshot().unwrap(), a.snapshot().unwrap());
+    assert_eq!(b.card(id).unwrap().unwrap().front, "Q2");
+}
+
+#[test]
+fn version_vector_stops_at_gap() {
+    let (mut a, _) = device_at(T0);
+    for name in ["1", "2", "3"] {
+        a.create_deck(name, None).unwrap();
+    }
+    let events = all_events(&a);
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&[events[0].clone(), events[2].clone()]).unwrap();
+    let seen = b.version_vector().unwrap();
+    assert_eq!(seen.get(a.device()), 1);
+    let missing = a.events_since(&seen).unwrap();
+    assert_eq!(missing.iter().map(|e| e.id.seq).collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(b.apply_remote(&missing).unwrap(), ApplyReport { applied: 1, duplicates: 1 });
+    assert_eq!(b.version_vector().unwrap().get(a.device()), 3);
+}
+
+#[test]
+fn concurrent_edits_to_same_field_pick_higher_hlc() {
+    let (mut a, clock_a) = device_at(T0);
+    let (mut b, clock_b) = device_at(T0 - HOUR_MS);
+    let deck = a.create_deck("D", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    send(&a, &mut b);
+    clock_a.advance(60_000);
+    clock_b.advance(120_000);
+    a.edit_card(id, vec![CardField::Front("from a".into())]).unwrap();
+    b.edit_card(id, vec![CardField::Front("from b".into())]).unwrap();
+    let last =
+        |lib: &Library| all_events(lib).into_iter().filter(|e| e.id.device == lib.device()).last().unwrap();
+    let (edit_a, edit_b) = (last(&a), last(&b));
+    // B's wall clock is an hour behind, but it saw A's clock when it synced, so
+    // its edit is still ordered after A's create. A's edit is a minute later still.
+    assert!(edit_b.hlc.wall_ms == T0 && edit_a.hlc > edit_b.hlc);
+    exchange(&mut a, &mut b);
+    assert_eq!(a.card(id).unwrap().unwrap().front, "from a");
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+}
+
+#[test]
+fn rebuild_matches_incremental() {
+    let (mut a, clock) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let uni = a.create_collection("Uni").unwrap();
+    let deck = a.create_deck("D", Some(uni)).unwrap();
+    let ids = a
+        .add_cards(deck, vec![card(CardKind::Cloze, "{{c1::a}} {{c2::b}}"), card(CardKind::Basic, "gone")])
+        .unwrap();
+    a.review(PromptRef { card: ids[0], key: PromptKey::Cloze(2) }, Grade::Again, StudyMode::Typed, 0)
+        .unwrap();
+    clock.advance(1_000);
+    a.edit_card(ids[0], vec![CardField::Front("{{c1::a}}".into()), CardField::Suspended(true)]).unwrap();
+    a.delete(EntityRef::Card(ids[1])).unwrap();
+    let elsewhere = b.create_deck("B's", None).unwrap();
+    b.add_card(elsewhere, card(CardKind::Reversed, "r")).unwrap();
+    b.delete(EntityRef::Deck(elsewhere)).unwrap();
+    send(&b, &mut a);
+    a.delete(EntityRef::Collection(uni)).unwrap();
+    let before = a.snapshot().unwrap();
+    a.rebuild_projection().unwrap();
+    assert_eq!(a.snapshot().unwrap(), before);
+}
+
+#[test]
+fn failed_batch_leaves_nothing() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0 + HOUR_MS);
+    a.create_deck("D", None).unwrap();
+    b.create_deck("E", None).unwrap();
+    let mut forged = all_events(&b)[0].clone();
+    forged.id.seq = 2;
+    forged.hlc.device = a.device();
+    let before = a.snapshot().unwrap();
+    let batch = vec![all_events(&b)[0].clone(), forged];
+    assert!(matches!(a.apply_remote(&batch), Err(CoreError::InvalidInput(_))));
+    assert_eq!(a.snapshot().unwrap(), before);
+    assert_eq!(a.version_vector().unwrap().get(b.device()), 0);
+    // The rejected batch moved nothing, including the clock: the next local
+    // event is still timed by this device's own wall clock.
+    a.create_deck("F", None).unwrap();
+    assert_eq!(all_events(&a).last().unwrap().hlc.wall_ms, T0);
+}

@@ -9,6 +9,7 @@ mod apply;
 mod codec;
 mod queries;
 mod schema;
+mod snapshot;
 
 use std::path::Path;
 
@@ -25,6 +26,17 @@ use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
+use self::snapshot::SHARED_TABLES;
+pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
+
+/// What [`Library::apply_remote`] did with a batch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ApplyReport {
+    /// Events stored and applied for the first time.
+    pub applied: usize,
+    /// Events already stored, skipped.
+    pub duplicates: usize,
+}
 
 /// One device's copy of the library.
 pub struct Library {
@@ -251,6 +263,89 @@ impl Library {
         Ok(events)
     }
 
+    /// For each device, the highest seq such that every event from 1 up to it
+    /// is stored. A gap stops the run, so the missing event is asked for again.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn version_vector(&self) -> Result<VersionVector> {
+        let mut stmt = self.conn.prepare_cached("SELECT device, seq FROM events ORDER BY device, seq")?;
+        let mut seen = VersionVector::default();
+        let mut run: Option<(uuid::Uuid, i64)> = None;
+        let mut flush = |run: Option<(uuid::Uuid, i64)>| {
+            if let Some((device, last)) = run {
+                seen.set(DeviceId::from_uuid(device), u64::try_from(last).unwrap_or(0));
+            }
+        };
+        for row in stmt.query_map([], |r| Ok((r.get::<_, uuid::Uuid>(0)?, r.get::<_, i64>(1)?)))? {
+            let (device, seq) = row?;
+            run = match run {
+                Some((d, last)) if d == device => Some((d, if seq == last + 1 { seq } else { last })),
+                other => {
+                    flush(other);
+                    Some((device, i64::from(seq == 1)))
+                }
+            };
+        }
+        flush(run);
+        Ok(seen)
+    }
+
+    /// Applies events from other devices (or this one's, echoed back) in one
+    /// transaction. Events already stored are skipped. If any event is
+    /// rejected, nothing from the batch is kept.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a malformed event; database errors.
+    pub fn apply_remote(&mut self, events: &[Event]) -> Result<ApplyReport> {
+        let mut hlc = self.hlc.clone();
+        let tx = self.conn.transaction()?;
+        let mut report = ApplyReport::default();
+        for event in events {
+            if event.id.seq == 0 || event.hlc.device != event.id.device {
+                return Err(CoreError::InvalidInput(format!(
+                    "event {}:{} has a sequence of 0 or a clock from another device",
+                    event.id.device, event.id.seq
+                )));
+            }
+            let stored = tx
+                .prepare_cached("SELECT 1 FROM events WHERE device = ?1 AND seq = ?2")?
+                .exists(params![event.id.device.as_uuid(), seq_value(event.id.seq)?])?;
+            if stored {
+                report.duplicates += 1;
+                continue;
+            }
+            hlc.observe(event.hlc);
+            apply_event(&tx, &self.scheduler, event)?;
+            insert_event(&tx, event)?;
+            report.applied += 1;
+        }
+        save_hlc(&tx, &hlc)?;
+        tx.commit()?;
+        self.hlc = hlc;
+        Ok(report)
+    }
+
+    /// Clears every projection table and re-applies all stored events.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn rebuild_projection(&mut self) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (table, _) in SHARED_TABLES.iter().filter(|(t, _)| *t != "events") {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        {
+            let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;
+            for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let event: Event = serde_json::from_str(&body?)?;
+                apply_event(&tx, &self.scheduler, &event)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // ---------- internals ----------
 
     /// Writes and applies one event per op, all in one transaction. Nothing
@@ -268,13 +363,7 @@ impl Library {
             seq += 1;
             events.push(event);
         }
-        if let Some(last) = hlc.last() {
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES ('hlc', ?1)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                params![serde_json::to_string(&last)?],
-            )?;
-        }
+        save_hlc(&tx, &hlc)?;
         tx.commit()?;
         self.hlc = hlc;
         self.next_seq = seq;
@@ -296,6 +385,17 @@ impl Library {
     fn require_live(&self, table: Table, id: uuid::Uuid, what: &str) -> Result<()> {
         if self.live(table, id)? { Ok(()) } else { Err(CoreError::NotFound(format!("{what} {id}"))) }
     }
+}
+
+fn save_hlc(conn: &Connection, hlc: &HlcClock) -> Result<()> {
+    if let Some(last) = hlc.last() {
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('hlc', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![serde_json::to_string(&last)?],
+        )?;
+    }
+    Ok(())
 }
 
 fn insert_event(conn: &Connection, event: &Event) -> Result<()> {

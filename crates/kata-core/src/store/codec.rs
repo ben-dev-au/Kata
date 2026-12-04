@@ -2,12 +2,11 @@
 //! How core values are stored in SQLite columns.
 
 use rusqlite::types::Value;
-use uuid::Uuid;
 
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField};
-use crate::ids::{DeviceId, PromptKey};
+use crate::ids::PromptKey;
 use crate::model::{CardKind, Grade, StudyMode};
 
 /// Length of an encoded [`Hlc`].
@@ -22,19 +21,6 @@ pub(crate) fn hlc_key(hlc: &Hlc) -> Vec<u8> {
     key.extend_from_slice(&hlc.counter.to_be_bytes());
     key.extend_from_slice(hlc.device.as_uuid().as_bytes());
     key
-}
-
-/// Reverses [`hlc_key`].
-#[allow(dead_code, reason = "used by snapshots (plan Task 11)")]
-pub(crate) fn hlc_from_key(key: &[u8]) -> Result<Hlc> {
-    let bad = || CoreError::InvalidInput("stored clock value is malformed".into());
-    if key.len() != HLC_KEY_LEN {
-        return Err(bad());
-    }
-    let wall = u64::from_be_bytes(key[0..8].try_into().map_err(|_| bad())?) ^ (1 << 63);
-    let counter = u32::from_be_bytes(key[8..12].try_into().map_err(|_| bad())?);
-    let device = Uuid::from_slice(&key[12..]).map_err(|_| bad())?;
-    Ok(Hlc { wall_ms: wall.cast_signed(), counter, device: DeviceId::from_uuid(device) })
 }
 
 pub(crate) fn kind_text(kind: CardKind) -> &'static str {
@@ -124,7 +110,10 @@ pub(crate) fn collection_field_value(field: &CollectionField) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use uuid::Uuid;
+
     use super::*;
+    use crate::ids::DeviceId;
 
     fn hlc(wall_ms: i64, counter: u32, device: u128) -> Hlc {
         Hlc { wall_ms, counter, device: DeviceId::from_uuid(Uuid::from_u128(device)) }
@@ -147,14 +136,6 @@ mod tests {
         by_key.sort_by_key(hlc_key);
         clocks.sort();
         assert_eq!(by_key, clocks);
-    }
-
-    #[test]
-    fn key_round_trips() {
-        for c in [hlc(-42, 7, 3), hlc(1_764_800_000_000, 0, u128::MAX)] {
-            assert_eq!(hlc_from_key(&hlc_key(&c)).unwrap(), c);
-        }
-        assert!(hlc_from_key(&[0; 5]).is_err());
     }
 
     #[test]
