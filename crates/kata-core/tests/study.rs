@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Reviewing, prompt schedules and the read models.
+
+use kata_core::CoreError;
+use kata_core::clock::ManualClock;
+use kata_core::event::{CardField, EntityRef};
+use kata_core::ids::{CardId, PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
+use kata_core::scheduler::{DAY_MS, PromptSchedule};
+use kata_core::store::{DeckSummary, Library, Scope};
+
+const T0: i64 = 1_764_800_000_000;
+
+fn library() -> (Library, ManualClock) {
+    let clock = ManualClock::new(T0);
+    (Library::open_in_memory(Box::new(clock.clone())).unwrap(), clock)
+}
+
+fn card(kind: CardKind, front: &str) -> NewCard {
+    NewCard { kind, front: front.into(), back: "A".into(), extra: String::new(), tags: vec![] }
+}
+
+fn front(card: CardId) -> PromptRef {
+    PromptRef { card, key: PromptKey::Front }
+}
+
+fn summary(lib: &Library, name: &str) -> DeckSummary {
+    lib.decks().unwrap().into_iter().find(|d| d.name == name).unwrap()
+}
+
+#[test]
+fn new_card_is_next() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let next = lib.next_prompt(Scope::All).unwrap().unwrap();
+    assert_eq!(next.prompt, front(id));
+    assert_eq!(
+        (next.deck, next.kind, next.front.as_str(), next.back.as_str()),
+        (deck, CardKind::Basic, "Q", "A")
+    );
+    assert_eq!(lib.next_prompt(Scope::Deck(deck)).unwrap().unwrap().prompt, front(id));
+}
+
+#[test]
+fn good_review_moves_due_into_future_and_off_next() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let schedule = lib.review(front(id), Grade::Good, StudyMode::Flip, 3_000).unwrap();
+    assert!(schedule.due_ms.unwrap() > T0);
+    assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
+    clock.set(schedule.due_ms.unwrap());
+    assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(id));
+    let detail = lib.card(id).unwrap().unwrap();
+    assert_eq!(detail.prompts, [(PromptKey::Front, schedule)]);
+}
+
+#[test]
+fn again_comes_back_before_good() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![card(CardKind::Basic, "1"), card(CardKind::Basic, "2")]).unwrap();
+    lib.review(front(ids[0]), Grade::Good, StudyMode::Flip, 0).unwrap();
+    let again = lib.review(front(ids[1]), Grade::Again, StudyMode::Flip, 0).unwrap();
+    clock.set(again.due_ms.unwrap());
+    assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(ids[1]));
+}
+
+#[test]
+fn due_prompts_come_before_new_ones() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let old = lib.add_card(deck, card(CardKind::Basic, "old")).unwrap();
+    let due = lib.review(front(old), Grade::Again, StudyMode::Flip, 0).unwrap().due_ms.unwrap();
+    lib.add_card(deck, card(CardKind::Basic, "new")).unwrap();
+    clock.set(due + 1);
+    assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(old));
+}
+
+#[test]
+fn deck_counts_due_new_total() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib
+        .add_cards(
+            deck,
+            vec![card(CardKind::Basic, "1"), card(CardKind::Reversed, "2"), card(CardKind::Basic, "3")],
+        )
+        .unwrap();
+    let s = summary(&lib, "D");
+    assert_eq!((s.due, s.new, s.total), (0, 4, 3));
+    let due = lib.review(front(ids[0]), Grade::Again, StudyMode::Flip, 0).unwrap().due_ms.unwrap();
+    clock.set(due);
+    let s = summary(&lib, "D");
+    assert_eq!((s.due, s.new, s.total), (1, 3, 3));
+}
+
+#[test]
+fn suspended_cards_are_skipped() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
+    assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
+    let s = summary(&lib, "D");
+    assert_eq!((s.new, s.total), (0, 1));
+}
+
+#[test]
+fn removing_a_cloze_deactivates_its_prompt_but_keeps_history() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Cloze, "{{c1::a}} {{c2::b}}")).unwrap();
+    let c2 = PromptRef { card: id, key: PromptKey::cloze(2).unwrap() };
+    let reviewed = lib.review(c2, Grade::Good, StudyMode::Flip, 0).unwrap();
+    clock.advance(1_000);
+    lib.edit_card(id, vec![CardField::Front("{{c1::a}} b".into())]).unwrap();
+    let keys: Vec<_> = lib.card(id).unwrap().unwrap().prompts.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, [PromptKey::cloze(1).unwrap()]);
+    assert!(matches!(lib.review(c2, Grade::Good, StudyMode::Flip, 0), Err(CoreError::NotFound(_))));
+    clock.advance(1_000);
+    lib.edit_card(id, vec![CardField::Front("{{c1::a}} {{c2::b}}".into())]).unwrap();
+    let prompts = lib.card(id).unwrap().unwrap().prompts;
+    assert_eq!(
+        prompts,
+        [(PromptKey::cloze(1).unwrap(), PromptSchedule::default()), (PromptKey::cloze(2).unwrap(), reviewed)]
+    );
+}
+
+#[test]
+fn cloze_card_without_clozes_never_appears_in_next() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Cloze, "no clozes here")).unwrap();
+    assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
+    assert_eq!(lib.card(id).unwrap().unwrap().prompts, []);
+    assert_eq!(summary(&lib, "D").total, 1);
+}
+
+#[test]
+fn cards_page_walks_all_cards_once() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let other = lib.create_deck("Other", None).unwrap();
+    let ids = lib.add_cards(deck, (0..250).map(|i| card(CardKind::Basic, &i.to_string())).collect()).unwrap();
+    lib.add_card(other, card(CardKind::Basic, "elsewhere")).unwrap();
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = lib.cards_page(deck, after, 100).unwrap();
+        if page.is_empty() {
+            break;
+        }
+        assert!(page.len() <= 100);
+        after = Some(page.last().unwrap().id);
+        seen.extend(page.into_iter().map(|row| row.id));
+    }
+    assert_eq!(seen, ids);
+}
+
+#[test]
+fn deleted_cards_are_not_counted_or_shown() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![card(CardKind::Basic, "1"), card(CardKind::Basic, "2")]).unwrap();
+    lib.delete(EntityRef::Card(ids[0])).unwrap();
+    let s = summary(&lib, "D");
+    assert_eq!((s.new, s.total), (1, 1));
+    assert_eq!(lib.cards_page(deck, None, 10).unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), [ids[1]]);
+    assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(ids[1]));
+    assert!(matches!(
+        lib.review(front(ids[0]), Grade::Good, StudyMode::Flip, 0),
+        Err(CoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn decks_and_collections_list_live_ones_by_name() {
+    let (mut lib, _) = library();
+    let uni = lib.create_collection("Uni").unwrap();
+    let art = lib.create_collection("Art").unwrap();
+    lib.create_deck("b", Some(uni)).unwrap();
+    let a = lib.create_deck("a", None).unwrap();
+    let gone = lib.create_deck("gone", None).unwrap();
+    lib.delete(EntityRef::Deck(gone)).unwrap();
+    lib.delete(EntityRef::Collection(art)).unwrap();
+    let names: Vec<_> = lib.decks().unwrap().into_iter().map(|d| (d.name, d.collection)).collect();
+    assert_eq!(names, [("a".to_string(), None), ("b".to_string(), Some(uni))]);
+    let cols: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(cols, ["Uni"]);
+    assert_eq!(summary(&lib, "a").id, a);
+}
+
+#[test]
+fn every_review_is_recorded_with_its_mode() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    for mode in
+        [StudyMode::Flip, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match, StudyMode::Cram]
+    {
+        lib.review(front(id), Grade::Good, mode, 0).unwrap();
+    }
+    assert_eq!(lib.card(id).unwrap().unwrap().prompts[0].1.reps, 5);
+}
+
+#[test]
+fn reviewing_later_uses_elapsed_time() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let first = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
+    clock.advance(30 * DAY_MS);
+    let second = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
+    assert!(second.due_ms.unwrap() - (T0 + 30 * DAY_MS) > first.due_ms.unwrap() - T0);
+}
+
+#[test]
+fn counts_and_next_follow_moves_suspends_and_deletes() {
+    let (mut lib, _) = library();
+    let from = lib.create_deck("From", None).unwrap();
+    let to = lib.create_deck("To", None).unwrap();
+    let ids = lib.add_cards(from, vec![card(CardKind::Reversed, "r"), card(CardKind::Basic, "b")]).unwrap();
+    lib.edit_card(ids[0], vec![CardField::Deck(to)]).unwrap();
+    assert_eq!((summary(&lib, "From").new, summary(&lib, "To").new), (1, 2));
+    assert_eq!(lib.next_prompt(Scope::Deck(to)).unwrap().unwrap().prompt, front(ids[0]));
+    lib.edit_card(ids[0], vec![CardField::Suspended(true)]).unwrap();
+    assert_eq!(lib.next_prompt(Scope::Deck(to)).unwrap(), None);
+    lib.edit_card(ids[0], vec![CardField::Suspended(false)]).unwrap();
+    assert_eq!(summary(&lib, "To").new, 2);
+    lib.delete(EntityRef::Card(ids[1])).unwrap();
+    assert_eq!(lib.next_prompt(Scope::Deck(from)).unwrap(), None);
+    assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(ids[0]));
+}
+
+/// Found by review: with the wall clock set back, Again was folded before the
+/// earlier Good and the prompt stayed away for a day.
+#[test]
+fn again_after_clock_steps_back_brings_prompt_back() {
+    let (mut lib, clock) = library();
+    clock.set(T0 + DAY_MS);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
+    clock.set(T0);
+    let again = lib.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap();
+    assert!(again.due_ms.unwrap() < T0 + DAY_MS + 3_600_000, "due {:?}", again.due_ms);
+    assert_eq!(again.reps, 2);
+}
+
+/// Found by the pull request review: after a review synced from a device
+/// whose clock was ahead, a local Again was stamped at the same instant. Ties
+/// go to the writer id, so when this device's id sorted first, the synced
+/// Easy counted as the later answer and the Again was lost.
+#[test]
+fn again_after_a_synced_review_from_ahead_counts_as_later() {
+    let ahead = ManualClock::new(T0 + DAY_MS);
+    let mut remote = Library::open_in_memory(Box::new(ahead)).unwrap();
+    let deck = remote.create_deck("D", None).unwrap();
+    let id = remote.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    remote.review(front(id), Grade::Easy, StudyMode::Flip, 0).unwrap();
+    let events = remote.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    // A local writer whose id sorts before the remote one: the order that lost.
+    let (mut local, _) = std::iter::repeat_with(library).find(|(l, _)| l.device() < remote.device()).unwrap();
+    local.apply_remote(&events).unwrap();
+    let again = local.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap();
+    assert_eq!(again.lapses, 1, "the Again must be the latest answer: {again:?}");
+    assert!(again.due_ms.unwrap() < T0 + 2 * DAY_MS, "due {:?}", again.due_ms);
+}
+
+/// Raised in the pull request review: when the last review is dated at the
+/// largest possible time, no later time exists, so a new review would tie
+/// with it and could fold first. It is refused instead.
+#[test]
+fn review_after_one_dated_at_the_end_of_time_is_refused() {
+    let mut remote = Library::open_in_memory(Box::new(ManualClock::new(i64::MAX))).unwrap();
+    let deck = remote.create_deck("D", None).unwrap();
+    let id = remote.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    remote.review(front(id), Grade::Easy, StudyMode::Flip, 0).unwrap();
+    let events = remote.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let (mut local, _) = library();
+    local.apply_remote(&events).unwrap();
+    let result = local.review(front(id), Grade::Again, StudyMode::Flip, 0);
+    assert!(matches!(result, Err(CoreError::InvalidInput(_))), "{result:?}");
+}

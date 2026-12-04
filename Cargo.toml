@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/kata-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+fsrs = "7.0.0"
+proptest = "1"
+rusqlite = { version = "0.43", features = ["bundled", "uuid"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+# Browser builds only: random numbers from the browser's crypto API.
+getrandom = "0.4"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

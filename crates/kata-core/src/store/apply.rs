@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Applying one event to the projection (the typed tables).
+//!
+//! Local commands and remote events take this same path. Every rule here is
+//! independent of the order events arrive in, which is what makes devices converge.
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use super::codec::{
+    card_field_value, collection_field_value, deck_field_value, grade_from_rating, hlc_from_key, hlc_key,
+    kind_from_text, mode_text, prompt_ord,
+};
+use crate::clock::Hlc;
+use crate::error::{CoreError, Result};
+use crate::event::{EntityRef, Event, Op, Review};
+use crate::ids::{CardId, DeviceId, EventId, PromptKey};
+use crate::prompts::prompt_keys;
+use crate::scheduler::{PromptSchedule, ReviewEntry, Scheduler};
+
+/// SQL for "deck `d` is live": its own state, or any live card still in it.
+/// A card added on another device to a deck deleted here brings the deck back.
+pub(crate) const DECK_IS_LIVE: &str =
+    "(d.live = 1 OR EXISTS (SELECT 1 FROM cards c WHERE c.deck = d.id AND c.live = 1))";
+
+/// The tables that hold entities.
+#[derive(Clone, Copy)]
+pub(crate) enum Table {
+    Collections,
+    Decks,
+    Cards,
+}
+
+impl Table {
+    pub(crate) const fn of(target: EntityRef) -> (Self, Uuid) {
+        match target {
+            EntityRef::Collection(id) => (Self::Collections, id.as_uuid()),
+            EntityRef::Deck(id) => (Self::Decks, id.as_uuid()),
+            EntityRef::Card(id) => (Self::Cards, id.as_uuid()),
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Collections => "collections",
+            Self::Decks => "decks",
+            Self::Cards => "cards",
+        }
+    }
+}
+
+/// The entity an op changes. A review changes its card.
+pub(crate) fn target(op: &Op) -> (Table, Uuid) {
+    match op {
+        Op::SetCollection { id, .. } => (Table::Collections, id.as_uuid()),
+        Op::SetDeck { id, .. } => (Table::Decks, id.as_uuid()),
+        Op::SetCard { id, .. } => (Table::Cards, id.as_uuid()),
+        Op::Delete { target } => Table::of(*target),
+        Op::Review(review) => (Table::Cards, review.prompt.card.as_uuid()),
+    }
+}
+
+/// The latest clock reading of any change or delete to an entity.
+pub(crate) fn entity_clock(conn: &Connection, table: Table, id: Uuid) -> Result<Option<Hlc>> {
+    let sql = format!("SELECT touch, deleted FROM {} WHERE id = ?1", table.name());
+    // Keys sort as their clocks do, so the larger key is the later reading.
+    let latest: Option<Option<Vec<u8>>> = conn
+        .prepare_cached(&sql)?
+        .query_row(params![id], |r| Ok(r.get::<_, Option<Vec<u8>>>(0)?.max(r.get(1)?)))
+        .optional()?;
+    latest.flatten().map(|key| hlc_from_key(&key)).transpose()
+}
+
+pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Event) -> Result<()> {
+    let hlc = hlc_key(&event.hlc);
+    match &event.op {
+        Op::SetCollection { id, fields } => {
+            let id = id.as_uuid();
+            touch(conn, Table::Collections, id, &hlc)?;
+            for field in fields {
+                set_field(conn, Table::Collections, id, field.name(), &collection_field_value(field), &hlc)?;
+            }
+            refresh_live(conn, Table::Collections, id)
+        }
+        Op::SetDeck { id, fields } => {
+            let id = id.as_uuid();
+            touch(conn, Table::Decks, id, &hlc)?;
+            for field in fields {
+                set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field), &hlc)?;
+            }
+            refresh_live(conn, Table::Decks, id)
+        }
+        Op::SetCard { id, fields } => {
+            let id = id.as_uuid();
+            touch(conn, Table::Cards, id, &hlc)?;
+            for field in fields {
+                set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
+            }
+            refresh_live(conn, Table::Cards, id)?;
+            refresh_prompts(conn, id)?;
+            copy_card_to_prompts(conn, id)
+        }
+        Op::Delete { target } => {
+            let (table, id) = Table::of(*target);
+            mark_deleted(conn, table, id, &hlc)?;
+            refresh_live(conn, table, id)?;
+            if let Table::Cards = table { copy_card_to_prompts(conn, id) } else { Ok(()) }
+        }
+        Op::Review(review) => {
+            let card = review.prompt.card.as_uuid();
+            insert_review(conn, event.id, review)?;
+            touch(conn, Table::Cards, card, &hlc)?;
+            refresh_live(conn, Table::Cards, card)?;
+            refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
+            copy_card_to_prompts(conn, card)
+        }
+    }
+}
+
+/// Makes sure the row exists and raises its latest-activity clock.
+fn touch(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
+    let sql = format!(
+        "INSERT INTO {t} (id, touch) VALUES (?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET touch = excluded.touch
+         WHERE {t}.touch IS NULL OR excluded.touch > {t}.touch",
+        t = table.name()
+    );
+    conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
+    Ok(())
+}
+
+/// Makes sure the row exists and raises its latest-delete clock.
+fn mark_deleted(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
+    let sql = format!(
+        "INSERT INTO {t} (id, deleted) VALUES (?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET deleted = excluded.deleted
+         WHERE {t}.deleted IS NULL OR excluded.deleted > {t}.deleted",
+        t = table.name()
+    );
+    conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
+    Ok(())
+}
+
+/// Last write wins: writes the value only if this clock beats the field's clock.
+fn set_field(
+    conn: &Connection,
+    table: Table,
+    id: Uuid,
+    field: &'static str,
+    value: &Value,
+    hlc: &[u8],
+) -> Result<()> {
+    let claimed = conn
+        .prepare_cached(
+            "INSERT INTO field_clocks (entity, field, hlc) VALUES (?1, ?2, ?3)
+             ON CONFLICT (entity, field) DO UPDATE SET hlc = excluded.hlc
+             WHERE excluded.hlc > field_clocks.hlc",
+        )?
+        .execute(params![id, field, hlc])?;
+    if claimed == 1 {
+        // `field` is one of the fixed names from the field enums, never user input.
+        let sql = format!("UPDATE {} SET {field} = ?2 WHERE id = ?1", table.name());
+        conn.prepare_cached(&sql)?.execute(params![id, value])?;
+    }
+    Ok(())
+}
+
+/// Live when there has been activity and no delete since. A card must also be
+/// complete: one known only from an edit (its create not yet arrived) isn't live.
+/// For decks this is only the deck's own state; [`DECK_IS_LIVE`] adds the rule
+/// about live cards.
+fn refresh_live(conn: &Connection, table: Table, id: Uuid) -> Result<()> {
+    let complete = match table {
+        Table::Cards => " AND kind IS NOT NULL AND deck IS NOT NULL",
+        Table::Collections | Table::Decks => "",
+    };
+    let sql = format!(
+        "UPDATE {} SET live = (touch IS NOT NULL AND (deleted IS NULL OR touch > deleted){complete}) WHERE id = ?1",
+        table.name()
+    );
+    conn.prepare_cached(&sql)?.execute(params![id])?;
+    Ok(())
+}
+
+/// Makes the card's active prompts exactly those its current kind and front
+/// produce. Prompts no longer produced are kept, inactive, with their history;
+/// ones never reviewed are removed. So a prompt row exists exactly when it is
+/// asked now or has reviews, whichever fronts this device happened to see.
+fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
+    let row: Option<(Option<String>, String)> = conn
+        .prepare_cached("SELECT kind, front FROM cards WHERE id = ?1")?
+        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let keys = match row {
+        Some((Some(kind), front)) => prompt_keys(kind_from_text(&kind)?, &front),
+        _ => Vec::new(),
+    };
+    conn.prepare_cached("UPDATE prompts SET active = 0 WHERE card = ?1")?.execute(params![card])?;
+    let mut activate = conn.prepare_cached(
+        "INSERT INTO prompts (card, key, ord, active) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT (card, key) DO UPDATE SET active = 1",
+    )?;
+    for key in keys {
+        activate.execute(params![card, key.to_string(), prompt_ord(key)])?;
+    }
+    conn.prepare_cached("DELETE FROM prompts WHERE card = ?1 AND active = 0 AND reps = 0")?
+        .execute(params![card])?;
+    Ok(())
+}
+
+/// Copies the card's deck, and whether it can be studied, onto its prompts.
+/// Runs after every change to the card, so the copies always match it.
+fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
+    let (deck, studyable): (Option<Uuid>, bool) = conn
+        .prepare_cached("SELECT deck, live = 1 AND suspended = 0 FROM cards WHERE id = ?1")?
+        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    conn.prepare_cached(
+        "UPDATE prompts SET deck = ?2, studyable = ?3
+         WHERE card = ?1 AND (deck IS NOT ?2 OR studyable IS NOT ?3)",
+    )?
+    .execute(params![card, deck, studyable])?;
+    Ok(())
+}
+
+/// Reviews are only ever added; a review already stored is ignored.
+fn insert_review(conn: &Connection, id: EventId, review: &Review) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO reviews (device, seq, card, key, grade, mode, at, duration)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        id.device.as_uuid(),
+        seq_value(id.seq)?,
+        review.prompt.card.as_uuid(),
+        review.prompt.key.to_string(),
+        review.grade.rating(),
+        mode_text(review.mode),
+        review.reviewed_at_ms,
+        review.duration_ms,
+    ])?;
+    Ok(())
+}
+
+/// Recomputes one prompt's schedule from all of its reviews. The fold sorts the
+/// reviews itself, so the result doesn't depend on the order they arrived in.
+fn refold(conn: &Connection, scheduler: &Scheduler, card: CardId, key: PromptKey) -> Result<()> {
+    let key_text = key.to_string();
+    let mut stmt =
+        conn.prepare_cached("SELECT device, seq, grade, at FROM reviews WHERE card = ?1 AND key = ?2")?;
+    let rows = stmt.query_map(params![card.as_uuid(), key_text], |r| {
+        Ok((r.get::<_, Uuid>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (device, seq, grade, at) = row?;
+        entries.push(ReviewEntry {
+            id: EventId {
+                device: DeviceId::from_uuid(device),
+                seq: u64::try_from(seq)
+                    .map_err(|_| CoreError::InvalidInput("stored sequence is negative".into()))?,
+            },
+            grade: grade_from_rating(grade)?,
+            reviewed_at_ms: at,
+        });
+    }
+    let schedule = scheduler.fold(&entries)?;
+    write_schedule(conn, card.as_uuid(), key, &schedule)
+}
+
+/// Writes a prompt's schedule without changing whether it is active. A prompt
+/// first seen through a review (its card not yet known) starts inactive.
+fn write_schedule(conn: &Connection, card: Uuid, key: PromptKey, s: &PromptSchedule) -> Result<()> {
+    let memory = s.memory;
+    conn.prepare_cached(
+        "INSERT INTO prompts (card, key, ord, active, due, last_review, reps, lapses, stability, difficulty, stability_fast)
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (card, key) DO UPDATE SET
+           due = excluded.due, last_review = excluded.last_review, reps = excluded.reps,
+           lapses = excluded.lapses, stability = excluded.stability, difficulty = excluded.difficulty,
+           stability_fast = excluded.stability_fast",
+    )?
+    .execute(params![
+        card,
+        key.to_string(),
+        prompt_ord(key),
+        s.due_ms,
+        s.last_review_ms,
+        s.reps,
+        s.lapses,
+        memory.map(|m| f64::from(m.stability)),
+        memory.map(|m| f64::from(m.difficulty)),
+        memory.map(|m| f64::from(m.stability_fast)),
+    ])?;
+    Ok(())
+}
+
+pub(crate) fn seq_value(seq: u64) -> Result<i64> {
+    i64::try_from(seq).map_err(|_| CoreError::InvalidInput("sequence number too large".into()))
+}

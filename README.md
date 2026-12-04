@@ -1,4 +1,4 @@
-# FlashCards
+# Kata
 
 A local-first flashcard app for code and Markdown, with spaced repetition.
 
@@ -8,6 +8,10 @@ A local-first flashcard app for code and Markdown, with spaced repetition.
 - Your data stays on your devices and syncs through a folder you choose, such as iCloud Drive.
 
 **Status:** early development. Not ready for use.
+
+## Building
+
+Run `scripts/check.sh`. It formats, lints, tests and checks the text rules, and stops at the first failure.
 
 ## Licence
 

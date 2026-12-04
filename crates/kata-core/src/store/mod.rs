@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The library: a SQLite database holding one device's copy of everything.
+//!
+//! Every command is one transaction. It ticks the hybrid logical clock, writes
+//! one event per change to the log, and applies the event to the typed tables
+//! through the same path remote events take.
+
+mod apply;
+mod codec;
+mod queries;
+mod schema;
+mod snapshot;
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use self::apply::{DECK_IS_LIVE, Table, apply_event, entity_clock, seq_value, target};
+use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
+use crate::clock::{Hlc, HlcClock, WallClock};
+use crate::error::{CoreError, Result};
+use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review};
+use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId, PromptRef};
+use crate::model::{Grade, NewCard, StudyMode};
+use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
+use crate::version_vector::VersionVector;
+
+pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
+use self::snapshot::SHARED_TABLES;
+pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
+
+/// Prepared statements kept per connection.
+const STATEMENT_CACHE: usize = 128;
+
+/// What [`Library::apply_remote`] did with a batch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ApplyReport {
+    /// Events stored and applied for the first time.
+    pub applied: usize,
+    /// Events already stored, skipped.
+    pub duplicates: usize,
+}
+
+/// One device's copy of the library.
+pub struct Library {
+    conn: Connection,
+    device: DeviceId,
+    wall: Box<dyn WallClock>,
+    scheduler: Scheduler,
+}
+
+impl Library {
+    /// Opens (or creates) the library at `path`.
+    ///
+    /// # Errors
+    /// `NewerSchema` for a file from a newer Kata; database errors otherwise.
+    pub fn open(path: &Path, wall: Box<dyn WallClock>) -> Result<Self> {
+        Self::init(Connection::open(path)?, wall)
+    }
+
+    /// A library that lives only in memory, for tests and the web demo.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn open_in_memory(wall: Box<dyn WallClock>) -> Result<Self> {
+        Self::init(Connection::open_in_memory()?, wall)
+    }
+
+    fn init(mut conn: Connection, wall: Box<dyn WallClock>) -> Result<Self> {
+        // Applying one event uses a few dozen distinct statements; a cache
+        // smaller than that re-prepares them on every event.
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        schema::prepare(&mut conn)?;
+        // A new writer id every time the library is opened, never stored in
+        // the file. A copied, restored or rewound file then can't number its
+        // changes the same as the original, so no copy goes unnoticed. The
+        // cost is one more entry in the version vector per session that writes.
+        let device = DeviceId::random();
+        // Another handle on this file (a command line tool beside the app)
+        // waits for a write to finish rather than failing at once.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(Self { conn, device, wall, scheduler: Scheduler::new(DEFAULT_RETENTION)? })
+    }
+
+    /// The id this session writes under. Each opening of the library gets a
+    /// new one, so it is not stable across restarts.
+    #[must_use]
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
+    // ---------- commands ----------
+
+    /// # Errors
+    /// Database errors.
+    pub fn create_collection(&mut self, name: &str) -> Result<CollectionId> {
+        let id = CollectionId::new();
+        self.commit(vec![Op::SetCollection { id, fields: vec![CollectionField::Name(name.into())] }])?;
+        Ok(id)
+    }
+
+    /// # Errors
+    /// `NotFound` if the collection isn't live.
+    pub fn set_collection(&mut self, id: CollectionId, fields: Vec<CollectionField>) -> Result<()> {
+        self.require_live(Table::Collections, id.as_uuid(), "collection")?;
+        let fields = self.changed(Table::Collections, id.as_uuid(), fields, |f| {
+            Ok((f.name(), collection_field_value(f)))
+        })?;
+        if fields.is_empty() {
+            return Ok(());
+        }
+        self.commit(vec![Op::SetCollection { id, fields }]).map(drop)
+    }
+
+    /// # Errors
+    /// `NotFound` if the collection isn't live.
+    pub fn create_deck(&mut self, name: &str, collection: Option<CollectionId>) -> Result<DeckId> {
+        if let Some(c) = collection {
+            self.require_live(Table::Collections, c.as_uuid(), "collection")?;
+        }
+        let id = DeckId::new();
+        self.commit(vec![Op::SetDeck {
+            id,
+            fields: vec![DeckField::Name(name.into()), DeckField::Collection(collection)],
+        }])?;
+        Ok(id)
+    }
+
+    /// # Errors
+    /// `NotFound` if the deck, or a collection it is moved to, isn't live.
+    pub fn set_deck(&mut self, id: DeckId, fields: Vec<DeckField>) -> Result<()> {
+        self.require_live(Table::Decks, id.as_uuid(), "deck")?;
+        // Unchanged fields go first, so resending a deck's current (deleted)
+        // collection is a no-op rather than an error.
+        let fields =
+            self.changed(Table::Decks, id.as_uuid(), fields, |f| Ok((f.name(), deck_field_value(f))))?;
+        if fields.is_empty() {
+            return Ok(());
+        }
+        for field in &fields {
+            if let DeckField::Collection(Some(c)) = field {
+                self.require_live(Table::Collections, c.as_uuid(), "collection")?;
+            }
+        }
+        self.commit(vec![Op::SetDeck { id, fields }]).map(drop)
+    }
+
+    /// # Errors
+    /// `NotFound` if the deck isn't live.
+    pub fn add_card(&mut self, deck: DeckId, card: NewCard) -> Result<CardId> {
+        let ids = self.add_cards(deck, vec![card])?;
+        Ok(ids[0])
+    }
+
+    /// Adds many cards in one transaction, one event per card. The import path.
+    ///
+    /// # Errors
+    /// `NotFound` if the deck isn't live.
+    pub fn add_cards(&mut self, deck: DeckId, cards: Vec<NewCard>) -> Result<Vec<CardId>> {
+        self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
+        let mut ids = Vec::with_capacity(cards.len());
+        let ops = cards
+            .into_iter()
+            .map(|card| {
+                let id = CardId::new();
+                ids.push(id);
+                Op::SetCard {
+                    id,
+                    fields: vec![
+                        CardField::Deck(deck),
+                        CardField::Kind(card.kind),
+                        CardField::Front(card.front),
+                        CardField::Back(card.back),
+                        CardField::Extra(card.extra),
+                        CardField::Tags(card.tags),
+                        CardField::Suspended(false),
+                        CardField::Choices(vec![]),
+                    ],
+                }
+            })
+            .collect();
+        self.commit(ops)?;
+        Ok(ids)
+    }
+
+    /// # Errors
+    /// `NotFound` if the card, or a deck it is moved to, isn't live.
+    pub fn edit_card(&mut self, id: CardId, fields: Vec<CardField>) -> Result<()> {
+        self.require_live(Table::Cards, id.as_uuid(), "card")?;
+        let fields =
+            self.changed(Table::Cards, id.as_uuid(), fields, |f| Ok((f.name(), card_field_value(f)?)))?;
+        if fields.is_empty() {
+            return Ok(());
+        }
+        for field in &fields {
+            if let CardField::Deck(deck) = field {
+                self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
+            }
+        }
+        self.commit(vec![Op::SetCard { id, fields }]).map(drop)
+    }
+
+    /// Deletes a collection, deck or card. Deleting a deck also deletes its
+    /// cards, one event each. A later change on another device brings an
+    /// entity back (see `docs/data-model.md`).
+    ///
+    /// # Errors
+    /// `NotFound` if it isn't live.
+    pub fn delete(&mut self, target: EntityRef) -> Result<()> {
+        let (table, id) = Table::of(target);
+        self.require_live(table, id, "entity")?;
+        let mut ops = Vec::new();
+        if let EntityRef::Deck(deck) = target {
+            let mut stmt =
+                // Every card with activity since its last delete, complete or not:
+                // one known here only from a move into this deck goes too.
+                self.conn.prepare_cached(
+                    "SELECT id FROM cards WHERE deck = ?1 AND touch IS NOT NULL
+                     AND (deleted IS NULL OR touch > deleted) ORDER BY id",
+                )?;
+            for card in stmt.query_map(params![deck.as_uuid()], |r| r.get::<_, uuid::Uuid>(0))? {
+                ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card?)) });
+            }
+        }
+        ops.push(Op::Delete { target });
+        self.commit(ops).map(drop)
+    }
+
+    /// Whether an entity is live: not deleted, or changed since it was.
+    /// A deck is also live while any live card is in it.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn is_live(&self, target: EntityRef) -> Result<bool> {
+        let (table, id) = Table::of(target);
+        self.live(table, id)
+    }
+
+    /// Records one answer to one prompt, timed by this device's wall clock,
+    /// and returns the prompt's new schedule.
+    ///
+    /// # Errors
+    /// `NotFound` if the card isn't live or doesn't ask this prompt now.
+    /// `InvalidInput` if the prompt's last review is dated at the largest
+    /// possible time, so no later one can be recorded.
+    pub fn review(
+        &mut self,
+        prompt: PromptRef,
+        grade: Grade,
+        mode: StudyMode,
+        duration_ms: u32,
+    ) -> Result<PromptSchedule> {
+        self.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
+        if !self.prompt_active(prompt)? {
+            return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
+        }
+        // Strictly after this prompt's last review, even if the wall clock is
+        // behind it: the schedule is worked out in review-time order, and a
+        // tie would be settled by writer id, not by which answer came later.
+        let now = self.wall.now_ms();
+        let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
+        let reviewed_at_ms = match last {
+            None => now,
+            Some(last) => now.max(last.checked_add(1).ok_or_else(|| {
+                CoreError::InvalidInput(
+                    "this prompt's last review is dated at the largest possible time".into(),
+                )
+            })?),
+        };
+        self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
+        self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
+    }
+
+    // ---------- sync ----------
+
+    /// Every stored event, this device's and others', that `seen` doesn't cover,
+    /// ordered by device and sequence number.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn events_since(&self, seen: &VersionVector) -> Result<Vec<Event>> {
+        let mut first = self.conn.prepare_cached("SELECT MIN(device) FROM events")?;
+        let mut next = self.conn.prepare_cached("SELECT MIN(device) FROM events WHERE device > ?1")?;
+        let mut after = self
+            .conn
+            .prepare_cached("SELECT body FROM events WHERE device = ?1 AND seq > ?2 ORDER BY seq")?;
+        let mut events = Vec::new();
+        // One index seek per device, then only the events `seen` lacks.
+        let mut device: Option<uuid::Uuid> = first.query_row([], |r| r.get(0))?;
+        while let Some(found) = device {
+            let known = seq_value(seen.get(DeviceId::from_uuid(found)))?;
+            for body in after.query_map(params![found, known], |r| r.get::<_, String>(0))? {
+                events.push(serde_json::from_str(&body?)?);
+            }
+            device = next.query_row(params![found], |r| r.get(0))?;
+        }
+        Ok(events)
+    }
+
+    /// For each device, the highest seq such that every event from 1 up to it
+    /// is stored. A gap stops the run, so the missing event is asked for again.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn version_vector(&self) -> Result<VersionVector> {
+        let mut stmt = self.conn.prepare_cached("SELECT device, seq FROM events ORDER BY device, seq")?;
+        let mut seen = VersionVector::default();
+        let mut run: Option<(uuid::Uuid, i64)> = None;
+        let mut flush = |run: Option<(uuid::Uuid, i64)>| {
+            if let Some((device, last)) = run {
+                seen.set(DeviceId::from_uuid(device), u64::try_from(last).unwrap_or(0));
+            }
+        };
+        for row in stmt.query_map([], |r| Ok((r.get::<_, uuid::Uuid>(0)?, r.get::<_, i64>(1)?)))? {
+            let (device, seq) = row?;
+            run = match run {
+                Some((d, last)) if d == device => Some((d, if seq == last + 1 { seq } else { last })),
+                other => {
+                    flush(other);
+                    Some((device, i64::from(seq == 1)))
+                }
+            };
+        }
+        flush(run);
+        Ok(seen)
+    }
+
+    /// Applies events from other devices (or this one's, echoed back) in one
+    /// transaction. Events already stored are skipped. If any event is
+    /// rejected, nothing from the batch is kept.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a malformed event; database errors.
+    pub fn apply_remote(&mut self, events: &[Event]) -> Result<ApplyReport> {
+        let now = self.wall.now_ms();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // This device's own events can arrive too, from a copy of its file that
+        // went further. Storing them is enough: the next sequence number is
+        // read from the log at each command.
+        let (mut hlc, _) = position(&tx, self.device)?;
+        let mut report = ApplyReport::default();
+        for event in events {
+            if event.id.seq == 0 || event.hlc.device != event.id.device {
+                return Err(CoreError::InvalidInput(format!(
+                    "event {}:{} has a sequence of 0 or a clock from another device",
+                    event.id.device, event.id.seq
+                )));
+            }
+            let stored = tx
+                .prepare_cached("SELECT 1 FROM events WHERE device = ?1 AND seq = ?2")?
+                .exists(params![event.id.device.as_uuid(), seq_value(event.id.seq)?])?;
+            if stored {
+                report.duplicates += 1;
+                continue;
+            }
+            hlc.observe(event.hlc, now);
+            apply_event(&tx, &self.scheduler, event)?;
+            insert_event(&tx, event)?;
+            report.applied += 1;
+        }
+        save_hlc(&tx, &hlc)?;
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Clears every projection table and re-applies all stored events.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn rebuild_projection(&mut self) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (table, _) in SHARED_TABLES.iter().filter(|(t, _)| *t != "events") {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        {
+            let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;
+            for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let event: Event = serde_json::from_str(&body?)?;
+                apply_event(&tx, &self.scheduler, &event)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---------- internals ----------
+
+    /// Writes and applies one event per op, all in one transaction. Nothing
+    /// changes (not even the clock or sequence) if any step fails.
+    fn commit(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
+        let now = self.wall.now_ms();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (mut hlc, mut seq) = position(&tx, self.device)?;
+        let mut events = Vec::with_capacity(ops.len());
+        for op in ops {
+            let (table, id) = target(&op);
+            let reading = match entity_clock(&tx, table, id)? {
+                Some(latest) => hlc.tick_after(latest, now),
+                None => hlc.tick(now),
+            };
+            let event = Event { id: EventId { device: self.device, seq }, hlc: reading, op };
+            apply_event(&tx, &self.scheduler, &event)?;
+            insert_event(&tx, &event)?;
+            seq += 1;
+            events.push(event);
+        }
+        save_hlc(&tx, &hlc)?;
+        tx.commit()?;
+        Ok(events)
+    }
+
+    /// Keeps only the fields whose value differs from what is stored. An edit
+    /// that changes nothing writes no event, so it can't bring back an entity
+    /// deleted on another device.
+    fn changed<F>(
+        &self,
+        table: Table,
+        id: uuid::Uuid,
+        fields: Vec<F>,
+        column: impl Fn(&F) -> Result<(&'static str, Value)>,
+    ) -> Result<Vec<F>> {
+        let mut kept = Vec::with_capacity(fields.len());
+        for field in fields {
+            let (name, value) = column(&field)?;
+            // `name` is one of the fixed names from the field enums, never user input.
+            let sql = format!("SELECT {name} FROM {} WHERE id = ?1", table.name());
+            let stored: Value = self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0))?;
+            if stored != value {
+                kept.push(field);
+            }
+        }
+        Ok(kept)
+    }
+
+    fn live(&self, table: Table, id: uuid::Uuid) -> Result<bool> {
+        let sql = match table {
+            Table::Decks => format!("SELECT {DECK_IS_LIVE} FROM decks d WHERE d.id = ?1"),
+            Table::Collections | Table::Cards => {
+                format!("SELECT live FROM {} WHERE id = ?1", table.name())
+            }
+        };
+        let live: Option<bool> =
+            self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0)).optional()?;
+        Ok(live == Some(true))
+    }
+
+    fn require_live(&self, table: Table, id: uuid::Uuid, what: &str) -> Result<()> {
+        if self.live(table, id)? { Ok(()) } else { Err(CoreError::NotFound(format!("{what} {id}"))) }
+    }
+}
+
+/// How long a write waits for another handle's write to finish.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// This device's clock and next sequence number, as stored. Read inside each
+/// write transaction, so another handle on the same file is never overtaken.
+fn position(conn: &Connection, device: DeviceId) -> Result<(HlcClock, u64)> {
+    let stored: Option<String> = conn
+        .prepare_cached("SELECT value FROM meta WHERE key = 'hlc'")?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    let last: Option<Hlc> = stored.map(|json| serde_json::from_str(&json)).transpose()?;
+    let last_seq: i64 = conn
+        .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events WHERE device = ?1")?
+        .query_row(params![device.as_uuid()], |r| r.get(0))?;
+    Ok((HlcClock::new(device, last), u64::try_from(last_seq).unwrap_or(0) + 1))
+}
+
+fn save_hlc(conn: &Connection, hlc: &HlcClock) -> Result<()> {
+    if let Some(last) = hlc.last() {
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('hlc', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![serde_json::to_string(&last)?],
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_event(conn: &Connection, event: &Event) -> Result<()> {
+    conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?.execute(
+        params![
+            event.id.device.as_uuid(),
+            seq_value(event.id.seq)?,
+            hlc_key(&event.hlc),
+            serde_json::to_string(event)?,
+        ],
+    )?;
+    Ok(())
+}
