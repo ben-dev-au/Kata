@@ -89,3 +89,23 @@ Grades are `again`, `hard`, `good` and `easy`. Study modes are `flip`, `typed`, 
 The format version is **1**. Files that carry events record the version they were written with.
 
 **Readers refuse what they don't understand.** An event with an unknown field, kind or value is an error, not something to skip. That way an older Kata never silently drops data written by a newer one.
+
+## Deleting
+
+Two devices can disagree: one deletes a card while the other, not yet synced, edits it. Kata settles this with one rule.
+
+**The later change wins.**
+- Each collection, deck and card remembers the clock reading of its latest change and of its latest delete.
+- It is **live** when it has never been deleted, or when its latest change is later than its latest delete.
+- A review counts as a change to its card.
+
+**Why:** an edit is never silently lost. The worst case is a deleted card coming back, which can simply be deleted again.
+
+**Examples:**
+- **Deleted on the Mac at 10:00, edited on the phone at 10:05.** After syncing, the card is back, with the edit.
+- **Edited on the phone at 10:00, deleted on the Mac at 10:05.** After syncing, the card stays deleted.
+- **A deck is deleted on the Mac. Before syncing, a card is added to it on the phone.** After syncing, the deck is back, holding just that card. A deck is live while any live card is in it.
+
+**Deleting a deck deletes its cards,** one delete event per card, so each card follows the rule on its own.
+
+**Collections only group decks.** Deleting a collection never deletes its decks; they show as not in any collection.

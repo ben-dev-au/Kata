@@ -59,18 +59,12 @@ mod tests {
 
     #[test]
     fn grades_map_to_fsrs_ratings() {
-        assert_eq!(
-            [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy].map(Grade::rating),
-            [1, 2, 3, 4]
-        );
+        assert_eq!([Grade::Again, Grade::Hard, Grade::Good, Grade::Easy].map(Grade::rating), [1, 2, 3, 4]);
     }
 
     #[test]
     fn enums_serialise_in_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&CardKind::MultipleChoice).unwrap(),
-            "\"multiple_choice\""
-        );
+        assert_eq!(serde_json::to_string(&CardKind::MultipleChoice).unwrap(), "\"multiple_choice\"");
         assert_eq!(serde_json::to_string(&StudyMode::Cram).unwrap(), "\"cram\"");
         assert_eq!(serde_json::to_string(&Grade::Again).unwrap(), "\"again\"");
     }

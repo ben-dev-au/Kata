@@ -46,10 +46,7 @@ impl VersionVector {
     /// Whether this has seen everything `other` has.
     #[must_use]
     pub fn dominates(&self, other: &Self) -> bool {
-        other
-            .0
-            .iter()
-            .all(|(&device, &seq)| self.get(device) >= seq)
+        other.0.iter().all(|(&device, &seq)| self.get(device) >= seq)
     }
 
     /// Devices and their counts, in device order.
@@ -76,22 +73,10 @@ mod tests {
     fn covers_up_to_and_including() {
         let mut v = VersionVector::default();
         v.set(device(1), 3);
-        assert!(v.covers(&EventId {
-            device: device(1),
-            seq: 1
-        }));
-        assert!(v.covers(&EventId {
-            device: device(1),
-            seq: 3
-        }));
-        assert!(!v.covers(&EventId {
-            device: device(1),
-            seq: 4
-        }));
-        assert!(!v.covers(&EventId {
-            device: device(2),
-            seq: 1
-        }));
+        assert!(v.covers(&EventId { device: device(1), seq: 1 }));
+        assert!(v.covers(&EventId { device: device(1), seq: 3 }));
+        assert!(!v.covers(&EventId { device: device(1), seq: 4 }));
+        assert!(!v.covers(&EventId { device: device(2), seq: 1 }));
     }
 
     #[test]
@@ -104,10 +89,7 @@ mod tests {
         b.set(device(2), 7);
         b.set(device(3), 4);
         a.merge(&b);
-        assert_eq!(
-            [a.get(device(1)), a.get(device(2)), a.get(device(3))],
-            [5, 7, 4]
-        );
+        assert_eq!([a.get(device(1)), a.get(device(2)), a.get(device(3))], [5, 7, 4]);
     }
 
     #[test]

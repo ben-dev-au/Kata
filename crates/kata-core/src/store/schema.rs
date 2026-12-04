@@ -69,10 +69,7 @@ CREATE INDEX cards_by_deck ON cards (deck, id);
 pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found > SCHEMA_VERSION {
-        return Err(CoreError::NewerSchema {
-            found,
-            supported: SCHEMA_VERSION,
-        });
+        return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
     }
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;

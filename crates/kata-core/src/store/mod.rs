@@ -14,11 +14,11 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use self::apply::{Table, apply_event};
+use self::apply::{DECK_IS_LIVE, Table, apply_event};
 use self::codec::hlc_key;
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
-use crate::event::{CardField, CollectionField, DeckField, Event, Op};
+use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op};
 use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId};
 use crate::model::NewCard;
 use crate::version_vector::VersionVector;
@@ -57,17 +57,13 @@ impl Library {
             "INSERT OR IGNORE INTO meta (key, value) VALUES ('device', ?1)",
             params![DeviceId::random().as_uuid()],
         )?;
-        let device = DeviceId::from_uuid(conn.query_row(
-            "SELECT value FROM meta WHERE key = 'device'",
-            [],
-            |r| r.get(0),
-        )?);
-        let last_hlc: Option<String> = conn
-            .query_row("SELECT value FROM meta WHERE key = 'hlc'", [], |r| r.get(0))
-            .optional()?;
-        let last_hlc: Option<Hlc> = last_hlc
-            .map(|json| serde_json::from_str(&json))
-            .transpose()?;
+        let device =
+            DeviceId::from_uuid(
+                conn.query_row("SELECT value FROM meta WHERE key = 'device'", [], |r| r.get(0))?,
+            );
+        let last_hlc: Option<String> =
+            conn.query_row("SELECT value FROM meta WHERE key = 'hlc'", [], |r| r.get(0)).optional()?;
+        let last_hlc: Option<Hlc> = last_hlc.map(|json| serde_json::from_str(&json)).transpose()?;
         let last_seq: i64 = conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE device = ?1",
             params![device.as_uuid()],
@@ -94,10 +90,7 @@ impl Library {
     /// Database errors.
     pub fn create_collection(&mut self, name: &str) -> Result<CollectionId> {
         let id = CollectionId::new();
-        self.commit(vec![Op::SetCollection {
-            id,
-            fields: vec![CollectionField::Name(name.into())],
-        }])?;
+        self.commit(vec![Op::SetCollection { id, fields: vec![CollectionField::Name(name.into())] }])?;
         Ok(id)
     }
 
@@ -105,8 +98,7 @@ impl Library {
     /// `NotFound` if the collection isn't live.
     pub fn set_collection(&mut self, id: CollectionId, fields: Vec<CollectionField>) -> Result<()> {
         self.require_live(Table::Collections, id.as_uuid(), "collection")?;
-        self.commit(vec![Op::SetCollection { id, fields }])
-            .map(drop)
+        self.commit(vec![Op::SetCollection { id, fields }]).map(drop)
     }
 
     /// # Errors
@@ -118,10 +110,7 @@ impl Library {
         let id = DeckId::new();
         self.commit(vec![Op::SetDeck {
             id,
-            fields: vec![
-                DeckField::Name(name.into()),
-                DeckField::Collection(collection),
-            ],
+            fields: vec![DeckField::Name(name.into()), DeckField::Collection(collection)],
         }])?;
         Ok(id)
     }
@@ -188,6 +177,37 @@ impl Library {
         self.commit(vec![Op::SetCard { id, fields }]).map(drop)
     }
 
+    /// Deletes a collection, deck or card. Deleting a deck also deletes its
+    /// cards, one event each. A later change on another device brings an
+    /// entity back (see `docs/data-model.md`).
+    ///
+    /// # Errors
+    /// `NotFound` if it isn't live.
+    pub fn delete(&mut self, target: EntityRef) -> Result<()> {
+        let (table, id) = Table::of(target);
+        self.require_live(table, id, "entity")?;
+        let mut ops = Vec::new();
+        if let EntityRef::Deck(deck) = target {
+            let mut stmt =
+                self.conn.prepare_cached("SELECT id FROM cards WHERE deck = ?1 AND live = 1 ORDER BY id")?;
+            for card in stmt.query_map(params![deck.as_uuid()], |r| r.get::<_, uuid::Uuid>(0))? {
+                ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card?)) });
+            }
+        }
+        ops.push(Op::Delete { target });
+        self.commit(ops).map(drop)
+    }
+
+    /// Whether an entity is live: not deleted, or changed since it was.
+    /// A deck is also live while any live card is in it.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn is_live(&self, target: EntityRef) -> Result<bool> {
+        let (table, id) = Table::of(target);
+        self.live(table, id)
+    }
+
     // ---------- sync ----------
 
     /// Every stored event, this device's and others', that `seen` doesn't cover,
@@ -196,9 +216,7 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn events_since(&self, seen: &VersionVector) -> Result<Vec<Event>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT body FROM events ORDER BY device, seq")?;
+        let mut stmt = self.conn.prepare_cached("SELECT body FROM events ORDER BY device, seq")?;
         let mut events = Vec::new();
         for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let event: Event = serde_json::from_str(&body?)?;
@@ -220,14 +238,7 @@ impl Library {
         let tx = self.conn.transaction()?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
-            let event = Event {
-                id: EventId {
-                    device: self.device,
-                    seq,
-                },
-                hlc: hlc.tick(now),
-                op,
-            };
+            let event = Event { id: EventId { device: self.device, seq }, hlc: hlc.tick(now), op };
             apply_event(&tx, &event)?;
             insert_event(&tx, &event)?;
             seq += 1;
@@ -246,29 +257,32 @@ impl Library {
         Ok(events)
     }
 
+    fn live(&self, table: Table, id: uuid::Uuid) -> Result<bool> {
+        let sql = match table {
+            Table::Decks => format!("SELECT {DECK_IS_LIVE} FROM decks d WHERE d.id = ?1"),
+            Table::Collections | Table::Cards => {
+                format!("SELECT live FROM {} WHERE id = ?1", table.name())
+            }
+        };
+        let live: Option<bool> =
+            self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0)).optional()?;
+        Ok(live == Some(true))
+    }
+
     fn require_live(&self, table: Table, id: uuid::Uuid, what: &str) -> Result<()> {
-        let sql = format!("SELECT live FROM {} WHERE id = ?1", table.name());
-        let live: Option<bool> = self
-            .conn
-            .prepare_cached(&sql)?
-            .query_row(params![id], |r| r.get(0))
-            .optional()?;
-        if live == Some(true) {
-            Ok(())
-        } else {
-            Err(CoreError::NotFound(format!("{what} {id}")))
-        }
+        if self.live(table, id)? { Ok(()) } else { Err(CoreError::NotFound(format!("{what} {id}"))) }
     }
 }
 
 fn insert_event(conn: &Connection, event: &Event) -> Result<()> {
-    conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?
-        .execute(params![
+    conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?.execute(
+        params![
             event.id.device.as_uuid(),
             i64::try_from(event.id.seq)
                 .map_err(|_| CoreError::InvalidInput("sequence number too large".into()))?,
             hlc_key(&event.hlc),
             serde_json::to_string(event)?,
-        ])?;
+        ],
+    )?;
     Ok(())
 }

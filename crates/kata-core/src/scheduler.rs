@@ -26,21 +26,13 @@ pub struct Memory {
 
 impl From<fsrs::MemoryState> for Memory {
     fn from(m: fsrs::MemoryState) -> Self {
-        Self {
-            stability: m.stability,
-            difficulty: m.difficulty,
-            stability_fast: m.stability_fast,
-        }
+        Self { stability: m.stability, difficulty: m.difficulty, stability_fast: m.stability_fast }
     }
 }
 
 impl From<Memory> for fsrs::MemoryState {
     fn from(m: Memory) -> Self {
-        Self {
-            stability: m.stability,
-            difficulty: m.difficulty,
-            stability_fast: m.stability_fast,
-        }
+        Self { stability: m.stability, difficulty: m.difficulty, stability_fast: m.stability_fast }
     }
 }
 
@@ -97,15 +89,10 @@ impl Scheduler {
         let mut schedule = PromptSchedule::default();
         let mut last_at: Option<i64> = None;
         for review in sorted {
-            let elapsed_days =
-                last_at.map_or(0.0, |last| days_between(last, review.reviewed_at_ms));
+            let elapsed_days = last_at.map_or(0.0, |last| days_between(last, review.reviewed_at_ms));
             let next = self
                 .fsrs
-                .next_states_with_elapsed_days(
-                    schedule.memory.map(Into::into),
-                    self.retention,
-                    elapsed_days,
-                )
+                .next_states_with_elapsed_days(schedule.memory.map(Into::into), self.retention, elapsed_days)
                 .map_err(scheduler_error)?;
             let chosen = match review.grade {
                 Grade::Again => next.again,
@@ -118,11 +105,7 @@ impl Scheduler {
                 schedule.lapses += 1;
             }
             schedule.memory = Some(chosen.memory.into());
-            schedule.due_ms = Some(
-                review
-                    .reviewed_at_ms
-                    .saturating_add(interval_ms(chosen.interval)),
-            );
+            schedule.due_ms = Some(review.reviewed_at_ms.saturating_add(interval_ms(chosen.interval)));
             schedule.last_review_ms = Some(review.reviewed_at_ms);
             last_at = Some(review.reviewed_at_ms);
         }
@@ -147,11 +130,7 @@ fn days_between(from: i64, to: i64) -> f32 {
     reason = "the float-to-int cast saturates, which is the intent"
 )]
 fn interval_ms(days: f32) -> i64 {
-    if days.is_finite() && days > 0.0 {
-        (f64::from(days) * DAY_MS as f64).round() as i64
-    } else {
-        0
-    }
+    if days.is_finite() && days > 0.0 { (f64::from(days) * DAY_MS as f64).round() as i64 } else { 0 }
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "used as a map_err adaptor")]
@@ -168,10 +147,7 @@ mod tests {
 
     fn entry(seq: u64, grade: Grade, at: i64) -> ReviewEntry {
         ReviewEntry {
-            id: EventId {
-                device: DeviceId::from_uuid(uuid::Uuid::from_u128(1)),
-                seq,
-            },
+            id: EventId { device: DeviceId::from_uuid(uuid::Uuid::from_u128(1)), seq },
             grade,
             reviewed_at_ms: at,
         }
@@ -225,23 +201,15 @@ mod tests {
         let again_first = [entry(1, Grade::Again, T0), entry(2, Grade::Easy, T0)];
         let easy_first = [entry(2, Grade::Again, T0), entry(1, Grade::Easy, T0)];
         let a = scheduler().fold(&again_first).unwrap();
-        assert_eq!(
-            a,
-            scheduler().fold(&[again_first[1], again_first[0]]).unwrap()
-        );
+        assert_eq!(a, scheduler().fold(&[again_first[1], again_first[0]]).unwrap());
         assert_ne!(a, scheduler().fold(&easy_first).unwrap());
     }
 
     #[test]
     fn review_dated_earlier_is_folded_in_time_order() {
-        let later_first = [
-            entry(1, Grade::Good, T0 + 10 * DAY_MS),
-            entry(2, Grade::Again, T0 + 2 * DAY_MS),
-        ];
-        let in_time_order = [
-            entry(2, Grade::Again, T0 + 2 * DAY_MS),
-            entry(1, Grade::Good, T0 + 10 * DAY_MS),
-        ];
+        let later_first = [entry(1, Grade::Good, T0 + 10 * DAY_MS), entry(2, Grade::Again, T0 + 2 * DAY_MS)];
+        let in_time_order =
+            [entry(2, Grade::Again, T0 + 2 * DAY_MS), entry(1, Grade::Good, T0 + 10 * DAY_MS)];
         let s = scheduler().fold(&later_first).unwrap();
         assert_eq!(s, scheduler().fold(&in_time_order).unwrap());
         assert_eq!(s.last_review_ms, Some(T0 + 10 * DAY_MS));
@@ -250,12 +218,7 @@ mod tests {
 
     #[test]
     fn negative_and_huge_timestamps_do_not_panic() {
-        let s = scheduler()
-            .fold(&[
-                entry(1, Grade::Good, -5),
-                entry(2, Grade::Again, i64::MAX / 2),
-            ])
-            .unwrap();
+        let s = scheduler().fold(&[entry(1, Grade::Good, -5), entry(2, Grade::Again, i64::MAX / 2)]).unwrap();
         assert_eq!(s.reps, 2);
     }
 

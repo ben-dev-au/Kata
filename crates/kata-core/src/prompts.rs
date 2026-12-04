@@ -15,10 +15,7 @@ pub fn prompt_keys(kind: CardKind, front: &str) -> Vec<PromptKey> {
     match kind {
         CardKind::Basic | CardKind::Typed | CardKind::MultipleChoice => vec![PromptKey::Front],
         CardKind::Reversed => vec![PromptKey::Front, PromptKey::Back],
-        CardKind::Cloze => cloze_numbers(front)
-            .into_iter()
-            .map(PromptKey::Cloze)
-            .collect(),
+        CardKind::Cloze => cloze_numbers(front).into_iter().map(PromptKey::Cloze).collect(),
     }
 }
 
@@ -65,18 +62,12 @@ mod tests {
 
     #[test]
     fn cloze_numbers_are_unique_and_sorted() {
-        assert_eq!(
-            prompt_keys(CardKind::Cloze, "{{c2::b}} {{c1::a}} {{c2::c}}"),
-            [Cloze(1), Cloze(2)]
-        );
+        assert_eq!(prompt_keys(CardKind::Cloze, "{{c2::b}} {{c1::a}} {{c2::c}}"), [Cloze(1), Cloze(2)]);
     }
 
     #[test]
     fn cloze_with_hint_counts() {
-        assert_eq!(
-            prompt_keys(CardKind::Cloze, "{{c3::answer::hint}}"),
-            [Cloze(3)]
-        );
+        assert_eq!(prompt_keys(CardKind::Cloze, "{{c3::answer::hint}}"), [Cloze(3)]);
     }
 
     #[test]
@@ -87,16 +78,7 @@ mod tests {
 
     #[test]
     fn malformed_clozes_are_ignored() {
-        for front in [
-            "{{c::x}}",
-            "{{c0::x}}",
-            "{c1::x}",
-            "{{c1:x}}",
-            "{{ c1::x}}",
-            "{{C1::x}}",
-            "{{c1",
-            "",
-        ] {
+        for front in ["{{c::x}}", "{{c0::x}}", "{c1::x}", "{{c1:x}}", "{{ c1::x}}", "{{C1::x}}", "{{c1", ""] {
             assert_eq!(prompt_keys(CardKind::Cloze, front), [], "{front:?}");
         }
     }
@@ -108,21 +90,12 @@ mod tests {
 
     #[test]
     fn cloze_number_above_u16_is_ignored() {
-        assert_eq!(
-            prompt_keys(CardKind::Cloze, "{{c65536::x}} {{c65535::y}}"),
-            [Cloze(65535)]
-        );
-        assert_eq!(
-            prompt_keys(CardKind::Cloze, "{{c99999999999999999999::x}}"),
-            []
-        );
+        assert_eq!(prompt_keys(CardKind::Cloze, "{{c65536::x}} {{c65535::y}}"), [Cloze(65535)]);
+        assert_eq!(prompt_keys(CardKind::Cloze, "{{c99999999999999999999::x}}"), []);
     }
 
     #[test]
     fn multibyte_text_around_clozes_is_fine() {
-        assert_eq!(
-            prompt_keys(CardKind::Cloze, "é{{c1::ü}}日本{{c2::🙂}}"),
-            [Cloze(1), Cloze(2)]
-        );
+        assert_eq!(prompt_keys(CardKind::Cloze, "é{{c1::ü}}日本{{c2::🙂}}"), [Cloze(1), Cloze(2)]);
     }
 }

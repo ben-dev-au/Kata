@@ -13,10 +13,7 @@ const T0: i64 = 1_764_800_000_000;
 
 fn library() -> (Library, ManualClock) {
     let clock = ManualClock::new(T0);
-    (
-        Library::open_in_memory(Box::new(clock.clone())).unwrap(),
-        clock,
-    )
+    (Library::open_in_memory(Box::new(clock.clone())).unwrap(), clock)
 }
 
 fn basic(front: &str, back: &str) -> NewCard {
@@ -38,8 +35,7 @@ fn create_and_read_back_deck() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("Rust", None).unwrap();
     assert_eq!(lib.deck_name(deck).unwrap().as_deref(), Some("Rust"));
-    lib.set_deck(deck, vec![DeckField::Name("Rust basics".into())])
-        .unwrap();
+    lib.set_deck(deck, vec![DeckField::Name("Rust basics".into())]).unwrap();
     assert_eq!(lib.deck_name(deck).unwrap().as_deref(), Some("Rust basics"));
     assert_eq!(lib.deck_name(DeckId::new()).unwrap(), None);
 }
@@ -50,14 +46,7 @@ fn add_and_edit_card() {
     let deck = lib.create_deck("Rust", None).unwrap();
     let card = lib.add_card(deck, basic("Q", "A")).unwrap();
     clock.advance(1_000);
-    lib.edit_card(
-        card,
-        vec![
-            CardField::Back("A2".into()),
-            CardField::Tags(vec!["t".into()]),
-        ],
-    )
-    .unwrap();
+    lib.edit_card(card, vec![CardField::Back("A2".into()), CardField::Tags(vec!["t".into()])]).unwrap();
     let detail = lib.card(card).unwrap().unwrap();
     assert_eq!((detail.front.as_str(), detail.back.as_str()), ("Q", "A2"));
     assert_eq!(detail.tags, ["t"]);
@@ -71,8 +60,7 @@ fn collections_group_decks() {
     let uni = lib.create_collection("Uni").unwrap();
     let deck = lib.create_deck("Maths", Some(uni)).unwrap();
     assert_eq!(lib.deck_collection(deck).unwrap(), Some(uni));
-    lib.set_deck(deck, vec![DeckField::Collection(None)])
-        .unwrap();
+    lib.set_deck(deck, vec![DeckField::Collection(None)]).unwrap();
     assert_eq!(lib.deck_collection(deck).unwrap(), None);
 }
 
@@ -95,14 +83,10 @@ fn each_command_writes_one_event_with_increasing_seq() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let card = lib.add_card(deck, basic("Q", "A")).unwrap();
-    lib.edit_card(card, vec![CardField::Front("Q2".into())])
-        .unwrap();
+    lib.edit_card(card, vec![CardField::Front("Q2".into())]).unwrap();
     let events = lib.events_since(&VersionVector::default()).unwrap();
     assert_eq!(events.len(), 3);
-    assert_eq!(
-        events.iter().map(|e| e.id.seq).collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
+    assert_eq!(events.iter().map(|e| e.id.seq).collect::<Vec<_>>(), [1, 2, 3]);
     assert!(events.iter().all(|e| e.id.device == lib.device()));
     assert!(events.windows(2).all(|w| w[0].hlc < w[1].hlc));
     assert!(matches!(events[1].op, Op::SetCard { .. }));
@@ -112,9 +96,7 @@ fn each_command_writes_one_event_with_increasing_seq() {
 fn add_cards_is_one_event_per_card() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("D", None).unwrap();
-    let ids = lib
-        .add_cards(deck, (0..5).map(|i| basic(&format!("Q{i}"), "A")).collect())
-        .unwrap();
+    let ids = lib.add_cards(deck, (0..5).map(|i| basic(&format!("Q{i}"), "A")).collect()).unwrap();
     assert_eq!(ids.len(), 5);
     assert_eq!(event_count(&lib), 6);
     assert_eq!(lib.card(ids[4]).unwrap().unwrap().front, "Q4");
@@ -125,24 +107,12 @@ fn failed_command_writes_nothing() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let before = event_count(&lib);
-    assert!(matches!(
-        lib.add_card(DeckId::new(), basic("Q", "A")),
-        Err(CoreError::NotFound(_))
-    ));
-    assert!(matches!(
-        lib.edit_card(CardId::new(), vec![]),
-        Err(CoreError::NotFound(_))
-    ));
-    assert!(matches!(
-        lib.set_deck(DeckId::new(), vec![]),
-        Err(CoreError::NotFound(_))
-    ));
+    assert!(matches!(lib.add_card(DeckId::new(), basic("Q", "A")), Err(CoreError::NotFound(_))));
+    assert!(matches!(lib.edit_card(CardId::new(), vec![]), Err(CoreError::NotFound(_))));
+    assert!(matches!(lib.set_deck(DeckId::new(), vec![]), Err(CoreError::NotFound(_))));
     let card = lib.add_card(deck, basic("Q", "A")).unwrap();
     let mid = event_count(&lib);
-    assert!(matches!(
-        lib.edit_card(card, vec![CardField::Deck(DeckId::new())]),
-        Err(CoreError::NotFound(_))
-    ));
+    assert!(matches!(lib.edit_card(card, vec![CardField::Deck(DeckId::new())]), Err(CoreError::NotFound(_))));
     assert!(matches!(
         lib.add_cards(deck, vec![basic("ok", ""), basic("ok", "")])
             .and_then(|_| lib.add_card(DeckId::new(), basic("", ""))),
@@ -198,13 +168,7 @@ fn newer_schema_is_refused() {
     }
     let before = std::fs::read(&path).unwrap();
     let result = Library::open(&path, Box::new(ManualClock::new(T0)));
-    assert!(matches!(
-        result,
-        Err(CoreError::NewerSchema {
-            found: 2,
-            supported: 1
-        })
-    ));
+    assert!(matches!(result, Err(CoreError::NewerSchema { found: 2, supported: 1 })));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 

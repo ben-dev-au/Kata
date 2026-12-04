@@ -34,11 +34,7 @@ pub(crate) fn hlc_from_key(key: &[u8]) -> Result<Hlc> {
     let wall = u64::from_be_bytes(key[0..8].try_into().map_err(|_| bad())?) ^ (1 << 63);
     let counter = u32::from_be_bytes(key[8..12].try_into().map_err(|_| bad())?);
     let device = Uuid::from_slice(&key[12..]).map_err(|_| bad())?;
-    Ok(Hlc {
-        wall_ms: wall.cast_signed(),
-        counter,
-        device: DeviceId::from_uuid(device),
-    })
+    Ok(Hlc { wall_ms: wall.cast_signed(), counter, device: DeviceId::from_uuid(device) })
 }
 
 pub(crate) fn kind_text(kind: CardKind) -> &'static str {
@@ -59,9 +55,7 @@ pub(crate) fn kind_from_text(text: &str) -> Result<CardKind> {
         "typed" => CardKind::Typed,
         "multiple_choice" => CardKind::MultipleChoice,
         other => {
-            return Err(CoreError::InvalidInput(format!(
-                "unknown card kind {other:?}"
-            )));
+            return Err(CoreError::InvalidInput(format!("unknown card kind {other:?}")));
         }
     })
 }
@@ -79,9 +73,7 @@ pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
     Ok(match field {
         CardField::Deck(deck) => Value::Blob(deck.as_uuid().as_bytes().to_vec()),
         CardField::Kind(kind) => Value::Text(kind_text(*kind).into()),
-        CardField::Front(text) | CardField::Back(text) | CardField::Extra(text) => {
-            Value::Text(text.clone())
-        }
+        CardField::Front(text) | CardField::Back(text) | CardField::Extra(text) => Value::Text(text.clone()),
         CardField::Tags(items) | CardField::Choices(items) => json_list(items)?,
         CardField::Suspended(on) => Value::Integer(i64::from(*on)),
     })
@@ -106,11 +98,7 @@ mod tests {
     use super::*;
 
     fn hlc(wall_ms: i64, counter: u32, device: u128) -> Hlc {
-        Hlc {
-            wall_ms,
-            counter,
-            device: DeviceId::from_uuid(Uuid::from_u128(device)),
-        }
+        Hlc { wall_ms, counter, device: DeviceId::from_uuid(Uuid::from_u128(device)) }
     }
 
     #[test]
@@ -142,13 +130,9 @@ mod tests {
 
     #[test]
     fn kinds_round_trip_and_match_serde() {
-        for kind in [
-            CardKind::Basic,
-            CardKind::Reversed,
-            CardKind::Cloze,
-            CardKind::Typed,
-            CardKind::MultipleChoice,
-        ] {
+        for kind in
+            [CardKind::Basic, CardKind::Reversed, CardKind::Cloze, CardKind::Typed, CardKind::MultipleChoice]
+        {
             assert_eq!(kind_from_text(kind_text(kind)).unwrap(), kind);
             assert_eq!(serde_json::to_value(kind).unwrap(), kind_text(kind));
         }

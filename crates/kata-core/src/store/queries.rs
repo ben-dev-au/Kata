@@ -5,6 +5,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::Library;
+use super::apply::DECK_IS_LIVE;
 use super::codec::{kind_from_text, list_from_json};
 use crate::error::Result;
 use crate::ids::{CardId, CollectionId, DeckId};
@@ -73,7 +74,7 @@ impl Library {
     pub fn deck_name(&self, id: DeckId) -> Result<Option<String>> {
         Ok(self
             .conn
-            .prepare_cached("SELECT name FROM decks WHERE id = ?1 AND live = 1")?
+            .prepare_cached(&format!("SELECT d.name FROM decks d WHERE d.id = ?1 AND {DECK_IS_LIVE}"))?
             .query_row(params![id.as_uuid()], |r| r.get(0))
             .optional()?)
     }
@@ -85,7 +86,10 @@ impl Library {
     pub fn deck_collection(&self, id: DeckId) -> Result<Option<CollectionId>> {
         let found: Option<Option<uuid::Uuid>> = self
             .conn
-            .prepare_cached("SELECT collection FROM decks WHERE id = ?1 AND live = 1")?
+            .prepare_cached(&format!(
+                "SELECT c.id FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
+                 WHERE d.id = ?1 AND {DECK_IS_LIVE}"
+            ))?
             .query_row(params![id.as_uuid()], |r| r.get(0))
             .optional()?;
         Ok(found.flatten().map(CollectionId::from_uuid))

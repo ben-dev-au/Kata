@@ -22,9 +22,8 @@ pub struct SystemClock;
 #[cfg(not(target_arch = "wasm32"))]
 impl WallClock for SystemClock {
     fn now_ms(&self) -> i64 {
-        let since_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
+        let since_epoch =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
     }
 }
@@ -88,25 +87,17 @@ impl HlcClock {
             },
             _ => (physical_ms, 0),
         };
-        let next = Hlc {
-            wall_ms,
-            counter,
-            device: self.device,
-        };
+        let next = Hlc { wall_ms, counter, device: self.device };
         self.last = Some(next);
         next
     }
 
     /// Takes in a reading from another device, so the next tick is later than it.
     pub fn observe(&mut self, remote: Hlc) {
-        let ahead = self
-            .last
-            .is_none_or(|last| (remote.wall_ms, remote.counter) > (last.wall_ms, last.counter));
+        let ahead =
+            self.last.is_none_or(|last| (remote.wall_ms, remote.counter) > (last.wall_ms, last.counter));
         if ahead {
-            self.last = Some(Hlc {
-                device: self.device,
-                ..remote
-            });
+            self.last = Some(Hlc { device: self.device, ..remote });
         }
     }
 
@@ -146,11 +137,7 @@ mod tests {
     #[test]
     fn tick_after_observe_exceeds_remote() {
         let mut clock = HlcClock::new(device(1), None);
-        let remote = Hlc {
-            wall_ms: 5_000,
-            counter: 3,
-            device: device(2),
-        };
+        let remote = Hlc { wall_ms: 5_000, counter: 3, device: device(2) };
         clock.observe(remote);
         let next = clock.tick(1_000);
         assert!(next > remote);
@@ -161,26 +148,14 @@ mod tests {
     fn observe_never_moves_backwards() {
         let mut clock = HlcClock::new(device(1), None);
         let mine = clock.tick(9_000);
-        clock.observe(Hlc {
-            wall_ms: 1_000,
-            counter: 0,
-            device: device(2),
-        });
+        clock.observe(Hlc { wall_ms: 1_000, counter: 0, device: device(2) });
         assert!(clock.tick(0) > mine);
     }
 
     #[test]
     fn ties_break_by_device() {
-        let a = Hlc {
-            wall_ms: 7,
-            counter: 2,
-            device: device(1),
-        };
-        let b = Hlc {
-            wall_ms: 7,
-            counter: 2,
-            device: device(2),
-        };
+        let a = Hlc { wall_ms: 7, counter: 2, device: device(1) };
+        let b = Hlc { wall_ms: 7, counter: 2, device: device(2) };
         assert_ne!(a, b);
         assert!(a < b);
         assert!(b > a);
@@ -188,11 +163,7 @@ mod tests {
 
     #[test]
     fn counter_overflow_moves_wall_forward() {
-        let last = Hlc {
-            wall_ms: 10,
-            counter: u32::MAX,
-            device: device(1),
-        };
+        let last = Hlc { wall_ms: 10, counter: u32::MAX, device: device(1) };
         let mut clock = HlcClock::new(device(1), Some(last));
         let next = clock.tick(10);
         assert_eq!((next.wall_ms, next.counter), (11, 0));
@@ -201,11 +172,7 @@ mod tests {
 
     #[test]
     fn restored_clock_continues_after_last() {
-        let last = Hlc {
-            wall_ms: 50_000,
-            counter: 0,
-            device: device(1),
-        };
+        let last = Hlc { wall_ms: 50_000, counter: 0, device: device(1) };
         let mut clock = HlcClock::new(device(1), Some(last));
         let next = clock.tick(10);
         assert!(next > last);
@@ -214,11 +181,7 @@ mod tests {
 
     #[test]
     fn hlc_serde_round_trip() {
-        let hlc = Hlc {
-            wall_ms: 1_733_000_000_000,
-            counter: 4,
-            device: device(9),
-        };
+        let hlc = Hlc { wall_ms: 1_733_000_000_000, counter: 4, device: device(9) };
         let json = serde_json::to_string(&hlc).unwrap();
         assert_eq!(serde_json::from_str::<Hlc>(&json).unwrap(), hlc);
     }

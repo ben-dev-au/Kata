@@ -27,44 +27,23 @@ pub struct Event {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
-    SetCollection {
-        id: CollectionId,
-        fields: Vec<CollectionField>,
-    },
-    SetDeck {
-        id: DeckId,
-        fields: Vec<DeckField>,
-    },
-    SetCard {
-        id: CardId,
-        fields: Vec<CardField>,
-    },
-    Delete {
-        target: EntityRef,
-    },
+    SetCollection { id: CollectionId, fields: Vec<CollectionField> },
+    SetDeck { id: DeckId, fields: Vec<DeckField> },
+    SetCard { id: CardId, fields: Vec<CardField> },
+    Delete { target: EntityRef },
     Review(Review),
 }
 
 /// A field of a collection. Each field is its own last-write-wins value.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "field",
-    content = "value",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "field", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CollectionField {
     Name(String),
 }
 
 /// A field of a deck. Each field is its own last-write-wins value.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "field",
-    content = "value",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "field", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeckField {
     Name(String),
     Collection(Option<CollectionId>),
@@ -72,12 +51,7 @@ pub enum DeckField {
 
 /// A field of a card. Each field is its own last-write-wins value.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "field",
-    content = "value",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "field", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardField {
     Deck(DeckId),
     Kind(CardKind),
@@ -130,12 +104,7 @@ impl CardField {
 
 /// An entity that can be deleted.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "id",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EntityRef {
     Collection(CollectionId),
     Deck(DeckId),
@@ -177,15 +146,8 @@ mod tests {
     }
     fn event(seq: u64, op: Op) -> Event {
         Event {
-            id: EventId {
-                device: device(),
-                seq,
-            },
-            hlc: Hlc {
-                wall_ms: 1_764_800_000_000,
-                counter: 0,
-                device: device(),
-            },
+            id: EventId { device: device(), seq },
+            hlc: Hlc { wall_ms: 1_764_800_000_000, counter: 0, device: device() },
             op,
         }
     }
@@ -213,10 +175,7 @@ mod tests {
         let e = event(
             8,
             Op::Review(Review {
-                prompt: PromptRef {
-                    card: card(),
-                    key: PromptKey::Cloze(1),
-                },
+                prompt: PromptRef { card: card(), key: PromptKey::Cloze(1) },
                 grade: Grade::Good,
                 mode: StudyMode::Flip,
                 reviewed_at_ms: 1_764_800_060_000,
@@ -229,12 +188,7 @@ mod tests {
 
     #[test]
     fn delete_json_is_stable() {
-        let e = event(
-            9,
-            Op::Delete {
-                target: EntityRef::Deck(deck()),
-            },
-        );
+        let e = event(9, Op::Delete { target: EntityRef::Deck(deck()) });
         let expected = r#"{"id":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":9},"hlc":{"wall_ms":1764800000000,"counter":0,"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"},"op":{"type":"delete","target":{"kind":"deck","id":"01938a6d-0000-7000-8000-000000000001"}}}"#;
         assert_eq!(serde_json::to_string(&e).unwrap(), expected);
     }
@@ -242,21 +196,12 @@ mod tests {
     fn every_op() -> Vec<Op> {
         let collection = CollectionId::new();
         vec![
-            Op::SetCollection {
-                id: collection,
-                fields: vec![CollectionField::Name("Uni".into())],
-            },
+            Op::SetCollection { id: collection, fields: vec![CollectionField::Name("Uni".into())] },
             Op::SetDeck {
                 id: deck(),
-                fields: vec![
-                    DeckField::Name("Rust".into()),
-                    DeckField::Collection(Some(collection)),
-                ],
+                fields: vec![DeckField::Name("Rust".into()), DeckField::Collection(Some(collection))],
             },
-            Op::SetDeck {
-                id: deck(),
-                fields: vec![DeckField::Collection(None)],
-            },
+            Op::SetDeck { id: deck(), fields: vec![DeckField::Collection(None)] },
             Op::SetCard {
                 id: card(),
                 fields: vec![
@@ -270,17 +215,10 @@ mod tests {
                     CardField::Choices(vec!["B".into(), "C".into()]),
                 ],
             },
-            Op::Delete {
-                target: EntityRef::Collection(collection),
-            },
-            Op::Delete {
-                target: EntityRef::Card(card()),
-            },
+            Op::Delete { target: EntityRef::Collection(collection) },
+            Op::Delete { target: EntityRef::Card(card()) },
             Op::Review(Review {
-                prompt: PromptRef {
-                    card: card(),
-                    key: PromptKey::Back,
-                },
+                prompt: PromptRef { card: card(), key: PromptKey::Back },
                 grade: Grade::Again,
                 mode: StudyMode::Match,
                 reviewed_at_ms: -5,
@@ -300,38 +238,20 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_rejected() {
-        let good = serde_json::to_value(event(
-            1,
-            Op::Delete {
-                target: EntityRef::Card(card()),
-            },
-        ))
-        .unwrap();
-        for path in [
-            &["future"][..],
-            &["op", "future"][..],
-            &["hlc", "future"][..],
-        ] {
+        let good = serde_json::to_value(event(1, Op::Delete { target: EntityRef::Card(card()) })).unwrap();
+        for path in [&["future"][..], &["op", "future"][..], &["hlc", "future"][..]] {
             let mut bad = good.clone();
             let mut at = &mut bad;
             for key in &path[..path.len() - 1] {
                 at = at.get_mut(*key).unwrap();
             }
-            at.as_object_mut()
-                .unwrap()
-                .insert(path[path.len() - 1].into(), 1.into());
-            assert!(
-                serde_json::from_value::<Event>(bad).is_err(),
-                "accepted extra field at {path:?}"
-            );
+            at.as_object_mut().unwrap().insert(path[path.len() - 1].into(), 1.into());
+            assert!(serde_json::from_value::<Event>(bad).is_err(), "accepted extra field at {path:?}");
         }
         let mut bad_review = serde_json::to_value(event(
             2,
             Op::Review(Review {
-                prompt: PromptRef {
-                    card: card(),
-                    key: PromptKey::Front,
-                },
+                prompt: PromptRef { card: card(), key: PromptKey::Front },
                 grade: Grade::Easy,
                 mode: StudyMode::Typed,
                 reviewed_at_ms: 1,
@@ -339,10 +259,7 @@ mod tests {
             }),
         ))
         .unwrap();
-        bad_review["op"]
-            .as_object_mut()
-            .unwrap()
-            .insert("future".into(), 1.into());
+        bad_review["op"].as_object_mut().unwrap().insert("future".into(), 1.into());
         assert!(serde_json::from_value::<Event>(bad_review).is_err());
         let unknown_field = r#"{"field":"colour","value":"red"}"#;
         assert!(serde_json::from_str::<CardField>(unknown_field).is_err());
@@ -360,8 +277,7 @@ mod tests {
             CardField::Suspended(false),
             CardField::Choices(vec![]),
         ];
-        let names: std::collections::BTreeSet<_> =
-            card_fields.iter().map(CardField::name).collect();
+        let names: std::collections::BTreeSet<_> = card_fields.iter().map(CardField::name).collect();
         assert_eq!(names.len(), card_fields.len());
         let deck_names: std::collections::BTreeSet<_> =
             [DeckField::Name(String::new()), DeckField::Collection(None)]

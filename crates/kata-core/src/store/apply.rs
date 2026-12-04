@@ -10,7 +10,12 @@ use uuid::Uuid;
 
 use super::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
 use crate::error::{CoreError, Result};
-use crate::event::{Event, Op};
+use crate::event::{EntityRef, Event, Op};
+
+/// SQL for "deck `d` is live": its own state, or any live card still in it.
+/// A card added on another device to a deck deleted here brings the deck back.
+pub(crate) const DECK_IS_LIVE: &str =
+    "(d.live = 1 OR EXISTS (SELECT 1 FROM cards c WHERE c.deck = d.id AND c.live = 1))";
 
 /// The tables that hold entities.
 #[derive(Clone, Copy)]
@@ -21,6 +26,14 @@ pub(crate) enum Table {
 }
 
 impl Table {
+    pub(crate) const fn of(target: EntityRef) -> (Self, Uuid) {
+        match target {
+            EntityRef::Collection(id) => (Self::Collections, id.as_uuid()),
+            EntityRef::Deck(id) => (Self::Decks, id.as_uuid()),
+            EntityRef::Card(id) => (Self::Cards, id.as_uuid()),
+        }
+    }
+
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Collections => "collections",
@@ -37,14 +50,7 @@ pub(crate) fn apply_event(conn: &Connection, event: &Event) -> Result<()> {
             let id = id.as_uuid();
             touch(conn, Table::Collections, id, &hlc)?;
             for field in fields {
-                set_field(
-                    conn,
-                    Table::Collections,
-                    id,
-                    field.name(),
-                    &collection_field_value(field),
-                    &hlc,
-                )?;
+                set_field(conn, Table::Collections, id, field.name(), &collection_field_value(field), &hlc)?;
             }
             refresh_live(conn, Table::Collections, id)
         }
@@ -52,14 +58,7 @@ pub(crate) fn apply_event(conn: &Connection, event: &Event) -> Result<()> {
             let id = id.as_uuid();
             touch(conn, Table::Decks, id, &hlc)?;
             for field in fields {
-                set_field(
-                    conn,
-                    Table::Decks,
-                    id,
-                    field.name(),
-                    &deck_field_value(field),
-                    &hlc,
-                )?;
+                set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field), &hlc)?;
             }
             refresh_live(conn, Table::Decks, id)
         }
@@ -67,20 +66,16 @@ pub(crate) fn apply_event(conn: &Connection, event: &Event) -> Result<()> {
             let id = id.as_uuid();
             touch(conn, Table::Cards, id, &hlc)?;
             for field in fields {
-                set_field(
-                    conn,
-                    Table::Cards,
-                    id,
-                    field.name(),
-                    &card_field_value(field)?,
-                    &hlc,
-                )?;
+                set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
             refresh_live(conn, Table::Cards, id)
         }
-        Op::Delete { .. } | Op::Review(_) => Err(CoreError::InvalidInput(
-            "this kind of event is not supported yet".into(),
-        )),
+        Op::Delete { target } => {
+            let (table, id) = Table::of(*target);
+            mark_deleted(conn, table, id, &hlc)?;
+            refresh_live(conn, table, id)
+        }
+        Op::Review(_) => Err(CoreError::InvalidInput("this kind of event is not supported yet".into())),
     }
 }
 
@@ -90,6 +85,18 @@ fn touch(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
         "INSERT INTO {t} (id, touch) VALUES (?1, ?2)
          ON CONFLICT (id) DO UPDATE SET touch = excluded.touch
          WHERE {t}.touch IS NULL OR excluded.touch > {t}.touch",
+        t = table.name()
+    );
+    conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
+    Ok(())
+}
+
+/// Makes sure the row exists and raises its latest-delete clock.
+fn mark_deleted(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
+    let sql = format!(
+        "INSERT INTO {t} (id, deleted) VALUES (?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET deleted = excluded.deleted
+         WHERE {t}.deleted IS NULL OR excluded.deleted > {t}.deleted",
         t = table.name()
     );
     conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
@@ -120,8 +127,9 @@ fn set_field(
     Ok(())
 }
 
-/// Live when there has been activity and no delete since.
-pub(crate) fn refresh_live(conn: &Connection, table: Table, id: Uuid) -> Result<()> {
+/// Live when there has been activity and no delete since. For decks this is
+/// only the deck's own state; [`DECK_IS_LIVE`] adds the rule about live cards.
+fn refresh_live(conn: &Connection, table: Table, id: Uuid) -> Result<()> {
     let sql = format!(
         "UPDATE {} SET live = (touch IS NOT NULL AND (deleted IS NULL OR touch > deleted)) WHERE id = ?1",
         table.name()
