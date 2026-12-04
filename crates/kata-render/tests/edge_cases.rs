@@ -16,11 +16,37 @@ fn timed(input: &str) -> String {
     html
 }
 
-/// Record the current version, so raising it is a deliberate, reviewed change.
-/// Version 2 wraps inline elements inside a cloze whole.
+/// The version and a fingerprint of every golden card's HTML. When the HTML
+/// changes for any reason (Kata's code, or an upgrade of comrak, ammonia,
+/// syntect or two-face), raise `RENDER_VERSION` and record the new pair
+/// here, so stored renders from before are redone.
+const RENDERED_BY: (u32, u64) = (2, 1_905_321_231_750_725_486);
+
 #[test]
-fn version_is_recorded() {
-    assert_eq!(RENDER_VERSION, 2);
+fn changed_html_raises_the_version() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let mut cards: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .collect();
+    cards.sort();
+    let renderer = Renderer::new();
+    // FNV-1a: stable across Rust versions and platforms, unlike the
+    // standard library's hasher.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for path in cards {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let html = renderer.render(&std::fs::read_to_string(&path).unwrap(), name.starts_with("cloze"));
+        for byte in name.bytes().chain(html.bytes()) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    assert_eq!(
+        (RENDER_VERSION, hash),
+        RENDERED_BY,
+        "the HTML changed: raise RENDER_VERSION and record the new pair in RENDERED_BY"
+    );
 }
 
 #[test]

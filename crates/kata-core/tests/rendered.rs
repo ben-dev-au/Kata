@@ -275,7 +275,10 @@ fn a_newer_render_is_not_overwritten() {
     let mut lib = open(&path);
     let deck = lib.create_deck("D", None).unwrap();
     lib.add_card(deck, card(CardKind::Basic, "x")).unwrap();
-    raw(&path, &format!("UPDATE rendered SET version = {}, front = 'newer';", kata_render::RENDER_VERSION + 1));
+    raw(
+        &path,
+        &format!("UPDATE rendered SET version = {}, front = 'newer';", kata_render::RENDER_VERSION + 1),
+    );
     assert_eq!(lib.stale_renders().unwrap(), 0);
     assert_eq!(lib.rerender(10).unwrap(), 0);
     let front: String =
