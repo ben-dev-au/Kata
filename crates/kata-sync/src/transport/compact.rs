@@ -6,8 +6,7 @@
 //! wherever a compaction stops or however many devices compact at once.
 //! Every round the folder is also tidied: requests whose askers have gone,
 //! archives left without their covers, request and writer folders left
-//! empty, and
-//! second-named twins.
+//! empty, and second-named twins.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};

@@ -25,8 +25,10 @@ pub struct Day(i64);
 /// What a backup step did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Backup {
-    /// Whether it wrote today's backup.
+    /// Whether it wrote today's backup, full or partial.
     pub wrote: bool,
+    /// Whether what it wrote was a partial one.
+    pub partial: bool,
     /// How many old backups it removed.
     pub removed: u32,
 }
@@ -52,8 +54,9 @@ pub fn partial_path(day: Day) -> String {
     backup_path(day).replace(".jsonl", " partial.jsonl")
 }
 
-/// The day a name in `backups/` is for: Kata's own name, or a provider's
-/// conflict copy of one (`2026-12-05 2.jsonl`), so copies expire too.
+/// The day a name in `backups/` is for: Kata's own name, a partial one
+/// (`2026-12-05 partial.jsonl`), or a provider's conflict copy of either
+/// (`2026-12-05 2.jsonl`), so they all expire with their date.
 fn backup_day(name: &str) -> Option<Day> {
     let rest = name.strip_suffix(".jsonl")?;
     let (date, copy) = rest.split_at_checked(10)?;
@@ -103,12 +106,14 @@ pub fn back_up<F: Folder + ?Sized>(
     } else {
         (!yesterday && !dates.contains(&today)).then(|| partial_path(today))
     };
+    let partial = !holds;
     if let Some(path) = path.filter(|_| !too_old) {
         let mut bytes = Vec::new();
         library.export(&mut bytes)?;
         match folder.create(&path, &bytes) {
             Ok(()) => {
                 done.wrote = true;
+                done.partial = partial;
                 dates.insert(today);
             }
             // Another device wrote today's first.
@@ -174,6 +179,7 @@ mod tests {
     fn only_real_dates_and_their_copies_are_backups() {
         assert_eq!(backup_day("2026-12-05.jsonl"), days_from_civil(2026, 12, 5).map(Day));
         assert!(backup_day("2026-12-05 2.jsonl").is_some());
+        assert!(backup_day("2026-12-05 partial.jsonl").is_some());
         for odd in [
             "2026-02-30.jsonl",
             "2026-13-01.jsonl",

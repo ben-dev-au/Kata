@@ -75,7 +75,8 @@ pub struct SyncReport {
     pub asking: u32,
     /// Files removed by compaction.
     pub compacted: u32,
-    /// Whether this round wrote today's backup.
+    /// Whether this round wrote today's full backup. A partial one, written
+    /// by a round behind the folder, doesn't count.
     pub backed_up: bool,
 }
 
@@ -482,7 +483,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
             // goes, say) is skipped: it never stops sync.
             let holds = survey.whole && coverage.held_by(&known);
             match backup::back_up(&self.folder, library, self.wall.now_ms(), holds) {
-                Ok(done) => report.backed_up = done.wrote,
+                Ok(done) => report.backed_up = done.wrote && !done.partial,
                 Err(_) => report.skipped += 1,
             }
             self.compact(library, &survey, &known, &mut report)?;
