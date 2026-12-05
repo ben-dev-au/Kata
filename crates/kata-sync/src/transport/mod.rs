@@ -22,7 +22,7 @@ use kata_core::version_vector::VersionVector;
 use crate::backup;
 use crate::folder::Folder;
 use crate::format::{self, FormatError, MAX_FILE, Range};
-pub use compact::{COMPACT_SEGMENTS, MERGE_ARCHIVES};
+pub use compact::{COMPACT_SEGMENTS, MERGE_ARCHIVES, Thresholds};
 use coverage::Coverage;
 use survey::{CoverState, Fetched, Found, Survey};
 
@@ -194,6 +194,8 @@ pub struct FolderTransport<F: Folder> {
     /// The library `memory` is about. Another library starts it afresh.
     library: Option<DeviceId>,
     memory: Memory,
+    /// When to compact the folder.
+    thresholds: Thresholds,
 }
 
 /// What taking in one file gave.
@@ -207,7 +209,15 @@ enum Taken {
 impl<F: Folder> FolderTransport<F> {
     #[must_use]
     pub fn new(folder: F, wall: Box<dyn WallClock>) -> Self {
-        Self { folder, wall, library: None, memory: Memory::default() }
+        Self { folder, wall, library: None, memory: Memory::default(), thresholds: Thresholds::default() }
+    }
+
+    /// Compact the folder at `thresholds` instead: lower ones make a busy
+    /// folder's compactions and merges common, for tests and measurements.
+    #[must_use]
+    pub fn with_thresholds(mut self, thresholds: Thresholds) -> Self {
+        self.thresholds = thresholds;
+        self
     }
 
     /// The folder this transport syncs through.
