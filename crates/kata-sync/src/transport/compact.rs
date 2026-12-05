@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Compaction: many small files in the folder become a few archives. A file
 //! is removed only once an archive holding every event its name or cover
-//! claims stands in the folder, written and read back by this device, so no
-//! event is lost wherever a compaction stops or however many devices
-//! compact at once.
+//! claims stands in the folder, read back by this device (written by it, or
+//! by another device compacting the same events), so no event is lost
+//! wherever a compaction stops or however many devices compact at once.
+//! Every round the folder is also tidied: requests whose askers have gone,
+//! and archives long without their covers.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 
 use kata_core::store::Library;
@@ -12,7 +15,7 @@ use kata_core::version_vector::VersionVector;
 
 use super::requests::is_gone;
 use super::survey::{Found, Survey};
-use super::{FolderTransport, SyncError, SyncReport, failed};
+use super::{Already, FolderTransport, SyncError, SyncReport, failed};
 use crate::folder::Folder;
 use crate::format::{self, Cover, MAX_FILE, Range};
 
@@ -26,20 +29,37 @@ pub const MERGE_ARCHIVES: usize = 8;
 /// within the largest file read and a round's compaction costs little.
 const ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// How long an archive stands without its cover, by this device's watch,
+/// before it is taken for one whose writing or removal stopped between the
+/// two. It claims nothing, so it can go.
+const UNCOVERED_MS: i64 = 24 * 60 * 60 * 1000;
+
 impl<F: Folder> FolderTransport<F> {
-    /// Compact the folder if it holds too many segments or small archives:
-    /// one archive a round, of files whose events the library holds. Then
-    /// remove requests whose askers have gone.
+    /// Tidy the folder, then compact it if it holds too many segments or
+    /// small archives: one archive a round, of files whose events the
+    /// library holds. Answers to requests still standing aren't merged, as
+    /// their answerers would write them again.
     pub(super) fn compact(
-        &self,
+        &mut self,
         library: &Library,
         survey: &Survey,
         known: &VersionVector,
         report: &mut SyncReport,
     ) -> Result<(), SyncError> {
+        self.tidy(survey, report)?;
         let (segments, archives): (Vec<&Found>, Vec<&Found>) =
             survey.found.iter().partition(|f| f.cover.is_none());
-        let small: Vec<&Found> = archives.into_iter().filter(|f| f.len < ARCHIVE_BYTES / 2).collect();
+        let mut asked: HashMap<_, Vec<&Range>> = HashMap::new();
+        for request in survey.requests.iter().chain(&survey.own) {
+            asked.entry(request.wanted.range.writer).or_default().push(&request.wanted.range);
+        }
+        let answers = |f: &Found| {
+            f.ranges.iter().any(|r| {
+                asked.get(&r.writer).is_some_and(|a| a.iter().any(|a| a.first <= r.last && r.first <= a.last))
+            })
+        };
+        let small: Vec<&Found> =
+            archives.into_iter().filter(|f| f.len < ARCHIVE_BYTES / 2 && !answers(f)).collect();
         let candidates = if segments.len() > COMPACT_SEGMENTS {
             segments
         } else if small.len() > MERGE_ARCHIVES {
@@ -49,12 +69,28 @@ impl<F: Folder> FolderTransport<F> {
         };
         let held = |f: &&Found| f.ranges.iter().all(|r| r.last <= known.get(r.writer));
         let picked = pack(candidates.into_iter().filter(held).collect());
-        if picked.len() < 2 || !self.supersede(library, &picked, report)? {
-            return Ok(());
+        if picked.len() >= 2 {
+            self.supersede(library, &picked, report)?;
         }
+        Ok(())
+    }
+
+    /// Remove requests whose askers have gone, and archives that have stood
+    /// a day without their covers.
+    fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
         for request in survey.requests.iter().filter(|r| is_gone(&r.wanted, now)) {
             if let Err(e) = self.folder.remove(&request.path) {
+                failed(e, report)?;
+            }
+        }
+        let seen = std::mem::take(&mut self.memory.uncovered);
+        for &id in &survey.uncovered {
+            let since = seen.get(&id).copied().unwrap_or(now);
+            // A clock gone back starts the day again.
+            if since > now || now - since <= UNCOVERED_MS {
+                self.memory.uncovered.insert(id, since.min(now));
+            } else if let Err(e) = self.folder.remove(&format::archive_path(id)) {
                 failed(e, report)?;
             }
         }
@@ -65,12 +101,13 @@ impl<F: Folder> FolderTransport<F> {
     /// then remove the files: segments, and covers before their archives.
     /// `true` once the archive stands.
     fn supersede(
-        &self,
+        &mut self,
         library: &Library,
         files: &[&Found],
         report: &mut SyncReport,
     ) -> Result<bool, SyncError> {
         let ranges = merged(files.iter().flat_map(|f| f.ranges.iter().copied()).collect());
+        let Some(id) = self.free_name(format::compaction_id(&ranges)) else { return Ok(false) };
         let mut events = Vec::new();
         for r in &ranges {
             let part = library.events_between(r.writer, r.first, r.last, usize::MAX)?;
@@ -80,13 +117,12 @@ impl<F: Folder> FolderTransport<F> {
             }
             events.extend(part);
         }
-        let id = format::compaction_id(&ranges);
         let (archive, cover) = format::encode_archive(id, ranges, &events);
         if archive.len() as u64 > MAX_FILE {
             return Ok(false);
         }
         // An archive already under this id is another device's compaction
-        // of the same files: kept, and read back like this one.
+        // of the same events: kept, and read back like this one.
         for (path, bytes) in
             [(format::archive_path(id), archive), (format::cover_path(id), format::encode_cover(&cover))]
         {
@@ -96,7 +132,7 @@ impl<F: Folder> FolderTransport<F> {
                 return failed(e, report).map(|()| false);
             }
         }
-        if !self.reads_back(&cover) {
+        if self.read_back(&cover, report) != Already::Same {
             return Ok(false);
         }
         for file in files {
@@ -119,16 +155,20 @@ impl<F: Folder> FolderTransport<F> {
         Ok(true)
     }
 
-    /// Whether the archive `cover` describes reads back whole from the
-    /// folder, holding just the events its cover lists.
-    fn reads_back(&self, cover: &Cover) -> bool {
-        let read = |path: &str| self.folder.read(path, MAX_FILE).ok();
-        let Some(Ok(there)) = read(&format::cover_path(cover.id)).map(|b| format::decode_cover(&b)) else {
-            return false;
+    /// Read back the archive `cover` describes, and judge whether it holds
+    /// just the events its cover lists.
+    fn read_back(&mut self, cover: &Cover, report: &mut SyncReport) -> Already {
+        let path = format::cover_path(cover.id);
+        let there = match self.folder.read(&path, MAX_FILE) {
+            Ok(bytes) => match format::decode_cover(&bytes) {
+                Ok(there) if there.ranges == cover.ranges => there,
+                _ => return self.judge(cover.id, &path, Ok(false), report),
+            },
+            Err(e) => return self.judge(cover.id, &path, Err(e), report),
         };
-        there.ranges == cover.ranges
-            && read(&format::archive_path(cover.id))
-                .is_some_and(|b| format::decode_archive(&there, &b).is_ok())
+        let path = format::archive_path(cover.id);
+        let read = self.folder.read(&path, MAX_FILE).map(|b| format::decode_archive(&there, &b).is_ok());
+        self.judge(cover.id, &path, read, report)
     }
 }
 

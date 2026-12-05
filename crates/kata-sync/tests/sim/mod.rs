@@ -285,6 +285,11 @@ impl Sim {
         self.state().stuck.insert(path.to_owned());
     }
 
+    /// Let `path` download again when requested, where it is a placeholder.
+    pub fn unstick(&self, path: &str) {
+        self.state().stuck.remove(path);
+    }
+
     /// Put a file in the folder as another program would, reaching every
     /// device in time. The path is not checked.
     pub fn put(&self, path: &str, bytes: &[u8]) {

@@ -45,6 +45,8 @@ pub(super) struct Survey {
     pub(super) own: Vec<Request>,
     /// The archives listed with their covers, readable or not.
     pub(super) standing: HashSet<uuid::Uuid>,
+    /// The archives listed without their covers.
+    pub(super) uncovered: Vec<uuid::Uuid>,
 }
 
 /// What reading a cover gave.
@@ -75,9 +77,9 @@ impl<F: Folder> FolderTransport<F> {
     pub(super) fn survey(&mut self, me: DeviceId, report: &mut SyncReport, round: &mut Strikes) -> Survey {
         let mut whole = true;
         let mut found = self.segments(report, &mut whole);
-        let (cover_pending, standing) = self.archives(&mut found, report, round, &mut whole);
+        let (cover_pending, standing, uncovered) = self.archives(&mut found, report, round, &mut whole);
         let (requests, own) = self.requests(me, report, &mut true);
-        Survey { found, cover_pending, whole, requests, own, standing }
+        Survey { found, cover_pending, whole, requests, own, standing, uncovered }
     }
 
     /// A folder's entries. One that can't be listed (not a folder, or no
@@ -108,15 +110,15 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Add each archive whose cover can be read to `found`. Return whether a
-    /// cover that can't be read yet holds back publishing, and the archives
-    /// listed with their covers.
+    /// cover that can't be read yet holds back publishing, the archives
+    /// listed with their covers, and those listed without.
     fn archives(
         &mut self,
         found: &mut Vec<Found>,
         report: &mut SyncReport,
         round: &mut Strikes,
         whole: &mut bool,
-    ) -> (bool, HashSet<uuid::Uuid>) {
+    ) -> (bool, HashSet<uuid::Uuid>, Vec<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
         for file in self.list("archive", report, whole) {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
@@ -127,6 +129,11 @@ impl<F: Folder> FolderTransport<F> {
         let standing = pairs
             .iter()
             .filter(|(_, pair)| pair.0.is_some() && pair.1.is_some())
+            .map(|(&id, _)| id)
+            .collect();
+        let uncovered = pairs
+            .iter()
+            .filter(|(_, pair)| pair.0.is_some() && pair.1.is_none())
             .map(|(&id, _)| id)
             .collect();
         let mut pending = false;
@@ -162,7 +169,7 @@ impl<F: Folder> FolderTransport<F> {
                 }
             }
         }
-        (pending, standing)
+        (pending, standing, uncovered)
     }
 
     /// Read and decode a cover, keeping what it gave for later rounds.
