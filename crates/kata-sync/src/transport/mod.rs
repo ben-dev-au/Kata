@@ -184,7 +184,8 @@ impl Memory {
     fn from_counts(all: &HashMap<String, u32>, place: &str) -> Self {
         let mut memory = Self::default();
         let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
-        let (seen, seen_on) = (key(place, SEEN, ""), key(place, SEEN_ON, ""));
+        let (seen, seen_on, seen_fresh) =
+            (key(place, SEEN, ""), key(place, SEEN_ON, ""), key(place, SEEN_FRESH, ""));
         for (k, &count) in all {
             if let Some(path) = k.strip_prefix(&strike) {
                 memory.strikes.insert(path.to_owned(), count);
@@ -194,6 +195,8 @@ impl Memory {
                 memory.seen.restore(backup::Kept::Order, day, count);
             } else if let Some(day) = k.strip_prefix(&seen_on) {
                 memory.seen.restore(backup::Kept::On, day, count);
+            } else if let Some(day) = k.strip_prefix(&seen_fresh) {
+                memory.seen.restore(backup::Kept::FreshOrder, day, count);
             }
             memory.saved.insert(k.clone(), count);
         }
@@ -209,6 +212,7 @@ impl Memory {
             let kind = match kept {
                 backup::Kept::Order => SEEN,
                 backup::Kept::On => SEEN_ON,
+                backup::Kept::FreshOrder => SEEN_FRESH,
             };
             (key(place, kind, &day), n)
         });
@@ -221,6 +225,7 @@ const STRIKE: &str = "strike";
 const WAIT: &str = "wait";
 const SEEN: &str = "seen";
 const SEEN_ON: &str = "seen-on";
+const SEEN_FRESH: &str = "seen-fresh";
 
 /// The library's key for a count of `kind` about `what` in the folder at
 /// `place`. The place comes first, so one folder's counts never match

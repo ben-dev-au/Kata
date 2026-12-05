@@ -4,6 +4,7 @@
 mod sim;
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 
 use kata_core::clock::ManualClock;
@@ -395,13 +396,14 @@ fn the_order_backups_appeared_in_outlasts_a_restart() {
     sim.put(&future, b"from a clock far ahead\n");
     sim.step();
     let mut lib = library();
-    for _ in 0..32 {
+    for _ in 0..40 {
         let mut sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
         sync.sync(&mut lib).unwrap();
         sim.step();
         clock.advance(DAY);
     }
-    assert!(!sim.paths().contains(&future), "the first to appear outlived 31 newer ones");
+    // The weekly backups reach 34 back; the first to appear is older.
+    assert!(!sim.paths().contains(&future), "the first to appear outlived 39 newer ones");
 }
 
 /// A clock a year out is reported on the device whose clock is behind the
@@ -693,8 +695,8 @@ fn a_date_seen_days_early_gets_a_fresh_backup() {
     assert!(device.has(&name(3).replace(".jsonl", " fresh.jsonl")));
 }
 
-/// The 7 dates to appear last are kept, and 4 older ones about a week
-/// apart: about five weeks back in 11 backups (owner decisions 18, 21).
+/// The 7 backups to appear last are kept, and 4 older ones about a week
+/// apart: about five weeks back in 11 backups (owner decisions 18, 21, 23).
 #[test]
 fn a_week_of_days_and_four_weekly_backups_are_kept() {
     let sim = Sim::new(29, Faults::NONE);
@@ -707,8 +709,7 @@ fn a_week_of_days_and_four_weekly_backups_are_kept() {
     }
     let ages: Vec<i64> = (0..=last).filter(|&day| device.has(&name(day))).map(|day| last - day).collect();
     assert_eq!(ages.len(), 11, "{ages:?}");
-    let weeks: std::collections::BTreeSet<i64> =
-        ages.iter().filter(|&&age| age >= 7).map(|age| age / 7).collect();
+    let weeks: BTreeSet<i64> = ages.iter().filter(|&&age| age >= 7).map(|age| age / 7).collect();
     assert_eq!(weeks, (1..=4).collect(), "{ages:?}");
 }
 
@@ -802,4 +803,163 @@ fn a_weekly_backup_missing_from_one_listing_costs_nothing() {
     sim.step();
     let done = back_up(&device, &lib, NOON + 60 * DAY + 120_000, true, &mut seen).unwrap();
     assert_eq!((held(&device), done.removed), (before, 0));
+}
+
+/// Ages (from day `last`) of the backups held for the days in `range`.
+fn held_ages(device: &SimFolder, range: std::ops::RangeInclusive<i64>, last: i64) -> Vec<i64> {
+    range.filter(|&day| device.has(&name(day))).map(|day| last - day).collect()
+}
+
+/// The weeks of age (from day `last`, a backup a day) the backups held
+/// for the days in `range` fall in, after the first.
+fn weeks_held(device: &SimFolder, range: std::ops::RangeInclusive<i64>, last: i64) -> BTreeSet<i64> {
+    held_ages(device, range, last).into_iter().filter(|&age| age >= 7).map(|age| age / 7).collect()
+}
+
+/// A clock set back for one round and then put right loses no weekly
+/// backup: ages count backups, not days (owner decision 23; found by
+/// review: a year back lost all four).
+#[test]
+fn a_clock_set_back_once_keeps_the_weekly_backups() {
+    for back in [365, 10, 3] {
+        let sim = Sim::new(35, Faults::NONE);
+        let device = sim.device();
+        let (lib, mut seen) = (library(), Seen::default());
+        for day in 0..=60 {
+            back_up(&device, &lib, NOON + day * DAY, true, &mut seen).unwrap();
+            sim.step();
+        }
+        back_up(&device, &lib, NOON + 60 * DAY + 3_600_000 - back * DAY, true, &mut seen).unwrap();
+        sim.step();
+        back_up(&device, &lib, NOON + 61 * DAY, true, &mut seen).unwrap();
+        sim.step();
+        assert_eq!(weeks_held(&device, 0..=61, 61), (1..=4).collect(), "{back} days back");
+    }
+}
+
+/// A device that starts at 1 January 1970 for a round (a flat clock
+/// battery), restarted every day, keeps the weekly backups.
+#[test]
+fn a_flat_clock_battery_keeps_the_weekly_backups() {
+    let sim = Sim::new(36, Faults::NONE);
+    let clock = ManualClock::new(NOON);
+    let mut lib = library();
+    for day in 0..=61 {
+        if day == 60 {
+            let mut sync = FolderTransport::new(sim.device(), Box::new(ManualClock::new(3_600_000)));
+            sync.sync(&mut lib).unwrap();
+            sim.step();
+        }
+        let mut sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+        sync.sync(&mut lib).unwrap();
+        sim.step();
+        clock.advance(DAY);
+    }
+    assert_eq!(weeks_held(&sim.device(), 0..=61, 61), (1..=4).collect());
+}
+
+/// A new device whose clock is a month fast keeps the weekly backups on
+/// its first look; its own new backup costs the oldest daily one.
+#[test]
+fn a_new_device_with_a_fast_clock_keeps_the_weekly_backups() {
+    let sim = Sim::new(37, Faults::NONE);
+    for days in [-30, -23, -16, -9, -6, -5, -4, -3, -2, -1, 0] {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    back_up(&device, &library(), NOON + 30 * DAY, true, &mut Seen::default()).unwrap();
+    let held: Vec<i64> = (-30..=30).filter(|&day| device.has(&name(day))).collect();
+    assert_eq!(held, [-30, -23, -16, -9, -5, -4, -3, -2, -1, 0, 30]);
+}
+
+/// Beside a device whose clock is wrong by days or years, the folder keeps
+/// exactly 11 backups (found by review: 10 days off left the newest 7).
+/// Measured: with two backups a day they reach 14 to 17 days back, and 28
+/// to 34 with every clock right.
+#[test]
+fn a_wrong_clock_never_cuts_the_history() {
+    for skew in [0, 3, 10, 30, 400, -10, -30, -400] {
+        let sim = Sim::new(38, Faults::NONE);
+        let (right, wrong) = (sim.device(), sim.device());
+        let lib = library();
+        let (mut seen_right, mut seen_wrong) = (Seen::default(), Seen::default());
+        for day in 0..=80 {
+            for round in 0..3 {
+                let at = NOON + day * DAY + round * 3_600_000;
+                back_up(&right, &lib, at, true, &mut seen_right).unwrap();
+                sim.step();
+                back_up(&wrong, &lib, at + skew * DAY, true, &mut seen_wrong).unwrap();
+                sim.step();
+            }
+            let held = sim.paths().iter().filter(|p| p.starts_with("backups/")).count();
+            assert!(day < 40 || held == 11, "{skew} days off, day {day}: {held} backups");
+        }
+    }
+}
+
+/// A device whose day's backup was written early, behind at first and then
+/// caught up, writes a full backup of the day's work.
+#[test]
+fn a_partial_beside_an_early_backup_still_gets_a_full_one() {
+    let sim = Sim::new(39, Faults::NONE);
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    sim.put(&name(5), b"from a clock five days fast\n");
+    sim.step();
+    for day in 0..5 {
+        back_up(&device, &lib, NOON + day * DAY, true, &mut seen).unwrap();
+        sim.step();
+    }
+    device.remove(&name(4)).unwrap();
+    sim.step();
+    assert!(back_up(&device, &lib, NOON + 5 * DAY, false, &mut seen).unwrap().wrote);
+    sim.step();
+    assert!(back_up(&device, &lib, NOON + 5 * DAY + 60_000, true, &mut seen).unwrap().wrote);
+}
+
+/// A device restarted every day keeps the weekly backups: the order is
+/// kept with its library.
+#[test]
+fn weekly_backups_outlast_daily_restarts() {
+    let sim = Sim::new(40, Faults::NONE);
+    let clock = ManualClock::new(NOON);
+    let mut lib = library();
+    for _ in 0..=60 {
+        let mut sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+        sync.sync(&mut lib).unwrap();
+        sim.step();
+        clock.advance(DAY);
+    }
+    assert_eq!(weeks_held(&sim.device(), 0..=60, 60), (1..=4).collect());
+}
+
+/// A first look at a folder holding a backup dated far ahead keeps the
+/// weekly backups: only dates up to today are spaced by their names.
+#[test]
+fn a_first_look_past_a_date_far_ahead_keeps_the_weekly_backups() {
+    let sim = Sim::new(41, Faults::NONE);
+    for days in [-30, -23, -16, -9, -6, -5, -4, -3, -2, -1, 0, 400] {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
+    for days in [-30, -23, -16, -9] {
+        assert!(device.has(&name(days)), "{days}");
+    }
+}
+
+/// At a first look, a long break between backups counts as a week at
+/// most: days nobody synced age nothing away.
+#[test]
+fn a_first_look_past_a_long_break_keeps_the_backup_before_it() {
+    let sim = Sim::new(42, Faults::NONE);
+    for days in [-100, -9, -6, -5, -4, -3, -2, -1, 0] {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    let done = back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
+    assert_eq!(done.removed, 0, "{done:?}");
 }
