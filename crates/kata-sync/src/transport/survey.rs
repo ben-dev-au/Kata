@@ -45,10 +45,12 @@ pub(super) struct Survey {
     pub(super) own: Vec<Request>,
     /// The archives listed with their covers, readable or not.
     pub(super) standing: HashSet<uuid::Uuid>,
-    /// Every archive id listed, by its archive, its cover or both.
+    /// Every archive id listed, by its archive, its cover or both, or by a
+    /// name that differs only in case.
     pub(super) listed: HashSet<uuid::Uuid>,
-    /// The paths of archives listed without their covers, and of covers
-    /// without their archives.
+    /// The paths of archives listed without their covers. A cover without
+    /// its archive is left: it claims nothing, and its archive may only be
+    /// listed late.
     pub(super) alone: Vec<String>,
     /// Request folders listed empty.
     pub(super) empty: Vec<String>,
@@ -116,7 +118,7 @@ impl<F: Folder> FolderTransport<F> {
 
     /// Add each archive whose cover can be read to `found`. Return whether a
     /// cover that can't be read yet holds back publishing, the archives
-    /// listed with their covers, the paths of halves listed alone, and every
+    /// listed with their covers, the paths of archives listed alone, and every
     /// archive id listed.
     fn archives(
         &mut self,
@@ -126,10 +128,15 @@ impl<F: Folder> FolderTransport<F> {
         whole: &mut bool,
     ) -> (bool, HashSet<uuid::Uuid>, Vec<String>, HashSet<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
+        // Ids under names that differ only in case, which hold a name on a
+        // file system that ignores case, though they aren't Kata's.
+        let mut look_alikes = HashSet::new();
         for file in self.list("archive", report, whole) {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
                 let entry = pairs.entry(id).or_default();
                 if is_cover { entry.1 = Some(file) } else { entry.0 = Some(file) }
+            } else if let Some((id, _)) = format::parse_archive_name(&file.name.to_ascii_lowercase()) {
+                look_alikes.insert(id);
             }
         }
         let standing = pairs
@@ -139,20 +146,22 @@ impl<F: Folder> FolderTransport<F> {
             .collect();
         let alone = pairs
             .iter()
-            .filter_map(|(&id, pair)| match pair {
-                (Some(_), None) => Some(format::archive_path(id)),
-                (None, Some(_)) => Some(format::cover_path(id)),
-                _ => None,
-            })
+            .filter(|(_, pair)| matches!(pair, (Some(_), None)))
+            .map(|(&id, _)| format::archive_path(id))
             .collect();
-        let listed = pairs.keys().copied().collect();
+        let listed = pairs.keys().copied().chain(look_alikes).collect();
         let mut pending = false;
         for (id, pair) in pairs {
             // An archive counts only with its cover, which is written after it.
             let (Some(archive), Some(listed)) = pair else { continue };
             let path = format::cover_path(id);
+            // A cover never changes under its name, so one read stays read
+            // once evicted, listed with no length.
             let state = match self.memory.covers.get(&path) {
                 Some((len, state)) if *len == listed.len && listed.ready => Some(state.clone()),
+                Some((_, state @ (CoverState::Read(_) | CoverState::Newer))) if !listed.ready => {
+                    Some(state.clone())
+                }
                 _ => self.read_cover(id, &path, &listed, report),
             };
             // A newer Kata's archive is passed over at once, so it can't be

@@ -207,3 +207,14 @@ fn a_round_removes_emptied_request_folders() {
     assert!(!dir.path().join(format!("wanted/{gone}")).exists(), "the empty folder stays");
     assert!(dir.path().join(format!("wanted/{busy}/notes.txt")).exists());
 }
+
+/// Removing a file removes its placeholder too, so a file not downloaded
+/// here is removed, not left listed (found by review).
+#[test]
+fn removing_a_file_removes_its_placeholder() {
+    let (dir, folder) = folder();
+    std::fs::create_dir_all(dir.path().join("archive")).unwrap();
+    std::fs::write(dir.path().join("archive/.a.cover.json.icloud"), b"plist").unwrap();
+    folder.remove("archive/a.cover.json").unwrap();
+    assert_eq!(folder.list("archive").unwrap(), []);
+}

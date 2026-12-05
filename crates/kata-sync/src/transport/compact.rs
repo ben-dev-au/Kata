@@ -5,9 +5,9 @@
 //! by another device compacting the same events), so no event is lost
 //! wherever a compaction stops or however many devices compact at once.
 //! Every round the folder is also tidied: requests whose askers have gone,
-//! halves of archives left alone, and second-named twins.
+//! archives left without their covers, and second-named twins.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 
 use kata_core::store::Library;
@@ -29,10 +29,9 @@ pub const MERGE_ARCHIVES: usize = 8;
 /// within the largest file read and a round's compaction costs little.
 const ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// How long an archive stands without its cover, or a cover without its
-/// archive, by this device's watch, before it is taken for one whose
-/// writing or removal stopped between the two. Alone, it claims nothing,
-/// so it can go.
+/// How long an archive stands without its cover, by this device's watch,
+/// before it is taken for one whose writing or removal stopped between the
+/// two. Alone, it claims nothing, so it can go.
 const ALONE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The longest gap between rounds that still counts as watching. After a
@@ -44,8 +43,7 @@ impl<F: Folder> FolderTransport<F> {
     /// Tidy the folder, then compact it if it holds too many segments or
     /// small archives: one archive a round, of files whose events the
     /// library holds. Archives holding events a listed request asks for
-    /// aren't merged, as an answerer would write the answers again; nor is a
-    /// second-named twin.
+    /// aren't merged, as an answerer would write the answers again.
     pub(super) fn compact(
         &mut self,
         library: &Library,
@@ -56,17 +54,18 @@ impl<F: Folder> FolderTransport<F> {
         self.tidy(survey, report)?;
         let (segments, archives): (Vec<&Found>, Vec<&Found>) =
             survey.found.iter().partition(|f| f.cover.is_none());
-        let twins = twins(&archives);
-        if let Some(&(first, _)) = twins.first() {
+        // One pair a round, the first whose first-named archive may still
+        // read back here.
+        if let Some(first) = twins(&archives)
+            .into_iter()
+            .find(|f| f.cover.as_ref().is_some_and(|c| !self.memory.foreign.contains(&c.id)))
+        {
             self.drop_twin(first, report)?;
         }
         let asked = merged(survey.requests.iter().chain(&survey.own).map(|r| r.wanted.range).collect());
         let asked_for = |f: &Found| f.ranges.iter().any(|r| overlaps(&asked, r));
-        let second: HashSet<_> = twins.iter().map(|(_, second)| second.path.as_str()).collect();
-        let small: Vec<&Found> = archives
-            .into_iter()
-            .filter(|f| f.len < ARCHIVE_BYTES / 2 && !asked_for(f) && !second.contains(f.path.as_str()))
-            .collect();
+        let small: Vec<&Found> =
+            archives.into_iter().filter(|f| f.len < ARCHIVE_BYTES / 2 && !asked_for(f)).collect();
         let candidates = if segments.len() > COMPACT_SEGMENTS {
             segments
         } else if small.len() > MERGE_ARCHIVES {
@@ -83,7 +82,7 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Remove requests whose askers have gone, request folders left empty,
-    /// and halves of archives that this device has watched stand alone a
+    /// and archives this device has watched stand without their covers a
     /// day.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
@@ -118,7 +117,7 @@ impl<F: Folder> FolderTransport<F> {
     /// keep, so no two devices each keep a different twin.
     fn drop_twin(&mut self, first: &Found, report: &mut SyncReport) -> Result<(), SyncError> {
         let Some(cover) = &first.cover else { return Ok(()) };
-        if self.memory.foreign.contains(&cover.id) || self.read_back(cover, report) != Already::Same {
+        if self.read_back(cover, report) != Already::Same {
             return Ok(());
         }
         let second = format::second_id(cover.id);
@@ -197,6 +196,11 @@ impl<F: Folder> FolderTransport<F> {
         let there = match self.folder.read(&path, MAX_FILE) {
             Ok(bytes) => match format::decode_cover(&bytes) {
                 Ok(there) if there.ranges == cover.ranges => there,
+                // One cut short of this cover may still be arriving.
+                Err(_) if format::encode_cover(cover).starts_with(&bytes) => {
+                    let arriving = io::Error::new(ErrorKind::WouldBlock, "still arriving");
+                    return self.judge(cover.id, &path, Err(arriving), report);
+                }
                 _ => return self.judge(cover.id, &path, Ok(false), report),
             },
             Err(e) => return self.judge(cover.id, &path, Err(e), report),
@@ -214,19 +218,17 @@ impl<F: Folder> FolderTransport<F> {
     }
 }
 
-/// Archives standing under both names, each first-named one with its
-/// second-named twin holding the same events.
-fn twins<'a>(archives: &[&'a Found]) -> Vec<(&'a Found, &'a Found)> {
+/// The first-named archives standing with a second-named twin holding the
+/// same events, in path order.
+fn twins<'a>(archives: &[&'a Found]) -> Vec<&'a Found> {
     let by_id: HashMap<_, &Found> =
         archives.iter().filter_map(|f| Some((f.cover.as_ref()?.id, *f))).collect();
     let mut twins: Vec<_> = by_id
         .iter()
-        .filter_map(|(&id, &first)| {
-            let second = by_id.get(&format::second_id(id))?;
-            (second.ranges == first.ranges).then_some((first, *second))
-        })
+        .filter(|&(&id, first)| by_id.get(&format::second_id(id)).is_some_and(|s| s.ranges == first.ranges))
+        .map(|(_, &first)| first)
         .collect();
-    twins.sort_unstable_by(|a, b| a.0.path.cmp(&b.0.path));
+    twins.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     twins
 }
 

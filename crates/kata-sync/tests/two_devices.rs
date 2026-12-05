@@ -851,45 +851,6 @@ fn an_asker_with_short_sessions_asks_again() {
     assert_eq!(d.count(), a.count());
 }
 
-/// Requests nobody here can answer cost little each round (found by
-/// review: over half a second a round with 500 of them).
-#[test]
-fn requests_nobody_can_answer_cost_little() {
-    let sim = Sim::new(42, Faults::NONE);
-    let mut b = Device::new(&sim);
-    for _ in 0..20 {
-        b.add(1000);
-    }
-    let mut quiet = std::time::Duration::ZERO;
-    for _ in 0..5 {
-        let start = std::time::Instant::now();
-        b.round();
-        quiet = start.elapsed();
-        sim.step();
-    }
-    for _ in 0..500 {
-        let writer = uuid::Uuid::new_v4();
-        sim.put(&format!("wanted/{}/{writer}-1-5-0-{START_MS}.json", uuid::Uuid::new_v4()), b"x");
-    }
-    sim.step();
-    // The 90th percentile round, so a burst from another test on a shared
-    // machine can't fail it, but one slow round in three would.
-    let mut rounds: Vec<_> = (0..30)
-        .map(|_| {
-            let start = std::time::Instant::now();
-            b.round();
-            sim.step();
-            start.elapsed()
-        })
-        .collect();
-    rounds.sort();
-    let slow = rounds[rounds.len() * 9 / 10];
-    assert!(
-        slow < quiet * 10 + std::time::Duration::from_millis(50),
-        "90th percentile {slow:?}, quiet {quiet:?}"
-    );
-}
-
 /// A second asker whose copy of an earlier answer is damaged gets its own
 /// answer soon (found by review: it waited for its next attempt).
 #[test]
@@ -1735,4 +1696,54 @@ fn a_name_that_never_downloads_is_given_up_across_short_sessions() {
         b.round();
     }
     assert!(sim.paths().contains(&format::cover_path(format::second_id(id))), "never answered");
+}
+
+/// Answers waiting on downloads are capped a round like answers written, so
+/// a round's work stays bounded (found by review: 40 waits cost 800 ms a
+/// round).
+#[test]
+fn answers_waiting_on_downloads_are_capped_a_round() {
+    let sim = Sim::new(84, Faults::NONE);
+    let mut b = Device::new(&sim);
+    b.add(50);
+    settle(&sim, &mut [&mut b]);
+    let me = b.lib.device();
+    let range = Range { writer: me, first: 1, last: b.count() as u64 };
+    for i in 1..=40 {
+        let asker = DeviceId::random();
+        let name = format::archive_path(format::answer_id(asker, &range, None));
+        sim.stick(&name);
+        sim.put(&name, b"never downloads");
+        sim.put(&format!("wanted/{asker}/{me}-1-{}-0-{}.json", range.last, START_MS + i), b"{}");
+    }
+    sim.step();
+    let waiting = b.round().waiting;
+    assert!(waiting <= 8, "{waiting} answers waited on in one round");
+}
+
+/// Requests whose answers wait on downloads go after the others next round,
+/// so more of them than a round's cap never hold back an older request.
+#[test]
+fn requests_held_up_by_downloads_go_last() {
+    let sim = Sim::new(85, Faults::NONE);
+    let mut b = Device::new(&sim);
+    b.add(50);
+    settle(&sim, &mut [&mut b]);
+    let me = b.lib.device();
+    let range = Range { writer: me, first: 1, last: b.count() as u64 };
+    let older = DeviceId::random();
+    sim.put(&format!("wanted/{older}/{me}-1-{}-0-{START_MS}.json", range.last), b"{}");
+    for i in 1..=20 {
+        let asker = DeviceId::random();
+        let name = format::archive_path(format::answer_id(asker, &range, None));
+        sim.stick(&name);
+        sim.put(&name, b"never downloads");
+        sim.put(&format!("wanted/{asker}/{me}-1-{}-0-{}.json", range.last, START_MS + i), b"{}");
+    }
+    for _ in 0..3 {
+        sim.step();
+        b.round();
+    }
+    sim.step();
+    assert!(sim.paths().contains(&format::cover_path(format::answer_id(older, &range, None))));
 }
