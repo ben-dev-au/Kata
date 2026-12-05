@@ -19,11 +19,11 @@ const KATEX_CSS_SRI: &str = "sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenH
 
 const STYLE: &str = r#"
 :root { color-scheme: light dark; --bg: #f7f7f5; --card: #fff; --text: #1d1d1f; --muted: #6b6b70; --line: #e2e2e0;
-  --code-bg: #f2f2ef; --blank: #e8e6f8; --accent: #2457c5;
+  --code-bg: #f2f2ef; --blank: #e8e6f8;
   --comment: #7a7a80; --keyword: #a3238e; --string: #1d7a3a; --number: #b04a00; --function: #2457c5;
   --type: #0f7a86; --variable: #1d1d1f; --property: #5b4bb7; --tag: #b0243a; --punctuation: #6b6b70; }
 :root.dark { --bg: #161618; --card: #202023; --text: #ececee; --muted: #9a9aa0; --line: #333338;
-  --code-bg: #2a2a2e; --blank: #3a3560; --accent: #8ab4ff;
+  --code-bg: #2a2a2e; --blank: #3a3560;
   --comment: #8b8b92; --keyword: #e08ad2; --string: #8fd19e; --number: #f0a868; --function: #8ab4ff;
   --type: #6fd3dc; --variable: #ececee; --property: #b7a8ff; --tag: #ff8f9f; --punctuation: #a0a0a8; }
 body { background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 2rem; }
@@ -40,15 +40,15 @@ pre { background: var(--code-bg); border-radius: 8px; padding: .75rem 1rem; over
 code { background: var(--code-bg); border-radius: 4px; padding: .05rem .3rem; font-size: .9em; }
 pre code { padding: 0; background: none; }
 table { border-collapse: collapse; } td, th { border: 1px solid var(--line); padding: .3rem .6rem; }
-a { color: var(--accent); text-underline-offset: .15em; }
+a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: .15em; }
+a:hover { text-decoration-color: currentColor; }
 img { max-width: 100%; }
 li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.2em; }
 input[type=checkbox] { appearance: none; width: 1.1em; height: 1.1em; margin: 0 .5em 0 0; vertical-align: -.18em;
-  border: 1.5px solid var(--muted); border-radius: .35em; background: var(--card); display: inline-grid;
+  border: 1.5px solid var(--text); border-radius: .35em; background: transparent; display: inline-grid;
   place-content: center; }
-input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
 input[type=checkbox]:checked::after { content: ""; width: .28em; height: .56em; margin-top: -.12em;
-  border: solid var(--card); border-width: 0 .14em .14em 0; transform: rotate(45deg); }
+  border: solid var(--text); border-width: 0 .14em .14em 0; transform: rotate(45deg); }
 .note { color: var(--muted); font-size: .85rem; margin: 0 0 .5rem; }
 .tok-comment { color: var(--comment); font-style: italic; } .tok-keyword { color: var(--keyword); }
 .tok-string { color: var(--string); } .tok-number { color: var(--number); } .tok-function { color: var(--function); }
