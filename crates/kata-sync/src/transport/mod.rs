@@ -80,6 +80,10 @@ pub struct SyncReport {
     pub backed_up: bool,
     /// Whether this round wrote a partial backup for today instead.
     pub partial_backup: bool,
+    /// A backup's date that says some device's clock looks wrong: dated
+    /// days ahead of this device's today, or appearing dated weeks behind.
+    /// The app asks the person to check each device's date and time.
+    pub clock_doubt: Option<backup::Day>,
 }
 
 /// Why a round stopped.
@@ -148,6 +152,8 @@ struct Memory {
     /// them: at first every count, this folder's and any other's, so the
     /// first save drops the rest.
     saved: HashMap<String, u32>,
+    /// The order this device first saw each backup date in.
+    seen: backup::Seen,
 }
 
 impl Memory {
@@ -174,29 +180,34 @@ impl Memory {
     /// keep its counts for ever.
     fn from_counts(all: &HashMap<String, u32>, place: &str) -> Self {
         let mut memory = Self::default();
-        let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
+        let (strike, wait, seen) = (key(place, STRIKE, ""), key(place, WAIT, ""), key(place, SEEN, ""));
         for (k, &count) in all {
             if let Some(path) = k.strip_prefix(&strike) {
                 memory.strikes.insert(path.to_owned(), count);
             } else if let Some(id) = k.strip_prefix(&wait).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                 memory.waits.insert(id, count);
+            } else if let Some(day) = k.strip_prefix(&seen) {
+                memory.seen.restore(day, count);
             }
             memory.saved.insert(k.clone(), count);
         }
         memory
     }
 
-    /// The counts worth keeping past this session: strikes and waits.
+    /// The counts worth keeping past this session: strikes, waits, and the
+    /// order backups appeared in.
     fn counts(&self, place: &str) -> HashMap<String, u32> {
         let strikes = self.strikes.iter().map(|(path, &n)| (key(place, STRIKE, path), n));
         let waits = self.waits.iter().map(|(id, &n)| (key(place, WAIT, &id.to_string()), n));
-        strikes.chain(waits).collect()
+        let seen = self.seen.saved().map(|(day, n)| (key(place, SEEN, &day), n));
+        strikes.chain(waits).chain(seen).collect()
     }
 }
 
 /// Kinds of count kept in the library.
 const STRIKE: &str = "strike";
 const WAIT: &str = "wait";
+const SEEN: &str = "seen";
 
 /// The library's key for a count of `kind` about `what` in the folder at
 /// `place`. The place comes first, so one folder's counts never match
@@ -484,10 +495,11 @@ impl<F: Folder> Transport for FolderTransport<F> {
             // A backup that can't be made (a junk entry where `backups/`
             // goes, say) is skipped: it never stops sync.
             let holds = survey.whole && coverage.held_by(&known);
-            match backup::back_up(&self.folder, library, self.wall.now_ms(), holds) {
+            match backup::back_up(&self.folder, library, self.wall.now_ms(), holds, &mut self.memory.seen) {
                 Ok(done) => {
                     report.backed_up = done.wrote && !done.partial;
                     report.partial_backup = done.wrote && done.partial;
+                    report.clock_doubt = done.clock_doubt;
                 }
                 Err(_) => report.skipped += 1,
             }
