@@ -26,6 +26,8 @@ two-face = { workspace = true, features = ["syntect-onig"] }
 
 [dev-dependencies]
 proptest.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
 rustix.workspace = true
 
 [lints]

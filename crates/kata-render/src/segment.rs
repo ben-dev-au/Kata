@@ -116,7 +116,7 @@ impl Writer {
         }
         if closing {
             self.open.pop();
-        } else if !tag.ends_with("/>") && !VOID.contains(&name.as_str()) {
+        } else if !VOID.contains(&name.as_str()) {
             self.open.push(name);
         }
         self.out.push_str(&cloze::strip(tag));
@@ -463,7 +463,7 @@ fn element_ends(pieces: &[Piece<'_>]) -> Vec<usize> {
                     break;
                 }
             }
-        } else if !tag.ends_with("/>") && !VOID.contains(&name.as_str()) {
+        } else if !VOID.contains(&name.as_str()) {
             open.push((name, i));
         }
     }
@@ -542,58 +542,78 @@ fn split(html: &str) -> Vec<Piece<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    /// The CPU time this thread has used.
-    fn cpu() -> Duration {
-        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-        Duration::new(u64::try_from(t.tv_sec).unwrap_or(0), u32::try_from(t.tv_nsec).unwrap_or(0))
-    }
-
-    /// Segmenting deep nesting in a cloze grows linearly: 8 times the depth
-    /// takes under 12 times the CPU time (8 when linear, 64 when
-    /// quadratic), the fastest of three rounds each. Timed here, on HTML
-    /// as the sanitiser writes it, because a field this deep falls back to
-    /// text before it reaches `segment` (found by review).
+    /// Segmenting deep nesting in a cloze grows linearly, whatever is done
+    /// at each level: tags alone, text, a hint or a cloze. Timed here, on HTML
+    /// as the sanitiser writes it, because a field this deep shows its raw
+    /// HTML as text, so `segment` never sees the nesting (found by review).
     #[test]
     fn deep_elements_inside_a_cloze_are_linear() {
-        let inputs: [fn(usize) -> String; 2] = [
+        let inputs: [fn(usize) -> String; 5] = [
             |n| format!("<p>{OPEN}1{OPEN}{}x{}{CLOSE}1{CLOSE}</p>", "<em>".repeat(n), "</em>".repeat(n)),
             |n| format!("<p>{OPEN}1{OPEN}{}x{CLOSE}1{CLOSE}{}</p>", "<em>".repeat(n), "</em>".repeat(n)),
+            |n| format!("<p>{OPEN}1{OPEN}{}{CLOSE}1{CLOSE}{}</p>", "<em>x".repeat(n), "</em>".repeat(n)),
+            |n| {
+                format!(
+                    "<p>{OPEN}1{OPEN}a{HINT}{}{CLOSE}1{CLOSE}{}</p>",
+                    "<em>x".repeat(n),
+                    "</em>".repeat(n)
+                )
+            },
+            |n| {
+                format!(
+                    "<p>{}{}</p>",
+                    format!("<em>{OPEN}1{OPEN}x{CLOSE}1{CLOSE}").repeat(n),
+                    "</em>".repeat(n)
+                )
+            },
         ];
         for input in inputs {
             let (small, large) = (input(2_500), input(20_000));
-            let time = |html: &str| {
-                let start = cpu();
-                std::hint::black_box(segment(html));
-                cpu().saturating_sub(start)
-            };
-            let (mut a, mut b) = (Duration::MAX, Duration::MAX);
-            for _ in 0..3 {
-                a = a.min(time(&small));
-                b = b.min(time(&large));
-            }
-            assert!(b < a * 12, "2,500 took {a:?}, 20,000 took {b:?}");
+            let (html, placed) = crate::timing::assert_grows_linearly(&small, &large, segment);
+            assert!(html.contains("kata-cloze") && !placed.is_empty(), "no cloze made");
         }
+    }
+
+    /// Many clozes whose hints cross tags grow linearly: each hint reads
+    /// only its own pieces.
+    #[test]
+    fn many_hints_across_tags_are_linear() {
+        let input = |n: usize| {
+            format!("<p>{}</p>", format!("{OPEN}1{OPEN}a{HINT}<em>b</em>c{CLOSE}1{CLOSE} ").repeat(n))
+        };
+        let (html, _) = crate::timing::assert_grows_linearly(&input(2_500), &input(20_000), segment);
+        assert!(html.contains(r#"data-hint="bc""#), "no hint made");
     }
 
     #[test]
     fn many_hints_are_linear() {
         let html = HINT.to_string().repeat(200_000);
-        let start = Instant::now();
+        let start = crate::timing::Stopwatch::now();
         assert_eq!(segment(&html).0, "::".repeat(200_000));
         assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
     }
 
-    /// Every element the sanitiser lets through and writes with no end tag
-    /// is known to have none, so a hint never counts it as still open.
+    /// Every element the sanitiser lets through, written where it may
+    /// stand, comes out; one written with no end tag is known to have none,
+    /// so a hint never counts it as still open.
     #[test]
     fn every_allowed_element_without_an_end_tag_is_known() {
         let sanitiser = crate::sanitise::Sanitiser::new();
-        for name in crate::sanitise::TAGS {
-            let html = sanitiser.clean(&format!("<{name}>x"));
-            if html.contains(&format!("<{name}")) && !html.contains(&format!("</{name}>")) {
-                assert!(VOID.contains(name), "{name}: {html}");
+        for &name in crate::sanitise::TAGS {
+            let within = match name {
+                "td" | "th" => "<table><tbody><tr>",
+                "tr" => "<table><tbody>",
+                "col" => "<table><colgroup>",
+                "thead" | "tbody" | "tfoot" | "caption" | "colgroup" => "<table>",
+                _ => "",
+            };
+            let html = sanitiser.clean(&format!("{within}<{name}>x"));
+            let (start, with_attributes) = (format!("<{name}>"), format!("<{name} "));
+            assert!(html.contains(&start) || html.contains(&with_attributes), "{name} went: {html}");
+            if !html.contains(&format!("</{name}>")) {
+                assert!(VOID.contains(&name), "{name}: {html}");
             }
         }
     }

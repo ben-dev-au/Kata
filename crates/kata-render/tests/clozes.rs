@@ -2,10 +2,11 @@
 //! Clozes in prose and inline code.
 
 mod common;
-use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_linear, assert_safe, cloze_text, tokens};
+use common::{
+    BUDGET, SENTINELS, Stopwatch, Tok, assert_balanced, assert_linear, assert_safe, cloze_text, tokens,
+};
 use kata_render::{Fallback, Renderer, cloze_numbers};
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 fn render(text: &str) -> String {
     checked(Renderer::new().render(text, true))
@@ -342,7 +343,7 @@ fn thousand_clozes() {
         .map(|n| format!("Item {{{{c{n}::answer {n}::hint {n}}}}}."))
         .collect::<Vec<_>>()
         .join("\n\n");
-    let start = Instant::now();
+    let start = Stopwatch::now();
     drop(Renderer::new().render(&text, true));
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     let html = render(&text);
@@ -428,22 +429,24 @@ fn elements_inside_a_cloze_are_hidden_with_it() {
 }
 
 #[test]
-fn deep_elements_inside_a_cloze_are_linear() {
+fn many_elements_inside_a_cloze_are_linear() {
     let field = |n| format!("{{{{c1::{}}}}}", "<em>x</em>".repeat(n));
     checked(assert_linear(field, 20_000, |text| Renderer::new().render(text, true)));
 }
 
-/// Nesting this deep falls back to text before clozes are made (so
-/// `segment`'s own growth on it is timed in its unit tests), quickly.
+/// Nesting this deep shows its raw HTML as text, quickly, so the cloze
+/// holds text and `segment` never sees the nesting (its own growth on deep
+/// nesting is timed in its unit tests).
 #[test]
 fn very_deep_elements_in_a_cloze_fall_back_quickly() {
     let (open, close) = ("<em>".repeat(20_000), "</em>".repeat(20_000));
     for field in [format!("{{{{c1::{open}x{close}}}}}"), format!("{{{{c1::{open}x}}}}{close}")] {
-        let start = Instant::now();
+        let start = Stopwatch::now();
         let rendered = Renderer::new().render_field(&field, true);
         assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
         assert_eq!(rendered.fallback, Fallback::RawHtmlAsText);
-        checked(rendered.html);
+        let html = checked(rendered.html);
+        assert!(html.contains("kata-cloze") && html.contains("&lt;em&gt;"), "{}", &html[..200]);
     }
 }
 

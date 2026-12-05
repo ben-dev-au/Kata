@@ -2,14 +2,13 @@
 //! Odd, huge and pathological input.
 
 mod common;
-use common::{BUDGET, assert_safe};
+use common::{BUDGET, Stopwatch, assert_safe};
 use kata_render::{RENDER_VERSION, Renderer};
 use std::fmt::Write as _;
-use std::time::Instant;
 
 fn timed(input: &str) -> String {
     let renderer = Renderer::new();
-    let start = Instant::now();
+    let start = Stopwatch::now();
     let html = renderer.render(input, true);
     let took = start.elapsed();
     assert!(took < BUDGET, "took {took:?}");
@@ -175,7 +174,7 @@ fn deep_nesting_is_fast() {
         "~~a ".repeat(20_000) + "x" + &" a~~".repeat(20_000),
     ] {
         for clozes in [false, true] {
-            let start = Instant::now();
+            let start = Stopwatch::now();
             let _ = r.render(&text, clozes);
             assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
         }
@@ -206,7 +205,7 @@ fn heavy_raw_html_shows_as_text() {
     }
     reopened.push_str(&"<p>x</p>".repeat(2000));
     for text in ["<div>".repeat(40_000), reopened] {
-        let start = Instant::now();
+        let start = Stopwatch::now();
         let html = r.render(&text, false);
         assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
         assert!(html.len() < 8 * text.len(), "grew from {} to {} bytes", text.len(), html.len());
@@ -234,7 +233,7 @@ fn deep_raw_html_before_many_tags_or_blocks_is_fast() {
         "<div>".repeat(5000) + &"x\n\n".repeat(80_000),
         "<blockquote>".repeat(5000) + &"\n- x".repeat(80_000),
     ] {
-        let start = Instant::now();
+        let start = Stopwatch::now();
         let _ = r.render(&text, false);
         assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     }
@@ -336,7 +335,7 @@ fn text_full_of_ampersands_is_fast() {
         "[x](u \"".to_string() + &"&amp;".repeat(200_000) + "\")",
         "<div title=\"".to_string() + &"&amp;".repeat(200_000) + "\"></div>",
     ] {
-        let start = Instant::now();
+        let start = Stopwatch::now();
         let html = r.render(&text, true);
         assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
         assert_safe(&html);

@@ -2,10 +2,9 @@
 //! Highlighted code blocks, with clozes inside.
 
 mod common;
-use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{BUDGET, SENTINELS, Stopwatch, Tok, assert_balanced, assert_safe, cloze_text, tokens};
 use kata_render::Renderer;
 use std::fmt::Write as _;
-use std::time::Instant;
 
 fn render(text: &str, clozes: bool) -> String {
     let html = Renderer::new().render(text, clozes);
@@ -175,7 +174,7 @@ fn ten_thousand_lines() {
         writeln!(code, "let x{i} = {i};").unwrap();
     }
     let text = format!("```rust\n{code}```");
-    let start = Instant::now();
+    let start = Stopwatch::now();
     let html = render(&text, true);
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     assert!(html.contains("x9999"));
@@ -187,7 +186,7 @@ const TS_LINE: &str = "export async function load<T extends Item>(id: string, op
 #[test]
 fn a_huge_block_in_the_slowest_grammar_is_fast() {
     let text = format!("```typescript\n{}```", TS_LINE.repeat(10_000));
-    let start = Instant::now();
+    let start = Stopwatch::now();
     render(&text, false);
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
 }
@@ -195,7 +194,7 @@ fn a_huge_block_in_the_slowest_grammar_is_fast() {
 #[test]
 fn many_blocks_share_one_highlighting_allowance() {
     let text = format!("```typescript\n{}```\n\n", TS_LINE.repeat(100)).repeat(30);
-    let start = Instant::now();
+    let start = Stopwatch::now();
     render(&text, false);
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
 }

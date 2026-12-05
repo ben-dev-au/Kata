@@ -15,6 +15,11 @@ mod math;
 mod probe;
 mod sanitise;
 mod segment;
+// Shared with the integration tests, which use more of it.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/common/timing.rs"]
+mod timing;
 
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
 pub use cloze::cloze_numbers;
