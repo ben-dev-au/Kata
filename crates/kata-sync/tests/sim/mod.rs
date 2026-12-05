@@ -243,6 +243,11 @@ impl Sim {
         self.state().failing.insert(path.to_owned(), kind);
     }
 
+    /// Let `path` work again after `fail`.
+    pub fn unfail(&self, path: &str) {
+        self.state().failing.remove(path);
+    }
+
     /// Keep `path` a placeholder on every device it hasn't reached yet,
     /// however often it is requested.
     pub fn stick(&self, path: &str) {

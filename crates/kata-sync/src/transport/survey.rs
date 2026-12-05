@@ -2,12 +2,12 @@
 //! What a round finds in the folder: segments, archives with their covers,
 //! and requests for events.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 
 use kata_core::ids::DeviceId;
 
-use super::{DOWNLOAD_PATIENCE, FolderTransport, PATIENCE, Strikes, SyncReport, is_passing};
+use super::{DOWNLOAD_PATIENCE, FolderTransport, PATIENCE, Strikes, SyncReport, downloading, is_passing};
 use crate::folder::{Folder, Listed};
 use crate::format::{self, Cover, FormatError, MAX_FILE, Range};
 
@@ -27,8 +27,10 @@ pub(super) struct Found {
 pub(super) struct Request {
     pub(super) path: String,
     pub(super) range: Range,
+    pub(super) attempt: u32,
     /// Whether this device should answer it now: at once for the events'
-    /// writer, after `PATIENCE` rounds for any other device holding them.
+    /// writer, after `DOWNLOAD_PATIENCE` rounds for any other device holding
+    /// them, time enough for the writer's answer to arrive.
     pub(super) due: bool,
 }
 
@@ -42,6 +44,8 @@ pub(super) struct Survey {
     pub(super) requests: Vec<Request>,
     /// This device's own requests.
     pub(super) own: Vec<Request>,
+    /// The archives whose covers are listed, readable or not.
+    pub(super) covers: HashSet<uuid::Uuid>,
 }
 
 /// What reading a cover gave.
@@ -70,9 +74,9 @@ impl<F: Folder> FolderTransport<F> {
     /// request. Files not downloaded yet are asked for.
     pub(super) fn survey(&mut self, me: DeviceId, report: &mut SyncReport, round: &mut Strikes) -> Survey {
         let mut found = self.segments(report);
-        let cover_pending = self.archives(&mut found, report, round);
+        let (cover_pending, covers) = self.archives(&mut found, report, round);
         let (requests, own) = self.requests(me, report, round);
-        Survey { found, cover_pending, requests, own }
+        Survey { found, cover_pending, requests, own, covers }
     }
 
     /// A folder's entries. One that can't be listed (not a folder, or no
@@ -100,9 +104,15 @@ impl<F: Folder> FolderTransport<F> {
         found
     }
 
-    /// Add each archive whose cover can be read to `found`, and say whether
-    /// a cover that can't be read yet holds back publishing.
-    fn archives(&mut self, found: &mut Vec<Found>, report: &mut SyncReport, round: &mut Strikes) -> bool {
+    /// Add each archive whose cover can be read to `found`. Return whether a
+    /// cover that can't be read yet holds back publishing, and the archives
+    /// whose covers are listed.
+    fn archives(
+        &mut self,
+        found: &mut Vec<Found>,
+        report: &mut SyncReport,
+        round: &mut Strikes,
+    ) -> (bool, HashSet<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
         for file in self.list("archive", report) {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
@@ -110,6 +120,7 @@ impl<F: Folder> FolderTransport<F> {
                 if is_cover { entry.1 = Some(file) } else { entry.0 = Some(file) }
             }
         }
+        let covers = pairs.iter().filter(|(_, pair)| pair.1.is_some()).map(|(&id, _)| id).collect();
         let mut pending = false;
         for (id, pair) in pairs {
             // An archive counts only with its cover, which is written after it.
@@ -135,10 +146,12 @@ impl<F: Folder> FolderTransport<F> {
                         report.skipped += 1;
                     }
                 }
-                None => pending |= round.strike(&self.memory.strikes, &path) < DOWNLOAD_PATIENCE,
+                None => {
+                    pending |= round.strike(&self.memory.strikes, &downloading(&path)) < DOWNLOAD_PATIENCE;
+                }
             }
         }
-        pending
+        (pending, covers)
     }
 
     /// Read and decode a cover, keeping what it gave for later rounds.
@@ -176,15 +189,16 @@ impl<F: Folder> FolderTransport<F> {
         for dir in self.list("wanted", report) {
             let Some(requester) = format::parse_writer(&dir.name) else { continue };
             for file in self.list(&format!("wanted/{}", dir.name), report) {
-                let Some(range) = format::parse_wanted_name(&file.name) else { continue };
+                let Some((range, attempt)) = format::parse_wanted_name(&file.name) else { continue };
                 let path = format!("wanted/{}/{}", dir.name, file.name);
                 if requester == me {
-                    own.push(Request { path, range, due: false });
+                    own.push(Request { path, range, attempt, due: false });
                     continue;
                 }
                 // The writer answers at once; others wait, in case it does.
-                let due = range.writer == me || round.strike(&self.memory.strikes, &path) >= PATIENCE;
-                theirs.push(Request { path, range, due });
+                let due =
+                    range.writer == me || round.strike(&self.memory.strikes, &path) >= DOWNLOAD_PATIENCE;
+                theirs.push(Request { path, range, attempt, due });
             }
         }
         (theirs, own)

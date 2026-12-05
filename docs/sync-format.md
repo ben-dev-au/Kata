@@ -10,7 +10,7 @@ How Kata keeps devices in step through a folder that a cloud provider syncs (iCl
 - **A file is used only when whole.** A file still arriving, cut short, or not what its name says is skipped and tried again on the next sync.
 - **A damaged file never strands its events while a device holding them syncs.** A device that can't use a file it needs (cut short, damaged, refused, or never downloading) asks for the file's events in `wanted/`, and a device holding them publishes them again as an archive. Only a device lacking the events can tell its copy is bad, so the device that sees the damage is the one that asks.
 - **Nothing is deleted until it is proven covered** by another file that the deleting device wrote and read back.
-- **The folder is untrusted.** Names are matched exactly (ids in any case), no file over 64 MB is read, and nothing in a file names a path.
+- **The folder is untrusted.** Names are matched exactly (folders named by an id in any case), no file over 64 MB is read, and nothing in a file names a path.
 
 ## Layout
 
@@ -22,7 +22,7 @@ Everything lives in a `Kata` folder inside the folder the user picks.
 | `log/<writer>/<first>-<last>-<len>.jsonl` | A segment: events `first` to `last` of one writer, `len` bytes long. |
 | `archive/<id>.jsonl` | An archive: events from many writers, in its cover's order. |
 | `archive/<id>.cover.json` | The archive's cover: which events it holds. |
-| `wanted/<requester>/<writer>-<first>-<last>.json` | A request: the device `requester` can't use any file holding events `first` to `last` of `writer`. |
+| `wanted/<requester>/<writer>-<first>-<last>-<attempt>.json` | A request: the device `requester` can't use any file holding events `first` to `last` of `writer`. `attempt` counts from 0 and is at most 16. |
 | `backups/<yyyy-mm-dd>.jsonl` | A daily export of the library, kept 30 days. |
 
 **Names, exactly:**
@@ -69,6 +69,8 @@ Versions start at 1; a 0 is junk. A `format.json` above 1 comes from a newer Kat
 - **Any device writes any segment the folder lacks,** not only its own events. Events never change and are named by writer and number, so a second copy of one is harmless.
 - **Every listed file counts as holding its events,** whole or not. Whether a copy is usable can differ from device to device, so the device that can't use one asks (below).
 - **While an archive's cover can't be read yet,** a device publishes nothing, since the archive may hold anything: for up to 3 rounds when the cover is cut short or damaged, and up to 20 while it is still downloading. A cover from a newer Kata is passed over at once.
-- **Requests:** a device that can't use a file it needs waits 3 rounds (20 while the file is still downloading), then creates `wanted/<its id>/<writer>-<first>-<last>.json`, starting from the first event it lacks. The events' writer answers at once; any other device holding them answers after the request has stood for 3 of its rounds, so one request usually costs one archive. An answer is a new archive of the events asked for that the device holds, and each device answers a request at most once a session. The asking device deletes its request once events for it arrive, and asks again from there if some are still missing.
+- **Requests:** a device that can't use a file it needs waits 3 rounds (20 while the file is still downloading, or listed but not found), then creates `wanted/<its id>/<writer>-<first>-<last>-0.json`, starting from the first event it lacks.
+- **Answers:** the events' writer answers at once; any other device holding them answers after the request has stood for 20 of its rounds, time for the writer's answer to arrive, so one request usually costs one archive. An answer is an archive of the events asked for that the device holds (past any gap it has), one archive for each unbroken run. Its id is fixed by the answering device, the events and the attempt, so a request seen again is never answered twice, and requests for the same events share an answer. A device writes at most 4 answers a round.
+- **Asking again:** the asking device deletes its request once events for it arrive, and asks again from there if some are still missing. If none arrive (the answer couldn't be used, or never downloaded), it asks again as the next attempt after 40 rounds, then 80, doubling each time, up to attempt 16.
 - **Compaction:** a device that has read and applied many segments writes one archive holding them, then its cover, reads both back, and only then deletes the segments. Covers are deleted before their archives.
 - **Backups:** the first device to sync on a day writes that day's backup if none exists. Backups more than 30 days old by the device's own clock are deleted; a backup dated in the future is kept. A backup that can't be made is skipped; it never stops sync.
