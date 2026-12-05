@@ -143,11 +143,11 @@ impl Seen {
     /// oldest until it ages out. A date's own backup is first seen today,
     /// or on its date if that came before. One gone from the listing is
     /// remembered while this device would still keep it, so a listing that
-    /// misses some for a while doesn't reorder them. Any other is forgotten and counts as new if it
-    /// comes back: a device whose clock differs may write a date's backup
-    /// again after it aged out, and taking it for the old one would remove
-    /// it every round. Backups put back or hidden just as they aged out
-    /// then hold newest places until they age through.
+    /// misses some for a while doesn't reorder them. Any other is forgotten
+    /// and counts as new if it comes back: a device whose clock differs may
+    /// write a date's backup again after it aged out, and taking it for the
+    /// old one would remove it every round. Backups put back or hidden just
+    /// as they aged out then hold newest places until they age through.
     fn update(&mut self, present: &BTreeSet<Entry>, today: Day) -> Vec<Day> {
         self.0.retain(|_, s| s.order != UNKNOWN);
         self.follow_clock_back(today);

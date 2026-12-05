@@ -1228,7 +1228,8 @@ fn the_newest_missing_from_a_listing_change_no_weekly_pick() {
 /// (five weeks) the folder is as before.
 #[test]
 fn backups_back_after_aging_out_cost_a_bounded_few() {
-    // The last week's dailies kept at least, by how many come back.
+    // The last week's dailies kept at least, by how many come back (the
+    // first: none put back, one hidden as it aged out).
     const PUT_BACK_DAILIES: [usize; 13] = [6, 6, 5, 4, 3, 2, 1, 2, 2, 2, 2, 2, 7];
     let cases = (1..=12).map(|k| (vec![], k)).chain([(vec![53i64], 0)]);
     for (hidden, put_back) in cases {
@@ -1255,6 +1256,7 @@ fn backups_back_after_aging_out_cost_a_bounded_few() {
             let case = format!("hiding {hidden:?}, putting back {back:?}, day {day}: {ages:?}");
             let dailies = ages.iter().filter(|&&age| age < 7).count();
             assert!(day < 7 || dailies >= PUT_BACK_DAILIES[put_back], "{case}");
+            assert!(day < 40 || ages.len() >= 9, "{case}");
             assert!(day < 2 || put_back > 4 || ages.ends_with(&[2, 1, 0]), "{case}");
             if day >= 96 {
                 assert!(ages.len() == 11 && ages.ends_with(&[6, 5, 4, 3, 2, 1, 0]), "{case}");
@@ -1268,10 +1270,11 @@ fn backups_back_after_aging_out_cost_a_bounded_few() {
 /// afresh keeps its place, so it can rank oldest for a while (found by
 /// review). Placing it by date too would misplace backups beside clocks
 /// that differ (see the test below on slow clocks). The cost, measured:
-/// the oldest backup removed early, 10 held for a day, and the folder back
-/// to 11 reaching 31 days within a week.
+/// the oldest backup goes on day 0 rather than day 4, the missing one at 4
+/// days old rather than 7, 10 are held on those two days, and the folder
+/// is back to 11 reaching 31 days within a week.
 #[test]
-fn a_backup_missing_while_others_are_placed_afresh_costs_one() {
+fn a_backup_missing_while_others_are_placed_afresh_goes_early() {
     let listings: [&[Option<&[i64]>]; 2] = [
         &[Some(&[-2, -1, 0]), Some(&[-31, -24, -17, -10, -6, -5, -4, -3, -2, -1]), None],
         &[Some(&[]), Some(&[-31, -24, -17, -10, -6, -5, -4, -3, -2, -1]), None],
@@ -1302,6 +1305,7 @@ fn a_backup_missing_while_others_are_placed_afresh_costs_one() {
             sim.step();
             let ages = held_ages(&device, -40..=day, day);
             assert!(ages.len() >= 10, "showing {shown:?}, day {day}: {ages:?}");
+            assert_eq!(device.has(&name(0)), day < 4, "showing {shown:?}, day {day}: {ages:?}");
             if day == 7 {
                 assert_eq!(ages, [31, 24, 17, 10, 6, 5, 4, 3, 2, 1, 0], "showing {shown:?}");
             }

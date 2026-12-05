@@ -257,3 +257,26 @@ fn an_old_folders_counts_are_dropped() {
     let left: Vec<_> = lib.sync_counts().unwrap().into_keys().filter(|k| k.contains(&old_name)).collect();
     assert_eq!(left, Vec::<String>::new());
 }
+
+/// A picked folder that is gone (a drive not mounted, a cloud folder
+/// switched off) is never made again: sync writes nothing anywhere, rather
+/// than a copy on this disk that nothing syncs (found by review). Its
+/// `Kata` folder alone, removed inside a picked folder still there, is
+/// made again and fills itself, as for a new folder.
+#[test]
+fn a_picked_folder_gone_is_never_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let picked = dir.path().join("Drive");
+    fs::create_dir(&picked).unwrap();
+    let clock = ManualClock::new(T0);
+    let (mut lib, mut sync) = device(&picked.join("Kata"), &clock);
+    add(&mut lib, 2);
+    sync.sync(&mut lib).unwrap();
+    fs::remove_dir_all(picked.join("Kata")).unwrap();
+    assert!(sync.sync(&mut lib).is_ok());
+    assert!(picked.join("Kata/format.json").exists());
+    fs::remove_dir_all(&picked).unwrap();
+    add(&mut lib, 1);
+    assert!(sync.sync(&mut lib).is_err());
+    assert!(!picked.exists());
+}
