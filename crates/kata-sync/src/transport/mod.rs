@@ -80,9 +80,11 @@ pub struct SyncReport {
     pub backed_up: bool,
     /// Whether this round wrote a partial backup for today instead.
     pub partial_backup: bool,
-    /// A backup's date that says some device's clock looks wrong: dated
-    /// days ahead of this device's today, or appearing dated weeks behind.
-    /// The app asks the person to check each device's date and time.
+    /// A backup's date that says some device's clock looks wrong: a new
+    /// backup dated more than 2 days ahead of this device's today (this
+    /// clock is behind, or another is ahead). Reported when such a backup
+    /// first appears, so it stops once the clock is put right. The app asks
+    /// the person to check each device's date and time.
     pub clock_doubt: Option<backup::Day>,
 }
 
@@ -180,14 +182,17 @@ impl Memory {
     /// keep its counts for ever.
     fn from_counts(all: &HashMap<String, u32>, place: &str) -> Self {
         let mut memory = Self::default();
-        let (strike, wait, seen) = (key(place, STRIKE, ""), key(place, WAIT, ""), key(place, SEEN, ""));
+        let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
+        let (seen, seen_on) = (key(place, SEEN, ""), key(place, SEEN_ON, ""));
         for (k, &count) in all {
             if let Some(path) = k.strip_prefix(&strike) {
                 memory.strikes.insert(path.to_owned(), count);
             } else if let Some(id) = k.strip_prefix(&wait).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                 memory.waits.insert(id, count);
             } else if let Some(day) = k.strip_prefix(&seen) {
-                memory.seen.restore(day, count);
+                memory.seen.restore(backup::Kept::Order, day, count);
+            } else if let Some(day) = k.strip_prefix(&seen_on) {
+                memory.seen.restore(backup::Kept::On, day, count);
             }
             memory.saved.insert(k.clone(), count);
         }
@@ -199,7 +204,13 @@ impl Memory {
     fn counts(&self, place: &str) -> HashMap<String, u32> {
         let strikes = self.strikes.iter().map(|(path, &n)| (key(place, STRIKE, path), n));
         let waits = self.waits.iter().map(|(id, &n)| (key(place, WAIT, &id.to_string()), n));
-        let seen = self.seen.saved().map(|(day, n)| (key(place, SEEN, &day), n));
+        let seen = self.seen.saved().map(|(kept, day, n)| {
+            let kind = match kept {
+                backup::Kept::Order => SEEN,
+                backup::Kept::On => SEEN_ON,
+            };
+            (key(place, kind, &day), n)
+        });
         strikes.chain(waits).chain(seen).collect()
     }
 }
@@ -208,6 +219,7 @@ impl Memory {
 const STRIKE: &str = "strike";
 const WAIT: &str = "wait";
 const SEEN: &str = "seen";
+const SEEN_ON: &str = "seen-on";
 
 /// The library's key for a count of `kind` about `what` in the folder at
 /// `place`. The place comes first, so one folder's counts never match
