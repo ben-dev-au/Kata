@@ -108,17 +108,27 @@ fn deep_raw_html_does_not_overflow() {
 }
 
 /// Images nested in alt text, each holding raw HTML, render in linear time
-/// (found by review: 2 s for 252 KB, walking up from each).
+/// (found by review: 2 s for 252 KB, walking up from each). Sized so the
+/// walk up from each fails the budget in a debug build too.
 #[test]
 fn nested_images_holding_html_render_quickly() {
-    timed(&format!("{}x{}", "![<b>".repeat(28_000), "](u)".repeat(28_000)));
+    timed(&format!("{}x{}", "![<b>".repeat(56_000), "](u)".repeat(56_000)));
 }
 
 /// Links nested in images in a cloze's hint render in linear time (found by
 /// review: 2 s for 364 KB, walking up from each).
 #[test]
 fn nested_formatting_in_a_hint_renders_quickly() {
-    timed(&format!("{{{{c1::a::{}x{}}}}}", "![[y](v) ".repeat(28_000), "](u)".repeat(28_000)));
+    timed(&format!("{{{{c1::a::{}x{}}}}}", "![[y](v) ".repeat(50_000), "](u)".repeat(50_000)));
+}
+
+/// Emphasis nested deep in a cloze's hint is flattened once, from the
+/// outside, not again inside each level (found by review: 41 s for 256 KB
+/// when each level rebuilt its own text).
+#[test]
+fn deep_emphasis_in_a_hint_renders_quickly() {
+    let n = 43_000;
+    timed(&format!("{{{{c1::a::{}x{}}}}}", "*a ".repeat(n), " a*".repeat(n)));
 }
 
 #[test]

@@ -327,8 +327,8 @@ fn flatten_hints<'a>(root: &'a AstNode<'a>) {
     }
 }
 
-/// The nodes holding a cloze marker in their own text or below, found in
-/// one walk.
+/// Find, in one walk, the formatting nodes holding a cloze marker in their
+/// text or below: the only nodes `flatten_hints` asks about.
 fn holding_markers<'a>(root: &'a AstNode<'a>) -> HashSet<*const AstNode<'a>> {
     let mut marked = HashSet::new();
     // For each node the walk is inside, whether a marker was found below it.
@@ -340,7 +340,9 @@ fn holding_markers<'a>(root: &'a AstNode<'a>) -> HashSet<*const AstNode<'a>> {
                 let holds = below.pop().unwrap_or(false)
                     || inline_text(&node.data().value).is_some_and(|t| cloze::next_marker(t).is_some());
                 if holds {
-                    marked.insert(std::ptr::from_ref(node));
+                    if is_formatting(&node.data().value) {
+                        marked.insert(std::ptr::from_ref(node));
+                    }
                     if let Some(parent) = below.last_mut() {
                         *parent = true;
                     }
@@ -351,10 +353,10 @@ fn holding_markers<'a>(root: &'a AstNode<'a>) -> HashSet<*const AstNode<'a>> {
     marked
 }
 
-/// Whether any of `written` is still in the tree and outside an image's alt
-/// text, which is written as text either way, so that `Raw::Text` would
-/// render the field differently. One walk, so linear however deep images
-/// nest.
+/// Return whether any of `written` is still in the tree and outside an
+/// image's alt text, which is written as text either way, so that
+/// `Raw::Text` would render the field differently. Walk once, so the cost
+/// stays linear however deep images nest.
 fn shows_raw_html<'a>(root: &'a AstNode<'a>, written: &[&'a AstNode<'a>]) -> bool {
     if written.is_empty() {
         return false;
@@ -575,6 +577,61 @@ fn clean_addresses<'a>(root: &'a AstNode<'a>) {
             }
             if let Cow::Owned(title) = cloze::strip(&link.title) {
                 link.title = title;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::{Raw, options, to_html};
+    use crate::highlight::Highlighter;
+
+    /// Pieces that build fields where raw HTML may sit in the body, in alt
+    /// text, in a link, in formatting, or in a cloze's hint.
+    const PIECES: [&str; 26] = [
+        "<b>",
+        "</b>",
+        "<span>",
+        "<!-- c -->",
+        "![",
+        "](u)",
+        "[",
+        "](v)",
+        "*",
+        "**",
+        "`",
+        "~~",
+        "{{c1::",
+        "::",
+        "}}",
+        "x",
+        " ",
+        "\n",
+        "\n\n",
+        "> ",
+        "| a |\n|---|\n",
+        "$y$",
+        "www.a.org",
+        "[^1]",
+        "\n[^1]: n\n",
+        "<div>\n",
+    ];
+
+    proptest! {
+        /// A field judged to hold no raw HTML that shows renders the same
+        /// with raw HTML as text, so nothing is lost when it is never shown
+        /// as text.
+        #[test]
+        fn the_raw_html_flag_never_misses(picks in prop::collection::vec(0..PIECES.len(), 0..40)) {
+            let field: String = picks.into_iter().map(|i| PIECES[i]).collect();
+            let highlighter = Highlighter::new();
+            let html = to_html(&field, &options(), Raw::Html, &highlighter);
+            if !html.has_raw_html {
+                let text = to_html(&field, &options(), Raw::Text, &highlighter);
+                prop_assert_eq!(html.html, text.html, "{:?}", field);
             }
         }
     }
