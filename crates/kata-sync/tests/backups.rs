@@ -3,7 +3,7 @@
 
 mod sim;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 
@@ -11,7 +11,7 @@ use kata_core::clock::ManualClock;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
-use kata_sync::backup::{Seen, back_up, backup_path, day_of, reader};
+use kata_sync::backup::{Kept, Seen, back_up, backup_path, day_of, reader};
 use kata_sync::folder::{Folder, Listed};
 use kata_sync::{FolderTransport, Transport};
 use sim::{Faults, Sim, SimFolder, conflict_name};
@@ -474,15 +474,33 @@ fn a_fast_clock_put_right_never_stops_the_history() {
     }
 }
 
-/// A folder that lists `backups/` as nothing for a round.
-struct Blind<'a> {
+/// A folder whose `backups/` listing shows only the names in `shown`,
+/// while it is set: a listing that misses some files for a while.
+struct Shown<'a> {
     folder: &'a SimFolder,
-    blind: Cell<bool>,
+    shown: RefCell<Option<Vec<String>>>,
 }
 
-impl Folder for Blind<'_> {
+impl<'a> Shown<'a> {
+    fn new(folder: &'a SimFolder) -> Self {
+        Self { folder, shown: RefCell::new(None) }
+    }
+
+    /// Show only the backups of `days`, or every one for `None`.
+    fn show(&self, days: Option<&[i64]>) {
+        *self.shown.borrow_mut() =
+            days.map(|days| days.iter().map(|&day| name(day)[8..].to_string()).collect());
+    }
+}
+
+impl Folder for Shown<'_> {
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
-        if self.blind.get() && dir == "backups" { Ok(Vec::new()) } else { self.folder.list(dir) }
+        let all = self.folder.list(dir)?;
+        let shown = self.shown.borrow();
+        Ok(all
+            .into_iter()
+            .filter(|l| dir != "backups" || shown.as_ref().is_none_or(|s| s.contains(&l.name)))
+            .collect())
     }
 
     fn request(&self, path: &str) -> io::Result<()> {
@@ -520,15 +538,15 @@ fn a_listing_that_shows_nothing_loses_no_backup() {
         sim.put(&name(days), b"recent\n");
     }
     let device = sim.device();
-    let folder = Blind { folder: &device, blind: Cell::new(false) };
+    let folder = Shown::new(&device);
     let (lib, mut seen) = (library(), Seen::default());
     sim.step();
     back_up(&folder, &lib, NOON, true, &mut seen).unwrap();
     sim.step();
-    folder.blind.set(true);
+    folder.show(Some(&[]));
     assert!(back_up(&folder, &lib, NOON + DAY, true, &mut seen).unwrap().wrote);
     sim.step();
-    folder.blind.set(false);
+    folder.show(None);
     let done = back_up(&folder, &lib, NOON + DAY + 3_600_000, true, &mut seen).unwrap();
     sim.step();
     assert!(device.has(&name(1)), "the day's backup was removed");
@@ -588,7 +606,12 @@ fn the_backup_order_kept_stays_small() {
         sim.step();
         clock.advance(DAY);
     }
-    let kept = lib.sync_counts().unwrap().into_keys().filter(|k| k.contains("\nseen ")).count();
+    let kept = lib
+        .sync_counts()
+        .unwrap()
+        .into_keys()
+        .filter(|k| k.contains("\nseen ") || k.contains("\nseen-fresh "))
+        .count();
     assert!(kept <= 71, "{kept} dates' order kept");
 }
 
@@ -934,8 +957,9 @@ fn weekly_backups_outlast_daily_restarts() {
     assert_eq!(weeks_held(&sim.device(), 0..=60, 60), (1..=4).collect());
 }
 
-/// A first look at a folder holding a backup dated far ahead keeps the
-/// weekly backups: only dates up to today are spaced by their names.
+/// At a first look, a backup dated far ahead counts as a week at most
+/// newer than the one before it, like any gap: it costs the oldest weekly
+/// backup, and keeps the other three (no clock decides it).
 #[test]
 fn a_first_look_past_a_date_far_ahead_keeps_the_weekly_backups() {
     let sim = Sim::new(41, Faults::NONE);
@@ -944,10 +968,9 @@ fn a_first_look_past_a_date_far_ahead_keeps_the_weekly_backups() {
     }
     sim.step();
     let device = sim.device();
-    back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
-    for days in [-30, -23, -16, -9] {
-        assert!(device.has(&name(days)), "{days}");
-    }
+    let done = back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
+    assert_eq!(done.removed, 1, "{done:?}");
+    assert_eq!(held_ages(&device, -40..=0, 0), [23, 16, 9, 6, 5, 4, 3, 2, 1, 0]);
 }
 
 /// At a first look, a long break between backups counts as a week at
@@ -961,5 +984,236 @@ fn a_first_look_past_a_long_break_keeps_the_backup_before_it() {
     sim.step();
     let device = sim.device();
     let done = back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
+    assert_eq!(done.removed, 0, "{done:?}");
+}
+
+/// The backups of a month at the usual spacing: the 7 newest and 4 weekly.
+const SPACED: [i64; 11] = [-30, -23, -16, -9, -6, -5, -4, -3, -2, -1, 0];
+
+/// A first look by a device whose clock is far behind keeps the weekly
+/// backups: their dates are spaced by their names, whatever its clock
+/// says (found by review: every date was ahead, so none were spaced).
+#[test]
+fn a_first_look_with_a_slow_clock_keeps_the_weekly_backups() {
+    for at in [NOON - 40 * DAY, NOON - 400 * DAY, 3_600_000] {
+        let sim = Sim::new(43, Faults::NONE);
+        for days in SPACED {
+            sim.put(&name(days), b"kept\n");
+        }
+        sim.step();
+        let device = sim.device();
+        // Its own new backup (dated in the past) costs a daily one at most.
+        let done = back_up(&device, &library(), at, true, &mut Seen::default()).unwrap();
+        assert!(done.removed <= 1, "at {at}: {done:?}");
+        for days in [-30, -23, -16, -9] {
+            assert!(device.has(&name(days)), "at {at}: {days}");
+        }
+    }
+}
+
+/// A first listing that shows only some backups costs none: when most of
+/// a listing is new, all of it is spaced by date again (found by review:
+/// the newest three went, and a writer churned with the new device).
+#[test]
+fn an_incomplete_first_listing_keeps_every_backup() {
+    let sim = Sim::new(44, Faults::NONE);
+    for days in SPACED {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    let folder = Shown::new(&device);
+    let (lib, mut seen) = (library(), Seen::default());
+    for shown in [Some(&[-2, -1, 0][..]), Some(&[][..]), None, None] {
+        folder.show(shown);
+        let done = back_up(&folder, &lib, NOON + 3_600_000, true, &mut seen).unwrap();
+        sim.step();
+        assert_eq!(done.removed, 0, "showing {shown:?}: {done:?}");
+    }
+}
+
+/// A first listing that shows nothing, so the device writes today's
+/// backup first, still keeps the weekly backups once the rest appear
+/// (found by review: all four went).
+#[test]
+fn a_first_listing_of_nothing_keeps_the_weekly_backups() {
+    let sim = Sim::new(45, Faults::NONE);
+    for days in [-31, -24, -17, -10, -7, -6, -5, -4, -3, -2, -1] {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    let folder = Shown::new(&device);
+    let (lib, mut seen) = (library(), Seen::default());
+    folder.show(Some(&[]));
+    assert!(back_up(&folder, &lib, NOON, true, &mut seen).unwrap().wrote);
+    sim.step();
+    folder.show(None);
+    back_up(&folder, &lib, NOON + 3_600_000, true, &mut seen).unwrap();
+    assert_eq!(held_ages(&device, -40..=0, 0), [31, 24, 17, 10, 6, 5, 4, 3, 2, 1, 0]);
+}
+
+/// A device back after months spaces what it finds by date, as at a first
+/// look, so it keeps the weekly backups (found by review: three went).
+#[test]
+fn a_device_back_after_months_keeps_the_weekly_backups() {
+    let sim = Sim::new(46, Faults::NONE);
+    let (stays, returns) = (sim.device(), sim.device());
+    let lib = library();
+    let (mut seen_stays, mut seen_returns) = (Seen::default(), Seen::default());
+    for day in 0..=110 {
+        back_up(&stays, &lib, NOON + day * DAY, true, &mut seen_stays).unwrap();
+        sim.step();
+        if day <= 20 || day >= 100 {
+            let done =
+                back_up(&returns, &lib, NOON + day * DAY + 3_600_000, true, &mut seen_returns).unwrap();
+            sim.step();
+            assert!(day < 100 || done.removed == 0, "day {day}: {done:?}");
+        }
+    }
+    assert_eq!(weeks_held(&stays, 0..=110, 110), BTreeSet::from([1, 2, 3, 4]));
+}
+
+/// A device that never saw a date's own backup written early, beside one
+/// that wrote it a month early, writes no own backup for that date the
+/// other removes as old: a fresh one there stands for the date (found by
+/// review: a full export and removal every round).
+#[test]
+fn a_new_device_writes_no_backup_another_takes_for_old() {
+    let sim = Sim::new(47, Faults::NONE);
+    let (right, fast) = (sim.device(), sim.device());
+    let lib = library();
+    let (mut seen_right, mut seen_fast) = (Seen::default(), Seen::default());
+    let round = |folder: &SimFolder, at: i64, seen: &mut Seen| {
+        let wrote = back_up(folder, &lib, at, true, seen).unwrap().wrote;
+        sim.step();
+        u32::from(wrote)
+    };
+    for day in 0..60 {
+        round(&right, NOON + day * DAY, &mut seen_right);
+        round(&fast, NOON + (day + 30) * DAY, &mut seen_fast);
+    }
+    let new = sim.device();
+    let mut seen_new = Seen::default();
+    let mut later = 0;
+    for day in 60..130 {
+        for hour in 0..4 {
+            let at = NOON + day * DAY + hour * 3_600_000;
+            let wrote = round(&right, at, &mut seen_right)
+                + round(&fast, at + 30 * DAY, &mut seen_fast)
+                + round(&new, at + 60_000, &mut seen_new);
+            if hour > 0 && day >= 100 {
+                later += wrote;
+            }
+        }
+    }
+    assert_eq!(later, 0, "backups written after each day's first round");
+}
+
+/// A backup removed as old and later written again under the same name
+/// counts as new: a device forgets one gone from the listing that it
+/// would not have kept (found by a sweep: a clock 3 days fast rewrote a
+/// date one 30 days fast had taken early, every round).
+#[test]
+fn a_backup_written_again_after_it_aged_out_counts_as_new() {
+    let sim = Sim::new(48, Faults::NONE);
+    let lib = library();
+    let skews = [0, 3, 30];
+    let folders: Vec<SimFolder> = skews.iter().map(|_| sim.device()).collect();
+    let mut seen: Vec<Seen> = skews.iter().map(|_| Seen::default()).collect();
+    let mut later = 0;
+    for day in 0..120 {
+        for hour in 0..3 {
+            for (i, skew) in skews.iter().enumerate() {
+                let away = (i == 1 && (20..85).contains(&day)) || (i == 2 && day < 60);
+                if !away {
+                    let at = NOON + (day + skew) * DAY + hour * 4 * 3_600_000;
+                    let wrote = back_up(&folders[i], &lib, at, true, &mut seen[i]).unwrap().wrote;
+                    sim.step();
+                    later += u32::from(wrote && hour > 0 && day >= 86);
+                }
+            }
+        }
+    }
+    assert!(later <= 2, "{later} backups written after each day's first round");
+}
+
+/// One damaged order in the library is ignored, so it can't pin every
+/// later backup to the same place (found by review: the history was cut
+/// to the 7 newest for good).
+#[test]
+fn a_damaged_order_never_cuts_the_history() {
+    let sim = Sim::new(49, Faults::NONE);
+    let device = sim.device();
+    let lib = library();
+    let mut seen = Seen::default();
+    seen.restore(Kept::Order, &(NOON - 400 * DAY).div_euclid(DAY).to_string(), u32::MAX);
+    for day in 0..40 {
+        back_up(&device, &lib, NOON + day * DAY, true, &mut seen).unwrap();
+        sim.step();
+    }
+    assert_eq!(weeks_held(&device, 0..=39, 39), BTreeSet::from([1, 2, 3, 4]));
+}
+
+/// Only Kata's own fresh names are fresh copies: one with other text after
+/// ` fresh` is a copy of the date's own backup (found by review: the
+/// boundary was untested).
+#[test]
+fn only_a_fresh_name_is_a_fresh_copy() {
+    let sim = Sim::new(50, Faults::NONE);
+    let today = name(0);
+    let named = |text: &str| today.replace(".jsonl.gz", &format!("{text}.jsonl.gz"));
+    let fresh = named(" fresh");
+    // The own backup was seen early, so today's fresh one is due.
+    sim.put(&today, b"early\n");
+    sim.step();
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    back_up(&device, &lib, NOON - 10 * DAY, true, &mut seen).unwrap();
+    for text in [" freshly", " fresh-PC"] {
+        sim.put(&named(text), b"a copy\n");
+    }
+    sim.step();
+    assert!(
+        back_up(&device, &lib, NOON, true, &mut seen).unwrap().wrote,
+        "a near name taken for the fresh one"
+    );
+    sim.step();
+    assert!(device.has(&fresh));
+    sim.put(&named(" fresh 2"), b"a copy\n");
+    sim.step();
+    assert!(!back_up(&device, &lib, NOON + 3_600_000, true, &mut seen).unwrap().wrote);
+}
+
+/// A fresh backup of today stands for the day: a device that never saw
+/// the date's own early writes nothing more (one export spared).
+#[test]
+fn a_fresh_backup_of_today_stands_for_the_day() {
+    let sim = Sim::new(51, Faults::NONE);
+    let fresh = name(0).replace(".jsonl.gz", " fresh.jsonl.gz");
+    sim.put(&fresh, b"today\n");
+    sim.step();
+    let device = sim.device();
+    let done = back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
+    assert!(!done.wrote, "{done:?}");
+    assert!(!device.has(&name(0)));
+}
+
+/// The newest backups missing from one listing leave every other one's
+/// age as it was, so no weekly pick changes.
+#[test]
+fn the_newest_missing_from_a_listing_change_no_weekly_pick() {
+    let sim = Sim::new(52, Faults::NONE);
+    let device = sim.device();
+    let folder = Shown::new(&device);
+    let (lib, mut seen) = (library(), Seen::default());
+    for day in 0..40 {
+        back_up(&folder, &lib, NOON + day * DAY, true, &mut seen).unwrap();
+        sim.step();
+    }
+    let held: Vec<i64> = (0..40).filter(|&day| device.has(&name(day))).collect();
+    let older: Vec<i64> = held.iter().copied().filter(|&day| day < 37).collect();
+    folder.show(Some(&older));
+    let done = back_up(&folder, &lib, NOON + 39 * DAY + 3_600_000, true, &mut seen).unwrap();
     assert_eq!(done.removed, 0, "{done:?}");
 }
