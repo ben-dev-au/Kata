@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-/// Whether this target has a clock of the time one thread has run.
+/// Whether this target has a clock of the time one thread has run. The
+/// same list of targets is in both macros here and in the crate's
+/// `Cargo.toml`, which pulls in the clock: change all three together.
 macro_rules! thread_clock {
     ($($item:item)*) => {$(
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
@@ -30,7 +32,9 @@ pub fn thread_time() -> Duration {
 
 no_thread_clock! {
 /// The time since the first call: where no thread clock is to hand, the
-/// wall clock stands in, and other work running beside counts too.
+/// wall clock stands in, and other work running beside counts too. (On
+/// `wasm32-unknown-unknown` it has no clock at all, so these tests don't
+/// run there.)
 pub fn thread_time() -> Duration {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed()
@@ -39,16 +43,22 @@ pub fn thread_time() -> Duration {
 
 /// Assert `run` grows linearly from `small` to `large`, an input 8 times
 /// its size: the large one takes under 12 times as long (8 when linear, 64
-/// when quadratic). Each of 5 rounds times the small one, the large one
-/// and the small one again, and compares the large with the slower small
-/// beside it, so a move to a slower core between rounds can't skew one
-/// size alone; the round with the lowest ratio counts. Both sizes run once
-/// untimed first, so cold caches slow no timed run, and a round whose two
-/// small runs differ by more than half (it changed core) counts only if
-/// every round did: a slow small would hide growth. Time only what is
-/// grown: checks on its output are linear too and would hide growth, so
-/// the large run's output is returned to check untimed.
+/// when quadratic). Each round times the small one, the large one and the
+/// small one again, and compares the large with the slower small beside
+/// it, so a move to a slower core between rounds can't skew one size
+/// alone; the round with the lowest ratio counts. Both sizes run once
+/// untimed first, so cold caches slow no timed run. A round whose two
+/// small runs differ by more than half (a change of core or clock speed,
+/// say) is unsteady: a slow small would hide growth, so rounds go on, 5 at
+/// least and 15 at most, until one is steady, and only steady ones count
+/// unless none is. A quadratic part is caught once it takes about a
+/// thirteenth of the small run's time ((8 + 64x) / (1 + x) passes 12 at
+/// x = 0.077); less passes. Time only what is grown: checks on its output
+/// are linear too and would hide growth, so the large run's output is
+/// returned to check untimed.
 pub fn assert_grows_linearly<T>(small: &str, large: &str, run: impl Fn(&str) -> T) -> T {
+    let (s, l) = (small.len().max(1), large.len());
+    assert!(l * 2 >= s * 15 && l * 2 <= s * 17, "the inputs are {s} and {l} bytes: not 7.5 to 8.5 times");
     let time = |text: &str| {
         let start = thread_time();
         let out = run(text);
@@ -59,7 +69,10 @@ pub fn assert_grows_linearly<T>(small: &str, large: &str, run: impl Fn(&str) -> 
     // The lowest ratio of the steady rounds, then of all.
     let mut best = [(f64::MAX, Duration::ZERO, Duration::ZERO); 2];
     let mut out = None;
-    for _ in 0..5 {
+    for round in 0..15 {
+        if round >= 5 && best[0].0 < f64::MAX {
+            break;
+        }
         let before = time(small).0;
         let (took, result) = time(large);
         let after = time(small).0;
@@ -73,9 +86,10 @@ pub fn assert_grows_linearly<T>(small: &str, large: &str, run: impl Fn(&str) -> 
         }
         out = Some(result);
     }
-    let best = if best[0].0 < f64::MAX { best[0] } else { best[1] };
-    let (ratio, small_took, took) = best;
-    assert!(ratio < 12.0, "{} bytes took {small_took:?}, {} took {took:?}", small.len(), large.len());
+    let steady = best[0].0 < f64::MAX;
+    let (ratio, small_took, took) = if steady { best[0] } else { best[1] };
+    let note = if steady { "" } else { " (no round was steady)" };
+    assert!(ratio < 12.0, "{} bytes took {small_took:?}, {} took {took:?}{note}", small.len(), large.len());
     out.expect("five rounds ran")
 }
 

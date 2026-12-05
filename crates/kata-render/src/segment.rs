@@ -546,9 +546,9 @@ mod tests {
 
     /// Segmenting deep nesting in a cloze grows linearly, whatever is done
     /// at each level: tags alone, text, one hint across every level, or a
-    /// cloze at each. Timed here, on HTML
-    /// as the sanitiser writes it, because a field this deep shows its raw
-    /// HTML as text, so `segment` never sees the nesting (found by review).
+    /// cloze at each. Timed here, on HTML as the sanitiser writes it,
+    /// because a field this deep shows its raw HTML as text, so `segment`
+    /// never sees the nesting (found by review).
     #[test]
     fn deep_elements_inside_a_cloze_are_linear() {
         let inputs: [fn(usize) -> String; 5] = [

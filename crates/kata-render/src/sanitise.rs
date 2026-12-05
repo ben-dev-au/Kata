@@ -222,6 +222,16 @@ mod tests {
     use super::scheme;
 
     #[test]
+    fn huge_plain_text_is_written_within_budget() {
+        let text = "a & b\n".repeat(200_000);
+        let start = crate::timing::Stopwatch::now();
+        let html = super::plain(&text);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(html.matches("<br>").count(), 199_999);
+        assert_eq!(html.matches("a &amp; b").count(), 200_000);
+    }
+
+    #[test]
     fn language_classes_match_the_highlighted_languages() {
         for ((name, _), class) in super::LANGUAGES.iter().zip(super::LANGUAGE_CLASSES) {
             assert_eq!(class, format!("language-{name}"));

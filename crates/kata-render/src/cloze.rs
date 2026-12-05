@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn huge_input_is_linear() {
+    fn huge_input_is_marked_within_budget() {
         let text = "{{c1::x}} {{".repeat(100_000);
         let start = crate::timing::Stopwatch::now();
         assert_eq!(mark(&text).matches(CLOSE).count(), 200_000);

@@ -2,7 +2,7 @@
 //! Odd, huge and pathological input.
 
 mod common;
-use common::{BUDGET, Stopwatch, assert_safe};
+use common::{BUDGET, SENTINELS, Stopwatch, assert_linear, assert_safe};
 use kata_render::{RENDER_VERSION, Renderer};
 use std::fmt::Write as _;
 
@@ -574,4 +574,33 @@ fn attributes_merged_again_stay_html() {
         "<div>\n".to_string() + &"<html lang=en xmlns:o=a xmlns:w=b xmlns:m=c xmlns=d><p>x</p>".repeat(6000);
     let html = Renderer::new().render(&text, false);
     assert!(html.contains("<p>x</p>"), "shown as text: {}", &html[..200]);
+}
+
+/// Each pass over a field grows linearly, in the shapes that reach it: many
+/// lines of highlighted code (some short enough to stay inside the
+/// highlighting allowance) and plain code, many quotes past the depth cap,
+/// hints across elements, addresses right after cloze markers (in one
+/// paragraph and in many), and clozes in link addresses and in tags (found
+/// by a check slowing each loop in turn: these passed the suite).
+#[test]
+fn every_pass_grows_linearly() {
+    let inputs: [fn(usize) -> String; 9] = [
+        |n| format!("```rust\n{}```", "let a = b + 1;\n".repeat(n)),
+        // Short lines stay inside the highlighting allowance at every size.
+        |n| format!("```rust\n{}```", "a\n".repeat(n)),
+        |n| format!("```\n{}```", "x y z\n".repeat(n)),
+        // Half of each quote's depth is past the limit and flattened.
+        |n| format!("{} x\n\n", ">".repeat(200)).repeat(n / 32),
+        |n| "{{c1::a::x *y* z}} ".repeat(n),
+        |n| "{{c1::www.a.com}} ".repeat(n),
+        // One paragraph each, so each is a text node of its own.
+        |n| "{{c1::www.a.com}}\n\n".repeat(n),
+        |n| "[a](http://a.com/{{c1::b}}) ".repeat(n),
+        |n| "<img alt=\"{{c1::a}}\" src=\"a.png\"> ".repeat(n),
+    ];
+    for (shape, input) in inputs.into_iter().enumerate() {
+        let html = assert_linear(input, 4_000, |text| Renderer::new().render(text, true));
+        assert_safe(&html);
+        assert!(!html.contains(SENTINELS), "shape {shape}: sentinel left");
+    }
 }

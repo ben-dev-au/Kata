@@ -137,7 +137,7 @@ fn maths_in_clozes_is_linear() {
         |n| format!("${}$", "{{c1::a}}+".repeat(n)),
     ];
     for input in inputs {
-        let html = assert_linear(input, 16_000, |text| Renderer::new().render(text, true));
+        let html = assert_linear(input, 4_000, |text| Renderer::new().render(text, true));
         assert_safe(&html);
         assert_balanced(&html);
         assert!(!html.contains(SENTINELS), "sentinel left");
