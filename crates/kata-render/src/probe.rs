@@ -56,6 +56,11 @@ const NODE_STEPS: usize = 64;
 /// then cleaned.
 const ATTRIBUTE_COPY_STEPS: usize = 12;
 
+/// What merging attributes into the root costs the sanitiser's tree, in
+/// steps, for each name the root already has: it copies every one into a
+/// new set (about 40 nanoseconds a name).
+const MERGE_NAME_STEPS: usize = 16;
+
 /// The tokenizer's comparisons of an attribute's name with an earlier one
 /// of its tag, per step.
 const CHECKS_PER_STEP: u64 = 4;
@@ -440,8 +445,8 @@ struct Node {
     selected: bool,
     /// The attributes it has, counting those merged in since it was made.
     attributes: usize,
-    /// For the root and the body, which the parser merges attributes into:
-    /// the names of their attributes.
+    /// For the root, which the parser merges attributes into: the names of
+    /// its attributes. (A fragment's parser never merges into its body.)
     names: Option<HashSet<QualName>>,
 }
 
@@ -562,9 +567,8 @@ impl TreeSink for Tree {
         }
         let selected = name.ns == ns!(html) && name.local == local_name!("selectedcontent");
         let contents = flags.template.then(|| self.add(Self::unnamed(), Node::default(), false).id);
-        let merged_into =
-            name.ns == ns!(html) && matches!(name.local, local_name!("html") | local_name!("body"));
-        let names = merged_into.then(|| attrs.iter().map(|a| a.name.clone()).collect());
+        let root = name.ns == ns!(html) && name.local == local_name!("html");
+        let names = root.then(|| attrs.iter().map(|a| a.name.clone()).collect());
         let node = Node { contents, selected, attributes: attrs.len(), names, ..Node::default() };
         self.add(name, node, flags.mathml_annotation_xml_integration_point)
     }
@@ -625,10 +629,10 @@ impl TreeSink for Tree {
     }
 
     fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
-        // The sanitiser's tree gathers the names already there, every time.
+        // The sanitiser's tree copies the names already there, every time.
         let mut nodes = self.nodes.borrow_mut();
         let node = &mut nodes[target.id];
-        self.cost.step(node.attributes);
+        self.cost.step(node.attributes.saturating_mul(MERGE_NAME_STEPS));
         // Only names it hasn't got are added.
         let names = node.names.get_or_insert_with(HashSet::new);
         let added: Vec<Attribute> = attrs.into_iter().filter(|a| names.insert(a.name.clone())).collect();

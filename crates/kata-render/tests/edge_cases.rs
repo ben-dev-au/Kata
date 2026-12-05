@@ -390,8 +390,11 @@ fn end_tags_searching_open_formatting_are_fast() {
     let ends = if cfg!(debug_assertions) { 30_000 } else { 150_000 };
     // Of many names, so making them is cheap; none is a `u`.
     let names = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt"];
+    // In a debug build, more opened so the end tags flip the field with
+    // room to spare.
+    let opened = if cfg!(debug_assertions) { 2_600 } else { 1_700 };
     let mut open = "<div>\n<p>".to_string();
-    for i in 0..1700 {
+    for i in 0..opened {
         let _ = write!(open, "<{} x={i}>", names[i % names.len()]);
     }
     let light = Renderer::new().render(&(open.clone() + "</p>"), false);
@@ -434,16 +437,18 @@ fn raw_html_shown_as_text_keeps_the_card_s_highlighting() {
 }
 
 /// Attributes merged into the root one tag at a time are fast (found by
-/// review: the sanitiser's tree looks through every attribute already
-/// there, so 20,000 took 8 s).
+/// review: the sanitiser's tree copies every name already there, so 20,000
+/// took 8 s, and 9,900 took 2 s yet stayed HTML).
 #[test]
 fn attributes_merged_into_the_root_are_fast() {
-    let n = if cfg!(debug_assertions) { 8_000 } else { 20_000 };
-    let mut text = "<div>\n".to_string();
-    for i in 0..n {
-        let _ = write!(text, "<html a{i}>");
+    let sizes: &[usize] = if cfg!(debug_assertions) { &[3_000, 8_000] } else { &[9_000, 20_000] };
+    for &n in sizes {
+        let mut text = "<div>\n".to_string();
+        for i in 0..n {
+            let _ = write!(text, "<html a{i}>");
+        }
+        timed(&text);
     }
-    timed(&text);
 }
 
 /// The parser's searches of the formatting it keeps in play are charged
