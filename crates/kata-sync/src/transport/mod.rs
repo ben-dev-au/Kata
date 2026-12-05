@@ -87,6 +87,12 @@ pub enum SyncError {
     /// taken in, as `report` says, but nothing was written.
     #[error("the sync folder's {file} is damaged; delete it and Kata will write it again")]
     Damaged { file: String, report: SyncReport },
+    /// A file sync can't do without stayed not downloaded here, so nothing
+    /// was written. Files were still taken in, as `report` says.
+    #[error(
+        "the sync folder's {file} hasn't downloaded to this device; download it (in Finder, Download Now) to keep syncing"
+    )]
+    NotDownloaded { file: String, report: SyncReport },
     #[error("sync folder error: {0}")]
     Folder(#[from] io::Error),
     #[error(transparent)]
@@ -112,6 +118,7 @@ struct Memory {
     parts: HashMap<String, (u64, Vec<uuid::Uuid>)>,
     /// Archive ids taken by an archive that isn't the one this device would
     /// write there, or that never downloads; it writes under a second name.
+    /// Forgotten once the id is listed no more.
     foreign: HashSet<uuid::Uuid>,
     /// Rounds spent waiting for an archive already under a name this device
     /// would write to download.
@@ -119,6 +126,12 @@ struct Memory {
     /// Other devices' requests that can't be answered further, as each name
     /// for a part is taken: not taken up again.
     stuck: HashSet<String>,
+    /// Other devices' requests whose answers have waited on a download
+    /// since last sent, by path: taken up after the others.
+    held_up: HashSet<String>,
+    /// Archives judged this round, so one read twice a round (by a twin's
+    /// removal and a merge onto its name) counts one round of waiting.
+    judged: HashMap<uuid::Uuid, Already>,
     /// Archives listed without their covers and covers without their
     /// archives, by path: when this device began watching each so.
     alone: HashMap<String, i64>,
@@ -204,6 +217,9 @@ impl<F: Folder> FolderTransport<F> {
         if !listed.ready {
             self.folder.request("format.json")?;
             report.waiting += 1;
+            if round.strike(&self.memory.strikes, &downloading("format.json")) >= DOWNLOAD_PATIENCE {
+                return Ok(Format::NotDownloaded);
+            }
             return Ok(Format::NotYet);
         }
         let decoded = match self.folder.read("format.json", 4096) {
@@ -298,7 +314,8 @@ impl<F: Folder> FolderTransport<F> {
     ) -> Result<Taken, SyncError> {
         let seen = (file.path.clone(), file.len);
         // Shorter than promised (still arriving, or damaged), or known bad.
-        if file.listed.len != file.len || self.memory.unusable.contains(&seen) {
+        // One not downloaded is listed with no length, so it is asked for.
+        if (file.listed.ready && file.listed.len != file.len) || self.memory.unusable.contains(&seen) {
             return Ok(Taken::Unusable);
         }
         let bytes = match self.fetch(&file.path, &file.listed, report) {
@@ -398,6 +415,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
         }
         let mut report = SyncReport::default();
         let mut round = Strikes::default();
+        self.memory.judged.clear();
         // Reading is safe before the format is known (each file names its
         // own version), so a new device asks for every file at once, and
         // one whose `format.json` is damaged still takes files in.
@@ -430,10 +448,11 @@ impl<F: Folder> Transport for FolderTransport<F> {
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;
         self.save_counts(library);
-        if format == Format::Damaged {
-            return Err(SyncError::Damaged { file: "format.json".into(), report });
+        match format {
+            Format::Damaged => Err(SyncError::Damaged { file: "format.json".into(), report }),
+            Format::NotDownloaded => Err(SyncError::NotDownloaded { file: "format.json".into(), report }),
+            Format::Ready | Format::NotYet => Ok(report),
         }
-        Ok(report)
     }
 }
 
@@ -446,6 +465,9 @@ enum Format {
     NotYet,
     /// Unreadable for `PATIENCE` rounds: reported, after reading.
     Damaged,
+    /// Not downloaded for `DOWNLOAD_PATIENCE` rounds: reported, after
+    /// reading.
+    NotDownloaded,
 }
 
 /// What an archive already under a name this device would write is.
@@ -475,6 +497,22 @@ impl<F: Folder> FolderTransport<F> {
     /// downloaded yet is asked for and waited on, as long as a file not
     /// downloaded; then it, like one that differs, is foreign.
     fn judge(
+        &mut self,
+        id: uuid::Uuid,
+        path: &str,
+        read: io::Result<bool>,
+        report: &mut SyncReport,
+    ) -> Already {
+        if let Some(&already) = self.memory.judged.get(&id) {
+            return already;
+        }
+        let already = self.judge_once(id, path, read, report);
+        self.memory.judged.insert(id, already);
+        already
+    }
+
+    /// Judge `id` for the first time this round.
+    fn judge_once(
         &mut self,
         id: uuid::Uuid,
         path: &str,

@@ -32,14 +32,16 @@ pub struct Listed {
 pub trait Folder: Send {
     /// The entries in `dir` (`""` for the top level), files and folders
     /// alike. A missing `dir` lists as empty. Hidden entries (names starting
-    /// with `.`) are left out.
+    /// with `.`) are left out, but a provider's placeholder for a file not
+    /// downloaded is listed under the file's name, not ready.
     ///
     /// # Errors
     /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>>;
 
-    /// Ask the provider to download `path`. Does nothing where every file is
-    /// already local.
+    /// Ask the provider to download `path`, where it can. Does nothing where
+    /// every file is already local, or where only the provider or the
+    /// person can start a download (`LocalFolder`).
     ///
     /// # Errors
     /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
@@ -287,11 +289,19 @@ impl Folder for LocalFolder {
         Ok(())
     }
 
+    /// Remove the file and any placeholder standing in for it, so a file
+    /// not downloaded here is removed too.
     fn remove(&self, path: &str) -> io::Result<()> {
-        match fs::remove_file(self.full(path)?) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            done => done,
+        let full = self.full(path)?;
+        let name = full.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let stand_in = full.with_file_name(format!(".{name}.icloud"));
+        for file in [&full, &stand_in] {
+            match fs::remove_file(file) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     fn remove_dir(&self, dir: &str) -> io::Result<()> {

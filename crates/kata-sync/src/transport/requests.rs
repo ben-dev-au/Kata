@@ -51,6 +51,10 @@ const ASK_AGAIN_MS: i64 = 2 * WRITER_FIRST_MS;
 /// say) cost a little each round rather than much at once.
 const MAX_ANSWERS: usize = 4;
 
+/// The most answers waiting on a download in one round. Each still loads
+/// and encodes its part, so they are capped too.
+const MAX_WAITING: usize = 2 * MAX_ANSWERS;
+
 /// The most events loaded for one answer, and the events loaded in a round
 /// after which no other request is taken up, so a round's answers cost
 /// little in time and memory however many requests stand. A request for
@@ -157,11 +161,13 @@ impl<F: Folder> FolderTransport<F> {
         self.memory.answered.retain(|path, _| listed.contains(path.as_str()));
         self.memory.parts.retain(|path, _| listed.contains(path.as_str()));
         self.memory.stuck.retain(|path| listed.contains(path.as_str()));
-        let mut written = 0;
+        self.memory.held_up.retain(|path| listed.contains(path.as_str()));
+        let (mut written, mut waiting) = (0, 0);
         // Newest first, so a new request never waits behind old ones a
-        // device opened again must check again.
+        // device opened again must check again; those held up by a download
+        // after the rest.
         let mut requests: Vec<_> = survey.requests.iter().collect();
-        requests.sort_by_key(|r| Reverse(r.wanted.asked));
+        requests.sort_by_key(|r| (self.memory.held_up.contains(&r.path), Reverse(r.wanted.asked)));
         for request in requests {
             let Wanted { range, attempt, asked } = request.wanted;
             // The writer answers at once; others wait, in case it does.
@@ -173,7 +179,7 @@ impl<F: Folder> FolderTransport<F> {
             {
                 continue;
             }
-            if written >= MAX_ANSWERS || loaded >= MAX_LOADED {
+            if written >= MAX_ANSWERS || waiting >= MAX_WAITING || loaded >= MAX_LOADED {
                 break;
             }
             // Carry on from the part an earlier round reached.
@@ -216,7 +222,12 @@ impl<F: Folder> FolderTransport<F> {
                         progressed = true;
                     }
                     // Only asked for: no write spent.
-                    Published::Waiting => done = false,
+                    Published::Waiting => {
+                        waiting += 1;
+                        self.memory.held_up.insert(request.path.clone());
+                        done = false;
+                        break;
+                    }
                     Published::Not => {
                         written += 1;
                         done = false;
@@ -232,6 +243,7 @@ impl<F: Folder> FolderTransport<F> {
                 self.memory.parts.insert(request.path.clone(), (from, ids));
                 continue;
             }
+            self.memory.held_up.remove(&request.path);
             ids.extend(part);
             if last < range.last {
                 self.memory.parts.insert(request.path.clone(), (last + 1, ids));

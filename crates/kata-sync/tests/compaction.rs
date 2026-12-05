@@ -514,20 +514,19 @@ fn every_half_hour(sim: &Sim, d: &mut Device, n: usize) {
     }
 }
 
-/// A cover left without its archive is removed once it has stood so a day
-/// (found by review: kept for good).
+/// A cover left without its archive is kept: it claims nothing, and its
+/// archive, the big half, may only be listed late (found by review:
+/// removing it broke a pair whose archive was slow to download).
 #[test]
-fn a_cover_left_without_its_archive_is_removed_after_a_day() {
+fn a_cover_left_without_its_archive_is_kept() {
     let sim = Sim::new(13, Faults::NONE);
     let mut a = Device::new(&sim);
     a.segments(&sim, 2);
-    let orphan = format::cover_path(uuid::Uuid::new_v4());
-    sim.put(&orphan, b"left behind");
+    let lone = format::cover_path(uuid::Uuid::new_v4());
+    sim.put(&lone, b"left behind");
     sim.step();
-    every_half_hour(&sim, &mut a, 2);
-    assert!(sim.paths().contains(&orphan), "removed within the hour");
-    every_half_hour(&sim, &mut a, 50);
-    assert!(!sim.paths().contains(&orphan));
+    every_half_hour(&sim, &mut a, 100);
+    assert!(sim.paths().contains(&lone));
 }
 
 /// Make `n` edits without syncing, and return every event.
@@ -607,4 +606,108 @@ fn devices_merging_under_both_names_lose_nothing() {
     let paths = sim.paths();
     assert!(paths.contains(&format::cover_path(x)) && !paths.contains(&format::cover_path(y)), "{paths:?}");
     folder_holds_all(&sim, &a);
+}
+
+/// Twins and a merge onto the same name read the first-named archive once a
+/// round, so it is waited on its full patience (found by review: read twice
+/// a round, so given up on after about 10).
+#[test]
+fn twins_wait_their_full_patience() {
+    let first_merge = merge_under_both_names();
+    assert!(first_merge >= 19, "gave up on the first name after {first_merge} rounds");
+}
+
+/// Two devices merge at once, one under the compaction's first name and one,
+/// which never downloads that archive, under its second (found by review:
+/// 22 events lost before twins were kept).
+#[test]
+fn devices_merging_under_both_names_at_once_lose_nothing() {
+    merge_under_both_names();
+}
+
+/// A reads archive X whole; B never downloads it, so it merges under X's
+/// second name, Y. Both merge before either sees the other's removals.
+/// Return the round in which B first merged, and check no event left the
+/// folder.
+fn merge_under_both_names() -> usize {
+    let sim = Sim::new(92, Faults::NONE);
+    let mut a = Device::new(&sim);
+    let events = unsynced(&mut a, 20);
+    let writer = events[0].id.device;
+    let range = Range { writer, first: 1, last: events.len() as u64 };
+    let x = format::compaction_id(&[range]);
+    put_archive(&sim, x, vec![range], &events);
+    put_archive(&sim, format::second_id(x), vec![range], &events);
+    for (i, event) in (1..).zip(&events) {
+        let one = Range { writer, first: i, last: i };
+        put_archive(&sim, uuid::Uuid::new_v4(), vec![one], std::slice::from_ref(event));
+    }
+    sim.step();
+    sim.stick(&format::archive_path(x));
+    let mut b = Device::new(&sim);
+    // B alone, its changes not yet delivered anywhere.
+    let mut first_merge = None;
+    for round in 1..=40 {
+        if b.round().compacted > 0 && first_merge.is_none() {
+            first_merge = Some(round);
+        }
+    }
+    holds_all(&b, &a);
+    a.round();
+    sim.step();
+    sim.unstick(&format::archive_path(x));
+    folder_holds_all(&sim, &a);
+    first_merge.expect("b never merged")
+}
+
+/// A second-named twin is dropped where its first reads back whole, even
+/// when another pair, sorting first, has a first that never downloads here
+/// (found by review: only the first pair was ever looked at).
+#[test]
+fn a_twin_is_dropped_past_a_first_that_never_downloads() {
+    let sim = Sim::new(90, Faults::NONE);
+    let mut a = Device::new(&sim);
+    let events = unsynced(&mut a, 20);
+    let writer = events[0].id.device;
+    let halves =
+        [Range { writer, first: 1, last: 10 }, Range { writer, first: 11, last: events.len() as u64 }];
+    let mut pairs: Vec<_> = halves
+        .iter()
+        .zip([&events[..10], &events[10..]])
+        .map(|(&r, e)| (format::compaction_id(&[r]), r, e))
+        .collect();
+    pairs.sort_by_key(|(x, _, _)| format::archive_path(*x));
+    sim.stick(&format::archive_path(pairs[0].0));
+    for &(x, r, e) in &pairs {
+        put_archive(&sim, x, vec![r], e);
+        put_archive(&sim, format::second_id(x), vec![r], e);
+    }
+    for _ in 0..40 {
+        sim.step();
+        a.round();
+    }
+    assert!(!sim.paths().contains(&format::cover_path(format::second_id(pairs[1].0))), "never dropped");
+}
+
+/// Another device's compaction whose cover is found cut short is waited on,
+/// as its archive would be, not passed over at once (found by review).
+#[test]
+fn a_compaction_cover_found_cut_short_is_waited_on() {
+    let sim = Sim::new(15, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, COMPACT_SEGMENTS + 1);
+    let (range, id) = whole(&a);
+    let (archive, cover) = format::encode_archive(id, vec![range], &a.events());
+    let cover = format::encode_cover(&cover);
+    sim.put(&format::archive_path(id), &archive);
+    sim.put(&format::cover_path(id), &cover[..cover.len() / 2]);
+    sim.step();
+    a.round();
+    sim.put(&format::cover_path(id), &cover);
+    for _ in 0..5 {
+        sim.step();
+        a.round();
+    }
+    assert!(!sim.paths().contains(&format::cover_path(format::second_id(id))), "written again");
+    assert_eq!((segments(&sim), covers(&sim)), (0, 1), "{:?}", sim.paths());
 }
