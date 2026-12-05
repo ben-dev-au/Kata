@@ -589,9 +589,14 @@ mod tests {
     use super::{Raw, options, to_html};
     use crate::highlight::Highlighter;
 
-    /// Pieces that build fields where raw HTML may sit in the body, in alt
-    /// text, in a link, in formatting, or in a cloze's hint.
-    const PIECES: [&str; 26] = [
+    /// Build each field from these pieces, so raw HTML can sit in the body,
+    /// in alt text, in a link, in formatting, or in a cloze's hint.
+    const PIECES: [&str; 31] = [
+        "{{c1::a::",
+        "{{c1::www.b.org}}",
+        "*x*",
+        "`c`",
+        "[l](v)",
         "<b>",
         "</b>",
         "<span>",
@@ -621,12 +626,19 @@ mod tests {
     ];
 
     proptest! {
+        // Short fields, many of them: most long ones hold HTML that shows,
+        // which the property skips.
+        #![proptest_config(ProptestConfig::with_cases(2048))]
+
         /// A field judged to hold no raw HTML that shows renders the same
         /// with raw HTML as text, so nothing is lost when it is never shown
         /// as text.
         #[test]
-        fn the_raw_html_flag_never_misses(picks in prop::collection::vec(0..PIECES.len(), 0..40)) {
-            let field: String = picks.into_iter().map(|i| PIECES[i]).collect();
+        fn the_raw_html_flag_never_misses(picks in prop::collection::vec(0..PIECES.len(), 0..16)) {
+            // Marked as a card's field is, so hints, addresses after clozes
+            // and the reparse for crossed markers are all reached.
+            let joined: String = picks.into_iter().map(|i| PIECES[i]).collect();
+            let field = crate::cloze::mark(&joined);
             let highlighter = Highlighter::new();
             let html = to_html(&field, &options(), Raw::Html, &highlighter);
             if !html.has_raw_html {

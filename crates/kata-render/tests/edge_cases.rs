@@ -116,7 +116,8 @@ fn nested_images_holding_html_render_quickly() {
 }
 
 /// Links nested in images in a cloze's hint render in linear time (found by
-/// review: 2 s for 364 KB, walking up from each).
+/// review: 2 s for 364 KB, walking up from each). Sized so the walk up from
+/// each fails the budget in a debug build too.
 #[test]
 fn nested_formatting_in_a_hint_renders_quickly() {
     timed(&format!("{{{{c1::a::{}x{}}}}}", "![[y](v) ".repeat(50_000), "](u)".repeat(50_000)));
