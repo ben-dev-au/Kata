@@ -591,7 +591,10 @@ mod tests {
 
     /// Build each field from these pieces, so raw HTML can sit in the body,
     /// in alt text, in a link, in formatting, or in a cloze's hint.
-    const PIECES: [&str; 31] = [
+    const PIECES: [&str; 34] = [
+        "- ",
+        "# ",
+        "~~x~~",
         "{{c1::a::",
         "{{c1::www.b.org}}",
         "*x*",
