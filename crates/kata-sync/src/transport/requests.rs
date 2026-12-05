@@ -56,6 +56,10 @@ const MAX_ANSWERS: usize = 4;
 /// more is answered a part at a time: its asker asks again for the rest.
 const MAX_LOADED: usize = 10_000;
 
+/// How long a request stands, at least, before a device takes its asker
+/// for gone (an app opened again asks under a new id) and removes it.
+const GONE_MS: i64 = 30 * 24 * 60 * MINUTE_MS;
+
 // The longest wait before asking again must fit the clock's numbers.
 const _: () = assert!(ASK_AGAIN_MS <= i64::MAX >> MAX_ATTEMPT);
 
@@ -224,6 +228,13 @@ impl<F: Folder> FolderTransport<F> {
         }
         Ok(true)
     }
+}
+
+/// Whether a request's asker has gone: the request stands far longer than
+/// its asker would wait before asking again, by a clock now at `now`.
+pub(super) fn is_gone(wanted: &Wanted, now: i64) -> bool {
+    let wait = (ASK_AGAIN_MS << wanted.attempt).saturating_mul(2).max(GONE_MS);
+    now.saturating_sub(wanted.asked) > wait
 }
 
 /// How many of this device's requests still stand unanswered, each counted

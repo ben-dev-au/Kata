@@ -8,6 +8,7 @@
 //! (cut short) is never taken in part. See `docs/sync-format.md`.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use kata_core::event::Event;
 use kata_core::ids::DeviceId;
@@ -145,13 +146,28 @@ pub fn wanted_path(requester: DeviceId, wanted: &Wanted) -> String {
 /// no attempt, so it is written once for every attempt.
 #[must_use]
 pub fn answer_id(requester: DeviceId, range: &Range, attempt: Option<u32>) -> Uuid {
-    // FNV-1a, 128 bits: stable on every device and in every release.
+    let attempt = attempt.map_or_else(|| "any".to_owned(), |a| a.to_string());
+    stable_id(&format!("answer {requester} {} {} {} {attempt}", range.writer, range.first, range.last))
+}
+
+/// Return the archive id of a compaction holding `ranges`, so devices that
+/// compact the same files write the same archive.
+#[must_use]
+pub fn compaction_id(ranges: &[Range]) -> Uuid {
+    let mut text = String::from("compaction");
+    for r in ranges {
+        // Writing to a String can't fail.
+        let _ = write!(text, " {} {} {}", r.writer, r.first, r.last);
+    }
+    stable_id(&text)
+}
+
+/// Return an id for `text`, the same on every device and in every release
+/// (FNV-1a, 128 bits).
+fn stable_id(text: &str) -> Uuid {
     const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
-    let attempt = attempt.map_or_else(|| "any".to_owned(), |a| a.to_string());
-    let text = format!("answer {requester} {} {} {} {attempt}", range.writer, range.first, range.last);
-    let hash = text.bytes().fold(OFFSET, |hash, b| (hash ^ u128::from(b)).wrapping_mul(PRIME));
-    Uuid::from_u128(hash)
+    Uuid::from_u128(text.bytes().fold(OFFSET, |hash, b| (hash ^ u128::from(b)).wrapping_mul(PRIME)))
 }
 
 /// What a request file holds. Its name says everything; the line only makes

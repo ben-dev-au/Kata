@@ -288,6 +288,7 @@ impl Sim {
 }
 
 /// One device's view of a `Sim`.
+#[derive(Clone)]
 pub struct SimFolder {
     sim: Sim,
     device: usize,
