@@ -66,9 +66,12 @@ pub struct SyncReport {
     pub published: u64,
     /// Files needed but not downloaded or whole yet, writes that failed for a
     /// moment, and requests made this round. The app shows quiet progress.
+    /// A write that keeps failing for a moment is tried every round, with no
+    /// limit: trying again is harmless, and a folder gone for good fails its
+    /// listing, which ends the round with an error.
     pub waiting: u32,
     /// Files needed but not usable (damaged, refused, or unreadable), and
-    /// files that couldn't be written.
+    /// files that couldn't be written for good.
     pub skipped: u32,
     /// This device's requests for events no usable file holds, still
     /// unanswered. The app shows it is waiting for another device.

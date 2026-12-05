@@ -140,10 +140,10 @@ impl Seen {
     /// before a known one also listed (a first listing that showed only
     /// some), every listed one is placed afresh that way; a remembered one
     /// missing from the listing keeps its place, which may then rank it
-    /// oldest until it ages out. A date's own backup is first seen today, or on its date if that came
-    /// before. One gone from the listing is remembered while this device
-    /// would still keep it, so a listing that misses some for a while
-    /// doesn't reorder them. Any other is forgotten and counts as new if it
+    /// oldest until it ages out. A date's own backup is first seen today,
+    /// or on its date if that came before. One gone from the listing is
+    /// remembered while this device would still keep it, so a listing that
+    /// misses some for a while doesn't reorder them. Any other is forgotten and counts as new if it
     /// comes back: a device whose clock differs may write a date's backup
     /// again after it aged out, and taking it for the old one would remove
     /// it every round. Backups put back or hidden just as they aged out
@@ -157,9 +157,9 @@ impl Seen {
         let unseen = new.len() > present.len() - new.len();
         // Compare with listed known ones only: re-placing remembered ones
         // by date misplaces them beside a clock that differs.
-        let behind =
-            |entry: &Entry| present.iter().any(|known| self.0.contains_key(known) && known.day > entry.day);
-        let afresh = unseen && new.iter().any(behind);
+        let newest_listed =
+            present.iter().filter(|known| self.0.contains_key(known)).map(|known| known.day).max();
+        let afresh = unseen && new.iter().any(|entry| newest_listed.is_some_and(|day| day > entry.day));
         let top = self.0.iter().max_by_key(|(_, s)| s.order).map(|(entry, s)| (s.order, entry.day));
         let mut next = top.map_or(0, |(order, _)| order.saturating_add(1));
         let mut last = top.map(|(_, day)| day).filter(|_| !afresh);
