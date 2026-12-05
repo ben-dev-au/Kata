@@ -576,7 +576,7 @@ fn attributes_merged_again_stay_html() {
     assert!(html.contains("<p>x</p>"), "shown as text: {}", &html[..200]);
 }
 
-/// Each pass over a field grows linearly, in the shapes that reach it: many
+/// These passes grow linearly, in the shapes that reach them: many
 /// lines of highlighted code (some short enough to stay inside the
 /// highlighting allowance) and plain code, many quotes past the depth cap,
 /// hints across elements, addresses right after cloze markers (in one
@@ -608,11 +608,11 @@ fn passes_found_by_slowing_loops_grow_linearly() {
 
 /// The passes a review found by rescanning inside them, which the loop
 /// check couldn't slow: clozes of many numbers, clozes in an image title
-/// and a link address, hints, empty clozes, raw HTML in image text, and
-/// addresses chained in one word past the reparse cap.
+/// and a link address, hints, and empty clozes. More are in
+/// `branches_found_by_review_grow_linearly`.
 #[test]
 fn passes_found_by_review_grow_linearly() {
-    let inputs: [fn(usize) -> String; 7] = [
+    let inputs: [fn(usize) -> String; 5] = [
         // Numbers from 1001, so the sizes stay eight times apart.
         |n| {
             use std::fmt::Write as _;
@@ -625,12 +625,47 @@ fn passes_found_by_review_grow_linearly() {
         |n| format!("[a](http://a.com/{})", "{{c1::b}}".repeat(n)),
         |n| "{{c1::a::b}} ".repeat(n),
         |n| "{{c1::}} ".repeat(n),
-        |n| "![<b>](u) ".repeat(n),
-        |n| format!("{} ", "https://a.com/{{c1::x}}".repeat(8)).repeat(n / 8),
     ];
     let renderer = Renderer::new();
     for (shape, input) in inputs.into_iter().enumerate() {
         let html = assert_linear(input, 4_000, |text| renderer.render(text, true));
+        assert_safe(&html);
+        assert!(!html.contains(SENTINELS), "shape {shape}: sentinel left");
+    }
+}
+
+/// An input of size `n`.
+type Shape = fn(usize) -> String;
+
+/// Branches a second review reached by rescanning inside them, each timed
+/// at the size where a rescan shows above the fixed cost: plain clozes, raw
+/// HTML in image
+/// text, addresses chained in one word past the reparse cap, braces that
+/// aren't clozes, hints that can't become `data-hint`, a cloze whose close
+/// is lost in an image title, maths and plain code blocks (alone and in a
+/// cloze), indented code, character references, and lists in a cloze.
+#[test]
+fn branches_found_by_review_grow_linearly() {
+    let inputs: [(Shape, usize); 15] = [
+        (|n| "{{c1::x}} ".repeat(n), 16_000),
+        (|n| "![<b>](u) ".repeat(n), 16_000),
+        (|n| format!("{} ", "https://a.com/{{c1::x}}".repeat(8)).repeat(n / 8), 16_000),
+        (|n| "a {b} ".repeat(n), 4_000),
+        (|n| "{{c1::a::b<br>c}} ".repeat(n), 16_000),
+        (|n| "`{{c1::a::b}}` ".repeat(n), 16_000),
+        (|n| "{{c1::a ![x](u \"b}}\") ".repeat(n), 16_000),
+        (|n| "```math\nx\n```\n\n".repeat(n), 4_000),
+        (|n| "{{c1::\n```math\nx\n```\n}}\n\n".repeat(n), 4_000),
+        (|n| "```\nx\n```\n\n".repeat(n), 4_000),
+        (|n| "{{c1::\n```\nx\n```\n}}\n\n".repeat(n), 4_000),
+        (|n| "    x\n\na\n\n".repeat(n), 4_000),
+        (|n| "&#38;\n\n".repeat(n), 32_000),
+        (|n| format!("{{{{c1::\n{}}}}}", "- a\n".repeat(n)), 4_000),
+        (|n| format!("{{{{c1::\n{}}}}}", "a\n\n".repeat(n)), 4_000),
+    ];
+    let renderer = Renderer::new();
+    for (shape, (input, n)) in inputs.into_iter().enumerate() {
+        let html = assert_linear(input, n, |text| renderer.render(text, true));
         assert_safe(&html);
         assert!(!html.contains(SENTINELS), "shape {shape}: sentinel left");
     }

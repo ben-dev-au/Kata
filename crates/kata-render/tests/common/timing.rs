@@ -52,8 +52,10 @@ pub fn thread_time() -> Duration {
 /// say) is unsteady: a slow small would hide growth, so rounds go on, 5 at
 /// least and 15 at most, until one is steady, and only steady ones count
 /// unless none is. A quadratic part is caught once it takes about a
-/// fourteenth of the small run's time ((8 + 64x) / (1 + x) passes 12 at
-/// x = 0.077); less passes. Time only what is grown: checks on its output
+/// fourteenth of the small run's time: with x its time over the linear
+/// part's, (8 + 64x) / (1 + x) passes 12 at x = 1/13, a fourteenth of the
+/// whole; less passes. Fixed costs count as linear here, so they raise the
+/// floor: time a shape larger where they are a big share. Time only what is grown: checks on its output
 /// are linear too and would hide growth, so the large run's output is
 /// returned to check untimed.
 pub fn assert_grows_linearly<T>(small: &str, large: &str, run: impl Fn(&str) -> T) -> T {

@@ -5,6 +5,8 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+mod common;
+use common::assert_linear;
 use kata_render::{Fallback, RenderClock, Rendered, Renderer};
 
 /// A clock that moves on by `step` each time it is read.
@@ -167,4 +169,13 @@ fn repeated_shifts_are_charged() {
         let shifted = render(None, &block.repeat(4), false);
         assert_eq!(shifted.fallback, Fallback::RawHtmlAsText, "{close}");
     }
+}
+
+/// Raw HTML shown as text after the probe runs out of time grows linearly
+/// (found by review: no growth test reached this fallback).
+#[test]
+fn raw_html_shown_as_text_grows_linearly() {
+    let renderer = Renderer::with_clock(Box::new(stalled()));
+    let html = assert_linear(|n| "<b>x</b> ".repeat(n), 4_000, |text| renderer.render(text, false));
+    assert!(html.contains("&lt;b&gt;"), "shown as text");
 }
