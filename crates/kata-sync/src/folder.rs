@@ -106,8 +106,9 @@ fn checked(path: &str) -> io::Result<&str> {
 
 /// A sync folder on the local file system: the Mac's iCloud Drive folder, a
 /// Dropbox folder, or any other synced folder. Links inside it are never
-/// followed, and only plain files and folders are listed or read, so nothing
-/// outside it is reached and nothing can make a read wait.
+/// followed (nor is a root that is one), and only plain files and folders
+/// are listed or read, so nothing outside it is reached and nothing can
+/// make a read wait.
 pub struct LocalFolder {
     root: PathBuf,
     /// Folders already cleared of stale temporary files.
@@ -125,6 +126,7 @@ impl LocalFolder {
 
     /// `path` under the root, refusing a path through a link.
     fn full(&self, path: &str) -> io::Result<PathBuf> {
+        self.root_is_no_link()?;
         let mut full = self.root.clone();
         for part in checked(path)?.split('/') {
             full.push(part);
@@ -140,7 +142,20 @@ impl LocalFolder {
         self.root.parent().is_some_and(Path::is_dir)
     }
 
+    /// Refuse a root that is itself a link: following it would reach
+    /// outside the picked folder. The folder the root is in may be one.
+    fn root_is_no_link(&self) -> io::Result<()> {
+        match fs::symlink_metadata(&self.root) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+                ErrorKind::NotFound,
+                format!("{} is a link, not a folder", self.root.display()),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn dir(&self, dir: &str) -> io::Result<PathBuf> {
+        self.root_is_no_link()?;
         if dir.is_empty() { Ok(self.root.clone()) } else { self.full(dir) }
     }
 

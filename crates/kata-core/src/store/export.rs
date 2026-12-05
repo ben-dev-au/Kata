@@ -13,6 +13,7 @@ use super::Library;
 use crate::clock::WallClock;
 use crate::error::{CoreError, Result};
 use crate::event::Event;
+use crate::untrusted;
 
 /// The export format this build reads and writes.
 pub const EXPORT_FORMAT: u32 = 1;
@@ -86,6 +87,7 @@ impl Library {
     fn read_export(&mut self, input: &mut dyn BufRead) -> Result<()> {
         let bad = |why: &str| CoreError::InvalidInput(format!("not a usable export: {why}"));
         let head = line(input)?.ok_or_else(|| bad("empty"))?;
+        untrusted::check_line(&head).map_err(bad)?;
         let version: serde_json::Value = serde_json::from_str(&head).map_err(|_| bad("no header"))?;
         if version
             .get("kata_export")
@@ -104,6 +106,7 @@ impl Library {
                 return Err(bad("more events than the header says"));
             }
             bytes += text.len();
+            untrusted::check_line(&text).map_err(bad)?;
             chunk.push(serde_json::from_str(&text).map_err(|_| bad("a line that isn't an event"))?);
             if chunk.len() == IMPORT_CHUNK || bytes >= IMPORT_CHUNK_BYTES {
                 self.apply_remote(&chunk)?;

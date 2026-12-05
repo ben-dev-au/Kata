@@ -335,3 +335,34 @@ fn a_digit_changed_in_a_cover_is_refused() {
     let changed = text.replace(&last, &format!("\"last\":{}", events.len() - 1));
     assert!(matches!(decode_cover(changed.as_bytes()), Err(FormatError::Invalid(_))));
 }
+
+/// Lines holding millions of tiny values, or over the largest event any
+/// device writes, are refused before they are parsed, so one planted file
+/// can't make a round take gigabytes (found by review: 2.2 GB for a 64 MB
+/// padded header, and an event of 21 million empty tags decoded whole).
+#[test]
+fn hostile_lines_are_refused_unparsed() {
+    let pad = format!("[{}0]", "0,".repeat(2_000_000));
+    let header = format!("{{\"kind\":\"segment\",\"kata_sync\":1,\"pad\":{pad}}}\n");
+    let range = Range { writer: DeviceId::random(), first: 1, last: 1 };
+    let many = |result: Result<(), FormatError>| match result {
+        Err(FormatError::Invalid(why)) => assert!(why.contains("too many values"), "{why}"),
+        other => panic!("{other:?}"),
+    };
+    many(decode_segment(&range, header.as_bytes()).map(|_| ()));
+    many(decode_cover(header.as_bytes()).map(|_| ()));
+    many(decode_format(format!("{{\"format\":1,\"pad\":{pad}}}\n").as_bytes()).map(|_| ()));
+    let (lib, events) = library(1);
+    let range = whole(&lib, &events);
+    let good = String::from_utf8(encode_segment(&range, &events)).unwrap();
+    let head = good.split('\n').next().unwrap();
+    // A planted file carries the right CRC: only the guard stands in the way.
+    let lines = format!("{{\"tags\":[{}\"\"]}}\n", "\"\",".repeat(6_000_000));
+    let (before, after) = head.split_once("\"crc32\":").unwrap();
+    let after = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    let tags = format!("{before}\"crc32\":{}{after}\n{lines}", crc32fast::hash(lines.as_bytes()));
+    match decode_segment(&range, tags.as_bytes()) {
+        Err(FormatError::Invalid(why)) => assert!(why.contains("over 16 MB"), "{why}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}

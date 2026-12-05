@@ -102,7 +102,7 @@ The format version is **1**. Files that carry events record the version they wer
 
 ## Export
 
-An export holds a whole library as plain text, and a library can be rebuilt from it alone. Kata's daily backups use the same format.
+An export holds a whole library as plain text, and a library can be rebuilt from it alone. Kata's daily backups use the same format, compressed with gzip.
 
 - **JSON lines in UTF-8,** each line ending in a newline, the last one too.
 - **The first line is a header:** `{"kata_export":1,"events":<count>}`.

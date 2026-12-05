@@ -101,13 +101,15 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Remove requests whose askers have gone, archives this device has
+    /// Remove requests whose askers have gone, providers' conflict copies
+    /// listed beside their originals, archives this device has
     /// watched stand without their covers a day, and request and writer
     /// folders it has seen empty a day.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
-        for request in survey.requests.iter().filter(|r| is_gone(&r.wanted, now)) {
-            if let Err(e) = self.folder.remove(&request.path) {
+        let gone = survey.requests.iter().filter(|r| is_gone(&r.wanted, now)).map(|r| &r.path);
+        for path in gone.chain(&survey.copies) {
+            if let Err(e) = self.folder.remove(path) {
                 failed(e, report)?;
             }
         }
