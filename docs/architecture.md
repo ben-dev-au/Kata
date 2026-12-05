@@ -98,7 +98,7 @@ The `kata-sync` crate keeps libraries in step through a folder the user picks (i
 4. Push: publish, as new segments, the events this device holds that no file claims.
 5. Ask for the wants, and answer other devices' requests (see sync-format.md).
 6. Write today's backup if none exists, and remove backups past 30 days.
-7. Tidy and compact: remove requests whose askers have been gone over 30 days, archives watched a day without their covers, and second-named twins of archives that read back whole; then, past 256 segments or 8 small archives (none holding events a listed request asks for), pack the smallest into one archive, read it back, then remove them.
+7. Tidy and compact: remove requests whose askers have been gone over 30 days, archives watched a day without their covers, request folders seen empty a day, and second-named twins of archives that read back whole; then, past 256 segments or 8 small archives (none holding events a listed request asks for), pack the smallest into one archive, read it back, then remove them.
 
 A round holds the database's write lock only while applying one chunk, so study goes on during sync. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart, except the rounds spent waiting on files, which the library keeps for each folder (`sync_counts`) so short sessions add up.
 

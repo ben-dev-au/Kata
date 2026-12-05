@@ -11,7 +11,9 @@ use kata_core::ids::DeviceId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
-use kata_sync::folder::LocalFolder;
+use std::io;
+
+use kata_sync::folder::{Folder, Listed, LocalFolder};
 use kata_sync::format::{self, Range};
 use kata_sync::{FolderTransport, SyncError, Transport};
 
@@ -43,6 +45,53 @@ fn add(lib: &mut Library, n: usize) {
 fn files(root: &Path, dir: &str) -> Vec<String> {
     let Ok(entries) = fs::read_dir(root.join(dir)) else { return Vec::new() };
     entries.flatten().map(|e| e.file_name().into_string().unwrap()).collect()
+}
+
+/// A folder that ignores case in names, as the Mac's does by default, on
+/// any file system: a name differing only in case reads and holds as the
+/// same.
+struct CaseBlind(LocalFolder);
+
+impl CaseBlind {
+    /// The name in `path`'s folder that matches it ignoring case.
+    fn matching(&self, path: &str) -> Option<String> {
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let found = self.0.list(dir).ok()?.into_iter().find(|l| l.name.eq_ignore_ascii_case(name))?;
+        Some(if dir.is_empty() { found.name } else { format!("{dir}/{}", found.name) })
+    }
+}
+
+impl Folder for CaseBlind {
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.0.list(dir)
+    }
+
+    fn request(&self, path: &str) -> io::Result<()> {
+        self.0.request(path)
+    }
+
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.0.read(&self.matching(path).unwrap_or_else(|| path.to_owned()), limit)
+    }
+
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        if self.matching(path).is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.0.create(path, bytes)
+    }
+
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.0.remove(&self.matching(path).unwrap_or_else(|| path.to_owned()))
+    }
+
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.0.remove_dir(dir)
+    }
+
+    fn place(&self) -> String {
+        self.0.place()
+    }
 }
 
 /// Leave only `path`'s placeholder, as iCloud does when it evicts a file.
@@ -105,13 +154,9 @@ fn a_format_that_never_downloads_is_reported() {
 fn an_answer_name_held_by_a_look_alike_uses_the_second_name() {
     let clock = ManualClock::new(T0);
     let dir = tempfile::tempdir().unwrap();
-    // Only a file system that ignores case lets a look-alike hold a name.
-    fs::write(dir.path().join("case"), b"").unwrap();
-    if !dir.path().join("CASE").exists() {
-        return;
-    }
-    fs::remove_file(dir.path().join("case")).unwrap();
-    let (mut b, mut sync) = device(dir.path(), &clock);
+    let mut b = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let folder = CaseBlind(LocalFolder::new(dir.path().to_path_buf()));
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
     add(&mut b, 20);
     sync.sync(&mut b).unwrap();
     let me = b.device();
@@ -174,4 +219,41 @@ fn counts_belong_to_their_folder() {
     let mut moved = FolderTransport::new(LocalFolder::new(new.path().to_path_buf()), Box::new(clock.clone()));
     clock.advance(60_000);
     assert!(moved.sync(&mut lib).is_ok(), "the old folder's wait counted here");
+}
+
+/// The same folder named another way keeps its counts (found by review: a
+/// trailing slash started them again).
+#[test]
+fn the_same_folder_spelt_another_way_keeps_its_counts() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(".format.json.icloud"), b"plist").unwrap();
+    let (mut lib, mut sync) = device(dir.path(), &clock);
+    for _ in 1..DOWNLOAD_PATIENCE {
+        clock.advance(60_000);
+        sync.sync(&mut lib).unwrap();
+    }
+    let slashed = std::path::PathBuf::from(format!("{}/", dir.path().display()));
+    let mut again = FolderTransport::new(LocalFolder::new(slashed), Box::new(clock.clone()));
+    clock.advance(60_000);
+    assert!(matches!(again.sync(&mut lib), Err(SyncError::NotDownloaded { .. })));
+}
+
+/// Counts for a folder no longer synced through are dropped, so they never
+/// pile up (found by review: kept for ever).
+#[test]
+fn an_old_folders_counts_are_dropped() {
+    let clock = ManualClock::new(T0);
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(old.path().join(".format.json.icloud"), b"plist").unwrap();
+    let (mut lib, mut sync) = device(old.path(), &clock);
+    clock.advance(60_000);
+    sync.sync(&mut lib).unwrap();
+    assert!(!lib.sync_counts().unwrap().is_empty());
+    let mut moved = FolderTransport::new(LocalFolder::new(new.path().to_path_buf()), Box::new(clock.clone()));
+    clock.advance(60_000);
+    moved.sync(&mut lib).unwrap();
+    let old_name = old.path().file_name().unwrap().to_string_lossy().into_owned();
+    let left: Vec<_> = lib.sync_counts().unwrap().into_keys().filter(|k| k.contains(&old_name)).collect();
+    assert_eq!(left, Vec::<String>::new());
 }

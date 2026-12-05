@@ -5,7 +5,8 @@
 //! by another device compacting the same events), so no event is lost
 //! wherever a compaction stops or however many devices compact at once.
 //! Every round the folder is also tidied: requests whose askers have gone,
-//! archives left without their covers, and second-named twins.
+//! archives left without their covers, request folders left empty, and
+//! second-named twins.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
@@ -82,9 +83,9 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Remove requests whose askers have gone, and archives without their
-    /// covers and request folders left empty, once this device has watched
-    /// them so a day.
+    /// Remove requests whose askers have gone, archives this device has
+    /// watched stand without their covers a day, and request folders it has
+    /// seen empty a day.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
         for request in survey.requests.iter().filter(|r| is_gone(&r.wanted, now)) {
@@ -92,15 +93,16 @@ impl<F: Folder> FolderTransport<F> {
                 failed(e, report)?;
             }
         }
-        // After a gap, or a clock gone back, the watch starts again: a cover
-        // may be on its way, or a request into an empty folder.
+        // After a gap, or a clock gone back, an archive's watch starts again:
+        // its cover may be on its way. An empty folder's doesn't: removing it
+        // can lose only a request, which is asked again.
         let watching = self.memory.tidied.is_some_and(|t| t <= now && now - t <= WATCH_GAP_MS);
         self.memory.tidied = Some(now);
         let seen = std::mem::take(&mut self.memory.alone);
         let archives = survey.alone.iter().map(|path| (path, false));
         let folders = survey.empty.iter().map(|path| (path, true));
         for (path, folder) in archives.chain(folders) {
-            let since = seen.get(path).copied().filter(|_| watching).unwrap_or(now);
+            let since = seen.get(path).copied().filter(|_| watching || folder).unwrap_or(now);
             if now - since <= ALONE_MS {
                 self.memory.alone.insert(path.clone(), since);
                 continue;

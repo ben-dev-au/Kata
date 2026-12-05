@@ -26,10 +26,11 @@ fn counts_change_only_where_told_and_are_kept_across_opening() {
     {
         let mut lib = open(&path);
         assert!(lib.sync_counts().unwrap().is_empty());
-        lib.update_sync_counts(&counts(&[("a", 3), ("b", 7)]), &[]).unwrap();
+        lib.update_sync_counts(&counts(&[("a", 3), ("b", 7), ("d", 2)]), &[]).unwrap();
         lib.update_sync_counts(&counts(&[("b", 8), ("c", 1)]), &["a".to_owned()]).unwrap();
     }
-    assert_eq!(open(&path).sync_counts().unwrap(), counts(&[("b", 8), ("c", 1)]));
+    // `d`, named in neither change, is kept.
+    assert_eq!(open(&path).sync_counts().unwrap(), counts(&[("b", 8), ("c", 1), ("d", 2)]));
 }
 
 #[test]

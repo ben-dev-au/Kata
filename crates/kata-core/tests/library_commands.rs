@@ -304,6 +304,7 @@ fn a_change_over_the_limit_is_refused() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let card = lib.add_card(deck, basic("Q", "A")).unwrap();
+    let before = event_count(&lib);
     let copies = MAX_CHANGE_BYTES / MAX_FIELD_BYTES + 1;
     let fields = vec![CardField::Front("x".repeat(MAX_FIELD_BYTES)); copies];
     assert!(matches!(
@@ -315,4 +316,5 @@ fn a_change_over_the_limit_is_refused() {
         lib.edit_card(card, vec![CardField::Tags(empties)]),
         Err(CoreError::ChangeTooLarge { .. })
     ));
+    assert_eq!(event_count(&lib), before, "an event was written");
 }
