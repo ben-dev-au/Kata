@@ -386,22 +386,22 @@ fn selectedcontent_nested_deep_is_fast() {
 fn end_tags_searching_open_formatting_are_fast() {
     // Text this long is slow to render at all in a debug build; release
     // builds measure the searches.
-    let ends = if cfg!(debug_assertions) { 100_000 } else { 450_000 };
+    let ends = if cfg!(debug_assertions) { 30_000 } else { 150_000 };
     // Of many names, so making them is cheap; none is a `u`.
     let names = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt"];
     let mut open = "<p>".to_string();
-    for i in 0..1700 {
+    for i in 0..5100 {
         let _ = write!(open, "<{} x={i}>", names[i % names.len()]);
     }
     open += &("</p><p>".to_string() + &"</u>".repeat(ends));
     let mut ladder = String::new();
-    for i in 0..3000 {
+    for i in 0..9000 {
         let _ = write!(ladder, "<a x={i}><b x={i}><div></a>");
     }
     ladder += &"</i>".repeat(ends);
     // Kept in play behind an `object` each, so no end tag finds it.
     let mut behind = "<p>".to_string();
-    for i in 0..2000 {
+    for i in 0..6000 {
         let _ = write!(behind, "<b x={i}><object></b></object>");
     }
     behind += &("</p><p>".to_string() + &"</i>".repeat(ends));
@@ -509,4 +509,29 @@ fn many_unclosed_angle_brackets_stay_html() {
     let text = "<div>\n".to_string() + &"x<y and ".repeat(1000) + "</div>";
     let html = Renderer::new().render(&text, false);
     assert!(!html.contains("&lt;div&gt;"), "shown as text: {}", &html[..200]);
+}
+
+/// Formatting reopened in each paragraph copies its attributes each time,
+/// and each copy is cleaned (found by review: 1.9 seconds).
+#[test]
+fn formatting_reopened_with_many_attributes_is_fast() {
+    let mut attributes = String::new();
+    for i in 0..3000 {
+        let _ = write!(attributes, " q{i}=1");
+    }
+    timed(&(format!("<div>\n<p><b{attributes}>x</p>") + &"<p>y</p>".repeat(14_000)));
+}
+
+/// Formatting left open at a paragraph's end is reopened in every paragraph
+/// after it, in one search of the list however much it reopens (found by
+/// review: charged once for each element reopened, so shown as text).
+#[test]
+fn formatting_reopened_in_every_paragraph_stays_html() {
+    let mut text = "<div>\n<p>".to_string();
+    for i in 0..200 {
+        let _ = write!(text, "<b x={i}>");
+    }
+    text += &("</p>".to_string() + &"<p><i>y</i></p>".repeat(700));
+    let html = Renderer::new().render(&text, false);
+    assert!(html.contains("<i>y</i>"), "shown as text: {}", &html[..200]);
 }

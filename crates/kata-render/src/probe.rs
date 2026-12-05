@@ -49,6 +49,10 @@ const ATTRIBUTE_STEPS: usize = 16;
 /// cleaning it and writing it out (about 0.5 microseconds).
 const NODE_STEPS: usize = 64;
 
+/// What an element's attribute costs, in steps: copied twice when the
+/// parser reopens formatting, then cleaned.
+const ATTRIBUTE_COPY_STEPS: usize = 12;
+
 /// The tokenizer's comparisons of an attribute's name with an earlier one
 /// of its tag, per step.
 const CHECKS_PER_STEP: u64 = 4;
@@ -245,12 +249,14 @@ fn attribute_checks(html: &[u8]) -> u64 {
 
 /// The parser's tree builder, with each formatting tag seen on its way in.
 /// Before making formatting, and at each formatting end tag, the parser
-/// searches its open elements and its list of formatting in play without
-/// asking the tree, once more for each round of moving elements. The list's
-/// markers (an `object`, a table cell) never outnumber the open elements, so
-/// these searches are charged by the elements the parser holds, read from
-/// the parser itself: before an end tag, and after a start tag, by when the
-/// parser has reopened all the formatting it compares the new element with.
+/// searches its list of formatting in play without asking the tree, once
+/// more for each round of moving elements at an end tag, and once more when
+/// a start tag reopens formatting. The list can be read only by walking
+/// every element the parser holds, open elements first, so each search is
+/// charged by all of them, which pays for the walk too: before an end tag,
+/// and after a start tag, by when the parser has reopened all the formatting
+/// it compares the new element with. The list's markers (an `object`, a
+/// table cell) can't be read this way, and aren't charged.
 struct Watch {
     builder: TreeBuilder<Handle, Tree>,
     cost: Rc<Cost>,
@@ -266,15 +272,17 @@ impl Watch {
         let made = tree.formatting_made.get();
         let before = (!start).then(|| self.search(tag));
         let result = self.builder.process_token(token, line);
-        // Every round of moving elements makes a copy of formatting; a
-        // start tag also makes its own element.
+        // Every round of moving elements makes a copy of formatting, after a
+        // search of its own; a start tag makes its own element, and reopens
+        // formatting after one search of the list in all.
         let copies = (tree.formatting_made.get() - made).saturating_sub(usize::from(start));
+        let searches = if start { 1 + copies.min(1) } else { 1 + copies };
         let steps = before.unwrap_or_else(|| self.search(tag));
-        self.cost.step(steps.saturating_mul(1 + copies));
+        self.cost.step(steps.saturating_mul(searches));
         result
     }
 
-    /// The cost of one search of what the parser holds for `tag`.
+    /// Return the cost of one search of what the parser holds for `tag`.
     fn search(&self, tag: &Tag) -> usize {
         self.searches.set(self.searches.get() + 1);
         let search = Search {
@@ -392,7 +400,7 @@ impl Cost {
         for attr in attrs {
             self.search(attr.value.as_bytes(), b"\"<>", 0);
         }
-        self.step(attrs.len());
+        self.step(attrs.len().saturating_mul(ATTRIBUTE_COPY_STEPS));
     }
 }
 
