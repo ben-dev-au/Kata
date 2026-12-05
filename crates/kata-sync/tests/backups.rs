@@ -66,10 +66,11 @@ fn month_of_backups(sim: &Sim) {
     }
 }
 
-/// The newest 31 dates are kept (today and the 30 before, while every
-/// device agrees on the date), copies of them too; older ones go.
+/// The 7 newest dates are kept, and the oldest in each of the 4 weeks of
+/// age after (counted at a first look from the dates in their names),
+/// copies of them too; the rest go (owner decision 21).
 #[test]
-fn backups_past_the_newest_31_dates_are_removed() {
+fn backups_past_the_kept_dates_are_removed() {
     let sim = Sim::new(2, Faults::NONE);
     month_of_backups(&sim);
     for days in [-400, -40, -31] {
@@ -80,26 +81,27 @@ fn backups_past_the_newest_31_dates_are_removed() {
     sim.put("backups/notes.txt", b"not ours\n");
     let a = sim.device();
     let done = back_up(&a, &library(), NOON, true, &mut Seen::default()).unwrap();
-    assert_eq!(done.removed, 4);
-    for days in [-400, -40, -31] {
-        assert!(!a.has(&name(days)), "{days}");
+    let kept = [-31, -27, -20, -13, -6, -5, -4, -3, -2, -1, 0];
+    for days in (-31..=0).chain([-400, -40]) {
+        assert_eq!(a.has(&name(days)), kept.contains(&days), "{days}");
     }
     assert!(!a.has(&conflict_name(&name(-35))));
-    for kept in [name(-30), name(-1), name(0), conflict_name(&name(-3)), "backups/notes.txt".into()] {
+    for kept in [conflict_name(&name(-3)), "backups/notes.txt".into()] {
         assert!(a.has(&kept), "{kept}");
     }
+    assert_eq!(done.removed, 24);
 }
 
-/// A device whose clock is fast never empties the history: backups are
-/// kept by count, not by its idea of their age (found by review: 61 days
-/// fast left only its own).
+/// A device whose clock is fast never empties the history: the newest
+/// backups are kept by when they appeared, not by its idea of their age
+/// (found by review: 61 days fast left only its own).
 #[test]
 fn a_device_with_a_fast_clock_never_empties_the_history() {
     let sim = Sim::new(6, Faults::NONE);
     month_of_backups(&sim);
     let a = sim.device();
     back_up(&a, &library(), NOON + 61 * DAY, true, &mut Seen::default()).unwrap();
-    for days in -30..0 {
+    for days in -6..0 {
         assert!(a.has(&name(days)), "{days}");
     }
 }
@@ -115,7 +117,12 @@ fn clocks_that_disagree_never_churn_backups() {
         let lib = library();
         let (mut written, mut removed) = (0, 0);
         let mut seen = [Seen::default(), Seen::default()];
-        for round in 0..10 {
+        // A first round each settles what each keeps; then nothing churns.
+        for (i, (folder, now)) in [(&good, NOON), (&wrong, NOON + skew)].into_iter().enumerate() {
+            back_up(folder, &lib, now, true, &mut seen[i]).unwrap();
+            sim.step();
+        }
+        for round in 1..10 {
             for (i, (folder, now)) in [(&good, NOON + round * 60_000), (&wrong, NOON + round * 60_000 + skew)]
                 .into_iter()
                 .enumerate()
@@ -126,7 +133,7 @@ fn clocks_that_disagree_never_churn_backups() {
                 sim.step();
             }
         }
-        assert!(written <= 2 && removed <= 1, "skew {skew}: wrote {written}, removed {removed}");
+        assert!(written == 0 && removed == 0, "skew {skew}: wrote {written}, removed {removed}");
     }
 }
 
@@ -271,8 +278,8 @@ fn a_bad_backup_entry_never_stops_pruning() {
     sim.put(&name(-40), b"old\n");
     let folder = sim.device();
     sim.step();
-    let done = back_up(&folder, &library(), NOON, true, &mut Seen::default()).unwrap();
-    assert_eq!(done.removed, 1);
+    back_up(&folder, &library(), NOON, true, &mut Seen::default()).unwrap();
+    sim.step();
     assert!(!sim.paths().contains(&name(-40)));
 }
 
@@ -342,11 +349,10 @@ fn a_writer_folder_that_can_t_be_listed_leaves_the_backup() {
 fn a_partial_backup_expires_with_its_date() {
     let sim = Sim::new(14, Faults::NONE);
     month_of_backups(&sim);
-    let old = name(-31).replace(".jsonl", " partial.jsonl");
+    let old = name(-40).replace(".jsonl", " partial.jsonl");
     sim.put(&old, b"old\n");
     let a = sim.device();
-    let done = back_up(&a, &library(), NOON, true, &mut Seen::default()).unwrap();
-    assert_eq!(done.removed, 1);
+    back_up(&a, &library(), NOON, true, &mut Seen::default()).unwrap();
     assert!(!a.has(&old));
 }
 
@@ -373,8 +379,9 @@ fn a_fast_clock_never_stops_the_history() {
         real.advance(DAY);
         fast.advance(DAY);
     }
+    // Its backups share the newest 7 with the real ones, two a day.
     let paths = sim.paths();
-    let gone: Vec<i64> = (30..40).filter(|&day| !paths.contains(&name(day))).collect();
+    let gone: Vec<i64> = (37..40).filter(|&day| !paths.contains(&name(day))).collect();
     assert!(gone.is_empty(), "recent days gone: {gone:?}");
 }
 
@@ -507,7 +514,9 @@ impl Folder for Blind<'_> {
 #[test]
 fn a_listing_that_shows_nothing_loses_no_backup() {
     let sim = Sim::new(20, Faults::NONE);
-    month_of_backups(&sim);
+    for days in -6..0 {
+        sim.put(&name(days), b"recent\n");
+    }
     let device = sim.device();
     let folder = Blind { folder: &device, blind: Cell::new(false) };
     let (lib, mut seen) = (library(), Seen::default());
@@ -521,7 +530,7 @@ fn a_listing_that_shows_nothing_loses_no_backup() {
     let done = back_up(&folder, &lib, NOON + DAY + 3_600_000, true, &mut seen).unwrap();
     sim.step();
     assert!(device.has(&name(1)), "the day's backup was removed");
-    assert!(!device.has(&name(-30)) && done.removed == 1, "{done:?}");
+    assert_eq!(done.removed, 0, "{done:?}");
 }
 
 /// A device back after weeks away sees the backups written meanwhile as
@@ -586,7 +595,9 @@ fn the_backup_order_kept_stays_small() {
 #[test]
 fn a_backup_gone_from_the_folder_never_costs_another() {
     let sim = Sim::new(24, Faults::NONE);
-    month_of_backups(&sim);
+    for days in -6..0 {
+        sim.put(&name(days), b"recent\n");
+    }
     let device = sim.device();
     let (lib, mut seen) = (library(), Seen::default());
     sim.step();
@@ -595,7 +606,142 @@ fn a_backup_gone_from_the_folder_never_costs_another() {
     for days in [-2, -1] {
         device.remove(&name(days)).unwrap();
     }
+    for days in [1, 2] {
+        sim.put(&name(days), b"from clocks a little fast\n");
+    }
     sim.step();
-    let done = back_up(&device, &lib, NOON + DAY, true, &mut seen).unwrap();
-    assert_eq!(done.removed, 0, "30 dates there, 31 kept");
+    let done = back_up(&device, &lib, NOON + 3_600_000, true, &mut seen).unwrap();
+    assert_eq!(done.removed, 0, "7 dates there, 7 kept");
+}
+
+/// A device alone whose clock ran weeks fast, put right, still backs up
+/// every day: its own early dates count as early once its clock goes back
+/// (found by review: 20 days in a row with none).
+#[test]
+fn a_lone_fast_clock_put_right_never_stops_the_history() {
+    for fast in [5, 20] {
+        let sim = Sim::new(25, Faults::NONE);
+        let device = sim.device();
+        let (lib, mut seen) = (library(), Seen::default());
+        for day in 0..30 {
+            back_up(&device, &lib, NOON + (day + fast) * DAY, true, &mut seen).unwrap();
+            sim.step();
+        }
+        for day in 30..55 {
+            let wrote = back_up(&device, &lib, NOON + day * DAY, true, &mut seen).unwrap().wrote;
+            sim.step();
+            assert!(wrote, "{fast} days fast, day {day}: no backup");
+        }
+    }
+}
+
+/// Partial backups go on past dates a fast clock took early, so a folder
+/// that never catches up still gets one every other day (found by review:
+/// 20 days with none).
+#[test]
+fn partial_backups_go_on_past_early_dates() {
+    for (fast, kind) in [(5, " partial"), (20, " partial"), (5, "")] {
+        let sim = Sim::new(26, Faults::NONE);
+        let device = sim.device();
+        let (lib, mut seen) = (library(), Seen::default());
+        let mut none_since = 1;
+        for day in 0..55 {
+            if day < 30 {
+                sim.put(
+                    &name(day + fast).replace(".jsonl", &format!("{kind}.jsonl")),
+                    b"from a clock fast\n",
+                );
+                sim.step();
+            }
+            let wrote = back_up(&device, &lib, NOON + day * DAY, false, &mut seen).unwrap().wrote;
+            sim.step();
+            assert!(!wrote || none_since > 0, "{fast} days fast ({kind}), day {day}: two days running");
+            none_since = if wrote { 0 } else { none_since + 1 };
+            assert!(none_since < 2, "{fast} days fast ({kind}), day {day}: none for {none_since} days");
+        }
+    }
+}
+
+/// A date seen a little early (a clock a few minutes fast at midnight) is
+/// no early backup: no fresh one is written beside it.
+#[test]
+fn a_clock_minutes_fast_at_midnight_needs_no_fresh_backup() {
+    let sim = Sim::new(27, Faults::NONE);
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    let midnight = NOON + DAY / 2;
+    back_up(&device, &lib, midnight - 120_000, true, &mut seen).unwrap();
+    sim.put(&name(1), b"from a clock two minutes fast\n");
+    sim.step();
+    back_up(&device, &lib, midnight - 60_000, true, &mut seen).unwrap();
+    sim.step();
+    assert!(!back_up(&device, &lib, NOON + DAY, true, &mut seen).unwrap().wrote);
+}
+
+/// A date seen more than 2 days early gets a fresh backup when it comes.
+#[test]
+fn a_date_seen_days_early_gets_a_fresh_backup() {
+    let sim = Sim::new(28, Faults::NONE);
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    sim.put(&name(3), b"from a clock three days fast\n");
+    sim.step();
+    back_up(&device, &lib, NOON, true, &mut seen).unwrap();
+    sim.step();
+    assert!(back_up(&device, &lib, NOON + 3 * DAY, true, &mut seen).unwrap().wrote);
+    sim.step();
+    assert!(device.has(&name(3).replace(".jsonl", " fresh.jsonl")));
+}
+
+/// The 7 dates to appear last are kept, and 4 older ones about a week
+/// apart: about five weeks back in 11 backups (owner decisions 18, 21).
+#[test]
+fn a_week_of_days_and_four_weekly_backups_are_kept() {
+    let sim = Sim::new(29, Faults::NONE);
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    let last = 60;
+    for day in 0..=last {
+        back_up(&device, &lib, NOON + day * DAY, true, &mut seen).unwrap();
+        sim.step();
+    }
+    let ages: Vec<i64> = (0..=last).filter(|&day| device.has(&name(day))).map(|day| last - day).collect();
+    assert_eq!(ages.len(), 11, "{ages:?}");
+    let weeks: std::collections::BTreeSet<i64> =
+        ages.iter().filter(|&&age| age >= 7).map(|age| age / 7).collect();
+    assert_eq!(weeks, (1..=4).collect(), "{ages:?}");
+}
+
+/// A device's first look at a folder keeps its weekly backups: dates it has
+/// never seen are as old as their names say, unless dated ahead.
+#[test]
+fn a_new_device_keeps_the_weekly_backups() {
+    let sim = Sim::new(30, Faults::NONE);
+    for days in [-30, -23, -16, -9, -6, -5, -4, -3, -2, -1, 0] {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    let done = back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
+    assert_eq!(done.removed, 0, "{done:?}");
+}
+
+/// A fresh backup another device wrote is its day's backup: a device behind
+/// waits a day after it, as after any other.
+#[test]
+fn another_device_s_fresh_backup_counts_for_its_day() {
+    let sim = Sim::new(31, Faults::NONE);
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    sim.put(&name(3).replace(".jsonl", " partial.jsonl"), b"from a clock three days fast\n");
+    sim.step();
+    for day in 0..3 {
+        back_up(&device, &lib, NOON + day * DAY, false, &mut seen).unwrap();
+        sim.step();
+    }
+    sim.put(&name(3).replace(".jsonl", " fresh partial.jsonl"), b"from another device\n");
+    sim.step();
+    back_up(&device, &lib, NOON + 3 * DAY, false, &mut seen).unwrap();
+    sim.step();
+    assert!(!back_up(&device, &lib, NOON + 4 * DAY, false, &mut seen).unwrap().wrote);
 }

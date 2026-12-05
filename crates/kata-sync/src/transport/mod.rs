@@ -82,9 +82,10 @@ pub struct SyncReport {
     pub partial_backup: bool,
     /// A backup's date that says some device's clock looks wrong: a new
     /// backup dated more than 2 days ahead of this device's today (this
-    /// clock is behind, or another is ahead). Reported when such a backup
-    /// first appears, so it stops once the clock is put right. The app asks
-    /// the person to check each device's date and time.
+    /// clock is behind, or another is ahead). Reported when this device
+    /// first sees such a backup, so once each; a device new to the folder is
+    /// told of those still there. The app asks the person to check each
+    /// device's date and time.
     pub clock_doubt: Option<backup::Day>,
 }
 

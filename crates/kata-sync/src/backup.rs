@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Daily backups in the sync folder: one export of the library a day, for
-//! the newest 31 dates to appear. Days are UTC dates, so devices whose
-//! clocks are right agree on them. Which dates are newest is the order this
-//! device first saw them in, never the dates in their names, so a clock set
-//! wrong only mislabels its own backups: it can't empty the history or stop
-//! it moving, and a date its backups took early gets a fresh backup when it
-//! comes. A new backup dated days ahead is reported as a clock that looks
-//! wrong.
+//! Daily backups in the sync folder: one export of the library a day,
+//! kept for the 7 dates to appear last and 4 older ones about a week apart.
+//! Days are UTC dates, so devices whose clocks are right agree on them.
+//! Which dates are newest is the order this device first saw them in, and
+//! how old they are is counted from the day it first saw them, never from
+//! the dates in their names. So a clock set wrong only mislabels its own
+//! backups: it can't empty the history, and a date a clock running fast
+//! took early gets a fresh backup when it comes. A new backup dated days
+//! ahead is reported as a clock that looks wrong.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -21,16 +22,29 @@ use kata_core::store::Library;
 use crate::folder::Folder;
 use crate::transport::SyncError;
 
-/// How many dates' backups are kept: the newest ones.
-pub const KEEP_DATES: usize = 31;
+/// How many of the dates to appear last are kept, one a day.
+pub const KEEP_NEWEST: usize = 7;
+
+/// How many older dates are kept, one for each week of age after the
+/// first: the oldest seen in each.
+pub const KEEP_WEEKS: i64 = 4;
+
+/// How many of the dates to appear last are remembered while missing from
+/// the folder's listing, so a listing that misses some for a while doesn't
+/// reorder them.
+const REMEMBER: usize = 31;
 
 const DAY_MS: i64 = 86_400_000;
 
 /// A new backup dated more than this many days after this device's today
-/// means a clock looks wrong; so does today's date seen this many days
-/// early. The margin allows for midnight falling at different moments on
-/// clocks a little apart.
+/// means a clock looks wrong. The margin allows for midnight falling at
+/// different moments on clocks a little apart.
 const DOUBT_AHEAD_DAYS: i64 = 2;
+
+/// A date first seen more than this many days before it came was written
+/// early, by a clock running fast (or seen by one running slow): it gets a
+/// fresh backup. The margin is as for [`DOUBT_AHEAD_DAYS`].
+const EARLY_DAYS: i64 = 2;
 
 /// A day, as the number of days since 1 January 1970 (UTC).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -89,23 +103,65 @@ impl Seen {
     }
 
     /// Note the dates `present` in the folder, seen on `today`: new ones
-    /// after every known one, the earliest date first. A date gone from the
-    /// listing is kept while among the newest, so a listing that misses
-    /// some (or all) never reorders them; older ones are forgotten. The new
-    /// ones.
+    /// after every known one, the earliest date first, each first seen
+    /// today or on its own date if that came before (so a first look at a
+    /// folder takes backups to be as old as their names say). A date gone
+    /// from the listing is kept while among the `REMEMBER` newest, so a
+    /// listing that misses some for a while doesn't reorder them; older
+    /// ones are forgotten. The new ones.
     fn update(&mut self, present: &BTreeSet<Day>, today: Day) -> Vec<Day> {
-        let newest = self.newest(KEEP_DATES, |_| true);
+        self.follow_clock_back(today);
+        let newest = self.newest(REMEMBER, |_| true);
         self.0.retain(|day, _| present.contains(day) || newest.contains(day));
         let mut next = self.0.values().map(|s| s.order).max().map_or(0, |n| n.saturating_add(1));
         let mut new = Vec::new();
         for &day in present {
             if let std::collections::hash_map::Entry::Vacant(e) = self.0.entry(day) {
-                e.insert(Sighting { order: next, on: Some(today) });
+                e.insert(Sighting { order: next, on: Some(day.min(today)) });
                 next = next.saturating_add(1);
                 new.push(day);
             }
         }
         new
+    }
+
+    /// Move every day dates were first seen on back by as far as this
+    /// device's clock has gone back since (the latest of them is after
+    /// `today`), so they stay as far apart from today as they were. A date
+    /// its own clock took while running fast then counts as early.
+    fn follow_clock_back(&mut self, today: Day) {
+        let latest = self.0.values().filter_map(|s| s.on).max();
+        if let Some(back) = latest.map(|on| on.0 - today.0).filter(|&back| back > 0) {
+            for s in self.0.values_mut() {
+                s.on = s.on.map(|on| Day(on.0 - back));
+            }
+        }
+    }
+
+    /// The dates of `present` whose backups are kept: the `KEEP_NEWEST`
+    /// seen last, and of the others, the oldest in each of the `KEEP_WEEKS`
+    /// weeks of age after the first, age counted from the day each was
+    /// first seen. Keeping the oldest in each week lets one backup age
+    /// through the weeks, so they stay about a week apart.
+    fn kept(&self, present: &BTreeSet<Day>, today: Day) -> BTreeSet<Day> {
+        let mut order: Vec<_> =
+            present.iter().map(|day| (self.0.get(day).map_or(0, |s| s.order), *day)).collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        let mut kept: BTreeSet<Day> = order.iter().take(KEEP_NEWEST).map(|&(_, day)| day).collect();
+        let mut weeks: HashMap<i64, (i64, Day)> = HashMap::new();
+        for &(_, day) in order.iter().skip(KEEP_NEWEST) {
+            let age = today.0 - self.0.get(&day).and_then(|s| s.on).unwrap_or(today).0;
+            let week = age.div_euclid(7);
+            if (1..=KEEP_WEEKS).contains(&week) {
+                let oldest = weeks.entry(week).or_insert((age, day));
+                // The oldest, and of those seen the same day the earliest date.
+                if (age, std::cmp::Reverse(day)) > (oldest.0, std::cmp::Reverse(oldest.1)) {
+                    *oldest = (age, day);
+                }
+            }
+        }
+        kept.extend(weeks.into_values().map(|(_, day)| day));
+        kept
     }
 
     /// The `n` dates seen last, of those `among` takes.
@@ -116,10 +172,21 @@ impl Seen {
         order.into_iter().take(n).map(|(_, day)| day).collect()
     }
 
-    /// Whether `today` was first seen days before it came: a backup a clock
-    /// running fast wrote early, so not today's.
-    fn early(&self, today: Day) -> bool {
-        self.0.get(&today).and_then(|s| s.on).is_some_and(|on| on.0 < today.0 - DOUBT_AHEAD_DAYS)
+    /// Note that this device wrote `today`'s backup: the newest to appear,
+    /// and the date's own now, however early it was first seen.
+    fn written(&mut self, today: Day) {
+        let top = self.0.iter().filter(|(day, _)| **day != today).map(|(_, s)| s.order).max();
+        let s = self.0.entry(today).or_default();
+        if let Some(top) = top.filter(|&top| s.order <= top) {
+            s.order = top.saturating_add(1);
+        }
+        s.on = Some(today);
+    }
+
+    /// Whether `day` was first seen more than `EARLY_DAYS` before it came:
+    /// its backups were written early, so may hold none of that day's work.
+    fn early(&self, day: Day) -> bool {
+        self.0.get(&day).and_then(|s| s.on).is_some_and(|on| on.0 < day.0 - EARLY_DAYS)
     }
 }
 
@@ -157,12 +224,14 @@ pub fn reader<R: Read>(file: R) -> impl BufRead {
     BufReader::new(GzDecoder::new(file))
 }
 
-/// `backups/<yyyy-mm-dd> fresh.jsonl.gz`: a day's backup written when the
-/// date's own was written days early, by a clock running fast. It counts as
-/// a copy of the day's, so it expires with it.
+/// `backups/<yyyy-mm-dd> fresh.jsonl.gz` (or `fresh partial`, for a
+/// partial one): a day's backup written when the date's own was written
+/// early, by a clock running fast or seen early by one running slow. It
+/// counts as a copy of the day's, so it expires with it.
 #[must_use]
-pub fn fresh_path(day: Day) -> String {
-    backup_path(day).replace(SUFFIX, &format!(" fresh{SUFFIX}"))
+pub fn fresh_path(day: Day, partial: bool) -> String {
+    let kind = if partial { " fresh partial" } else { " fresh" };
+    backup_path(day).replace(SUFFIX, &format!("{kind}{SUFFIX}"))
 }
 
 /// `backups/<yyyy-mm-dd> partial.jsonl.gz`: a day's backup by a device that
@@ -195,14 +264,14 @@ fn backup_day(name: &str) -> Option<Day> {
 }
 
 /// Write today's backup unless one exists, then keep the backups of the
-/// `KEEP_DATES` dates `seen` last and remove the rest. Today comes from
+/// dates [`Seen::kept`] picks and remove the rest. Today comes from
 /// `now_ms`, the device's clock. A backup under today's name that this
-/// device saw days early gets a fresh one beside it. Today's backup is
-/// written only by a
-/// library that `holds` every event the folder claims, so the day's backup
-/// misses no device's work. A library that doesn't writes a partial one,
-/// and only when neither today nor yesterday has a backup, so a folder that
-/// never catches up still gets one every other day.
+/// device saw days early holds none of today's work, so a fresh one is
+/// written beside it. Today's backup is written only by a library that
+/// `holds` every event the folder claims, so the day's backup misses no
+/// device's work. A library that doesn't writes a partial one, and only
+/// when neither today nor yesterday has a backup, so a folder that never
+/// catches up still gets one every other day.
 ///
 /// # Errors
 /// Folder or database errors.
@@ -214,27 +283,31 @@ pub fn back_up<F: Folder + ?Sized>(
     seen: &mut Seen,
 ) -> Result<Backup, SyncError> {
     let today = day_of(now_ms);
-    let path = backup_path(today);
     let mut done = Backup::default();
     let listed = folder.list("backups")?;
     let mut dates: BTreeSet<Day> = listed.iter().filter_map(|l| backup_day(&l.name)).collect();
     let new = seen.update(&dates, today);
     done.clock_doubt = new.iter().rev().find(|d| d.0 > today.0 + DOUBT_AHEAD_DAYS).copied();
-    let yesterday = dates.contains(&Day(today.0 - 1));
     let there = |path: &str| listed.iter().any(|l| format!("backups/{}", l.name) == path);
-    let path = if holds {
-        let fresh = fresh_path(today);
-        if !there(&path) {
-            Some(path)
+    // A date has a backup of its own unless all it has was written early.
+    let backed_up = |day: Day| {
+        dates.contains(&day)
+            && (!seen.early(day) || there(&fresh_path(day, false)) || there(&fresh_path(day, true)))
+    };
+    let partial = !holds;
+    let path = if partial && (backed_up(today) || backed_up(Day(today.0 - 1))) {
+        None
+    } else {
+        let own = if partial { partial_path(today) } else { backup_path(today) };
+        let fresh = fresh_path(today, partial);
+        if !there(&own) {
+            Some(own)
         } else if seen.early(today) && !there(&fresh) {
             Some(fresh)
         } else {
             None
         }
-    } else {
-        (!yesterday && !dates.contains(&today)).then(|| partial_path(today))
     };
-    let partial = !holds;
     if let Some(path) = path {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
         library.export(&mut gzip)?;
@@ -245,13 +318,14 @@ pub fn back_up<F: Folder + ?Sized>(
                 done.partial = partial;
                 dates.insert(today);
                 seen.update(&dates, today);
+                seen.written(today);
             }
             // Another device wrote today's first.
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
     }
-    let kept = seen.newest(KEEP_DATES, |day| dates.contains(day));
+    let kept = seen.kept(&dates, today);
     for entry in listed {
         // One that can't be removed (a name the folder refuses, a folder
         // under a backup's name) stays; the others still go.
