@@ -1223,8 +1223,9 @@ fn the_newest_missing_from_a_listing_change_no_weekly_pick() {
 /// written again by a device whose clock differs never churns. The cost,
 /// measured for one to a dozen at once, in the last week's dailies kept:
 /// each of up to four costs one (the newest three days stay), five to
-/// eleven can leave only today's, and a dozen or more cost none, being
-/// most of the listing (as for a first look). Once they have aged through
+/// eleven leave as few as two (one, for six) on the day they come back,
+/// and a dozen or more cost none, being most of the listing (as for a
+/// first look). Once they have aged through
 /// (five weeks) the folder is as before.
 #[test]
 fn backups_back_after_aging_out_cost_a_bounded_few() {

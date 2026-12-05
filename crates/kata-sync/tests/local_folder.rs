@@ -259,3 +259,30 @@ fn removing_a_file_removes_its_placeholder() {
     folder.remove("archive/a.cover.json").unwrap();
     assert_eq!(folder.list("archive").unwrap(), []);
 }
+
+/// With the picked folder gone, listing fails, so the round fails at its
+/// first look rather than taking the folder for empty; a missing `Kata`
+/// folder inside a picked folder that is there lists as empty.
+#[test]
+fn listing_with_the_picked_folder_gone_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = LocalFolder::new(dir.path().join("Drive/Kata"));
+    assert_eq!(missing.list("log").unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(missing.list("").unwrap_err().kind(), ErrorKind::NotFound);
+    let fresh = LocalFolder::new(dir.path().join("Kata"));
+    assert_eq!(fresh.list("log").unwrap().len(), 0);
+    assert_eq!(fresh.list("").unwrap().len(), 0);
+}
+
+/// A `Kata` folder that is a link to nowhere is reported as missing, and
+/// nothing is made at its target (found by review: it read as a damaged
+/// `format.json`).
+#[cfg(unix)]
+#[test]
+fn a_broken_kata_link_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("Kata")).unwrap();
+    let folder = LocalFolder::new(dir.path().join("Kata"));
+    assert_eq!(folder.create("format.json", b"{}").unwrap_err().kind(), ErrorKind::NotFound);
+    assert!(!dir.path().join("gone").exists());
+}
