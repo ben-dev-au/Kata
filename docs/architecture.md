@@ -1,6 +1,6 @@
 # Kata core architecture
 
-How the `kata-core` crate is put together. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
+How the `kata-core` crate is put together, and how `kata-sync` uses it. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
 
 ## Layers
 
@@ -73,6 +73,32 @@ The tables (collections, decks, cards, prompts, reviews, field clocks) are a **p
 ## Performance
 
 `cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed. Building the cards leaves them to render in idle batches, as an import does; the bench then times that catch-up and its slowest batch (not budgeted).
+
+## Sync
+
+The `kata-sync` crate keeps libraries in step through a folder the user picks (iCloud Drive, Dropbox, any synced folder). Its files are described in [sync-format.md](sync-format.md). The folder is reached only through the `Folder` trait: `LocalFolder` on a desktop, and a simulated folder in tests that delays, hides, half-writes and copies files.
+
+`FolderTransport::sync` runs one round:
+
+1. Check `format.json`. A newer format stops the round; one not readable yet lets the round read but not write.
+2. Survey the folder: segments, archives with readable covers, and requests.
+3. Pull: apply each file not taken in before, a chunk of events at a time. A file not downloaded yet is asked for; one that stays unusable makes a want.
+4. Push: publish, as new segments, the events this device holds that no file claims.
+5. Ask for the wants, and answer other devices' requests (see sync-format.md).
+6. Write today's backup if none exists, and remove backups past 30 days.
+
+A round holds the database's write lock only while applying one chunk, so study goes on during sync. What a transport remembers between rounds (files taken in, covers read, requests answered) is kept in memory and rebuilt after a restart.
+
+`cargo run --release -p kata-sync --example sync_bench` times rounds on a folder on this disk with 35,000 cards and about 22,500 reviews (57,520 events), and exits 1 if a budget is missed. Measured on an Apple silicon Mac (5 Dec 2026):
+
+| Round | Time | Budget |
+|---|---|---|
+| First sync into an empty folder | 0.44 s | none |
+| A second device's first pull | 2.0 s | none |
+| Nothing new | 4.4 ms (9.6 ms with 1,056 files) | 20 ms |
+| One edit | 23.5 ms (33 ms with 1,056 files) | 50 ms |
+
+The folder then holds 54 MB: 27 MB of segments and a 27 MB backup.
 
 ## Builds
 
