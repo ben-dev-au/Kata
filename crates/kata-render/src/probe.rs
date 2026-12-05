@@ -15,8 +15,8 @@
 //! parsing); the parser's searches of what it holds (its open elements and
 //! its list of formatting in play) at each formatting tag, charged by
 //! what it holds, read from the parser itself; attributes copied each time
-//! formatting is reopened, by their length; the tree comparing
-//! attributes merged into an element with those already there; and the
+//! formatting is reopened, by their length; attributes merged into the
+//! root, whose names the tree copies on every merge; and the
 //! sanitiser's climb above each `selectedcontent` (counted in the finished
 //! tree). It feeds the HTML a little at a time and stops as soon as either
 //! budget is passed, so a heavy field costs the probe little more than the

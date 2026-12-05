@@ -447,7 +447,9 @@ fn attributes_merged_into_the_root_are_fast() {
         for i in 0..n {
             let _ = write!(text, "<html a{i}>");
         }
-        timed(&text);
+        // Charged as it costs, so heavy past the budget whatever the
+        // machine's speed.
+        assert!(timed(&text).contains("&lt;html a"), "{n} merges not shown as text");
     }
 }
 
