@@ -103,7 +103,9 @@ impl<F: Folder> FolderTransport<F> {
         let folders = survey.empty.iter().map(|path| (path, true));
         for (path, folder) in archives.chain(folders) {
             let since = seen.get(path).copied().filter(|_| watching || folder).unwrap_or(now);
-            if now - since <= ALONE_MS {
+            // Nor is a folder removed in the first round after a gap, when
+            // this device's copy of it is at its most out of date.
+            if now - since <= ALONE_MS || (folder && !watching) {
                 self.memory.alone.insert(path.clone(), since);
                 continue;
             }

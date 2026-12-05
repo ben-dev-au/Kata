@@ -141,8 +141,9 @@ struct Memory {
     tidied: Option<i64>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
-    /// This folder's counts as the library last held them, keyed as
-    /// `counts` gives them.
+    /// The library's counts as last loaded or saved, keyed as `counts` gives
+    /// them: at first every count, this folder's and any other's, so the
+    /// first save drops the rest.
     saved: HashMap<String, u32>,
 }
 

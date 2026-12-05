@@ -317,4 +317,8 @@ fn a_change_over_the_limit_is_refused() {
         Err(CoreError::ChangeTooLarge { .. })
     ));
     assert_eq!(event_count(&lib), before, "an event was written");
+    // Nor did the refusals use up a sequence number.
+    lib.edit_card(card, vec![CardField::Front("Q2".into())]).unwrap();
+    let events = lib.events_since(&VersionVector::default()).unwrap();
+    assert_eq!(events.last().unwrap().id.seq, u64::try_from(before).unwrap() + 1);
 }

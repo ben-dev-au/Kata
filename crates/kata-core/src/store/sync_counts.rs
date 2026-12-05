@@ -22,8 +22,8 @@ impl Library {
     }
 
     /// Set the counts in `changed` and remove those named in `removed`, in
-    /// one transaction, leaving the rest: another transport may keep its
-    /// own counts here.
+    /// one transaction, leaving the rest as they are, so a save need not
+    /// rewrite counts that didn't change.
     ///
     /// # Errors
     /// Database errors.
