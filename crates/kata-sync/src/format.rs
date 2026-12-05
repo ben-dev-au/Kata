@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 
 use kata_core::event::Event;
 use kata_core::ids::DeviceId;
+use kata_core::store::StoredEvent;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -303,19 +304,33 @@ fn cover_fields(id: Uuid, len: u64, ranges: &[Range]) -> Vec<u8> {
     serde_json::to_vec(&(id, len, ranges)).unwrap_or_default()
 }
 
+/// Which version field a line carries.
+#[derive(Clone, Copy)]
+enum Field {
+    /// `kata_sync`, in a segment's, archive's or cover's header.
+    Sync,
+    /// `format`, in `format.json`.
+    Format,
+}
+
 /// The version a header or format file claims, read loosely so a newer
 /// file is reported as newer rather than invalid. Only the one field is
 /// kept: every other value is skipped unstored, so no line costs memory
 /// here (`strict` checks it next).
-fn version(line: &str, field: &str) -> Result<u32, FormatError> {
+fn version(line: &str, field: Field) -> Result<u32, FormatError> {
     #[derive(Deserialize)]
-    struct Claimed {
+    struct Sync {
         kata_sync: Option<u64>,
+    }
+    #[derive(Deserialize)]
+    struct Format {
         format: Option<u64>,
     }
-    let claimed: Claimed = serde_json::from_str(line).map_err(|e| invalid(e.to_string()))?;
-    let version = if field == "format" { claimed.format } else { claimed.kata_sync };
-    match version.map(u32::try_from) {
+    let claimed = match field {
+        Field::Sync => serde_json::from_str::<Sync>(line).map(|c| c.kata_sync),
+        Field::Format => serde_json::from_str::<Format>(line).map(|c| c.format),
+    };
+    match claimed.map_err(|e| invalid(e.to_string()))?.map(u32::try_from) {
         None => Err(invalid("no version")),
         Some(Ok(0)) => Err(invalid("version 0")),
         Some(Ok(v)) if v <= FORMAT => Ok(v),
@@ -334,29 +349,76 @@ fn strict<T: DeserializeOwned>(line: &str) -> Result<T, FormatError> {
 /// at any byte is refused. For a segment or archive, the lines after its
 /// header must have the CRC-32 the header names, so a change to any event
 /// is refused too; a cover's CRC is checked over its fields when decoded.
-fn lines(bytes: &[u8]) -> Result<(Header, std::str::Split<'_, char>), FormatError> {
+fn lines(bytes: &[u8]) -> Result<(Header, &str), FormatError> {
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8"))?;
     let body = text.strip_suffix('\n').ok_or_else(|| invalid("cut short"))?;
     let (head, rest) = body.split_once('\n').unwrap_or((body, ""));
-    version(head, "kata_sync")?;
+    version(head, Field::Sync)?;
     let header: Header = strict(head)?;
     if let Some(crc32) = header.lines_crc32()
         && crc32fast::hash(&bytes[(head.len() + 1).min(bytes.len())..]) != crc32
     {
         return Err(invalid("changed since it was written"));
     }
-    let mut lines = rest.split('\n');
-    if rest.is_empty() {
-        // No event lines: `split` would still yield one empty line.
-        lines.next();
-    }
-    Ok((header, lines))
+    Ok((header, rest))
 }
 
-/// Room for a file's events: as many as promised, but never more than a
-/// few thousand up front, since a header can promise billions.
-fn room(promised: u64) -> Vec<Event> {
-    Vec::with_capacity(usize::try_from(promised.min(4096)).unwrap_or(4096))
+/// The event lines of what follows a header.
+fn event_lines(rest: &str) -> impl Iterator<Item = &str> {
+    // No event lines: `split` would still yield one empty line.
+    rest.split('\n').filter(move |_| !rest.is_empty())
+}
+
+/// Check that `rest` holds just the events `ranges` promise, in order,
+/// decoding one at a time and keeping none: a line of empty tags decodes
+/// to about 20 times its size, so a file is never held decoded whole.
+fn check_events<'a>(rest: &'a str, ranges: &[Range]) -> Result<EventLines<'a>, FormatError> {
+    let mut expected = ExpectedEvents::new(ranges);
+    for line in event_lines(rest) {
+        expected.take(&strict::<Event>(line)?)?;
+    }
+    expected.finish()?;
+    Ok(EventLines { rest })
+}
+
+/// A file's event lines, checked: each decodes, and they are just the
+/// events its name or cover promises. Holds no decoded events; read them
+/// a batch at a time.
+#[derive(Clone, Copy, Debug)]
+pub struct EventLines<'a> {
+    rest: &'a str,
+}
+
+impl<'a> EventLines<'a> {
+    /// The events in order, in batches of lines adding up to at most
+    /// `max_bytes` (or one line, if longer), so the memory held decoded at
+    /// once is bounded by `max_bytes` however long the file.
+    pub fn batches(self, max_bytes: usize) -> impl Iterator<Item = Result<Vec<Event>, FormatError>> + 'a {
+        let mut lines = event_lines(self.rest).peekable();
+        std::iter::from_fn(move || {
+            let mut size = lines.peek()?.len();
+            let mut batch = Vec::new();
+            while let Some(line) = lines.next() {
+                match strict(line) {
+                    Ok(event) => batch.push(event),
+                    Err(e) => return Some(Err(e)),
+                }
+                match lines.peek() {
+                    Some(next) if size + next.len() <= max_bytes => size += next.len(),
+                    _ => break,
+                }
+            }
+            Some(Ok(batch))
+        })
+    }
+
+    /// Every event at once. Only for files known small.
+    ///
+    /// # Errors
+    /// None in practice: the lines were checked.
+    pub fn collect(self) -> Result<Vec<Event>, FormatError> {
+        Ok(self.batches(usize::MAX).next().transpose()?.unwrap_or_default())
+    }
 }
 
 // ---------- format.json ----------
@@ -373,7 +435,7 @@ pub fn encode_format() -> Vec<u8> {
 /// `Newer` for a newer format, `Invalid` for anything else unreadable.
 pub fn decode_format(bytes: &[u8]) -> Result<u32, FormatError> {
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8"))?;
-    version(text, "format")?;
+    version(text, Field::Format)?;
     Ok(strict::<FormatFile>(text)?.format)
 }
 
@@ -391,27 +453,28 @@ pub fn encode_segment(range: &Range, events: &[Event]) -> Vec<u8> {
     })
 }
 
-/// The events of a segment file that should hold `range`.
+/// Check a segment file that should hold `range`, holding no events.
 ///
 /// # Errors
 /// `Newer` for a newer format; `Invalid` unless the file is whole, its
 /// header matches `range`, and it holds exactly `range`'s events in order.
-pub fn decode_segment(range: &Range, bytes: &[u8]) -> Result<Vec<Event>, FormatError> {
-    let (header, lines) = lines(bytes)?;
+pub fn check_segment<'a>(range: &Range, bytes: &'a [u8]) -> Result<EventLines<'a>, FormatError> {
+    let (header, rest) = lines(bytes)?;
     match header {
         Header::Segment { writer, first, last, .. }
             if Range { writer, first, last } == *range && range.is_valid() => {}
         _ => return Err(invalid("header doesn't match the name")),
     }
-    let mut events = room(range.count());
-    let mut expected = ExpectedEvents::new(std::slice::from_ref(range));
-    for line in lines {
-        let event: Event = strict(line)?;
-        expected.take(&event)?;
-        events.push(event);
-    }
-    expected.finish()?;
-    Ok(events)
+    check_events(rest, std::slice::from_ref(range))
+}
+
+/// Every event of a segment file that should hold `range`, at once: only
+/// for files known small. Sync reads with `check_segment`.
+///
+/// # Errors
+/// As `check_segment`.
+pub fn decode_segment(range: &Range, bytes: &[u8]) -> Result<Vec<Event>, FormatError> {
+    check_segment(range, bytes)?.collect()
 }
 
 // ---------- archives and covers ----------
@@ -423,6 +486,38 @@ pub fn encode_archive(id: Uuid, ranges: Vec<Range>, events: &[Event]) -> (Vec<u8
     let archive = with_events(events, |crc32| Header::Archive { kata_sync: FORMAT, id, crc32 });
     let len = archive.len() as u64;
     (archive, Cover { id, ranges, len })
+}
+
+/// As `encode_archive`, from the events as stored, so they are never
+/// decoded to send them on.
+#[must_use]
+pub fn encode_archive_stored(id: Uuid, ranges: Vec<Range>, events: &[StoredEvent]) -> (Vec<u8>, Cover) {
+    let archive = with_lines(stored_lines(events), |crc32| Header::Archive { kata_sync: FORMAT, id, crc32 });
+    let len = archive.len() as u64;
+    (archive, Cover { id, ranges, len })
+}
+
+/// As `encode_segment`, from the events as stored.
+#[must_use]
+pub fn encode_segment_stored(range: &Range, events: &[StoredEvent]) -> Vec<u8> {
+    with_lines(stored_lines(events), |crc32| Header::Segment {
+        kata_sync: FORMAT,
+        writer: range.writer,
+        first: range.first,
+        last: range.last,
+        crc32,
+    })
+}
+
+/// The lines of events as stored: their JSON, each with a newline, the
+/// same bytes `to_line` writes for the decoded event.
+fn stored_lines(events: &[StoredEvent]) -> Vec<u8> {
+    let mut lines = Vec::with_capacity(events.iter().map(|e| e.body.len() + 1).sum());
+    for event in events {
+        lines.extend_from_slice(event.body.as_bytes());
+        lines.push(b'\n');
+    }
+    lines
 }
 
 /// A cover file's contents.
@@ -445,12 +540,12 @@ pub fn encode_cover(cover: &Cover) -> Vec<u8> {
 /// # Errors
 /// `Newer` for a newer format, `Invalid` otherwise.
 pub fn decode_cover(bytes: &[u8]) -> Result<Cover, FormatError> {
-    let (header, mut lines) = lines(bytes)?;
+    let (header, rest) = lines(bytes)?;
     let Header::Cover { id, len, ranges, crc32, .. } = header else { return Err(invalid("not a cover")) };
     if crc32fast::hash(&cover_fields(id, len, &ranges)) != crc32 {
         return Err(invalid("changed since it was written"));
     }
-    if lines.next().is_some() {
+    if !rest.is_empty() {
         return Err(invalid("a cover holds one line"));
     }
     let mut by_writer: HashMap<DeviceId, Vec<&Range>> = HashMap::new();
@@ -473,30 +568,31 @@ pub fn decode_cover(bytes: &[u8]) -> Result<Cover, FormatError> {
     Ok(Cover { id, ranges, len })
 }
 
-/// The events of the archive `cover` describes.
+/// Check the archive `cover` describes, holding no events.
 ///
 /// # Errors
 /// `Newer` for a newer format; `Invalid` unless the file is whole, is the
 /// cover's length, names the cover's id, and holds exactly the covered
 /// events in the cover's order.
-pub fn decode_archive(cover: &Cover, bytes: &[u8]) -> Result<Vec<Event>, FormatError> {
+pub fn check_archive<'a>(cover: &Cover, bytes: &'a [u8]) -> Result<EventLines<'a>, FormatError> {
     if bytes.len() as u64 != cover.len {
         return Err(invalid("not the length its cover says"));
     }
-    let (header, lines) = lines(bytes)?;
+    let (header, rest) = lines(bytes)?;
     match header {
         Header::Archive { id, .. } if id == cover.id => {}
         _ => return Err(invalid("not this cover's archive")),
     }
-    let mut events = room(cover.ranges.iter().map(Range::count).fold(0, u64::saturating_add));
-    let mut expected = ExpectedEvents::new(&cover.ranges);
-    for line in lines {
-        let event: Event = strict(line)?;
-        expected.take(&event)?;
-        events.push(event);
-    }
-    expected.finish()?;
-    Ok(events)
+    check_events(rest, &cover.ranges)
+}
+
+/// Every event of the archive `cover` describes, at once: only for files
+/// known small. Sync reads with `check_archive`.
+///
+/// # Errors
+/// As `check_archive`.
+pub fn decode_archive(cover: &Cover, bytes: &[u8]) -> Result<Vec<Event>, FormatError> {
+    check_archive(cover, bytes)?.collect()
 }
 
 // ---------- shared ----------
@@ -547,6 +643,12 @@ fn with_events(events: &[Event], header: impl FnOnce(u32) -> Header) -> Vec<u8> 
     for event in events {
         lines.extend(to_line(event));
     }
+    with_lines(lines, header)
+}
+
+/// A file of event `lines` (each ending in a newline) under the header
+/// `header` makes from their CRC-32.
+fn with_lines(lines: Vec<u8>, header: impl FnOnce(u32) -> Header) -> Vec<u8> {
     let mut bytes = to_line(&header(crc32fast::hash(&lines)));
     bytes.extend(lines);
     bytes

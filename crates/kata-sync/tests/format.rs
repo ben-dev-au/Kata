@@ -38,6 +38,34 @@ fn whole(lib: &Library, events: &[Event]) -> Range {
     Range { writer: lib.device(), first: 1, last: events.len() as u64 }
 }
 
+/// Events sent on as stored make the very bytes their decoded form does,
+/// so two devices answering the same request write the same file, and a
+/// segment's name (its length) is the same whoever publishes it.
+#[test]
+fn stored_events_encode_as_decoded_ones_do() {
+    let (lib, mut events) = library(5);
+    let mut tagged = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let deck = tagged.create_deck("Deck \"quoted\" \u{e9}", None).unwrap();
+    let card = NewCard {
+        kind: CardKind::Basic,
+        front: "a\tb <c>".into(),
+        back: "\u{1F600}".into(),
+        extra: String::new(),
+        tags: vec!["x".into(), String::new()],
+    };
+    tagged.add_cards(deck, vec![card]).unwrap();
+    let range = whole(&lib, &events);
+    let stored = lib.stored_between(lib.device(), 1, range.last, usize::MAX).unwrap();
+    assert_eq!(format::encode_segment_stored(&range, &stored), encode_segment(&range, &events));
+    let id = uuid::Uuid::new_v4();
+    let (a, _) = format::encode_archive_stored(id, vec![range], &stored);
+    assert_eq!(a, format::encode_archive(id, vec![range], &events).0);
+    events = tagged.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let stored = tagged.stored_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let range = whole(&tagged, &events);
+    assert_eq!(format::encode_segment_stored(&range, &stored), encode_segment(&range, &events));
+}
+
 #[test]
 fn segment_round_trip() {
     let (lib, events) = library(5);

@@ -316,6 +316,13 @@ fn a_change_over_the_limit_is_refused() {
         lib.edit_card(card, vec![CardField::Tags(empties)]),
         Err(CoreError::ChangeTooLarge { .. })
     ));
+    // Under the byte limit, yet more values than any reader takes (found by
+    // review: written, then refused by every other device).
+    let many = vec![String::new(); kata_core::untrusted::MAX_VALUES + 1];
+    assert!(matches!(
+        lib.edit_card(card, vec![CardField::Tags(many)]),
+        Err(CoreError::TooManyValues { limit: kata_core::untrusted::MAX_VALUES })
+    ));
     assert_eq!(event_count(&lib), before, "an event was written");
     // Nor did the refusals use up a sequence number.
     lib.edit_card(card, vec![CardField::Front("Q2".into())]).unwrap();

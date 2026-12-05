@@ -24,6 +24,8 @@ pub enum CoreError {
     FieldTooLarge { limit: usize },
     #[error("a change can hold at most {limit} bytes")]
     ChangeTooLarge { limit: usize },
+    #[error("a change can hold at most {limit} values (tags, choices and the like)")]
+    TooManyValues { limit: usize },
 }
 
 /// Result type used throughout the core.

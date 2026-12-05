@@ -14,21 +14,22 @@ use std::io::{self, ErrorKind};
 
 use kata_core::CoreError;
 use kata_core::clock::WallClock;
-use kata_core::event::Event;
 use kata_core::ids::DeviceId;
-use kata_core::store::Library;
+use kata_core::store::{Library, StoredEvent};
 use kata_core::version_vector::VersionVector;
 
 use crate::backup;
 use crate::folder::Folder;
-use crate::format::{self, FormatError, MAX_FILE, Range};
+use crate::format::{self, EventLines, FormatError, MAX_FILE, Range};
 pub use compact::{COMPACT_SEGMENTS, MERGE_ARCHIVES, Thresholds};
 use coverage::Coverage;
 use survey::{CoverState, Fetched, Found, Survey};
 
-/// The most events applied in one transaction, so a big archive never holds
-/// the library's write lock for long.
-const APPLY_CHUNK: usize = 10_000;
+/// About the most bytes of event lines applied in one transaction, so a big
+/// archive never holds the library's write lock for long, and few events
+/// are held decoded at once (a line of empty tags decodes to about 20
+/// times its size).
+const APPLY_BYTES: usize = 1024 * 1024;
 
 /// Roughly the most bytes in one published segment, well under `MAX_FILE`.
 const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
@@ -422,15 +423,15 @@ impl<F: Folder> FolderTransport<F> {
             Fetched::Gone => return Ok(Taken::Gone),
             Fetched::Unusable => return Ok(Taken::Unusable),
         };
-        let decoded = match &file.cover {
-            Some(cover) => format::decode_archive(cover, &bytes),
-            None if bytes.len() as u64 == file.len => format::decode_segment(&file.ranges[0], &bytes),
+        let checked = match &file.cover {
+            Some(cover) => format::check_archive(cover, &bytes),
+            None if bytes.len() as u64 == file.len => format::check_segment(&file.ranges[0], &bytes),
             None => Err(FormatError::Invalid("not the length its name says".into())),
         };
         // A file from a newer Kata in a folder of this format is passed
         // over like any other this Kata can't use.
-        if let Ok(events) = decoded
-            && apply(library, &events, report)?
+        if let Ok(lines) = checked
+            && apply(library, lines, report)?
         {
             return Ok(Taken::Applied);
         }
@@ -455,7 +456,8 @@ impl<F: Folder> FolderTransport<F> {
             return Ok(());
         }
         let mut runs = Runs::default();
-        for event in library.events_since(&coverage.unbroken())? {
+        // As stored: events are sent on without decoding them.
+        for event in library.stored_since(&coverage.unbroken())? {
             if !coverage.covers(event.id.device, event.id.seq) {
                 runs.push(event);
             }
@@ -470,10 +472,10 @@ impl<F: Folder> FolderTransport<F> {
     /// is taken by anything but this very segment (a damaged copy, or a
     /// look-alike name on a file system that ignores case), write the
     /// events as an archive instead, under a fresh name.
-    fn publish(&mut self, run: &[Event], report: &mut SyncReport) -> Result<(), SyncError> {
+    fn publish(&mut self, run: &[StoredEvent], report: &mut SyncReport) -> Result<(), SyncError> {
         let (Some(first), Some(last)) = (run.first(), run.last()) else { return Ok(()) };
         let range = Range { writer: first.id.device, first: first.id.seq, last: last.id.seq };
-        let bytes = format::encode_segment(&range, run);
+        let bytes = format::encode_segment_stored(&range, run);
         let len = bytes.len() as u64;
         if len > MAX_FILE {
             // One event too big for any file; it can't sync.
@@ -697,13 +699,13 @@ impl Strikes {
 /// `SEGMENT_BYTES` at most.
 #[derive(Default)]
 struct Runs {
-    runs: Vec<Vec<Event>>,
+    runs: Vec<Vec<StoredEvent>>,
     size: usize,
 }
 
 impl Runs {
-    fn push(&mut self, event: Event) {
-        let line = serde_json::to_vec(&event).map_or(0, |l| l.len() + 1);
+    fn push(&mut self, event: StoredEvent) {
+        let line = event.body.len() + 1;
         let follows = self
             .runs
             .last()
@@ -719,7 +721,7 @@ impl Runs {
         self.size += line;
     }
 
-    fn finish(self) -> Vec<Vec<Event>> {
+    fn finish(self) -> Vec<Vec<StoredEvent>> {
         self.runs
     }
 }
@@ -740,11 +742,13 @@ fn failed(e: io::Error, report: &mut SyncReport) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// Apply a file's events in chunks. `false` if the core refused them; the
-/// chunks before stay applied, since events never change.
-fn apply(library: &mut Library, events: &[Event], report: &mut SyncReport) -> Result<bool, SyncError> {
-    for chunk in events.chunks(APPLY_CHUNK) {
-        match library.apply_remote(chunk) {
+/// Apply a checked file's events a batch at a time. `false` if the core
+/// refused them; the batches before stay applied, since events never
+/// change.
+fn apply(library: &mut Library, lines: EventLines<'_>, report: &mut SyncReport) -> Result<bool, SyncError> {
+    for batch in lines.batches(APPLY_BYTES) {
+        let Ok(batch) = batch else { return Ok(false) };
+        match library.apply_remote(&batch) {
             Ok(done) => report.applied += done.applied as u64,
             Err(CoreError::InvalidInput(_)) => return Ok(false),
             Err(e) => return Err(e.into()),
