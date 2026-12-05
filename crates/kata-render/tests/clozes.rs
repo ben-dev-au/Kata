@@ -2,7 +2,7 @@
 //! Clozes in prose and inline code.
 
 mod common;
-use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_linear, assert_safe, cloze_text, tokens};
 use kata_render::{Renderer, cloze_numbers};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -339,8 +339,9 @@ fn thousand_clozes() {
         .collect::<Vec<_>>()
         .join("\n\n");
     let start = Instant::now();
-    let html = render(&text);
+    drop(Renderer::new().render(&text, true));
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    let html = render(&text);
     assert_eq!(data_cloze_numbers(&html).len(), 1000);
 }
 
@@ -424,15 +425,14 @@ fn elements_inside_a_cloze_are_hidden_with_it() {
 
 #[test]
 fn deep_elements_inside_a_cloze_are_linear() {
-    let (open, close) = ("<em>".repeat(20_000), "</em>".repeat(20_000));
-    for text in [
-        format!("{{{{c1::{open}x{close}}}}}"),
-        format!("{{{{c1::{open}x}}}}{close}"),
-        format!("{{{{c1::{}}}}}", "<em>x</em>".repeat(20_000)),
-    ] {
-        let start = Instant::now();
-        render(&text);
-        assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    let inputs: [fn(usize) -> String; 3] = [
+        |n| format!("{{{{c1::{}x{}}}}}", "<em>".repeat(n), "</em>".repeat(n)),
+        |n| format!("{{{{c1::{}x}}}}{}", "<em>".repeat(n), "</em>".repeat(n)),
+        |n| format!("{{{{c1::{}}}}}", "<em>x</em>".repeat(n)),
+    ];
+    for input in inputs {
+        assert_linear(input, 20_000, |text| drop(Renderer::new().render(text, true)));
+        render(&input(100));
     }
 }
 
@@ -497,10 +497,9 @@ fn a_www_address_in_a_cloze_still_links() {
 
 #[test]
 fn many_www_addresses_in_clozes_are_linear() {
-    let text = "{{c1::www.example.org}} ".repeat(20_000);
-    let start = Instant::now();
-    render(&text);
-    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    let input = |n| "{{c1::www.example.org}} ".repeat(n);
+    assert_linear(input, 20_000, |text| drop(Renderer::new().render(text, true)));
+    render(&input(10));
 }
 
 #[test]
@@ -681,20 +680,12 @@ fn tabs_in_a_card_stay() {
 
 /// Measured by growth, not a fixed time: alone it took 3.2 s of a 5 s
 /// budget in a debug build, and failed beside other tests (found by
-/// review). Eight times the input takes about eight times as long when
-/// linear, and up to 64 times when quadratic; a quadratic part that
-/// doubles the time at 5,000 clozes came out at 19 times.
+/// review).
 #[test]
 fn many_addresses_ending_at_clozes_are_linear() {
-    let time = |n: usize| {
-        let text = "{{c1::(https://a.com/x)}} ".repeat(n);
-        let start = Instant::now();
-        let html = render(&text);
-        assert!(!html.contains("x)\""), "an address kept its bracket");
-        start.elapsed()
-    };
-    let (small, large) = (time(2_500), time(20_000));
-    assert!(large < small * 12, "2,500 took {small:?}, 20,000 took {large:?}");
+    let input = |n| "{{c1::(https://a.com/x)}} ".repeat(n);
+    assert_linear(input, 20_000, |text| drop(Renderer::new().render(text, true)));
+    assert!(!render(&input(10)).contains("x)\""), "an address kept its bracket");
 }
 
 /// Found by review round 4: cases where an address still ran into its cloze,
@@ -824,6 +815,10 @@ fn a_hint_shows_what_the_sanitiser_leaves() {
 #[test]
 fn a_standing_hint_leaves_the_rest_of_the_field_alone() {
     let hints = [
+        "<br>x</b>",
+        "![i](a.png)x*",
+        "x\\\ny*",
+        "<input type=checkbox> x</b>",
         "",
         "x",
         "*x*",
@@ -864,4 +859,21 @@ fn a_standing_hint_leaves_the_rest_of_the_field_alone() {
         }
     }
     assert!(stood > 300, "only {stood} hints stood");
+}
+
+/// An element with no end tag keeps a hint from standing even when a tag
+/// opened before the hint closes inside it, so nothing is lost and the
+/// card stays balanced (found by review: the break or image went, and the
+/// emphasis was left open over the rest of the card).
+#[test]
+fn an_element_with_no_end_tag_keeps_a_hint_from_standing() {
+    for field in [
+        "*z {{c1::a::x\\\ny* w}}",
+        "<b>z {{c1::a::x<br>y</b> w}}",
+        "**z {{c1::a::x ![i](a.png) y** w}}",
+        "<em>z {{c1::a::x <input type=checkbox> y</em> w}}",
+    ] {
+        let html = render(field);
+        assert_eq!(hint_of(&html), None, "{field}: {html}");
+    }
 }

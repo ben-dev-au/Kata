@@ -8,6 +8,7 @@ use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
@@ -194,3 +195,23 @@ pub const BUDGET: std::time::Duration = if cfg!(debug_assertions) {
 } else {
     std::time::Duration::from_secs(1)
 };
+
+/// Assert the time `run` takes on `input(n)` grows linearly: the full size
+/// takes under 12 times as long as an eighth of it (8 when linear, up to 64
+/// when quadratic). The sizes alternate over three rounds and the fastest
+/// of each counts, so a burst of load on one run can't fail it. Time only
+/// the renderer: checks on its output are linear too and would hide growth.
+pub fn assert_linear(input: impl Fn(usize) -> String, n: usize, run: impl Fn(&str)) {
+    let (small_text, large_text) = (input(n / 8), input(n));
+    let time = |text: &str| {
+        let start = Instant::now();
+        run(text);
+        start.elapsed()
+    };
+    let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        small = small.min(time(&small_text));
+        large = large.min(time(&large_text));
+    }
+    assert!(large < small * 12, "{} took {small:?}, {n} took {large:?}", n / 8);
+}
