@@ -38,20 +38,21 @@ Each file is JSON lines in UTF-8: one JSON value per line, and every line ends w
 
 **Segment header:**
 ```json
-{"kind":"segment","kata_sync":1,"writer":"<writer>","first":1,"last":5}
+{"kind":"segment","kata_sync":1,"writer":"<writer>","first":1,"last":5,"crc32":3735928559}
 ```
-The header repeats the name. The file holds exactly the events `first` to `last` of `writer`, in order, each once.
+The header repeats the name. The file holds exactly the events `first` to `last` of `writer`, in order, each once. `crc32` is the CRC-32 (the one gzip and zip use) of every byte after the header's newline.
 
 **Archive header:**
 ```json
-{"kind":"archive","kata_sync":1,"id":"<id>"}
+{"kind":"archive","kata_sync":1,"id":"<id>","crc32":3735928559}
 ```
+`crc32` as in a segment.
 
 **Cover** (one line, no events):
 ```json
-{"kind":"cover","kata_sync":1,"id":"<id>","len":48213,"ranges":[{"writer":"<writer>","first":1,"last":250}]}
+{"kind":"cover","kata_sync":1,"id":"<id>","len":48213,"ranges":[{"writer":"<writer>","first":1,"last":250}],"crc32":3735928559}
 ```
-`len` is the archive's length in bytes. The archive holds exactly the events of each range, range by range in the cover's order. Ranges never overlap, and `len` must be able to hold them (32 bytes an event). An archive without its cover is ignored, as is a cover without its archive.
+`crc32` is the CRC-32 of the JSON array `[id,len,ranges]`, written compactly with its fields in the order above (`["<id>",48213,[{"writer":"<writer>","first":1,"last":250}]]`). `len` is the archive's length in bytes. The archive holds exactly the events of each range, range by range in the cover's order. Ranges never overlap, and `len` must be able to hold them (32 bytes an event). An archive without its cover is ignored, as is a cover without its archive.
 
 **Request** (one line; its name says everything, so readers never read it):
 ```json
@@ -61,7 +62,8 @@ The header repeats the name. The file holds exactly the events `first` to `last`
 **A file is valid** only if all of these hold:
 1. It is UTF-8 and ends with a newline.
 2. Its header parses, with no unknown fields, and matches its name (segments) or its cover (archives).
-3. It holds exactly the promised events, in order, each once.
+3. Its `crc32` matches, so a file changed at any byte, its length the same, is refused.
+4. It holds exactly the promised events, in order, each once.
 
 Versions start at 1; a 0 is junk. Version 1 is not released yet, and until it is its names may still change: a request named the earlier way is not one. A `format.json` above 1 comes from a newer Kata: this Kata stops syncing and changes nothing, and asks the user to update. A single file with `kata_sync` above 1 in a folder whose `format.json` says 1 is skipped like any other file this Kata can't use. A `format.json` that stays unreadable for 3 rounds is reported as damaged: deleting it lets a device write it again.
 

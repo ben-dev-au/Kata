@@ -250,9 +250,45 @@ struct FormatFile {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Header {
-    Segment { kata_sync: u32, writer: DeviceId, first: u64, last: u64 },
-    Archive { kata_sync: u32, id: Uuid },
-    Cover { kata_sync: u32, id: Uuid, len: u64, ranges: Vec<Range> },
+    /// `crc32` is the CRC-32 of the event lines after the header.
+    Segment {
+        kata_sync: u32,
+        writer: DeviceId,
+        first: u64,
+        last: u64,
+        crc32: u32,
+    },
+    Archive {
+        kata_sync: u32,
+        id: Uuid,
+        crc32: u32,
+    },
+    /// `crc32` is the CRC-32 of [`cover_fields`].
+    Cover {
+        kata_sync: u32,
+        id: Uuid,
+        len: u64,
+        ranges: Vec<Range>,
+        crc32: u32,
+    },
+}
+
+impl Header {
+    /// The CRC-32 the event lines after this header must have, for a header
+    /// that has lines after it.
+    fn lines_crc32(&self) -> Option<u32> {
+        match self {
+            Self::Segment { crc32, .. } | Self::Archive { crc32, .. } => Some(*crc32),
+            Self::Cover { .. } => None,
+        }
+    }
+}
+
+/// The bytes a cover's CRC-32 is taken over: its fields, written the one
+/// way serde writes them.
+fn cover_fields(id: Uuid, len: u64, ranges: &[Range]) -> Vec<u8> {
+    // Serialising these types to memory can't fail.
+    serde_json::to_vec(&(id, len, ranges)).unwrap_or_default()
 }
 
 /// The version a header or format file claims, read loosely so a newer
@@ -275,18 +311,25 @@ fn strict<T: DeserializeOwned>(line: &str) -> Result<T, FormatError> {
 
 /// The header and the event lines of a whole file, the lines walked as they
 /// are needed. A file must be UTF-8 and end with a newline, so one cut short
-/// at any byte is refused.
+/// at any byte is refused, and its lines must have the CRC-32 its header
+/// names, so one changed at any byte is refused too.
 fn lines(bytes: &[u8]) -> Result<(Header, std::str::Split<'_, char>), FormatError> {
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8"))?;
     let body = text.strip_suffix('\n').ok_or_else(|| invalid("cut short"))?;
     let (head, rest) = body.split_once('\n').unwrap_or((body, ""));
     version(head, "kata_sync")?;
+    let header: Header = strict(head)?;
+    if let Some(crc32) = header.lines_crc32()
+        && crc32fast::hash(&bytes[(head.len() + 1).min(bytes.len())..]) != crc32
+    {
+        return Err(invalid("changed since it was written"));
+    }
     let mut lines = rest.split('\n');
     if rest.is_empty() {
         // No event lines: `split` would still yield one empty line.
         lines.next();
     }
-    Ok((strict(head)?, lines))
+    Ok((header, lines))
 }
 
 /// Room for a file's events: as many as promised, but never more than a
@@ -318,9 +361,13 @@ pub fn decode_format(bytes: &[u8]) -> Result<u32, FormatError> {
 /// A segment file holding `events`, which are `range`'s events in order.
 #[must_use]
 pub fn encode_segment(range: &Range, events: &[Event]) -> Vec<u8> {
-    let header =
-        Header::Segment { kata_sync: FORMAT, writer: range.writer, first: range.first, last: range.last };
-    with_events(&header, events)
+    with_events(events, |crc32| Header::Segment {
+        kata_sync: FORMAT,
+        writer: range.writer,
+        first: range.first,
+        last: range.last,
+        crc32,
+    })
 }
 
 /// The events of a segment file that should hold `range`.
@@ -352,7 +399,7 @@ pub fn decode_segment(range: &Range, bytes: &[u8]) -> Result<Vec<Event>, FormatE
 /// the cover that describes it.
 #[must_use]
 pub fn encode_archive(id: Uuid, ranges: Vec<Range>, events: &[Event]) -> (Vec<u8>, Cover) {
-    let archive = with_events(&Header::Archive { kata_sync: FORMAT, id }, events);
+    let archive = with_events(events, |crc32| Header::Archive { kata_sync: FORMAT, id, crc32 });
     let len = archive.len() as u64;
     (archive, Cover { id, ranges, len })
 }
@@ -360,7 +407,14 @@ pub fn encode_archive(id: Uuid, ranges: Vec<Range>, events: &[Event]) -> (Vec<u8
 /// A cover file's contents.
 #[must_use]
 pub fn encode_cover(cover: &Cover) -> Vec<u8> {
-    to_line(&Header::Cover { kata_sync: FORMAT, id: cover.id, len: cover.len, ranges: cover.ranges.clone() })
+    let crc32 = crc32fast::hash(&cover_fields(cover.id, cover.len, &cover.ranges));
+    to_line(&Header::Cover {
+        kata_sync: FORMAT,
+        id: cover.id,
+        len: cover.len,
+        ranges: cover.ranges.clone(),
+        crc32,
+    })
 }
 
 /// The cover a cover file holds. Its ranges must be valid and never
@@ -371,7 +425,10 @@ pub fn encode_cover(cover: &Cover) -> Vec<u8> {
 /// `Newer` for a newer format, `Invalid` otherwise.
 pub fn decode_cover(bytes: &[u8]) -> Result<Cover, FormatError> {
     let (header, mut lines) = lines(bytes)?;
-    let Header::Cover { id, len, ranges, .. } = header else { return Err(invalid("not a cover")) };
+    let Header::Cover { id, len, ranges, crc32, .. } = header else { return Err(invalid("not a cover")) };
+    if crc32fast::hash(&cover_fields(id, len, &ranges)) != crc32 {
+        return Err(invalid("changed since it was written"));
+    }
     if lines.next().is_some() {
         return Err(invalid("a cover holds one line"));
     }
@@ -462,10 +519,14 @@ fn to_line<T: Serialize>(value: &T) -> Vec<u8> {
     line
 }
 
-fn with_events(header: &Header, events: &[Event]) -> Vec<u8> {
-    let mut bytes = to_line(header);
+/// A file of `events` under the header `header` makes from their lines'
+/// CRC-32.
+fn with_events(events: &[Event], header: impl FnOnce(u32) -> Header) -> Vec<u8> {
+    let mut lines = Vec::new();
     for event in events {
-        bytes.extend(to_line(event));
+        lines.extend(to_line(event));
     }
+    let mut bytes = to_line(&header(crc32fast::hash(&lines)));
+    bytes.extend(lines);
     bytes
 }
