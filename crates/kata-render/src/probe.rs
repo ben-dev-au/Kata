@@ -69,7 +69,8 @@ const CHECKS_PER_STEP: u64 = 4;
 /// costs, in steps.
 const CLIMB_STEPS: u64 = 4;
 
-/// The most bytes the writer may search in a field (about 0.1 s).
+/// The most bytes the writer may search in a field (about 0.1 s). Drop
+/// this charge once html5ever ships a fix for its issue 810.
 const MAX_SEARCHED: u64 = 2_500_000_000;
 
 /// HTML shorter than this is never heavy: at most about 340 tags, so the
