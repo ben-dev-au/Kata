@@ -234,6 +234,10 @@ fn long_ordinary_raw_html_stays_html() {
         // elements at most, and a table cell closes what it holds.
         "<p><font color=\"red\">word</p>\n".repeat(400),
         "<table>".to_string() + &"<tr><td><b>x</td><td>y</td></tr>".repeat(300) + "</table>",
+        "<table>".to_string() + &"<tr><td><b class=n>x</td><td><a href=u>y</a></td></tr>\n".repeat(5000) + "</table>",
+        // Font left open in every paragraph: reopened after each, but the
+        // parser keeps three like it at most (found by review: shown as text).
+        "<p><font face=\"Arial\">para</p>\n".repeat(2000),
         // Tags in a comment, void and self-closed elements, custom names.
         "<!-- ".to_string() + &"<b>".repeat(600) + " -->\n\n" + &"x\n\n".repeat(300),
         "<image src=a.png>".repeat(8000),
@@ -339,4 +343,102 @@ fn output_stays_in_proportion() {
         let html = r.render(&text, false);
         assert!(html.len() <= 1_000_000.max(64 * text.len()), "{} bytes from {}", html.len(), text.len());
     }
+}
+
+/// The parser checks each attribute of a tag against all those before it
+/// (found by review: 39 seconds for one tag).
+#[test]
+fn a_tag_with_many_attributes_is_fast() {
+    let mut tag = "<div>\n<span".to_string();
+    for i in 0..100_000 {
+        let _ = write!(tag, " a{i}");
+    }
+    tag += ">x</span>";
+    timed(&tag);
+}
+
+/// Before opening formatting, the parser compares it with each formatting
+/// tag in play of its name, attributes and all (found by review: 17 s).
+#[test]
+fn formatting_with_many_attributes_is_fast() {
+    let mut attributes = String::new();
+    for i in 0..200 {
+        let _ = write!(attributes, " a{i}");
+    }
+    let mut nested = "<div>\n".to_string();
+    for i in 0..1000 {
+        let _ = write!(nested, "<b{attributes} x={i}>");
+    }
+    timed(&nested);
+}
+
+/// The sanitiser looks through every element above each `selectedcontent`
+/// (found by review: 124 seconds).
+#[test]
+fn selectedcontent_nested_deep_is_fast() {
+    timed(&("<div>\n".to_string() + &"<span><selectedcontent>".repeat(30_000)));
+}
+
+/// Each formatting end tag makes the parser search the formatting in play
+/// for its name, even formatting the tree no longer shows as open (found
+/// by review: 2.3 seconds).
+#[test]
+fn end_tags_searching_open_formatting_are_fast() {
+    // Text this long is slow to render at all in a debug build; release
+    // builds measure the searches.
+    let ends = if cfg!(debug_assertions) { 100_000 } else { 450_000 };
+    // Of many names, so making them is cheap; none is a `u`.
+    let names = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt"];
+    let mut open = "<p>".to_string();
+    for i in 0..1700 {
+        let _ = write!(open, "<{} x={i}>", names[i % names.len()]);
+    }
+    open += &("</p><p>".to_string() + &"</u>".repeat(ends));
+    let mut ladder = String::new();
+    for i in 0..3000 {
+        let _ = write!(ladder, "<a x={i}><b x={i}><div></a>");
+    }
+    ladder += &"</i>".repeat(ends);
+    // Kept in play behind an `object` each, so no end tag finds it.
+    let mut behind = "<p>".to_string();
+    for i in 0..2000 {
+        let _ = write!(behind, "<b x={i}><object></b></object>");
+    }
+    behind += &("</p><p>".to_string() + &"</i>".repeat(ends));
+    for text in [open, ladder, behind] {
+        timed(&text);
+    }
+}
+
+/// Raw HTML shown as text leaves maths as maths (found by review: shown as
+/// escaped markup).
+#[test]
+fn maths_stays_maths_when_raw_html_shows_as_text() {
+    let mut text = "Euler: $e^{i\\pi}+1=0$\n\n".to_string();
+    for i in 0..3000 {
+        let _ = write!(text, "<b x={i}>");
+    }
+    let html = Renderer::new().render(&text, false);
+    assert!(html.contains("&lt;b x="), "raw HTML not shown as text");
+    assert!(
+        html.contains("<span class=\"kata-math\" data-math-style=\"inline\">"),
+        "maths lost: {}",
+        &html[..200]
+    );
+}
+
+/// Raw HTML shown as text costs the card none of its highlighting (found by
+/// review: the first render's highlighting was taken from the allowance).
+#[test]
+fn raw_html_shown_as_text_keeps_the_card_s_highlighting() {
+    let code = "```python\n".to_string() + &"def f(x):\n    return x + 1\n".repeat(900) + "```\n\n";
+    let mut heavy = code.clone();
+    for i in 0..3000 {
+        let _ = write!(heavy, "<b x={i}>");
+    }
+    let r = Renderer::new();
+    let spans = |html: String| html.matches("<span").count();
+    let alone = spans(r.render(&code, false));
+    assert!(alone > 2000, "only {alone} spans");
+    assert_eq!(spans(r.render(&heavy, false)), alone);
 }

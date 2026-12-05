@@ -10,7 +10,17 @@ use comrak::{Arena, Options};
 
 use crate::cloze;
 use crate::highlight::Highlighter;
+use crate::html::escape_into;
 use crate::math;
+
+/// What raw HTML in a field becomes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Raw {
+    /// HTML, for the sanitiser to clean.
+    Html,
+    /// Text, showing the HTML as written.
+    Text,
+}
 
 /// GitHub-style Markdown. Every `CommonMark` emphasis style keeps its standard
 /// meaning, so `underline` stays off (it would turn `__x__` into underline).
@@ -41,7 +51,7 @@ const MAX_QUOTE_DEPTH: usize = 100;
 
 /// Render with maths in Kata's one form and fenced code going through
 /// Kata's highlighter, which holds the card's highlighting allowance.
-pub(crate) fn to_html(text: &str, options: &Options<'_>, highlighter: &Highlighter) -> String {
+pub(crate) fn to_html(text: &str, options: &Options<'_>, raw: Raw, highlighter: &Highlighter) -> String {
     // Each parse that only places breaks gets its own arena, dropped once
     // the breaks are known, so a field's trees never pile up.
     let broken = {
@@ -49,13 +59,13 @@ pub(crate) fn to_html(text: &str, options: &Options<'_>, highlighter: &Highlight
         let root = comrak::parse_document(&arena, text, options);
         match break_crossed_markers(root, text) {
             Some(broken) => broken,
-            None => return finish(&arena, root, text, false, options, highlighter),
+            None => return finish(&arena, root, text, false, options, raw, highlighter),
         }
     };
     let broken = break_further(broken, options);
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &broken, options);
-    finish(&arena, root, &broken, true, options, highlighter)
+    finish(&arena, root, &broken, true, options, raw, highlighter)
 }
 
 /// Parse `broken` again up to `MAX_REPARSES` times in all, placing the
@@ -79,17 +89,29 @@ fn finish<'a>(
     source: &str,
     broken: bool,
     options: &Options<'_>,
+    raw: Raw,
     highlighter: &Highlighter,
 ) -> String {
     if broken {
         drop_breaks(root);
     }
     flatten_deep_quotes(root);
+    // The field's own HTML, before maths adds Kata's.
+    let written: Vec<_> = match raw {
+        Raw::Html => Vec::new(),
+        Raw::Text => root
+            .descendants()
+            .filter(|n| matches!(n.data().value, NodeValue::HtmlInline(_) | NodeValue::HtmlBlock(_)))
+            .collect(),
+    };
     math::mark(root);
     link_www_after_markers(arena, root, options, source);
     end_autolinks_at_markers(arena, root);
     unlink_hints(root);
     clean_addresses(root);
+    for node in written {
+        show_as_text(node);
+    }
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(highlighter);
     let mut html = String::with_capacity(source.len() * 2);
@@ -100,6 +122,20 @@ fn finish<'a>(
         html = html.replace(cloze::BREAK_MARK, "");
     }
     html
+}
+
+/// Escape a raw HTML node's markup, so it is written out as text.
+fn show_as_text(node: &AstNode<'_>) {
+    let mut data = node.data_mut();
+    let literal = match &mut data.value {
+        NodeValue::HtmlInline(html) => html,
+        NodeValue::HtmlBlock(block) => &mut block.literal,
+        _ => return,
+    };
+    let mut escaped = String::with_capacity(literal.len() + literal.len() / 4);
+    // Writing to a String can't fail.
+    let _ = escape_into(&mut escaped, literal);
+    *literal = escaped;
 }
 
 /// An autolink runs on to the next space, through any cloze marker in its
