@@ -66,9 +66,8 @@ pub struct SyncReport {
     pub published: u64,
     /// Files needed but not downloaded or whole yet, writes that failed for a
     /// moment, and requests made this round. The app shows quiet progress.
-    /// A write that keeps failing for a moment is tried every round, with no
-    /// limit: trying again is harmless, and a folder gone for good fails its
-    /// listing, which ends the round with an error.
+    /// A write that keeps failing for a moment (a backup's too) is tried
+    /// every round, with no limit: trying again is harmless.
     pub waiting: u32,
     /// Files needed but not usable (damaged, refused, or unreadable), and
     /// files that couldn't be written for good.
@@ -516,7 +515,8 @@ impl<F: Folder> Transport for FolderTransport<F> {
             self.ask(me, &known, &wants, &survey, &coverage, &mut report)?;
             self.answer(library, &survey, &mut report)?;
             // A backup that can't be made (a junk entry where `backups/`
-            // goes, say) is skipped: it never stops sync.
+            // goes, say) is skipped, and one failing for a moment waited
+            // on: it never stops sync.
             let holds = survey.whole && coverage.held_by(&known);
             match backup::back_up(&self.folder, library, self.wall.now_ms(), holds, &mut self.memory.seen) {
                 Ok(done) => {
@@ -524,6 +524,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
                     report.partial_backup = done.wrote && done.partial;
                     report.clock_doubt = done.clock_doubt;
                 }
+                Err(SyncError::Folder(e)) if is_passing(&e) => report.waiting += 1,
                 Err(_) => report.skipped += 1,
             }
             self.compact(library, &survey, &known, &mut report)?;

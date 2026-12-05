@@ -268,6 +268,12 @@ impl Folder for LocalFolder {
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let target = self.full(path)?;
         let dir = target.parent().unwrap_or(&self.root).to_path_buf();
+        // Make the root only inside a picked folder still there: one gone (a
+        // drive not mounted) must not become a copy on this disk.
+        match fs::create_dir(&self.root) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
         fs::create_dir_all(&dir)?;
         // Check again: a link could have taken a folder's place meanwhile.
         let target = self.full(path)?;
