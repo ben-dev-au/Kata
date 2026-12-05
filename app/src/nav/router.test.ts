@@ -44,3 +44,24 @@ test("back gives focus back to the control that opened the page", async () => {
   expect(document.activeElement).toBe(opener);
   opener.remove();
 });
+
+test("a page closed by back is kept, leaving, until forgotten", () => {
+  const router = new Router();
+  router.push("deck", { id: "a" });
+  const deck = router.current;
+  router.back();
+  expect(router.leaving).toEqual([deck]);
+  expect(router.rendered.map((e) => e.page)).toEqual(["home", "deck"]);
+  expect(router.current.page).toBe("home");
+  router.forget(deck.key);
+  expect(router.rendered.map((e) => e.page)).toEqual(["home"]);
+});
+
+test("choosing a place drops pages still leaving", () => {
+  const router = new Router();
+  router.push("deck", { id: "a" });
+  router.back();
+  router.go("stats");
+  expect(router.leaving).toEqual([]);
+  expect(router.rendered.map((e) => e.page)).toEqual(["stats"]);
+});

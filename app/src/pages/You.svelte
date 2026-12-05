@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   import { applyScheme, saveScheme, savedScheme, type Scheme } from "../styles/scheme";
+  import { useApp } from "../nav/context";
   import PageHead from "./PageHead.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
@@ -9,6 +10,7 @@
     ["dark", "Dark"],
   ];
 
+  const { motion } = useApp();
   let scheme = $state<Scheme>(savedScheme());
 
   function choose(next: Scheme) {
@@ -27,6 +29,11 @@
     {/each}
   </div>
 </section>
+<section aria-labelledby="motion">
+  <h2 id="motion" class="section">Motion</h2>
+  <button class="toggle" aria-pressed={motion.own} data-reduce-motion onclick={() => (motion.own = !motion.own)}>Reduce motion</button>
+  <p class="note">Also on whenever this device asks for less motion.</p>
+</section>
 
 <style>
   .section {
@@ -34,6 +41,20 @@
     color: var(--muted);
     font-size: 0.8125rem;
     font-weight: 600;
+  }
+
+  section + section {
+    margin-top: 1.5rem;
+  }
+
+  .note {
+    margin: 0.375rem 0 0;
+    color: var(--muted);
+    font-size: 0.8125rem;
+  }
+
+  .toggle {
+    background: var(--sunk);
   }
 
   .choices {

@@ -33,6 +33,7 @@ export class Router {
   #place = $state<Place>("home");
   // Raw: entries are replaced whole, never changed in place.
   #entries = $state.raw<readonly Entry[]>([]);
+  #leaving = $state.raw<readonly Entry[]>([]);
   #lastMove = $state<Move>("go");
 
   constructor() {
@@ -46,6 +47,16 @@ export class Router {
   /** Bottom first; the last is on screen. */
   get entries(): readonly Entry[] {
     return this.#entries;
+  }
+
+  /** Pages closed by back that may still be on screen, sliding away. */
+  get leaving(): readonly Entry[] {
+    return this.#leaving;
+  }
+
+  /** Every page to draw: the stack, then those leaving over it. */
+  get rendered(): readonly Entry[] {
+    return this.#leaving.length === 0 ? this.#entries : [...this.#entries, ...this.#leaving];
   }
 
   get current(): Entry {
@@ -69,6 +80,7 @@ export class Router {
     }
     this.#place = place;
     this.#entries = [this.#entry(place, {}, null)];
+    this.#leaving = [];
     this.#lastMove = "go";
   }
 
@@ -85,10 +97,16 @@ export class Router {
     }
     const leaving = this.current;
     this.#entries = this.#entries.slice(0, -1);
+    this.#leaving = [...this.#leaving, leaving];
     this.#lastMove = "back";
-    // After the page below is interactive again.
-    void tick().then(() => leaving.opener?.focus());
+    // After the page below is interactive again; its scroll is already where it was.
+    void tick().then(() => leaving.opener?.focus({ preventScroll: true }));
     return true;
+  }
+
+  /** A leaving page is out of sight: stop drawing it. */
+  forget(key: number): void {
+    this.#leaving = this.#leaving.filter((e) => e.key !== key);
   }
 
   #entry(page: PageName, params: Params, opener: HTMLElement | null): Entry {

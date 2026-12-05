@@ -1,11 +1,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- The app's frame: tabs on the phone or a sidebar on the desktop, around the page stack. -->
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
+  import { Motion, settleAll } from "../motion/motion.svelte";
+  import { driftBeneath, returnFromBeneath, rise, slideIn, slideOut } from "../motion/page";
+  import ReviewStub from "../pages/ReviewStub.svelte";
   import { provideApp } from "./context";
   import type { Library } from "./library.svelte";
   import { OPENED_PAGES, PLACE_PAGES, isOpened } from "./pages";
+  import { ReviewLayer } from "./review.svelte";
   import { PLACES, Router } from "./router.svelte";
   import Sidebar from "./Sidebar.svelte";
   import { onBackSwipe } from "./swipe";
@@ -14,9 +18,11 @@
   const { library }: { library: Library } = $props();
 
   const router = new Router();
+  const motion = new Motion();
+  const review = new ReviewLayer();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library });
+  provideApp({ router, library, motion, review });
 
   /** From this width, a sidebar instead of tabs. */
   const wide = new MediaQuery("min-width: 760px");
@@ -24,11 +30,75 @@
 
   onMount(() => onBackSwipe(pages, () => router.back()));
 
+  const section = (key: number | undefined) => pages.querySelector<HTMLElement>(`[data-key="${String(key)}"]`);
+
+  // Each move, once the pages are drawn: on the phone the page arriving
+  // slides over the one beneath, and the one leaving slides off it; on the
+  // desktop the page shown rises into place.
+  $effect(() => {
+    const move = router.lastMove;
+    const entries = router.entries;
+    untrack(() => {
+      const moves = !motion.reduced && move !== "go";
+      const top = section(entries.at(-1)?.key);
+      if (!moves || !top) {
+        return;
+      }
+      // Stop anything still moving it from the last move.
+      for (const animation of top.getAnimations()) {
+        animation.cancel();
+      }
+      if (wide.current) {
+        rise(top);
+      } else if (move === "push") {
+        slideIn(top);
+        const beneath = section(entries.at(-2)?.key);
+        if (beneath) {
+          beneath.toggleAttribute("data-beneath", true);
+          driftBeneath(beneath, () => beneath.removeAttribute("data-beneath"));
+        }
+      } else {
+        returnFromBeneath(top);
+      }
+    });
+  });
+
+  // Pages closed by back slide off on the phone; elsewhere they go at once.
+  $effect(() => {
+    const leaving = router.leaving;
+    untrack(() => {
+      for (const left of leaving) {
+        const page = section(left.key);
+        // Each slides once, then is forgotten.
+        if (page?.hasAttribute("data-sliding")) {
+          continue;
+        }
+        if (page && !motion.reduced && !wide.current) {
+          page.toggleAttribute("data-sliding", true);
+          for (const animation of page.getAnimations()) {
+            animation.cancel();
+          }
+          slideOut(page, () => router.forget(left.key));
+        } else {
+          router.forget(left.key);
+        }
+      }
+    });
+  });
+
+  // Motion switched off part-way: everything finishes where it was going.
+  $effect(() => {
+    if (motion.reduced) {
+      settleAll();
+    }
+  });
+
   // A page opened moves focus to its title, so a screen reader reads it.
   $effect(() => {
     const key = router.current.key;
     if (router.lastMove === "push") {
-      void tick().then(() => pages.querySelector<HTMLElement>(`[data-key="${key}"] h1`)?.focus());
+      // Without scrolling: the page is still off to the right as it slides in.
+      void tick().then(() => pages.querySelector<HTMLElement>(`[data-key="${key}"] h1`)?.focus({ preventScroll: true }));
     }
   });
 
@@ -37,6 +107,10 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    if (review.isOpen) {
+      // Review takes its own keys.
+      return;
+    }
     const command = event.metaKey || event.ctrlKey;
     const place = command && !event.altKey && !event.shiftKey ? PLACES[Number(event.key) - 1] : undefined;
     if (place) {
@@ -52,13 +126,20 @@
 
 <svelte:window {onkeydown} />
 
-<div class="app" class:wide={wide.current} data-shell>
+<div class="app" class:wide={wide.current} data-shell inert={review.isOpen}>
   {#if wide.current}<Sidebar />{/if}
   <div class="pages" data-pages bind:this={pages}>
-    {#each router.entries as entry (entry.key)}
+    {#each router.rendered as entry (entry.key)}
       {@const top = entry === router.current}
       {@const page = entry.page}
-      <section class="page" data-page={page} data-key={entry.key} data-top={top ? "" : undefined} inert={!top}>
+      <section
+        class="page"
+        data-page={page}
+        data-key={entry.key}
+        data-top={top ? "" : undefined}
+        data-leaving={router.leaving.includes(entry) ? "" : undefined}
+        inert={!top}
+      >
         {#if isOpened(page)}
           {@const Opened = OPENED_PAGES[page]}
           <Opened params={entry.params} />
@@ -71,6 +152,7 @@
   </div>
   {#if !wide.current}<Tabs />{/if}
 </div>
+{#if review.isOpen}<ReviewStub />{/if}
 
 <style>
   .app {
@@ -84,10 +166,12 @@
     grid-template-columns: 15.625rem minmax(0, 1fr);
   }
 
+  /* Clipped, not hidden: a hidden overflow can still be scrolled by focus,
+     which would shift every page sideways mid-slide. */
   .pages {
     position: relative;
     min-height: 0;
-    overflow: hidden;
+    overflow: clip;
   }
 
   .page {
@@ -100,8 +184,9 @@
     touch-action: pan-y;
   }
 
-  /* Pages under the top one keep their place and scroll, out of sight. */
-  .page[inert] {
+  /* Pages under the top one keep their place and scroll, out of sight, except
+     while one slides over them. */
+  .page[inert]:not([data-beneath], [data-leaving]) {
     visibility: hidden;
   }
 

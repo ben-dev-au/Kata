@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Kata's own light or dark setting, over the system's, kept on this device.
+import { readSetting, writeSetting } from "../settings/stored";
 
 export type Scheme = "system" | "light" | "dark";
 
@@ -14,24 +15,12 @@ export function applyScheme(scheme: Scheme, root: HTMLElement = document.documen
   }
 }
 
-/** The setting saved on this device; the system's when none is, or it can't be read. */
-export function savedScheme(storage: Storage | undefined = globalThis.localStorage): Scheme {
-  try {
-    const value = storage?.getItem(KEY);
-    return value === "light" || value === "dark" ? value : "system";
-  } catch {
-    return "system";
-  }
+/** The setting saved on this device; the system's when none is. */
+export function savedScheme(): Scheme {
+  const value = readSetting(KEY);
+  return value === "light" || value === "dark" ? value : "system";
 }
 
-export function saveScheme(scheme: Scheme, storage: Storage | undefined = globalThis.localStorage): void {
-  try {
-    if (scheme === "system") {
-      storage?.removeItem(KEY);
-    } else {
-      storage?.setItem(KEY, scheme);
-    }
-  } catch {
-    // Private browsing or a full disk: the setting lasts until the app closes.
-  }
+export function saveScheme(scheme: Scheme): void {
+  writeSetting(KEY, scheme === "system" ? null : scheme);
 }

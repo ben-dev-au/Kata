@@ -54,6 +54,9 @@ test("back_returns_and_keeps_scroll", async ({ page }) => {
   const backs = isWide(page) ? ["button", "Escape", "ControlOrMeta+BracketLeft"] : ["button"];
   for (const how of backs) {
     await decks.nth(30).click();
+    // Clicking may scroll the row fully into view first; back keeps what was there when it opened.
+    const atOpen = await home.evaluate((el) => el.scrollTop);
+    expect(Math.abs(atOpen - scrolled)).toBeLessThan(400);
     await expect(top(page)).toHaveAttribute("data-page", "deck");
     await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(name);
     if (how === "button") {
@@ -62,7 +65,7 @@ test("back_returns_and_keeps_scroll", async ({ page }) => {
       await page.keyboard.press(how);
     }
     await expect(top(page)).toHaveAttribute("data-page", "home");
-    expect(await home.evaluate((el) => el.scrollTop), how).toBe(scrolled);
+    expect(await home.evaluate((el) => el.scrollTop), how).toBe(atOpen);
     await expect(decks.nth(30), `${how}: focus returns to the deck`).toBeFocused();
   }
 });
