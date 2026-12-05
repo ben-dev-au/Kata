@@ -103,6 +103,13 @@ impl Library {
         })
     }
 
+    /// Time every field rendered from now on by `watch`, which the app
+    /// supplies: raw HTML still being judged after `kata_render::MAX_FIELD_TIME`
+    /// shows as text, and slow fields are reported to it for logging.
+    pub fn watch_renders(&mut self, watch: Box<dyn kata_render::RenderWatch>) {
+        self.renderer = kata_render::Renderer::with_watch(watch);
+    }
+
     /// The id this session writes under. Each opening of the library gets a
     /// new one, so it is not stable across restarts.
     #[must_use]

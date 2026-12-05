@@ -14,9 +14,12 @@ mod math;
 mod probe;
 mod sanitise;
 mod segment;
+mod watch;
 
 pub use cloze::cloze_numbers;
+pub use watch::{MAX_FIELD_TIME, RenderWatch, SLOW_FIELD_TIME};
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 
@@ -25,6 +28,7 @@ use highlight::Highlighter;
 use markdown::Raw;
 use probe::Verdict;
 use sanitise::Sanitiser;
+use watch::Deadline;
 
 /// Goes up by one whenever the HTML for any input changes, so stored
 /// renders from an older version can be found and redone.
@@ -34,6 +38,7 @@ pub const RENDER_VERSION: u32 = 2;
 pub struct Renderer {
     markdown: Options<'static>,
     sanitiser: Sanitiser,
+    watch: Option<Box<dyn RenderWatch>>,
 }
 
 impl Default for Renderer {
@@ -45,7 +50,16 @@ impl Default for Renderer {
 impl Renderer {
     #[must_use]
     pub fn new() -> Self {
-        Self { markdown: markdown::options(), sanitiser: Sanitiser::new() }
+        Self { markdown: markdown::options(), sanitiser: Sanitiser::new(), watch: None }
+    }
+
+    /// A renderer that times each field by `watch`: raw HTML still being
+    /// judged at `MAX_FIELD_TIME` shows as text, and fields over
+    /// `SLOW_FIELD_TIME` are reported to it. Without a watch, fields are
+    /// judged by the work they need alone, the same on every device.
+    #[must_use]
+    pub fn with_watch(watch: Box<dyn RenderWatch>) -> Self {
+        Self { watch: Some(watch), ..Self::new() }
     }
 
     /// Start rendering one card. Render all its fields through the result,
@@ -104,17 +118,23 @@ impl CardRenderer<'_> {
     /// Render one field and report the clozes it couldn't hide.
     #[must_use]
     pub fn render_field(&self, markdown: &str, clozes: bool) -> Rendered {
-        let Renderer { markdown: options, sanitiser } = self.renderer;
+        let Renderer { markdown: options, sanitiser, watch } = self.renderer;
+        let deadline = Deadline::start(watch.as_deref());
+        // Whether any of the field's HTML was shown as text.
+        let as_text = Cell::new(false);
         let rendered = |text: &str| {
             let allowance = self.highlighter.checkpoint();
             let mut html = markdown::to_html(text, options, Raw::Html, &self.highlighter);
-            match probe::judge(&html) {
+            match probe::judge(&html, &deadline) {
                 Verdict::Light => {}
-                // Raw HTML is the cause: show it as text, keeping the Markdown.
-                Verdict::SlowToParse => {
+                // Raw HTML is the cause, or the time ran out judging it:
+                // show it as text, keeping the Markdown, judged by its work
+                // alone so the time spent doesn't lose the Markdown too.
+                Verdict::SlowToParse | Verdict::TooLong => {
+                    as_text.set(true);
                     self.highlighter.restore(allowance);
                     html = markdown::to_html(text, options, Raw::Text, &self.highlighter);
-                    if probe::judge(&html) != Verdict::Light {
+                    if probe::judge(&html, &Deadline::none()) != Verdict::Light {
                         return Err(allowance);
                     }
                 }
@@ -127,12 +147,15 @@ impl CardRenderer<'_> {
         // A field shown as plain text gives its highlighting back to the card.
         let to_html = |text: &str| {
             rendered(text).unwrap_or_else(|allowance| {
+                as_text.set(true);
                 self.highlighter.restore(allowance);
                 sanitise::plain(text)
             })
         };
         if !clozes {
-            return Rendered { html: to_html(markdown), unhideable: BTreeSet::new() };
+            let html = to_html(markdown);
+            deadline.finish(markdown, as_text.get());
+            return Rendered { html, unhideable: BTreeSet::new() };
         }
         // Clozes become sentinels before Markdown, survive it and the
         // sanitiser as plain characters, then become spans.
@@ -147,6 +170,7 @@ impl CardRenderer<'_> {
             .filter(|(number, count)| placed.get(number).copied().unwrap_or(0) < *count)
             .filter_map(|(number, _)| NonZeroU16::new(number))
             .collect();
+        deadline.finish(markdown, as_text.get());
         Rendered { html, unhideable }
     }
 }

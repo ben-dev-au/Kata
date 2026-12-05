@@ -494,3 +494,41 @@ fn a_skipped_card_edited_but_still_undecodable_stays_skipped() {
     }
     assert_eq!(looked, 136, "the pass looked at the card again");
 }
+
+/// A watch whose clock reads zero, then `later` ever after; it keeps the
+/// lengths of the slow fields reported.
+struct Slow {
+    later: Duration,
+    started: std::sync::atomic::AtomicBool,
+    reported: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+impl kata_render::RenderWatch for Slow {
+    fn now(&self) -> Duration {
+        if self.started.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            self.later
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    fn slow(&self, field: &str, _took: Duration, _as_text: bool) {
+        self.reported.lock().unwrap().push(field.len());
+    }
+}
+
+/// The app hands the library a watch, and the library's renders use it.
+#[test]
+fn renders_are_timed_by_the_apps_watch() {
+    let (mut lib, _) = device_at(T0);
+    let reported = std::sync::Arc::default();
+    let watch = Slow {
+        later: Duration::from_millis(900),
+        started: std::sync::atomic::AtomicBool::new(false),
+        reported: std::sync::Arc::clone(&reported),
+    };
+    lib.watch_renders(Box::new(watch));
+    let deck = lib.create_deck("D", None).unwrap();
+    lib.add_card(deck, card(CardKind::Basic, "A slow front")).unwrap();
+    assert_eq!(reported.lock().unwrap().first(), Some(&"A slow front".len()));
+}

@@ -36,6 +36,8 @@ use html5ever::tree_builder::{
 };
 use html5ever::{Attribute, ExpandedName, LocalName, QualName, TokenizerResult, local_name, ns};
 
+use crate::watch::Deadline;
+
 /// The most steps the parser may take building a field's tree (about 0.15 s
 /// in the sanitiser).
 const MAX_STEPS: u64 = 50_000_000;
@@ -108,10 +110,12 @@ pub(crate) enum Verdict {
     SlowToParse,
     /// Its writer would be slow writing text out.
     SlowToWrite,
+    /// It passed the field's time limit while being judged.
+    TooLong,
 }
 
 /// Judge how hard `html` is for the sanitiser.
-pub(crate) fn judge(html: &str) -> Verdict {
+pub(crate) fn judge(html: &str, deadline: &Deadline<'_>) -> Verdict {
     if html.len() < PROBE_FROM {
         return Verdict::Light;
     }
@@ -145,6 +149,9 @@ pub(crate) fn judge(html: &str) -> Verdict {
         let verdict = cost.verdict();
         if verdict != Verdict::Light {
             return verdict;
+        }
+        if deadline.passed() {
+            return Verdict::TooLong;
         }
         rest = after;
     }
