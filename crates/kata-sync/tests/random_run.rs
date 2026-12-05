@@ -220,7 +220,8 @@ fn in_layout(path: &str) -> bool {
             format::parse_writer(requester).is_some() && format::parse_wanted_name(file).is_some()
         }
         ["backups", file] => {
-            file.strip_suffix(".jsonl").is_some_and(|day| day.len() == 10 && day.as_bytes()[4] == b'-')
+            let day = file.strip_suffix(".jsonl").map(|f| f.strip_suffix(" partial").unwrap_or(f));
+            day.is_some_and(|day| day.len() == 10 && day.as_bytes()[4] == b'-')
         }
         _ => false,
     }

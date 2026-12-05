@@ -44,6 +44,14 @@ pub fn backup_path(day: Day) -> String {
     format!("backups/{y:04}-{m:02}-{d:02}.jsonl")
 }
 
+/// `backups/<yyyy-mm-dd> partial.jsonl`: a day's backup by a device that
+/// didn't hold every event the folder claimed. It counts as a copy of the
+/// day's, so it expires with it, and the full backup can still be written.
+#[must_use]
+pub fn partial_path(day: Day) -> String {
+    backup_path(day).replace(".jsonl", " partial.jsonl")
+}
+
 /// The day a name in `backups/` is for: Kata's own name, or a provider's
 /// conflict copy of one (`2026-12-05 2.jsonl`), so copies expire too.
 fn backup_day(name: &str) -> Option<Day> {
@@ -67,10 +75,11 @@ fn backup_day(name: &str) -> Option<Day> {
 /// newest `KEEP_DATES` dates and remove the rest. Today comes from `now_ms`,
 /// the device's clock. Today's backup is written only by a library that
 /// `holds` every event the folder claims, so the day's backup misses no
-/// device's work; or by any once yesterday's is missing too, so a folder
-/// that never catches up still gets one every other day. Nor is one written
-/// dated before every kept backup: a clock far behind would only write it
-/// to remove it.
+/// device's work. A library that doesn't writes a partial one, and only
+/// when neither today nor yesterday has a backup, so a folder that never
+/// catches up still gets one every other day. Nor is one written dated
+/// before every kept backup: a clock far behind would only write it to
+/// remove it.
 ///
 /// # Errors
 /// Folder or database errors.
@@ -89,7 +98,12 @@ pub fn back_up<F: Folder + ?Sized>(
     let too_old =
         dates.len() >= KEEP_DATES && dates.iter().rev().nth(KEEP_DATES - 1).is_some_and(|&d| today < d);
     let there = listed.iter().any(|l| format!("backups/{}", l.name) == path);
-    if !there && (holds || !yesterday) && !too_old {
+    let path = if holds {
+        (!there).then_some(path)
+    } else {
+        (!yesterday && !dates.contains(&today)).then(|| partial_path(today))
+    };
+    if let Some(path) = path.filter(|_| !too_old) {
         let mut bytes = Vec::new();
         library.export(&mut bytes)?;
         match folder.create(&path, &bytes) {

@@ -3,6 +3,7 @@
 
 mod sim;
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 
 use kata_core::clock::ManualClock;
@@ -1764,14 +1765,24 @@ fn requests_are_made_a_bounded_number_a_round() {
     sim.put(&format::cover_path(id), &format::encode_cover(&cover));
     let mut d = Device::new(&sim);
     d.add(1);
-    let (mut most, mut before) = (0, 0);
-    for _ in 0..60 {
-        d.round();
-        sim.step();
-        let now = requests(&sim).len();
-        most = most.max(now.saturating_sub(before));
-        before = now;
-    }
+    // The most requests written in one round, and those standing after.
+    let rounds = |d: &mut Device, n: usize| {
+        let mut most = 0;
+        for _ in 0..n {
+            let before: HashSet<String> = requests(&sim).into_iter().collect();
+            d.round();
+            sim.step();
+            most = most.max(requests(&sim).into_iter().filter(|r| !before.contains(r)).count());
+        }
+        (most, requests(&sim).len())
+    };
+    let (most, standing) = rounds(&mut d, 60);
     assert!(most <= 64, "{most} requests in one round");
-    assert_eq!(before, 300, "not every range was asked");
+    assert_eq!(standing, 300, "not every range was asked");
+    // After a gap every request falls due to be asked again at once (found
+    // by review: all written again in one round).
+    sim.clock().advance(3 * 60 * 60 * 1000);
+    let (most, standing) = rounds(&mut d, 10);
+    assert!(most <= 64, "{most} requests asked again in one round");
+    assert_eq!(standing, 300, "a request was lost");
 }

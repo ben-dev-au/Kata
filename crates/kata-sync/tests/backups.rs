@@ -8,6 +8,7 @@ use std::io::{BufReader, ErrorKind};
 use kata_core::clock::ManualClock;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
+use kata_core::version_vector::VersionVector;
 use kata_sync::backup::{back_up, backup_path, day_of};
 use kata_sync::folder::Folder;
 use kata_sync::{FolderTransport, Transport};
@@ -142,6 +143,8 @@ fn a_device_behind_still_backs_up_every_other_day() {
     let sim = Sim::new(10, Faults::NONE);
     let a = sim.device();
     assert!(back_up(&a, &library(), NOON, false).unwrap().wrote);
+    sim.step();
+    assert!(sim.paths().contains(&name(0).replace(".jsonl", " partial.jsonl")));
 }
 
 /// A sync round only counts as caught up once it holds all the folder
@@ -237,4 +240,62 @@ fn a_bad_backup_entry_never_stops_pruning() {
     let done = back_up(&folder, &library(), NOON, true).unwrap();
     assert_eq!(done.removed, 1);
     assert!(!sim.paths().contains(&name(-40)));
+}
+
+/// The events a backup in the folder restores.
+fn restores(sim: &Sim, path: &str) -> usize {
+    let bytes = sim.device().read(path, u64::MAX).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let restored = Library::import_export(
+        &dir.path().join("restored.kata"),
+        Box::new(ManualClock::new(NOON)),
+        &mut BufReader::new(&bytes[..]),
+    )
+    .unwrap();
+    restored.events_since(&VersionVector::default()).unwrap().len()
+}
+
+/// After a day nobody synced, a device still behind writes the day's backup
+/// only as a partial one, so the device holding everything still writes the
+/// full one (found by review: the day's only backup held nothing).
+#[test]
+fn a_skipped_day_never_lets_a_device_behind_write_the_full_backup() {
+    let sim = Sim::new(12, Faults::NONE);
+    let clock = ManualClock::new(NOON);
+    let mut a = library();
+    let mut sync_a = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    assert!(sync_a.sync(&mut a).unwrap().backed_up);
+    sim.step();
+    for path in sim.paths().into_iter().filter(|p| p.starts_with("log/")) {
+        sim.stick(&path);
+    }
+    clock.advance(2 * DAY);
+    let mut b = Library::open_in_memory(Box::new(ManualClock::new(NOON))).unwrap();
+    let mut sync_b = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    sync_b.sync(&mut b).unwrap();
+    sim.step();
+    sync_a.sync(&mut a).unwrap();
+    let held = a.events_since(&VersionVector::default()).unwrap().len();
+    assert_eq!(restores(&sim, &name(2)), held, "the day's backup misses events the folder held");
+    let partial = name(2).replace(".jsonl", " partial.jsonl");
+    assert!(sim.paths().contains(&partial), "{:?}", sim.paths());
+}
+
+/// A round that couldn't list a writer's folder doesn't know what that
+/// writer published, so it leaves the day's backup (found by review: no
+/// test needed the survey to be whole).
+#[test]
+fn a_writer_folder_that_can_t_be_listed_leaves_the_backup() {
+    let sim = Sim::new(13, Faults::NONE);
+    let clock = ManualClock::new(NOON);
+    let mut a = library();
+    let mut sync_a = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    assert!(sync_a.sync(&mut a).unwrap().backed_up);
+    sim.step();
+    clock.advance(DAY);
+    let writer = format!("log/{}", a.device());
+    sim.fail(&writer, ErrorKind::PermissionDenied);
+    let mut b = Library::open_in_memory(Box::new(ManualClock::new(NOON))).unwrap();
+    let mut sync_b = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    assert!(!sync_b.sync(&mut b).unwrap().backed_up, "a round that missed a writer wrote the backup");
 }
