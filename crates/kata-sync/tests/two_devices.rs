@@ -6,7 +6,7 @@ mod sim;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 
-use kata_core::clock::ManualClock;
+use kata_core::clock::{ManualClock, WallClock};
 use kata_core::event::{CardField, Event};
 use kata_core::ids::{DeviceId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -330,11 +330,12 @@ fn a_backup_failing_for_a_moment_counts_as_waiting() {
     let sim = Sim::new(65, Faults::NONE);
     let mut a = Device::new(&sim);
     a.add(1);
-    sim.fail("backups", ErrorKind::TimedOut);
+    let today = kata_sync::backup::backup_path(kata_sync::backup::day_of(sim.clock().now_ms()));
+    sim.fail(&today, ErrorKind::TimedOut);
     let report = a.sync.sync(&mut a.lib).unwrap();
     assert_eq!((report.skipped, report.backed_up), (0, false), "{report:?}");
     assert!(report.waiting > 0, "{report:?}");
-    sim.unfail("backups");
+    sim.unfail(&today);
     sim.step();
     assert!(a.sync.sync(&mut a.lib).unwrap().backed_up);
 }

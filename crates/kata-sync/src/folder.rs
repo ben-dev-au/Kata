@@ -54,8 +54,9 @@ pub trait Folder: Send {
     /// I/O errors, `InvalidData` past `limit`, or `InvalidInput`.
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>>;
 
-    /// Create `path` holding `bytes`, creating its folders as needed. Never
-    /// overwrites: an existing file is `AlreadyExists`.
+    /// Create `path` holding `bytes`, creating its folders as needed, but
+    /// never the folder the root is in. Never overwrites: an existing file
+    /// is `AlreadyExists`.
     ///
     /// # Errors
     /// I/O errors, `AlreadyExists`, or `InvalidInput`.
@@ -134,6 +135,11 @@ impl LocalFolder {
         Ok(full)
     }
 
+    /// Whether the folder the root is in is there.
+    fn picked_is_there(&self) -> bool {
+        self.root.parent().is_some_and(Path::is_dir)
+    }
+
     fn dir(&self, dir: &str) -> io::Result<PathBuf> {
         if dir.is_empty() { Ok(self.root.clone()) } else { self.full(dir) }
     }
@@ -199,6 +205,20 @@ fn no_hard_links(e: &io::Error) -> bool {
     e.kind() == ErrorKind::Unsupported || (cfg!(unix) && e.raw_os_error() == Some(EPERM))
 }
 
+/// Make the folder `dir`, whose parent is there. One already there is
+/// fine; a name taken by anything else (a file, a link to nowhere) is
+/// reported as missing.
+fn make_dir(dir: &Path) -> io::Result<()> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(_) if dir.is_dir() => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            Err(io::Error::new(ErrorKind::NotFound, format!("{} is not a folder", dir.display())))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The file an iCloud placeholder (`.name.icloud`) stands in for.
 fn placeholder(name: &str) -> Option<&str> {
     let file = name.strip_prefix('.')?.strip_suffix(".icloud")?;
@@ -209,7 +229,9 @@ impl Folder for LocalFolder {
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let entries = match fs::read_dir(self.dir(dir)?) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            // A folder not made yet lists as empty, but only inside a picked
+            // folder still there: one gone fails the round at its first look.
+            Err(e) if e.kind() == ErrorKind::NotFound && self.picked_is_there() => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
         let mut listed = Vec::new();
@@ -268,13 +290,15 @@ impl Folder for LocalFolder {
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let target = self.full(path)?;
         let dir = target.parent().unwrap_or(&self.root).to_path_buf();
-        // Make the root only inside a picked folder still there: one gone (a
-        // drive not mounted) must not become a copy on this disk.
-        match fs::create_dir(&self.root) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
-            _ => {}
+        // Make the root only inside a picked folder still there (one gone, a
+        // drive not mounted, must not become a copy on this disk), then each
+        // folder below it in turn, so none above the root is ever made.
+        make_dir(&self.root)?;
+        let mut made = self.root.clone();
+        for part in dir.strip_prefix(&self.root).map_err(io::Error::other)?.components() {
+            made.push(part);
+            make_dir(&made)?;
         }
-        fs::create_dir_all(&dir)?;
         // Check again: a link could have taken a folder's place meanwhile.
         let target = self.full(path)?;
         self.clear_stale(&dir);
