@@ -52,7 +52,7 @@ pub(super) struct Survey {
     /// its archive is left: it claims nothing, and its archive may only be
     /// listed late.
     pub(super) alone: Vec<String>,
-    /// Request folders listed empty.
+    /// Request and writer folders listed empty.
     pub(super) empty: Vec<String>,
 }
 
@@ -83,9 +83,10 @@ impl<F: Folder> FolderTransport<F> {
     /// request. Files not downloaded yet are asked for.
     pub(super) fn survey(&mut self, me: DeviceId, report: &mut SyncReport, round: &mut Strikes) -> Survey {
         let mut whole = true;
-        let mut found = self.segments(report, &mut whole);
+        let mut empty = Vec::new();
+        let mut found = self.segments(report, &mut whole, &mut empty);
         let (cover_pending, standing, alone, listed) = self.archives(&mut found, report, round, &mut whole);
-        let (requests, own, empty) = self.requests(me, report);
+        let (requests, own) = self.requests(me, report, &mut empty);
         Survey { found, cover_pending, whole, requests, own, standing, listed, alone, empty }
     }
 
@@ -100,13 +101,26 @@ impl<F: Folder> FolderTransport<F> {
         })
     }
 
-    fn segments(&self, report: &mut SyncReport, whole: &mut bool) -> Vec<Found> {
+    /// Every segment, adding the writer folders listed empty (compaction
+    /// empties them, and every session writes under a new writer) to
+    /// `empty`.
+    fn segments(&self, report: &mut SyncReport, whole: &mut bool, empty: &mut Vec<String>) -> Vec<Found> {
         let mut found = Vec::new();
         for dir in self.list("log", report, whole) {
             if format::parse_writer(&dir.name).is_none() {
                 continue;
             }
-            for file in self.list(&format!("log/{}", dir.name), report, whole) {
+            let folder = format!("log/{}", dir.name);
+            let Ok(files) = self.folder.list(&folder) else {
+                report.skipped += 1;
+                *whole = false;
+                continue;
+            };
+            if files.is_empty() {
+                empty.push(folder);
+                continue;
+            }
+            for file in files {
                 if let Some((range, len)) = format::parse_segment_name(&dir.name, &file.name) {
                     let path = format!("log/{}/{}", dir.name, file.name);
                     found.push(Found { path, listed: file, len, cover: None, ranges: vec![range] });
@@ -214,10 +228,15 @@ impl<F: Folder> FolderTransport<F> {
         Some(state)
     }
 
-    /// Other devices' requests, this device's own, and the request folders
-    /// listed empty.
-    fn requests(&self, me: DeviceId, report: &mut SyncReport) -> (Vec<Request>, Vec<Request>, Vec<String>) {
-        let (mut theirs, mut own, mut empty) = (Vec::new(), Vec::new(), Vec::new());
+    /// Other devices' requests and this device's own, adding the request
+    /// folders listed empty to `empty`.
+    fn requests(
+        &self,
+        me: DeviceId,
+        report: &mut SyncReport,
+        empty: &mut Vec<String>,
+    ) -> (Vec<Request>, Vec<Request>) {
+        let (mut theirs, mut own) = (Vec::new(), Vec::new());
         for dir in self.list("wanted", report, &mut true) {
             let Some(requester) = format::parse_writer(&dir.name) else { continue };
             let folder = format!("wanted/{}", dir.name);
@@ -236,7 +255,7 @@ impl<F: Folder> FolderTransport<F> {
                 if requester == me { own.push(request) } else { theirs.push(request) }
             }
         }
-        (theirs, own, empty)
+        (theirs, own)
     }
 
     /// A file's bytes, if it can be read now. A placeholder is asked for and

@@ -51,6 +51,11 @@ impl Coverage {
         })
     }
 
+    /// Whether a library holding `known` holds every event claimed.
+    pub(super) fn held_by(&self, known: &VersionVector) -> bool {
+        self.0.iter().all(|(&writer, spans)| spans.last().is_none_or(|&(_, last)| last <= known.get(writer)))
+    }
+
     pub(super) fn covers(&self, writer: DeviceId, seq: u64) -> bool {
         self.0.get(&writer).is_some_and(|spans| {
             let at = spans.partition_point(|&(first, _)| first <= seq);

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Daily backups in the sync folder: one export of the library a day, kept
-//! 30 days. Days are UTC dates, so every device agrees on them.
+//! Daily backups in the sync folder: one export of the library a day, for
+//! the newest 31 dates (today and the 30 before, while devices agree on the
+//! date). Days are UTC dates, so every device agrees on them. Backups are
+//! kept by count, never by one device's idea of their age, so no clock set
+//! wrong can empty the history.
 
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 
 use kata_core::store::Library;
@@ -9,8 +13,8 @@ use kata_core::store::Library;
 use crate::folder::Folder;
 use crate::transport::SyncError;
 
-/// How many days a backup is kept, by the device's own clock.
-pub const KEEP_DAYS: i64 = 30;
+/// How many dates' backups are kept: the newest ones.
+pub const KEEP_DATES: usize = 31;
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -59,31 +63,50 @@ fn backup_day(name: &str) -> Option<Day> {
     (civil(day) == (y, m, d)).then_some(Day(day))
 }
 
-/// Write today's backup unless one exists, and remove backups dated more
-/// than `KEEP_DAYS` before today. Today comes from `now_ms`, the device's
-/// clock; a backup dated in the future is kept.
+/// Write today's backup unless one exists, then keep the backups of the
+/// newest `KEEP_DATES` dates and remove the rest. Today comes from `now_ms`,
+/// the device's clock. Today's backup is written only by a library that
+/// `holds` every event the folder claims, so the day's backup misses no
+/// device's work; or by any once yesterday's is missing too, so a folder
+/// that never catches up still gets one every other day. Nor is one written
+/// dated before every kept backup: a clock far behind would only write it
+/// to remove it.
 ///
 /// # Errors
 /// Folder or database errors.
-pub fn back_up<F: Folder + ?Sized>(folder: &F, library: &Library, now_ms: i64) -> Result<Backup, SyncError> {
+pub fn back_up<F: Folder + ?Sized>(
+    folder: &F,
+    library: &Library,
+    now_ms: i64,
+    holds: bool,
+) -> Result<Backup, SyncError> {
     let today = day_of(now_ms);
     let path = backup_path(today);
     let mut done = Backup::default();
     let listed = folder.list("backups")?;
-    if !listed.iter().any(|l| format!("backups/{}", l.name) == path) {
+    let mut dates: BTreeSet<Day> = listed.iter().filter_map(|l| backup_day(&l.name)).collect();
+    let yesterday = dates.contains(&Day(today.0 - 1));
+    let too_old =
+        dates.len() >= KEEP_DATES && dates.iter().rev().nth(KEEP_DATES - 1).is_some_and(|&d| today < d);
+    let there = listed.iter().any(|l| format!("backups/{}", l.name) == path);
+    if !there && (holds || !yesterday) && !too_old {
         let mut bytes = Vec::new();
         library.export(&mut bytes)?;
         match folder.create(&path, &bytes) {
-            Ok(()) => done.wrote = true,
+            Ok(()) => {
+                done.wrote = true;
+                dates.insert(today);
+            }
             // Another device wrote today's first.
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
     }
+    let kept: BTreeSet<Day> = dates.iter().rev().take(KEEP_DATES).copied().collect();
     for entry in listed {
         // One that can't be removed (a name the folder refuses, a folder
         // under a backup's name) stays; the others still go.
-        if backup_day(&entry.name).is_some_and(|day| today.0 - day.0 > KEEP_DAYS)
+        if backup_day(&entry.name).is_some_and(|day| !kept.contains(&day))
             && folder.remove(&format!("backups/{}", entry.name)).is_ok()
         {
             done.removed += 1;
