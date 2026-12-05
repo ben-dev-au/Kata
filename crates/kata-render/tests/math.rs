@@ -125,8 +125,20 @@ fn separator_in_maths_is_part_of_the_tex() {
     assert!(!html.contains("data-hint"), "{html}");
 }
 
-/// Maths in clozes grows linearly in every arrangement: many formulas, many
-/// in one cloze, many clozes each holding one, and many clozes in one
+/// Many hints in one formula grow linearly. Timed larger than the rest,
+/// as its fixed share hides a rescan per hint at 4,000 (found by review).
+#[test]
+fn hints_in_maths_are_linear() {
+    let renderer = Renderer::new();
+    let input = |n| format!("${}$", "{{c1::a::b}}+".repeat(n));
+    let html = assert_linear(input, 16_000, |text| renderer.render(text, true));
+    assert_safe(&html);
+    assert_balanced(&html);
+    assert!(!html.contains(SENTINELS), "sentinel left");
+}
+
+/// Maths in clozes grows linearly in these arrangements: many formulas,
+/// many in one cloze, many clozes each holding one, and many clozes in one
 /// formula (found by review: no growth test reached the maths writer).
 #[test]
 fn maths_in_clozes_is_linear() {
@@ -137,7 +149,8 @@ fn maths_in_clozes_is_linear() {
         |n| format!("${}$", "{{c1::a}}+".repeat(n)),
     ];
     for input in inputs {
-        let html = assert_linear(input, 4_000, |text| Renderer::new().render(text, true));
+        let renderer = Renderer::new();
+        let html = assert_linear(input, 4_000, |text| renderer.render(text, true));
         assert_safe(&html);
         assert_balanced(&html);
         assert!(!html.contains(SENTINELS), "sentinel left");

@@ -52,7 +52,7 @@ pub fn thread_time() -> Duration {
 /// say) is unsteady: a slow small would hide growth, so rounds go on, 5 at
 /// least and 15 at most, until one is steady, and only steady ones count
 /// unless none is. A quadratic part is caught once it takes about a
-/// thirteenth of the small run's time ((8 + 64x) / (1 + x) passes 12 at
+/// fourteenth of the small run's time ((8 + 64x) / (1 + x) passes 12 at
 /// x = 0.077); less passes. Time only what is grown: checks on its output
 /// are linear too and would hide growth, so the large run's output is
 /// returned to check untimed.

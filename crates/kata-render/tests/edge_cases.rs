@@ -583,7 +583,7 @@ fn attributes_merged_again_stay_html() {
 /// paragraph and in many), and clozes in link addresses and in tags (found
 /// by a check slowing each loop in turn: these passed the suite).
 #[test]
-fn every_pass_grows_linearly() {
+fn passes_found_by_slowing_loops_grow_linearly() {
     let inputs: [fn(usize) -> String; 9] = [
         |n| format!("```rust\n{}```", "let a = b + 1;\n".repeat(n)),
         // Short lines stay inside the highlighting allowance at every size.
@@ -599,7 +599,38 @@ fn every_pass_grows_linearly() {
         |n| "<img alt=\"{{c1::a}}\" src=\"a.png\"> ".repeat(n),
     ];
     for (shape, input) in inputs.into_iter().enumerate() {
-        let html = assert_linear(input, 4_000, |text| Renderer::new().render(text, true));
+        let renderer = Renderer::new();
+        let html = assert_linear(input, 4_000, |text| renderer.render(text, true));
+        assert_safe(&html);
+        assert!(!html.contains(SENTINELS), "shape {shape}: sentinel left");
+    }
+}
+
+/// The passes a review found by rescanning inside them, which the loop
+/// check couldn't slow: clozes of many numbers, clozes in an image title
+/// and a link address, hints, empty clozes, raw HTML in image text, and
+/// addresses chained in one word past the reparse cap.
+#[test]
+fn passes_found_by_review_grow_linearly() {
+    let inputs: [fn(usize) -> String; 7] = [
+        // Numbers from 1001, so the sizes stay eight times apart.
+        |n| {
+            use std::fmt::Write as _;
+            (1..=n).fold(String::new(), |mut s, i| {
+                let _ = write!(s, "{{{{c{}::x}}}} ", 1000 + i);
+                s
+            })
+        },
+        |n| format!("![a](x.png \"{}\")", "{{c1::a}} ".repeat(n)),
+        |n| format!("[a](http://a.com/{})", "{{c1::b}}".repeat(n)),
+        |n| "{{c1::a::b}} ".repeat(n),
+        |n| "{{c1::}} ".repeat(n),
+        |n| "![<b>](u) ".repeat(n),
+        |n| format!("{} ", "https://a.com/{{c1::x}}".repeat(8)).repeat(n / 8),
+    ];
+    let renderer = Renderer::new();
+    for (shape, input) in inputs.into_iter().enumerate() {
+        let html = assert_linear(input, 4_000, |text| renderer.render(text, true));
         assert_safe(&html);
         assert!(!html.contains(SENTINELS), "shape {shape}: sentinel left");
     }

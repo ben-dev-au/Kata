@@ -431,7 +431,8 @@ fn elements_inside_a_cloze_are_hidden_with_it() {
 #[test]
 fn many_elements_inside_a_cloze_are_linear() {
     let field = |n| format!("{{{{c1::{}}}}}", "<em>x</em>".repeat(n));
-    checked(assert_linear(field, 20_000, |text| Renderer::new().render(text, true)));
+    let renderer = Renderer::new();
+    checked(assert_linear(field, 20_000, |text| renderer.render(text, true)));
 }
 
 /// Nesting this deep shows its raw HTML as text, quickly, so the cloze
@@ -512,7 +513,8 @@ fn a_www_address_in_a_cloze_still_links() {
 #[test]
 fn many_www_addresses_in_clozes_are_linear() {
     let input = |n| "{{c1::www.example.org}} ".repeat(n);
-    checked(assert_linear(input, 20_000, |text| Renderer::new().render(text, true)));
+    let renderer = Renderer::new();
+    checked(assert_linear(input, 20_000, |text| renderer.render(text, true)));
 }
 
 #[test]
@@ -697,7 +699,8 @@ fn tabs_in_a_card_stay() {
 #[test]
 fn many_addresses_ending_at_clozes_are_linear() {
     let input = |n| "{{c1::(https://a.com/x)}} ".repeat(n);
-    let html = checked(assert_linear(input, 20_000, |text| Renderer::new().render(text, true)));
+    let renderer = Renderer::new();
+    let html = checked(assert_linear(input, 20_000, |text| renderer.render(text, true)));
     assert!(!html.contains("x)\""), "an address kept its bracket");
 }
 

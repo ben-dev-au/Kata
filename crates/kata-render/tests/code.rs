@@ -232,7 +232,7 @@ fn a_long_line_ends_highlighting() {
     assert!(pieces[at_long..].iter().all(|(c, _)| c.is_none()), "{html}");
 }
 
-/// Clozes in code grow linearly in every arrangement: many in one
+/// Clozes in code grow linearly in these arrangements: many in one
 /// highlighted block, in a plain block, with hints, many blocks of one
 /// each, and many in inline code (found by review: a scan of every marker
 /// at each cut in the highlighter passed the suite).
@@ -246,7 +246,8 @@ fn many_clozes_in_code_are_linear() {
         |n| "`{{c1::x}}` ".repeat(n),
     ];
     for input in inputs {
-        let html = assert_linear(input, 4_000, |text| Renderer::new().render(text, true));
+        let renderer = Renderer::new();
+        let html = assert_linear(input, 4_000, |text| renderer.render(text, true));
         assert_safe(&html);
         assert_balanced(&html);
         assert!(!html.contains(SENTINELS), "sentinel left");
