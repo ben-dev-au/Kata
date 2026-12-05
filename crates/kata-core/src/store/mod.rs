@@ -305,18 +305,29 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn events_since(&self, seen: &VersionVector) -> Result<Vec<Event>> {
+        self.stored_since(seen)?.iter().map(StoredEvent::decode).collect()
+    }
+
+    /// As `events_since`, as stored: nothing is decoded, so they take the
+    /// memory of their text alone (a line of empty tags decodes to about
+    /// 20 times its size). For sending events on.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn stored_since(&self, seen: &VersionVector) -> Result<Vec<StoredEvent>> {
         let mut first = self.conn.prepare_cached("SELECT MIN(device) FROM events")?;
         let mut next = self.conn.prepare_cached("SELECT MIN(device) FROM events WHERE device > ?1")?;
         let mut after = self
             .conn
-            .prepare_cached("SELECT body FROM events WHERE device = ?1 AND seq > ?2 ORDER BY seq")?;
+            .prepare_cached("SELECT seq, body FROM events WHERE device = ?1 AND seq > ?2 ORDER BY seq")?;
         let mut events = Vec::new();
         // One index seek per device, then only the events `seen` lacks.
         let mut device: Option<uuid::Uuid> = first.query_row([], |r| r.get(0))?;
         while let Some(found) = device {
             let known = seq_value(seen.get(DeviceId::from_uuid(found)))?;
-            for body in after.query_map(params![found, known], |r| r.get::<_, String>(0))? {
-                events.push(serde_json::from_str(&body?)?);
+            let rows = after.query_map(params![found, known], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
+            for row in rows {
+                events.push(StoredEvent::new(DeviceId::from_uuid(found), row?)?);
             }
             device = next.query_row(params![found], |r| r.get(0))?;
         }
@@ -345,6 +356,29 @@ impl Library {
             r.get::<_, String>(0)
         })?;
         rows.map(|body| Ok(serde_json::from_str(&body?)?)).collect()
+    }
+
+    /// As `events_between`, as stored: nothing is decoded. For sending
+    /// events on.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn stored_between(
+        &self,
+        writer: DeviceId,
+        first: u64,
+        last: u64,
+        limit: usize,
+    ) -> Result<Vec<StoredEvent>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq LIMIT ?4",
+        )?;
+        let bound = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![writer.as_uuid(), bound(first), bound(last), limit], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get(1)?))
+        })?;
+        rows.map(|row| StoredEvent::new(writer, row?)).collect()
     }
 
     /// For each device, the highest seq such that every event from 1 up to it
@@ -602,11 +636,42 @@ fn save_hlc(conn: &Connection, hlc: &HlcClock) -> Result<()> {
     Ok(())
 }
 
-/// Store `event`, refusing one whose body is over `limit` bytes.
+/// An event as stored: its id, and its JSON undecoded.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StoredEvent {
+    pub id: EventId,
+    /// The event's JSON, one line, as `serde_json` writes it.
+    pub body: String,
+}
+
+impl StoredEvent {
+    fn new(device: DeviceId, (seq, body): (i64, String)) -> Result<Self> {
+        let seq = u64::try_from(seq)
+            .map_err(|_| CoreError::InvalidInput(format!("stored sequence number {seq}")))?;
+        Ok(Self { id: EventId { device, seq }, body })
+    }
+
+    /// The event itself.
+    ///
+    /// # Errors
+    /// `Json` if the stored text isn't an event.
+    pub fn decode(&self) -> Result<Event> {
+        Ok(serde_json::from_str(&self.body)?)
+    }
+}
+
+/// Store `event`. With a `limit`, refuse one whose body is over `limit`
+/// bytes, or that any reader would refuse (`untrusted::check_line`), so
+/// nothing is written that can't sync.
 fn insert_event(conn: &Connection, event: &Event, limit: Option<usize>) -> Result<()> {
     let body = serde_json::to_string(event)?;
-    if let Some(limit) = limit.filter(|&limit| body.len() > limit) {
-        return Err(CoreError::ChangeTooLarge { limit });
+    if let Some(limit) = limit {
+        if body.len() > limit {
+            return Err(CoreError::ChangeTooLarge { limit });
+        }
+        if crate::untrusted::check_line(&body).is_err() {
+            return Err(CoreError::TooManyValues { limit: crate::untrusted::MAX_VALUES });
+        }
     }
     conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?
         .execute(params![event.id.device.as_uuid(), seq_value(event.id.seq)?, hlc_key(&event.hlc), body])?;

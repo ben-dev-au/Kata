@@ -166,16 +166,19 @@ impl<F: Folder> FolderTransport<F> {
         let ranges = merged(files.iter().flat_map(|f| f.ranges.iter().copied()).collect());
         let first = format::compaction_id(&ranges);
         let Some(id) = self.free_name(first) else { return Ok(false) };
+        // As stored, never decoded: a planted line of empty tags decodes to
+        // about 20 times its size.
         let mut events = Vec::new();
         for r in &ranges {
-            let part = library.events_between(r.writer, r.first, r.last, usize::MAX)?;
+            let part = library.stored_between(r.writer, r.first, r.last, usize::MAX)?;
             // Not held whole after all: compact another time.
             if part.len() as u64 != r.count() {
                 return Ok(false);
             }
             events.extend(part);
         }
-        let (archive, cover) = format::encode_archive(id, ranges, &events);
+        let (archive, cover) = format::encode_archive_stored(id, ranges, &events);
+        drop(events);
         if archive.len() as u64 > MAX_FILE {
             return Ok(false);
         }
@@ -236,7 +239,7 @@ impl<F: Folder> FolderTransport<F> {
             if (b.len() as u64) < there.len {
                 Err(io::Error::new(ErrorKind::WouldBlock, "still arriving"))
             } else {
-                Ok(format::decode_archive(&there, &b).is_ok())
+                Ok(format::check_archive(&there, &b).is_ok())
             }
         });
         self.judge(cover.id, &path, read, report)

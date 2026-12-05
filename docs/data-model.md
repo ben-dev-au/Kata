@@ -90,7 +90,7 @@ Deleting a deck:
 | Deck | `name`, `collection` (or `null`) |
 | Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options) |
 
-A field made on a device holds at most 256 KB (`tags` and `choices` count whole), and one change at most 16 MB as an event, fields repeated and escaped, so every event fits a sync file; bigger ones are refused with `FieldTooLarge` or `ChangeTooLarge`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are taken as they are.
+A field made on a device holds at most 256 KB (`tags` and `choices` count whole), and one change at most 16 MB as an event, fields repeated and escaped, so every event fits a sync file; bigger ones are refused with `FieldTooLarge` or `ChangeTooLarge`, and one holding over a million JSON values (2^20: tags, choices and the like, empty ones included) with `TooManyValues`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are refused only past the 16 MB and million-value limits, which no device writes; field sizes are taken as they are.
 
 Grades are `again`, `hard`, `good` and `easy`. Study modes are `flip`, `typed`, `multiple_choice`, `match` and `cram`.
 

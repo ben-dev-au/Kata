@@ -98,7 +98,7 @@ The `kata-sync` crate keeps libraries in step through a folder the user picks (i
 4. Push: publish, as new segments, the events this device holds that no file claims.
 5. Ask for the wants, and answer other devices' requests (see sync-format.md).
 6. Write today's backup if none exists and the library holds every event the folder claims (a partial one if it doesn't, and neither today nor yesterday has a backup), and keep only the 7 backups this device saw appear last and 4 older ones about a week apart, ages counted in backups appearing (a fresh backup beside today's if today's was written early).
-7. Tidy and compact: remove requests whose askers have been gone over 30 days, archives watched a day without their covers, request and writer folders seen empty a day, and second-named twins of archives that read back whole; then, past 256 segments or 8 small archives (none holding events a listed request asks for), pack the smallest into one archive, read it back, then remove them.
+7. Tidy and compact: remove requests whose askers have been gone over 30 days, archives watched a day without their covers, providers' conflict copies of segments and archives listed beside their originals, request and writer folders seen empty a day, and second-named twins of archives that read back whole; then, past 256 segments or 8 small archives (none holding events a listed request asks for), pack the smallest into one archive, read it back, then remove them.
 
 A round holds the database's write lock only while applying one chunk, so study goes on during sync. But `Transport::sync` borrows its `Library` for the whole round (a first round can take seconds, and the daily backup reads every event), so the app opens a second `Library` on the same file for sync and studies through the first, telling the transport the study handle's writer id (`FolderTransport::answering_for`) so it answers requests for those events at once, as their writer. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart, except the rounds spent waiting on files, so short sessions add up, and the order backups appeared in, which the library keeps for the one folder it syncs through (`sync_counts`).
 
@@ -106,10 +106,10 @@ A round holds the database's write lock only while applying one chunk, so study 
 
 | Round | Time | Budget |
 |---|---|---|
-| First sync into an empty folder | 0.44 s | none |
-| A second device's first pull | 1.7 s | none |
-| Nothing new | 4.0 ms (4.4 ms with 39 files) | 20 ms |
-| One edit | 17.7 ms (17.9 ms with 39 files) | 50 ms |
+| First sync into an empty folder | 0.27 s | none |
+| A second device's first pull | 1.8 s | none |
+| Nothing new | 3.9 ms (4.3 ms with 39 files) | 20 ms |
+| One edit | 18.3 ms (18.4 ms with 39 files) | 50 ms |
 
 The folder then holds 28.3 MB in 6 files: the segments, and a backup of 1.1 MB (gzip).
 

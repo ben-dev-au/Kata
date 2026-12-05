@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A cheap check run on every JSON line read from outside (a sync folder,
-//! an export) before it is parsed. A parser holds each value it meets, at
-//! about 30 times the bytes of a tiny one, so a line of millions of `0,` or
-//! `"",` would take gigabytes before it could be refused.
+//! an export) before it is decoded, and on every event a device writes, so
+//! no device writes what others refuse. A decoder holds each value it
+//! meets, at about 20 times the bytes of a tiny one, so a line of millions
+//! of `0,` or `"",` would take gigabytes before it could be refused. This
+//! bounds one line; readers also hold few lines decoded at once.
+//!
+//! The one read before it is a header's version, which keeps only its own
+//! field and skips every other value unstored.
 
 use crate::event::MAX_CHANGE_BYTES;
 
@@ -11,8 +16,7 @@ use crate::event::MAX_CHANGE_BYTES;
 pub const MAX_LINE_BYTES: usize = MAX_CHANGE_BYTES;
 
 /// The most JSON values one line may hold. A real event holds a few
-/// hundred, and a list field at its largest (256 KB of one-letter tags)
-/// about 65,000; this many take tens of MB while parsing.
+/// hundred; this many, all empty strings, take about 60 MB decoded.
 pub const MAX_VALUES: usize = 1 << 20;
 
 /// Refuse a line too long, or holding too many values, to parse safely.

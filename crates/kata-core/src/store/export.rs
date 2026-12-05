@@ -22,9 +22,9 @@ pub const EXPORT_FORMAT: u32 = 1;
 const IMPORT_CHUNK: usize = 10_000;
 
 /// The most bytes of event lines applied per transaction while importing,
-/// so a few large events (each line may be up to `MAX_LINE`) are never held
-/// all at once.
-const IMPORT_CHUNK_BYTES: usize = 32 * 1024 * 1024;
+/// so few events are held decoded at once: a line of empty tags decodes to
+/// about 20 times its size.
+const IMPORT_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// The longest line an import reads, so a damaged file can't exhaust memory.
 const MAX_LINE: u64 = 64 * 1024 * 1024;

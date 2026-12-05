@@ -22,9 +22,8 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::io::{self, ErrorKind};
 
-use kata_core::event::Event;
 use kata_core::ids::DeviceId;
-use kata_core::store::Library;
+use kata_core::store::{Library, StoredEvent};
 use kata_core::version_vector::VersionVector;
 use uuid::Uuid;
 
@@ -198,8 +197,9 @@ impl<F: Folder> FolderTransport<F> {
             // Carry on from the part an earlier round reached.
             let (from, mut ids) =
                 self.memory.parts.remove(&request.path).unwrap_or((range.first, Vec::new()));
+            // As stored: events are sent on without decoding them.
             let last = range.last.min(part_end(from));
-            let held = library.events_between(range.writer, from, last, MAX_LOADED)?;
+            let held = library.stored_between(range.writer, from, last, MAX_LOADED)?;
             let load = held.len();
             loaded += load;
             let mut runs = Runs::default();
@@ -276,13 +276,13 @@ impl<F: Folder> FolderTransport<F> {
     pub(super) fn publish_archive(
         &mut self,
         id: Uuid,
-        run: &[Event],
+        run: &[StoredEvent],
         report: &mut SyncReport,
     ) -> Result<Published, SyncError> {
         if run.is_empty() {
             return Ok(Published::Stands);
         }
-        let (archive, cover) = format::encode_archive(id, vec![run_range(run)], run);
+        let (archive, cover) = format::encode_archive_stored(id, vec![run_range(run)], run);
         if archive.len() as u64 > format::MAX_FILE {
             // One event too big for any file; it can't sync.
             report.skipped += 1;
@@ -368,7 +368,7 @@ fn answer_attempt(asked: &Range, attempt: u32, run: &Range) -> Option<u32> {
 }
 
 /// The events a run of one writer's consecutive events holds.
-fn run_range(run: &[Event]) -> Range {
+fn run_range(run: &[StoredEvent]) -> Range {
     let (first, last) = (&run[0], &run[run.len() - 1]);
     Range { writer: first.id.device, first: first.id.seq, last: last.id.seq }
 }
