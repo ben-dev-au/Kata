@@ -6,7 +6,11 @@
 //! wrong can empty the history.
 
 use std::collections::BTreeSet;
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind, Read};
+
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 
 use kata_core::store::Library;
 
@@ -39,26 +43,34 @@ pub fn day_of(ms: i64) -> Day {
     Day(ms.div_euclid(DAY_MS))
 }
 
-/// `backups/<yyyy-mm-dd>.jsonl`.
+/// `backups/<yyyy-mm-dd>.jsonl.gz`: the library's export, gzip-compressed.
 #[must_use]
 pub fn backup_path(day: Day) -> String {
     let (y, m, d) = civil(day.0);
-    format!("backups/{y:04}-{m:02}-{d:02}.jsonl")
+    format!("backups/{y:04}-{m:02}-{d:02}{SUFFIX}")
 }
 
-/// `backups/<yyyy-mm-dd> partial.jsonl`: a day's backup by a device that
+/// What every backup's name ends with.
+const SUFFIX: &str = ".jsonl.gz";
+
+/// A backup file's export, as lines to import (`Library::import_export`).
+pub fn reader<R: Read>(file: R) -> impl BufRead {
+    BufReader::new(GzDecoder::new(file))
+}
+
+/// `backups/<yyyy-mm-dd> partial.jsonl.gz`: a day's backup by a device that
 /// didn't hold every event the folder claimed. It counts as a copy of the
 /// day's, so it expires with it, and the full backup can still be written.
 #[must_use]
 pub fn partial_path(day: Day) -> String {
-    backup_path(day).replace(".jsonl", " partial.jsonl")
+    backup_path(day).replace(SUFFIX, &format!(" partial{SUFFIX}"))
 }
 
 /// The day a name in `backups/` is for: Kata's own name, a partial one
-/// (`2026-12-05 partial.jsonl`), or a provider's conflict copy of either
-/// (`2026-12-05 2.jsonl`), so they all expire with their date.
+/// (`2026-12-05 partial.jsonl.gz`), or a provider's conflict copy of either
+/// (`2026-12-05 2.jsonl.gz`), so they all expire with their date.
 fn backup_day(name: &str) -> Option<Day> {
-    let rest = name.strip_suffix(".jsonl")?;
+    let rest = name.strip_suffix(SUFFIX)?;
     let (date, copy) = rest.split_at_checked(10)?;
     if !(copy.is_empty() || copy.starts_with(' ')) {
         return None;
@@ -108,8 +120,9 @@ pub fn back_up<F: Folder + ?Sized>(
     };
     let partial = !holds;
     if let Some(path) = path.filter(|_| !too_old) {
-        let mut bytes = Vec::new();
-        library.export(&mut bytes)?;
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        library.export(&mut gzip)?;
+        let bytes = gzip.finish()?;
         match folder.create(&path, &bytes) {
             Ok(()) => {
                 done.wrote = true;
@@ -177,17 +190,18 @@ mod tests {
 
     #[test]
     fn only_real_dates_and_their_copies_are_backups() {
-        assert_eq!(backup_day("2026-12-05.jsonl"), days_from_civil(2026, 12, 5).map(Day));
-        assert!(backup_day("2026-12-05 2.jsonl").is_some());
-        assert!(backup_day("2026-12-05 partial.jsonl").is_some());
+        assert_eq!(backup_day("2026-12-05.jsonl.gz"), days_from_civil(2026, 12, 5).map(Day));
+        assert!(backup_day("2026-12-05 2.jsonl.gz").is_some());
+        assert!(backup_day("2026-12-05 partial.jsonl.gz").is_some());
         for odd in [
-            "2026-02-30.jsonl",
-            "2026-13-01.jsonl",
-            "26-12-05.jsonl",
-            "2026-12-5.jsonl",
-            "2026-12-05x.jsonl",
+            "2026-02-30.jsonl.gz",
+            "2026-13-01.jsonl.gz",
+            "26-12-05.jsonl.gz",
+            "2026-12-5.jsonl.gz",
+            "2026-12-05x.jsonl.gz",
+            "2026-12-05.jsonl",
             "notes.txt",
-            "+026-12-05.jsonl",
+            "+026-12-05.jsonl.gz",
         ] {
             assert_eq!(backup_day(odd), None, "{odd}");
         }
