@@ -1221,11 +1221,15 @@ fn the_newest_missing_from_a_listing_change_no_weekly_pick() {
 /// Backups a listing hid while they aged out, or that a provider put back
 /// after they were removed, count as new when they come back, so a date
 /// written again by a device whose clock differs never churns. The cost,
-/// measured for one to a dozen at once: up to four keep the newest three
-/// days, more keep today's and at least 9 backups, and once they have aged
-/// through (five weeks) the folder is as before.
+/// measured for one to a dozen at once, in the last week's dailies kept:
+/// each of up to four costs one (the newest three days stay), five to
+/// eleven can leave only today's, and a dozen or more cost none, being
+/// most of the listing (as for a first look). Once they have aged through
+/// (five weeks) the folder is as before.
 #[test]
 fn backups_back_after_aging_out_cost_a_bounded_few() {
+    // The last week's dailies kept at least, by how many come back.
+    const PUT_BACK_DAILIES: [usize; 13] = [6, 6, 5, 4, 3, 2, 1, 2, 2, 2, 2, 2, 7];
     let cases = (1..=12).map(|k| (vec![], k)).chain([(vec![53i64], 0)]);
     for (hidden, put_back) in cases {
         let sim = Sim::new(53, Faults::NONE);
@@ -1249,10 +1253,9 @@ fn backups_back_after_aging_out_cost_a_bounded_few() {
             }
             let ages = held_ages(&device, 0..=day, day);
             let case = format!("hiding {hidden:?}, putting back {back:?}, day {day}: {ages:?}");
-            // Up to four at once keep the newest three days; more keep
-            // today's and 9 backups at least.
-            let newest = if put_back <= 4 { &[2, 1, 0][..] } else { &[0][..] };
-            assert!(day < 2 || (ages.ends_with(newest) && (day < 40 || ages.len() >= 9)), "{case}");
+            let dailies = ages.iter().filter(|&&age| age < 7).count();
+            assert!(day < 7 || dailies >= PUT_BACK_DAILIES[put_back], "{case}");
+            assert!(day < 2 || put_back > 4 || ages.ends_with(&[2, 1, 0]), "{case}");
             if day >= 96 {
                 assert!(ages.len() == 11 && ages.ends_with(&[6, 5, 4, 3, 2, 1, 0]), "{case}");
                 assert_eq!(weeks_held(&device, 0..=day, day).len(), 4, "{case}");
@@ -1264,9 +1267,9 @@ fn backups_back_after_aging_out_cost_a_bounded_few() {
 /// A backup remembered while missing from a listing that places the rest
 /// afresh keeps its place, so it can rank oldest for a while (found by
 /// review). Placing it by date too would misplace backups beside clocks
-/// that differ (see the test below on slow clocks). The cost, measured: one backup removed early, 10
-/// held for a day, and the folder back to 11 reaching 31 days within a
-/// week.
+/// that differ (see the test below on slow clocks). The cost, measured:
+/// the oldest backup removed early, 10 held for a day, and the folder back
+/// to 11 reaching 31 days within a week.
 #[test]
 fn a_backup_missing_while_others_are_placed_afresh_costs_one() {
     let listings: [&[Option<&[i64]>]; 2] = [
@@ -1282,14 +1285,17 @@ fn a_backup_missing_while_others_are_placed_afresh_costs_one() {
         sim.step();
         let folder = Shown::new(&device);
         let (lib, mut seen) = (library(), Seen::default());
+        let (before, mut writes) = (sim.paths(), 0);
         for (round, listing) in shown.iter().enumerate() {
             folder.show(*listing);
             let done =
                 back_up(&folder, &lib, NOON + i64::try_from(round).unwrap() * 3_600_000, true, &mut seen)
                     .unwrap();
             sim.step();
-            assert!(done.removed <= 1, "showing {shown:?}, round {round}: {done:?}");
+            writes += u32::from(done.wrote);
         }
+        let gone: Vec<String> = before.difference(&sim.paths()).cloned().collect();
+        assert_eq!((gone, writes), (vec![name(-31)], 1), "showing {shown:?}");
         folder.show(None);
         for day in 1..8 {
             back_up(&folder, &lib, NOON + day * DAY, true, &mut seen).unwrap();
