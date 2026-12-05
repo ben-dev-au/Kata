@@ -12,6 +12,7 @@ mod queries;
 mod render;
 mod schema;
 mod snapshot;
+mod sync_counts;
 
 use std::collections::BTreeSet;
 use std::path::Path;

@@ -395,6 +395,30 @@ fn a_file_that_never_downloads_is_published_again() {
     same(&a, &b);
 }
 
+/// A file that never downloads still reaches a device whose sessions are
+/// all shorter than its patience: the rounds waited are kept in the library.
+#[test]
+fn waits_add_up_across_short_sessions() {
+    let sim = Sim::new(82, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    a.round();
+    for path in sim.paths() {
+        if path.starts_with("log/") {
+            sim.stick(&path);
+        }
+    }
+    for i in 0..60 {
+        if i % 5 == 0 {
+            b.restart(&sim);
+        }
+        a.round();
+        b.round();
+        sim.step();
+    }
+    same(&a, &b);
+}
+
 /// A writer folder whose name a file system that ignores case shows in
 /// capitals still counts.
 #[test]
@@ -1691,4 +1715,24 @@ fn median_round(d: &mut Device) -> std::time::Duration {
         .collect();
     rounds.sort();
     rounds[2]
+}
+
+/// An archive under an answer's name that never downloads is given up on,
+/// for the second name, by a device whose sessions are all shorter than its
+/// patience.
+#[test]
+fn a_name_that_never_downloads_is_given_up_across_short_sessions() {
+    let sim = Sim::new(83, Faults::NONE);
+    let (mut b, id, _, _) = a_request_for_all(&sim, 50);
+    let stuck = format::archive_path(id);
+    sim.stick(&stuck);
+    sim.put(&stuck, b"never downloads");
+    for i in 0..60 {
+        if i % 5 == 0 {
+            b.restart(&sim);
+        }
+        sim.step();
+        b.round();
+    }
+    assert!(sim.paths().contains(&format::cover_path(format::second_id(id))), "never answered");
 }

@@ -126,7 +126,36 @@ struct Memory {
     tidied: Option<i64>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
+    /// The counts the library last held, as `counts` gives them.
+    saved: HashMap<String, u32>,
 }
+
+impl Memory {
+    /// Memory as the library's counts leave it, from an earlier session.
+    fn from_counts(saved: HashMap<String, u32>) -> Self {
+        let mut memory = Self::default();
+        for (key, &count) in &saved {
+            if let Some(path) = key.strip_prefix(STRIKE) {
+                memory.strikes.insert(path.to_owned(), count);
+            } else if let Some(id) = key.strip_prefix(WAIT).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
+                memory.waits.insert(id, count);
+            }
+        }
+        memory.saved = saved;
+        memory
+    }
+
+    /// The counts worth keeping past this session: strikes and waits.
+    fn counts(&self) -> HashMap<String, u32> {
+        let strikes = self.strikes.iter().map(|(path, &n)| (format!("{STRIKE}{path}"), n));
+        let waits = self.waits.iter().map(|(id, &n)| (format!("{WAIT}{id}"), n));
+        strikes.chain(waits).collect()
+    }
+}
+
+/// Key prefixes of the counts kept in the library.
+const STRIKE: &str = "strike ";
+const WAIT: &str = "wait ";
 
 /// Sync through a folder a cloud provider keeps in step.
 pub struct FolderTransport<F: Folder> {
@@ -363,7 +392,8 @@ impl<F: Folder> Transport for FolderTransport<F> {
     fn sync(&mut self, library: &mut Library) -> Result<SyncReport, SyncError> {
         let me = library.device();
         if self.library != Some(me) {
-            self.memory = Memory::default();
+            // Counts that can't be read start again from nothing.
+            self.memory = Memory::from_counts(library.sync_counts().unwrap_or_default());
             self.library = Some(me);
         }
         let mut report = SyncReport::default();
@@ -399,6 +429,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
         }
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;
+        self.save_counts(library);
         if format == Format::Damaged {
             return Err(SyncError::Damaged { file: "format.json".into(), report });
         }
@@ -430,6 +461,15 @@ enum Already {
 }
 
 impl<F: Folder> FolderTransport<F> {
+    /// Keep this round's counts in the library, if they changed. One not
+    /// kept only means waiting longer in a later session.
+    fn save_counts(&mut self, library: &mut Library) {
+        let counts = self.memory.counts();
+        if counts != self.memory.saved && library.set_sync_counts(&counts).is_ok() {
+            self.memory.saved = counts;
+        }
+    }
+
     /// Judge archive `id`, already in the folder, by `read`: whether reading
     /// `path`, one of its files, gave what this device would write. One not
     /// downloaded yet is asked for and waited on, as long as a file not
@@ -450,11 +490,15 @@ impl<F: Folder> FolderTransport<F> {
                 // Asking is all that can be done; a failure shows as waiting.
                 let _ = self.folder.request(path);
                 let waited = self.memory.waits.entry(id).or_default();
-                *waited += 1;
+                *waited = waited.saturating_add(1);
                 if *waited < DOWNLOAD_PATIENCE {
                     report.waiting += 1;
                     return Already::Waiting;
                 }
+                // The count is kept, so a later session gives up at once.
+                self.memory.foreign.insert(id);
+                report.skipped += 1;
+                return Already::Foreign;
             }
             _ => {}
         }

@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub(crate) const SCHEMA_VERSION: u32 = 3;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -120,6 +120,14 @@ CREATE TABLE rendered (
 ) STRICT;
 ";
 
+/// Counts sync keeps between sessions; see `sync_counts.rs`.
+const V3: &str = "
+CREATE TABLE sync_counts (
+    key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+";
+
 /// Switch the file to write-ahead logging. SQLite refuses the switch at once,
 /// without waiting, while another program opening the same new file holds
 /// the lock, so retry in short steps for as long as any write would wait.
@@ -159,7 +167,8 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 }
 
 /// Bring the file up a version at a time. A version 1 file gains the
-/// rendered table empty; its cards render on read until re-rendered. Take
+/// rendered table empty; its cards render on read until re-rendered. A
+/// version 2 file gains the sync counts table empty. Take
 /// the write lock first and read the version again: another program opening
 /// the file at the same moment may have upgraded it, perhaps further than
 /// this build knows.
@@ -179,6 +188,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 2 {
         tx.execute_batch(V2)?;
+    }
+    if found < 3 {
+        tx.execute_batch(V3)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

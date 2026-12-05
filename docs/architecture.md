@@ -22,6 +22,7 @@ Inside `store/`:
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
 | `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
+| `sync_counts.rs` | Counts sync keeps between sessions. |
 | `codec.rs` | How values are stored in columns, including clocks as sortable bytes. |
 | `snapshot.rs` | A complete, ordered copy of the state, for comparing devices. |
 
