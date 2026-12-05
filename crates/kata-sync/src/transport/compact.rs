@@ -31,7 +31,8 @@ const ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How long an archive stands without its cover, by this device's watch,
 /// before it is taken for one whose writing or removal stopped between the
-/// two. Alone, it claims nothing, so it can go.
+/// two (alone, it claims nothing, so it can go); and how long a request
+/// folder stands empty before it goes.
 const ALONE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The longest gap between rounds that still counts as watching. After a
@@ -81,9 +82,9 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Remove requests whose askers have gone, request folders left empty,
-    /// and archives this device has watched stand without their covers a
-    /// day.
+    /// Remove requests whose askers have gone, and archives without their
+    /// covers and request folders left empty, once this device has watched
+    /// them so a day.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
         for request in survey.requests.iter().filter(|r| is_gone(&r.wanted, now)) {
@@ -91,21 +92,21 @@ impl<F: Folder> FolderTransport<F> {
                 failed(e, report)?;
             }
         }
-        for dir in &survey.empty {
-            if let Err(e) = self.folder.remove_dir(dir) {
-                failed(e, report)?;
-            }
-        }
-        // After a gap, or a clock gone back, the watch starts again: the
-        // other half may be on its way.
+        // After a gap, or a clock gone back, the watch starts again: a cover
+        // may be on its way, or a request into an empty folder.
         let watching = self.memory.tidied.is_some_and(|t| t <= now && now - t <= WATCH_GAP_MS);
         self.memory.tidied = Some(now);
         let seen = std::mem::take(&mut self.memory.alone);
-        for path in &survey.alone {
+        let archives = survey.alone.iter().map(|path| (path, false));
+        let folders = survey.empty.iter().map(|path| (path, true));
+        for (path, folder) in archives.chain(folders) {
             let since = seen.get(path).copied().filter(|_| watching).unwrap_or(now);
             if now - since <= ALONE_MS {
                 self.memory.alone.insert(path.clone(), since);
-            } else if let Err(e) = self.folder.remove(path) {
+                continue;
+            }
+            let removed = if folder { self.folder.remove_dir(path) } else { self.folder.remove(path) };
+            if let Err(e) = removed {
                 failed(e, report)?;
             }
         }

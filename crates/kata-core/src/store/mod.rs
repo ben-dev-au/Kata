@@ -25,7 +25,9 @@ use self::apply::{DECK_IS_LIVE, Table, apply_event, entity_clock, seq_value, tar
 use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
-use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, MAX_FIELD_BYTES, Op, Review};
+use crate::event::{
+    CardField, CollectionField, DeckField, EntityRef, Event, MAX_CHANGE_BYTES, MAX_FIELD_BYTES, Op, Review,
+};
 use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId, PromptRef};
 use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
@@ -486,8 +488,13 @@ impl Library {
     /// Writes and applies one event per op, all in one transaction. Nothing
     /// changes (not even the clock or sequence) if any step fails.
     fn commit(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
-        if ops.iter().any(|op| op.largest_field() > MAX_FIELD_BYTES) {
-            return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
+        for op in &ops {
+            if op.largest_field() > MAX_FIELD_BYTES {
+                return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
+            }
+            if serde_json::to_vec(op)?.len() > MAX_CHANGE_BYTES {
+                return Err(CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES });
+            }
         }
         let now = self.wall.now_ms();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -21,17 +21,25 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Replace every count with `counts`, in one transaction.
+    /// Set the counts in `changed` and remove those named in `removed`, in
+    /// one transaction, leaving the rest: another transport may keep its
+    /// own counts here.
     ///
     /// # Errors
     /// Database errors.
-    pub fn set_sync_counts(&mut self, counts: &HashMap<String, u32>) -> Result<()> {
+    pub fn update_sync_counts(&mut self, changed: &HashMap<String, u32>, removed: &[String]) -> Result<()> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM sync_counts", [])?;
         {
-            let mut insert = tx.prepare_cached("INSERT INTO sync_counts (key, count) VALUES (?1, ?2)")?;
-            for (key, count) in counts {
-                insert.execute(params![key, count])?;
+            let mut delete = tx.prepare_cached("DELETE FROM sync_counts WHERE key = ?1")?;
+            for key in removed {
+                delete.execute([key])?;
+            }
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO sync_counts (key, count) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET count = excluded.count",
+            )?;
+            for (key, count) in changed {
+                upsert.execute(params![key, count])?;
             }
         }
         tx.commit()?;

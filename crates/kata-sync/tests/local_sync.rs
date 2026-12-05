@@ -105,6 +105,12 @@ fn a_format_that_never_downloads_is_reported() {
 fn an_answer_name_held_by_a_look_alike_uses_the_second_name() {
     let clock = ManualClock::new(T0);
     let dir = tempfile::tempdir().unwrap();
+    // Only a file system that ignores case lets a look-alike hold a name.
+    fs::write(dir.path().join("case"), b"").unwrap();
+    if !dir.path().join("CASE").exists() {
+        return;
+    }
+    fs::remove_file(dir.path().join("case")).unwrap();
     let (mut b, mut sync) = device(dir.path(), &clock);
     add(&mut b, 20);
     sync.sync(&mut b).unwrap();
@@ -148,4 +154,24 @@ fn an_evicted_cover_already_read_holds_nothing_back() {
     add(&mut b, 1);
     clock.advance(60_000);
     assert!(sync.sync(&mut b).unwrap().published > 0, "the new edit was held back");
+}
+
+/// Counts kept for one folder don't carry over to another the library
+/// syncs through (found by review: a wait from the old folder made the new
+/// one's first round an error).
+#[test]
+fn counts_belong_to_their_folder() {
+    let clock = ManualClock::new(T0);
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for dir in [&old, &new] {
+        fs::write(dir.path().join(".format.json.icloud"), b"plist").unwrap();
+    }
+    let (mut lib, mut sync) = device(old.path(), &clock);
+    for _ in 1..DOWNLOAD_PATIENCE {
+        clock.advance(60_000);
+        sync.sync(&mut lib).unwrap();
+    }
+    let mut moved = FolderTransport::new(LocalFolder::new(new.path().to_path_buf()), Box::new(clock.clone()));
+    clock.advance(60_000);
+    assert!(moved.sync(&mut lib).is_ok(), "the old folder's wait counted here");
 }

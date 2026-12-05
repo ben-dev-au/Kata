@@ -73,6 +73,10 @@ pub trait Folder: Send {
     /// # Errors
     /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
     fn remove_dir(&self, dir: &str) -> io::Result<()>;
+
+    /// Where the folder is, the same from session to session, so what sync
+    /// keeps about one folder is never taken for another's.
+    fn place(&self) -> String;
 }
 
 /// Whether `path` is safe to use inside the sync folder: one to three parts,
@@ -302,6 +306,10 @@ impl Folder for LocalFolder {
             }
         }
         Ok(())
+    }
+
+    fn place(&self) -> String {
+        self.root.to_string_lossy().into_owned()
     }
 
     fn remove_dir(&self, dir: &str) -> io::Result<()> {

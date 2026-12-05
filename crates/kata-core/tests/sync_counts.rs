@@ -20,14 +20,14 @@ fn counts(pairs: &[(&str, u32)]) -> HashMap<String, u32> {
 }
 
 #[test]
-fn counts_are_replaced_whole_and_kept_across_opening() {
+fn counts_change_only_where_told_and_are_kept_across_opening() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.kata");
     {
         let mut lib = open(&path);
         assert!(lib.sync_counts().unwrap().is_empty());
-        lib.set_sync_counts(&counts(&[("a", 3), ("b", 7)])).unwrap();
-        lib.set_sync_counts(&counts(&[("b", 8), ("c", 1)])).unwrap();
+        lib.update_sync_counts(&counts(&[("a", 3), ("b", 7)]), &[]).unwrap();
+        lib.update_sync_counts(&counts(&[("b", 8), ("c", 1)]), &["a".to_owned()]).unwrap();
     }
     assert_eq!(open(&path).sync_counts().unwrap(), counts(&[("b", 8), ("c", 1)]));
 }
@@ -35,7 +35,7 @@ fn counts_are_replaced_whole_and_kept_across_opening() {
 #[test]
 fn counts_are_no_events() {
     let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
-    lib.set_sync_counts(&counts(&[("a", 1)])).unwrap();
+    lib.update_sync_counts(&counts(&[("a", 1)]), &[]).unwrap();
     assert!(lib.events_since(&VersionVector::default()).unwrap().is_empty(), "nothing to sync");
 }
 
@@ -50,7 +50,7 @@ fn a_version_two_file_gains_the_counts() {
         .execute_batch("DROP TABLE sync_counts; PRAGMA user_version = 2;")
         .unwrap();
     let mut lib = open(&path);
-    lib.set_sync_counts(&counts(&[("a", 2)])).unwrap();
+    lib.update_sync_counts(&counts(&[("a", 2)]), &[]).unwrap();
     assert_eq!(lib.sync_counts().unwrap(), counts(&[("a", 2)]));
     let version: u32 =
         Connection::open(&path).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();

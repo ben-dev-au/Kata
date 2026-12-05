@@ -220,6 +220,10 @@ impl Folder for Stopping {
         self.spend()?;
         self.inner.remove_dir(dir)
     }
+
+    fn place(&self) -> String {
+        self.inner.place()
+    }
 }
 
 /// Run one round on `d` that stops after `left` changes to the folder.

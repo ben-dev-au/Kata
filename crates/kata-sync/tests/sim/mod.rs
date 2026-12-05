@@ -335,7 +335,14 @@ impl Folder for SimFolder {
                 listed.entry(sub.to_owned()).or_insert(Listed { name: sub.to_owned(), ready: true, len: 0 });
             } else {
                 let ready = file.ready_at.is_some_and(|t| t <= s.step);
-                let shown = if s.step < file.whole_at { file.part } else { file.bytes.len() };
+                // A placeholder shows no length, as iCloud's does.
+                let shown = if !ready {
+                    0
+                } else if s.step < file.whole_at {
+                    file.part
+                } else {
+                    file.bytes.len()
+                };
                 let len = u64::try_from(shown).unwrap_or(u64::MAX);
                 listed.insert(rest.to_owned(), Listed { name: rest.to_owned(), ready, len });
             }
@@ -434,5 +441,9 @@ impl Folder for SimFolder {
     /// already gone.
     fn remove_dir(&self, dir: &str) -> io::Result<()> {
         check(dir)
+    }
+
+    fn place(&self) -> String {
+        "sim".to_owned()
     }
 }

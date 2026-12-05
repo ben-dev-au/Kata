@@ -51,7 +51,9 @@ pub trait Transport {
     /// # Errors
     /// `NewerFormat` when a newer Kata wrote the folder (nothing changes);
     /// `Damaged` when `format.json` stays unreadable (files are still taken
-    /// in, but nothing is written); folder or database errors.
+    /// in, but nothing is written); `NotDownloaded` when `format.json`
+    /// hasn't downloaded to this device for 20 rounds (nothing is written);
+    /// folder or database errors.
     fn sync(&mut self, library: &mut Library) -> Result<SyncReport, SyncError>;
 }
 
@@ -132,43 +134,55 @@ struct Memory {
     /// Archives judged this round, so one read twice a round (by a twin's
     /// removal and a merge onto its name) counts one round of waiting.
     judged: HashMap<uuid::Uuid, Already>,
-    /// Archives listed without their covers and covers without their
-    /// archives, by path: when this device began watching each so.
+    /// Archives listed without their covers and request folders listed
+    /// empty, by path: when this device began watching each so.
     alone: HashMap<String, i64>,
     /// When this device last tidied the folder.
     tidied: Option<i64>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
-    /// The counts the library last held, as `counts` gives them.
+    /// This folder's counts as the library last held them, keyed as
+    /// `counts` gives them.
     saved: HashMap<String, u32>,
 }
 
 impl Memory {
-    /// Memory as the library's counts leave it, from an earlier session.
-    fn from_counts(saved: HashMap<String, u32>) -> Self {
+    /// Memory as the library's counts for the folder at `place` leave it,
+    /// from an earlier session.
+    fn from_counts(all: &HashMap<String, u32>, place: &str) -> Self {
         let mut memory = Self::default();
-        for (key, &count) in &saved {
-            if let Some(path) = key.strip_prefix(STRIKE) {
+        let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
+        for (k, &count) in all {
+            if let Some(path) = k.strip_prefix(&strike) {
                 memory.strikes.insert(path.to_owned(), count);
-            } else if let Some(id) = key.strip_prefix(WAIT).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
+            } else if let Some(id) = k.strip_prefix(&wait).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                 memory.waits.insert(id, count);
+            } else {
+                continue;
             }
+            memory.saved.insert(k.clone(), count);
         }
-        memory.saved = saved;
         memory
     }
 
     /// The counts worth keeping past this session: strikes and waits.
-    fn counts(&self) -> HashMap<String, u32> {
-        let strikes = self.strikes.iter().map(|(path, &n)| (format!("{STRIKE}{path}"), n));
-        let waits = self.waits.iter().map(|(id, &n)| (format!("{WAIT}{id}"), n));
+    fn counts(&self, place: &str) -> HashMap<String, u32> {
+        let strikes = self.strikes.iter().map(|(path, &n)| (key(place, STRIKE, path), n));
+        let waits = self.waits.iter().map(|(id, &n)| (key(place, WAIT, &id.to_string()), n));
         strikes.chain(waits).collect()
     }
 }
 
-/// Key prefixes of the counts kept in the library.
-const STRIKE: &str = "strike ";
-const WAIT: &str = "wait ";
+/// Kinds of count kept in the library.
+const STRIKE: &str = "strike";
+const WAIT: &str = "wait";
+
+/// The library's key for a count of `kind` about `what` in the folder at
+/// `place`. The place comes first, so one folder's counts never match
+/// another's.
+fn key(place: &str, kind: &str, what: &str) -> String {
+    format!("{place}\n{kind} {what}")
+}
 
 /// Sync through a folder a cloud provider keeps in step.
 pub struct FolderTransport<F: Folder> {
@@ -410,7 +424,8 @@ impl<F: Folder> Transport for FolderTransport<F> {
         let me = library.device();
         if self.library != Some(me) {
             // Counts that can't be read start again from nothing.
-            self.memory = Memory::from_counts(library.sync_counts().unwrap_or_default());
+            self.memory =
+                Memory::from_counts(&library.sync_counts().unwrap_or_default(), &self.folder.place());
             self.library = Some(me);
         }
         let mut report = SyncReport::default();
@@ -483,11 +498,17 @@ enum Already {
 }
 
 impl<F: Folder> FolderTransport<F> {
-    /// Keep this round's counts in the library, if they changed. One not
-    /// kept only means waiting longer in a later session.
+    /// Keep this round's counts in the library, changing only those that
+    /// changed. One not kept only means waiting longer in a later session.
     fn save_counts(&mut self, library: &mut Library) {
-        let counts = self.memory.counts();
-        if counts != self.memory.saved && library.set_sync_counts(&counts).is_ok() {
+        let counts = self.memory.counts(&self.folder.place());
+        let saved = &self.memory.saved;
+        let changed: HashMap<_, _> =
+            counts.iter().filter(|&(k, n)| saved.get(k) != Some(n)).map(|(k, &n)| (k.clone(), n)).collect();
+        let removed: Vec<_> = saved.keys().filter(|k| !counts.contains_key(*k)).cloned().collect();
+        if (!changed.is_empty() || !removed.is_empty())
+            && library.update_sync_counts(&changed, &removed).is_ok()
+        {
             self.memory.saved = counts;
         }
     }

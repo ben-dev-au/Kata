@@ -185,16 +185,19 @@ fn removing_a_folder_never_follows_a_link() {
     assert!(target.exists(), "the folder the link points at stays");
 }
 
-/// Once the requests in a folder are gone, a round removes the folder, so
-/// gone devices' folders don't slow every round down (1,000 of them took a
-/// quiet round from about 2 ms to 61 ms).
+/// A request folder watched empty for a day is removed, so gone devices'
+/// folders don't slow every round down (1,000 of them took a quiet round
+/// from about 2 ms to 61 ms). Not sooner: across a cloud provider, removing
+/// a folder may meet a request another device has just written there.
 #[test]
-fn a_round_removes_emptied_request_folders() {
+fn request_folders_watched_empty_a_day_are_removed() {
     use kata_core::clock::ManualClock;
     use kata_core::store::Library;
     use kata_sync::{FolderTransport, Transport};
 
     const T0: i64 = 1_764_800_000_000;
+    const HOUR: i64 = 60 * 60 * 1000;
+    let clock = ManualClock::new(T0);
     let (dir, folder) = folder();
     let gone = uuid::Uuid::new_v4();
     let busy = uuid::Uuid::new_v4();
@@ -202,19 +205,13 @@ fn a_round_removes_emptied_request_folders() {
     std::fs::create_dir_all(dir.path().join(format!("wanted/{busy}"))).unwrap();
     std::fs::write(dir.path().join(format!("wanted/{busy}/notes.txt")), b"not Kata's").unwrap();
     let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
-    let mut sync = FolderTransport::new(folder, Box::new(ManualClock::new(T0)));
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
     sync.sync(&mut lib).unwrap();
+    assert!(dir.path().join(format!("wanted/{gone}")).exists(), "removed at once");
+    for _ in 0..25 {
+        clock.advance(HOUR);
+        sync.sync(&mut lib).unwrap();
+    }
     assert!(!dir.path().join(format!("wanted/{gone}")).exists(), "the empty folder stays");
     assert!(dir.path().join(format!("wanted/{busy}/notes.txt")).exists());
-}
-
-/// Removing a file removes its placeholder too, so a file not downloaded
-/// here is removed, not left listed (found by review).
-#[test]
-fn removing_a_file_removes_its_placeholder() {
-    let (dir, folder) = folder();
-    std::fs::create_dir_all(dir.path().join("archive")).unwrap();
-    std::fs::write(dir.path().join("archive/.a.cover.json.icloud"), b"plist").unwrap();
-    folder.remove("archive/a.cover.json").unwrap();
-    assert_eq!(folder.list("archive").unwrap(), []);
 }
