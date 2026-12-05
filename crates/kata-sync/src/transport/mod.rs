@@ -39,7 +39,7 @@ const PATIENCE: u32 = 3;
 
 /// Rounds in a row a needed file or a cover may stay undownloaded (or
 /// listed yet not found) before giving up on waiting. Big files take a
-/// while. Also how long other devices give a request's writer to answer.
+/// while.
 const DOWNLOAD_PATIENCE: u32 = 20;
 
 /// A way to keep a library in step with other devices.
@@ -102,8 +102,9 @@ struct Memory {
     unusable: HashSet<(String, u64)>,
     /// Covers read, by path: the length read, and what it gave.
     covers: HashMap<String, (u64, CoverState)>,
-    /// Other devices' requests answered, by path: their answers stand.
-    answered: HashSet<String>,
+    /// Other devices' requests answered, by path, with their answers'
+    /// archives. Answered again if any of those stops standing.
+    answered: HashMap<String, Vec<uuid::Uuid>>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
 }
@@ -280,11 +281,16 @@ impl<F: Folder> FolderTransport<F> {
     /// Publish every event the library holds and the folder lacks, as
     /// segments of consecutive events of one writer. Every file listed
     /// counts as holding its events: a device that can't use one asks.
-    fn push(&self, library: &Library, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
+    fn push(
+        &self,
+        library: &Library,
+        survey: &Survey,
+        coverage: &Coverage,
+        report: &mut SyncReport,
+    ) -> Result<(), SyncError> {
         if survey.cover_pending {
             return Ok(());
         }
-        let coverage = Coverage::of(survey.found.iter());
         let mut runs = Runs::default();
         for event in library.events_since(&coverage.unbroken())? {
             if !coverage.covers(event.id.device, event.id.seq) {
@@ -349,9 +355,10 @@ impl<F: Folder> Transport for FolderTransport<F> {
         let format = self.check_format(&mut report, &mut round)?;
         let survey = self.survey(me, &mut report, &mut round);
         let (known, wants) = self.pull(library, &survey.found, &mut report, &mut round)?;
+        let coverage = Coverage::of(survey.found.iter());
         if format == Format::Ready {
-            self.push(library, &survey, &mut report)?;
-            self.ask(me, &known, &wants, &survey.own, &mut report, &mut round)?;
+            self.push(library, &survey, &coverage, &mut report)?;
+            self.ask(me, &known, &wants, &survey.own, &coverage, &mut report)?;
             self.answer(library, &survey, &mut report)?;
             // A backup that can't be made (a junk entry where `backups/`
             // goes, say) is skipped: it never stops sync.
@@ -359,6 +366,10 @@ impl<F: Folder> Transport for FolderTransport<F> {
                 Ok(done) => report.backed_up = done.wrote,
                 Err(_) => report.skipped += 1,
             }
+        }
+        if format != Format::Ready {
+            // Nothing asked or removed, but the requests still stand.
+            report.asking = requests::standing(&survey.own, &known);
         }
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;

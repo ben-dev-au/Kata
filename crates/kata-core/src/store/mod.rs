@@ -320,6 +320,22 @@ impl Library {
         Ok(events)
     }
 
+    /// The events of `writer` numbered `first` to `last` that are stored, in
+    /// order. Gaps are skipped.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn events_between(&self, writer: DeviceId, first: u64, last: u64) -> Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
+        )?;
+        // Stored numbers fit an i64; anything past that is past them all.
+        let bound = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let rows =
+            stmt.query_map(params![writer.as_uuid(), bound(first), bound(last)], |r| r.get::<_, String>(0))?;
+        rows.map(|body| Ok(serde_json::from_str(&body?)?)).collect()
+    }
+
     /// For each device, the highest seq such that every event from 1 up to it
     /// is stored. A gap stops the run, so the missing event is asked for again.
     ///

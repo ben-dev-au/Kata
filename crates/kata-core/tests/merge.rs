@@ -6,7 +6,7 @@ mod common;
 use common::{HOUR_MS, T0, card, device_at, exchange, send};
 use kata_core::CoreError;
 use kata_core::event::{CardField, EntityRef};
-use kata_core::ids::{PromptKey, PromptRef};
+use kata_core::ids::{DeviceId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::{ApplyReport, Library};
 use kata_core::version_vector::VersionVector;
@@ -321,4 +321,26 @@ fn a_copied_file_writes_as_its_own_device() {
         assert_eq!(names, ["before", "copy", "original"]);
     }
     assert_eq!(original.snapshot().unwrap(), copied.snapshot().unwrap());
+}
+
+#[test]
+fn events_between_gives_one_writer_s_held_events_in_a_range() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    for i in 0..5 {
+        a.add_card(deck, card(CardKind::Basic, &format!("Q{i}"))).unwrap();
+    }
+    b.create_deck("Mine", None).unwrap();
+    let events = all_events(&a);
+    // b holds a's events 1, 2, 4, 5 and 6, and one of its own.
+    let held: Vec<_> = events.iter().filter(|e| e.id.seq != 3).cloned().collect();
+    b.apply_remote(&held).unwrap();
+    let seqs = |first, last| -> Vec<u64> {
+        b.events_between(a.device(), first, last).unwrap().iter().map(|e| e.id.seq).collect()
+    };
+    assert_eq!(seqs(2, 5), [2, 4, 5]);
+    assert_eq!(seqs(3, 3), Vec::<u64>::new());
+    assert_eq!(seqs(6, u64::MAX), [6]);
+    assert_eq!(b.events_between(DeviceId::random(), 1, 10).unwrap(), []);
 }

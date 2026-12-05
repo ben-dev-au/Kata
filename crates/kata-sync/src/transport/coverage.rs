@@ -7,6 +7,7 @@ use kata_core::ids::DeviceId;
 use kata_core::version_vector::VersionVector;
 
 use super::survey::Found;
+use crate::format::Range;
 
 /// Each writer's events the folder holds, as sorted spans that never touch.
 pub(super) struct Coverage(HashMap<DeviceId, Vec<(u64, u64)>>);
@@ -40,6 +41,14 @@ impl Coverage {
             }
         }
         vv
+    }
+
+    /// Whether any file claims any of `range`'s events.
+    pub(super) fn claims_any(&self, range: &Range) -> bool {
+        self.0.get(&range.writer).is_some_and(|spans| {
+            let at = spans.partition_point(|&(_, last)| last < range.first);
+            spans.get(at).is_some_and(|&(first, _)| first <= range.last)
+        })
     }
 
     pub(super) fn covers(&self, writer: DeviceId, seq: u64) -> bool {
