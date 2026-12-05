@@ -133,12 +133,13 @@ pub fn partial_path(day: Day) -> String {
 }
 
 /// The day a name in `backups/` is for: Kata's own name, a partial one
-/// (`2026-12-05 partial.jsonl.gz`), or a provider's conflict copy of either
-/// (`2026-12-05 2.jsonl.gz`), so they all expire with their date.
+/// (`2026-12-05 partial.jsonl.gz`), or a provider's conflict copy of either,
+/// its copy text before the first dot (`2026-12-05 2.jsonl.gz`) or the last
+/// (`2026-12-05.jsonl 2.gz`), so they all expire with their date.
 fn backup_day(name: &str) -> Option<Day> {
-    let rest = name.strip_suffix(SUFFIX)?;
+    let (rest, last_copy) = name.strip_suffix(".gz")?.split_once(".jsonl")?;
     let (date, copy) = rest.split_at_checked(10)?;
-    if !(copy.is_empty() || copy.starts_with(' ')) {
+    if ![copy, last_copy].iter().all(|c| c.is_empty() || c.starts_with(' ')) {
         return None;
     }
     let mut parts = date.split('-');
@@ -265,6 +266,9 @@ mod tests {
         assert_eq!(backup_day("2026-12-05.jsonl.gz"), days_from_civil(2026, 12, 5).map(Day));
         assert!(backup_day("2026-12-05 2.jsonl.gz").is_some());
         assert!(backup_day("2026-12-05 partial.jsonl.gz").is_some());
+        // Copies named by splitting at the last dot, as macOS does.
+        assert_eq!(backup_day("2026-12-05.jsonl 2.gz"), days_from_civil(2026, 12, 5).map(Day));
+        assert!(backup_day("2026-12-05 partial.jsonl copy.gz").is_some());
         for odd in [
             "2026-02-30.jsonl.gz",
             "2026-13-01.jsonl.gz",
@@ -272,6 +276,8 @@ mod tests {
             "2026-12-5.jsonl.gz",
             "2026-12-05x.jsonl.gz",
             "2026-12-05.jsonl",
+            "2026-12-05.jsonlx.gz",
+            "2026-12-05.jsonl.gz.gz",
             "notes.txt",
             "+026-12-05.jsonl.gz",
         ] {
