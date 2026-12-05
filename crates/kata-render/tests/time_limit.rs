@@ -46,8 +46,13 @@ fn long_html() -> String {
 /// each removal shifting every element open above it (found by review:
 /// 0.4 s in a single tag, past any check between chunks).
 fn shift(n: usize, depth: usize) -> String {
+    shift_by("<b>", "</b>", n, depth)
+}
+
+/// The shift shape, opened by `open` and let go of by `close`.
+fn shift_by(open: &str, close: &str, n: usize, depth: usize) -> String {
     let run = |n: usize| format!("{}<i>", "<span>".repeat(depth)).repeat(n / depth);
-    format!("<div><b>{}<div>{}</b>", run(n), run(n))
+    format!("<div>{open}{}<div>{}{close}", run(n), run(n))
 }
 
 fn render(clock: Option<Ticking>, field: &str, clozes: bool) -> Rendered {
@@ -111,6 +116,16 @@ fn every_fallback_is_reported() {
     assert_eq!((shifted.fallback, shifted.timed_out), (Fallback::RawHtmlAsText, false));
     let plain = render(None, &"\u{b0}".repeat(500_000), false);
     assert_eq!(plain.fallback, Fallback::PlainText);
+}
+
+/// A second `<a>` or `<nobr>` lets go of the first as an out-of-order end
+/// tag does, and is charged the same (found by review: 0.98 s judged light).
+#[test]
+fn start_tags_that_let_go_are_charged() {
+    for tag in ["<a>", "<nobr>"] {
+        let shifted = render(None, &shift_by(tag, tag, 50_000, 200), false);
+        assert_eq!(shifted.fallback, Fallback::RawHtmlAsText, "{tag}");
+    }
 }
 
 /// Shifts too small to judge before their tag runs still add up (found by

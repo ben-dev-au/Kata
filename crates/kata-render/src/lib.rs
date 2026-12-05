@@ -126,23 +126,24 @@ impl CardRenderer<'_> {
         let timed_out = Cell::new(false);
         let rendered = |text: &str| {
             let allowance = self.highlighter.checkpoint();
-            let mut html = markdown::to_html(text, options, Raw::Html, &self.highlighter);
+            let written = markdown::to_html(text, options, Raw::Html, &self.highlighter);
+            let mut html = written.html;
             match probe::judge(&html, clock) {
                 Verdict::Light => {}
                 // Raw HTML is the cause, or time ran out judging it: show it
                 // as text, keeping the Markdown, judged by its work alone so
-                // the time spent doesn't lose the Markdown too.
+                // the time spent doesn't lose the Markdown too. A field with
+                // no raw HTML would render the same, so is only judged again
+                // by its work.
                 verdict @ (Verdict::SlowToParse | Verdict::TooLong) => {
-                    self.highlighter.restore(allowance);
-                    let as_text = markdown::to_html(text, options, Raw::Text, &self.highlighter);
-                    // Only raw HTML renders differently: a field with none
-                    // loses nothing.
-                    if as_text != html {
+                    if written.has_raw_html {
+                        self.highlighter.restore(allowance);
+                        html = markdown::to_html(text, options, Raw::Text, &self.highlighter).html;
                         fallback.set(Fallback::RawHtmlAsText);
                         timed_out.set(verdict == Verdict::TooLong);
                     }
-                    html = as_text;
-                    if probe::judge(&html, None) != Verdict::Light {
+                    let judged_by_work = verdict == Verdict::SlowToParse && !written.has_raw_html;
+                    if judged_by_work || probe::judge(&html, None) != Verdict::Light {
                         return Err(allowance);
                     }
                 }

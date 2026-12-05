@@ -213,8 +213,9 @@ pub(crate) struct Left {
 }
 
 /// Render these cards and store the HTML, telling `log` of fields worth
-/// logging, and return the cards left stale. Every other card not stored is gone, has newer HTML already, or
-/// changed while it rendered and is the changing writer's to render.
+/// logging, and return the cards left stale. Every other card not stored is
+/// gone, has newer HTML already, or changed while it rendered and is the
+/// changing writer's to render.
 ///
 /// Render outside any transaction, so another program writing the same file
 /// is never held up by rendering; then store each batch in one short write
@@ -344,13 +345,14 @@ fn store(conn: &Connection, id: Uuid, html: &CardHtml, version: i64) -> Result<b
     Ok(written > 0)
 }
 
-/// SQL for live cards with no stored render, or one from an older renderer.
-/// A newer render is left alone: an older build reads that card on the fly
-/// rather than storing older HTML over it.
+/// SQL for live cards with no stored render, one from an older renderer, or
+/// one of this version that ran out of time (stored negated). A newer
+/// render, timed out or not, is left alone: an older build reads that card
+/// on the fly rather than storing older HTML over it.
 macro_rules! stale {
     () => {
         "FROM cards c LEFT JOIN rendered r ON r.card = c.id
-         WHERE c.live = 1 AND (r.card IS NULL OR r.version < ?1)"
+         WHERE c.live = 1 AND (r.card IS NULL OR abs(r.version) < ?1 OR r.version = -?1)"
     };
 }
 
@@ -366,7 +368,8 @@ fn after_bookmark(after: Option<Uuid>) -> Vec<u8> {
     after.map_or_else(Vec::new, |id| id.as_bytes().to_vec())
 }
 
-/// Count live cards whose stored render is missing or from an older version.
+/// Count live cards whose stored render is missing, from an older version,
+/// or timed out.
 pub(crate) fn stale_count(conn: &Connection) -> Result<u32> {
     Ok(conn.prepare_cached(STALE_COUNT)?.query_row(params![RENDER_VERSION], |r| r.get(0))?)
 }
@@ -411,6 +414,29 @@ mod tests {
         // Unchanged, it is stored.
         let rendered = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
         assert_eq!(store_batch(&mut conn, &rendered).unwrap(), [id]);
+    }
+
+    /// A full render stands over a timed-out one of its version and replaces
+    /// it; a newer Kata's render, timed out or not, stands over both (found
+    /// by review: the rule was untested).
+    #[test]
+    fn which_render_stands() {
+        let v = i64::from(RENDER_VERSION);
+        let html = CardHtml {
+            front: String::new(),
+            back: String::new(),
+            extra: String::new(),
+            choices: Vec::new(),
+            unhideable: Vec::new(),
+        };
+        for (there, mine, stored) in
+            [(v, -v, false), (-v, v, true), (-v, -v, true), (-(v + 1), v, false), (v + 1, -v, false)]
+        {
+            let conn = library_with(&[(1, "")]);
+            let id = Uuid::from_u128(1);
+            assert!(store(&conn, id, &html, there).unwrap());
+            assert_eq!(store(&conn, id, &html, mine).unwrap(), stored, "{mine} over {there}");
+        }
     }
 
     fn library_with(cards: &[(u128, &str)]) -> Connection {

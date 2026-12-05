@@ -270,24 +270,28 @@ fn a_damaged_render_falls_back() {
     assert!(lib.next_prompt(Scope::All).unwrap().is_some());
 }
 
-/// A render from a newer renderer is left alone by an older build: it reads
-/// those cards on the fly rather than storing older HTML over them.
+/// A render from a newer renderer is left alone by an older build, also one
+/// the newer build marked as timed out: it reads those cards on the fly
+/// rather than storing older HTML over them (found by review: a marked one
+/// was taken for stale and tried for ever).
 #[test]
 fn a_newer_render_is_not_overwritten() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("library.kata");
-    let mut lib = open(&path);
-    let deck = lib.create_deck("D", None).unwrap();
-    lib.add_card(deck, card(CardKind::Basic, "x")).unwrap();
-    raw(
-        &path,
-        &format!("UPDATE rendered SET version = {}, front = 'newer';", kata_render::RENDER_VERSION + 1),
-    );
-    assert_eq!(lib.stale_renders().unwrap(), 0);
-    assert_eq!(lib.rerender(10).unwrap(), 0);
-    let front: String =
-        Connection::open(&path).unwrap().query_row("SELECT front FROM rendered", [], |r| r.get(0)).unwrap();
-    assert_eq!(front, "newer");
+    let newer = i64::from(kata_render::RENDER_VERSION) + 1;
+    for version in [newer, -newer] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.kata");
+        let mut lib = open(&path);
+        let deck = lib.create_deck("D", None).unwrap();
+        lib.add_card(deck, card(CardKind::Basic, "x")).unwrap();
+        raw(&path, &format!("UPDATE rendered SET version = {version}, front = 'newer';"));
+        assert_eq!(lib.stale_renders().unwrap(), 0, "version {version}");
+        assert_eq!(lib.rerender(10).unwrap(), 0, "version {version}");
+        let front: String = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT front FROM rendered", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(front, "newer");
+    }
 }
 
 /// A big import saves and returns without rendering. Its cards read
@@ -511,14 +515,25 @@ impl kata_render::RenderClock for StallsOnce {
     }
 }
 
-/// The fields logged: card, field, fallback, and whether time ran out.
-type Logged = std::sync::Arc<std::sync::Mutex<Vec<(kata_core::ids::CardId, RenderedField, Fallback, bool)>>>;
+/// A clock that moves on by its step each time it is read.
+struct Ticking(Duration, std::sync::Mutex<Duration>);
+
+impl kata_render::RenderClock for Ticking {
+    fn now(&self) -> Duration {
+        let mut now = self.1.lock().unwrap();
+        *now += self.0;
+        *now
+    }
+}
+
+/// The reports logged.
+type Logged = std::sync::Arc<std::sync::Mutex<Vec<FieldReport>>>;
 
 struct Log(Logged);
 
 impl RenderLog for Log {
     fn field(&self, report: &FieldReport) {
-        self.0.lock().unwrap().push((report.card, report.field, report.fallback, report.timed_out));
+        self.0.lock().unwrap().push(*report);
     }
 }
 
@@ -534,7 +549,59 @@ fn fallbacks_are_logged_by_card_and_field() {
     // Slow for the sanitiser's writer: shown as plain text.
     new.back = "\u{b0}".repeat(100_000);
     let id = lib.add_card(deck, new).unwrap();
-    assert_eq!(*logged.lock().unwrap(), [(id, RenderedField::Back, Fallback::PlainText, false)]);
+    let report = FieldReport {
+        card: id,
+        field: RenderedField::Back,
+        took: None,
+        fallback: Fallback::PlainText,
+        timed_out: false,
+    };
+    assert_eq!(*logged.lock().unwrap(), [report]);
+}
+
+/// A field over half a second is logged though nothing fell back, once, as
+/// its card is stored; reading a card never logs, even one rendered as it is
+/// read (found by review: untested).
+#[test]
+fn slow_fields_are_logged_when_stored_never_on_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let slow = Duration::from_millis(600);
+    let logged = Logged::default();
+    let id = {
+        let mut lib = open(&path);
+        lib.time_renders(Box::new(Ticking(slow, std::sync::Mutex::default())));
+        lib.log_renders(Box::new(Log(std::sync::Arc::clone(&logged))));
+        let deck = lib.create_deck("D", None).unwrap();
+        lib.add_card(deck, card(CardKind::Basic, "fine")).unwrap()
+    };
+    let fields: Vec<_> =
+        logged.lock().unwrap().iter().map(|r| (r.card, r.field, r.took, r.fallback)).collect();
+    let slow_field = |field| (id, field, Some(slow), Fallback::None);
+    assert_eq!(fields, [RenderedField::Front, RenderedField::Back, RenderedField::Extra].map(slow_field));
+    raw(&path, "DELETE FROM rendered;");
+    let mut lib = open(&path);
+    lib.time_renders(Box::new(Ticking(slow, std::sync::Mutex::default())));
+    let read = Logged::default();
+    lib.log_renders(Box::new(Log(std::sync::Arc::clone(&read))));
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("fine"));
+    assert_eq!(read.lock().unwrap().len(), 0, "a read was logged");
+}
+
+/// A rebuild renders again a card held back for the session as timed out,
+/// rather than leaving it to render on every read (found by review).
+#[test]
+fn a_rebuild_renders_a_timed_out_card_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    lib.time_renders(Box::new(StallsOnce(std::sync::Mutex::default())));
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, &"<span>word</span> ".repeat(3_000))).unwrap();
+    lib.rebuild_projection().unwrap();
+    while lib.rerender(100).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("<span>word</span>"));
 }
 
 /// A field that ran out of time (a stall, a busy device) shows as text at

@@ -433,11 +433,15 @@ impl Library {
             }
         }
         tx.commit()?;
+        // Every render is gone, so a card held back as timed out renders
+        // again, rather than on every read.
+        self.render_later.clear();
         Ok(())
     }
 
-    /// Count live cards whose rendered HTML is missing or from an older
-    /// renderer. Those still read correctly, rendered on the fly.
+    /// Count live cards whose rendered HTML is missing, from an older
+    /// renderer, or stored as text because time ran out. Those still read
+    /// correctly: rendered on the fly, or as stored.
     ///
     /// # Errors
     /// Database errors.

@@ -14,7 +14,10 @@
 //! comparing each attribute with the others of its tag (counted before
 //! parsing); the parser's searches of what it holds (its open elements and
 //! its list of formatting in play) at each formatting tag, charged by
-//! what it holds, read from the parser itself; attributes copied each time
+//! what it holds, read from the parser itself; the moves of a tag that lets
+//! go of formatting out of order over a deep stack, each element let go of
+//! moving every one above it, judged before the tag runs when they could
+//! cost the whole budget; attributes copied each time
 //! formatting is reopened, by their length; attributes merged into the
 //! root, whose names the tree copies on every merge; and the
 //! sanitiser's climb above each `selectedcontent` (counted in the finished
@@ -135,16 +138,7 @@ pub(crate) fn judge(html: &str, clock: Option<&dyn RenderClock>) -> Verdict {
     if cost.verdict() != Verdict::Light {
         return cost.verdict();
     }
-    // As the sanitiser parses: a fragment, inside a `div`.
-    let tree = Tree::new(Rc::clone(&cost));
-    let context = create_element(&tree, QualName::new(None, ns!(html), local_name!("div")), vec![]);
-    let builder = TreeBuilder::new_for_fragment(tree, context, None, TreeBuilderOpts::default());
-    let opts = TokenizerOpts {
-        initial_state: Some(builder.tokenizer_state_for_context_elem(false)),
-        ..TokenizerOpts::default()
-    };
-    let watch = Watch { builder, cost: Rc::clone(&cost), searches: Cell::new(0) };
-    let tokenizer = Tokenizer::new(watch, opts);
+    let tokenizer = tokenizer(&cost);
     let input = BufferQueue::default();
     let mut rest = html;
     while !rest.is_empty() {
@@ -167,6 +161,20 @@ pub(crate) fn judge(html: &str, clock: Option<&dyn RenderClock>) -> Verdict {
     tokenizer.end();
     tokenizer.sink.builder.sink.charge_climbs();
     cost.verdict()
+}
+
+/// A tokenizer feeding a counting tree, as the sanitiser parses: a
+/// fragment, inside a `div`.
+fn tokenizer(cost: &Rc<Cost>) -> Tokenizer<Watch> {
+    let tree = Tree::new(Rc::clone(cost));
+    let context = create_element(&tree, QualName::new(None, ns!(html), local_name!("div")), vec![]);
+    let builder = TreeBuilder::new_for_fragment(tree, context, None, TreeBuilderOpts::default());
+    let opts = TokenizerOpts {
+        initial_state: Some(builder.tokenizer_state_for_context_elem(false)),
+        ..TokenizerOpts::default()
+    };
+    let watch = Watch { builder, cost: Rc::clone(cost), searches: Cell::new(0) };
+    Tokenizer::new(watch, opts)
 }
 
 /// Where the tokenizer is inside a tag.
@@ -296,17 +304,22 @@ impl Watch {
         let tree = &self.builder.sink;
         let made = tree.formatting_made.get();
         let before = (!start).then(|| self.search(tag));
+        // An `<a>` or `<nobr>` start tag first lets go of an open one, as an
+        // end tag does.
+        let adopts = start && matches!(tag.name, local_name!("a") | local_name!("nobr"));
+        let held = before.map(|(_, held)| held).or_else(|| adopts.then(|| self.held()));
         // One tag letting go of all it holds could cost more than the whole
         // budget by itself: judge it before it runs.
-        if let Some((_, held)) = before
+        if let Some(held) = held
             && held.saturating_mul(held) / (2 * MOVES_PER_STEP) > MAX_STEPS_USIZE
         {
             self.cost.step(held.saturating_mul(held) / (2 * MOVES_PER_STEP));
             return TokenSinkResult::Continue;
         }
         let result = self.builder.process_token(token, line);
-        if let Some((_, held)) = before {
-            self.charge_shifts(held);
+        if let Some(held) = held {
+            // A start tag's own element is open and in the list too.
+            self.charge_shifts(held + if adopts { 2 } else { 0 });
         }
         // Every round of moving elements makes a copy of formatting, after a
         // search of its own; a start tag makes its own element, and reopens
@@ -318,17 +331,24 @@ impl Watch {
         result
     }
 
-    /// Charge an end tag that let go of many of the `held` elements: the
+    /// Charge a tag that let go of many of the `held` elements (an end tag,
+    /// or an `<a>` or `<nobr>` start tag letting go of an open one): the
     /// parser takes each out of its open elements one by one, moving every
-    /// element above it down. An end tag closing its own formatting lets go
-    /// of one or two, at no charge; one closing out of order over a deep
-    /// stack can let go of thousands, the square of them in moves, all in
-    /// one tag, where no check between chunks can stop it.
+    /// element above it down. A tag closing its own formatting lets go of
+    /// one or two, at no charge; one closing out of order over a deep stack
+    /// can let go of thousands, the square of them in moves, all in one tag,
+    /// where no check between chunks can stop it.
     fn charge_shifts(&self, held: usize) {
+        let gone = held.saturating_sub(self.held()).saturating_sub(2);
+        self.cost.step(gone.saturating_mul(held) / MOVES_PER_STEP);
+    }
+
+    /// Return how many elements the parser holds: open, and in the list of
+    /// formatting.
+    fn held(&self) -> usize {
         let count = Count(Cell::new(0));
         self.builder.trace_handles(&count);
-        let gone = held.saturating_sub(count.0.get()).saturating_sub(2);
-        self.cost.step(gone.saturating_mul(held) / MOVES_PER_STEP);
+        count.0.get()
     }
 
     /// Return the cost of one search of what the parser holds for `tag`,
@@ -717,5 +737,33 @@ impl TreeSink for Tree {
 
     fn is_mathml_annotation_xml_integration_point(&self, handle: &Handle) -> bool {
         handle.integration_point
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Feed `html` to `tokenizer` whole, and return how many elements its
+    /// parser then holds.
+    fn feed(tokenizer: &Tokenizer<Watch>, html: &str) -> usize {
+        let input = BufferQueue::default();
+        input.push_back(StrTendril::from_slice(html));
+        while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
+        tokenizer.sink.held()
+    }
+
+    /// An end tag whose moves could cost the whole budget by themselves is
+    /// judged before it runs, since nothing can stop it part way (found by
+    /// review: untested).
+    #[test]
+    fn a_tag_that_could_cost_the_budget_is_judged_before_it_runs() {
+        let cost = Rc::new(Cost::default());
+        let tokenizer = tokenizer(&cost);
+        let run = format!("{}<i>", "<span>".repeat(200)).repeat(250);
+        let held = feed(&tokenizer, &format!("<div><b>{run}<div>{run}"));
+        assert_eq!(cost.verdict(), Verdict::Light, "judged before the tag");
+        assert_eq!(feed(&tokenizer, "</b>"), held, "the tag ran");
+        assert_eq!(cost.verdict(), Verdict::SlowToParse);
     }
 }

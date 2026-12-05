@@ -4,8 +4,11 @@
 
 use std::time::Duration;
 
-/// About the longest a field may take with a clock given. A backstop for
-/// raw HTML the probe misjudges; normal fields take a few milliseconds.
+/// About the longest a field of raw HTML up to a few hundred KB may take
+/// with a clock given. A backstop for raw HTML the probe misjudges; normal
+/// fields take a few milliseconds. Larger fields can take longer whatever
+/// their HTML: Markdown and the sanitiser after a finished probe aren't
+/// stopped part way.
 pub const MAX_FIELD_TIME: Duration = Duration::from_secs(2);
 
 /// How long a field may take before the app should log it as slow, so the

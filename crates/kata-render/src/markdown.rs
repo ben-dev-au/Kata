@@ -49,9 +49,17 @@ const MAX_REPARSES: usize = 3;
 /// sanitiser's HTML parser slows with the square of the depth.
 const MAX_QUOTE_DEPTH: usize = 100;
 
+/// A field's Markdown as HTML.
+pub(crate) struct Written {
+    pub html: String,
+    /// Whether the field holds raw HTML of its own, so that `Raw::Text`
+    /// would render it differently.
+    pub has_raw_html: bool,
+}
+
 /// Render with maths in Kata's one form and fenced code going through
 /// Kata's highlighter, which holds the card's highlighting allowance.
-pub(crate) fn to_html(text: &str, options: &Options<'_>, raw: Raw, highlighter: &Highlighter) -> String {
+pub(crate) fn to_html(text: &str, options: &Options<'_>, raw: Raw, highlighter: &Highlighter) -> Written {
     // Each parse that only places breaks gets its own arena, dropped once
     // the breaks are known, so a field's trees never pile up.
     let broken = {
@@ -91,26 +99,26 @@ fn finish<'a>(
     options: &Options<'_>,
     raw: Raw,
     highlighter: &Highlighter,
-) -> String {
+) -> Written {
     if broken {
         drop_breaks(root);
     }
     flatten_deep_quotes(root);
     // The field's own HTML, before maths adds Kata's.
-    let written: Vec<_> = match raw {
-        Raw::Html => Vec::new(),
-        Raw::Text => root
-            .descendants()
-            .filter(|n| matches!(n.data().value, NodeValue::HtmlInline(_) | NodeValue::HtmlBlock(_)))
-            .collect(),
-    };
+    let written: Vec<_> = root
+        .descendants()
+        .filter(|n| matches!(n.data().value, NodeValue::HtmlInline(_) | NodeValue::HtmlBlock(_)))
+        .collect();
+    let has_raw_html = !written.is_empty();
     math::mark(root);
     link_www_after_markers(arena, root, options, source);
     end_autolinks_at_markers(arena, root);
     flatten_hints(root);
     clean_addresses(root);
-    for node in written {
-        show_as_text(node);
+    if raw == Raw::Text {
+        for node in written {
+            show_as_text(node);
+        }
     }
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(highlighter);
@@ -121,7 +129,7 @@ fn finish<'a>(
     if broken && html.contains(cloze::BREAK_MARK) {
         html = html.replace(cloze::BREAK_MARK, "");
     }
-    html
+    Written { html, has_raw_html }
 }
 
 /// Write a raw HTML node's markup out as text. Inline, it becomes text,
