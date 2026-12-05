@@ -8,7 +8,7 @@ use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
@@ -196,22 +196,32 @@ pub const BUDGET: std::time::Duration = if cfg!(debug_assertions) {
     std::time::Duration::from_secs(1)
 };
 
-/// Assert the time `run` takes on `input(n)` grows linearly: the full size
-/// takes under 12 times as long as an eighth of it (8 when linear, up to 64
-/// when quadratic). The sizes alternate over three rounds and the fastest
-/// of each counts, so a burst of load on one run can't fail it. Time only
-/// the renderer: checks on its output are linear too and would hide growth.
-pub fn assert_linear(input: impl Fn(usize) -> String, n: usize, run: impl Fn(&str)) {
+/// The CPU time this thread has used: load elsewhere doesn't stretch it,
+/// as it stretches long runs more than short ones on a wall clock.
+fn cpu() -> Duration {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(u64::try_from(t.tv_sec).unwrap_or(0), u32::try_from(t.tv_nsec).unwrap_or(0))
+}
+
+/// Assert the CPU time `run` takes on `input(n)` grows linearly: the full
+/// size takes under 12 times as long as an eighth of it (8 when linear, up
+/// to 64 when quadratic). The sizes alternate over three rounds and the
+/// fastest of each counts. Time only the renderer: checks on its output
+/// are linear too and would hide growth, so the full size's output is
+/// returned to check untimed.
+pub fn assert_linear(input: impl Fn(usize) -> String, n: usize, run: impl Fn(&str) -> String) -> String {
     let (small_text, large_text) = (input(n / 8), input(n));
     let time = |text: &str| {
-        let start = Instant::now();
-        run(text);
-        start.elapsed()
+        let start = cpu();
+        let out = run(text);
+        (cpu().saturating_sub(start), out)
     };
-    let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+    let (mut small, mut large, mut out) = (Duration::MAX, Duration::MAX, String::new());
     for _ in 0..3 {
-        small = small.min(time(&small_text));
-        large = large.min(time(&large_text));
+        small = small.min(time(&small_text).0);
+        let (took, html) = time(&large_text);
+        (large, out) = (large.min(took), html);
     }
     assert!(large < small * 12, "{} took {small:?}, {n} took {large:?}", n / 8);
+    out
 }

@@ -3,12 +3,16 @@
 
 mod common;
 use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_linear, assert_safe, cloze_text, tokens};
-use kata_render::{Renderer, cloze_numbers};
+use kata_render::{Fallback, Renderer, cloze_numbers};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
 fn render(text: &str) -> String {
-    let html = Renderer::new().render(text, true);
+    checked(Renderer::new().render(text, true))
+}
+
+/// `html` after checking it is safe, balanced and free of sentinels.
+fn checked(html: String) -> String {
     assert_safe(&html);
     assert_balanced(&html);
     assert!(!html.contains(SENTINELS), "sentinel left in {html:?}");
@@ -425,14 +429,21 @@ fn elements_inside_a_cloze_are_hidden_with_it() {
 
 #[test]
 fn deep_elements_inside_a_cloze_are_linear() {
-    let inputs: [fn(usize) -> String; 3] = [
-        |n| format!("{{{{c1::{}x{}}}}}", "<em>".repeat(n), "</em>".repeat(n)),
-        |n| format!("{{{{c1::{}x}}}}{}", "<em>".repeat(n), "</em>".repeat(n)),
-        |n| format!("{{{{c1::{}}}}}", "<em>x</em>".repeat(n)),
-    ];
-    for input in inputs {
-        assert_linear(input, 20_000, |text| drop(Renderer::new().render(text, true)));
-        render(&input(100));
+    let field = |n| format!("{{{{c1::{}}}}}", "<em>x</em>".repeat(n));
+    checked(assert_linear(field, 20_000, |text| Renderer::new().render(text, true)));
+}
+
+/// Nesting this deep falls back to text before clozes are made (so
+/// `segment`'s own growth on it is timed in its unit tests), quickly.
+#[test]
+fn very_deep_elements_in_a_cloze_fall_back_quickly() {
+    let (open, close) = ("<em>".repeat(20_000), "</em>".repeat(20_000));
+    for field in [format!("{{{{c1::{open}x{close}}}}}"), format!("{{{{c1::{open}x}}}}{close}")] {
+        let start = Instant::now();
+        let rendered = Renderer::new().render_field(&field, true);
+        assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+        assert_eq!(rendered.fallback, Fallback::RawHtmlAsText);
+        checked(rendered.html);
     }
 }
 
@@ -498,8 +509,7 @@ fn a_www_address_in_a_cloze_still_links() {
 #[test]
 fn many_www_addresses_in_clozes_are_linear() {
     let input = |n| "{{c1::www.example.org}} ".repeat(n);
-    assert_linear(input, 20_000, |text| drop(Renderer::new().render(text, true)));
-    render(&input(10));
+    checked(assert_linear(input, 20_000, |text| Renderer::new().render(text, true)));
 }
 
 #[test]
@@ -684,8 +694,8 @@ fn tabs_in_a_card_stay() {
 #[test]
 fn many_addresses_ending_at_clozes_are_linear() {
     let input = |n| "{{c1::(https://a.com/x)}} ".repeat(n);
-    assert_linear(input, 20_000, |text| drop(Renderer::new().render(text, true)));
-    assert!(!render(&input(10)).contains("x)\""), "an address kept its bracket");
+    let html = checked(assert_linear(input, 20_000, |text| Renderer::new().render(text, true)));
+    assert!(!html.contains("x)\""), "an address kept its bracket");
 }
 
 /// Found by review round 4: cases where an address still ran into its cloze,

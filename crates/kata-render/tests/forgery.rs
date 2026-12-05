@@ -64,8 +64,9 @@ fn forged_hint_keeps_the_cloze() {
 #[test]
 fn many_encoded_hints_are_linear() {
     let input = |n| "&#x1D001;".repeat(n);
-    assert_linear(input, 120_000, |text| drop(Renderer::new().render(text, true)));
-    render(&input(10));
+    let html = assert_linear(input, 120_000, |text| Renderer::new().render(text, true));
+    assert_safe(&html);
+    assert_balanced(&html);
 }
 
 #[test]

@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 /// the app's own page uses (DOM clobbering).
 pub(crate) const ID_PREFIX: &str = "kata-";
 
-const TAGS: &[&str] = &[
+pub(crate) const TAGS: &[&str] = &[
     "a",
     "abbr",
     "b",

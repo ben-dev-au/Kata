@@ -441,7 +441,7 @@ fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
 /// Counted as open, it could be balanced by the close of an element opened
 /// before a hint, and the hint would then drop both.
 fn never_closes(tag: &str) -> bool {
-    !tag.starts_with("</") && (tag.ends_with("/>") || VOID.contains(&tag_name(tag).as_str()))
+    !tag.starts_with("</") && VOID.contains(&tag_name(tag).as_str())
 }
 
 /// For each piece, the index of the piece that ends it: an element's closing
@@ -473,9 +473,12 @@ fn element_ends(pieces: &[Piece<'_>]) -> Vec<usize> {
     ends
 }
 
-/// Elements with no closing tag.
-const VOID: &[&str] =
-    &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+/// Elements with no closing tag: every one the serialiser writes without
+/// one, whether or not the sanitiser allows it today.
+const VOID: &[&str] = &[
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen",
+    "link", "meta", "param", "source", "track", "wbr",
+];
 
 /// Whether a span may wrap the element whole: inline elements only. `code`
 /// counts only outside `<pre>`, where it is inline code rather than a block.
@@ -541,12 +544,58 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// The CPU time this thread has used.
+    fn cpu() -> Duration {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        Duration::new(u64::try_from(t.tv_sec).unwrap_or(0), u32::try_from(t.tv_nsec).unwrap_or(0))
+    }
+
+    /// Segmenting deep nesting in a cloze grows linearly: 8 times the depth
+    /// takes under 12 times the CPU time (8 when linear, 64 when
+    /// quadratic), the fastest of three rounds each. Timed here, on HTML
+    /// as the sanitiser writes it, because a field this deep falls back to
+    /// text before it reaches `segment` (found by review).
+    #[test]
+    fn deep_elements_inside_a_cloze_are_linear() {
+        let inputs: [fn(usize) -> String; 2] = [
+            |n| format!("<p>{OPEN}1{OPEN}{}x{}{CLOSE}1{CLOSE}</p>", "<em>".repeat(n), "</em>".repeat(n)),
+            |n| format!("<p>{OPEN}1{OPEN}{}x{CLOSE}1{CLOSE}{}</p>", "<em>".repeat(n), "</em>".repeat(n)),
+        ];
+        for input in inputs {
+            let (small, large) = (input(2_500), input(20_000));
+            let time = |html: &str| {
+                let start = cpu();
+                std::hint::black_box(segment(html));
+                cpu().saturating_sub(start)
+            };
+            let (mut a, mut b) = (Duration::MAX, Duration::MAX);
+            for _ in 0..3 {
+                a = a.min(time(&small));
+                b = b.min(time(&large));
+            }
+            assert!(b < a * 12, "2,500 took {a:?}, 20,000 took {b:?}");
+        }
+    }
+
     #[test]
     fn many_hints_are_linear() {
         let html = HINT.to_string().repeat(200_000);
         let start = Instant::now();
         assert_eq!(segment(&html).0, "::".repeat(200_000));
         assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
+    }
+
+    /// Every element the sanitiser lets through and writes with no end tag
+    /// is known to have none, so a hint never counts it as still open.
+    #[test]
+    fn every_allowed_element_without_an_end_tag_is_known() {
+        let sanitiser = crate::sanitise::Sanitiser::new();
+        for name in crate::sanitise::TAGS {
+            let html = sanitiser.clean(&format!("<{name}>x"));
+            if html.contains(&format!("<{name}")) && !html.contains(&format!("</{name}>")) {
+                assert!(VOID.contains(name), "{name}: {html}");
+            }
+        }
     }
 
     #[test]
