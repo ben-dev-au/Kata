@@ -21,7 +21,7 @@ fn timed(input: &str) -> String {
 /// changes for any reason (Kata's code, or an upgrade of comrak, ammonia,
 /// syntect or two-face), raise `RENDER_VERSION` and record the new pair
 /// here, so stored renders from before are redone.
-const RENDERED_BY: (u32, u64) = (3, 12_471_067_587_711_292_863);
+const RENDERED_BY: (u32, u64) = (3, 2_603_104_342_878_764_546);
 
 #[test]
 fn changed_html_raises_the_version() {

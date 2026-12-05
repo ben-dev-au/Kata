@@ -123,6 +123,19 @@ fn raw_html_in_a_hint_becomes_its_text() {
         assert!(html.contains(&format!(r#"data-hint="{hint}""#)), "{text}: {html}");
         let (inside, _) = cloze_text(&html, 1);
         assert_eq!(inside, answer, "{text}: {html}");
+        assert!(!html.contains("<b>") && !html.contains("<span class=\"x\""), "{text}: {html}");
+    }
+}
+
+/// A line break or an image keeps a hint from standing, written as raw
+/// HTML or as Markdown: a hint is one line of text.
+#[test]
+fn a_break_or_image_keeps_a_hint_from_standing() {
+    for text in
+        ["{{c1::a::x\\\ny}}", "{{c1::a::x<br>y}}", "{{c1::a::x ![i](u) y}}", "{{c1::a::x <img src=\"u\"> y}}"]
+    {
+        let html = render(text);
+        assert!(!html.contains("data-hint"), "{text}: {html}");
     }
 }
 
@@ -144,7 +157,7 @@ fn raw_html_in_a_broken_hint_stays() {
 fn maths_in_a_hint_is_kept() {
     for text in ["{{c1::a::$y$ z}}", "{{c1::a::z $y$}}", "{{c1::a::*$y$* z}}", "{{c1::a::$$y$$}}"] {
         let html = render(text);
-        assert!(html.contains("kata-math"), "{text}: {html}");
+        assert!(html.contains("kata-math") && !html.contains("data-hint"), "{text}: {html}");
     }
 }
 
@@ -169,6 +182,66 @@ fn tags_after_a_hidden_or_literal_hint_stay() {
 fn script_in_a_hint_goes_whole() {
     let html = render("{{c1::a::<script>alert(1)</script>b <style>p{}</style>c}}");
     assert!(html.contains(r#"data-hint="b c""#), "{html}");
+}
+
+/// A `::` inside a style in a hint loses nothing: the hint is refused and
+/// the rest of the field stays (found by review: the field after it went).
+#[test]
+fn a_marker_in_a_style_in_a_hint_loses_nothing() {
+    for text in [
+        "{{c1::x::<style>p::before{content:\"a\"}</style> y}}\n\nNext paragraph",
+        "{{c1::a::<b>x</b> y <style>a::b</style>}} after\n\nNext paragraph",
+    ] {
+        let html = render(text);
+        assert!(html.contains("Next paragraph"), "{text}: {html}");
+    }
+}
+
+/// A hint the card's own code holds, however the code was opened, keeps
+/// its tags (found by review: code carried across blocks lost them).
+#[test]
+fn a_hint_in_code_across_blocks_keeps_its_tags() {
+    for text in [
+        "p <code>x\n\ny {{c1::a::<b>x</b> z}}</code>",
+        "q <pre>x\n\n{{c1::a::<b>x</b> z}}",
+        "- <code>x\n  - {{c1::a::<b>x</b> z}}",
+        "<code>\n\n{{c1::a::<b>x</b> z}}",
+    ] {
+        let html = render(text);
+        assert!(html.contains("<b>x</b>"), "{text}: {html}");
+    }
+}
+
+/// A cloze opened in inline code or maths still gets its hint (found by
+/// review: lost).
+#[test]
+fn a_cloze_opened_in_code_keeps_its_hint() {
+    let html = render("`{{c1::a`::*x* y}}");
+    assert!(html.contains(r#"data-hint="x y""#), "{html}");
+}
+
+/// A tag the hint doesn't close stays where it is, so the formatting around
+/// the cloze never changes (before, `</b>` went and the bold ran on).
+#[test]
+fn a_tag_closed_past_the_hint_stays() {
+    let html = render("<b>z {{c1::a::x</b> y}} w");
+    assert!(html.contains("a::x") && !html.contains("data-hint"), "{html}");
+    assert!(html.contains("</b>") && html.find("</b>") < html.find(" w"), "{html}");
+}
+
+/// Whatever the sanitiser drops whole goes from a hint too, and formatting
+/// beside it is still dropped (found by review: noscript shown, a
+/// formatted script refused the hint).
+#[test]
+fn hidden_elements_go_from_a_hint() {
+    for (text, hint) in [
+        ("{{c1::a::<noscript>N</noscript> y}}", " y"),
+        ("{{c1::a::<template>T</template> y}}", " y"),
+        ("{{c1::a::<b>z</b><script>*x*</script> y}}", "z y"),
+    ] {
+        let html = render(text);
+        assert!(html.contains(&format!(r#"data-hint="{hint}""#)), "{text}: {html}");
+    }
 }
 
 /// Formatting after a `::` that can't stand as a hint keeps its look, as

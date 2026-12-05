@@ -91,20 +91,32 @@ fn markdown_alone_past_the_limit_is_kept() {
 }
 
 /// Raw HTML that shows the same either way (in an image's alt text, which
-/// is text, or in a cloze's hint, where it is dropped) loses nothing either
-/// (found by review: reported as shown as text, so stored as timed out).
+/// is text) loses nothing either (found by review: reported as shown as
+/// text, so stored as timed out).
 #[test]
 fn html_shown_as_text_anyway_loses_nothing() {
     let filler = "Some ordinary words of a card, long enough to be probed. ".repeat(40);
-    for (field, clozes) in [
-        (format!("{filler}\n\n![a <b>bold</b> alt](pic.png)"), false),
-        (format!("{filler}\n\n{{{{c1::answer::*<b>hint</b>*}}}}"), true),
-        (format!("{filler}\n\n{{{{c1::answer::<b>hint</b>}}}}"), true),
-    ] {
-        let timed = render(Some(stalled()), &field, clozes);
-        assert_eq!(timed.html, render(None, &field, clozes).html);
-        assert_eq!((timed.fallback, timed.timed_out), (Fallback::None, false), "{field:.40}");
-    }
+    let field = format!("{filler}\n\n![a <b>bold</b> alt](pic.png)");
+    let timed = render(Some(stalled()), &field, false);
+    assert_eq!(timed.html, render(None, &field, false).html);
+    assert_eq!((timed.fallback, timed.timed_out), (Fallback::None, false));
+}
+
+/// A hint's raw HTML is the card's like any other: past the limit it shows
+/// as text in the hint, and the fallback says so (owner decision 22: tags
+/// in a hint are dropped where the hint is made, after this choice).
+#[test]
+fn a_hint_s_raw_html_past_the_limit_shows_as_text() {
+    let filler = "Some ordinary words of a card, long enough to be probed. ".repeat(40);
+    let field = format!("{filler}\n\n{{{{c1::answer::<b>hint</b>}}}}");
+    assert!(render(None, &field, true).html.contains(r#"data-hint="hint""#));
+    let timed = render(Some(stalled()), &field, true);
+    assert!(
+        timed.html.contains(r#"data-hint="&lt;b&gt;hint&lt;/b&gt;""#),
+        "{}",
+        &timed.html[timed.html.len() - 120..]
+    );
+    assert_eq!((timed.fallback, timed.timed_out), (Fallback::RawHtmlAsText, true));
 }
 
 #[test]

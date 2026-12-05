@@ -28,7 +28,7 @@ enum Piece<'a> {
 }
 
 /// What the first pass learns about each opener that has a close.
-struct Cloze<'a> {
+struct Cloze {
     number: u16,
     /// The marker index of its close.
     close: usize,
@@ -36,7 +36,7 @@ struct Cloze<'a> {
     close_piece: usize,
     /// The marker index of its hint separator and the hint text, if the text
     /// after it becomes a `data-hint`.
-    hint: Option<(usize, &'a str)>,
+    hint: Option<(usize, String)>,
 }
 
 /// The HTML with clozes as spans, and how many times each cloze number was
@@ -78,8 +78,8 @@ pub(crate) fn segment(html: &str) -> (String, BTreeMap<u16, usize>) {
 }
 
 /// The second pass: writes the HTML with clozes as spans.
-struct Writer<'a> {
-    clozes: HashMap<usize, Cloze<'a>>,
+struct Writer {
+    clozes: HashMap<usize, Cloze>,
     out: String,
     /// The index of the next marker, counted as in `pair`.
     marker: usize,
@@ -92,10 +92,14 @@ struct Writer<'a> {
     open: Vec<String>,
 }
 
-impl Writer<'_> {
+impl Writer {
     /// Write a tag. Wrap an inline element whole when it starts and ends
     /// inside the active cloze, so whatever its attributes hold is hidden too.
     fn tag(&mut self, tag: &str, at: usize, end: usize) {
+        // A hint's own tags go: a hint is plain text.
+        if self.active.as_ref().is_some_and(|a| a.skipping) {
+            return;
+        }
         let name = tag_name(tag);
         let closing = tag.starts_with("</");
         if let Some(a) = self.active.as_mut().filter(|a| !a.skipping)
@@ -243,13 +247,13 @@ struct Active {
 }
 
 impl Active {
-    fn new(c: &Cloze<'_>) -> Self {
+    fn new(c: &Cloze) -> Self {
         Self {
             number: c.number,
             close_marker: c.close,
             close_piece: c.close_piece,
-            hint_marker: c.hint.map(|(at, _)| at),
-            hint: c.hint.map(|(_, text)| text.to_owned()),
+            hint_marker: c.hint.as_ref().map(|(at, _)| *at),
+            hint: c.hint.as_ref().map(|(_, text)| text.clone()),
             first_pending: true,
             skipping: false,
         }
@@ -311,7 +315,7 @@ fn flush(out: &mut String, run: &mut String, active: Option<&mut Active>, place:
 /// close was lost (moved into an attribute, or removed with unsafe markup) is
 /// dropped, so it can never wrap the rest of the card. Keyed by the opener's
 /// marker index. Linear: each hint's text is read only up to the next marker.
-fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze<'a>> {
+fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
     struct Seen<'a> {
         piece: usize,
         marker: Marker,
@@ -357,10 +361,16 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze<'a>> {
             Marker::Close(number) => {
                 let Some((at, _)) = open.take_if(|(_, n)| *n == number) else { continue };
                 // A hint counts in prose when its close comes straight after
-                // it in the same text, so the hint is plain text.
+                // it, past nothing but text and inline tags it closes itself.
                 let hint = hint.take().filter(|h| h + 1 == i).and_then(|h| {
                     let h_seen = &seen[h];
-                    (!h_seen.literal && h_seen.piece == s.piece).then_some(h).zip(h_seen.tail)
+                    let tail = h_seen.tail.filter(|_| !h_seen.literal)?;
+                    let text = if h_seen.piece == s.piece {
+                        tail.to_owned()
+                    } else {
+                        hint_across(pieces, h_seen.piece, s.piece, tail)?
+                    };
+                    Some((h, text))
                 });
                 clozes.insert(at, Cloze { number, close: i, close_piece: s.piece, hint });
             }
@@ -368,6 +378,28 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze<'a>> {
         }
     }
     clozes
+}
+
+/// The text of a hint running from piece `from` (whose text after the
+/// marker is `tail`) to its close in piece `to`, if every element between
+/// opens and closes between them and none is maths. Otherwise the hint
+/// can't stand: an element left open or closed past it (a line break or an
+/// image never closes; a paragraph ends past it), or maths. The pieces
+/// between hold no marker, so each is read by one hint at most.
+fn hint_across(pieces: &[Piece<'_>], from: usize, to: usize, tail: &str) -> Option<String> {
+    let mut text = tail.to_owned();
+    let mut depth = 0usize;
+    for piece in pieces.iter().take(to).skip(from + 1) {
+        match piece {
+            Piece::Text(t) => text.push_str(t),
+            Piece::Tag(tag) if is_maths(tag) => return None,
+            Piece::Tag(tag) if tag.starts_with("</") => depth = depth.checked_sub(1)?,
+            Piece::Tag(_) => depth += 1,
+        }
+    }
+    let Piece::Text(close) = pieces[to] else { return None };
+    text.push_str(&close[..close.find([OPEN, HINT, CLOSE]).unwrap_or(close.len())]);
+    (depth == 0).then_some(text)
 }
 
 /// Whether `tag` opens a maths element (its class list holds `kata-math`).
