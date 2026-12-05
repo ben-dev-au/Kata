@@ -573,8 +573,8 @@ fn the_clock_warning_stops_once_the_clock_is_put_right() {
     assert_eq!(later.clock_doubt, None, "{later:?}");
 }
 
-/// The order kept in the library stays about the size of the backups kept,
-/// however long the folder is used.
+/// The order kept in the library stays bounded (the 70 remembered and
+/// today's), however long the folder is used.
 #[test]
 fn the_backup_order_kept_stays_small() {
     let sim = Sim::new(23, Faults::NONE);
@@ -587,7 +587,7 @@ fn the_backup_order_kept_stays_small() {
         clock.advance(DAY);
     }
     let kept = lib.sync_counts().unwrap().into_keys().filter(|k| k.contains("\nseen ")).count();
-    assert!(kept <= 32, "{kept} dates' order kept");
+    assert!(kept <= 71, "{kept} dates' order kept");
 }
 
 /// A recent date gone from the folder (removed by another device) is still
@@ -730,18 +730,76 @@ fn a_new_device_keeps_the_weekly_backups() {
 /// waits a day after it, as after any other.
 #[test]
 fn another_device_s_fresh_backup_counts_for_its_day() {
-    let sim = Sim::new(31, Faults::NONE);
+    for kind in [" fresh partial", " fresh"] {
+        let sim = Sim::new(31, Faults::NONE);
+        let device = sim.device();
+        let (lib, mut seen) = (library(), Seen::default());
+        sim.put(&name(3).replace(".jsonl", " partial.jsonl"), b"from a clock three days fast\n");
+        sim.step();
+        for day in 0..3 {
+            back_up(&device, &lib, NOON + day * DAY, false, &mut seen).unwrap();
+            sim.step();
+        }
+        sim.put(&name(3).replace(".jsonl", &format!("{kind}.jsonl")), b"from another device\n");
+        sim.step();
+        back_up(&device, &lib, NOON + 3 * DAY, false, &mut seen).unwrap();
+        sim.step();
+        assert!(!back_up(&device, &lib, NOON + 4 * DAY, false, &mut seen).unwrap().wrote, "{kind}");
+    }
+}
+
+/// A date seen exactly 2 days early is within the margin: no fresh backup.
+#[test]
+fn a_date_seen_two_days_early_needs_no_fresh_backup() {
+    let sim = Sim::new(32, Faults::NONE);
     let device = sim.device();
     let (lib, mut seen) = (library(), Seen::default());
-    sim.put(&name(3).replace(".jsonl", " partial.jsonl"), b"from a clock three days fast\n");
+    sim.put(&name(2), b"from a clock two days fast\n");
     sim.step();
-    for day in 0..3 {
-        back_up(&device, &lib, NOON + day * DAY, false, &mut seen).unwrap();
+    back_up(&device, &lib, NOON, true, &mut seen).unwrap();
+    sim.step();
+    assert!(!back_up(&device, &lib, NOON + 2 * DAY, true, &mut seen).unwrap().wrote);
+}
+
+/// A new backup dated 2 days ahead is within the margin; 3 days ahead
+/// says a clock looks wrong.
+#[test]
+fn the_clock_warning_starts_past_two_days_ahead() {
+    for (ahead, doubt) in [(2, false), (3, true)] {
+        let sim = Sim::new(33, Faults::NONE);
+        let device = sim.device();
+        let mut seen = Seen::default();
+        back_up(&device, &library(), NOON, true, &mut seen).unwrap();
+        sim.step();
+        sim.put(&name(ahead), b"from a clock fast\n");
+        sim.step();
+        let done = back_up(&device, &library(), NOON + 60_000, true, &mut seen).unwrap();
+        assert_eq!(done.clock_doubt.is_some(), doubt, "{ahead} days ahead: {done:?}");
+    }
+}
+
+/// A weekly backup missing from one listing keeps its place when it comes
+/// back, so it costs no daily one (found by review: the oldest weekly one
+/// had been forgotten and came back as the newest).
+#[test]
+fn a_weekly_backup_missing_from_one_listing_costs_nothing() {
+    let sim = Sim::new(34, Faults::NONE);
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    for day in 0..=60 {
+        back_up(&device, &lib, NOON + day * DAY, true, &mut seen).unwrap();
         sim.step();
     }
-    sim.put(&name(3).replace(".jsonl", " fresh partial.jsonl"), b"from another device\n");
+    let held = |device: &SimFolder| -> Vec<i64> { (0..=60).filter(|&day| device.has(&name(day))).collect() };
+    let before = held(&device);
+    let oldest = before[0];
+    let bytes = device.read(&name(oldest), u64::MAX).unwrap();
+    device.remove(&name(oldest)).unwrap();
     sim.step();
-    back_up(&device, &lib, NOON + 3 * DAY, false, &mut seen).unwrap();
+    back_up(&device, &lib, NOON + 60 * DAY + 60_000, true, &mut seen).unwrap();
     sim.step();
-    assert!(!back_up(&device, &lib, NOON + 4 * DAY, false, &mut seen).unwrap().wrote);
+    sim.put(&name(oldest), &bytes);
+    sim.step();
+    let done = back_up(&device, &lib, NOON + 60 * DAY + 120_000, true, &mut seen).unwrap();
+    assert_eq!((held(&device), done.removed), (before, 0));
 }

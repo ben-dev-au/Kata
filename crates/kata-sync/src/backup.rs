@@ -31,8 +31,9 @@ pub const KEEP_WEEKS: i64 = 4;
 
 /// How many of the dates to appear last are remembered while missing from
 /// the folder's listing, so a listing that misses some for a while doesn't
-/// reorder them.
-const REMEMBER: usize = 31;
+/// reorder them. Twice as many as the kept ones reach (the newest 7 and 4
+/// weeks: 35 dates at one a day), for days with two.
+const REMEMBER: usize = 70;
 
 const DAY_MS: i64 = 86_400_000;
 
