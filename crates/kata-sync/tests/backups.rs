@@ -9,7 +9,7 @@ use kata_core::clock::ManualClock;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
-use kata_sync::backup::{back_up, backup_path, day_of, reader};
+use kata_sync::backup::{Seen, back_up, backup_path, day_of, reader};
 use kata_sync::folder::Folder;
 use kata_sync::{FolderTransport, Transport};
 use sim::{Faults, Sim, conflict_name};
@@ -49,10 +49,13 @@ fn one_backup_a_day_across_devices() {
     let sim = Sim::new(1, Faults::NONE);
     let (a, b) = (sim.device(), sim.device());
     let lib = library();
-    assert!(back_up(&a, &lib, NOON, true).unwrap().wrote);
+    assert!(back_up(&a, &lib, NOON, true, &mut Seen::default()).unwrap().wrote);
     sim.step();
-    assert!(!back_up(&b, &lib, NOON + 3_600_000, true).unwrap().wrote);
-    assert!(back_up(&b, &lib, NOON + DAY, true).unwrap().wrote, "a new day, a new backup");
+    assert!(!back_up(&b, &lib, NOON + 3_600_000, true, &mut Seen::default()).unwrap().wrote);
+    assert!(
+        back_up(&b, &lib, NOON + DAY, true, &mut Seen::default()).unwrap().wrote,
+        "a new day, a new backup"
+    );
 }
 
 /// Put a backup in the folder for each of the 30 days before today.
@@ -75,7 +78,7 @@ fn backups_past_the_newest_31_dates_are_removed() {
     sim.put(&conflict_name(&name(-3)), b"a recent copy\n");
     sim.put("backups/notes.txt", b"not ours\n");
     let a = sim.device();
-    let done = back_up(&a, &library(), NOON, true).unwrap();
+    let done = back_up(&a, &library(), NOON, true, &mut Seen::default()).unwrap();
     assert_eq!(done.removed, 4);
     for days in [-400, -40, -31] {
         assert!(!a.has(&name(days)), "{days}");
@@ -94,7 +97,7 @@ fn a_device_with_a_fast_clock_never_empties_the_history() {
     let sim = Sim::new(6, Faults::NONE);
     month_of_backups(&sim);
     let a = sim.device();
-    back_up(&a, &library(), NOON + 61 * DAY, true).unwrap();
+    back_up(&a, &library(), NOON + 61 * DAY, true, &mut Seen::default()).unwrap();
     for days in -30..0 {
         assert!(a.has(&name(days)), "{days}");
     }
@@ -110,9 +113,13 @@ fn clocks_that_disagree_never_churn_backups() {
         let (good, wrong) = (sim.device(), sim.device());
         let lib = library();
         let (mut written, mut removed) = (0, 0);
+        let mut seen = [Seen::default(), Seen::default()];
         for round in 0..10 {
-            for (folder, now) in [(&good, NOON + round * 60_000), (&wrong, NOON + round * 60_000 + skew)] {
-                let done = back_up(folder, &lib, now, true).unwrap();
+            for (i, (folder, now)) in [(&good, NOON + round * 60_000), (&wrong, NOON + round * 60_000 + skew)]
+                .into_iter()
+                .enumerate()
+            {
+                let done = back_up(folder, &lib, now, true, &mut seen[i]).unwrap();
                 written += u32::from(done.wrote);
                 removed += done.removed;
                 sim.step();
@@ -130,10 +137,10 @@ fn a_device_behind_leaves_the_day_s_backup() {
     let sim = Sim::new(8, Faults::NONE);
     let a = sim.device();
     let lib = library();
-    back_up(&a, &lib, NOON - DAY, true).unwrap();
+    back_up(&a, &lib, NOON - DAY, true, &mut Seen::default()).unwrap();
     sim.step();
-    assert!(!back_up(&a, &lib, NOON, false).unwrap().wrote);
-    assert!(back_up(&a, &lib, NOON, true).unwrap().wrote);
+    assert!(!back_up(&a, &lib, NOON, false, &mut Seen::default()).unwrap().wrote);
+    assert!(back_up(&a, &lib, NOON, true, &mut Seen::default()).unwrap().wrote);
 }
 
 /// ...but writes a partial one when yesterday's is missing too, so a folder
@@ -142,7 +149,7 @@ fn a_device_behind_leaves_the_day_s_backup() {
 fn a_device_behind_still_backs_up_every_other_day() {
     let sim = Sim::new(10, Faults::NONE);
     let a = sim.device();
-    assert!(back_up(&a, &library(), NOON, false).unwrap().wrote);
+    assert!(back_up(&a, &library(), NOON, false, &mut Seen::default()).unwrap().wrote);
     sim.step();
     assert!(sim.paths().contains(&name(0).replace(".jsonl", " partial.jsonl")));
 }
@@ -176,7 +183,7 @@ fn a_device_with_a_slow_clock_never_removes_a_recent_backup() {
     }
     let a = sim.device();
     // Its clock is 40 days behind: every backup looks recent or future.
-    let done = back_up(&a, &library(), NOON - 40 * DAY, true).unwrap();
+    let done = back_up(&a, &library(), NOON - 40 * DAY, true, &mut Seen::default()).unwrap();
     assert_eq!(done.removed, 0);
     for days in [-29, -10, 0] {
         assert!(a.has(&name(days)));
@@ -188,7 +195,7 @@ fn a_backup_restores_the_library() {
     let sim = Sim::new(4, Faults::NONE);
     let a = sim.device();
     let lib = library();
-    back_up(&a, &lib, NOON, true).unwrap();
+    back_up(&a, &lib, NOON, true, &mut Seen::default()).unwrap();
     let bytes = a.read(&name(0), u64::MAX).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let restored = Library::import_export(
@@ -218,7 +225,7 @@ fn a_backup_is_compressed() {
         })
         .collect();
     lib.add_cards(deck, cards).unwrap();
-    back_up(&a, &lib, NOON, true).unwrap();
+    back_up(&a, &lib, NOON, true, &mut Seen::default()).unwrap();
     let bytes = a.read(&name(0), u64::MAX).unwrap();
     assert_eq!(bytes[..2], [0x1f, 0x8b], "not gzip");
     let mut export = Vec::new();
@@ -263,7 +270,7 @@ fn a_bad_backup_entry_never_stops_pruning() {
     sim.put(&name(-40), b"old\n");
     let folder = sim.device();
     sim.step();
-    let done = back_up(&folder, &library(), NOON, true).unwrap();
+    let done = back_up(&folder, &library(), NOON, true, &mut Seen::default()).unwrap();
     assert_eq!(done.removed, 1);
     assert!(!sim.paths().contains(&name(-40)));
 }
@@ -337,7 +344,100 @@ fn a_partial_backup_expires_with_its_date() {
     let old = name(-31).replace(".jsonl", " partial.jsonl");
     sim.put(&old, b"old\n");
     let a = sim.device();
-    let done = back_up(&a, &library(), NOON, true).unwrap();
+    let done = back_up(&a, &library(), NOON, true, &mut Seen::default()).unwrap();
     assert_eq!(done.removed, 1);
     assert!(!a.has(&old));
+}
+
+/// A device whose clock runs a year fast never stops the others' backups:
+/// backups are kept in the order they appear, not by the dates in their
+/// names (owner decision 20; before, the history paused for a year).
+#[test]
+fn a_fast_clock_never_stops_the_history() {
+    let sim = Sim::new(15, Faults::NONE);
+    let real = ManualClock::new(NOON);
+    let fast = ManualClock::new(NOON + 365 * DAY);
+    let (mut lib_a, mut lib_f) = (library(), library());
+    let mut a = FolderTransport::new(sim.device(), Box::new(real.clone()));
+    let mut f = FolderTransport::new(sim.device(), Box::new(fast.clone()));
+    for day in 0..40 {
+        let mut written = 0;
+        for _ in 0..3 {
+            f.sync(&mut lib_f).unwrap();
+            written += u32::from(a.sync(&mut lib_a).unwrap().backed_up);
+            sim.step();
+        }
+        assert!(written <= 1, "day {day}: today's backup written {written} times");
+        assert!(sim.paths().contains(&name(day)), "day {day}: today's backup is missing");
+        real.advance(DAY);
+        fast.advance(DAY);
+    }
+    let paths = sim.paths();
+    let gone: Vec<i64> = (30..40).filter(|&day| !paths.contains(&name(day))).collect();
+    assert!(gone.is_empty(), "recent days gone: {gone:?}");
+}
+
+/// The order backups appeared in is kept in the library, so a restart
+/// never ranks them by the dates in their names again.
+#[test]
+fn the_order_backups_appeared_in_outlasts_a_restart() {
+    let sim = Sim::new(16, Faults::NONE);
+    let clock = ManualClock::new(NOON);
+    let future = name(400);
+    sim.put(&future, b"from a clock far ahead\n");
+    sim.step();
+    let mut lib = library();
+    for _ in 0..32 {
+        let mut sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+        sync.sync(&mut lib).unwrap();
+        sim.step();
+        clock.advance(DAY);
+    }
+    assert!(!sim.paths().contains(&future), "the first to appear outlived 31 newer ones");
+}
+
+/// A clock a year out is reported on both devices: the one behind sees a
+/// backup dated ahead, the one ahead sees new backups dated far behind.
+#[test]
+fn a_clock_far_off_is_reported() {
+    let sim = Sim::new(17, Faults::NONE);
+    month_of_backups(&sim);
+    let real = ManualClock::new(NOON);
+    let fast = ManualClock::new(NOON + 365 * DAY);
+    let (mut lib_a, mut lib_f) = (library(), library());
+    let mut a = FolderTransport::new(sim.device(), Box::new(real.clone()));
+    let mut f = FolderTransport::new(sim.device(), Box::new(fast.clone()));
+    sim.step();
+    assert_eq!(f.sync(&mut lib_f).unwrap().clock_doubt, None, "nothing new at a first look");
+    sim.step();
+    let behind = a.sync(&mut lib_a).unwrap();
+    assert_eq!(behind.clock_doubt.map(|d| d.to_string()).as_deref(), Some("2027-12-05"), "{behind:?}");
+    sim.step();
+    let ahead = f.sync(&mut lib_f).unwrap();
+    assert_eq!(ahead.clock_doubt.map(|d| d.to_string()).as_deref(), Some("2026-12-05"), "{ahead:?}");
+}
+
+/// Ordinary backups raise no doubt: months of them at a first look, one
+/// a little ahead (midnight on a clock a minute fast), or one written
+/// offline and uploaded a week late.
+#[test]
+fn ordinary_backups_raise_no_clock_doubt() {
+    let sim = Sim::new(18, Faults::NONE);
+    // A folder synced about once a week: its backups go back months.
+    for weeks in 2..20 {
+        sim.put(&name(-7 * weeks), b"weekly\n");
+    }
+    sim.put(&name(1), b"a clock a minute fast, just past midnight\n");
+    sim.step();
+    let clock = ManualClock::new(NOON);
+    let mut lib = library();
+    let mut sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    assert_eq!(sync.sync(&mut lib).unwrap().clock_doubt, None);
+    sim.put(&name(-7), b"uploaded a week late\n");
+    sim.step();
+    assert_eq!(sync.sync(&mut lib).unwrap().clock_doubt, None);
+    // Weeks past any upload's delay, it is a clock.
+    sim.put(&name(-40), b"from a clock far behind\n");
+    sim.step();
+    assert!(sync.sync(&mut lib).unwrap().clock_doubt.is_some());
 }

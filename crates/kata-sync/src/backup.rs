@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Daily backups in the sync folder: one export of the library a day, for
-//! the newest 31 dates (today and the 30 before, while devices agree on the
-//! date). Days are UTC dates, so every device agrees on them. Backups are
-//! kept by count, never by one device's idea of their age, so no clock set
-//! wrong can empty the history.
+//! the newest 31 dates to appear. Days are UTC dates, so devices whose
+//! clocks are right agree on them. Which dates are newest is the order this
+//! device first saw them in, never the dates in their names, so a clock set
+//! wrong only mislabels its own backups: it can't empty the history or stop
+//! it moving. A date far from this device's own is reported as a clock that
+//! looks wrong.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 
 use flate2::Compression;
@@ -22,9 +25,70 @@ pub const KEEP_DATES: usize = 31;
 
 const DAY_MS: i64 = 86_400_000;
 
+/// A backup dated more than this many days after this device's today
+/// means a clock looks wrong (allowing for midnight falling at different
+/// moments on clocks a little apart).
+const DOUBT_AHEAD_DAYS: i64 = 2;
+
+/// A backup first seen dated more than this many days before this device's
+/// today means a clock looks wrong (allowing for a device that wrote it
+/// offline and uploaded it weeks later).
+const DOUBT_BEHIND_DAYS: i64 = 35;
+
 /// A day, as the number of days since 1 January 1970 (UTC).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Day(i64);
+
+impl fmt::Display for Day {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (y, m, d) = civil(self.0);
+        write!(f, "{y:04}-{m:02}-{d:02}")
+    }
+}
+
+/// The order this device first saw each backup date in: the higher the
+/// number, the newer. Kept in the library between sessions, so a restart
+/// never ranks backups by their names again.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Seen(HashMap<Day, u32>);
+
+impl Seen {
+    /// Record that `day` was seen `order`th, as saved in the library under
+    /// [`Self::saved`]'s key.
+    pub fn restore(&mut self, key: &str, order: u32) {
+        if let Ok(day) = key.parse() {
+            self.0.insert(Day(day), order);
+        }
+    }
+
+    /// Each date's key and order, to save in the library.
+    pub fn saved(&self) -> impl Iterator<Item = (String, u32)> + '_ {
+        self.0.iter().map(|(day, &order)| (day.0.to_string(), order))
+    }
+
+    /// Note the dates `present` in the folder: new ones after every known
+    /// one, the earliest date first; dates gone are forgotten. The new ones.
+    fn update(&mut self, present: &BTreeSet<Day>) -> Vec<Day> {
+        self.0.retain(|day, _| present.contains(day));
+        let mut next = self.0.values().max().map_or(0, |&n| n.saturating_add(1));
+        let mut new = Vec::new();
+        for &day in present {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.0.entry(day) {
+                e.insert(next);
+                next = next.saturating_add(1);
+                new.push(day);
+            }
+        }
+        new
+    }
+
+    /// The `n` dates seen last.
+    fn newest(&self, n: usize) -> BTreeSet<Day> {
+        let mut order: Vec<_> = self.0.iter().map(|(&day, &seen)| (seen, day)).collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        order.into_iter().take(n).map(|(_, day)| day).collect()
+    }
+}
 
 /// What a backup step did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -35,6 +99,8 @@ pub struct Backup {
     pub partial: bool,
     /// How many old backups it removed.
     pub removed: u32,
+    /// A backup's date that says some device's clock looks wrong.
+    pub clock_doubt: Option<Day>,
 }
 
 /// The UTC day a wall clock reading falls on.
@@ -87,14 +153,12 @@ fn backup_day(name: &str) -> Option<Day> {
 }
 
 /// Write today's backup unless one exists, then keep the backups of the
-/// newest `KEEP_DATES` dates and remove the rest. Today comes from `now_ms`,
-/// the device's clock. Today's backup is written only by a library that
-/// `holds` every event the folder claims, so the day's backup misses no
-/// device's work. A library that doesn't writes a partial one, and only
-/// when neither today nor yesterday has a backup, so a folder that never
-/// catches up still gets one every other day. Nor is one written dated
-/// before every kept backup: a clock far behind would only write it to
-/// remove it.
+/// `KEEP_DATES` dates `seen` last and remove the rest. Today comes from
+/// `now_ms`, the device's clock. Today's backup is written only by a
+/// library that `holds` every event the folder claims, so the day's backup
+/// misses no device's work. A library that doesn't writes a partial one,
+/// and only when neither today nor yesterday has a backup, so a folder that
+/// never catches up still gets one every other day.
 ///
 /// # Errors
 /// Folder or database errors.
@@ -103,15 +167,22 @@ pub fn back_up<F: Folder + ?Sized>(
     library: &Library,
     now_ms: i64,
     holds: bool,
+    seen: &mut Seen,
 ) -> Result<Backup, SyncError> {
     let today = day_of(now_ms);
     let path = backup_path(today);
     let mut done = Backup::default();
     let listed = folder.list("backups")?;
     let mut dates: BTreeSet<Day> = listed.iter().filter_map(|l| backup_day(&l.name)).collect();
+    let first_look = seen.0.is_empty();
+    let new = seen.update(&dates);
+    done.clock_doubt = dates
+        .iter()
+        .rev()
+        .find(|d| d.0 > today.0 + DOUBT_AHEAD_DAYS)
+        .copied()
+        .or_else(|| new.iter().find(|d| !first_look && d.0 < today.0 - DOUBT_BEHIND_DAYS).copied());
     let yesterday = dates.contains(&Day(today.0 - 1));
-    let too_old =
-        dates.len() >= KEEP_DATES && dates.iter().rev().nth(KEEP_DATES - 1).is_some_and(|&d| today < d);
     let there = listed.iter().any(|l| format!("backups/{}", l.name) == path);
     let path = if holds {
         (!there).then_some(path)
@@ -119,7 +190,7 @@ pub fn back_up<F: Folder + ?Sized>(
         (!yesterday && !dates.contains(&today)).then(|| partial_path(today))
     };
     let partial = !holds;
-    if let Some(path) = path.filter(|_| !too_old) {
+    if let Some(path) = path {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
         library.export(&mut gzip)?;
         let bytes = gzip.finish()?;
@@ -128,13 +199,14 @@ pub fn back_up<F: Folder + ?Sized>(
                 done.wrote = true;
                 done.partial = partial;
                 dates.insert(today);
+                seen.update(&dates);
             }
             // Another device wrote today's first.
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
     }
-    let kept: BTreeSet<Day> = dates.iter().rev().take(KEEP_DATES).copied().collect();
+    let kept = seen.newest(KEEP_DATES);
     for entry in listed {
         // One that can't be removed (a name the folder refuses, a folder
         // under a backup's name) stays; the others still go.
