@@ -211,14 +211,11 @@ fn in_layout(path: &str) -> bool {
 }
 
 /// Whether `path` is a provider's conflict copy of a file in the layout,
-/// or a copy of such a copy, whether or not the original is still there.
+/// whether or not the original is still there.
 fn is_conflict_copy(path: &str) -> bool {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let Some((stem, ext)) = name.split_once('.') else { return false };
-    let Some(mut original) = stem.strip_suffix(" 2") else { return false };
-    while let Some(shorter) = original.strip_suffix(" 2") {
-        original = shorter;
-    }
+    let Some(original) = stem.strip_suffix(" 2") else { return false };
     in_layout(&format!("{dir}/{original}.{ext}"))
         || (dir.is_empty() && in_layout(&format!("{original}.{ext}")))
 }

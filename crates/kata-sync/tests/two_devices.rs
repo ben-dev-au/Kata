@@ -1080,7 +1080,7 @@ fn an_answer_finished_later_counts_its_events() {
     let mut d = Device::new(&sim);
     let n = a.count() as u64;
     let range = Range { writer: a.lib.device(), first: 1, last: n };
-    let cover = format::cover_path(format::answer_id(d.lib.device(), &range, Some(0)));
+    let cover = format::cover_path(format::answer_id(d.lib.device(), &range, None));
     sim.fail(&cover, ErrorKind::PermissionDenied);
     let mut published = 0;
     for round in 0..20 {
@@ -1316,4 +1316,169 @@ fn a_request_for_many_events_is_answered_a_part_at_a_time() {
     }
     assert_eq!(r.count(), a.count());
     assert_eq!(covers(&sim), 2, "one answer a part");
+}
+
+/// A holder lacking the first events asked for sends everything it holds
+/// of a big request, a part at a time (found by review: it stopped after
+/// the first part, and the asker could never ask past the gap).
+#[test]
+fn a_holder_with_a_gap_sends_all_it_holds_of_a_big_request() {
+    for gap in [1..=3, 4..=6] {
+        let sim = Sim::new(70, Faults::NONE);
+        let mut a = Device::new(&sim);
+        a.add(12_000);
+        a.round();
+        sim.step();
+        let events = a.lib.events_since(&VersionVector::default()).unwrap();
+        let mut b = Device::new(&sim);
+        let held: Vec<Event> = events.iter().filter(|e| !gap.contains(&e.id.seq)).cloned().collect();
+        for chunk in held.chunks(5_000) {
+            b.lib.apply_remote(chunk).unwrap();
+        }
+        let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+        spoil(&sim, &a, &segment);
+        drop(a);
+        let mut r = Device::new(&sim);
+        for _ in 0..200 {
+            b.round();
+            r.round();
+            sim.step();
+        }
+        assert_eq!(r.count(), b.count(), "gap {gap:?}: the asker lacks events the holder holds");
+    }
+}
+
+/// A new request is answered first, however many old requests stand that
+/// a restarted holder must check again (found by review: it waited for
+/// ever behind them).
+#[test]
+fn a_new_request_is_answered_before_old_ones() {
+    let sim = Sim::new(71, Faults::NONE);
+    let mut b = Device::new(&sim);
+    b.add(12_000);
+    let (me, n) = (b.lib.device(), b.count());
+    settle(&sim, &mut [&mut b]);
+    for i in 0..30u128 {
+        sim.put(&format!("wanted/{}/{me}-2-{n}-0-{START_MS}.json", uuid::Uuid::from_u128(i + 1)), b"{}");
+    }
+    sim.step();
+    for _ in 0..100 {
+        b.round();
+        sim.step();
+    }
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &b, &segment);
+    let mut r = Device::new(&sim);
+    for round in 0..60 {
+        if round % 20 == 0 {
+            b.restart(&sim);
+        }
+        b.round();
+        r.round();
+        sim.step();
+    }
+    assert_eq!(r.count(), n, "the new asker was never answered");
+}
+
+/// A cover from a newer Kata never stops a request whose cause is gone
+/// from being removed (found by review: it stood for good).
+#[test]
+fn a_newer_cover_never_keeps_a_request_standing() {
+    let sim = Sim::new(72, Faults::NONE);
+    let mut d = Device::new(&sim);
+    d.add(1);
+    d.round();
+    let id = uuid::Uuid::new_v4();
+    let range = Range { writer: DeviceId::random(), first: 1, last: 1 };
+    let cover = format::Cover { id, ranges: vec![range], len: 100 };
+    let text = String::from_utf8(format::encode_cover(&cover))
+        .unwrap()
+        .replace("\"kata_sync\":1", "\"kata_sync\":2");
+    sim.put(&format::archive_path(id), &[b'x'; 100]);
+    sim.put(&format::cover_path(id), text.as_bytes());
+    let junk = format!("log/{}/1000-2000-{}.jsonl", DeviceId::random(), 1001 * 40);
+    sim.put(&junk, &vec![b'x'; 1001 * 40]);
+    sim.step();
+    for _ in 0..30 {
+        d.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim).len(), 1, "no request for the junk");
+    d.sync.folder().remove(&junk).unwrap();
+    for _ in 0..10 {
+        d.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim), Vec::<String>::new());
+}
+
+/// A holder finding another archive under its answer's name, not the one
+/// it would write, never gives it a cover (found by review: a cover with
+/// the wrong length made the answer unusable for good).
+#[test]
+fn an_archive_already_under_an_answer_s_name_gets_no_cover_unless_it_matches() {
+    let sim = Sim::new(73, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(2);
+    settle(&sim, &mut [&mut a]);
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    let mut r = Device::new(&sim);
+    let range = Range { writer: a.lib.device(), first: 1, last: a.count() as u64 };
+    let id = format::answer_id(r.lib.device(), &range, None);
+    sim.put(&format::archive_path(id), b"not this answer");
+    sim.step();
+    for _ in 0..10 {
+        a.round();
+        r.round();
+        sim.step();
+    }
+    assert!(!sim.paths().contains(&format::cover_path(id)), "a cover for another archive");
+}
+
+/// Spoil every segment of 25,001 events from `a`, which `b` holds too,
+/// and have a new device ask for them, answered by `a` (their writer) or by
+/// `b`. Return the minutes the asker took, and check the answers cost one
+/// archive for each part of 10,000 events a segment's request reaches into.
+fn big_request(seed: u64, writer_answers: bool) -> usize {
+    let sim = Sim::new(seed, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(25_000);
+    let mut b = Device::new(&sim);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let mut parts = 0;
+    for segment in sim.paths().into_iter().filter(|p| p.starts_with("log/")) {
+        let (dir, file) = segment.trim_start_matches("log/").split_once('/').unwrap();
+        let (range, _) = format::parse_segment_name(dir, file).unwrap();
+        parts += (range.last - 1) / 10_000 - (range.first - 1) / 10_000 + 1;
+        spoil(&sim, &a, &segment);
+    }
+    let mut holder = if writer_answers { a } else { b };
+    let mut r = Device::new(&sim);
+    let mut rounds = 0;
+    while r.count() < holder.count() {
+        assert!(rounds < 60, "the asker holds {} of {} after {rounds} minutes", r.count(), holder.count());
+        holder.round();
+        r.round();
+        sim.step();
+        rounds += 1;
+    }
+    settle(&sim, &mut [&mut holder, &mut r]);
+    assert_eq!(covers(&sim) as u64, parts);
+    rounds
+}
+
+/// A request for many events from a holder that isn't their writer waits
+/// for the writer once, not once a part (found by review).
+#[test]
+fn a_big_request_waits_for_the_writer_once() {
+    let minutes = big_request(74, false);
+    assert!(minutes < 35, "{minutes} minutes");
+}
+
+/// The writer answering a request for many events sends each part once,
+/// though its asker asks again for the rest after each.
+#[test]
+fn a_big_request_from_the_writer_costs_one_answer_a_part() {
+    big_request(75, true);
 }

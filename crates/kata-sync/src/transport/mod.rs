@@ -107,6 +107,12 @@ struct Memory {
     /// Other devices' requests answered, by path, with their answers'
     /// archives. Answered again if any of those stops standing.
     answered: HashMap<String, Vec<uuid::Uuid>>,
+    /// Other devices' requests answered part of the way, by path: the first
+    /// event of the next part, and the archives so far.
+    parts: HashMap<String, (u64, Vec<uuid::Uuid>)>,
+    /// Answer ids taken by an archive that isn't the answer, so it isn't
+    /// read again every round.
+    foreign: HashSet<uuid::Uuid>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
 }
@@ -284,7 +290,7 @@ impl<F: Folder> FolderTransport<F> {
     /// segments of consecutive events of one writer. Every file listed
     /// counts as holding its events: a device that can't use one asks.
     fn push(
-        &self,
+        &mut self,
         library: &Library,
         survey: &Survey,
         coverage: &Coverage,
@@ -309,7 +315,7 @@ impl<F: Folder> FolderTransport<F> {
     /// is taken by anything but this very segment (a damaged copy, or a
     /// look-alike name on a file system that ignores case), write the
     /// events as an archive instead, under a fresh name.
-    fn publish(&self, run: &[Event], report: &mut SyncReport) -> Result<(), SyncError> {
+    fn publish(&mut self, run: &[Event], report: &mut SyncReport) -> Result<(), SyncError> {
         let (Some(first), Some(last)) = (run.first(), run.last()) else { return Ok(()) };
         let range = Range { writer: first.id.device, first: first.id.seq, last: last.id.seq };
         let bytes = format::encode_segment(&range, run);

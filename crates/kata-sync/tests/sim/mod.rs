@@ -143,7 +143,9 @@ impl State {
                 }
                 let file = self.arriving(&d.path, Arc::clone(&bytes));
                 self.devices[d.to].insert(d.path.clone(), file);
-                if self.chance(self.faults.conflict_copy) {
+                // Providers copy a file both sides changed, not their own
+                // copies of one.
+                if !is_conflict_name(&d.path) && self.chance(self.faults.conflict_copy) {
                     let copy = conflict_name(&d.path);
                     self.cloud.insert(copy.clone(), Arc::clone(&bytes));
                     let file = self.arriving(&copy, Arc::clone(&bytes));
@@ -160,6 +162,12 @@ pub fn conflict_name(path: &str) -> String {
     let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
     let (stem, ext) = name.split_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
     if dir.is_empty() { format!("{stem} 2{ext}") } else { format!("{dir}/{stem} 2{ext}") }
+}
+
+/// Whether `path` is named as a provider's conflict copy.
+fn is_conflict_name(path: &str) -> bool {
+    let name = path.rsplit_once('/').map_or(path, |(_, n)| n);
+    name.split_once('.').map_or(name, |(stem, _)| stem).ends_with(" 2")
 }
 
 /// The shared folder. Clone it freely; every clone is the same folder.
