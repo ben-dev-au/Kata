@@ -136,8 +136,8 @@ fn a_device_behind_leaves_the_day_s_backup() {
     assert!(back_up(&a, &lib, NOON, true).unwrap().wrote);
 }
 
-/// ...but writes it when yesterday's is missing too, so a folder that
-/// never catches up (a gone device's events lost) still gets backups.
+/// ...but writes a partial one when yesterday's is missing too, so a folder
+/// that never catches up (a gone device's events lost) still gets backups.
 #[test]
 fn a_device_behind_still_backs_up_every_other_day() {
     let sim = Sim::new(10, Faults::NONE);
@@ -272,9 +272,9 @@ fn a_skipped_day_never_lets_a_device_behind_write_the_full_backup() {
     clock.advance(2 * DAY);
     let mut b = Library::open_in_memory(Box::new(ManualClock::new(NOON))).unwrap();
     let mut sync_b = FolderTransport::new(sim.device(), Box::new(clock.clone()));
-    sync_b.sync(&mut b).unwrap();
+    assert!(!sync_b.sync(&mut b).unwrap().backed_up, "a partial backup reported as the day's");
     sim.step();
-    sync_a.sync(&mut a).unwrap();
+    assert!(sync_a.sync(&mut a).unwrap().backed_up);
     let held = a.events_since(&VersionVector::default()).unwrap().len();
     assert_eq!(restores(&sim, &name(2)), held, "the day's backup misses events the folder held");
     let partial = name(2).replace(".jsonl", " partial.jsonl");
@@ -298,4 +298,18 @@ fn a_writer_folder_that_can_t_be_listed_leaves_the_backup() {
     let mut b = Library::open_in_memory(Box::new(ManualClock::new(NOON))).unwrap();
     let mut sync_b = FolderTransport::new(sim.device(), Box::new(clock.clone()));
     assert!(!sync_b.sync(&mut b).unwrap().backed_up, "a round that missed a writer wrote the backup");
+}
+
+/// A partial backup counts as a copy of its date's: it expires with it
+/// (found by review: nothing failed with partials never expiring).
+#[test]
+fn a_partial_backup_expires_with_its_date() {
+    let sim = Sim::new(14, Faults::NONE);
+    month_of_backups(&sim);
+    let old = name(-31).replace(".jsonl", " partial.jsonl");
+    sim.put(&old, b"old\n");
+    let a = sim.device();
+    let done = back_up(&a, &library(), NOON, true).unwrap();
+    assert_eq!(done.removed, 1);
+    assert!(!a.has(&old));
 }

@@ -1785,4 +1785,10 @@ fn requests_are_made_a_bounded_number_a_round() {
     let (most, standing) = rounds(&mut d, 10);
     assert!(most <= 64, "{most} requests asked again in one round");
     assert_eq!(standing, 300, "a request was lost");
+    // Every one held back by the cap is asked again in a later round.
+    let first_asks = requests(&sim)
+        .iter()
+        .filter(|p| p.rsplit('/').next().and_then(format::parse_wanted_name).is_some_and(|w| w.attempt == 0))
+        .count();
+    assert_eq!(first_asks, 0, "requests never asked again");
 }
