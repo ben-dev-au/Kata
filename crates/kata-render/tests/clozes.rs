@@ -138,6 +138,39 @@ fn raw_html_in_a_broken_hint_stays() {
     }
 }
 
+/// Maths after a `::` is never dropped: Kata's own maths markup is not the
+/// card's raw HTML (found by review: `$y$` in a hint was deleted).
+#[test]
+fn maths_in_a_hint_is_kept() {
+    for text in ["{{c1::a::$y$ z}}", "{{c1::a::z $y$}}", "{{c1::a::*$y$* z}}", "{{c1::a::$$y$$}}"] {
+        let html = render(text);
+        assert!(html.contains("kata-math"), "{text}: {html}");
+    }
+}
+
+/// Nothing is dropped from a `::` the finishing pass won't take as a hint:
+/// one inside the card's own `<code>`, or whose cloze opens where it can't
+/// be seen (found by review: the tags went, and the hint failed anyway).
+#[test]
+fn tags_after_a_hidden_or_literal_hint_stay() {
+    for text in [
+        "<code>{{c1::a::<b>x</b> y}}</code>",
+        "q <pre>{{c1::a::<b>x</b> y}}</pre>",
+        "![{{c1::a](u)::<b>x</b>}}",
+    ] {
+        let html = render(text);
+        assert!(html.contains("<b>x</b>"), "{text}: {html}");
+    }
+}
+
+/// What a script or style in a hint holds is no text of the card's, so it
+/// goes with its tags (found by review: the hint read `alert(1)`).
+#[test]
+fn script_in_a_hint_goes_whole() {
+    let html = render("{{c1::a::<script>alert(1)</script>b <style>p{}</style>c}}");
+    assert!(html.contains(r#"data-hint="b c""#), "{html}");
+}
+
 /// Formatting after a `::` that can't stand as a hint keeps its look, as
 /// the `::` stays (found while dropping tags from hints: it was flattened).
 #[test]

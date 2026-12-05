@@ -113,9 +113,10 @@ fn finish<'a>(
     math::mark(root);
     link_www_after_markers(arena, root, options, source);
     end_autolinks_at_markers(arena, root);
-    flatten_hints(root);
+    let own: HashSet<*const AstNode<'_>> = written.iter().map(|node| std::ptr::from_ref(*node)).collect();
+    flatten_hints(root, &own);
     clean_addresses(root);
-    let has_raw_html = shows_raw_html(root, &written);
+    let has_raw_html = shows_raw_html(root, &own);
     if raw == Raw::Text {
         for node in written {
             show_as_text(node);
@@ -280,89 +281,181 @@ fn is_bare_address(url: &str, shown: &str) -> bool {
 
 /// A hint is plain text, so formatting, code and links in one become their
 /// text (`{{c1::a::*hint*}}`, `{{c1::a::see www.b.org}}`), and raw HTML in
-/// one is dropped, keeping its text (`{{c1::a::<b>hint</b>}}`), instead of
-/// breaking the hint. The hint runs from its marker to the next cloze
-/// marker, across soft line breaks, within a block. Nothing changes in a
-/// hint that can't stand: one whose end lies in formatting holding a marker,
-/// or past anything else that writes a tag, so it keeps its `::`.
-fn flatten_hints<'a>(root: &'a AstNode<'a>) {
-    let marked = holding_markers(root);
-    let mut hint = Hint::default();
-    let mut flatten: Vec<&'a AstNode<'a>> = Vec::new();
-    let mut drop: Vec<&'a AstNode<'a>> = Vec::new();
-    // The formatting being flattened, until the walk leaves it. One walk,
-    // so linear however deep formatting nests.
-    let mut open: Option<&'a AstNode<'a>> = None;
+/// one is dropped, keeping its text (`{{c1::a::<b>hint</b>}}`) but not what
+/// a script or style holds, instead of breaking the hint. The hint runs from
+/// its marker to the next cloze marker, across soft line breaks, within a
+/// block. Nothing changes in a hint the finishing pass won't take: one whose
+/// cloze opened where it doesn't show, one inside the card's own `<code>` or
+/// `<pre>`, or one whose end lies in formatting holding a marker or past
+/// anything else that writes a tag (Kata's maths too), so it keeps its `::`.
+/// `own` is the card's own raw HTML: Kata's markup is never dropped.
+fn flatten_hints<'a>(root: &'a AstNode<'a>, own: &HashSet<*const AstNode<'a>>) {
+    let mut walk = HintWalk { marked: holding_markers(root, own), own: Some(own), ..HintWalk::default() };
     for edge in root.traverse() {
-        let node = match edge {
-            NodeEdge::Start(node) => node,
-            NodeEdge::End(node) => {
-                if open.is_some_and(|o| o.same_node(node)) {
-                    open = None;
-                }
-                continue;
-            }
-        };
+        match edge {
+            NodeEdge::Start(node) => walk.enter(node),
+            NodeEdge::End(node) => walk.leave(node),
+        }
+    }
+    walk.apply();
+}
+
+/// One walk of a field for `flatten_hints`: where it is, the hint it is in,
+/// and the changes hints that stood call for.
+#[derive(Default)]
+struct HintWalk<'a, 'o> {
+    marked: HashSet<*const AstNode<'a>>,
+    own: Option<&'o HashSet<*const AstNode<'a>>>,
+    hint: Hint<'a>,
+    flatten: Vec<&'a AstNode<'a>>,
+    drop: Vec<&'a AstNode<'a>>,
+    /// The formatting being flattened, until the walk leaves it. One walk,
+    /// so linear however deep formatting nests.
+    open: Option<&'a AstNode<'a>>,
+    /// Inside how many images.
+    in_image: usize,
+    /// Inside how many of the card's own `<code>` or `<pre>` in this block.
+    literal: usize,
+    /// Whether the last cloze marker seen opened a cloze in text that shows.
+    opened: bool,
+}
+
+impl<'a> HintWalk<'a, '_> {
+    fn leave(&mut self, node: &'a AstNode<'a>) {
+        if matches!(node.data().value, NodeValue::Image(_)) {
+            self.in_image = self.in_image.saturating_sub(1);
+        }
+        if self.open.is_some_and(|o| o.same_node(node)) {
+            self.open = None;
+        }
+    }
+
+    fn enter(&mut self, node: &'a AstNode<'a>) {
         let value = &node.data().value;
         if value.block() {
-            hint = Hint::default();
-            continue;
+            self.hint = Hint::default();
+            (self.literal, self.opened) = (0, false);
+            return;
         }
-        if open.is_some() {
-            continue;
+        if matches!(value, NodeValue::Image(_)) {
+            self.in_image += 1;
         }
-        let in_hint_text = hint.parent.is_some_and(|p| node.parent().is_some_and(|n| n.same_node(p)));
-        let unmarked = || !marked.contains(&std::ptr::from_ref(node));
+        let is_own = self.own.is_some_and(|own| own.contains(&std::ptr::from_ref(node)));
+        let tag = match value {
+            NodeValue::HtmlInline(html) if is_own => tag_name(html),
+            _ => None,
+        };
+        if let Some((closes, name)) = tag
+            && ["code", "pre"].iter().any(|t| name.eq_ignore_ascii_case(t))
+        {
+            self.literal = if closes { self.literal.saturating_sub(1) } else { self.literal + 1 };
+        }
+        if self.open.is_some() {
+            return;
+        }
+        let in_hint_text = self.hint.parent.is_some_and(|p| node.parent().is_some_and(|n| n.same_node(p)));
+        if self.hint.parent.is_some() && !self.take_into_hint(node, in_hint_text, is_own, tag) {
+            return;
+        }
+        if let Some(text) = inline_text(value) {
+            let shows = matches!(value, NodeValue::Text(_)) && self.in_image == 0;
+            self.markers(node, text, shows, in_hint_text);
+        }
+    }
+
+    /// Note what `node`, met in a hint, would change if the hint stands.
+    /// `false` when nothing in it needs reading for markers.
+    fn take_into_hint(
+        &mut self,
+        node: &'a AstNode<'a>,
+        in_hint_text: bool,
+        is_own: bool,
+        tag: Option<(bool, &str)>,
+    ) -> bool {
+        let value = &node.data().value;
+        let hint = &mut self.hint;
+        let holds_marker = inline_text(value).is_some_and(|t| cloze::next_marker(t).is_some());
         match value {
-            _ if hint.parent.is_none() => {}
-            v if in_hint_text && is_formatting(v) && unmarked() => {
-                hint.pending.push((node, Change::Flatten));
-                open = Some(node);
-                continue;
-            }
-            NodeValue::HtmlInline(html) if in_hint_text && cloze::next_marker(html).is_none() => {
+            _ if hint.hidden.is_some() && in_hint_text => {
+                // What a script or style holds goes with it.
                 hint.pending.push((node, Change::Drop));
-                continue;
+                if tag.is_some_and(|(closes, name)| {
+                    closes && hint.hidden.is_some_and(|h| h.eq_ignore_ascii_case(name))
+                }) {
+                    hint.hidden = None;
+                }
+                hint.stands &= !holds_marker;
+                holds_marker
             }
-            NodeValue::Text(_) | NodeValue::SoftBreak if in_hint_text => {}
+            v if in_hint_text && is_formatting(v) && !self.marked.contains(&std::ptr::from_ref(node)) => {
+                hint.pending.push((node, Change::Flatten));
+                self.open = Some(node);
+                false
+            }
+            NodeValue::HtmlInline(_) if in_hint_text && is_own && !holds_marker => {
+                hint.pending.push((node, Change::Drop));
+                if let Some((false, name)) = tag {
+                    hint.hidden = HIDDEN.iter().copied().find(|h| name.eq_ignore_ascii_case(h));
+                }
+                false
+            }
+            NodeValue::Text(_) | NodeValue::SoftBreak if in_hint_text => true,
             // Anything else writes a tag, or holds a marker in one.
-            _ => hint.stands = false,
+            _ => {
+                hint.stands = false;
+                true
+            }
         }
-        let Some(t) = inline_text(value) else { continue };
-        let is_text = matches!(value, NodeValue::Text(_));
-        let mut rest = t;
+    }
+
+    /// Follow the cloze markers in `text`, in `node`: a hint ends at each,
+    /// its changes kept only if it closes in its own text, and one begins
+    /// at a hint marker the finishing pass will take.
+    fn markers(&mut self, node: &'a AstNode<'a>, text: &str, shows: bool, in_hint_text: bool) {
+        let mut rest = text;
         while let Some((_, marker, after)) = cloze::next_marker(rest) {
             rest = after;
-            // The hint ends here: changed only if it closes in its own text.
+            let hint = std::mem::take(&mut self.hint);
             if hint.parent.is_some()
                 && hint.stands
-                && is_text
+                && hint.hidden.is_none()
+                && shows
                 && in_hint_text
                 && matches!(marker, cloze::Marker::Close(_))
             {
-                for (n, change) in hint.pending.drain(..) {
+                for (n, change) in hint.pending {
                     match change {
-                        Change::Flatten => flatten.push(n),
-                        Change::Drop => drop.push(n),
+                        Change::Flatten => self.flatten.push(n),
+                        Change::Drop => self.drop.push(n),
                     }
                 }
             }
-            hint = Hint::default();
-            if marker == cloze::Marker::Hint && is_text {
-                hint.parent = node.parent();
+            match marker {
+                cloze::Marker::Open(_) => self.opened = shows,
+                // Only a cloze opened where it shows, in prose, has a hint
+                // the finishing pass takes.
+                cloze::Marker::Hint if self.opened && shows && self.literal == 0 => {
+                    self.hint.parent = node.parent();
+                }
+                _ => self.opened = false,
             }
         }
     }
-    for node in flatten {
-        let text: String =
-            node.descendants().filter_map(|n| plain_text(&n.data().value).map(str::to_owned)).collect();
-        while let Some(child) = node.first_child() {
-            child.detach();
+
+    /// Make the changes: flattened formatting becomes its text, and dropped
+    /// HTML leaves the tree.
+    fn apply(self) {
+        for node in self.flatten {
+            let text: String =
+                node.descendants().filter_map(|n| plain_text(&n.data().value).map(str::to_owned)).collect();
+            while let Some(child) = node.first_child() {
+                child.detach();
+            }
+            node.data_mut().value = NodeValue::Text(Cow::Owned(text));
         }
-        node.data_mut().value = NodeValue::Text(Cow::Owned(text));
-    }
-    for node in drop {
-        node.detach();
+        for node in self.drop {
+            node.detach();
+        }
     }
 }
 
@@ -371,13 +464,26 @@ fn flatten_hints<'a>(root: &'a AstNode<'a>) {
 struct Hint<'a> {
     parent: Option<&'a AstNode<'a>>,
     stands: bool,
+    /// The script or style the walk is inside, whose content goes too.
+    hidden: Option<&'static str>,
     pending: Vec<(&'a AstNode<'a>, Change)>,
 }
 
 impl Default for Hint<'_> {
     fn default() -> Self {
-        Self { parent: None, stands: true, pending: Vec::new() }
+        Self { parent: None, stands: true, hidden: None, pending: Vec::new() }
     }
+}
+
+/// Elements whose content is no text of the card's: dropped with their tags.
+const HIDDEN: [&str; 4] = ["script", "style", "textarea", "title"];
+
+/// The element an inline HTML tag opens or closes, and whether it closes.
+fn tag_name(html: &str) -> Option<(bool, &str)> {
+    let rest = html.strip_prefix('<')?;
+    let (closes, rest) = rest.strip_prefix('/').map_or((false, rest), |r| (true, r));
+    let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+    (end > 0).then(|| (closes, &rest[..end]))
 }
 
 /// What a hint does to a node in it.
@@ -399,8 +505,12 @@ fn plain_text(value: &NodeValue) -> Option<&str> {
 }
 
 /// Find, in one walk, the formatting nodes holding a cloze marker in their
-/// text or below: the only nodes `flatten_hints` asks about.
-fn holding_markers<'a>(root: &'a AstNode<'a>) -> HashSet<*const AstNode<'a>> {
+/// text or below, or Kata's own markup (any inline HTML not in `own`, the
+/// card's): the only nodes `flatten_hints` asks about.
+fn holding_markers<'a>(
+    root: &'a AstNode<'a>,
+    own: &HashSet<*const AstNode<'a>>,
+) -> HashSet<*const AstNode<'a>> {
     let mut marked = HashSet::new();
     // For each node the walk is inside, whether a marker was found below it.
     let mut below: Vec<bool> = Vec::new();
@@ -408,8 +518,13 @@ fn holding_markers<'a>(root: &'a AstNode<'a>) -> HashSet<*const AstNode<'a>> {
         match edge {
             NodeEdge::Start(_) => below.push(false),
             NodeEdge::End(node) => {
+                let value = &node.data().value;
+                // Kata's own markup (maths) counts too: flattening would lose it.
+                let kata_markup =
+                    matches!(value, NodeValue::HtmlInline(_)) && !own.contains(&std::ptr::from_ref(node));
                 let holds = below.pop().unwrap_or(false)
-                    || inline_text(&node.data().value).is_some_and(|t| cloze::next_marker(t).is_some());
+                    || kata_markup
+                    || inline_text(value).is_some_and(|t| cloze::next_marker(t).is_some());
                 if holds {
                     if is_formatting(&node.data().value) {
                         marked.insert(std::ptr::from_ref(node));
@@ -428,11 +543,10 @@ fn holding_markers<'a>(root: &'a AstNode<'a>) -> HashSet<*const AstNode<'a>> {
 /// image's alt text, which is written as text either way, so that
 /// `Raw::Text` would render the field differently. Walk once, so the cost
 /// stays linear however deep images nest.
-fn shows_raw_html<'a>(root: &'a AstNode<'a>, written: &[&'a AstNode<'a>]) -> bool {
+fn shows_raw_html<'a>(root: &'a AstNode<'a>, written: &HashSet<*const AstNode<'a>>) -> bool {
     if written.is_empty() {
         return false;
     }
-    let written: HashSet<*const AstNode<'a>> = written.iter().map(|node| std::ptr::from_ref(*node)).collect();
     let mut in_image = 0_usize;
     for edge in root.traverse() {
         match edge {
