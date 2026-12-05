@@ -3,6 +3,7 @@
 
 use comrak::options::Plugins;
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{AstNode, LineColumn, NodeValue};
@@ -52,8 +53,8 @@ const MAX_QUOTE_DEPTH: usize = 100;
 /// A field's Markdown as HTML.
 pub(crate) struct Written {
     pub html: String,
-    /// Whether the field holds raw HTML of its own, so that `Raw::Text`
-    /// would render it differently.
+    /// Whether the field holds raw HTML that is written as HTML, so that
+    /// `Raw::Text` would render it differently.
     pub has_raw_html: bool,
 }
 
@@ -114,12 +115,7 @@ fn finish<'a>(
     end_autolinks_at_markers(arena, root);
     flatten_hints(root);
     clean_addresses(root);
-    // Raw HTML still in the tree, and not in an image's alt text, which is
-    // written as text either way.
-    let has_raw_html = written.iter().any(|node| {
-        node.ancestors().last().is_some_and(|top| top.same_node(root))
-            && !node.ancestors().any(|a| matches!(a.data().value, NodeValue::Image(_)))
-    });
+    let has_raw_html = shows_raw_html(root, &written);
     if raw == Raw::Text {
         for node in written {
             show_as_text(node);
@@ -288,23 +284,30 @@ fn is_bare_address(url: &str, shown: &str) -> bool {
 /// marker, across line breaks, within a block. Formatting holding a marker
 /// runs past the hint's end, so it stays, and so does the `::`.
 fn flatten_hints<'a>(root: &'a AstNode<'a>) {
+    let marked = holding_markers(root);
     let mut in_hint = false;
     let mut flatten: Vec<&'a AstNode<'a>> = Vec::new();
-    for node in root.descendants() {
+    // The formatting being flattened, until the walk leaves it. One walk,
+    // so linear however deep formatting nests.
+    let mut open: Option<&'a AstNode<'a>> = None;
+    for edge in root.traverse() {
+        let node = match edge {
+            NodeEdge::Start(node) => node,
+            NodeEdge::End(node) => {
+                if open.is_some_and(|o| o.same_node(node)) {
+                    open = None;
+                }
+                continue;
+            }
+        };
         let value = &node.data().value;
         if value.block() {
             in_hint = false;
             continue;
         }
-        let inside = |outer: &&'a AstNode<'a>| node.ancestors().any(|a| a.same_node(outer));
-        if in_hint
-            && is_formatting(value)
-            && !flatten.last().is_some_and(inside)
-            && node
-                .descendants()
-                .all(|n| inline_text(&n.data().value).is_none_or(|t| cloze::next_marker(t).is_none()))
-        {
+        if in_hint && is_formatting(value) && open.is_none() && !marked.contains(&std::ptr::from_ref(node)) {
             flatten.push(node);
+            open = Some(node);
         } else if let Some(t) = inline_text(value) {
             // Markers in formatting left as it is still end the hint.
             let mut rest = t;
@@ -322,6 +325,55 @@ fn flatten_hints<'a>(root: &'a AstNode<'a>) {
         }
         node.data_mut().value = NodeValue::Text(Cow::Owned(text));
     }
+}
+
+/// The nodes holding a cloze marker in their own text or below, found in
+/// one walk.
+fn holding_markers<'a>(root: &'a AstNode<'a>) -> HashSet<*const AstNode<'a>> {
+    let mut marked = HashSet::new();
+    // For each node the walk is inside, whether a marker was found below it.
+    let mut below: Vec<bool> = Vec::new();
+    for edge in root.traverse() {
+        match edge {
+            NodeEdge::Start(_) => below.push(false),
+            NodeEdge::End(node) => {
+                let holds = below.pop().unwrap_or(false)
+                    || inline_text(&node.data().value).is_some_and(|t| cloze::next_marker(t).is_some());
+                if holds {
+                    marked.insert(std::ptr::from_ref(node));
+                    if let Some(parent) = below.last_mut() {
+                        *parent = true;
+                    }
+                }
+            }
+        }
+    }
+    marked
+}
+
+/// Whether any of `written` is still in the tree and outside an image's alt
+/// text, which is written as text either way, so that `Raw::Text` would
+/// render the field differently. One walk, so linear however deep images
+/// nest.
+fn shows_raw_html<'a>(root: &'a AstNode<'a>, written: &[&'a AstNode<'a>]) -> bool {
+    if written.is_empty() {
+        return false;
+    }
+    let written: HashSet<*const AstNode<'a>> = written.iter().map(|node| std::ptr::from_ref(*node)).collect();
+    let mut in_image = 0_usize;
+    for edge in root.traverse() {
+        match edge {
+            NodeEdge::Start(node) if matches!(node.data().value, NodeValue::Image(_)) => in_image += 1,
+            NodeEdge::Start(node) => {
+                if in_image == 0 && written.contains(&std::ptr::from_ref(node)) {
+                    return true;
+                }
+            }
+            NodeEdge::End(node) if matches!(node.data().value, NodeValue::Image(_)) => in_image -= 1,
+            NodeEdge::End(_) => {}
+        }
+    }
+    false
 }
 
 /// Whether an inline node formats its text, or is code or a link: what a

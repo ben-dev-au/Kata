@@ -347,10 +347,11 @@ impl Watch {
     /// Charge a tag that let go of many of the `held` elements, `left` of
     /// them still held after it (an end tag, or an `<a>` or `<nobr>` start
     /// tag letting go of an open one): the parser takes each out of its open
-    /// elements one by one, moving every element above it down. A tag closing its own formatting lets go of
-    /// one or two, at no charge; one closing out of order over a deep stack
-    /// can let go of thousands, the square of them in moves, all in one tag,
-    /// where no check between chunks can stop it.
+    /// elements one by one, moving every element above it down. A tag
+    /// closing its own formatting lets go of one or two, at no charge; one
+    /// closing out of order over a deep stack can let go of thousands, the
+    /// square of them in moves, all in one tag, where no check between
+    /// chunks can stop it.
     fn charge_shifts(&self, held: usize, left: usize) {
         let gone = held.saturating_sub(left).saturating_sub(2);
         self.cost.step(gone.saturating_mul(held) / MOVES_PER_STEP);
@@ -766,6 +767,20 @@ mod tests {
         let count = Count(Cell::new(0));
         tokenizer.sink.builder.trace_handles(&count);
         count.0.get()
+    }
+
+    /// An `<a>` start tag counts what the parser holds before it, a walk no
+    /// search pays for, so it is charged on top of its search (found by
+    /// review: untested).
+    #[test]
+    fn an_adopting_start_tag_pays_for_its_count() {
+        let cost = Rc::new(Cost::default());
+        let tokenizer = tokenizer(&cost);
+        let held = feed(&tokenizer, &"<span>".repeat(5_000));
+        let before = cost.steps.get();
+        feed(&tokenizer, "<a>");
+        let charged = usize::try_from(cost.steps.get() - before).unwrap();
+        assert!(charged >= 2 * held, "charged {charged} for {held} held");
     }
 
     /// An end tag whose moves could cost the whole budget by themselves is

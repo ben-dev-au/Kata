@@ -107,6 +107,20 @@ fn deep_raw_html_does_not_overflow() {
     timed(&format!("{}x{}", "<div>".repeat(10_000), "</div>".repeat(10_000)));
 }
 
+/// Images nested in alt text, each holding raw HTML, render in linear time
+/// (found by review: 2 s for 252 KB, walking up from each).
+#[test]
+fn nested_images_holding_html_render_quickly() {
+    timed(&format!("{}x{}", "![<b>".repeat(28_000), "](u)".repeat(28_000)));
+}
+
+/// Links nested in images in a cloze's hint render in linear time (found by
+/// review: 2 s for 364 KB, walking up from each).
+#[test]
+fn nested_formatting_in_a_hint_renders_quickly() {
+    timed(&format!("{{{{c1::a::{}x{}}}}}", "![[y](v) ".repeat(28_000), "](u)".repeat(28_000)));
+}
+
 #[test]
 fn one_megabyte_renders() {
     let block = "## Heading\n\nSome **bold** and *italic* text with `code`, a [link](https://example.com) and {{c1::a cloze}}.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n";

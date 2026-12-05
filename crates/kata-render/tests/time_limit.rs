@@ -90,9 +90,10 @@ fn markdown_alone_past_the_limit_is_kept() {
     assert_eq!((timed.fallback, timed.timed_out), (Fallback::None, false));
 }
 
-/// Raw HTML that renders as text either way (in an image's alt text, or a
-/// cloze's hint) loses nothing either (found by review: reported as shown
-/// as text, so stored as timed out).
+/// Raw HTML that renders as text either way (in an image's alt text, or in
+/// formatting in a cloze's hint, which is flattened to text) loses nothing
+/// either (found by review: reported as shown as text, so stored as timed
+/// out).
 #[test]
 fn html_shown_as_text_anyway_loses_nothing() {
     let filler = "Some ordinary words of a card, long enough to be probed. ".repeat(40);
