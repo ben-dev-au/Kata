@@ -108,6 +108,52 @@ fn formatting_past_a_hint_s_end_stays() {
     assert!(!html.contains("data-hint"), "{html}");
 }
 
+/// Raw HTML in a hint is dropped and its text kept, as formatting is, so
+/// the hint stays a hint (owner decision 16: the tag split the hint off, and
+/// the whole of it became the answer).
+#[test]
+fn raw_html_in_a_hint_becomes_its_text() {
+    for (text, answer, hint) in [
+        ("{{c1::Paris::<b>capital</b> of France}}", "Paris", "capital of France"),
+        ("{{c1::a::<span class=\"x\">b</span> c}}", "a", "b c"),
+        ("{{c1::a::b<!-- note --> c}}", "a", "b c"),
+        ("{{c1::a::*<b>bold</b>* d}}", "a", "bold d"),
+    ] {
+        let html = render(text);
+        assert!(html.contains(&format!(r#"data-hint="{hint}""#)), "{text}: {html}");
+        let (inside, _) = cloze_text(&html, 1);
+        assert_eq!(inside, answer, "{text}: {html}");
+    }
+}
+
+/// Raw HTML after a `::` that can't stand as a hint (a tag of the card's
+/// own, formatting or a hard line break comes before the cloze's end) is
+/// kept, as the `::` is.
+#[test]
+fn raw_html_in_a_broken_hint_stays() {
+    for text in ["{{c1::a::<b>x</b> *y}} z*", "*{{c1::a::b* <i>c</i>}}", "{{c1::a::<b>x</b>\\\ny}}"] {
+        let html = render(text);
+        assert!(!html.contains("data-hint"), "{text}: {html}");
+        assert!(html.contains("<b>x</b>") || html.contains("<i>c</i>"), "{text}: {html}");
+    }
+}
+
+/// Formatting after a `::` that can't stand as a hint keeps its look, as
+/// the `::` stays (found while dropping tags from hints: it was flattened).
+#[test]
+fn formatting_in_a_broken_hint_stays() {
+    let html = render("*{{c1::a::b* **c**}}");
+    assert!(!html.contains("data-hint") && html.contains("<strong>c</strong>"), "{html}");
+}
+
+/// Raw HTML in the answer is kept.
+#[test]
+fn raw_html_in_an_answer_stays() {
+    let html = render("{{c1::<b>Paris</b>::capital}}");
+    assert!(html.contains("<b>Paris</b>"), "{html}");
+    assert!(html.contains(r#"data-hint="capital""#), "{html}");
+}
+
 /// Formatting after a hint's cloze is untouched.
 #[test]
 fn formatting_after_a_hint_is_untouched() {

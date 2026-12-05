@@ -279,14 +279,17 @@ fn is_bare_address(url: &str, shown: &str) -> bool {
 }
 
 /// A hint is plain text, so formatting, code and links in one become their
-/// text (`{{c1::a::*hint*}}`, `{{c1::a::see www.b.org}}`) instead of
+/// text (`{{c1::a::*hint*}}`, `{{c1::a::see www.b.org}}`), and raw HTML in
+/// one is dropped, keeping its text (`{{c1::a::<b>hint</b>}}`), instead of
 /// breaking the hint. The hint runs from its marker to the next cloze
-/// marker, across line breaks, within a block. Formatting holding a marker
-/// runs past the hint's end, so it stays, and so does the `::`.
+/// marker, across soft line breaks, within a block. Nothing changes in a
+/// hint that can't stand: one whose end lies in formatting holding a marker,
+/// or past anything else that writes a tag, so it keeps its `::`.
 fn flatten_hints<'a>(root: &'a AstNode<'a>) {
     let marked = holding_markers(root);
-    let mut in_hint = false;
+    let mut hint = Hint::default();
     let mut flatten: Vec<&'a AstNode<'a>> = Vec::new();
+    let mut drop: Vec<&'a AstNode<'a>> = Vec::new();
     // The formatting being flattened, until the walk leaves it. One walk,
     // so linear however deep formatting nests.
     let mut open: Option<&'a AstNode<'a>> = None;
@@ -302,28 +305,96 @@ fn flatten_hints<'a>(root: &'a AstNode<'a>) {
         };
         let value = &node.data().value;
         if value.block() {
-            in_hint = false;
+            hint = Hint::default();
             continue;
         }
-        if in_hint && is_formatting(value) && open.is_none() && !marked.contains(&std::ptr::from_ref(node)) {
-            flatten.push(node);
-            open = Some(node);
-        } else if let Some(t) = inline_text(value) {
-            // Markers in formatting left as it is still end the hint.
-            let mut rest = t;
-            while let Some((_, marker, after)) = cloze::next_marker(rest) {
-                in_hint = matches!(marker, cloze::Marker::Hint);
-                rest = after;
+        if open.is_some() {
+            continue;
+        }
+        let in_hint_text = hint.parent.is_some_and(|p| node.parent().is_some_and(|n| n.same_node(p)));
+        let unmarked = || !marked.contains(&std::ptr::from_ref(node));
+        match value {
+            _ if hint.parent.is_none() => {}
+            v if in_hint_text && is_formatting(v) && unmarked() => {
+                hint.pending.push((node, Change::Flatten));
+                open = Some(node);
+                continue;
+            }
+            NodeValue::HtmlInline(html) if in_hint_text && cloze::next_marker(html).is_none() => {
+                hint.pending.push((node, Change::Drop));
+                continue;
+            }
+            NodeValue::Text(_) | NodeValue::SoftBreak if in_hint_text => {}
+            // Anything else writes a tag, or holds a marker in one.
+            _ => hint.stands = false,
+        }
+        let Some(t) = inline_text(value) else { continue };
+        let is_text = matches!(value, NodeValue::Text(_));
+        let mut rest = t;
+        while let Some((_, marker, after)) = cloze::next_marker(rest) {
+            rest = after;
+            // The hint ends here: changed only if it closes in its own text.
+            if hint.parent.is_some()
+                && hint.stands
+                && is_text
+                && in_hint_text
+                && matches!(marker, cloze::Marker::Close(_))
+            {
+                for (n, change) in hint.pending.drain(..) {
+                    match change {
+                        Change::Flatten => flatten.push(n),
+                        Change::Drop => drop.push(n),
+                    }
+                }
+            }
+            hint = Hint::default();
+            if marker == cloze::Marker::Hint && is_text {
+                hint.parent = node.parent();
             }
         }
     }
     for node in flatten {
         let text: String =
-            node.descendants().filter_map(|n| inline_text(&n.data().value).map(str::to_owned)).collect();
+            node.descendants().filter_map(|n| plain_text(&n.data().value).map(str::to_owned)).collect();
         while let Some(child) = node.first_child() {
             child.detach();
         }
         node.data_mut().value = NodeValue::Text(Cow::Owned(text));
+    }
+    for node in drop {
+        node.detach();
+    }
+}
+
+/// A hint being walked: the node its text sits in, whether it can still
+/// stand, and what changes once it proves to.
+struct Hint<'a> {
+    parent: Option<&'a AstNode<'a>>,
+    stands: bool,
+    pending: Vec<(&'a AstNode<'a>, Change)>,
+}
+
+impl Default for Hint<'_> {
+    fn default() -> Self {
+        Self { parent: None, stands: true, pending: Vec::new() }
+    }
+}
+
+/// What a hint does to a node in it.
+#[derive(Clone, Copy)]
+enum Change {
+    /// Formatting, code or a link: becomes its text.
+    Flatten,
+    /// Raw HTML: dropped, its text kept around it.
+    Drop,
+}
+
+/// The text a node shows as text: text or code, never raw HTML.
+fn plain_text(value: &NodeValue) -> Option<&str> {
+    match value {
+        NodeValue::Text(t) => Some(t),
+        NodeValue::Code(code) => Some(&code.literal),
+        _ => None,
     }
 }
 
