@@ -189,6 +189,11 @@ fn removing_a_folder_never_follows_a_link() {
 /// one with a file that isn't Kata's, with gaps of `gaps` hours between
 /// rounds; return whether the empty folder still stands after each.
 fn empty_folder_after(gaps: &[i64]) -> Vec<bool> {
+    empty_folder_in_after("wanted", gaps)
+}
+
+/// The same, for an empty folder in `parent`.
+fn empty_folder_in_after(parent: &str, gaps: &[i64]) -> Vec<bool> {
     use kata_core::clock::ManualClock;
     use kata_core::store::Library;
     use kata_sync::{FolderTransport, Transport};
@@ -197,8 +202,8 @@ fn empty_folder_after(gaps: &[i64]) -> Vec<bool> {
     const HOUR: i64 = 60 * 60 * 1000;
     let clock = ManualClock::new(T0);
     let (dir, folder) = folder();
-    let empty = dir.path().join(format!("wanted/{}", uuid::Uuid::new_v4()));
-    let busy = dir.path().join(format!("wanted/{}", uuid::Uuid::new_v4()));
+    let empty = dir.path().join(format!("{parent}/{}", uuid::Uuid::new_v4()));
+    let busy = dir.path().join(format!("{parent}/{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&empty).unwrap();
     std::fs::create_dir_all(&busy).unwrap();
     std::fs::write(busy.join("notes.txt"), b"not Kata's").unwrap();
@@ -221,6 +226,16 @@ fn empty_folder_after(gaps: &[i64]) -> Vec<bool> {
 #[test]
 fn request_folders_seen_empty_a_day_are_removed() {
     let stands = empty_folder_after(&[1; 25]);
+    assert!(stands[..25].iter().all(|&s| s), "removed within the day");
+    assert!(!stands[25], "kept past the day");
+}
+
+/// A writer's folder emptied by compaction goes the same way, since every
+/// session writes under a new writer (found by review: 771 empty folders
+/// after 1,000 sessions took a quiet round from 17 ms to 58 ms).
+#[test]
+fn writer_folders_seen_empty_a_day_are_removed() {
+    let stands = empty_folder_in_after("log", &[1; 25]);
     assert!(stands[..25].iter().all(|&s| s), "removed within the day");
     assert!(!stands[25], "kept past the day");
 }

@@ -452,7 +452,8 @@ impl<F: Folder> Transport for FolderTransport<F> {
             self.answer(library, &survey, &mut report)?;
             // A backup that can't be made (a junk entry where `backups/`
             // goes, say) is skipped: it never stops sync.
-            match backup::back_up(&self.folder, library, self.wall.now_ms()) {
+            let holds = survey.whole && coverage.held_by(&known);
+            match backup::back_up(&self.folder, library, self.wall.now_ms(), holds) {
                 Ok(done) => report.backed_up = done.wrote,
                 Err(_) => report.skipped += 1,
             }

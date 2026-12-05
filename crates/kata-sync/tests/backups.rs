@@ -48,32 +48,121 @@ fn one_backup_a_day_across_devices() {
     let sim = Sim::new(1, Faults::NONE);
     let (a, b) = (sim.device(), sim.device());
     let lib = library();
-    assert!(back_up(&a, &lib, NOON).unwrap().wrote);
+    assert!(back_up(&a, &lib, NOON, true).unwrap().wrote);
     sim.step();
-    assert!(!back_up(&b, &lib, NOON + 3_600_000).unwrap().wrote);
-    assert!(back_up(&b, &lib, NOON + DAY).unwrap().wrote, "a new day, a new backup");
+    assert!(!back_up(&b, &lib, NOON + 3_600_000, true).unwrap().wrote);
+    assert!(back_up(&b, &lib, NOON + DAY, true).unwrap().wrote, "a new day, a new backup");
 }
 
+/// Put a backup in the folder for each of the 30 days before today.
+fn month_of_backups(sim: &Sim) {
+    for days in -30..0 {
+        sim.put(&name(days), b"recent\n");
+    }
+}
+
+/// The newest 31 dates are kept (today and the 30 before, while every
+/// device agrees on the date), copies of them too; older ones go.
 #[test]
-fn backups_past_thirty_days_are_removed() {
+fn backups_past_the_newest_31_dates_are_removed() {
     let sim = Sim::new(2, Faults::NONE);
-    for days in [-400, -40, -31, -30, -1, 1] {
+    month_of_backups(&sim);
+    for days in [-400, -40, -31] {
         sim.put(&name(days), b"old\n");
     }
     sim.put(&conflict_name(&name(-35)), b"a copy\n");
     sim.put(&conflict_name(&name(-3)), b"a recent copy\n");
     sim.put("backups/notes.txt", b"not ours\n");
     let a = sim.device();
-    let done = back_up(&a, &library(), NOON).unwrap();
+    let done = back_up(&a, &library(), NOON, true).unwrap();
     assert_eq!(done.removed, 4);
     for days in [-400, -40, -31] {
         assert!(!a.has(&name(days)), "{days}");
     }
     assert!(!a.has(&conflict_name(&name(-35))));
-    for kept in [name(-30), name(-1), name(0), name(1), conflict_name(&name(-3)), "backups/notes.txt".into()]
-    {
+    for kept in [name(-30), name(-1), name(0), conflict_name(&name(-3)), "backups/notes.txt".into()] {
         assert!(a.has(&kept), "{kept}");
     }
+}
+
+/// A device whose clock is fast never empties the history: backups are
+/// kept by count, not by its idea of their age (found by review: 61 days
+/// fast left only its own).
+#[test]
+fn a_device_with_a_fast_clock_never_empties_the_history() {
+    let sim = Sim::new(6, Faults::NONE);
+    month_of_backups(&sim);
+    let a = sim.device();
+    back_up(&a, &library(), NOON + 61 * DAY, true).unwrap();
+    for days in -30..0 {
+        assert!(a.has(&name(days)), "{days}");
+    }
+}
+
+/// Devices whose clocks disagree by weeks never take turns writing and
+/// removing backups (found by review: a full export every round).
+#[test]
+fn clocks_that_disagree_never_churn_backups() {
+    for skew in [-365 * DAY, 61 * DAY] {
+        let sim = Sim::new(9, Faults::NONE);
+        month_of_backups(&sim);
+        let (good, wrong) = (sim.device(), sim.device());
+        let lib = library();
+        let (mut written, mut removed) = (0, 0);
+        for round in 0..10 {
+            for (folder, now) in [(&good, NOON + round * 60_000), (&wrong, NOON + round * 60_000 + skew)] {
+                let done = back_up(folder, &lib, now, true).unwrap();
+                written += u32::from(done.wrote);
+                removed += done.removed;
+                sim.step();
+            }
+        }
+        assert!(written <= 2 && removed <= 1, "skew {skew}: wrote {written}, removed {removed}");
+    }
+}
+
+/// A device that hasn't taken in all the folder claims leaves the day's
+/// backup to one that has (found by review: a new device wrote one holding
+/// nothing, and the others then wrote none that day)...
+#[test]
+fn a_device_behind_leaves_the_day_s_backup() {
+    let sim = Sim::new(8, Faults::NONE);
+    let a = sim.device();
+    let lib = library();
+    back_up(&a, &lib, NOON - DAY, true).unwrap();
+    sim.step();
+    assert!(!back_up(&a, &lib, NOON, false).unwrap().wrote);
+    assert!(back_up(&a, &lib, NOON, true).unwrap().wrote);
+}
+
+/// ...but writes it when yesterday's is missing too, so a folder that
+/// never catches up (a gone device's events lost) still gets backups.
+#[test]
+fn a_device_behind_still_backs_up_every_other_day() {
+    let sim = Sim::new(10, Faults::NONE);
+    let a = sim.device();
+    assert!(back_up(&a, &library(), NOON, false).unwrap().wrote);
+}
+
+/// A sync round only counts as caught up once it holds all the folder
+/// claims.
+#[test]
+fn a_round_behind_the_folder_leaves_the_backup() {
+    let sim = Sim::new(11, Faults::NONE);
+    let clock = ManualClock::new(NOON);
+    let mut a = library();
+    let mut sync_a = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    assert!(sync_a.sync(&mut a).unwrap().backed_up);
+    sim.step();
+    for path in sim.paths().into_iter().filter(|p| p.starts_with("log/")) {
+        sim.stick(&path);
+    }
+    clock.advance(DAY);
+    let mut b = Library::open_in_memory(Box::new(ManualClock::new(NOON))).unwrap();
+    let mut sync_b = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+    assert!(!sync_b.sync(&mut b).unwrap().backed_up, "a device behind wrote the backup");
+    sim.step();
+    assert!(sync_a.sync(&mut a).unwrap().backed_up);
 }
 
 #[test]
@@ -84,7 +173,7 @@ fn a_device_with_a_slow_clock_never_removes_a_recent_backup() {
     }
     let a = sim.device();
     // Its clock is 40 days behind: every backup looks recent or future.
-    let done = back_up(&a, &library(), NOON - 40 * DAY).unwrap();
+    let done = back_up(&a, &library(), NOON - 40 * DAY, true).unwrap();
     assert_eq!(done.removed, 0);
     for days in [-29, -10, 0] {
         assert!(a.has(&name(days)));
@@ -96,7 +185,7 @@ fn a_backup_restores_the_library() {
     let sim = Sim::new(4, Faults::NONE);
     let a = sim.device();
     let lib = library();
-    back_up(&a, &lib, NOON).unwrap();
+    back_up(&a, &lib, NOON, true).unwrap();
     let bytes = a.read(&name(0), u64::MAX).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let restored = Library::import_export(
@@ -140,11 +229,12 @@ fn a_bad_backups_folder_never_stops_a_round() {
 #[test]
 fn a_bad_backup_entry_never_stops_pruning() {
     let sim = Sim::new(5, Faults::NONE);
+    month_of_backups(&sim);
     sim.put(&format!("backups/2020-01-01 {}.jsonl", "x".repeat(195)), b"junk\n");
     sim.put(&name(-40), b"old\n");
     let folder = sim.device();
     sim.step();
-    let done = back_up(&folder, &library(), NOON).unwrap();
+    let done = back_up(&folder, &library(), NOON, true).unwrap();
     assert_eq!(done.removed, 1);
     assert!(!sim.paths().contains(&name(-40)));
 }
