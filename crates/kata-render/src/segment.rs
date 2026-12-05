@@ -323,6 +323,8 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
         literal: bool,
         /// For a hint: the text after it, up to the next marker.
         tail: Option<&'a str>,
+        /// The text before it, back to the previous marker or its piece's start.
+        lead: &'a str,
     }
     let mut seen: Vec<Seen<'a>> = Vec::new();
     let mut code_depth = 0usize;
@@ -338,11 +340,11 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
             Piece::Tag(tag) => code_depth = next_code_depth(code_depth, tag),
             Piece::Text(text) => {
                 let mut rest: &'a str = text;
-                while let Some((_, marker, after)) = cloze::next_marker(rest) {
+                while let Some((lead, marker, after)) = cloze::next_marker(rest) {
                     let tail = (marker == Marker::Hint)
                         .then(|| &after[..after.find([OPEN, HINT, CLOSE]).unwrap_or(after.len())]);
                     let literal = code_depth > 0 || maths_until.is_some();
-                    seen.push(Seen { piece, marker, literal, tail });
+                    seen.push(Seen { piece, marker, literal, tail, lead });
                     rest = after;
                 }
             }
@@ -368,7 +370,7 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
                     let text = if h_seen.piece == s.piece {
                         tail.to_owned()
                     } else {
-                        hint_across(pieces, h_seen.piece, s.piece, tail)?
+                        hint_across(pieces, h_seen.piece, s.piece, tail, s.lead)?
                     };
                     Some((h, text))
                 });
@@ -381,24 +383,25 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
 }
 
 /// The text of a hint running from piece `from` (whose text after the
-/// marker is `tail`) to its close in piece `to`, if every element between
-/// opens and closes between them and none is maths. Otherwise the hint
-/// can't stand: an element left open or closed past it (a line break or an
-/// image never closes; a paragraph ends past it), or maths. The pieces
-/// between hold no marker, so each is read by one hint at most.
-fn hint_across(pieces: &[Piece<'_>], from: usize, to: usize, tail: &str) -> Option<String> {
+/// marker is `tail`) to its close in piece `to` (whose text before it is
+/// `lead`), if every element between opens and closes between them, none is
+/// maths and none carries an `id`. Otherwise the hint can't stand: an
+/// element left open or closed past it (a line break or an image never
+/// closes; a paragraph ends past it), maths, or the target of a link
+/// elsewhere (a footnote reference, whose note links back to it). The
+/// pieces between hold no marker, so each is read by one hint at most.
+fn hint_across(pieces: &[Piece<'_>], from: usize, to: usize, tail: &str, lead: &str) -> Option<String> {
     let mut text = tail.to_owned();
     let mut depth = 0usize;
     for piece in pieces.iter().take(to).skip(from + 1) {
         match piece {
             Piece::Text(t) => text.push_str(t),
-            Piece::Tag(tag) if is_maths(tag) => return None,
+            Piece::Tag(tag) if is_maths(tag) || tag.contains(r#" id=""#) => return None,
             Piece::Tag(tag) if tag.starts_with("</") => depth = depth.checked_sub(1)?,
             Piece::Tag(_) => depth += 1,
         }
     }
-    let Piece::Text(close) = pieces[to] else { return None };
-    text.push_str(&close[..close.find([OPEN, HINT, CLOSE]).unwrap_or(close.len())]);
+    text.push_str(lead);
     (depth == 0).then_some(text)
 }
 

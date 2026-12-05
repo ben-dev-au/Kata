@@ -743,3 +743,98 @@ fn a_plain_address_never_links_an_escaped_one() {
         assert_eq!(html.matches("<a ").count(), links, "{html}");
     }
 }
+
+/// The `data-hint` attribute of the first cloze, if it has one.
+fn hint_of(html: &str) -> Option<String> {
+    tokens(html).into_iter().find_map(|t| match t {
+        Tok::Start { attrs, .. } => attrs.into_iter().find(|(k, _)| k == "data-hint").map(|(_, v)| v),
+        _ => None,
+    })
+}
+
+/// A footnote reference in a hint keeps the hint from standing, so the note
+/// keeps its reference (found by review: the reference went and its note's
+/// back link pointed nowhere).
+#[test]
+fn a_footnote_reference_keeps_a_hint_from_standing() {
+    let html = render("a {{c1::b::x[^1] y}} c\n\n[^1]: note");
+    assert_eq!(hint_of(&html), None, "{html}");
+    assert!(html.contains(r##"<a href="#kata-fn-1" id="kata-fnref-1""##), "{html}");
+}
+
+/// Block HTML ends a paragraph, so it keeps a hint there from standing; in
+/// a tight list item, with no paragraph to end, it becomes its text.
+#[test]
+fn block_html_in_a_hint_stands_only_where_no_paragraph_ends() {
+    for block in ["<div>x</div>", "<pre>x</pre>", "<table><tr><td>x</td></tr></table>"] {
+        assert_eq!(hint_of(&render(&format!("{{{{c1::a::{block} y}}}}"))), None, "{block}");
+    }
+    assert_eq!(hint_of(&render("- {{c1::a::x <pre>p</pre> y}}")).as_deref(), Some("x p y"));
+}
+
+/// What the sanitiser unwraps shows as text in a hint as it does anywhere,
+/// and what it removes whole is gone from the hint too.
+#[test]
+fn a_hint_shows_what_the_sanitiser_leaves() {
+    for tag in ["iframe", "noembed", "noframes"] {
+        let html = render(&format!("{{{{c1::a::<{tag}><b>t</b></{tag}> y}}}}"));
+        assert_eq!(hint_of(&html).as_deref(), Some("<b>t</b> y"), "{tag}: {html}");
+    }
+    for tag in ["textarea", "title"] {
+        let html = render(&format!("{{{{c1::a::<{tag}>t</{tag}> y}}}}"));
+        assert_eq!(hint_of(&html).as_deref(), Some(" y"), "{tag}: {html}");
+    }
+}
+
+/// A hint that stands changes nothing else in the field: without its
+/// `data-hint`, the field renders as it does with no hint at all.
+#[test]
+fn a_standing_hint_leaves_the_rest_of_the_field_alone() {
+    let hints = [
+        "",
+        "x",
+        "*x*",
+        "**x",
+        "x*",
+        "<b>x</b>",
+        "<b>x",
+        "x</b>",
+        "<a href=\"u\">x</a>",
+        "[l](u)",
+        "x\ny",
+        "`c`",
+        "$m$",
+        "  \nx",
+        "<span>x</span>",
+        "a[^1]",
+    ];
+    // Around the hint, what could pair with its tags or share its notes.
+    let around = ["", "x", "<b>x", "x</b>", "**x", "x*", "a[^1]"];
+    let note = "\n\n[^1]: n";
+    let mut stood = 0;
+    for before in around {
+        for hint in hints {
+            for after in around {
+                let with = render(&format!("{before}{{{{c1::ans::{hint}}}}}{after}{note}"));
+                let Some(value) = hint_of(&with) else { continue };
+                stood += 1;
+                let attr = format!(r#" data-hint="{}""#, value.replace('&', "&amp;").replace('"', "&quot;"));
+                let attr = if with.contains(&attr) {
+                    attr
+                } else {
+                    format!(
+                        r#" data-hint="{}""#,
+                        value
+                            .replace('&', "&amp;")
+                            .replace('"', "&quot;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;")
+                    )
+                };
+                let without = render(&format!("{before}{{{{c1::ans}}}}{after}{note}"));
+                assert_eq!(with.replacen(&attr, "", 1), without, "{before:?} {hint:?} {after:?}");
+            }
+        }
+    }
+    assert!(stood > 300, "only {stood} hints stood");
+}
