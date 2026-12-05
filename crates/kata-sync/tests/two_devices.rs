@@ -1747,3 +1747,31 @@ fn requests_held_up_by_downloads_go_last() {
     sim.step();
     assert!(sim.paths().contains(&format::cover_path(format::answer_id(older, &range, None))));
 }
+
+/// A damaged archive claiming the events of very many writers is asked for
+/// a bounded number of requests a round, so one file can't make a round
+/// write without end (found by review: 15,000 requests in one round from a
+/// crafted cover); every range is still asked in time.
+#[test]
+fn requests_are_made_a_bounded_number_a_round() {
+    let sim = Sim::new(61, Faults::NONE);
+    let ranges: Vec<Range> =
+        (0..300).map(|_| Range { writer: DeviceId::random(), first: 1, last: 1 }).collect();
+    let id = uuid::Uuid::new_v4();
+    let junk = vec![b'x'; 1_000_000];
+    sim.put(&format::archive_path(id), &junk);
+    let cover = format::Cover { id, ranges, len: junk.len() as u64 };
+    sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+    let mut d = Device::new(&sim);
+    d.add(1);
+    let (mut most, mut before) = (0, 0);
+    for _ in 0..60 {
+        d.round();
+        sim.step();
+        let now = requests(&sim).len();
+        most = most.max(now.saturating_sub(before));
+        before = now;
+    }
+    assert!(most <= 64, "{most} requests in one round");
+    assert_eq!(before, 300, "not every range was asked");
+}

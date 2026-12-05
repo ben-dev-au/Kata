@@ -715,3 +715,79 @@ fn a_compaction_cover_found_cut_short_is_waited_on() {
     assert!(!sim.paths().contains(&format::cover_path(format::second_id(id))), "written again");
     assert_eq!((segments(&sim), covers(&sim)), (0, 1), "{:?}", sim.paths());
 }
+
+/// The second-named twin of an archive stays while the first-named one
+/// can't be read back whole, so the folder alone still holds the events
+/// (found by review: no test failed with the read-back switched off).
+#[test]
+fn a_twin_is_kept_while_the_first_name_is_damaged() {
+    let sim = Sim::new(31, Faults::NONE);
+    let (mut a, mut c) = (Device::new(&sim), Device::new(&sim));
+    let events = unsynced(&mut a, 20);
+    let range = Range { writer: events[0].id.device, first: 1, last: events.len() as u64 };
+    let first = format::compaction_id(&[range]);
+    put_archive(&sim, first, vec![range], &events);
+    put_archive(&sim, format::second_id(first), vec![range], &events);
+    sim.step();
+    // The first-named archive damaged at its own length.
+    let (mut bad, _) = format::encode_archive(first, vec![range], &events);
+    let last = bad.len() - 1;
+    bad[last] = b'#';
+    sim.damage(&format::archive_path(first), &bad);
+    for _ in 0..10 {
+        c.round();
+        sim.step();
+    }
+    holds_all(&c, &a);
+    // Neither syncs again: the folder alone must serve the events.
+    folder_holds_all(&sim, &a);
+}
+
+/// Two devices compacting at once from different views, one not yet
+/// holding the newest segments, lose nothing wherever each stops.
+#[test]
+fn devices_compacting_at_once_from_different_views_lose_nothing() {
+    let late = 20;
+    for first in stops(COMPACT_SEGMENTS + 3) {
+        for second in stops(COMPACT_SEGMENTS - late + 2) {
+            let sim = Sim::new(8, Faults::NONE);
+            let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+            b.card();
+            b.round();
+            sim.step();
+            a.segments(&sim, COMPACT_SEGMENTS - late);
+            b.round();
+            sim.step();
+            // A publishes its newest segments without the folder moving on,
+            // and they never download to b.
+            let before = sim.paths();
+            let card = a.card();
+            for i in 0..late {
+                a.lib.edit_card(card, vec![CardField::Back(format!("Late {i}"))]).unwrap();
+                a.round();
+            }
+            let newest: Vec<String> =
+                sim.paths().into_iter().filter(|p| p.starts_with("log/") && !before.contains(p)).collect();
+            for path in &newest {
+                sim.stick(path);
+            }
+            sim.step();
+            assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1);
+            stopped_round(&sim, &mut a, first);
+            stopped_round(&sim, &mut b, second);
+            assert!(b.events().len() < a.events().len(), "b saw everything");
+            if first == COMPACT_SEGMENTS + 3 && second == COMPACT_SEGMENTS - late + 2 {
+                assert_eq!(covers(&sim), 2, "two different compactions");
+            }
+            sim.step();
+            for path in &newest {
+                sim.unstick(path);
+            }
+            folder_holds_all(&sim, &a);
+            let mut c = Device::new(&sim);
+            settle(&sim, &mut [&mut a, &mut b, &mut c]);
+            holds_all(&c, &a);
+            holds_all(&b, &a);
+        }
+    }
+}

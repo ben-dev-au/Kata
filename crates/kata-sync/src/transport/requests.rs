@@ -51,6 +51,11 @@ const ASK_AGAIN_MS: i64 = 2 * WRITER_FIRST_MS;
 /// say) cost a little each round rather than much at once.
 const MAX_ANSWERS: usize = 4;
 
+/// The most new requests a round makes. A damaged archive may claim the
+/// events of thousands of writers, one request each; the rest are asked in
+/// the rounds after, so no one file makes a round write without end.
+const MAX_NEW_REQUESTS: usize = 64;
+
 /// The most answers waiting on a download in one round. Each still loads
 /// and encodes its part, so they are capped too.
 const MAX_WAITING: usize = 2 * MAX_ANSWERS;
@@ -117,11 +122,16 @@ impl<F: Folder> FolderTransport<F> {
                 }
             }
         }
+        let mut made = 0;
         for want in wants {
             let range = Range { first: want.first.max(known.get(want.writer) + 1), ..*want };
             if range.first > range.last || !asked.insert((range.writer, range.first)) {
                 continue;
             }
+            if made == MAX_NEW_REQUESTS {
+                break;
+            }
+            made += 1;
             let path = format::wanted_path(me, &Wanted { range, attempt: 0, asked: now });
             if self.create_request(&path, report)? {
                 report.asking += 1;
