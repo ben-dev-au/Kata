@@ -136,20 +136,18 @@ impl Seen {
     /// are new (a first look, a device back after days or months), this
     /// device never saw them appear: the gaps between their dates (a week
     /// at most each, from the newest known one's) stand in for the backups
-    /// it missed, so they keep their spacing. If some new ones are dated
-    /// before a known one, and either most are new (a first listing that
-    /// showed only some) or more than two are (backups put back), every
-    /// known and listed one is placed afresh that way. Only known ones
-    /// listed now or first seen in the last `EARLY_DAYS` count here: one
-    /// remembered from long ago may be dated by a clock since changed. A date's own backup
-    /// is first seen today, or on its date if that came before. One gone
-    /// from the listing is remembered while this device would still keep
-    /// it, so a listing that misses some for a while doesn't reorder them.
-    /// Any other is forgotten and counts as new if it comes back alone: a
-    /// device whose clock differs may write a date's backup again after it
-    /// aged out, and taking it for the old one would remove it every round.
-    /// One or two put back, or hidden just as they aged out, then hold a
-    /// newest place for a week.
+    /// it missed, so they keep their spacing. If some of them are dated
+    /// before a known one also listed (a first listing that showed only
+    /// some), every listed one is placed afresh that way; a remembered one
+    /// missing from the listing keeps its place, which may then rank it
+    /// oldest until it ages out. A date's own backup is first seen today, or on its date if that came
+    /// before. One gone from the listing is remembered while this device
+    /// would still keep it, so a listing that misses some for a while
+    /// doesn't reorder them. Any other is forgotten and counts as new if it
+    /// comes back: a device whose clock differs may write a date's backup
+    /// again after it aged out, and taking it for the old one would remove
+    /// it every round. Backups put back or hidden just as they aged out
+    /// then hold newest places until they age through.
     fn update(&mut self, present: &BTreeSet<Entry>, today: Day) -> Vec<Day> {
         self.0.retain(|_, s| s.order != UNKNOWN);
         self.follow_clock_back(today);
@@ -157,25 +155,16 @@ impl Seen {
         self.0.retain(|entry, _| present.contains(entry) || keep.contains(entry));
         let new: Vec<Entry> = present.iter().filter(|entry| !self.0.contains_key(entry)).copied().collect();
         let unseen = new.len() > present.len() - new.len();
-        // Dates compare only with known ones dated by this clock as it is:
-        // listed now, or first seen within the last few days. One
-        // remembered from long ago may be dated by a clock since changed.
-        let current = |(known, s): &(&Entry, &Sighting)| {
-            present.contains(known) || s.on.is_some_and(|on| today.0 - on.0 <= EARLY_DAYS)
-        };
-        let newest_known = self.0.iter().filter(current).map(|(known, _)| known.day).max();
-        let behind = new.iter().filter(|entry| newest_known.is_some_and(|day| day > entry.day)).count();
-        // A device's clock brings back at most one old date a round; more
-        // are a first listing that showed only some, or backups put back.
-        let afresh = behind > 0 && (unseen || behind > 2);
-        let spaced = unseen || afresh;
-        let all: BTreeSet<Entry> =
-            if afresh { self.0.keys().chain(present).copied().collect() } else { BTreeSet::new() };
+        // Compare with listed known ones only: re-placing remembered ones
+        // by date misplaces them beside a clock that differs.
+        let behind =
+            |entry: &Entry| present.iter().any(|known| self.0.contains_key(known) && known.day > entry.day);
+        let afresh = unseen && new.iter().any(behind);
         let top = self.0.iter().max_by_key(|(_, s)| s.order).map(|(entry, s)| (s.order, entry.day));
         let mut next = top.map_or(0, |(order, _)| order.saturating_add(1));
         let mut last = top.map(|(_, day)| day).filter(|_| !afresh);
-        for &entry in if afresh { all.iter().collect::<Vec<_>>() } else { new.iter().collect() } {
-            if let Some(last) = last.filter(|_| spaced) {
+        for &entry in if afresh { present.iter().collect::<Vec<_>>() } else { new.iter().collect() } {
+            if let Some(last) = last.filter(|_| unseen) {
                 let gap = entry.day.0.saturating_sub(last.0).clamp(1, 7);
                 next = next.saturating_add(u32::try_from(gap).unwrap_or(1) - 1);
             }

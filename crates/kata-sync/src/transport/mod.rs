@@ -64,8 +64,8 @@ pub struct SyncReport {
     pub applied: u64,
     /// Events published to the folder.
     pub published: u64,
-    /// Files needed but not downloaded or whole yet, and requests made this
-    /// round. The app shows quiet progress.
+    /// Files needed but not downloaded or whole yet, writes that failed for a
+    /// moment, and requests made this round. The app shows quiet progress.
     pub waiting: u32,
     /// Files needed but not usable (damaged, refused, or unreadable), and
     /// files that couldn't be written.
@@ -701,14 +701,19 @@ impl Runs {
     }
 }
 
-/// A file that couldn't be written. Only a full folder stops the round; any
-/// other failure (a file where a folder belongs, a name refused) is this
-/// file's alone, and skipped.
+/// A file that couldn't be written. Only a full folder stops the round. A
+/// failure for a moment (timed out, interrupted) is waited on, to try again
+/// next round; any other (a file where a folder belongs, a name refused) is
+/// this file's alone, and skipped.
 fn failed(e: io::Error, report: &mut SyncReport) -> Result<(), SyncError> {
     if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
         return Err(e.into());
     }
-    report.skipped += 1;
+    if is_passing(&e) {
+        report.waiting += 1;
+    } else {
+        report.skipped += 1;
+    }
     Ok(())
 }
 

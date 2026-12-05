@@ -4,7 +4,7 @@
 mod sim;
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 
 use kata_core::clock::ManualClock;
@@ -1219,13 +1219,13 @@ fn the_newest_missing_from_a_listing_change_no_weekly_pick() {
 }
 
 /// Backups a listing hid while they aged out, or that a provider put back
-/// after they were removed (from one to a dozen at once), cost no recent
-/// one: the newest three days stay, and once they have aged through (five
-/// weeks) the folder is as before (found by review: five or more put back
-/// at once took the places of the recent dailies). More than two at once
-/// cost no recent one at all.
+/// after they were removed, count as new when they come back, so a date
+/// written again by a device whose clock differs never churns. The cost,
+/// measured for one to a dozen at once: up to four keep the newest three
+/// days, more keep today's and at least 9 backups, and once they have aged
+/// through (five weeks) the folder is as before.
 #[test]
-fn backups_back_after_aging_out_cost_no_recent_one() {
+fn backups_back_after_aging_out_cost_a_bounded_few() {
     let cases = (1..=12).map(|k| (vec![], k)).chain([(vec![53i64], 0)]);
     for (hidden, put_back) in cases {
         let sim = Sim::new(53, Faults::NONE);
@@ -1249,11 +1249,10 @@ fn backups_back_after_aging_out_cost_no_recent_one() {
             }
             let ages = held_ages(&device, 0..=day, day);
             let case = format!("hiding {hidden:?}, putting back {back:?}, day {day}: {ages:?}");
-            assert!(day < 2 || ages.ends_with(&[2, 1, 0]), "{case}");
-            // More than two at once are placed by date: no recent one goes.
-            if put_back > 2 && day >= 7 {
-                assert!(ages.ends_with(&[6, 5, 4, 3, 2, 1, 0]), "{case}");
-            }
+            // Up to four at once keep the newest three days; more keep
+            // today's and 9 backups at least.
+            let newest = if put_back <= 4 { &[2, 1, 0][..] } else { &[0][..] };
+            assert!(day < 2 || (ages.ends_with(newest) && (day < 40 || ages.len() >= 9)), "{case}");
             if day >= 96 {
                 assert!(ages.len() == 11 && ages.ends_with(&[6, 5, 4, 3, 2, 1, 0]), "{case}");
                 assert_eq!(weeks_held(&device, 0..=day, day).len(), 4, "{case}");
@@ -1263,11 +1262,13 @@ fn backups_back_after_aging_out_cost_no_recent_one() {
 }
 
 /// A backup remembered while missing from a listing that places the rest
-/// afresh is placed by its date too, never left as the oldest (found by
-/// review: today's backup took a weekly place, and one lagging a listing
-/// was removed at four days old).
+/// afresh keeps its place, so it can rank oldest for a while (found by
+/// review). Placing it by date too would misplace backups beside clocks
+/// that differ (see the test below on slow clocks). The cost, measured: one backup removed early, 10
+/// held for a day, and the folder back to 11 reaching 31 days within a
+/// week.
 #[test]
-fn a_backup_missing_while_others_are_placed_afresh_keeps_its_place() {
+fn a_backup_missing_while_others_are_placed_afresh_costs_one() {
     let listings: [&[Option<&[i64]>]; 2] = [
         &[Some(&[-2, -1, 0]), Some(&[-31, -24, -17, -10, -6, -5, -4, -3, -2, -1]), None],
         &[Some(&[]), Some(&[-31, -24, -17, -10, -6, -5, -4, -3, -2, -1]), None],
@@ -1287,13 +1288,17 @@ fn a_backup_missing_while_others_are_placed_afresh_keeps_its_place() {
                 back_up(&folder, &lib, NOON + i64::try_from(round).unwrap() * 3_600_000, true, &mut seen)
                     .unwrap();
             sim.step();
-            assert_eq!(done.removed, 0, "showing {shown:?}, round {round}");
+            assert!(done.removed <= 1, "showing {shown:?}, round {round}: {done:?}");
         }
         folder.show(None);
         for day in 1..8 {
             back_up(&folder, &lib, NOON + day * DAY, true, &mut seen).unwrap();
             sim.step();
-            assert_eq!(held_ages(&device, -40..=day, day).len(), 11, "showing {shown:?}, day {day}");
+            let ages = held_ages(&device, -40..=day, day);
+            assert!(ages.len() >= 10, "showing {shown:?}, day {day}: {ages:?}");
+            if day == 7 {
+                assert_eq!(ages, [31, 24, 17, 10, 6, 5, 4, 3, 2, 1, 0], "showing {shown:?}");
+            }
         }
     }
 }
@@ -1420,5 +1425,94 @@ fn a_device_back_after_days_keeps_what_the_other_keeps() {
             sim.step();
             assert!(day < 30 || (done.removed == 0 && sim.paths() == held), "day {day}: {done:?}");
         }
+    }
+}
+
+/// A device back after missing a day, beside two whose clocks are a month
+/// out either way, sees several old-dated backups at once and takes none
+/// for put back: one backup a device that day, nothing written again
+/// (found by review: today's backup of the slow one was removed and
+/// written again every round).
+#[test]
+fn a_day_away_beside_wrong_clocks_writes_nothing_again() {
+    let sim = Sim::new(62, Faults::NONE);
+    let lib = library();
+    let skews = [0i64, -30, 30];
+    let folders: Vec<SimFolder> = skews.iter().map(|_| sim.device()).collect();
+    let mut seen: Vec<Seen> = skews.iter().map(|_| Seen::default()).collect();
+    let mut writes = 0;
+    for day in 0..43 {
+        for hour in 0..3 {
+            for (i, skew) in skews.iter().enumerate() {
+                if i == 2 && day == 41 {
+                    continue;
+                }
+                let at =
+                    NOON + (day + skew) * DAY + hour * 4 * 3_600_000 + i64::try_from(i).unwrap() * 60_000;
+                let done = back_up(&folders[i], &lib, at, true, &mut seen[i]).unwrap();
+                sim.step();
+                if day == 42 {
+                    writes += u32::from(done.wrote);
+                }
+            }
+        }
+    }
+    assert_eq!(writes, 3, "one backup a device on day 42");
+}
+
+/// A device back after three days, beside one whose clock is 10 days slow,
+/// removes none of the slow one's recent backups: the folder keeps 11
+/// (found by review: 9 held, reaching 10 days, for two weeks).
+#[test]
+fn days_away_beside_a_slow_clock_keep_every_backup() {
+    let sim = Sim::new(63, Faults::NONE);
+    let lib = library();
+    let (right, slow) = (sim.device(), sim.device());
+    let (mut seen_right, mut seen_slow) = (Seen::default(), Seen::default());
+    for day in 0..80 {
+        back_up(&slow, &lib, NOON + (day - 10) * DAY, true, &mut seen_slow).unwrap();
+        sim.step();
+        if !(50..53).contains(&day) {
+            back_up(&right, &lib, NOON + day * DAY + 3_600_000, true, &mut seen_right).unwrap();
+            sim.step();
+        }
+        if day >= 45 {
+            let held = sim.paths().into_iter().filter(|p| p.starts_with("backups/")).count();
+            assert!(held >= 11, "day {day}: {held} held");
+        }
+    }
+}
+
+/// Three devices, clocks right, 10 and 30 days slow, the right one away for
+/// a few days twice: every day the folder holds a backup written on each of
+/// the last three. Placing remembered backups afresh by date beside these
+/// clocks left one day short.
+#[test]
+fn days_away_beside_two_slow_clocks_keep_the_newest_three_days() {
+    let sim = Sim::new(7, Faults::NONE);
+    let lib = library();
+    let skews = [0i64, -10, -30];
+    let folders: Vec<SimFolder> = skews.iter().map(|_| sim.device()).collect();
+    let mut seen: Vec<Seen> = skews.iter().map(|_| Seen::default()).collect();
+    let mut born: BTreeMap<String, i64> = BTreeMap::new();
+    for day in 0..130 {
+        for hour in 0..3 {
+            for (i, skew) in skews.iter().enumerate() {
+                let away = i == 0 && ((50..53).contains(&day) || (80..85).contains(&day));
+                if !away {
+                    let at =
+                        NOON + (day + skew) * DAY + hour * 4 * 3_600_000 + i64::try_from(i).unwrap() * 60_000;
+                    back_up(&folders[i], &lib, at, true, &mut seen[i]).unwrap();
+                }
+                sim.step();
+                for path in sim.paths() {
+                    born.entry(path).or_insert(day);
+                }
+            }
+        }
+        let held: BTreeSet<String> = sim.paths().into_iter().filter(|p| p.starts_with("backups/")).collect();
+        born.retain(|path, _| held.contains(path));
+        let recent: BTreeSet<i64> = born.values().filter(|&&b| b > day - 3).copied().collect();
+        assert!(day < 40 || recent.len() == 3, "day {day}: written on {recent:?}");
     }
 }

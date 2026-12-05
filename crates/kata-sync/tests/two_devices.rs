@@ -300,6 +300,28 @@ fn a_format_file_still_arriving_counts_as_waiting() {
     assert!(report.waiting > 0, "{report:?}");
 }
 
+/// A publish that fails for a moment (a write timing out) says the round
+/// is waiting, so a caller never takes it for done with events
+/// unpublished; the next round publishes them (found by review).
+#[test]
+fn a_write_failing_for_a_moment_counts_as_waiting() {
+    let sim = Sim::new(64, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(1);
+    a.sync.sync(&mut a.lib).unwrap();
+    sim.step();
+    a.add(1);
+    let writer = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    let dir = writer.rsplit_once('/').unwrap().0.to_owned();
+    sim.fail(&dir, ErrorKind::TimedOut);
+    let report = a.sync.sync(&mut a.lib).unwrap();
+    assert_eq!(report.published, 0, "{report:?}");
+    assert!(report.waiting > 0, "{report:?}");
+    sim.unfail(&dir);
+    sim.step();
+    assert!(a.sync.sync(&mut a.lib).unwrap().published > 0);
+}
+
 /// While an archive's cover is still downloading, a device holds back from
 /// publishing: it can't tell which events the archive holds, and publishing
 /// them all again would undo compaction.
