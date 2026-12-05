@@ -294,6 +294,22 @@ fn a_newer_render_is_not_overwritten() {
     }
 }
 
+/// A damaged version, the lowest number SQLite holds, never breaks the
+/// count or the re-render (found by review: `abs` overflowed). It reads as
+/// a newer Kata's timed-out render, so is left alone and read on the fly.
+#[test]
+fn a_damaged_version_breaks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "*x*")).unwrap();
+    raw(&path, &format!("UPDATE rendered SET version = {};", i64::MIN));
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert_eq!(lib.rerender(10).unwrap(), 0);
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("<em>x</em>"));
+}
+
 /// A big import saves and returns without rendering. Its cards read
 /// correctly at once (rendered on the fly) and render in idle batches. A quit
 /// part-way loses nothing: the rest are still waiting when the library opens

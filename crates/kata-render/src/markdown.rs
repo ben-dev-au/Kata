@@ -109,12 +109,17 @@ fn finish<'a>(
         .descendants()
         .filter(|n| matches!(n.data().value, NodeValue::HtmlInline(_) | NodeValue::HtmlBlock(_)))
         .collect();
-    let has_raw_html = !written.is_empty();
     math::mark(root);
     link_www_after_markers(arena, root, options, source);
     end_autolinks_at_markers(arena, root);
     flatten_hints(root);
     clean_addresses(root);
+    // Raw HTML still in the tree, and not in an image's alt text, which is
+    // written as text either way.
+    let has_raw_html = written.iter().any(|node| {
+        node.ancestors().last().is_some_and(|top| top.same_node(root))
+            && !node.ancestors().any(|a| matches!(a.data().value, NodeValue::Image(_)))
+    });
     if raw == Raw::Text {
         for node in written {
             show_as_text(node);

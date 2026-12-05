@@ -323,6 +323,7 @@ fn unchanged(conn: &Connection, card: &Read) -> Result<bool> {
 
 /// Store a card's HTML under `version` unless a newer Kata has stored its
 /// own, or this version's full render stands; return whether it was stored.
+/// Compared by size without `abs`, which overflows on a damaged version.
 fn store(conn: &Connection, id: Uuid, html: &CardHtml, version: i64) -> Result<bool> {
     let written = conn
         .prepare_cached(
@@ -331,7 +332,8 @@ fn store(conn: &Connection, id: Uuid, html: &CardHtml, version: i64) -> Result<b
          ON CONFLICT (card) DO UPDATE SET
            version = excluded.version, front = excluded.front, back = excluded.back,
            extra = excluded.extra, choices = excluded.choices, unhideable = excluded.unhideable
-         WHERE (abs(excluded.version), excluded.version) >= (abs(rendered.version), rendered.version)",
+         WHERE (max(excluded.version, -excluded.version), excluded.version)
+            >= (max(rendered.version, -rendered.version), rendered.version)",
         )?
         .execute(params![
             id,
@@ -348,11 +350,12 @@ fn store(conn: &Connection, id: Uuid, html: &CardHtml, version: i64) -> Result<b
 /// SQL for live cards with no stored render, one from an older renderer, or
 /// one of this version that ran out of time (stored negated). A newer
 /// render, timed out or not, is left alone: an older build reads that card
-/// on the fly rather than storing older HTML over it.
+/// on the fly rather than storing older HTML over it. Written without
+/// `abs`, which overflows on a damaged version of the lowest number.
 macro_rules! stale {
     () => {
         "FROM cards c LEFT JOIN rendered r ON r.card = c.id
-         WHERE c.live = 1 AND (r.card IS NULL OR abs(r.version) < ?1 OR r.version = -?1)"
+         WHERE c.live = 1 AND (r.card IS NULL OR r.version = -?1 OR (r.version > -?1 AND r.version < ?1))"
     };
 }
 
@@ -418,7 +421,8 @@ mod tests {
 
     /// A full render stands over a timed-out one of its version and replaces
     /// it; a newer Kata's render, timed out or not, stands over both (found
-    /// by review: the rule was untested).
+    /// by review: the rule was untested). A damaged version of the lowest
+    /// number reads as newer, without overflowing.
     #[test]
     fn which_render_stands() {
         let v = i64::from(RENDER_VERSION);
@@ -429,9 +433,14 @@ mod tests {
             choices: Vec::new(),
             unhideable: Vec::new(),
         };
-        for (there, mine, stored) in
-            [(v, -v, false), (-v, v, true), (-v, -v, true), (-(v + 1), v, false), (v + 1, -v, false)]
-        {
+        for (there, mine, stored) in [
+            (v, -v, false),
+            (-v, v, true),
+            (-v, -v, true),
+            (-(v + 1), v, false),
+            (v + 1, -v, false),
+            (i64::MIN, v, false),
+        ] {
             let conn = library_with(&[(1, "")]);
             let id = Uuid::from_u128(1);
             assert!(store(&conn, id, &html, there).unwrap());

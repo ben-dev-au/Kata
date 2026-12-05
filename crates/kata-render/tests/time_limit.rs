@@ -90,6 +90,22 @@ fn markdown_alone_past_the_limit_is_kept() {
     assert_eq!((timed.fallback, timed.timed_out), (Fallback::None, false));
 }
 
+/// Raw HTML that renders as text either way (in an image's alt text, or a
+/// cloze's hint) loses nothing either (found by review: reported as shown
+/// as text, so stored as timed out).
+#[test]
+fn html_shown_as_text_anyway_loses_nothing() {
+    let filler = "Some ordinary words of a card, long enough to be probed. ".repeat(40);
+    for (field, clozes) in [
+        (format!("{filler}\n\n![a <b>bold</b> alt](pic.png)"), false),
+        (format!("{filler}\n\n{{{{c1::answer::*<b>hint</b>*}}}}"), true),
+    ] {
+        let timed = render(Some(stalled()), &field, clozes);
+        assert_eq!(timed.html, render(None, &field, clozes).html);
+        assert_eq!((timed.fallback, timed.timed_out), (Fallback::None, false), "{field:.40}");
+    }
+}
+
 #[test]
 fn a_cloze_field_past_the_limit_falls_back_too() {
     let field = format!("{}{{{{c1::x}}}}", long_html());
@@ -133,7 +149,9 @@ fn start_tags_that_let_go_are_charged() {
 #[test]
 fn repeated_shifts_are_charged() {
     let run = format!("{}<i>", "<span>".repeat(200)).repeat(75);
-    let block = format!("<div><b>{run}<div>{run}</b></div></div>");
-    let shifted = render(None, &block.repeat(4), false);
-    assert_eq!(shifted.fallback, Fallback::RawHtmlAsText);
+    for (open, close) in [("<b>", "</b>"), ("<a>", "<a>"), ("<nobr>", "<nobr>")] {
+        let block = format!("<div>{open}{run}<div>{run}{close}</div></div>");
+        let shifted = render(None, &block.repeat(4), false);
+        assert_eq!(shifted.fallback, Fallback::RawHtmlAsText, "{close}");
+    }
 }
