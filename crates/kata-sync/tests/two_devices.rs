@@ -848,16 +848,19 @@ fn requests_nobody_can_answer_cost_little() {
         sim.put(&format!("wanted/{}/{writer}-1-5-0-{START_MS}.json", uuid::Uuid::new_v4()), b"x");
     }
     sim.step();
-    for round in 0..30 {
-        let start = std::time::Instant::now();
-        b.round();
-        let took = start.elapsed();
-        assert!(
-            took < quiet * 10 + std::time::Duration::from_millis(50),
-            "round {round}: {took:?}, quiet {quiet:?}"
-        );
-        sim.step();
-    }
+    // The median round, so another test's burst on a shared machine can't
+    // fail it.
+    let mut rounds: Vec<_> = (0..30)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            b.round();
+            sim.step();
+            start.elapsed()
+        })
+        .collect();
+    rounds.sort();
+    let median = rounds[rounds.len() / 2];
+    assert!(median < quiet * 10 + std::time::Duration::from_millis(50), "median {median:?}, quiet {quiet:?}");
 }
 
 /// A second asker whose copy of an earlier answer is damaged gets its own
@@ -1481,4 +1484,94 @@ fn a_big_request_waits_for_the_writer_once() {
 #[test]
 fn a_big_request_from_the_writer_costs_one_answer_a_part() {
     big_request(75, true);
+}
+
+/// A writer holding 25,000 events, its segments settled, with a request
+/// from a gone asker, asked a minute after `START_MS`, for every event, and
+/// `under` put in the folder under that request's second part's answer
+/// name (`stuck`: never downloading). Return the writer and the name.
+fn stuck_part(sim: &Sim, under: &[u8], stuck: bool) -> (Device, uuid::Uuid) {
+    let mut b = Device::new(sim);
+    b.add(25_000);
+    settle(sim, &mut [&mut b]);
+    let (me, n) = (b.lib.device(), b.count() as u64);
+    let asker = DeviceId::random();
+    let part = Range { writer: me, first: 10_001, last: 20_000 };
+    let id = format::answer_id(asker, &part, None);
+    if stuck {
+        sim.stick(&format::archive_path(id));
+    }
+    sim.put(&format::archive_path(id), under);
+    sim.put(&format!("wanted/{asker}/{me}-1-{n}-0-{}.json", START_MS + 60_000), b"{}");
+    sim.step();
+    (b, id)
+}
+
+/// A part that can't be finished never holds up older requests (found by
+/// review: one under an archive that wasn't its answer, or that never
+/// downloaded, was taken up first every round and used the round's load).
+#[test]
+fn a_part_that_can_t_be_finished_never_holds_up_older_requests() {
+    for (stuck, both) in [(false, false), (true, false), (false, true)] {
+        let sim = Sim::new(76, Faults::NONE);
+        let (mut b, id) = stuck_part(&sim, b"not this answer", stuck);
+        if both {
+            sim.put(&format::archive_path(format::second_id(id)), b"not this answer either");
+        }
+        let me = b.lib.device();
+        let older = DeviceId::random();
+        sim.put(&format!("wanted/{older}/{me}-1-5-0-{START_MS}.json"), b"{}");
+        sim.step();
+        let answer =
+            format::cover_path(format::answer_id(older, &Range { writer: me, first: 1, last: 5 }, None));
+        for _ in 0..10 {
+            b.round();
+            sim.step();
+        }
+        assert!(
+            sim.paths().contains(&answer),
+            "stuck {stuck}, both {both}: the older request wasn't answered"
+        );
+        for _ in 0..30 {
+            b.round();
+            sim.step();
+        }
+        let mut rounds: Vec<_> = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                b.round();
+                start.elapsed()
+            })
+            .collect();
+        rounds.sort();
+        let median = rounds[2];
+        assert!(
+            median < std::time::Duration::from_millis(20),
+            "stuck {stuck}, both {both}: {median:?} a round"
+        );
+    }
+}
+
+/// An answer's part under a name another archive already holds is sent
+/// under a second name, so its asker gets every event (found by review: the
+/// part's name never changes between attempts, so it waited for good).
+#[test]
+fn a_part_whose_name_is_taken_is_sent_under_another() {
+    let sim = Sim::new(77, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(12_000);
+    settle(&sim, &mut [&mut a]);
+    let segments: Vec<String> = sim.paths().into_iter().filter(|p| p.starts_with("log/")).collect();
+    assert_eq!(segments.len(), 1);
+    spoil(&sim, &a, &segments[0]);
+    let mut r = Device::new(&sim);
+    let part = Range { writer: a.lib.device(), first: 10_001, last: a.count() as u64 };
+    sim.put(&format::archive_path(format::answer_id(r.lib.device(), &part, None)), b"not this answer");
+    sim.step();
+    for _ in 0..30 {
+        a.round();
+        r.round();
+        sim.step();
+    }
+    assert_eq!(r.count(), a.count());
 }

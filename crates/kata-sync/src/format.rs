@@ -150,6 +150,13 @@ pub fn answer_id(requester: DeviceId, range: &Range, attempt: Option<u32>) -> Uu
     stable_id(&format!("answer {requester} {} {} {} {attempt}", range.writer, range.first, range.last))
 }
 
+/// Return the name an archive is written under when another archive
+/// already holds `id`, so devices meeting the same one agree.
+#[must_use]
+pub fn second_id(id: Uuid) -> Uuid {
+    stable_id(&format!("again {id}"))
+}
+
 /// Return the archive id of a compaction holding `ranges`, so devices that
 /// compact the same files write the same archive.
 #[must_use]

@@ -110,9 +110,18 @@ struct Memory {
     /// Other devices' requests answered part of the way, by path: the first
     /// event of the next part, and the archives so far.
     parts: HashMap<String, (u64, Vec<uuid::Uuid>)>,
-    /// Answer ids taken by an archive that isn't the answer, so it isn't
-    /// read again every round.
+    /// Archive ids taken by an archive that isn't the one this device would
+    /// write there, or that never downloads; it writes under a second name.
     foreign: HashSet<uuid::Uuid>,
+    /// Rounds spent waiting for an archive already under a name this device
+    /// would write to download.
+    waits: HashMap<uuid::Uuid, u32>,
+    /// Other devices' requests that can't be answered further, as each name
+    /// for a part is taken: not taken up again.
+    stuck: HashSet<String>,
+    /// Archives listed without their covers, and when this device first saw
+    /// each so.
+    uncovered: HashMap<uuid::Uuid, i64>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
 }
@@ -402,6 +411,64 @@ enum Format {
 
 /// The strike key for rounds `path` has spent not downloaded, counted
 /// apart from rounds it has spent unusable.
+/// What an archive already under a name this device would write is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Already {
+    /// What this device would write there.
+    Same,
+    /// Not downloaded yet: asked for, and waited on.
+    Waiting,
+    /// Something else, or never downloading: this device writes under a
+    /// second name.
+    Foreign,
+}
+
+impl<F: Folder> FolderTransport<F> {
+    /// Judge archive `id`, already in the folder, by `read`: whether reading
+    /// `path`, one of its files, gave what this device would write. One not
+    /// downloaded yet is asked for and waited on, as long as a file not
+    /// downloaded; then it, like one that differs, is foreign.
+    fn judge(
+        &mut self,
+        id: uuid::Uuid,
+        path: &str,
+        read: io::Result<bool>,
+        report: &mut SyncReport,
+    ) -> Already {
+        match read {
+            Ok(true) => {
+                self.memory.waits.remove(&id);
+                return Already::Same;
+            }
+            Err(e) if is_passing(&e) || e.kind() == ErrorKind::NotFound => {
+                // Asking is all that can be done; a failure shows as waiting.
+                let _ = self.folder.request(path);
+                let waited = self.memory.waits.entry(id).or_default();
+                *waited += 1;
+                if *waited < DOWNLOAD_PATIENCE {
+                    report.waiting += 1;
+                    return Already::Waiting;
+                }
+            }
+            _ => {}
+        }
+        self.memory.waits.remove(&id);
+        self.memory.foreign.insert(id);
+        report.skipped += 1;
+        Already::Foreign
+    }
+
+    /// The name to write archive `id` under: a second one if another
+    /// archive holds `id`. `None` if that is taken too.
+    fn free_name(&self, id: uuid::Uuid) -> Option<uuid::Uuid> {
+        if !self.memory.foreign.contains(&id) {
+            return Some(id);
+        }
+        let second = format::second_id(id);
+        (!self.memory.foreign.contains(&second)).then_some(second)
+    }
+}
+
 fn downloading(path: &str) -> String {
     format!("{path} downloading")
 }

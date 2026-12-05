@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::coverage::Coverage;
 use super::survey::{Request, Survey};
-use super::{FolderTransport, Runs, SyncError, SyncReport, failed};
+use super::{Already, FolderTransport, Runs, SyncError, SyncReport, failed};
 use crate::folder::Folder;
 use crate::format::{self, MAX_ATTEMPT, Range, Wanted};
 
@@ -156,6 +156,7 @@ impl<F: Folder> FolderTransport<F> {
         let listed: HashSet<&str> = survey.requests.iter().map(|r| r.path.as_str()).collect();
         self.memory.answered.retain(|path, _| listed.contains(path.as_str()));
         self.memory.parts.retain(|path, _| listed.contains(path.as_str()));
+        self.memory.stuck.retain(|path| listed.contains(path.as_str()));
         let mut written = 0;
         // Newest first, so a new request never waits behind old ones a
         // device opened again must check again.
@@ -166,7 +167,10 @@ impl<F: Folder> FolderTransport<F> {
             // The writer answers at once; others wait, in case it does.
             let due = range.writer == me || waited(asked, now, WRITER_FIRST_MS);
             let stands = |ids: &Vec<Uuid>| ids.iter().all(|id| survey.standing.contains(id));
-            if !due || self.memory.answered.get(&request.path).is_some_and(stands) {
+            if !due
+                || self.memory.stuck.contains(&request.path)
+                || self.memory.answered.get(&request.path).is_some_and(stands)
+            {
                 continue;
             }
             if written >= MAX_ANSWERS || loaded >= MAX_LOADED {
@@ -177,28 +181,42 @@ impl<F: Folder> FolderTransport<F> {
                 self.memory.parts.remove(&request.path).unwrap_or((range.first, Vec::new()));
             let last = range.last.min(part_end(from));
             let held = library.events_between(range.writer, from, last, MAX_LOADED)?;
-            loaded += held.len();
+            let load = held.len();
+            loaded += load;
             let mut runs = Runs::default();
             for event in held {
                 runs.push(event);
             }
-            let (mut part, mut done) = (Vec::new(), true);
+            let (mut part, mut done, mut progressed) = (Vec::new(), true, false);
             for run in runs.finish() {
                 let run = (run_range(&run), run);
                 let id =
                     format::answer_id(request.requester, &run.0, answer_attempt(&range, attempt, &run.0));
+                let Some(id) = self.free_name(id) else {
+                    // Every name for this part is taken: nothing more can
+                    // be sent for this request.
+                    self.memory.stuck.insert(request.path.clone());
+                    done = false;
+                    break;
+                };
                 part.push(id);
                 if survey.standing.contains(&id) {
                     continue;
                 }
-                if written >= MAX_ANSWERS || self.memory.foreign.contains(&id) {
+                if written >= MAX_ANSWERS {
                     done = false;
                     break;
                 }
                 written += 1;
-                done &= self.publish_archive(id, &run.1, report)?;
+                let stands = self.publish_archive(id, &run.1, report)?;
+                (done, progressed) = (done && stands, progressed || stands);
             }
             if !done {
+                // A part that went nowhere doesn't keep other requests from
+                // being taken up.
+                if !progressed {
+                    loaded -= load;
+                }
                 self.memory.parts.insert(request.path.clone(), (from, ids));
                 continue;
             }
@@ -216,7 +234,8 @@ impl<F: Folder> FolderTransport<F> {
     /// Write one run of events as archive `id` and its cover. An archive
     /// already there under `id` (a write that stopped before its cover) is
     /// kept, and its cover written, if it holds what this one would; one
-    /// that doesn't gets no cover. `true` once both stand.
+    /// that doesn't, or doesn't download, gets no cover, and the run is
+    /// written under a second name next time. `true` once both stand.
     pub(super) fn publish_archive(
         &mut self,
         id: Uuid,
@@ -235,18 +254,14 @@ impl<F: Folder> FolderTransport<F> {
         let path = format::archive_path(id);
         match self.folder.create(&path, &archive) {
             Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => match self.folder.read(&path, format::MAX_FILE)
-            {
-                Ok(bytes) if bytes == archive => {}
-                // Another release's encoding, or damage: a cover would claim
-                // a length it hasn't.
-                Ok(_) => {
-                    self.memory.foreign.insert(id);
-                    report.skipped += 1;
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                // Another release's encoding, or damage, would leave a cover
+                // claiming a length the archive hasn't.
+                let read = self.folder.read(&path, format::MAX_FILE).map(|bytes| bytes == archive);
+                if self.judge(id, &path, read, report) != Already::Same {
                     return Ok(false);
                 }
-                Err(e) => return failed(e, report).map(|()| false),
-            },
+            }
             Err(e) => return failed(e, report).map(|()| false),
         }
         // The events are published once the cover is written, and only then:

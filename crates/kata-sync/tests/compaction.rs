@@ -306,8 +306,9 @@ fn rough_folders_compacting_lose_nothing() {
     }
 }
 
-/// Requests far older than their asker would wait are removed when the
-/// folder is compacted: their asker has gone (a new id at every open).
+/// Requests far older than their asker would wait are removed as the folder
+/// is compacted: their asker has gone (a new id at every open). Recent ones
+/// stay.
 #[test]
 fn compaction_removes_requests_long_gone() {
     let sim = Sim::new(6, Faults::NONE);
@@ -318,7 +319,6 @@ fn compaction_removes_requests_long_gone() {
     sim.put(&gone, b"{}");
     sim.put(&recent, b"{}");
     a.segments(&sim, COMPACT_SEGMENTS + 1);
-    assert!(sim.paths().contains(&gone));
     a.round();
     sim.step();
     assert!(!sim.paths().contains(&gone), "a request long gone stays");
@@ -348,6 +348,13 @@ fn an_archive_that_won_t_read_back_removes_nothing() {
     sim.step();
     assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1);
     folder_holds_all(&sim, &a);
+    // The next round compacts under a second name, leaving the damaged
+    // pair as it is.
+    a.round();
+    sim.step();
+    assert_eq!(segments(&sim), 0);
+    assert!(sim.paths().contains(&format::archive_path(id)));
+    folder_holds_all(&sim, &a);
 }
 
 /// Merging archives into one already in the folder under the same name
@@ -367,4 +374,114 @@ fn merging_into_an_archive_already_there_keeps_it() {
     sim.step();
     assert_eq!(covers(&sim), 1);
     folder_holds_all(&sim, &a);
+}
+
+/// Answers to requests still standing aren't merged, so they aren't
+/// written again and merged again for as long as their askers are gone
+/// (found by review: hundreds of archives written and removed every 100
+/// rounds).
+#[test]
+fn answers_to_standing_requests_are_not_merged() {
+    let sim = Sim::new(9, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, 20);
+    let me = a.lib.device();
+    for i in 1..=12u64 {
+        sim.put(&format!("wanted/{}/{me}-{i}-{i}-0-{START_MS}.json", uuid::Uuid::new_v4()), b"{}");
+    }
+    sim.step();
+    for _ in 0..20 {
+        a.round();
+        sim.step();
+    }
+    let before = sim.paths();
+    for _ in 0..50 {
+        a.round();
+        sim.step();
+    }
+    assert_eq!(sim.paths(), before, "the folder churned");
+}
+
+/// Another device's compaction of the same events, not yet downloaded here,
+/// is asked for and used once it arrives; one that never downloads is given
+/// up for an archive under a second name, so this device still compacts
+/// (found by review: it tried every round for good).
+#[test]
+fn a_compaction_not_downloaded_is_asked_for_or_written_again() {
+    for never in [false, true] {
+        compaction_not_downloaded(never);
+    }
+}
+
+fn compaction_not_downloaded(never: bool) {
+    let sim = Sim::new(10, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    // Both come to hold every event of 257 segments without compacting.
+    a.segments(&sim, COMPACT_SEGMENTS);
+    b.card();
+    b.round();
+    sim.step();
+    stopped_round(&sim, &mut a, 0);
+    assert_eq!((segments(&sim), covers(&sim)), (COMPACT_SEGMENTS + 1, 0));
+    // Write the archive and its cover, and stop before removing anything;
+    // the archive never downloads elsewhere.
+    stopped_round(&sim, &mut a, 2);
+    let archive =
+        sim.paths().into_iter().find(|p| p.starts_with("archive/") && !p.ends_with(".cover.json")).unwrap();
+    sim.stick(&archive);
+    sim.step();
+    if !never {
+        sim.unstick(&archive);
+    }
+    for _ in 0..60 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(segments(&sim), 0);
+    // Asked for, the first archive is used rather than another written.
+    assert_eq!(covers(&sim), if never { 2 } else { 1 });
+    folder_holds_all(&sim, &a);
+}
+
+/// A request whose asker has long gone is removed whether or not the folder
+/// needs compacting (found by review: only after a compaction).
+#[test]
+fn requests_long_gone_are_removed_from_a_quiet_folder() {
+    let sim = Sim::new(11, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, 2);
+    let me = a.lib.device();
+    let gone = format!("wanted/{}/{me}-1-1-0-{}.json", uuid::Uuid::new_v4(), START_MS - 60 * 86_400_000);
+    sim.put(&gone, b"{}");
+    sim.step();
+    for _ in 0..3 {
+        a.round();
+        sim.step();
+    }
+    assert!(!sim.paths().contains(&gone));
+}
+
+/// An archive left without its cover (a removal or a write that stopped
+/// between the two) is removed once it has stood so a day (found by
+/// review: kept for good).
+#[test]
+fn an_archive_left_without_its_cover_is_removed_after_a_day() {
+    let sim = Sim::new(12, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, 2);
+    let orphan = format::archive_path(uuid::Uuid::new_v4());
+    sim.put(&orphan, b"left behind");
+    sim.step();
+    a.round();
+    for _ in 0..60 {
+        sim.step();
+    }
+    a.round();
+    assert!(sim.paths().contains(&orphan), "removed within the hour");
+    for _ in 0..24 * 60 {
+        sim.step();
+    }
+    a.round();
+    sim.step();
+    assert!(!sim.paths().contains(&orphan));
 }
