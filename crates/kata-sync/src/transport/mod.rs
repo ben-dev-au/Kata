@@ -2,8 +2,9 @@
 //! One sync round through a shared folder: check the format, see what the
 //! folder holds, take in what the library lacks, publish what the folder
 //! lacks, ask for events no usable file holds, answer other devices'
-//! requests, and keep the day's backup.
+//! requests, keep the day's backup, and compact the folder.
 
+mod compact;
 mod coverage;
 mod requests;
 mod survey;
@@ -21,6 +22,7 @@ use kata_core::version_vector::VersionVector;
 use crate::backup;
 use crate::folder::Folder;
 use crate::format::{self, FormatError, MAX_FILE, Range};
+pub use compact::{COMPACT_SEGMENTS, MERGE_ARCHIVES};
 use coverage::Coverage;
 use survey::{CoverState, Fetched, Found, Survey};
 
@@ -366,6 +368,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
                 Ok(done) => report.backed_up = done.wrote,
                 Err(_) => report.skipped += 1,
             }
+            self.compact(library, &survey, &known, &mut report)?;
         }
         if format != Format::Ready {
             // Nothing asked or removed, but the requests still stand.

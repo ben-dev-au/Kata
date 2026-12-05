@@ -18,7 +18,7 @@ use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
 use kata_sync::format;
-use kata_sync::{FolderTransport, SyncError, SyncReport, Transport};
+use kata_sync::{FolderTransport, SyncError, Transport};
 use proptest::prelude::*;
 use sim::{Faults, Sim, SimFolder};
 
@@ -180,9 +180,16 @@ fn new_card(kind: usize, front: usize) -> NewCard {
     }
 }
 
-/// Whether a round did anything that more rounds may build on.
-fn busy(r: &SyncReport) -> bool {
-    r.applied > 0 || r.published > 0 || r.waiting > 0
+/// Run a round on `d`, and say whether it did anything that more rounds
+/// may build on.
+fn busy_round(d: &mut Device) -> bool {
+    match d.sync.sync(&mut d.lib) {
+        Ok(r) => r.applied > 0 || r.published > 0 || r.waiting > 0 || r.compacted > 0,
+        // Rounds in quick succession can see `format.json` half-written
+        // often enough to report it damaged; it reads whole a step later.
+        Err(SyncError::Damaged { file, .. }) if file == "format.json" => true,
+        Err(e) => panic!("sync failed: {e}"),
+    }
 }
 
 /// Whether `path` is one of the sync format's files, or a provider's
@@ -263,15 +270,7 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
                 }
             }
             Step::Sync { device } => {
-                let d = &mut devices[device % n];
-                match d.sync.sync(&mut d.lib) {
-                    // Rounds in quick succession can see `format.json`
-                    // half-written often enough to report it damaged; it
-                    // reads whole a step later.
-                    Ok(_) => {}
-                    Err(SyncError::Damaged { file, .. }) if file == "format.json" => {}
-                    Err(e) => panic!("sync failed: {e}"),
-                }
+                busy_round(&mut devices[device % n]);
             }
             Step::Tick => sim.step(),
             Step::Restart { device } => {
@@ -298,7 +297,7 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
         let quiet = sim.quiet();
         let mut any = false;
         for d in &mut devices {
-            any |= busy(&d.sync.sync(&mut d.lib).unwrap());
+            any |= busy_round(d);
         }
         if !any && quiet {
             settled = true;

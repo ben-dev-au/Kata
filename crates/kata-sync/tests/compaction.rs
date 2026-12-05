@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Compaction: many small files become a few archives, and no event is ever
+//! lost, whoever compacts, however often, and wherever a compaction stops.
+
+mod sim;
+
+use std::cell::Cell;
+use std::io::{self, ErrorKind};
+
+use kata_core::clock::ManualClock;
+use kata_core::event::{CardField, Event};
+use kata_core::ids::CardId;
+use kata_core::model::{CardKind, NewCard};
+use kata_core::store::Library;
+use kata_core::version_vector::VersionVector;
+use kata_sync::folder::{Folder, Listed};
+use kata_sync::format::{self, Range};
+use kata_sync::transport::{COMPACT_SEGMENTS, MERGE_ARCHIVES};
+use kata_sync::{FolderTransport, SyncReport, Transport};
+use sim::{Faults, START_MS, Sim, SimFolder};
+
+const T0: i64 = 1_764_800_000_000;
+const DAY_MS: i64 = 86_400_000;
+
+struct Device {
+    lib: Library,
+    sync: FolderTransport<SimFolder>,
+}
+
+impl Device {
+    fn new(sim: &Sim) -> Self {
+        Self {
+            lib: Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap(),
+            sync: FolderTransport::new(sim.device(), Box::new(sim.clock())),
+        }
+    }
+
+    fn round(&mut self) -> SyncReport {
+        self.sync.sync(&mut self.lib).unwrap()
+    }
+
+    fn events(&self) -> Vec<Event> {
+        self.lib.events_since(&VersionVector::default()).unwrap()
+    }
+
+    fn card(&mut self) -> CardId {
+        let deck = self.lib.create_deck("Deck", None).unwrap();
+        let card = NewCard {
+            kind: CardKind::Basic,
+            front: "Question".into(),
+            back: "Answer".into(),
+            extra: String::new(),
+            tags: vec![],
+        };
+        self.lib.add_card(deck, card).unwrap()
+    }
+
+    /// Publish `n` segments of one edit each. A round compacts what its
+    /// survey saw, before it publishes, so up to `COMPACT_SEGMENTS + 1`
+    /// stand uncompacted after.
+    fn segments(&mut self, sim: &Sim, n: usize) {
+        let card = self.card();
+        for i in 0..n {
+            self.lib.edit_card(card, vec![CardField::Back(format!("Edit {i}"))]).unwrap();
+            self.round();
+            sim.step();
+        }
+    }
+}
+
+fn count(sim: &Sim, prefix: &str, suffix: &str) -> usize {
+    sim.paths().iter().filter(|p| p.starts_with(prefix) && p.ends_with(suffix)).count()
+}
+
+fn segments(sim: &Sim) -> usize {
+    count(sim, "log/", ".jsonl")
+}
+
+fn covers(sim: &Sim) -> usize {
+    count(sim, "archive/", ".cover.json")
+}
+
+/// Sync until a round changes nothing on any device.
+fn settle(sim: &Sim, devices: &mut [&mut Device]) {
+    for _ in 0..300 {
+        let quiet = sim.quiet();
+        let mut busy = false;
+        for d in devices.iter_mut() {
+            let r = d.round();
+            busy |= r.applied > 0 || r.published > 0 || r.waiting > 0 || r.compacted > 0;
+        }
+        if !busy && quiet {
+            return;
+        }
+        sim.step();
+    }
+    panic!("never settled");
+}
+
+/// Whether a new device, syncing alone, gets every event `from` holds from
+/// the folder.
+fn folder_holds_all(sim: &Sim, from: &Device) {
+    let mut fresh = Device::new(sim);
+    settle(sim, &mut [&mut fresh]);
+    holds_all(&fresh, from);
+}
+
+/// Every event `from` holds, `to` holds too.
+fn holds_all(to: &Device, from: &Device) {
+    let held: std::collections::HashSet<_> = to.events().into_iter().map(|e| e.id).collect();
+    let missing = from.events().into_iter().filter(|e| !held.contains(&e.id)).count();
+    assert_eq!(missing, 0, "{missing} events missing");
+}
+
+#[test]
+fn many_segments_become_one_archive() {
+    let sim = Sim::new(1, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, COMPACT_SEGMENTS + 1);
+    assert_eq!((segments(&sim), covers(&sim)), (COMPACT_SEGMENTS + 1, 0));
+    let report = a.round();
+    sim.step();
+    assert_eq!(report.compacted as usize, COMPACT_SEGMENTS + 1);
+    assert_eq!((segments(&sim), covers(&sim)), (0, 1));
+    let mut b = Device::new(&sim);
+    settle(&sim, &mut [&mut a, &mut b]);
+    holds_all(&b, &a);
+}
+
+#[test]
+fn a_device_behind_catches_up_from_an_archive() {
+    let sim = Sim::new(2, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    b.round();
+    a.segments(&sim, COMPACT_SEGMENTS + 1);
+    a.round();
+    sim.step();
+    assert_eq!(segments(&sim), 0);
+    settle(&sim, &mut [&mut a, &mut b]);
+    holds_all(&b, &a);
+    assert_eq!(a.lib.snapshot().unwrap(), b.lib.snapshot().unwrap());
+}
+
+/// Put `parts` small archives holding all of `a`'s events in the folder,
+/// in place of its segments.
+fn as_archives(sim: &Sim, a: &Device, parts: u64) {
+    let events = a.events();
+    let writer = events[0].id.device;
+    let n = events.len() as u64;
+    let size = n.div_ceil(parts);
+    for start in (0..n).step_by(usize::try_from(size).unwrap()) {
+        let range = Range { writer, first: start + 1, last: (start + size).min(n) };
+        let part: Vec<Event> =
+            events[usize::try_from(start).unwrap()..usize::try_from(range.last).unwrap()].to_vec();
+        let (archive, cover) = format::encode_archive(uuid::Uuid::new_v4(), vec![range], &part);
+        sim.put(&format::archive_path(cover.id), &archive);
+        sim.put(&format::cover_path(cover.id), &format::encode_cover(&cover));
+    }
+    for path in sim.paths().into_iter().filter(|p| p.starts_with("log/")) {
+        a.sync.folder().remove(&path).unwrap();
+    }
+    sim.step();
+}
+
+#[test]
+fn archives_merge_when_many() {
+    let sim = Sim::new(3, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, 40);
+    as_archives(&sim, &a, MERGE_ARCHIVES as u64 + 2);
+    assert_eq!(segments(&sim), 0);
+    assert!(covers(&sim) > MERGE_ARCHIVES);
+    let mut b = Device::new(&sim);
+    settle(&sim, &mut [&mut b]);
+    assert_eq!((segments(&sim), covers(&sim)), (0, 1));
+    let mut c = Device::new(&sim);
+    settle(&sim, &mut [&mut a, &mut b, &mut c]);
+    holds_all(&c, &a);
+}
+
+/// A folder that stops changing after `left` more writes and removals, as
+/// when the app is closed in the middle of a round.
+struct Stopping {
+    inner: SimFolder,
+    left: Cell<usize>,
+}
+
+impl Stopping {
+    fn spend(&self) -> io::Result<()> {
+        match self.left.get() {
+            0 => Err(io::Error::new(ErrorKind::Interrupted, "stopped")),
+            n => {
+                self.left.set(n - 1);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Folder for Stopping {
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> io::Result<()> {
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.spend()?;
+        self.inner.create(path, bytes)
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.spend()?;
+        self.inner.remove(path)
+    }
+}
+
+/// Run one round on `d` that stops after `left` changes to the folder.
+fn stopped_round(sim: &Sim, d: &mut Device, left: usize) {
+    let folder = Stopping { inner: d.sync.folder().clone(), left: Cell::new(left) };
+    let mut sync = FolderTransport::new(folder, Box::new(sim.clock()));
+    let _ = sync.sync(&mut d.lib);
+}
+
+/// The changes a compaction of the folder makes, and some places to stop
+/// among them: at each of the first few, in the middle, and near the end.
+fn stops(changes: usize) -> Vec<usize> {
+    let mut at = vec![0, 1, 2, 3, changes / 2, changes - 1, changes];
+    at.dedup();
+    at
+}
+
+#[test]
+fn a_compaction_interrupted_at_any_step_loses_nothing() {
+    // An archive, its cover, and a removal for each segment.
+    for left in stops(COMPACT_SEGMENTS + 3) {
+        let sim = Sim::new(4, Faults::NONE);
+        let mut a = Device::new(&sim);
+        a.segments(&sim, COMPACT_SEGMENTS + 1);
+        stopped_round(&sim, &mut a, left);
+        sim.step();
+        folder_holds_all(&sim, &a);
+        let mut b = Device::new(&sim);
+        settle(&sim, &mut [&mut a, &mut b]);
+        holds_all(&b, &a);
+        assert!(segments(&sim) <= COMPACT_SEGMENTS, "stopped after {left}: {} segments", segments(&sim));
+    }
+}
+
+#[test]
+fn two_devices_compacting_at_once_lose_nothing() {
+    let changes = COMPACT_SEGMENTS + 3;
+    for first in stops(changes) {
+        for second in stops(changes) {
+            let sim = Sim::new(5, Faults::NONE);
+            let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+            // Both come to hold every event of 257 segments without either
+            // compacting yet.
+            a.segments(&sim, COMPACT_SEGMENTS);
+            b.card();
+            b.round();
+            sim.step();
+            stopped_round(&sim, &mut a, 0);
+            assert_eq!(a.events().len(), b.events().len());
+            assert_eq!((segments(&sim), covers(&sim)), (COMPACT_SEGMENTS + 1, 0));
+            // Each compacts part way, then both finish in the same step,
+            // seeing each other's changes only later.
+            stopped_round(&sim, &mut a, first);
+            stopped_round(&sim, &mut b, second);
+            sim.step();
+            folder_holds_all(&sim, &a);
+            folder_holds_all(&sim, &b);
+            a.round();
+            b.round();
+            let mut c = Device::new(&sim);
+            settle(&sim, &mut [&mut a, &mut b, &mut c]);
+            holds_all(&c, &a);
+            holds_all(&c, &b);
+        }
+    }
+}
+
+#[test]
+fn rough_folders_compacting_lose_nothing() {
+    for seed in 0..10 {
+        let sim = Sim::new(100 + seed, Faults::ROUGH);
+        let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+        let card = a.card();
+        for i in 0..COMPACT_SEGMENTS + 40 {
+            let d = if i % 3 == 0 { &mut b } else { &mut a };
+            if d.lib.card(card).unwrap().is_some() {
+                d.lib.edit_card(card, vec![CardField::Back(format!("Edit {i}"))]).unwrap();
+            }
+            a.round();
+            b.round();
+            sim.step();
+        }
+        sim.calm();
+        let mut c = Device::new(&sim);
+        settle(&sim, &mut [&mut a, &mut b, &mut c]);
+        holds_all(&c, &a);
+        holds_all(&c, &b);
+        assert!(segments(&sim) <= COMPACT_SEGMENTS, "seed {seed}: {} segments", segments(&sim));
+    }
+}
+
+/// Requests far older than their asker would wait are removed when the
+/// folder is compacted: their asker has gone (a new id at every open).
+#[test]
+fn compaction_removes_requests_long_gone() {
+    let sim = Sim::new(6, Faults::NONE);
+    let mut a = Device::new(&sim);
+    let writer = a.lib.device();
+    let gone = format!("wanted/{}/{writer}-1-1-0-{}.json", uuid::Uuid::new_v4(), START_MS - 60 * DAY_MS);
+    let recent = format!("wanted/{}/{writer}-1-1-0-{}.json", uuid::Uuid::new_v4(), START_MS - DAY_MS);
+    sim.put(&gone, b"{}");
+    sim.put(&recent, b"{}");
+    a.segments(&sim, COMPACT_SEGMENTS + 1);
+    assert!(sim.paths().contains(&gone));
+    a.round();
+    sim.step();
+    assert!(!sim.paths().contains(&gone), "a request long gone stays");
+    assert!(sim.paths().contains(&recent), "a recent request was removed");
+}
+
+/// The writer's events as one range, and the id a compaction of them all
+/// gets.
+fn whole(a: &Device) -> (Range, uuid::Uuid) {
+    let events = a.events();
+    let range = Range { writer: events[0].id.device, first: 1, last: events.len() as u64 };
+    (range, format::compaction_id(&[range]))
+}
+
+/// An archive under the compaction's name that won't read back (another
+/// device's, damaged) stops the compaction before it removes anything.
+#[test]
+fn an_archive_that_won_t_read_back_removes_nothing() {
+    let sim = Sim::new(7, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, COMPACT_SEGMENTS + 1);
+    let (_, id) = whole(&a);
+    sim.put(&format::archive_path(id), b"damaged");
+    sim.put(&format::cover_path(id), b"damaged");
+    sim.step();
+    a.round();
+    sim.step();
+    assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1);
+    folder_holds_all(&sim, &a);
+}
+
+/// Merging archives into one already in the folder under the same name
+/// keeps that one.
+#[test]
+fn merging_into_an_archive_already_there_keeps_it() {
+    let sim = Sim::new(8, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, 40);
+    as_archives(&sim, &a, MERGE_ARCHIVES as u64 + 2);
+    let (range, id) = whole(&a);
+    let (archive, cover) = format::encode_archive(id, vec![range], &a.events());
+    sim.put(&format::archive_path(id), &archive);
+    sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+    sim.step();
+    a.round();
+    sim.step();
+    assert_eq!(covers(&sim), 1);
+    folder_holds_all(&sim, &a);
+}
