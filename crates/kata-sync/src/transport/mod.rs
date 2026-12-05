@@ -134,8 +134,8 @@ struct Memory {
     /// Archives judged this round, so one read twice a round (by a twin's
     /// removal and a merge onto its name) counts one round of waiting.
     judged: HashMap<uuid::Uuid, Already>,
-    /// Archives listed without their covers and request folders listed
-    /// empty, by path: when this device began watching each so.
+    /// Archives listed without their covers and request and writer folders
+    /// listed empty, by path: when this device began watching each so.
     alone: HashMap<String, i64>,
     /// When this device last tidied the folder.
     tidied: Option<i64>,
@@ -230,6 +230,7 @@ impl<F: Folder> FolderTransport<F> {
 
     /// Compact the folder at `thresholds` instead: lower ones make a busy
     /// folder's compactions and merges common, for tests and measurements.
+    #[doc(hidden)]
     #[must_use]
     pub fn with_thresholds(mut self, thresholds: Thresholds) -> Self {
         self.thresholds = thresholds;

@@ -5,7 +5,8 @@
 //! by another device compacting the same events), so no event is lost
 //! wherever a compaction stops or however many devices compact at once.
 //! Every round the folder is also tidied: requests whose askers have gone,
-//! archives left without their covers, request folders left empty, and
+//! archives left without their covers, request and writer folders left
+//! empty, and
 //! second-named twins.
 
 use std::collections::HashMap;
@@ -26,7 +27,10 @@ pub const COMPACT_SEGMENTS: usize = 256;
 /// Small archives in the folder past which they are merged.
 pub const MERGE_ARCHIVES: usize = 8;
 
-/// How many files the folder holds before a round compacts it.
+/// How many files the folder holds before a round compacts it. For tests
+/// and measurements only: the app keeps the defaults, which
+/// `docs/sync-format.md` documents.
+#[doc(hidden)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Thresholds {
     /// Segments past which they are compacted into archives.
@@ -47,8 +51,8 @@ const ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How long an archive stands without its cover, by this device's watch,
 /// before it is taken for one whose writing or removal stopped between the
-/// two (alone, it claims nothing, so it can go); and how long a request
-/// folder stands empty before it goes.
+/// two (alone, it claims nothing, so it can go); and how long a request or
+/// writer folder stands empty before it goes.
 const ALONE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The longest gap between rounds that still counts as watching. After a
@@ -99,8 +103,8 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Remove requests whose askers have gone, archives this device has
-    /// watched stand without their covers a day, and request folders it has
-    /// seen empty a day.
+    /// watched stand without their covers a day, and request and writer
+    /// folders it has seen empty a day.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
         for request in survey.requests.iter().filter(|r| is_gone(&r.wanted, now)) {
