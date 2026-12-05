@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The long random run: devices change their libraries and sync through a
+//! folder that misbehaves, with clocks up to a day apart; they restart
+//! (writing under a new id) and are copied to new devices. Once the folder
+//! calms down and every device has synced until nothing changes, every
+//! device holds the same library and every event any device made, and the
+//! folder holds nothing outside the sync format's layout.
+
+mod sim;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use kata_core::clock::{ManualClock, WallClock};
+use kata_core::event::{CardField, EntityRef};
+use kata_core::ids::{CardId, DeckId, EventId, PromptRef};
+use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
+use kata_core::store::Library;
+use kata_core::version_vector::VersionVector;
+use kata_sync::format;
+use kata_sync::{FolderTransport, SyncError, SyncReport, Transport};
+use proptest::prelude::*;
+use sim::{Faults, Sim, SimFolder};
+
+const FRONTS: [&str; 4] = ["a", "b", "{{c1::x}}", "{{c1::x}} {{c2::y}}"];
+const KINDS: [CardKind; 3] = [CardKind::Basic, CardKind::Reversed, CardKind::Cloze];
+const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
+/// The most devices at once, counting copies.
+const MAX_DEVICES: usize = 6;
+const DAY_MS: i64 = 86_400_000;
+
+#[derive(Clone, Debug)]
+enum Step {
+    Add {
+        device: usize,
+        kind: usize,
+        front: usize,
+    },
+    Edit {
+        device: usize,
+        card: usize,
+        front: usize,
+    },
+    Delete {
+        device: usize,
+        card: usize,
+    },
+    Review {
+        device: usize,
+        prompt: usize,
+        grade: usize,
+    },
+    Sync {
+        device: usize,
+    },
+    /// Move the folder (and every clock) on a minute.
+    Tick,
+    /// Close the app and open it again: the library writes under a new id,
+    /// and the transport remembers nothing.
+    Restart {
+        device: usize,
+    },
+    /// Copy one device's library to a new device.
+    Copy {
+        from: usize,
+    },
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let d = || 0..MAX_DEVICES;
+    let i = || 0..64usize;
+    prop_oneof![
+        3 => (d(), 0..KINDS.len(), 0..FRONTS.len()).prop_map(|(device, kind, front)| Step::Add { device, kind, front }),
+        2 => (d(), i(), 0..FRONTS.len()).prop_map(|(device, card, front)| Step::Edit { device, card, front }),
+        1 => (d(), i()).prop_map(|(device, card)| Step::Delete { device, card }),
+        3 => (d(), i(), 0..GRADES.len()).prop_map(|(device, prompt, grade)| Step::Review { device, prompt, grade }),
+        6 => d().prop_map(|device| Step::Sync { device }),
+        4 => Just(Step::Tick),
+        1 => d().prop_map(|device| Step::Restart { device }),
+        1 => d().prop_map(|from| Step::Copy { from }),
+    ]
+}
+
+/// A device's own clock: the shared one, set some way off.
+#[derive(Clone)]
+struct Offset {
+    shared: ManualClock,
+    by: i64,
+}
+
+impl WallClock for Offset {
+    fn now_ms(&self) -> i64 {
+        self.shared.now_ms() + self.by
+    }
+}
+
+struct Device {
+    lib: Library,
+    sync: FolderTransport<SimFolder>,
+    clock: Offset,
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Device {
+    fn new(sim: &Sim, by: i64) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.kata");
+        Self::at(sim, dir, path, by)
+    }
+
+    fn at(sim: &Sim, dir: tempfile::TempDir, path: PathBuf, by: i64) -> Self {
+        let clock = Offset { shared: sim.clock(), by };
+        let lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+        let sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+        Self { lib, sync, clock, _dir: dir, path }
+    }
+
+    fn restart(&mut self, sim: &Sim) {
+        let placeholder = Library::open_in_memory(Box::new(self.clock.clone())).unwrap();
+        drop(std::mem::replace(&mut self.lib, placeholder));
+        self.lib = Library::open(&self.path, Box::new(self.clock.clone())).unwrap();
+        self.sync = FolderTransport::new(sim.device(), Box::new(self.clock.clone()));
+    }
+
+    /// A new device holding a copy of this one's library, its clock the same.
+    fn copy(&mut self, sim: &Sim) -> Self {
+        let placeholder = Library::open_in_memory(Box::new(self.clock.clone())).unwrap();
+        drop(std::mem::replace(&mut self.lib, placeholder));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.kata");
+        std::fs::copy(&self.path, &path).unwrap();
+        self.lib = Library::open(&self.path, Box::new(self.clock.clone())).unwrap();
+        Self::at(sim, dir, path, self.clock.by)
+    }
+
+    fn decks(&self) -> Vec<DeckId> {
+        self.lib.decks().unwrap().into_iter().map(|d| d.id).collect()
+    }
+
+    fn cards(&self) -> Vec<CardId> {
+        let mut cards = Vec::new();
+        for deck in self.decks() {
+            cards.extend(self.lib.cards_page(deck, None, u32::MAX).unwrap().into_iter().map(|c| c.id));
+        }
+        cards
+    }
+
+    fn prompts(&self) -> Vec<PromptRef> {
+        let mut prompts = Vec::new();
+        for id in self.cards() {
+            let detail = self.lib.card(id).unwrap().unwrap();
+            prompts.extend(detail.prompts.into_iter().map(|(key, _)| PromptRef { card: id, key }));
+        }
+        prompts
+    }
+
+    fn held(&self) -> HashSet<EventId> {
+        self.lib.events_since(&VersionVector::default()).unwrap().into_iter().map(|e| e.id).collect()
+    }
+
+    /// The events this session has made.
+    fn made(&self) -> Vec<EventId> {
+        self.lib
+            .events_between(self.lib.device(), 1, u64::MAX, usize::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
+    }
+}
+
+fn new_card(kind: usize, front: usize) -> NewCard {
+    NewCard {
+        kind: KINDS[kind],
+        front: FRONTS[front].into(),
+        back: "A".into(),
+        extra: String::new(),
+        tags: vec![],
+    }
+}
+
+/// Whether a round did anything that more rounds may build on.
+fn busy(r: &SyncReport) -> bool {
+    r.applied > 0 || r.published > 0 || r.waiting > 0
+}
+
+/// Whether `path` is one of the sync format's files, or a provider's
+/// conflict copy of one.
+fn in_layout(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        ["format.json"] => true,
+        ["log", writer, file] => format::parse_segment_name(writer, file).is_some(),
+        ["archive", file] => format::parse_archive_name(file).is_some(),
+        ["wanted", requester, file] => {
+            format::parse_writer(requester).is_some() && format::parse_wanted_name(file).is_some()
+        }
+        ["backups", file] => {
+            file.strip_suffix(".jsonl").is_some_and(|day| day.len() == 10 && day.as_bytes()[4] == b'-')
+        }
+        _ => false,
+    }
+}
+
+/// Whether `path` is a provider's conflict copy of a file in the layout,
+/// or a copy of such a copy, whether or not the original is still there.
+fn is_conflict_copy(path: &str) -> bool {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let Some((stem, ext)) = name.split_once('.') else { return false };
+    let Some(mut original) = stem.strip_suffix(" 2") else { return false };
+    while let Some(shorter) = original.strip_suffix(" 2") {
+        original = shorter;
+    }
+    in_layout(&format!("{dir}/{original}.{ext}"))
+        || (dir.is_empty() && in_layout(&format!("{original}.{ext}")))
+}
+
+fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
+    let sim = Sim::new(seed, Faults::ROUGH);
+    let mut devices: Vec<Device> = offsets.iter().map(|&by| Device::new(&sim, by)).collect();
+    let deck = devices[0].lib.create_deck("Shared", None).unwrap();
+    devices[0].lib.add_cards(deck, (0..3).map(|i| new_card(i, i)).collect()).unwrap();
+    let mut made: HashSet<EventId> = HashSet::new();
+    let check_layout = |sim: &Sim| {
+        let paths = sim.paths();
+        let stray: Vec<_> = paths.iter().filter(|p| !in_layout(p) && !is_conflict_copy(p)).collect();
+        assert!(stray.is_empty(), "outside the layout: {stray:?}");
+    };
+    for step in steps {
+        let n = devices.len();
+        match *step {
+            Step::Add { device, kind, front } => {
+                let d = &mut devices[device % n];
+                if let Some(&deck) = d.decks().first() {
+                    d.lib.add_card(deck, new_card(kind, front)).unwrap();
+                }
+            }
+            Step::Edit { device, card, front } => {
+                let d = &mut devices[device % n];
+                let cards = d.cards();
+                if !cards.is_empty() {
+                    d.lib
+                        .edit_card(cards[card % cards.len()], vec![CardField::Front(FRONTS[front].into())])
+                        .unwrap();
+                }
+            }
+            Step::Delete { device, card } => {
+                let d = &mut devices[device % n];
+                let cards = d.cards();
+                // Keep a few, so later steps have cards to work on.
+                if cards.len() > 3 {
+                    d.lib.delete(EntityRef::Card(cards[card % cards.len()])).unwrap();
+                }
+            }
+            Step::Review { device, prompt, grade } => {
+                let d = &mut devices[device % n];
+                let prompts = d.prompts();
+                if !prompts.is_empty() {
+                    d.lib
+                        .review(prompts[prompt % prompts.len()], GRADES[grade], StudyMode::Flip, 1_000)
+                        .unwrap();
+                }
+            }
+            Step::Sync { device } => {
+                let d = &mut devices[device % n];
+                match d.sync.sync(&mut d.lib) {
+                    // Rounds in quick succession can see `format.json`
+                    // half-written often enough to report it damaged; it
+                    // reads whole a step later.
+                    Ok(_) => {}
+                    Err(SyncError::Damaged { file, .. }) if file == "format.json" => {}
+                    Err(e) => panic!("sync failed: {e}"),
+                }
+            }
+            Step::Tick => sim.step(),
+            Step::Restart { device } => {
+                made.extend(devices[device % n].made());
+                devices[device % n].restart(&sim);
+            }
+            Step::Copy { from } => {
+                if n < MAX_DEVICES {
+                    made.extend(devices[from % n].made());
+                    let copy = devices[from % n].copy(&sim);
+                    devices.push(copy);
+                }
+            }
+        }
+    }
+    for d in &devices {
+        made.extend(d.made());
+    }
+    check_layout(&sim);
+
+    sim.calm();
+    let mut settled = false;
+    for _ in 0..1000 {
+        let quiet = sim.quiet();
+        let mut any = false;
+        for d in &mut devices {
+            any |= busy(&d.sync.sync(&mut d.lib).unwrap());
+        }
+        if !any && quiet {
+            settled = true;
+            break;
+        }
+        sim.step();
+    }
+    assert!(settled, "still busy after 1000 calm rounds");
+    check_layout(&sim);
+    let first = devices[0].lib.snapshot().unwrap();
+    for (i, d) in devices.iter().enumerate() {
+        assert_eq!(d.lib.snapshot().unwrap(), first, "device {i} differs");
+        let held = d.held();
+        let missing = made.iter().filter(|id| !held.contains(id)).count();
+        assert_eq!(missing, 0, "device {i} lacks {missing} events");
+    }
+}
+
+/// `PROPTEST_CASES` if set; otherwise 64, or 8 in a debug build, where a
+/// case takes some seconds.
+fn cases() -> u32 {
+    if std::env::var_os("PROPTEST_CASES").is_some() {
+        ProptestConfig::default().cases
+    } else if cfg!(debug_assertions) {
+        8
+    } else {
+        64
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(), ..ProptestConfig::default() })]
+
+    #[test]
+    fn devices_converge_through_a_rough_folder(
+        seed in any::<u64>(),
+        offsets in prop::collection::vec(-DAY_MS..DAY_MS, 2..=4),
+        steps in prop::collection::vec(step(), 200..2000),
+    ) {
+        run(seed, &offsets, &steps);
+    }
+}
