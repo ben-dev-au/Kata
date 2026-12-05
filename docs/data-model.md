@@ -90,6 +90,8 @@ Deleting a deck:
 | Deck | `name`, `collection` (or `null`) |
 | Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options) |
 
+A field made on a device holds at most 1 MB (`tags` and `choices` count whole), so every event fits a sync file; a bigger one is refused with `FieldTooLarge`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are taken as they are.
+
 Grades are `again`, `hard`, `good` and `easy`. Study modes are `flip`, `typed`, `multiple_choice`, `match` and `cram`.
 
 ### Format version

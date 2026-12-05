@@ -20,6 +20,8 @@ pub enum CoreError {
         "this library was written by a newer Kata (schema {found}; this version reads up to {supported})"
     )]
     NewerSchema { found: u32, supported: u32 },
+    #[error("a field can hold at most {limit} bytes")]
+    FieldTooLarge { limit: usize },
 }
 
 /// Result type used throughout the core.

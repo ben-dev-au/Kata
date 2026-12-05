@@ -268,3 +268,27 @@ fn two_handles_on_one_file_can_both_write() {
         assert_eq!(seqs, expected);
     }
 }
+
+/// A field too big for any sync file is refused when made, so it never
+/// becomes an event that can't sync. The editor and importers keep fields
+/// well under this; the refusal is only a backstop.
+#[test]
+fn a_field_over_the_limit_is_refused() {
+    use kata_core::event::MAX_FIELD_BYTES;
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let before = lib.events_since(&VersionVector::default()).unwrap().len();
+    let big = "x".repeat(MAX_FIELD_BYTES + 1);
+    let refused = lib.add_card(deck, basic(&big, "A"));
+    assert!(matches!(refused, Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES })), "{refused:?}");
+    assert!(matches!(lib.create_deck(&big, None), Err(CoreError::FieldTooLarge { .. })));
+    let card = lib.add_card(deck, basic(&"x".repeat(MAX_FIELD_BYTES), "A")).unwrap();
+    // Lists count whole.
+    let tags = vec!["y".repeat(MAX_FIELD_BYTES / 2); 3];
+    assert!(matches!(lib.edit_card(card, vec![CardField::Tags(tags)]), Err(CoreError::FieldTooLarge { .. })));
+    assert_eq!(
+        lib.events_since(&VersionVector::default()).unwrap().len(),
+        before + 1,
+        "only the card at the limit"
+    );
+}
