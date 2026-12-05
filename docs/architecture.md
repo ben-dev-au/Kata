@@ -78,6 +78,17 @@ The tables (collections, decks, cards, prompts, reviews, field clocks) are a **p
 
 The `kata-sync` crate keeps libraries in step through a folder the user picks (iCloud Drive, Dropbox, any synced folder). Its files are described in [sync-format.md](sync-format.md). The folder is reached only through the `Folder` trait: `LocalFolder` on a desktop, and a simulated folder in tests that delays, hides, half-writes and copies files.
 
+| File | What it does |
+|---|---|
+| `folder.rs` | The `Folder` trait, and `LocalFolder`: files written whole, read with a length limit, never through links. |
+| `format.rs` | File names, segment and archive encoding, covers, requests, and the ids derived from their contents. |
+| `backup.rs` | The daily backup, an export of the library. |
+| `transport/mod.rs` | `FolderTransport`: one round, and what it remembers between rounds. |
+| `transport/survey.rs` | Listing the folder and reading covers. |
+| `transport/coverage.rs` | Which events the listed files claim. |
+| `transport/requests.rs` | Asking for events no usable file holds, and answering such requests. |
+| `transport/compact.rs` | Packing many small files into one archive, safely. |
+
 `FolderTransport::sync` runs one round:
 
 1. Check `format.json`. A newer format stops the round; one not readable yet lets the round read but not write.
@@ -86,8 +97,9 @@ The `kata-sync` crate keeps libraries in step through a folder the user picks (i
 4. Push: publish, as new segments, the events this device holds that no file claims.
 5. Ask for the wants, and answer other devices' requests (see sync-format.md).
 6. Write today's backup if none exists, and remove backups past 30 days.
+7. Compact: past 256 segments, or 8 small archives, pack the smallest into one archive, read it back, then remove them; and remove requests whose askers have been gone over 30 days.
 
-A round holds the database's write lock only while applying one chunk, so study goes on during sync. What a transport remembers between rounds (files taken in, covers read, requests answered) is kept in memory and rebuilt after a restart.
+A round holds the database's write lock only while applying one chunk, so study goes on during sync. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart.
 
 `cargo run --release -p kata-sync --example sync_bench` times rounds on a folder on this disk with 35,000 cards and about 22,500 reviews (57,520 events), and exits 1 if a budget is missed. Measured on an Apple silicon Mac (5 Dec 2026):
 
