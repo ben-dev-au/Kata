@@ -227,10 +227,13 @@ fn request_folders_seen_empty_a_day_are_removed() {
 
 /// Sleep between rounds doesn't restart the day for an empty folder: a lost
 /// request is only asked again, so phones that never sync a day straight
-/// still clear them (found by review).
+/// still clear them (found by review). But never in the first round after
+/// a gap, when this device's copy of the folder is at its most out of date
+/// (found by review).
 #[test]
 fn a_gap_doesnt_restart_an_empty_folders_day() {
-    assert_eq!(empty_folder_after(&[12, 13]), [true, true, false]);
+    assert_eq!(empty_folder_after(&[12, 13, 1]), [true, true, true, false]);
+    assert_eq!(empty_folder_after(&[25]), [true, true]);
 }
 
 #[test]
