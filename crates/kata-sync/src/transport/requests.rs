@@ -7,12 +7,16 @@
 //! asked, and a device holding them publishes them again as a new archive,
 //! for that device alone. The writer answers at once; other devices wait,
 //! so one request costs one archive unless the writer is away. An answer's
-//! id comes from the request and the answerer, so a request seen again is
-//! never answered twice. The asking device removes its request once events
-//! for it arrive, or once no file claims its events; if none arrive, it
-//! asks again under a new attempt, waiting twice as long each time. Every
-//! wait is measured from the time in the request's name, so it lasts across
-//! restarts.
+//! id comes from the request and the events it holds, not from who answers,
+//! so a request seen again, after a restart or by another holder, is never
+//! answered twice. A request for many events is answered a part at a time.
+//! The asking device removes its request once events for it arrive, or once
+//! no file claims its events (when every file could be listed and read); if
+//! none arrive, it asks again under a new attempt, waiting twice as long
+//! each time. Every wait is measured from the time in the request's name,
+//! so it lasts across restarts.
+
+use std::cmp::Reverse;
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -46,6 +50,15 @@ const ASK_AGAIN_MS: i64 = 2 * WRITER_FIRST_MS;
 /// say) cost a little each round rather than much at once.
 const MAX_ANSWERS: usize = 4;
 
+/// The most events loaded for one answer, and the events loaded in a round
+/// after which no other request is taken up, so a round's answers cost
+/// little in time and memory however many requests stand. A request for
+/// more is answered a part at a time: its asker asks again for the rest.
+const MAX_LOADED: usize = 10_000;
+
+// The longest wait before asking again must fit the clock's numbers.
+const _: () = assert!(ASK_AGAIN_MS <= i64::MAX >> MAX_ATTEMPT);
+
 impl<F: Folder> FolderTransport<F> {
     /// Remove this device's requests that something arrived for, or whose
     /// events no file claims any more; ask again for any left unanswered too
@@ -56,25 +69,32 @@ impl<F: Folder> FolderTransport<F> {
         me: DeviceId,
         known: &VersionVector,
         wants: &[Range],
-        own: &[Request],
+        survey: &Survey,
         coverage: &Coverage,
         report: &mut SyncReport,
     ) -> Result<(), SyncError> {
-        let now = self.wall.now_ms();
+        // Names hold no time before 1970, as the system clock gives none.
+        let now = self.wall.now_ms().max(0);
+        // Newest first among a request's names, so only the newest is acted
+        // on and the older ones (left by a failed removal) are removed.
+        let mut own: Vec<_> = survey.own.iter().collect();
+        own.sort_unstable_by_key(|r| {
+            let Wanted { range, attempt, asked } = r.wanted;
+            (range.writer, range.first, Reverse((attempt, asked)))
+        });
         let mut asked = HashSet::new();
         for request in own {
             let Wanted { range, attempt, asked: at } = request.wanted;
-            if known.get(range.writer) >= range.first || !coverage.claims_any(&range) {
+            let older = asked.contains(&(range.writer, range.first));
+            let arrived = known.get(range.writer) >= range.first;
+            let unclaimed = survey.whole && !coverage.claims_any(&range);
+            if older || arrived || unclaimed {
                 if let Err(e) = self.folder.remove(&request.path) {
                     failed(e, report)?;
                 }
                 continue;
             }
-            // A request asked again stands under both names until the old
-            // one is removed: count it once.
-            if !asked.insert((range.writer, range.first)) {
-                continue;
-            }
+            asked.insert((range.writer, range.first));
             report.asking += 1;
             if attempt < MAX_ATTEMPT && waited(at, now, ASK_AGAIN_MS << attempt) {
                 let path = format::wanted_path(me, &Wanted { range, attempt: attempt + 1, asked: now });
@@ -113,9 +133,10 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Publish again, as new archives, the events each due request asks
-    /// for that this device holds, a few archives a round. A request is
-    /// answered once all its answer's archives stand in the folder, each
-    /// with its cover; one that loses either is answered again.
+    /// for that this device holds, a few archives and a few thousand events
+    /// a round. A request is answered once all its answer's archives stand
+    /// in the folder, each with its cover; one that loses either is answered
+    /// again.
     pub(super) fn answer(
         &mut self,
         library: &Library,
@@ -124,6 +145,7 @@ impl<F: Folder> FolderTransport<F> {
     ) -> Result<(), SyncError> {
         let me = library.device();
         let now = self.wall.now_ms();
+        let mut loaded = 0;
         let listed: HashSet<&str> = survey.requests.iter().map(|r| r.path.as_str()).collect();
         self.memory.answered.retain(|path, _| listed.contains(path.as_str()));
         let mut written = 0;
@@ -135,10 +157,11 @@ impl<F: Folder> FolderTransport<F> {
             if !due || self.memory.answered.get(&request.path).is_some_and(stands) {
                 continue;
             }
-            if written >= MAX_ANSWERS {
+            if written >= MAX_ANSWERS || loaded >= MAX_LOADED {
                 break;
             }
-            let held = library.events_between(range.writer, range.first, range.last)?;
+            let held = library.events_between(range.writer, range.first, range.last, MAX_LOADED)?;
+            loaded += held.len();
             // Nothing held yet; it may be later.
             let Some(start) = held.first().map(|e| e.id.seq) else { continue };
             // An answer lacking the first event asked for can't complete the
@@ -150,7 +173,7 @@ impl<F: Folder> FolderTransport<F> {
             }
             let (mut ids, mut done) = (Vec::new(), true);
             for run in runs.finish() {
-                let id = format::answer_id(me, request.requester, &run_range(&run), attempt);
+                let id = format::answer_id(request.requester, &run_range(&run), attempt);
                 ids.push(id);
                 if survey.standing.contains(&id) {
                     continue;

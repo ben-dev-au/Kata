@@ -1080,7 +1080,7 @@ fn an_answer_finished_later_counts_its_events() {
     let mut d = Device::new(&sim);
     let n = a.count() as u64;
     let range = Range { writer: a.lib.device(), first: 1, last: n };
-    let cover = format::cover_path(format::answer_id(a.lib.device(), d.lib.device(), &range, Some(0)));
+    let cover = format::cover_path(format::answer_id(d.lib.device(), &range, Some(0)));
     sim.fail(&cover, ErrorKind::PermissionDenied);
     let mut published = 0;
     for round in 0..20 {
@@ -1093,4 +1093,227 @@ fn an_answer_finished_later_counts_its_events() {
     }
     assert_eq!(published, n);
     assert_eq!(d.count(), a.count());
+}
+
+/// The writer writes three events, every device takes them in, the
+/// writer's segment is spoilt and the writer goes away. Return the
+/// segment's path and the events.
+fn spoilt_and_gone(sim: &Sim, mut a: Device, holders: &mut [&mut Device]) -> (String, Vec<Event>) {
+    a.add(2);
+    let mut all: Vec<&mut Device> = vec![&mut a];
+    all.extend(holders.iter_mut().map(|d| &mut **d));
+    settle(sim, &mut all);
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(sim, &a, &segment);
+    (segment, a.lib.events_since(&VersionVector::default()).unwrap())
+}
+
+/// A request stands while an archive that may hold its events has a cover
+/// this device can't read (found by review: the request was removed for
+/// good once only such an archive held the events, which never arrived).
+#[test]
+fn a_request_stands_while_an_unread_cover_may_hold_its_events() {
+    let sim = Sim::new(60, Faults::NONE);
+    let mut b = Device::new(&sim);
+    let (segment, events) = spoilt_and_gone(&sim, Device::new(&sim), &mut [&mut b]);
+    let mut r = Device::new(&sim);
+    for _ in 0..5 {
+        b.round();
+        r.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim).len(), 1, "no request");
+    // The holder moves the events into an archive whose cover never
+    // downloads to the asker, and removes the segment.
+    let range = Range { writer: events[0].id.device, first: 1, last: events.len() as u64 };
+    let (archive, cover) = format::encode_archive(uuid::Uuid::new_v4(), vec![range], &events);
+    sim.stick(&format::cover_path(cover.id));
+    b.sync.folder().create(&format::archive_path(cover.id), &archive).unwrap();
+    b.sync.folder().create(&format::cover_path(cover.id), &format::encode_cover(&cover)).unwrap();
+    b.sync.folder().remove(&segment).unwrap();
+    for _ in 0..100 {
+        b.round();
+        r.round();
+        sim.step();
+    }
+    assert_eq!(r.count(), b.count(), "the events never arrived");
+}
+
+/// A listing that fails now and then leaves requests standing (found by
+/// review: each failure removed the request, so no holder's wait ended).
+#[test]
+fn a_listing_that_fails_now_and_then_leaves_requests_standing() {
+    let sim = Sim::new(61, Faults::NONE);
+    let mut b = Device::new(&sim);
+    spoilt_and_gone(&sim, Device::new(&sim), &mut [&mut b]);
+    let mut r = Device::new(&sim);
+    for round in 0..100 {
+        let flaky = round % 15 == 14;
+        if flaky {
+            sim.fail("log", ErrorKind::TimedOut);
+        }
+        r.round();
+        sim.unfail("log");
+        b.round();
+        sim.step();
+    }
+    assert_eq!(r.count(), b.count(), "never answered");
+}
+
+/// A request asked again whose old file can't be removed is asked again
+/// only when its wait is over (found by review: a new file every round).
+#[test]
+fn an_old_request_that_can_t_be_removed_is_not_asked_again() {
+    let sim = Sim::new(62, Faults::NONE);
+    spoilt_and_gone(&sim, Device::new(&sim), &mut []);
+    let mut r = Device::new(&sim);
+    sim.keep(&format!("wanted/{}", r.lib.device()));
+    for _ in 0..100 {
+        r.round();
+        sim.step();
+    }
+    // Asked at once and again after 40 minutes; next after 120.
+    assert_eq!(requests(&sim).len(), 2, "{:?}", requests(&sim));
+}
+
+/// An older attempt is removed even when its name sorts after a newer one
+/// (found by review: attempt 9 lists after 10, and stayed for good).
+#[test]
+fn an_older_attempt_listed_after_a_newer_one_is_removed() {
+    let sim = Sim::new(63, Faults::NONE);
+    let (_, events) = spoilt_and_gone(&sim, Device::new(&sim), &mut []);
+    let mut r = Device::new(&sim);
+    let writer = events[0].id.device;
+    let (old, new) = (
+        format!("wanted/{}/{writer}-1-3-9-{START_MS}.json", r.lib.device()),
+        format!("wanted/{}/{writer}-1-3-10-{START_MS}.json", r.lib.device()),
+    );
+    sim.put(&old, b"{}");
+    sim.put(&new, b"{}");
+    for _ in 0..3 {
+        r.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim), [new]);
+}
+
+/// Holders that answer a request alike write one answer between them.
+#[test]
+fn holders_that_answer_alike_write_one_answer() {
+    let sim = Sim::new(64, Faults::NONE);
+    let (mut b, mut c) = (Device::new(&sim), Device::new(&sim));
+    spoilt_and_gone(&sim, Device::new(&sim), &mut [&mut b, &mut c]);
+    let mut r = Device::new(&sim);
+    for _ in 0..40 {
+        b.round();
+        c.round();
+        r.round();
+        sim.step();
+    }
+    assert_eq!(r.count(), b.count());
+    assert_eq!(covers(&sim), 1);
+}
+
+/// A holder whose library is opened again, and so writes under a new id,
+/// never answers a standing request again (an archive each time before).
+#[test]
+fn a_holder_opened_again_never_answers_again() {
+    let sim = Sim::new(65, Faults::NONE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let open = || Library::open(&path, Box::new(ManualClock::new(T0))).unwrap();
+    let mut b = Device { lib: open(), sync: FolderTransport::new(sim.device(), Box::new(sim.clock())) };
+    spoilt_and_gone(&sim, Device::new(&sim), &mut [&mut b]);
+    let mut r = Device::new(&sim);
+    for _ in 0..4 {
+        r.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim).len(), 1, "no request");
+    // The asker goes away; its request stands.
+    drop(r);
+    let mut counts = vec![];
+    for _ in 0..3 {
+        let first = b.lib.device();
+        drop(std::mem::replace(&mut b.lib, Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap()));
+        b.lib = open();
+        assert_ne!(b.lib.device(), first);
+        b.sync = FolderTransport::new(sim.device(), Box::new(sim.clock()));
+        for _ in 0..30 {
+            b.round();
+            sim.step();
+        }
+        counts.push(covers(&sim));
+    }
+    assert_eq!(counts, [1; 3]);
+}
+
+/// A holder starting again with many requests answered stays quick: it
+/// loads a few answers' events a round, not all of them (found by review:
+/// 5.9 seconds in a round).
+#[test]
+fn a_holder_starting_again_with_many_requests_answered_stays_quick() {
+    let sim = Sim::new(66, Faults::NONE);
+    let mut b = Device::new(&sim);
+    b.add(if cfg!(debug_assertions) { 5_000 } else { 20_000 });
+    let (me, n) = (b.lib.device(), b.count());
+    settle(&sim, &mut [&mut b]);
+    for _ in 0..100 {
+        sim.put(&format!("wanted/{}/{me}-1-{n}-0-{START_MS}.json", uuid::Uuid::new_v4()), b"{}");
+    }
+    sim.step();
+    for _ in 0..300 {
+        let before = covers(&sim);
+        b.round();
+        sim.step();
+        if covers(&sim) == before {
+            break;
+        }
+    }
+    b.restart(&sim);
+    let start = std::time::Instant::now();
+    b.round();
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "took {:?}", start.elapsed());
+}
+
+/// A clock before 1970 still makes requests the device can read back
+/// (found by review: an unreadable name, made again every round).
+#[test]
+fn a_clock_before_1970_still_makes_one_request() {
+    struct Behind(ManualClock);
+    impl kata_core::clock::WallClock for Behind {
+        fn now_ms(&self) -> i64 {
+            self.0.now_ms() - START_MS - 3_600_000
+        }
+    }
+    let sim = Sim::new(67, Faults::NONE);
+    spoilt_and_gone(&sim, Device::new(&sim), &mut []);
+    let mut r = Device::new(&sim);
+    r.sync = FolderTransport::new(sim.device(), Box::new(Behind(sim.clock())));
+    for _ in 0..10 {
+        r.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim).len(), 1, "{:?}", requests(&sim));
+}
+
+/// A request for more events than an answer loads is answered a part at a
+/// time, and its asker asks again for the rest.
+#[test]
+fn a_request_for_many_events_is_answered_a_part_at_a_time() {
+    let sim = Sim::new(68, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(12_000);
+    settle(&sim, &mut [&mut a]);
+    let segments: Vec<_> = sim.paths().into_iter().filter(|p| p.starts_with("log/")).collect();
+    assert_eq!(segments.len(), 1);
+    spoil(&sim, &a, &segments[0]);
+    let mut r = Device::new(&sim);
+    for _ in 0..20 {
+        a.round();
+        r.round();
+        sim.step();
+    }
+    assert_eq!(r.count(), a.count());
+    assert_eq!(covers(&sim), 2, "one answer a part");
 }

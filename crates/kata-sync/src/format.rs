@@ -137,19 +137,19 @@ pub fn wanted_path(requester: DeviceId, wanted: &Wanted) -> String {
     format!("wanted/{requester}/{}-{}-{}-{attempt}-{asked}.json", range.writer, range.first, range.last)
 }
 
-/// The archive id of `answerer`'s answer to `requester`'s request for
-/// `range`, at `attempt`. The same request answered again gets the same id,
-/// so it is written once however often it is seen. An answer that can't
+/// Return the archive id of an answer holding `range` for `requester`, at
+/// `attempt`. It leaves out who answers: the same events sent again, by
+/// this device under a new id or by another, get the same id, so they are
+/// written once however often the request is seen. An answer that can't
 /// complete the request (its answerer lacks the first event asked for) has
 /// no attempt, so it is written once for every attempt.
 #[must_use]
-pub fn answer_id(answerer: DeviceId, requester: DeviceId, range: &Range, attempt: Option<u32>) -> Uuid {
+pub fn answer_id(requester: DeviceId, range: &Range, attempt: Option<u32>) -> Uuid {
     // FNV-1a, 128 bits: stable on every device and in every release.
     const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
     let attempt = attempt.map_or_else(|| "any".to_owned(), |a| a.to_string());
-    let text =
-        format!("answer {answerer} {requester} {} {} {} {attempt}", range.writer, range.first, range.last);
+    let text = format!("answer {requester} {} {} {} {attempt}", range.writer, range.first, range.last);
     let hash = text.bytes().fold(OFFSET, |hash, b| (hash ^ u128::from(b)).wrapping_mul(PRIME));
     Uuid::from_u128(hash)
 }

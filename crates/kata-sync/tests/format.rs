@@ -288,9 +288,9 @@ fn request_names_carry_the_time_asked() {
 
 #[test]
 fn answers_are_each_requester_s_own() {
-    let (me, a, b) = (DeviceId::random(), DeviceId::random(), DeviceId::random());
+    let (a, b) = (DeviceId::random(), DeviceId::random());
     let range = Range { writer: DeviceId::random(), first: 1, last: 5 };
-    let id = |requester, attempt| format::answer_id(me, requester, &range, attempt);
+    let id = |requester, attempt| format::answer_id(requester, &range, attempt);
     assert_eq!(id(a, Some(0)), id(a, Some(0)));
     assert_ne!(id(a, Some(0)), id(b, Some(0)));
     assert_ne!(id(a, Some(0)), id(a, Some(1)));

@@ -36,6 +36,9 @@ pub(super) struct Survey {
     /// Whether a cover couldn't be read yet, and hasn't run out of patience.
     /// Until it is read, its archive may hold any events.
     pub(super) cover_pending: bool,
+    /// Whether every folder of segments and archives was listed and every
+    /// cover read. Only then are events no file claims known to be in none.
+    pub(super) whole: bool,
     /// Other devices' requests.
     pub(super) requests: Vec<Request>,
     /// This device's own requests.
@@ -70,28 +73,31 @@ impl<F: Folder> FolderTransport<F> {
     /// Every segment, every archive whose cover can be read, and every
     /// request. Files not downloaded yet are asked for.
     pub(super) fn survey(&mut self, me: DeviceId, report: &mut SyncReport, round: &mut Strikes) -> Survey {
-        let mut found = self.segments(report);
-        let (cover_pending, standing) = self.archives(&mut found, report, round);
-        let (requests, own) = self.requests(me, report);
-        Survey { found, cover_pending, requests, own, standing }
+        let mut whole = true;
+        let mut found = self.segments(report, &mut whole);
+        let (cover_pending, standing) = self.archives(&mut found, report, round, &mut whole);
+        let (requests, own) = self.requests(me, report, &mut true);
+        Survey { found, cover_pending, whole, requests, own, standing }
     }
 
     /// A folder's entries. One that can't be listed (not a folder, or no
-    /// access) is skipped, so one bad entry never stops a round.
-    fn list(&self, dir: &str, report: &mut SyncReport) -> Vec<Listed> {
+    /// access) is skipped, so one bad entry never stops a round, and the
+    /// survey isn't `whole`.
+    fn list(&self, dir: &str, report: &mut SyncReport, whole: &mut bool) -> Vec<Listed> {
         self.folder.list(dir).unwrap_or_else(|_| {
             report.skipped += 1;
+            *whole = false;
             Vec::new()
         })
     }
 
-    fn segments(&self, report: &mut SyncReport) -> Vec<Found> {
+    fn segments(&self, report: &mut SyncReport, whole: &mut bool) -> Vec<Found> {
         let mut found = Vec::new();
-        for dir in self.list("log", report) {
+        for dir in self.list("log", report, whole) {
             if format::parse_writer(&dir.name).is_none() {
                 continue;
             }
-            for file in self.list(&format!("log/{}", dir.name), report) {
+            for file in self.list(&format!("log/{}", dir.name), report, whole) {
                 if let Some((range, len)) = format::parse_segment_name(&dir.name, &file.name) {
                     let path = format!("log/{}/{}", dir.name, file.name);
                     found.push(Found { path, listed: file, len, cover: None, ranges: vec![range] });
@@ -109,9 +115,10 @@ impl<F: Folder> FolderTransport<F> {
         found: &mut Vec<Found>,
         report: &mut SyncReport,
         round: &mut Strikes,
+        whole: &mut bool,
     ) -> (bool, HashSet<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
-        for file in self.list("archive", report) {
+        for file in self.list("archive", report, whole) {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
                 let entry = pairs.entry(id).or_default();
                 if is_cover { entry.1 = Some(file) } else { entry.0 = Some(file) }
@@ -131,6 +138,7 @@ impl<F: Folder> FolderTransport<F> {
                 Some((len, state)) if *len == listed.len && listed.ready => Some(state.clone()),
                 _ => self.read_cover(id, &path, &listed, report),
             };
+            *whole &= matches!(state, Some(CoverState::Read(_)));
             match state {
                 Some(CoverState::Read(cover)) => {
                     let ranges = cover.ranges.clone();
@@ -179,11 +187,16 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Other devices' requests and this device's own.
-    fn requests(&self, me: DeviceId, report: &mut SyncReport) -> (Vec<Request>, Vec<Request>) {
+    fn requests(
+        &self,
+        me: DeviceId,
+        report: &mut SyncReport,
+        whole: &mut bool,
+    ) -> (Vec<Request>, Vec<Request>) {
         let (mut theirs, mut own) = (Vec::new(), Vec::new());
-        for dir in self.list("wanted", report) {
+        for dir in self.list("wanted", report, whole) {
             let Some(requester) = format::parse_writer(&dir.name) else { continue };
-            for file in self.list(&format!("wanted/{}", dir.name), report) {
+            for file in self.list(&format!("wanted/{}", dir.name), report, whole) {
                 let Some(wanted) = format::parse_wanted_name(&file.name) else { continue };
                 let path = format!("wanted/{}/{}", dir.name, file.name);
                 let request = Request { path, requester, wanted };

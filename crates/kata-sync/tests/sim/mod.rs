@@ -70,6 +70,8 @@ struct State {
     last_due: HashMap<(usize, String), u64>,
     /// Paths whose listing or reading fails, and how.
     failing: HashMap<String, ErrorKind>,
+    /// Folders whose files can't be removed.
+    kept: HashSet<String>,
     /// Paths that stay placeholders however often they are requested.
     stuck: HashSet<String>,
 }
@@ -180,6 +182,7 @@ impl Sim {
             pending: Vec::new(),
             last_due: HashMap::new(),
             failing: HashMap::new(),
+            kept: HashSet::new(),
             stuck: HashSet::new(),
         })))
     }
@@ -260,6 +263,12 @@ impl Sim {
     /// Let `path` work again after `fail`.
     pub fn unfail(&self, path: &str) {
         self.state().failing.remove(path);
+    }
+
+    /// Refuse to remove any file in `dir`, as a provider without the right
+    /// to delete does.
+    pub fn keep(&self, dir: &str) {
+        self.state().kept.insert(dir.to_owned());
     }
 
     /// Keep `path` a placeholder on every device it hasn't reached yet,
@@ -397,6 +406,9 @@ impl Folder for SimFolder {
     fn remove(&self, path: &str) -> io::Result<()> {
         check(path)?;
         let mut s = self.sim.state();
+        if s.kept.iter().any(|dir| path.starts_with(&format!("{dir}/"))) {
+            return Err(io::Error::from(ErrorKind::PermissionDenied));
+        }
         s.devices[self.device].remove(path);
         if s.cloud.remove(path).is_some() {
             s.spread(Some(self.device), path, &Change::Remove);
