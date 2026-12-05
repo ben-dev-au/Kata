@@ -3,6 +3,7 @@
 //! each command calls `kata-core`.
 
 pub mod commands;
+pub mod logging;
 pub mod navigation;
 pub mod state;
 
@@ -46,13 +47,20 @@ async fn collections(shared: tauri::State<'_, Arc<Shared>>) -> Result<Vec<Collec
     on_library(shared, |lib| commands::collections(lib)).await
 }
 
-/// Open the library on a background thread, so the window shows at once.
+/// Open the library on a background thread, so the window shows at once,
+/// and give it a steady clock and the render log.
 fn open_in_background(app: &tauri::App, shared: Arc<Shared>) {
     let folder = app.path().app_data_dir();
+    let logs = app.path().app_log_dir();
     std::thread::spawn(move || {
         let result = match folder {
             Ok(folder) => match std::fs::create_dir_all(&folder) {
-                Ok(()) => state::open_library(&folder.join(LIBRARY_FILE)),
+                Ok(()) => state::open_library(&folder.join(LIBRARY_FILE)).map(|mut lib| {
+                    if let Ok(logs) = &logs {
+                        logging::attach(&mut lib, logs);
+                    }
+                    lib
+                }),
                 Err(_) => Err(OpenFailed { reason: OpenFailure::Disk, folder: folder.display().to_string() }),
             },
             Err(_) => Err(OpenFailed { reason: OpenFailure::Disk, folder: String::new() }),
