@@ -154,8 +154,12 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
-/// Open a file to read without following a link in its place, and without
-/// waiting on a pipe for a writer.
+/// Open a file to read without following a link in its own place, and
+/// without waiting on a pipe for a writer. `full` has just refused a link
+/// anywhere under the root; this refuses one swapped in for the file since.
+/// (A folder swapped for a link in that moment isn't refused: refusing
+/// links all the way up would refuse the links many systems have above the
+/// root, such as `/var` on macOS.)
 #[cfg(unix)]
 fn open_plain(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -218,7 +222,7 @@ impl Folder for LocalFolder {
 
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
         let file = open_plain(&self.full(path)?)?;
-        // Only a plain file, as opened, so nothing can be swapped in between.
+        // Only a plain file, checked on the file as opened.
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(ErrorKind::InvalidInput, format!("{path} is not a file")));
         }

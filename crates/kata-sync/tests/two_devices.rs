@@ -269,7 +269,10 @@ fn a_damaged_format_file_is_reported() {
     for _ in 0..5 {
         last = Some(a.sync.sync(&mut a.lib));
     }
-    assert!(matches!(last, Some(Err(SyncError::Damaged(ref path))) if path == "format.json"), "{last:?}");
+    assert!(
+        matches!(last, Some(Err(SyncError::Damaged { ref file, .. })) if file == "format.json"),
+        "{last:?}"
+    );
 }
 
 /// While an archive's cover is still downloading, a device holds back from
@@ -427,7 +430,10 @@ fn a_format_file_kata_can_t_see_is_reported() {
     let mut a = Device::new(&sim);
     a.add(1);
     let outcome = (0..5).find_map(|_| a.sync.sync(&mut a.lib).err());
-    assert!(matches!(&outcome, Some(SyncError::Damaged(p)) if p == "format.json"), "{outcome:?}");
+    assert!(
+        matches!(&outcome, Some(SyncError::Damaged { file, .. }) if file == "format.json"),
+        "{outcome:?}"
+    );
 }
 
 /// A cover that arrives cut short is waited on like one not downloaded:
@@ -476,14 +482,20 @@ fn a_damaged_format_file_still_lets_a_device_catch_up() {
     a.round();
     sim.step();
     sim.damage("format.json", b"{");
-    for _ in 0..3 {
-        let _ = b.sync.sync(&mut b.lib);
-    }
-    for _ in 0..6 {
-        sim.step();
-        let _ = b.sync.sync(&mut b.lib);
+    let mut applied = 0;
+    for step in 0..9 {
+        if step >= 3 {
+            sim.step();
+        }
+        // A round that finds format.json damaged still says what it took in.
+        match b.sync.sync(&mut b.lib) {
+            Ok(report) | Err(SyncError::Damaged { report, .. }) => applied += report.applied,
+            Err(e) => panic!("{e}"),
+        }
     }
     same(&a, &b);
+    let written = a.lib.events_since(&VersionVector::default()).unwrap().len() as u64;
+    assert_eq!(applied, written, "a damaged round's report is lost");
 }
 
 /// Only the writer answers a request at once; other devices holding the
@@ -501,4 +513,274 @@ fn the_writer_answers_a_request_first() {
     same(&a, &d);
     let covers = sim.paths().into_iter().filter(|p| p.ends_with(".cover.json")).count();
     assert_eq!(covers, 1);
+}
+
+fn covers(sim: &Sim) -> usize {
+    sim.paths().into_iter().filter(|p| p.ends_with(".cover.json")).count()
+}
+
+fn requests(sim: &Sim) -> Vec<String> {
+    sim.paths().into_iter().filter(|p| p.starts_with("wanted/")).collect()
+}
+
+/// A request whose asker stops syncing costs each holder one answer, not
+/// one every session (found by review: an archive a session).
+#[test]
+fn a_dead_request_costs_one_answer_at_most() {
+    let sim = Sim::new(30, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(3);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &path);
+    let mut d = Device::new(&sim);
+    for _ in 0..4 {
+        d.round();
+        sim.step();
+    }
+    assert_ne!(requests(&sim).len(), 0, "no request");
+    drop(d);
+    let mut counts = vec![];
+    for _ in 0..5 {
+        a.sync = FolderTransport::new(sim.device(), Box::new(ManualClock::new(T0)));
+        for _ in 0..3 {
+            a.round();
+            sim.step();
+        }
+        counts.push(covers(&sim));
+    }
+    assert_eq!(counts, [1; 5]);
+}
+
+/// A device waiting on its request never reports idle while it lacks
+/// events (found by review: idle for rounds while another device answered).
+#[test]
+fn a_device_still_asking_never_looks_idle() {
+    let sim = Sim::new(31, Faults::NONE);
+    let (mut a, mut b, mut c) = (Device::new(&sim), Device::new(&sim), Device::new(&sim));
+    a.add(3);
+    settle(&sim, &mut [&mut a, &mut b, &mut c]);
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &path);
+    // The writer is away; other devices hold the events.
+    let mut d = Device::new(&sim);
+    for round in 0..40 {
+        let quiet = sim.quiet();
+        b.round();
+        c.round();
+        let report = d.round();
+        let lacking = d.lib.version_vector().unwrap() != a.lib.version_vector().unwrap();
+        assert!(
+            !(quiet && lacking && !busy(&report) && report.asking == 0),
+            "idle in round {round}: {report:?}"
+        );
+        sim.step();
+    }
+    same(&a, &d);
+}
+
+/// An answer the asker can't use either is asked for again (found by
+/// review: the asker stayed without the events).
+#[test]
+fn an_unusable_answer_is_asked_for_again() {
+    let sim = Sim::new(32, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(3);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &path);
+    let mut d = Device::new(&sim);
+    let mut spoiled = false;
+    for _ in 0..150 {
+        a.round();
+        d.round();
+        sim.step();
+        if !spoiled
+            && let Some(answer) = sim
+                .paths()
+                .into_iter()
+                .find(|p| p.starts_with("archive/") && !p.ends_with(".cover.json") && d.sync.folder().has(p))
+        {
+            spoil(&sim, &a, &answer);
+            spoiled = true;
+        }
+    }
+    assert!(spoiled);
+    same(&a, &d);
+}
+
+/// Requests for one writer's events up to any end share one answer: junk
+/// requests can't make a device publish its history again and again
+/// (found by review: 40 archives in one round).
+#[test]
+fn junk_requests_share_one_answer() {
+    let sim = Sim::new(33, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(50);
+    a.round();
+    sim.step();
+    let me = a.lib.device();
+    for i in 0..40 {
+        sim.put(
+            &format!("wanted/{}/{me}-1-{}-0.json", uuid::Uuid::new_v4(), 9_000_000_000_000_000_000u64 - i),
+            b"x",
+        );
+    }
+    sim.step();
+    for _ in 0..5 {
+        a.round();
+        sim.step();
+    }
+    assert_eq!(covers(&sim), 1);
+}
+
+/// A holder missing earlier events still answers with those it holds
+/// (found by review: it never answered).
+#[test]
+fn a_holder_with_a_gap_answers_what_it_holds() {
+    let sim = Sim::new(34, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(1);
+    a.round();
+    let first: Vec<_> = sim.paths().into_iter().filter(|p| p.starts_with("log/")).collect();
+    for p in &first {
+        sim.fail(p, ErrorKind::PermissionDenied);
+    }
+    a.add(1);
+    a.round();
+    let later: Vec<_> =
+        sim.paths().into_iter().filter(|p| p.starts_with("log/") && !first.contains(p)).collect();
+    for _ in 0..3 {
+        sim.step();
+        b.round();
+    }
+    let held = b.lib.events_since(&VersionVector::default()).unwrap().len();
+    assert!(held > 0);
+    // The writer is gone, and the later file is damaged.
+    for p in &later {
+        spoil(&sim, &b, p);
+    }
+    let mut d = Device::new(&sim);
+    for _ in 0..60 {
+        b.round();
+        d.round();
+        sim.step();
+    }
+    assert_eq!(d.lib.events_since(&VersionVector::default()).unwrap().len(), held);
+}
+
+/// An answer whose cover never downloads is asked for again (found by
+/// review).
+#[test]
+fn an_answer_never_downloaded_is_asked_for_again() {
+    let sim = Sim::new(35, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    for path in sim.paths() {
+        if path.starts_with("log/") {
+            sim.stick(&path);
+        }
+    }
+    let mut d = Device::new(&sim);
+    let mut stuck = false;
+    for _ in 0..200 {
+        a.round();
+        if !stuck && let Some(cover) = sim.paths().into_iter().find(|p| p.ends_with(".cover.json")) {
+            sim.stick(&cover);
+            stuck = true;
+        }
+        d.round();
+        sim.step();
+    }
+    assert!(stuck);
+    same(&a, &d);
+}
+
+/// Other holders wait long enough for the writer's answer to reach the
+/// asker, so a request costs one archive even when files arrive slowly
+/// (found by review: up to 3).
+#[test]
+fn one_request_costs_one_answer_when_files_arrive_slowly() {
+    for seed in 0..20 {
+        let sim = Sim::new(500 + seed, Faults { max_delay: 5, ..Faults::NONE });
+        let (mut a, mut b, mut c) = (Device::new(&sim), Device::new(&sim), Device::new(&sim));
+        a.add(2);
+        settle(&sim, &mut [&mut a, &mut b, &mut c]);
+        let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+        spoil(&sim, &a, &path);
+        let mut d = Device::new(&sim);
+        settle(&sim, &mut [&mut a, &mut b, &mut c, &mut d]);
+        same(&a, &d);
+        assert_eq!(covers(&sim), 1, "seed {seed}");
+    }
+}
+
+/// An answer that couldn't be written is written again (found by review:
+/// it counted as answered).
+#[test]
+fn a_failed_answer_is_written_again() {
+    let sim = Sim::new(36, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &path);
+    let mut d = Device::new(&sim);
+    let mut failed = false;
+    // Well before the asker would ask again.
+    for _ in 0..25 {
+        let asked = !requests(&sim).is_empty();
+        if asked && !failed {
+            sim.fail("archive", ErrorKind::PermissionDenied);
+        }
+        a.round();
+        if asked && !failed {
+            sim.unfail("archive");
+            failed = true;
+        }
+        d.round();
+        sim.step();
+    }
+    assert!(failed);
+    same(&a, &d);
+}
+
+/// A file listed but never found when read is asked for in time.
+#[test]
+fn a_file_listed_but_never_found_is_asked_for() {
+    let sim = Sim::new(37, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    sim.fail(&path, ErrorKind::NotFound);
+    let mut d = Device::new(&sim);
+    for _ in 0..60 {
+        a.round();
+        d.round();
+        sim.step();
+    }
+    same(&a, &d);
+}
+
+/// Many requests for different events are answered a few a round, so junk
+/// requests can't make one round publish a device's history many times.
+#[test]
+fn many_requests_are_answered_a_few_a_round() {
+    let sim = Sim::new(38, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(50);
+    a.round();
+    sim.step();
+    let me = a.lib.device();
+    for first in 1..=40 {
+        sim.put(&format!("wanted/{}/{me}-{first}-100-0.json", uuid::Uuid::new_v4()), b"x");
+    }
+    sim.step();
+    a.round();
+    assert!(covers(&sim) <= 4, "{} answers in one round", covers(&sim));
 }

@@ -111,11 +111,30 @@ pub fn parse_writer(dir: &str) -> Option<DeviceId> {
     id.hyphenated().to_string().eq_ignore_ascii_case(dir).then(|| DeviceId::from_uuid(id))
 }
 
-/// `wanted/<requester>/<writer>-<first>-<last>.json`: a request from a device
-/// lacking those events of `writer` that some file claims but it can't use.
+/// How many times a device may ask again for the same events, in names.
+pub const MAX_ATTEMPT: u32 = 16;
+
+/// `wanted/<requester>/<writer>-<first>-<last>-<attempt>.json`: a request
+/// from a device lacking those events of `writer` that some file claims but
+/// it can't use. `attempt` counts from 0; each time the device asks again,
+/// it is one more, so devices that answered before answer again.
 #[must_use]
-pub fn wanted_path(requester: DeviceId, range: &Range) -> String {
-    format!("wanted/{requester}/{}-{}-{}.json", range.writer, range.first, range.last)
+pub fn wanted_path(requester: DeviceId, range: &Range, attempt: u32) -> String {
+    format!("wanted/{requester}/{}-{}-{}-{attempt}.json", range.writer, range.first, range.last)
+}
+
+/// The archive id of `answerer`'s answer to the `attempt`th request for
+/// `range`. The same request answered again gets the same id, so it is
+/// written once however often it is seen, and requests for the same events
+/// share an answer.
+#[must_use]
+pub fn answer_id(answerer: DeviceId, range: &Range, attempt: u32) -> Uuid {
+    // FNV-1a, 128 bits: stable on every device and in every release.
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let text = format!("answer {answerer} {} {} {} {attempt}", range.writer, range.first, range.last);
+    let hash = text.bytes().fold(OFFSET, |hash, b| (hash ^ u128::from(b)).wrapping_mul(PRIME));
+    Uuid::from_u128(hash)
 }
 
 /// What a request file holds. Its name says everything; the line only makes
@@ -125,18 +144,24 @@ pub fn encode_wanted() -> Vec<u8> {
     format!("{{\"kind\":\"wanted\",\"kata_sync\":{FORMAT}}}\n").into_bytes()
 }
 
-/// The range a request file in `wanted/<requester>/` asks for, from its name.
+/// The range a request file in `wanted/<requester>/` asks for, and its
+/// attempt, from its name.
 #[must_use]
-pub fn parse_wanted_name(file: &str) -> Option<Range> {
+pub fn parse_wanted_name(file: &str) -> Option<(Range, u32)> {
     let stem = file.strip_suffix(".json")?;
     let (writer, numbers) = stem.split_at_checked(36)?;
     let id = Uuid::try_parse(writer).ok()?;
     if id.hyphenated().to_string() != writer {
         return None;
     }
-    let (first, last) = numbers.strip_prefix('-')?.split_once('-')?;
+    let mut numbers = numbers.strip_prefix('-')?.split('-');
+    let (first, last, attempt) = (numbers.next()?, numbers.next()?, numbers.next()?);
+    if numbers.next().is_some() {
+        return None;
+    }
     let range = Range { writer: DeviceId::from_uuid(id), first: number(first)?, last: number(last)? };
-    range.is_valid().then_some(range)
+    let attempt = u32::try_from(number(attempt)?).ok()?;
+    (range.is_valid() && attempt <= MAX_ATTEMPT).then_some((range, attempt))
 }
 
 /// The range a segment file in `log/<writer_dir>/` holds and its length,

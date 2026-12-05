@@ -33,13 +33,13 @@ const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Rounds in a row before giving up on waiting: for a needed file that is
 /// cut short, damaged or refused (then its events are asked for); for a
-/// cover that can't be read (then publishing goes ahead without it); for a
-/// request the events' writer hasn't answered (then any device holding
-/// them does); and for a damaged `format.json` (then it is reported).
+/// cover that can't be read (then publishing goes ahead without it); and
+/// for a damaged `format.json` (then it is reported).
 const PATIENCE: u32 = 3;
 
-/// Rounds in a row a needed file or a cover may stay undownloaded before
-/// giving up on waiting. Big files take a while.
+/// Rounds in a row a needed file or a cover may stay undownloaded (or
+/// listed yet not found) before giving up on waiting. Big files take a
+/// while. Also how long other devices give a request's writer to answer.
 const DOWNLOAD_PATIENCE: u32 = 20;
 
 /// A way to keep a library in step with other devices.
@@ -60,12 +60,15 @@ pub struct SyncReport {
     pub applied: u64,
     /// Events published to the folder.
     pub published: u64,
-    /// Files needed but not downloaded or whole yet. The app shows quiet
-    /// progress.
+    /// Files needed but not downloaded or whole yet, and requests made this
+    /// round. The app shows quiet progress.
     pub waiting: u32,
     /// Files needed but not usable (damaged, refused, or unreadable), and
     /// files that couldn't be written.
     pub skipped: u32,
+    /// This device's requests for events no usable file holds, still
+    /// unanswered. The app shows it is waiting for another device.
+    pub asking: u32,
     /// Files removed by compaction.
     pub compacted: u32,
     /// Whether this round wrote today's backup.
@@ -78,9 +81,10 @@ pub enum SyncError {
     /// A newer Kata wrote the folder, in this format version. Update to sync.
     #[error("the sync folder was written by a newer Kata (format {0}); update Kata to keep syncing")]
     NewerFormat(u32),
-    /// A file sync can't do without stayed unreadable.
-    #[error("the sync folder's {0} is damaged; delete it and Kata will write it again")]
-    Damaged(String),
+    /// A file sync can't do without stayed unreadable. Files were still
+    /// taken in, as `report` says, but nothing was written.
+    #[error("the sync folder's {file} is damaged; delete it and Kata will write it again")]
+    Damaged { file: String, report: SyncReport },
     #[error("sync folder error: {0}")]
     Folder(#[from] io::Error),
     #[error(transparent)]
@@ -98,7 +102,7 @@ struct Memory {
     unusable: HashSet<(String, u64)>,
     /// Covers read, by path: the length read, and what it gave.
     covers: HashMap<String, (u64, CoverState)>,
-    /// Other devices' requests answered, by path.
+    /// Other devices' requests answered, by path: their answers stand.
     answered: HashSet<String>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
@@ -133,18 +137,17 @@ impl<F: Folder> FolderTransport<F> {
         &self.folder
     }
 
-    /// Check `format.json`, writing it into a new folder. `false` while it
-    /// can't be read yet: the round may read, but must not write.
-    fn check_format(&self, report: &mut SyncReport, round: &mut Strikes) -> Result<bool, SyncError> {
+    /// Check `format.json`, writing it into a new folder.
+    fn check_format(&self, report: &mut SyncReport, round: &mut Strikes) -> Result<Format, SyncError> {
         let top = self.folder.list("")?;
         let Some(listed) = top.iter().find(|l| l.name == "format.json") else {
             return match self.folder.create("format.json", &format::encode_format()) {
-                Ok(()) => Ok(true),
+                Ok(()) => Ok(Format::Ready),
                 // Taken by something the listing doesn't show: a file
                 // arriving meanwhile, a look-alike name on a file system
                 // that ignores case, or a link. Damaged if it stays so.
                 Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::InvalidInput) => {
-                    self.format_unusable(report, round)
+                    Ok(self.format_unusable(report, round))
                 }
                 Err(e) => Err(e.into()),
             };
@@ -152,31 +155,32 @@ impl<F: Folder> FolderTransport<F> {
         if !listed.ready {
             self.folder.request("format.json")?;
             report.waiting += 1;
-            return Ok(false);
+            return Ok(Format::NotYet);
         }
         let decoded = match self.folder.read("format.json", 4096) {
             Ok(bytes) => format::decode_format(&bytes),
             Err(e) if is_passing(&e) || e.kind() == ErrorKind::NotFound => {
                 report.waiting += 1;
-                return Ok(false);
+                return Ok(Format::NotYet);
             }
             Err(e) => Err(FormatError::Invalid(e.to_string())),
         };
         match decoded {
-            Ok(_) => Ok(true),
+            Ok(_) => Ok(Format::Ready),
             Err(FormatError::Newer(v)) => Err(SyncError::NewerFormat(v)),
-            Err(FormatError::Invalid(_)) => self.format_unusable(report, round),
+            Err(FormatError::Invalid(_)) => Ok(self.format_unusable(report, round)),
         }
     }
 
     /// Count a round `format.json` couldn't be used: perhaps still arriving,
     /// damaged once it stays this way.
-    fn format_unusable(&self, report: &mut SyncReport, round: &mut Strikes) -> Result<bool, SyncError> {
-        if round.strike(&self.memory.strikes, "format.json") >= PATIENCE {
-            return Err(SyncError::Damaged("format.json".into()));
-        }
+    fn format_unusable(&self, report: &mut SyncReport, round: &mut Strikes) -> Format {
         report.skipped += 1;
-        Ok(false)
+        if round.strike(&self.memory.strikes, "format.json") >= PATIENCE {
+            Format::Damaged
+        } else {
+            Format::NotYet
+        }
     }
 
     /// Take in every file holding events the library lacks: archives first
@@ -212,13 +216,15 @@ impl<F: Folder> FolderTransport<F> {
                     }
                     continue;
                 }
-                Taken::Gone => continue,
-                Taken::Waiting => DOWNLOAD_PATIENCE,
+                // Listed but not found: like a file not downloaded yet.
+                Taken::Waiting | Taken::Gone => DOWNLOAD_PATIENCE,
                 Taken::Unusable => PATIENCE,
             };
             // Waited on while it may still come right; then its events are
-            // asked for, and it counts as skipped.
-            let strikes = round.strike(&self.memory.strikes, &file.path);
+            // asked for, and it counts as skipped. Rounds spent downloading
+            // count apart from rounds spent unusable.
+            let key = if patience == PATIENCE { file.path.clone() } else { downloading(&file.path) };
+            let strikes = round.strike(&self.memory.strikes, &key);
             if strikes < patience {
                 report.waiting += u32::from(patience == PATIENCE);
             } else {
@@ -321,7 +327,7 @@ impl<F: Folder> FolderTransport<F> {
                 if there {
                     return Ok(());
                 }
-                self.publish_archive(run, report)
+                self.publish_archive(uuid::Uuid::new_v4(), run, report).map(|_| ())
             }
             Err(e) => failed(e, report),
         }
@@ -340,17 +346,13 @@ impl<F: Folder> Transport for FolderTransport<F> {
         // Reading is safe before the format is known (each file names its
         // own version), so a new device asks for every file at once, and
         // one whose `format.json` is damaged still takes files in.
-        let (may_write, damaged) = match self.check_format(&mut report, &mut round) {
-            Ok(may_write) => (may_write, None),
-            Err(SyncError::Damaged(path)) => (false, Some(path)),
-            Err(e) => return Err(e),
-        };
+        let format = self.check_format(&mut report, &mut round)?;
         let survey = self.survey(me, &mut report, &mut round);
         let (known, wants) = self.pull(library, &survey.found, &mut report, &mut round)?;
-        if may_write {
+        if format == Format::Ready {
             self.push(library, &survey, &mut report)?;
-            self.ask(me, &known, &wants, &survey.own, &mut report)?;
-            self.answer(library, &survey.requests, &mut report)?;
+            self.ask(me, &known, &wants, &survey.own, &mut report, &mut round)?;
+            self.answer(library, &survey, &mut report)?;
             // A backup that can't be made (a junk entry where `backups/`
             // goes, say) is skipped: it never stops sync.
             match backup::back_up(&self.folder, library, self.wall.now_ms()) {
@@ -360,11 +362,28 @@ impl<F: Folder> Transport for FolderTransport<F> {
         }
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;
-        match damaged {
-            Some(path) => Err(SyncError::Damaged(path)),
-            None => Ok(report),
+        if format == Format::Damaged {
+            return Err(SyncError::Damaged { file: "format.json".into(), report });
         }
+        Ok(report)
     }
+}
+
+/// What a round found of `format.json`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// Read and of this format: the round may write.
+    Ready,
+    /// Not readable yet: the round may read, but must not write.
+    NotYet,
+    /// Unreadable for `PATIENCE` rounds: reported, after reading.
+    Damaged,
+}
+
+/// The strike key for rounds `path` has spent not downloaded, counted
+/// apart from rounds it has spent unusable.
+fn downloading(path: &str) -> String {
+    format!("{path} downloading")
 }
 
 /// The strikes counted this round.
