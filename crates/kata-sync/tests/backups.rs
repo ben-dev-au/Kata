@@ -593,8 +593,8 @@ fn the_clock_warning_stops_once_the_clock_is_put_right() {
     assert_eq!(later.clock_doubt, None, "{later:?}");
 }
 
-/// The order kept in the library stays bounded (the 70 remembered and
-/// today's), however long the folder is used.
+/// The order kept in the library stays bounded (the 11 kept and today's),
+/// however long the folder is used.
 #[test]
 fn the_backup_order_kept_stays_small() {
     let sim = Sim::new(23, Faults::NONE);
@@ -612,7 +612,7 @@ fn the_backup_order_kept_stays_small() {
         .into_keys()
         .filter(|k| k.contains("\nseen ") || k.contains("\nseen-fresh "))
         .count();
-    assert!(kept <= 71, "{kept} dates' order kept");
+    assert!(kept <= 12, "{kept} dates' order kept");
 }
 
 /// A recent date gone from the folder (removed by another device) is still
@@ -1218,20 +1218,25 @@ fn the_newest_missing_from_a_listing_change_no_weekly_pick() {
     assert_eq!(done.removed, 0, "{done:?}");
 }
 
-/// A backup a listing hid while it aged out, or that a provider put back
-/// after it was removed, counts as a new backup when it comes back (so a
-/// date written again never churns): the newest three days stay, and once
-/// it has aged through (five weeks), the folder is as before.
+/// Backups a listing hid while they aged out, or that a provider put back
+/// after they were removed (from one to a dozen at once), cost no recent
+/// one: the newest three days stay, and once they have aged through (five
+/// weeks) the folder is as before (found by review: five or more put back
+/// at once took the places of the recent dailies). More than two at once
+/// cost no recent one at all.
 #[test]
-fn a_backup_back_after_aging_out_counts_as_one_more() {
-    for (hidden, put_back) in [(&[53i64][..], &[][..]), (&[][..], &[41i64, 43, 44][..])] {
+fn backups_back_after_aging_out_cost_no_recent_one() {
+    let cases = (1..=12).map(|k| (vec![], k)).chain([(vec![53i64], 0)]);
+    for (hidden, put_back) in cases {
         let sim = Sim::new(53, Faults::NONE);
         let device = sim.device();
         let folder = Shown::new(&device);
         let (lib, mut seen) = (library(), Seen::default());
+        let mut back = Vec::new();
         for day in 0..110 {
             if day == 60 {
-                for &old in put_back {
+                back = (0..day).rev().filter(|&d| !device.has(&name(d))).take(put_back).collect();
+                for &old in &back {
                     sim.put(&name(old), b"put back\n");
                 }
                 sim.step();
@@ -1243,14 +1248,101 @@ fn a_backup_back_after_aging_out_counts_as_one_more() {
                 sim.step();
             }
             let ages = held_ages(&device, 0..=day, day);
-            let case = format!("hiding {hidden:?}, putting back {put_back:?}, day {day}: {ages:?}");
+            let case = format!("hiding {hidden:?}, putting back {back:?}, day {day}: {ages:?}");
             assert!(day < 2 || ages.ends_with(&[2, 1, 0]), "{case}");
+            // More than two at once are placed by date: no recent one goes.
+            if put_back > 2 && day >= 7 {
+                assert!(ages.ends_with(&[6, 5, 4, 3, 2, 1, 0]), "{case}");
+            }
             if day >= 96 {
                 assert!(ages.len() == 11 && ages.ends_with(&[6, 5, 4, 3, 2, 1, 0]), "{case}");
                 assert_eq!(weeks_held(&device, 0..=day, day).len(), 4, "{case}");
             }
         }
     }
+}
+
+/// A backup remembered while missing from a listing that places the rest
+/// afresh is placed by its date too, never left as the oldest (found by
+/// review: today's backup took a weekly place, and one lagging a listing
+/// was removed at four days old).
+#[test]
+fn a_backup_missing_while_others_are_placed_afresh_keeps_its_place() {
+    let listings: [&[Option<&[i64]>]; 2] = [
+        &[Some(&[-2, -1, 0]), Some(&[-31, -24, -17, -10, -6, -5, -4, -3, -2, -1]), None],
+        &[Some(&[]), Some(&[-31, -24, -17, -10, -6, -5, -4, -3, -2, -1]), None],
+    ];
+    for shown in listings {
+        let sim = Sim::new(57, Faults::NONE);
+        let device = sim.device();
+        for day in [-31, -24, -17, -10, -6, -5, -4, -3, -2, -1] {
+            sim.put(&name(day), b"spaced\n");
+        }
+        sim.step();
+        let folder = Shown::new(&device);
+        let (lib, mut seen) = (library(), Seen::default());
+        for (round, listing) in shown.iter().enumerate() {
+            folder.show(*listing);
+            let done =
+                back_up(&folder, &lib, NOON + i64::try_from(round).unwrap() * 3_600_000, true, &mut seen)
+                    .unwrap();
+            sim.step();
+            assert_eq!(done.removed, 0, "showing {shown:?}, round {round}");
+        }
+        folder.show(None);
+        for day in 1..8 {
+            back_up(&folder, &lib, NOON + day * DAY, true, &mut seen).unwrap();
+            sim.step();
+            assert_eq!(held_ages(&device, -40..=day, day).len(), 11, "showing {shown:?}, day {day}");
+        }
+    }
+}
+
+/// A damaged date in a restored order neither panics nor overflows.
+#[test]
+fn a_damaged_date_restores_harmlessly() {
+    let sim = Sim::new(58, Faults::NONE);
+    let device = sim.device();
+    let lib = library();
+    let mut seen = Seen::default();
+    for key in [i64::MIN, i64::MAX] {
+        seen.restore(Kept::Order, &key.to_string(), 1000);
+        seen.restore(Kept::On, &key.to_string(), 5);
+    }
+    for day in [-30, -20, -10, -1] {
+        sim.put(&name(day), b"old\n");
+    }
+    sim.step();
+    assert_eq!(seen.saved().count(), 0, "a damaged date was kept");
+    back_up(&device, &lib, NOON, true, &mut seen).unwrap();
+    sim.step();
+    assert!(device.has(&name(0)) && device.has(&name(-1)));
+}
+
+/// An order near the top of the range counts as damaged, so later backups
+/// never run out of orders above it and the history goes on.
+#[test]
+fn an_order_near_the_top_is_ignored() {
+    let sim = Sim::new(59, Faults::NONE);
+    let device = sim.device();
+    let lib = library();
+    let mut seen = Seen::default();
+    for day in 0..60 {
+        back_up(&device, &lib, NOON + day * DAY, true, &mut seen).unwrap();
+        sim.step();
+    }
+    let damaged = (NOON + 58 * DAY).div_euclid(DAY).to_string();
+    let mut restored = Seen::default();
+    for (kept, key, value) in seen.saved() {
+        let value = if key == damaged && kept == Kept::Order { u32::MAX - 1 } else { value };
+        restored.restore(kept, &key, value);
+    }
+    for day in 60..100 {
+        back_up(&device, &lib, NOON + day * DAY, true, &mut restored).unwrap();
+        sim.step();
+    }
+    assert_eq!(held_ages(&device, 0..=99, 99).len(), 11);
+    assert_eq!(weeks_held(&device, 0..=99, 99), BTreeSet::from([1, 2, 3, 4]));
 }
 
 /// A listing that shows one old backup and two new ones places the new
