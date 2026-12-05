@@ -148,6 +148,22 @@ struct Memory {
 }
 
 impl Memory {
+    /// Forget files the folder no longer lists, after a survey that listed
+    /// it whole, so a session left open for months remembers no more than
+    /// the folder holds. A file forgotten and listed again is only read
+    /// again.
+    fn forget_unlisted(&mut self, survey: &Survey) {
+        let segments: HashSet<&str> =
+            survey.found.iter().filter(|f| f.cover.is_none()).map(|f| f.path.as_str()).collect();
+        let listed = |path: &str| match path.strip_prefix("archive/") {
+            Some(name) => format::parse_archive_name(name).is_some_and(|(id, _)| survey.listed.contains(&id)),
+            None => segments.contains(path),
+        };
+        self.taken.retain(|path| listed(path));
+        self.covers.retain(|path, _| listed(path));
+        self.unusable.retain(|(path, _)| listed(path));
+    }
+
     /// Memory as the library's counts for the folder at `place` leave it,
     /// from an earlier session. Every other count (another folder's, or of a
     /// kind no longer kept) counts as saved, so the first save drops it: a
@@ -453,6 +469,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
         if survey.whole {
             self.memory.foreign.retain(|id| survey.listed.contains(id));
             self.memory.waits.retain(|id, _| survey.listed.contains(id));
+            self.memory.forget_unlisted(&survey);
         }
         let (known, wants) = self.pull(library, &survey.found, &mut report, &mut round)?;
         let coverage = Coverage::of(survey.found.iter());
@@ -672,4 +689,89 @@ fn apply(library: &mut Library, events: &[Event], report: &mut SyncReport) -> Re
 /// A file that may become readable soon: a placeholder read too early.
 fn is_passing(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use kata_core::clock::ManualClock;
+    use kata_core::ids::DeviceId;
+    use kata_core::model::{CardKind, NewCard};
+    use kata_core::store::Library;
+    use kata_core::version_vector::VersionVector;
+
+    use super::{FolderTransport, Transport};
+    use crate::folder::LocalFolder;
+    use crate::format::{self, Range};
+
+    const T0: i64 = 1_764_800_000_000;
+
+    fn card(i: usize) -> NewCard {
+        NewCard {
+            kind: CardKind::Basic,
+            front: format!("Q {i}"),
+            back: "A".into(),
+            extra: String::new(),
+            tags: vec![],
+        }
+    }
+
+    /// Files gone from the folder are forgotten after a whole survey, so a
+    /// session left open for months remembers no more than the folder holds
+    /// (found by review: every path seen was kept).
+    #[test]
+    fn files_gone_from_the_folder_are_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let clock = ManualClock::new(T0);
+        let open = || {
+            let lib = Library::open_in_memory(Box::new(clock.clone())).unwrap();
+            (lib, FolderTransport::new(LocalFolder::new(root.to_path_buf()), Box::new(clock.clone())))
+        };
+        let (mut a, mut sync_a) = open();
+        let deck = a.create_deck("Deck", None).unwrap();
+        for i in 0..3 {
+            a.add_card(deck, card(i)).unwrap();
+            sync_a.sync(&mut a).unwrap();
+        }
+        // An archive another device wrote, and a segment that won't decode.
+        let events = a.events_since(&VersionVector::default()).unwrap();
+        let range = Range { writer: a.device(), first: 1, last: events.len() as u64 };
+        let id = uuid::Uuid::new_v4();
+        let (archive, cover) = format::encode_archive(id, vec![range], &events);
+        std::fs::create_dir_all(root.join("archive")).unwrap();
+        std::fs::write(root.join(format::archive_path(id)), &archive).unwrap();
+        std::fs::write(root.join(format::cover_path(id)), format::encode_cover(&cover)).unwrap();
+        let bytes = format!("{}\n", "x".repeat(999));
+        let junk = format::segment_path(&Range { writer: DeviceId::random(), first: 1, last: 1 }, 1_000);
+        std::fs::create_dir_all(root.join(&junk).parent().unwrap()).unwrap();
+        std::fs::write(root.join(&junk), bytes).unwrap();
+        let (mut b, mut sync_b) = open();
+        for _ in 0..4 {
+            clock.advance(60_000);
+            sync_b.sync(&mut b).unwrap();
+        }
+        let memory = &sync_b.memory;
+        assert!(
+            !memory.taken.is_empty() && !memory.covers.is_empty() && !memory.unusable.is_empty(),
+            "{:?} {:?} {:?}",
+            memory.taken,
+            memory.covers.keys().collect::<Vec<_>>(),
+            memory.unusable
+        );
+        for gone in ["log", "archive"] {
+            std::fs::remove_dir_all(root.join(gone)).unwrap();
+        }
+        clock.advance(60_000);
+        sync_b.sync(&mut b).unwrap();
+        let there = |path: &str| Path::new(&root.join(path)).exists();
+        let memory = &sync_b.memory;
+        let stale: Vec<&str> = (memory.taken.iter().map(String::as_str))
+            .chain(memory.covers.keys().map(String::as_str))
+            .chain(memory.unusable.iter().map(|(path, _)| path.as_str()))
+            .filter(|path| !there(path))
+            .collect();
+        assert!(stale.is_empty(), "{stale:?}");
+    }
 }
