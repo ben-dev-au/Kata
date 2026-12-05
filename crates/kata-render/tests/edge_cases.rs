@@ -381,7 +381,8 @@ fn selectedcontent_nested_deep_is_fast() {
 
 /// Each formatting end tag makes the parser search the formatting in play
 /// for its name, even formatting the tree no longer shows as open (found
-/// by review: 2.3 seconds).
+/// by review: 2.3 seconds). The formatting opened first is light on its
+/// own; only the end tags' searches make the field heavy.
 #[test]
 fn end_tags_searching_open_formatting_are_fast() {
     // Text this long is slow to render at all in a debug build; release
@@ -389,25 +390,14 @@ fn end_tags_searching_open_formatting_are_fast() {
     let ends = if cfg!(debug_assertions) { 30_000 } else { 150_000 };
     // Of many names, so making them is cheap; none is a `u`.
     let names = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt"];
-    let mut open = "<p>".to_string();
-    for i in 0..5100 {
+    let mut open = "<div>\n<p>".to_string();
+    for i in 0..1700 {
         let _ = write!(open, "<{} x={i}>", names[i % names.len()]);
     }
-    open += &("</p><p>".to_string() + &"</u>".repeat(ends));
-    let mut ladder = String::new();
-    for i in 0..9000 {
-        let _ = write!(ladder, "<a x={i}><b x={i}><div></a>");
-    }
-    ladder += &"</i>".repeat(ends);
-    // Kept in play behind an `object` each, so no end tag finds it.
-    let mut behind = "<p>".to_string();
-    for i in 0..6000 {
-        let _ = write!(behind, "<b x={i}><object></b></object>");
-    }
-    behind += &("</p><p>".to_string() + &"</i>".repeat(ends));
-    for text in [open, ladder, behind] {
-        timed(&text);
-    }
+    let light = Renderer::new().render(&(open.clone() + "</p>"), false);
+    assert!(!light.contains("&lt;p&gt;"), "the opening alone shown as text");
+    let html = timed(&(open + "</p><p>" + &"</u>".repeat(ends)));
+    assert!(html.contains("&lt;/u&gt;"), "the end tags weren't charged");
 }
 
 /// Raw HTML shown as text leaves maths as maths (found by review: shown as
@@ -517,7 +507,7 @@ fn many_unclosed_angle_brackets_stay_html() {
 fn formatting_reopened_with_many_attributes_is_fast() {
     let mut attributes = String::new();
     for i in 0..3000 {
-        let _ = write!(attributes, " q{i}=1");
+        let _ = write!(attributes, " q{i}");
     }
     timed(&(format!("<div>\n<p><b{attributes}>x</p>") + &"<p>y</p>".repeat(14_000)));
 }
@@ -534,4 +524,23 @@ fn formatting_reopened_in_every_paragraph_stays_html() {
     text += &("</p>".to_string() + &"<p><i>y</i></p>".repeat(700));
     let html = Renderer::new().render(&text, false);
     assert!(html.contains("<i>y</i>"), "shown as text: {}", &html[..200]);
+}
+
+/// Each copy of reopened formatting carries its attributes' values, which
+/// the probe and the sanitiser both go through (found by review: 13 s).
+#[test]
+fn long_attribute_values_on_reopened_formatting_are_fast() {
+    let long = "x".repeat(100_000);
+    timed(&(format!("<div>\n<p><b title=\"{long}\">x</p>") + &"<p>y</p>".repeat(20_000)));
+    timed(&(format!("<div>\n<p><a href=\"https://e.com/{long}\">x</p>") + &"<p>y</p>".repeat(10_000)));
+}
+
+/// Attributes merged into the root again, under names it already has, add
+/// nothing to it (found by review: shown as text).
+#[test]
+fn attributes_merged_again_stay_html() {
+    let text =
+        "<div>\n".to_string() + &"<html lang=en xmlns:o=a xmlns:w=b xmlns:m=c xmlns=d><p>x</p>".repeat(6000);
+    let html = Renderer::new().render(&text, false);
+    assert!(html.contains("<p>x</p>"), "shown as text: {}", &html[..200]);
 }

@@ -14,7 +14,8 @@
 //! comparing each attribute with the others of its tag (counted before
 //! parsing); the parser's searches of what it holds (its open elements and
 //! its list of formatting in play) at each formatting tag, charged by
-//! what it holds, read from the parser itself; the tree comparing
+//! what it holds, read from the parser itself; attributes copied each time
+//! formatting is reopened, by their length; the tree comparing
 //! attributes merged into an element with those already there; and the
 //! sanitiser's climb above each `selectedcontent` (counted in the finished
 //! tree). It feeds the HTML a little at a time and stops as soon as either
@@ -23,6 +24,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use html5ever::tendril::StrTendril;
@@ -49,8 +51,9 @@ const ATTRIBUTE_STEPS: usize = 16;
 /// cleaning it and writing it out (about 0.5 microseconds).
 const NODE_STEPS: usize = 64;
 
-/// What an element's attribute costs, in steps: copied twice when the
-/// parser reopens formatting, then cleaned.
+/// What an attribute of an element made costs, in steps, besides a step a
+/// byte of its value: copied (twice for each copy of reopened formatting),
+/// then cleaned.
 const ATTRIBUTE_COPY_STEPS: usize = 12;
 
 /// The tokenizer's comparisons of an attribute's name with an earlier one
@@ -395,12 +398,17 @@ impl Cost {
         pending
     }
 
-    /// Charge writing attribute values, which stop at a quote too.
+    /// Charge an element's attributes: copying and cleaning each, by its
+    /// length, and the writer's search of its value, which stops at a quote
+    /// too.
     fn attributes(&self, attrs: &[Attribute]) {
+        let mut steps = 0usize;
         for attr in attrs {
-            self.search(attr.value.as_bytes(), b"\"<>", 0);
+            let value = attr.value.as_bytes();
+            self.search(value, b"\"<>", 0);
+            steps = steps.saturating_add(ATTRIBUTE_COPY_STEPS).saturating_add(value.len());
         }
-        self.step(attrs.len().saturating_mul(ATTRIBUTE_COPY_STEPS));
+        self.step(steps);
     }
 }
 
@@ -432,6 +440,9 @@ struct Node {
     selected: bool,
     /// The attributes it has, counting those merged in since it was made.
     attributes: usize,
+    /// For the root and the body, which the parser merges attributes into:
+    /// the names of their attributes.
+    names: Option<HashSet<QualName>>,
 }
 
 /// A tree shaped like the sanitiser's, which joins text the same way, so
@@ -551,7 +562,10 @@ impl TreeSink for Tree {
         }
         let selected = name.ns == ns!(html) && name.local == local_name!("selectedcontent");
         let contents = flags.template.then(|| self.add(Self::unnamed(), Node::default(), false).id);
-        let node = Node { contents, selected, attributes: attrs.len(), ..Node::default() };
+        let merged_into =
+            name.ns == ns!(html) && matches!(name.local, local_name!("html") | local_name!("body"));
+        let names = merged_into.then(|| attrs.iter().map(|a| a.name.clone()).collect());
+        let node = Node { contents, selected, attributes: attrs.len(), names, ..Node::default() };
         self.add(name, node, flags.mathml_annotation_xml_integration_point)
     }
 
@@ -615,8 +629,11 @@ impl TreeSink for Tree {
         let mut nodes = self.nodes.borrow_mut();
         let node = &mut nodes[target.id];
         self.cost.step(node.attributes);
-        node.attributes += attrs.len();
-        self.cost.attributes(&attrs);
+        // Only names it hasn't got are added.
+        let names = node.names.get_or_insert_with(HashSet::new);
+        let added: Vec<Attribute> = attrs.into_iter().filter(|a| names.insert(a.name.clone())).collect();
+        node.attributes += added.len();
+        self.cost.attributes(&added);
     }
 
     fn remove_from_parent(&self, target: &Handle) {
