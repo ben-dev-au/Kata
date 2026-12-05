@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// What every screen reaches: the page stack and the library.
+import { getContext, setContext } from "svelte";
+import type { Library } from "./library.svelte";
+import type { Router } from "./router.svelte";
+
+export interface AppContext {
+  readonly router: Router;
+  readonly library: Library;
+}
+
+const KEY = Symbol("kata");
+
+export function provideApp(app: AppContext): void {
+  setContext(KEY, app);
+}
+
+export function useApp(): AppContext {
+  const app = getContext<AppContext | undefined>(KEY);
+  if (!app) {
+    throw new Error("a screen outside the shell");
+  }
+  return app;
+}

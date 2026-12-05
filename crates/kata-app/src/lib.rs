@@ -3,6 +3,7 @@
 //! each command calls `kata-core`.
 
 pub mod commands;
+pub mod navigation;
 pub mod state;
 
 use std::sync::Arc;
@@ -69,6 +70,7 @@ fn open_in_background(app: &tauri::App, shared: Arc<Shared>) {
 pub fn run() {
     let shared = Arc::new(Shared::default());
     tauri::Builder::default()
+        .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
         .setup(move |app| {
             open_in_background(app, shared);

@@ -11,13 +11,24 @@ html,
 body {
   margin: 0;
   height: 100%;
+  overflow: hidden;
+}
+
+/* Dynamic Type on the phone: the system's text size sets the root, and
+   every size here is in rem. */
+@supports (font: -apple-system-body) {
+  @media (pointer: coarse) {
+    html {
+      font: -apple-system-body;
+    }
+  }
 }
 
 body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;

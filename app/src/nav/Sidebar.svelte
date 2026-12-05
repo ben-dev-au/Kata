@@ -1,0 +1,178 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- The desktop sidebar: search, the places, and the collections with their decks. -->
+<script lang="ts">
+  import { useApp } from "./context";
+  import Icon, { type IconName } from "./Icon.svelte";
+  import type { Place } from "./router.svelte";
+
+  const PLACES: readonly [Place, string, IconName][] = [
+    ["home", "Home", "home"],
+    ["browse", "Browse", "search"],
+    ["stats", "Stats", "stats"],
+  ];
+
+  const { router, library } = useApp();
+
+  const groups = $derived([
+    ...library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id) })),
+    { key: "none", name: "No collection", decks: library.decksIn(null) },
+  ].filter((g) => g.decks.length > 0));
+
+  const openDeck = $derived(router.current.page === "deck" ? router.current.params["id"] : undefined);
+
+  function deck(id: string, from: HTMLElement) {
+    router.go("home");
+    router.push("deck", { id }, from);
+  }
+</script>
+
+<aside class="side" data-sidebar aria-label="Library">
+  <label class="search">
+    <Icon name="search" />
+    <input type="search" placeholder="Search cards" aria-label="Search cards" />
+  </label>
+  <nav aria-label="Places">
+    {#each PLACES as [place, label, icon] (place)}
+      <button
+        class="item"
+        class:on={router.place === place && router.depth === 0}
+        data-place={place}
+        aria-current={router.place === place ? "page" : undefined}
+        onclick={() => router.go(place)}><Icon name={icon} />{label}</button
+      >
+    {/each}
+  </nav>
+  <h2 class="head">Collections</h2>
+  {#each groups as group (group.key)}
+    <p class="collection">{group.name}</p>
+    {#each group.decks as d (d.id)}
+      <button class="deck" class:on={openDeck === d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
+        <span class="name">{d.name}</span>
+        {#if d.due > 0}<span class="due">{d.due.toLocaleString("en-AU")}</span>{/if}
+      </button>
+    {/each}
+  {/each}
+  <div class="foot">
+    <button
+      class="item"
+      class:on={router.place === "you"}
+      data-place="you"
+      aria-current={router.place === "you" ? "page" : undefined}
+      onclick={() => router.go("you")}><Icon name="settings" />Settings</button
+    >
+  </div>
+</aside>
+
+<style>
+  .side {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 1rem 0.75rem 0.75rem;
+    overflow-y: auto;
+    background: var(--sidebar);
+    box-shadow: inset -1px 0 0 var(--rule);
+    font-size: 0.90625rem;
+    scrollbar-width: none;
+  }
+
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.375rem;
+    margin-bottom: 0.875rem;
+    padding: 0 0.75rem;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--muted);
+  }
+
+  /* The pill shows the field's focus, as the base style shows every control's. */
+  .search:focus-within {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  input {
+    flex: 1;
+    min-width: 0;
+    min-height: 2.375rem;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+  }
+
+  input:focus-visible {
+    outline: none;
+  }
+
+  nav {
+    display: grid;
+  }
+
+  button {
+    border: 0;
+    background: none;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    min-height: 2.25rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: 999px;
+  }
+
+  .on {
+    background: var(--select);
+    box-shadow: inset 0 0 0 1px var(--rule);
+    font-weight: 600;
+  }
+
+  .head {
+    margin: 1.25rem 0.25rem 0.25rem 0.75rem;
+    color: var(--muted);
+    font-size: 0.78125rem;
+    font-weight: 600;
+  }
+
+  .collection {
+    margin: 0.625rem 0.75rem 0.125rem;
+    color: var(--muted);
+    font-size: 0.8125rem;
+  }
+
+  .deck {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    min-height: 2rem;
+    padding: 0.25rem 0.75rem 0.25rem 1.375rem;
+    border-radius: 999px;
+  }
+
+  .name {
+    overflow-wrap: anywhere;
+  }
+
+  .due {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .foot {
+    display: grid;
+    margin-top: auto;
+    padding-top: 1rem;
+  }
+</style>

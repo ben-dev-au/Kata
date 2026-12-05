@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The webview's own sanitiser, run on every card's HTML before it is shown,
+// though the core's (ammonia) already ran: a second wall, allowing no more
+// than the first (crates/kata-render/src/sanitise.rs). Keep the two lists
+// the same.
+import createDOMPurify, { type Config, type UponSanitizeAttributeHookEvent } from "dompurify";
+
+const TAGS = ["a", "abbr", "b", "blockquote", "br", "code", "dd", "del", "details", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "input", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "section", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul", "var"];
+
+const TAG_ATTRIBUTES: Record<string, readonly string[]> = {
+  a: ["href", "title", "id"],
+  abbr: ["title"],
+  div: ["data-math-style", "class"],
+  img: ["src", "alt", "title", "width", "height"],
+  input: ["checked", "disabled", "type"],
+  li: ["id"],
+  ol: ["start"],
+  span: ["data-math-style", "class"],
+  code: ["class"],
+  sup: ["id"],
+  td: ["align"],
+  th: ["align"],
+};
+
+const GENERIC = new Set(["lang", "dir"]);
+
+const MATH = "kata-math";
+const TOKENS = ["comment", "keyword", "string", "number", "function", "type", "variable", "property", "tag", "punctuation"].map((t) => `tok-${t}`);
+const LANGUAGES = ["bash", "c", "cpp", "csharp", "css", "go", "html", "java", "javascript", "json", "kotlin", "lua", "markdown", "php", "python", "ruby", "rust", "sql", "swift", "toml", "tsx", "typescript", "yaml"].map((l) => `language-${l}`);
+
+const CLASSES: Record<string, ReadonlySet<string>> = {
+  span: new Set([...TOKENS, MATH]),
+  div: new Set([MATH]),
+  code: new Set(LANGUAGES),
+};
+
+const ID_PREFIX = "kata-";
+const SCHEMES = new Set(["https", "http", "mailto"]);
+
+/** A URL as a browser reads it: outer spaces and controls trimmed, tabs and newlines inside skipped. */
+function asRead(url: string): string {
+  return url.replace(/^[\0- ]+|[\0- ]+$/g, "").replace(/[\t\n\r]/g, "");
+}
+
+function scheme(url: string): string | undefined {
+  return /^([a-z][a-z0-9+.-]*):/i.exec(asRead(url))?.[1]?.toLowerCase();
+}
+
+/** Whether a URL with no scheme names another host (`//host`), `\` read as `/`. */
+function networkPath(url: string): boolean {
+  return /^[/\\]{2}/.test(asRead(url));
+}
+
+/** The attribute's kept value, or `undefined` to drop it. */
+function judge(tag: string, name: string, value: string): string | undefined {
+  if (!GENERIC.has(name) && !(TAG_ATTRIBUTES[tag] ?? []).includes(name)) {
+    return undefined;
+  }
+  switch (name) {
+    case "class": {
+      const allowed = CLASSES[tag];
+      const kept = value.split(/\s+/).filter((c) => allowed?.has(c));
+      return kept.length > 0 ? kept.join(" ") : undefined;
+    }
+    case "id":
+      return value.startsWith(ID_PREFIX) ? value : undefined;
+    case "href":
+      if (value.startsWith("#")) {
+        return value.startsWith(`#${ID_PREFIX}`) ? value : undefined;
+      }
+      return scheme(value) === undefined || SCHEMES.has(scheme(value) ?? "") ? value : undefined;
+    case "src":
+      // eslint-disable-next-line no-control-regex
+      return /[\0-\x1f\x7f]/.test(value) || scheme(value) !== undefined || networkPath(value) ? undefined : value;
+    case "data-math-style":
+      return value === "display" || (tag === "span" && value === "inline") ? value : undefined;
+    case "type":
+      return "checkbox";
+    default:
+      return value;
+  }
+}
+
+const purify = createDOMPurify(window);
+
+purify.addHook("uponSanitizeAttribute", (node: Element, data: UponSanitizeAttributeHookEvent) => {
+  const kept = judge(node.localName, data.attrName, data.attrValue);
+  if (kept === undefined) {
+    data.keepAttr = false;
+  } else {
+    // DOMPurify's own checks still run after, and can only drop more.
+    data.attrValue = kept;
+  }
+});
+
+purify.addHook("afterSanitizeAttributes", (node: Element) => {
+  if (node.localName === "a" && node.hasAttribute("href")) {
+    node.setAttribute("rel", "noopener noreferrer nofollow");
+  }
+  if (node.localName === "input") {
+    node.setAttribute("type", "checkbox");
+  }
+});
+
+const CONFIG: Config = {
+  ALLOWED_TAGS: TAGS,
+  ALLOWED_ATTR: [...new Set([...Object.values(TAG_ATTRIBUTES).flat(), ...GENERIC])],
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
+  FORBID_CONTENTS: ["script", "style", "template", "textarea", "title", "noscript"],
+  KEEP_CONTENT: true,
+};
+
+/** Card HTML, made safe to insert. */
+export function sanitise(html: string): string {
+  return purify.sanitize(html, CONFIG);
+}

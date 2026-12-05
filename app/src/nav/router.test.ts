@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { flushSync } from "svelte";
+import { expect, test } from "vitest";
+import { Router } from "./router.svelte";
+
+test("push and back move through a stack over the place's page", () => {
+  const router = new Router();
+  expect(router.place).toBe("home");
+  expect(router.current.page).toBe("home");
+  expect(router.depth).toBe(0);
+  router.push("deck", { id: "a" });
+  router.push("deck", { id: "b" });
+  expect(router.depth).toBe(2);
+  expect(router.current.params).toEqual({ id: "b" });
+  expect(router.back()).toBe(true);
+  expect(router.current.params).toEqual({ id: "a" });
+  expect(router.back()).toBe(true);
+  expect(router.back()).toBe(false);
+  expect(router.current.page).toBe("home");
+});
+
+test("a place resets the stack, and the same place at its root keeps its page", () => {
+  const router = new Router();
+  const home = router.current;
+  router.go("home");
+  expect(router.current).toBe(home);
+  router.push("deck", { id: "a" });
+  router.go("browse");
+  expect(router.entries.map((e) => e.page)).toEqual(["browse"]);
+  router.go("home");
+  expect(router.current).not.toBe(home);
+});
+
+test("back gives focus back to the control that opened the page", async () => {
+  const router = new Router();
+  const opener = document.createElement("button");
+  document.body.append(opener);
+  router.push("deck", { id: "a" }, opener);
+  expect(router.lastMove).toBe("push");
+  router.back();
+  expect(router.lastMove).toBe("back");
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(opener);
+  opener.remove();
+});

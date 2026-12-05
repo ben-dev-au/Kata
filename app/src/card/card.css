@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* A card's own HTML, from the core. Global: the HTML is inserted whole, so
+   component-scoped styles can't reach it. */
+.card-html {
+  overflow-wrap: anywhere;
+}
+
+/* Only an anchor that kept its address is a link. The sanitisers keep an
+   <a> whose address they dropped, and it must read as plain text. */
+.card-html a[href] {
+  color: var(--ink);
+  text-decoration-line: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.card-html a:not([href]) {
+  color: inherit;
+  text-decoration-line: none;
+  cursor: text;
+}
+
+.card-html mark {
+  background: var(--highlight);
+  color: var(--highlight-ink);
+  border-radius: 2px;
+}
+
+.card-html img {
+  max-width: 100%;
+  height: auto;
+}
+
+.card-html code {
+  font-size: 0.88em;
+  font-variant-ligatures: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--code);
+  box-shadow: inset 0 0 0 1px var(--code-edge);
+}
+
+.card-html pre {
+  overflow-x: auto;
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--radius);
+  background: var(--code);
+  box-shadow: inset 0 0 0 1px var(--code-edge);
+}
+
+.card-html pre code {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.card-html .tok-keyword,
+.card-html .tok-tag {
+  color: var(--code-keyword);
+}
+
+.card-html .tok-string {
+  color: var(--code-string);
+}
+
+.card-html .tok-function,
+.card-html .tok-property {
+  color: var(--code-function);
+}
+
+.card-html .tok-type,
+.card-html .tok-number {
+  color: var(--code-type);
+}
+
+.card-html .tok-comment,
+.card-html .tok-punctuation {
+  color: var(--muted);
+}
