@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The long random run: devices change their libraries and sync through a
 //! folder that misbehaves, with clocks up to a day apart; they restart
-//! (writing under a new id) and are copied to new devices. Once the folder
-//! calms down and every device has synced until nothing changes, every
-//! device holds the same library and every event any device made, and the
-//! folder holds nothing outside the sync format's layout.
+//! (writing under a new id), are copied to new devices, and are retired for
+//! good once they have published, so the others must get their events from
+//! the folder alone. Compaction runs at low thresholds, so merges and twins
+//! are common. Once the folder calms down and every device has synced until
+//! nothing changes, every device holds the same library and every event any
+//! device made, a new device gets them all from the folder alone, every
+//! backup restores, and the folder holds nothing outside the sync format's
+//! layout.
 
 mod sim;
 
 use std::collections::HashSet;
+use std::io::BufReader;
 use std::path::PathBuf;
 
 use kata_core::clock::{ManualClock, WallClock};
@@ -17,7 +22,9 @@ use kata_core::ids::{CardId, DeckId, EventId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
+use kata_sync::folder::Folder;
 use kata_sync::format;
+use kata_sync::transport::Thresholds;
 use kata_sync::{FolderTransport, SyncError, Transport};
 use proptest::prelude::*;
 use sim::{Faults, Sim, SimFolder};
@@ -28,6 +35,8 @@ const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy]
 /// The most devices at once, counting copies.
 const MAX_DEVICES: usize = 6;
 const DAY_MS: i64 = 86_400_000;
+/// Low, so the run compacts and merges often.
+const THRESHOLDS: Thresholds = Thresholds { segments: 12, small_archives: 3 };
 
 #[derive(Clone, Debug)]
 enum Step {
@@ -64,6 +73,11 @@ enum Step {
     Copy {
         from: usize,
     },
+    /// Sync a device until it has published all it holds, then retire it
+    /// for good.
+    Retire {
+        device: usize,
+    },
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -78,6 +92,7 @@ fn step() -> impl Strategy<Value = Step> {
         4 => Just(Step::Tick),
         1 => d().prop_map(|device| Step::Restart { device }),
         1 => d().prop_map(|from| Step::Copy { from }),
+        1 => d().prop_map(|device| Step::Retire { device }),
     ]
 }
 
@@ -112,7 +127,7 @@ impl Device {
     fn at(sim: &Sim, dir: tempfile::TempDir, path: PathBuf, by: i64) -> Self {
         let clock = Offset { shared: sim.clock(), by };
         let lib = Library::open(&path, Box::new(clock.clone())).unwrap();
-        let sync = FolderTransport::new(sim.device(), Box::new(clock.clone()));
+        let sync = FolderTransport::new(sim.device(), Box::new(clock.clone())).with_thresholds(THRESHOLDS);
         Self { lib, sync, clock, _dir: dir, path }
     }
 
@@ -120,7 +135,8 @@ impl Device {
         let placeholder = Library::open_in_memory(Box::new(self.clock.clone())).unwrap();
         drop(std::mem::replace(&mut self.lib, placeholder));
         self.lib = Library::open(&self.path, Box::new(self.clock.clone())).unwrap();
-        self.sync = FolderTransport::new(sim.device(), Box::new(self.clock.clone()));
+        self.sync =
+            FolderTransport::new(sim.device(), Box::new(self.clock.clone())).with_thresholds(THRESHOLDS);
     }
 
     /// A new device holding a copy of this one's library, its clock the same.
@@ -281,6 +297,13 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
                     devices.push(copy);
                 }
             }
+            Step::Retire { device } => {
+                // Its events now live only in the folder and in devices
+                // that took them in. One that doesn't settle stays.
+                if n > 2 && settle_alone(&sim, &mut devices[device % n]) {
+                    made.extend(devices.remove(device % n).made());
+                }
+            }
         }
     }
     for d in &devices {
@@ -310,6 +333,54 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
         let held = d.held();
         let missing = made.iter().filter(|id| !held.contains(id)).count();
         assert_eq!(missing, 0, "device {i} lacks {missing} events");
+    }
+    // The folder alone holds every event: a new device gets them all.
+    let mut fresh = Device::new(&sim, 0);
+    assert!(settle_alone(&sim, &mut fresh), "a new device never settled");
+    let held = fresh.held();
+    let missing = made.iter().filter(|id| !held.contains(id)).count();
+    assert_eq!(missing, 0, "the folder lacks {missing} events");
+    backups_restore(&sim, &devices[0].held());
+}
+
+/// Sync `d` alone until it has nothing left to do and the folder is quiet;
+/// say whether it got there.
+fn settle_alone(sim: &Sim, d: &mut Device) -> bool {
+    for _ in 0..300 {
+        let busy = busy_round(d);
+        let quiet = sim.quiet();
+        sim.step();
+        if !busy && quiet {
+            return true;
+        }
+    }
+    false
+}
+
+/// Every backup in the folder imports as a library, holding only events
+/// the devices hold.
+fn backups_restore(sim: &Sim, held: &HashSet<EventId>) {
+    let folder = sim.device();
+    for path in sim.paths().into_iter().filter(|p| p.starts_with("backups/")) {
+        let mut bytes = folder.read(&path, u64::MAX);
+        for _ in 0..20 {
+            if bytes.is_ok() {
+                break;
+            }
+            let _ = folder.request(&path);
+            sim.step();
+            bytes = folder.read(&path, u64::MAX);
+        }
+        let bytes = bytes.unwrap_or_else(|e| panic!("{path} never read: {e}"));
+        let dir = tempfile::tempdir().unwrap();
+        let restored = Library::import_export(
+            &dir.path().join("restored.kata"),
+            Box::new(ManualClock::new(0)),
+            &mut BufReader::new(&bytes[..]),
+        )
+        .unwrap_or_else(|e| panic!("{path} doesn't restore: {e}"));
+        let stray = restored.events_since(&VersionVector::default()).unwrap();
+        assert!(stray.iter().all(|e| held.contains(&e.id)), "{path} holds events no device holds");
     }
 }
 

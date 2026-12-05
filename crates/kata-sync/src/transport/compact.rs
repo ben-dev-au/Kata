@@ -26,6 +26,21 @@ pub const COMPACT_SEGMENTS: usize = 256;
 /// Small archives in the folder past which they are merged.
 pub const MERGE_ARCHIVES: usize = 8;
 
+/// How many files the folder holds before a round compacts it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Thresholds {
+    /// Segments past which they are compacted into archives.
+    pub segments: usize,
+    /// Small archives past which they are merged.
+    pub small_archives: usize,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Self { segments: COMPACT_SEGMENTS, small_archives: MERGE_ARCHIVES }
+    }
+}
+
 /// About the most a compaction puts in one archive, so archives stay well
 /// within the largest file read and a round's compaction costs little.
 const ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
@@ -68,9 +83,9 @@ impl<F: Folder> FolderTransport<F> {
         let asked_for = |f: &Found| f.ranges.iter().any(|r| overlaps(&asked, r));
         let small: Vec<&Found> =
             archives.into_iter().filter(|f| f.len < ARCHIVE_BYTES / 2 && !asked_for(f)).collect();
-        let candidates = if segments.len() > COMPACT_SEGMENTS {
+        let candidates = if segments.len() > self.thresholds.segments {
             segments
-        } else if small.len() > MERGE_ARCHIVES {
+        } else if small.len() > self.thresholds.small_archives {
             small
         } else {
             return Ok(());
