@@ -653,6 +653,7 @@ name = "kata-sync"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "flate2",
  "kata-core",
  "libc",
  "proptest",

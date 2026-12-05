@@ -3,13 +3,13 @@
 
 mod sim;
 
-use std::io::{BufReader, ErrorKind};
+use std::io::ErrorKind;
 
 use kata_core::clock::ManualClock;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
-use kata_sync::backup::{back_up, backup_path, day_of};
+use kata_sync::backup::{back_up, backup_path, day_of, reader};
 use kata_sync::folder::Folder;
 use kata_sync::{FolderTransport, Transport};
 use sim::{Faults, Sim, conflict_name};
@@ -38,10 +38,10 @@ fn name(days_from_now: i64) -> String {
 
 #[test]
 fn backup_names_are_utc_dates() {
-    assert_eq!(name(0), "backups/2026-12-05.jsonl");
-    assert_eq!(name(27), "backups/2027-01-01.jsonl");
-    assert_eq!(backup_path(day_of(0)), "backups/1970-01-01.jsonl");
-    assert_eq!(backup_path(day_of(951_782_400_000)), "backups/2000-02-29.jsonl");
+    assert_eq!(name(0), "backups/2026-12-05.jsonl.gz");
+    assert_eq!(name(27), "backups/2027-01-01.jsonl.gz");
+    assert_eq!(backup_path(day_of(0)), "backups/1970-01-01.jsonl.gz");
+    assert_eq!(backup_path(day_of(951_782_400_000)), "backups/2000-02-29.jsonl.gz");
 }
 
 #[test]
@@ -194,10 +194,36 @@ fn a_backup_restores_the_library() {
     let restored = Library::import_export(
         &dir.path().join("restored.kata"),
         Box::new(ManualClock::new(NOON)),
-        &mut BufReader::new(&bytes[..]),
+        &mut reader(&bytes[..]),
     )
     .unwrap();
     assert!(restored.snapshot().unwrap() == lib.snapshot().unwrap(), "the restore differs");
+}
+
+/// A backup is gzip, a quarter or less of the export's size for a library
+/// of a few hundred cards (owner decision 18).
+#[test]
+fn a_backup_is_compressed() {
+    let sim = Sim::new(4, Faults::NONE);
+    let a = sim.device();
+    let mut lib = library();
+    let deck = lib.create_deck("Words", None).unwrap();
+    let cards = (0..200)
+        .map(|i| NewCard {
+            kind: CardKind::Basic,
+            front: format!("What does word {i} mean?"),
+            back: format!("Meaning number {i}, with an example sentence."),
+            extra: String::new(),
+            tags: vec![],
+        })
+        .collect();
+    lib.add_cards(deck, cards).unwrap();
+    back_up(&a, &lib, NOON, true).unwrap();
+    let bytes = a.read(&name(0), u64::MAX).unwrap();
+    assert_eq!(bytes[..2], [0x1f, 0x8b], "not gzip");
+    let mut export = Vec::new();
+    lib.export(&mut export).unwrap();
+    assert!(bytes.len() * 4 <= export.len(), "{} of {}", bytes.len(), export.len());
 }
 
 /// A sync round writes the day's backup once, and the next day's when that
@@ -249,7 +275,7 @@ fn restores(sim: &Sim, path: &str) -> usize {
     let restored = Library::import_export(
         &dir.path().join("restored.kata"),
         Box::new(ManualClock::new(NOON)),
-        &mut BufReader::new(&bytes[..]),
+        &mut reader(&bytes[..]),
     )
     .unwrap();
     restored.events_since(&VersionVector::default()).unwrap().len()

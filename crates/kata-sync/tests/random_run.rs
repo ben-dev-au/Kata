@@ -13,7 +13,6 @@
 mod sim;
 
 use std::collections::HashSet;
-use std::io::BufReader;
 use std::path::PathBuf;
 
 use kata_core::clock::{ManualClock, WallClock};
@@ -220,7 +219,7 @@ fn in_layout(path: &str) -> bool {
             format::parse_writer(requester).is_some() && format::parse_wanted_name(file).is_some()
         }
         ["backups", file] => {
-            let day = file.strip_suffix(".jsonl").map(|f| f.strip_suffix(" partial").unwrap_or(f));
+            let day = file.strip_suffix(".jsonl.gz").map(|f| f.strip_suffix(" partial").unwrap_or(f));
             day.is_some_and(|day| day.len() == 10 && day.as_bytes()[4] == b'-')
         }
         _ => false,
@@ -377,7 +376,7 @@ fn backups_restore(sim: &Sim, held: &HashSet<EventId>) {
         let restored = Library::import_export(
             &dir.path().join("restored.kata"),
             Box::new(ManualClock::new(0)),
-            &mut BufReader::new(&bytes[..]),
+            &mut kata_sync::backup::reader(&bytes[..]),
         )
         .unwrap_or_else(|e| panic!("{path} doesn't restore: {e}"));
         let stray = restored.events_since(&VersionVector::default()).unwrap();
