@@ -9,8 +9,8 @@ How Kata keeps devices in step through a folder that a cloud provider syncs (iCl
 - **Every file's length is known before it is read:** a segment's name says it, and an archive's cover says it. A file cut short, emptied, or still arriving shows in a folder listing, unread.
 - **A file is used only when whole.** A file still arriving, cut short, or not what its name says is skipped and tried again on the next sync.
 - **A damaged file never strands its events while a device holding them syncs.** A device that can't use a file it needs (cut short, damaged, refused, or never downloading) asks for the file's events in `wanted/`, and a device holding them publishes them again as an archive. Only a device lacking the events can tell its copy is bad, so the device that sees the damage is the one that asks.
-- **Nothing is deleted until it is proven covered** by another file that the deleting device wrote and read back.
-- **The folder is untrusted.** Names are matched exactly (folders named by an id in any case), no file over 64 MB is read, and nothing in a file names a path.
+- **No events are deleted until they are proven held elsewhere:** a segment or archive goes only once another file, which the deleting device wrote and read back, covers its events. Files that no event depends on are tidied (old requests, archives left without covers, empty folders, conflict copies, an archive's second-named twin once the first reads back whole), and backups are kept by the rules below.
+- **The folder is untrusted.** Names are matched exactly (folders named by an id in any case), no file over 64 MB is read, no line over 16 MB (the largest event any device writes) or holding over a million values is parsed, so one file can't take much memory, and nothing in a file names a path.
 
 ## Layout
 
@@ -31,7 +31,7 @@ Everything lives in a `Kata` folder inside the folder the user picks. A `Kata` f
 - `<writer>`, `<requester>` and `<id>` are hyphenated UUIDs (`0193a4f0-1c2d-7e3f-8a9b-0c1d2e3f4a5b`). Kata writes them in lowercase. A folder named in capitals still counts (some file systems change case), but a file name must be lowercase.
 - `<first>`, `<last>`, `<len>`, `<attempt>` and `<asked>` are decimal with no leading zeros. `first` is from 1, `last` is not below `first` and at most 9223372036854775807 (the largest sequence number stored), and `len` is at most 64 MB. `asked` is milliseconds since 1970 by the asking device's clock, at most 9223372036854775807.
 - A name promising more events than `len` bytes could hold (32 bytes an event, fewer than any takes) is not a segment.
-- Anything else is not Kata's and is ignored, including the conflict copies providers make (`1-5-900 2.jsonl`) and download placeholders (`.1-5-900.jsonl.icloud`), which Kata on a Mac lists as their file, not downloaded yet, and removes with it. Kata can't start such a download itself: the provider or the person must. Nothing is written while `format.json` isn't downloaded, and after 20 rounds each round ends with an error saying so. Names starting with `.` are never read, and no name part is over 200 bytes.
+- Anything else is not Kata's and is ignored, including the conflict copies providers make (`1-5-900 2.jsonl`; one of a segment or archive listed beside its original is removed when the folder is tidied) and download placeholders (`.1-5-900.jsonl.icloud`), which Kata on a Mac lists as their file, not downloaded yet, and removes with it. Kata can't start such a download itself: the provider or the person must. Nothing is written while `format.json` isn't downloaded, and after 20 rounds each round ends with an error saying so. Names starting with `.` are never read, and no name part is over 200 bytes.
 
 ## Files
 

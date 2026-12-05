@@ -183,7 +183,8 @@ impl<F: Folder> FolderTransport<F> {
         for request in requests {
             let Wanted { range, attempt, asked } = request.wanted;
             // The writer answers at once; others wait, in case it does.
-            let due = range.writer == me || waited(asked, now, WRITER_FIRST_MS);
+            let mine = range.writer == me || self.study_writer == Some(range.writer);
+            let due = mine || waited(asked, now, WRITER_FIRST_MS);
             let stands = |ids: &Vec<Uuid>| ids.iter().all(|id| survey.standing.contains(id));
             if !due
                 || self.memory.stuck.contains(&request.path)

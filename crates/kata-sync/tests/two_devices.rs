@@ -623,6 +623,35 @@ fn the_writer_answers_a_request_first() {
     assert_eq!(covers, 1);
 }
 
+/// An app studies through one handle and syncs through a second on the
+/// same file, each with its own writer id. Told the study handle's id, the
+/// sync handle answers requests for its events at once, as their writer
+/// (found by review: it waited 20 minutes, as for another device's).
+#[test]
+fn a_second_handle_answers_for_the_study_handle_first() {
+    let sim = Sim::new(21, Faults::NONE);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.kata");
+    // The study handle's transport never runs.
+    let mut study = Device {
+        lib: Library::open(&file, Box::new(ManualClock::new(T0))).unwrap(),
+        sync: FolderTransport::new(sim.device(), Box::new(sim.clock())),
+    };
+    let mut a = Device {
+        lib: Library::open(&file, Box::new(ManualClock::new(T0))).unwrap(),
+        sync: FolderTransport::new(sim.device(), Box::new(sim.clock())).answering_for(study.lib.device()),
+    };
+    let (mut b, mut c) = (Device::new(&sim), Device::new(&sim));
+    study.add(2);
+    settle(&sim, &mut [&mut a, &mut b, &mut c]);
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &path);
+    let mut d = Device::new(&sim);
+    settle(&sim, &mut [&mut a, &mut b, &mut c, &mut d]);
+    same(&a, &d);
+    assert_eq!(covers(&sim), 1, "only the writer answered");
+}
+
 fn covers(sim: &Sim) -> usize {
     sim.paths().into_iter().filter(|p| p.ends_with(".cover.json")).count()
 }

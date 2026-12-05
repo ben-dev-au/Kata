@@ -54,6 +54,9 @@ pub(super) struct Survey {
     pub(super) alone: Vec<String>,
     /// Request and writer folders listed empty.
     pub(super) empty: Vec<String>,
+    /// Providers' conflict copies of segments and archives listed beside
+    /// their originals. They never count as holding events.
+    pub(super) copies: Vec<String>,
 }
 
 /// What reading a cover gave.
@@ -84,10 +87,12 @@ impl<F: Folder> FolderTransport<F> {
     pub(super) fn survey(&mut self, me: DeviceId, report: &mut SyncReport, round: &mut Strikes) -> Survey {
         let mut whole = true;
         let mut empty = Vec::new();
-        let mut found = self.segments(report, &mut whole, &mut empty);
-        let (cover_pending, standing, alone, listed) = self.archives(&mut found, report, round, &mut whole);
+        let mut copies = Vec::new();
+        let mut found = self.segments(report, &mut whole, &mut empty, &mut copies);
+        let (cover_pending, standing, alone, listed) =
+            self.archives(&mut found, report, round, &mut whole, &mut copies);
         let (requests, own) = self.requests(me, report, &mut empty);
-        Survey { found, cover_pending, whole, requests, own, standing, listed, alone, empty }
+        Survey { found, cover_pending, whole, requests, own, standing, listed, alone, empty, copies }
     }
 
     /// A folder's entries. One that can't be listed (not a folder, or no
@@ -104,7 +109,13 @@ impl<F: Folder> FolderTransport<F> {
     /// Every segment, adding the writer folders listed empty (compaction
     /// empties them, and every session writes under a new writer) to
     /// `empty`.
-    fn segments(&self, report: &mut SyncReport, whole: &mut bool, empty: &mut Vec<String>) -> Vec<Found> {
+    fn segments(
+        &self,
+        report: &mut SyncReport,
+        whole: &mut bool,
+        empty: &mut Vec<String>,
+        copies: &mut Vec<String>,
+    ) -> Vec<Found> {
         let mut found = Vec::new();
         for dir in self.list("log", report, whole) {
             if format::parse_writer(&dir.name).is_none() {
@@ -120,10 +131,19 @@ impl<F: Folder> FolderTransport<F> {
                 empty.push(folder);
                 continue;
             }
-            for file in files {
+            let names: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
+            let is_copy = |name: &str| {
+                format::copied_from(name).is_some_and(|original| {
+                    names.contains(original.as_str())
+                        && format::parse_segment_name(&dir.name, &original).is_some()
+                })
+            };
+            for file in &files {
                 if let Some((range, len)) = format::parse_segment_name(&dir.name, &file.name) {
                     let path = format!("log/{}/{}", dir.name, file.name);
-                    found.push(Found { path, listed: file, len, cover: None, ranges: vec![range] });
+                    found.push(Found { path, listed: file.clone(), len, cover: None, ranges: vec![range] });
+                } else if is_copy(&file.name) {
+                    copies.push(format!("log/{}/{}", dir.name, file.name));
                 }
             }
         }
@@ -140,12 +160,26 @@ impl<F: Folder> FolderTransport<F> {
         report: &mut SyncReport,
         round: &mut Strikes,
         whole: &mut bool,
+        copies: &mut Vec<String>,
     ) -> (bool, HashSet<uuid::Uuid>, Vec<String>, HashSet<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
         // Ids under names that differ only in case, which hold a name on a
         // file system that ignores case, though they aren't Kata's.
         let mut look_alikes = HashSet::new();
-        for file in self.list("archive", report, whole) {
+        let files = self.list("archive", report, whole);
+        let names: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        let mut archive_copies = Vec::new();
+        for file in &files {
+            let original = format::copied_from(&file.name);
+            if format::parse_archive_name(&file.name).is_none()
+                && original
+                    .is_some_and(|o| names.contains(o.as_str()) && format::parse_archive_name(&o).is_some())
+            {
+                archive_copies.push(format!("archive/{}", file.name));
+            }
+        }
+        copies.extend(archive_copies);
+        for file in files {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
                 let entry = pairs.entry(id).or_default();
                 if is_cover { entry.1 = Some(file) } else { entry.0 = Some(file) }

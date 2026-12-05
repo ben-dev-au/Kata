@@ -246,6 +246,9 @@ pub struct FolderTransport<F: Folder> {
     memory: Memory,
     /// When to compact the folder.
     thresholds: Thresholds,
+    /// Another handle on the same library file, which this device studies
+    /// through: its events are this device's own too.
+    study_writer: Option<DeviceId>,
 }
 
 /// What taking in one file gave.
@@ -259,7 +262,23 @@ enum Taken {
 impl<F: Folder> FolderTransport<F> {
     #[must_use]
     pub fn new(folder: F, wall: Box<dyn WallClock>) -> Self {
-        Self { folder, wall, library: None, memory: Memory::default(), thresholds: Thresholds::default() }
+        Self {
+            folder,
+            wall,
+            library: None,
+            memory: Memory::default(),
+            thresholds: Thresholds::default(),
+            study_writer: None,
+        }
+    }
+
+    /// Answer requests for `writer`'s events at once, as their writer: the
+    /// device studies through a second handle on the same file, under that
+    /// writer id, so a long round never holds study up.
+    #[must_use]
+    pub fn answering_for(mut self, writer: DeviceId) -> Self {
+        self.study_writer = Some(writer);
+        self
     }
 
     /// Compact the folder at `thresholds` instead: lower ones make a busy

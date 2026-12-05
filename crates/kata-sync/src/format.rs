@@ -221,6 +221,18 @@ pub fn parse_segment_name(writer_dir: &str, file: &str) -> Option<(Range, u64)> 
     (range.is_valid() && could_hold(len, range.count())).then_some((range, len))
 }
 
+/// The name a provider's conflict copy `file` was copied from, if it is
+/// spelled as one: the name cut at the provider's mark (`name 2.ext`,
+/// `name (conflicted copy ...).ext`, `name (1).ext`,
+/// `name.sync-conflict-....ext`). Whether that original is Kata's and is
+/// listed is the caller's to check.
+#[must_use]
+pub fn copied_from(file: &str) -> Option<String> {
+    let (stem, ext) = file.rsplit_once('.')?;
+    let cut = stem.find(' ').into_iter().chain(stem.find(".sync-conflict-")).min()?;
+    (cut > 0).then(|| format!("{}.{ext}", &stem[..cut]))
+}
+
 /// An archive file's id, and whether it is the cover (`<id>.cover.json`) or
 /// the archive itself (`<id>.jsonl`).
 #[must_use]
@@ -292,20 +304,28 @@ fn cover_fields(id: Uuid, len: u64, ranges: &[Range]) -> Vec<u8> {
 }
 
 /// The version a header or format file claims, read loosely so a newer
-/// file is reported as newer rather than invalid.
+/// file is reported as newer rather than invalid. Only the one field is
+/// kept: every other value is skipped unstored, so no line costs memory
+/// here (`strict` checks it next).
 fn version(line: &str, field: &str) -> Result<u32, FormatError> {
-    let value: serde_json::Value = serde_json::from_str(line).map_err(|e| invalid(e.to_string()))?;
-    let version =
-        value.get(field).and_then(serde_json::Value::as_u64).ok_or_else(|| invalid("no version"))?;
-    match u32::try_from(version) {
-        Ok(0) => Err(invalid("version 0")),
-        Ok(v) if v <= FORMAT => Ok(v),
-        Ok(v) => Err(FormatError::Newer(v)),
-        Err(_) => Err(FormatError::Newer(u32::MAX)),
+    #[derive(Deserialize)]
+    struct Claimed {
+        kata_sync: Option<u64>,
+        format: Option<u64>,
+    }
+    let claimed: Claimed = serde_json::from_str(line).map_err(|e| invalid(e.to_string()))?;
+    let version = if field == "format" { claimed.format } else { claimed.kata_sync };
+    match version.map(u32::try_from) {
+        None => Err(invalid("no version")),
+        Some(Ok(0)) => Err(invalid("version 0")),
+        Some(Ok(v)) if v <= FORMAT => Ok(v),
+        Some(Ok(v)) => Err(FormatError::Newer(v)),
+        Some(Err(_)) => Err(FormatError::Newer(u32::MAX)),
     }
 }
 
 fn strict<T: DeserializeOwned>(line: &str) -> Result<T, FormatError> {
+    kata_core::untrusted::check_line(line).map_err(invalid)?;
     serde_json::from_str(line).map_err(|e| invalid(e.to_string()))
 }
 

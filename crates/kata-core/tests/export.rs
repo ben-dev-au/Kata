@@ -99,3 +99,19 @@ fn an_empty_library_exports_and_imports() {
     let copy = import(&dir.path().join("empty.kata"), &export(&lib)).unwrap();
     assert!(copy.snapshot().unwrap() == lib.snapshot().unwrap(), "the import differs");
 }
+
+/// A line holding millions of tiny values is refused before it is parsed,
+/// so a planted file can't make an import take gigabytes (found by review:
+/// 2 GB for a 64 MB header).
+#[test]
+fn an_export_with_too_many_values_is_refused_unparsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lib.kata");
+    let padded = format!("{{\"kata_export\":1,\"events\":0,\"pad\":[{}0]}}\n", "0,".repeat(2_000_000));
+    let err = import(&path, padded.as_bytes()).err().expect("refused");
+    assert!(err.to_string().contains("too many values"), "{err}");
+    let long = format!("{{\"kata_export\":1,\"events\":1}}\n\"{}\"\n", "a".repeat(17 * 1024 * 1024));
+    let err = import(&path, long.as_bytes()).err().expect("refused");
+    assert!(err.to_string().contains("over 16 MB"), "{err}");
+    assert!(!path.exists(), "no file is left");
+}

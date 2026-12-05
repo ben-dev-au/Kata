@@ -286,3 +286,23 @@ fn a_broken_kata_link_is_missing() {
     assert_eq!(folder.create("format.json", b"{}").unwrap_err().kind(), ErrorKind::NotFound);
     assert!(!dir.path().join("gone").exists());
 }
+
+/// A `Kata` folder that is a link, even to a folder that is there, is
+/// refused: following it would read, write and remove outside the picked
+/// folder (found by review: a round filled the link's target).
+#[cfg(unix)]
+#[test]
+fn a_kata_link_to_a_real_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("format.json"), b"{}\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("Kata")).unwrap();
+    let folder = LocalFolder::new(dir.path().join("Kata"));
+    assert!(folder.create("log/w/1-1.jsonl", b"x").is_err());
+    assert!(folder.list("").is_err());
+    assert!(folder.list("log").is_err());
+    assert!(folder.read("format.json", 100).is_err());
+    assert!(folder.remove("format.json").is_err());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1, "nothing made or removed there");
+}

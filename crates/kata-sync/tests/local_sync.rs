@@ -280,3 +280,51 @@ fn a_picked_folder_gone_is_never_made_again() {
     assert!(sync.sync(&mut lib).is_err());
     assert!(!picked.exists());
 }
+
+/// A provider's conflict copy of one of Kata's files, listed beside its
+/// original, is removed: copies never count as holding events, so nothing
+/// is lost, and kept they would pile up (found by review). A copy whose
+/// original isn't there, or a file that only looks like one, is left.
+#[test]
+fn conflict_copies_beside_their_originals_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    let clock = ManualClock::new(T0);
+    let (mut lib, mut sync) = device(&root, &clock);
+    add(&mut lib, 2);
+    sync.sync(&mut lib).unwrap();
+    let writer = files(&root, "log").pop().unwrap();
+    let log = format!("log/{writer}");
+    let segment = files(&root, &log).pop().unwrap();
+    let (stem, _) = segment.rsplit_once('.').unwrap();
+    let copies = [
+        format!("{stem} 2.jsonl"),
+        format!("{stem} (conflicted copy 2026-12-06).jsonl"),
+        format!("{stem} (1).jsonl"),
+    ];
+    for copy in &copies {
+        fs::copy(root.join(&log).join(&segment), root.join(&log).join(copy)).unwrap();
+    }
+    let keep = ["1-1-5 2.jsonl".to_owned(), format!("{stem}x 2.jsonl"), format!("{stem} 2.txt")];
+    for name in &keep {
+        fs::write(root.join(&log).join(name), b"x").unwrap();
+    }
+    // An archive alone (watched a day before removal), its copy, and a copy
+    // of a cover that isn't listed.
+    let id = "0b9d2f0e-6a43-4c5e-9d55-2f6c1c3c7a10";
+    fs::create_dir_all(root.join("archive")).unwrap();
+    for name in [format!("{id}.jsonl"), format!("{id} 2.jsonl"), format!("{id}.cover 2.json")] {
+        fs::write(root.join("archive").join(name), b"x").unwrap();
+    }
+    clock.advance(60_000);
+    sync.sync(&mut lib).unwrap();
+    let mut archive = files(&root, "archive");
+    archive.sort();
+    assert_eq!(archive, [format!("{id}.cover 2.json"), format!("{id}.jsonl")]);
+    let mut left = files(&root, &log);
+    left.sort();
+    let mut expected: Vec<String> = keep.to_vec();
+    expected.push(segment);
+    expected.sort();
+    assert_eq!(left, expected);
+}
