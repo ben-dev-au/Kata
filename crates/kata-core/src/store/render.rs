@@ -189,8 +189,29 @@ pub(crate) fn invalidate(conn: &Connection, cards: &BTreeSet<Uuid>) -> Result<()
     Ok(())
 }
 
-/// Cards rendered between two short write transactions.
+/// The most cards rendered between two short write transactions.
 const FILL_BATCH: usize = 64;
+
+/// About how much a batch may hold rendered before it is stored. A card of
+/// many empty choices passes every limit (empty strings count no bytes) yet
+/// takes megabytes rendered, so such cards are stored one at a time;
+/// ordinary cards, a few kilobytes each, still go 64 at a time.
+const FILL_BYTES: usize = 4 * 1024 * 1024;
+
+/// About what each string in a list takes beyond its text: its header and
+/// the allocator's rounding.
+const STRING_COST: usize = 32;
+
+/// About the memory a read card and its HTML hold while the batch waits to
+/// be stored.
+fn weight(card: &Read, choices: usize, html: &CardHtml) -> usize {
+    let read = card.kind.len() + card.front.len() + card.back.len() + card.extra.len() + card.choices.len();
+    let shown = html.front.len()
+        + html.back.len()
+        + html.extra.len()
+        + html.choices.iter().map(String::len).sum::<usize>();
+    read + shown + STRING_COST * (choices + html.choices.len())
+}
 
 /// A card's fields as read before rendering, kept to check at store time
 /// that the card hasn't changed since.
@@ -202,6 +223,9 @@ struct Read {
     extra: String,
     choices: String,
 }
+
+/// A card as read, its HTML, and what rendering it noted.
+type RenderedCard = (Read, CardHtml, Vec<FieldNote>);
 
 /// Cards `fill` left stale.
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -230,8 +254,10 @@ pub(crate) fn fill(
     ids: &[Uuid],
 ) -> Result<Left> {
     let mut left = Left::default();
-    for batch in ids.chunks(FILL_BATCH) {
-        let done = render_batch(conn, renderer, batch, &mut left.undecodable)?;
+    let mut rest = ids;
+    while !rest.is_empty() {
+        let (done, looked) = render_batch(conn, renderer, rest, &mut left.undecodable)?;
+        rest = &rest[looked..];
         let stored: HashSet<Uuid> = store_batch(conn, &done)?.into_iter().collect();
         for (card, _, notes) in done.iter().filter(|(card, ..)| stored.contains(&card.id)) {
             if stored_version(notes) < 0 {
@@ -253,16 +279,24 @@ pub(crate) fn fill(
     Ok(left)
 }
 
-/// Read and render cards, with no transaction held, adding the cards that
-/// won't decode to `undecodable`.
+/// Read and render the next batch from `ids`, with no transaction held,
+/// adding the cards that won't decode to `undecodable`. A batch ends at
+/// `FILL_BATCH` cards looked at, or once it holds about `FILL_BYTES`. Return
+/// the cards rendered and how many ids were looked at (at least one).
 fn render_batch(
     conn: &Connection,
     renderer: &Renderer,
     ids: &[Uuid],
     undecodable: &mut Vec<Uuid>,
-) -> Result<Vec<(Read, CardHtml, Vec<FieldNote>)>> {
-    let mut done = Vec::with_capacity(ids.len());
-    for &id in ids {
+) -> Result<(Vec<RenderedCard>, usize)> {
+    let mut done = Vec::new();
+    let mut held = 0;
+    let mut looked = 0;
+    for &id in ids.iter().take(FILL_BATCH) {
+        if held >= FILL_BYTES {
+            break;
+        }
+        looked += 1;
         let Some(card) = read(conn, id)? else { continue };
         // A card that won't decode (damaged, or from a newer Kata) can't be
         // rendered here; leave it stale and render the rest of the batch.
@@ -274,14 +308,15 @@ fn render_batch(
             renderer,
             &CardText { kind, front: &card.front, back: &card.back, extra: &card.extra, choices: &choices },
         );
+        held += weight(&card, choices.len(), &html);
         done.push((card, html, notes));
     }
-    Ok(done)
+    Ok((done, looked))
 }
 
 /// Store rendered cards in one short write transaction, skipping any whose
 /// fields changed after they were read. Return the cards stored.
-fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml, Vec<FieldNote>)]) -> Result<Vec<Uuid>> {
+fn store_batch(conn: &mut Connection, rendered: &[RenderedCard]) -> Result<Vec<Uuid>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut stored = Vec::with_capacity(rendered.len());
     for (card, html, notes) in rendered {
@@ -409,13 +444,13 @@ mod tests {
         super::super::schema::prepare(&mut conn).unwrap();
         let id = Uuid::from_u128(1);
         conn.execute("INSERT INTO cards (id, kind, front) VALUES (?1, 'basic', 'old')", params![id]).unwrap();
-        let rendered = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
+        let (rendered, _) = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
         conn.execute("UPDATE cards SET front = 'new' WHERE id = ?1", params![id]).unwrap();
         assert_eq!(store_batch(&mut conn, &rendered).unwrap(), Vec::<Uuid>::new());
         let rows: u32 = conn.query_row("SELECT COUNT(*) FROM rendered", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0);
         // Unchanged, it is stored.
-        let rendered = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
+        let (rendered, _) = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
         assert_eq!(store_batch(&mut conn, &rendered).unwrap(), [id]);
     }
 
@@ -483,7 +518,7 @@ mod tests {
     fn a_newer_render_is_never_overwritten() {
         let mut conn = library_with(&[(1, "[]")]);
         let id = Uuid::from_u128(1);
-        let rendered = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
+        let (rendered, _) = render_batch(&conn, &Renderer::new(), &[id], &mut Vec::new()).unwrap();
         conn.execute(
             "INSERT INTO rendered (card, version, front, back, extra, choices, unhideable)
              VALUES (?1, ?2, 'newer', '', '', '[]', '[]')",

@@ -626,6 +626,7 @@ dependencies = [
  "fsrs",
  "getrandom",
  "kata-render",
+ "peak_alloc",
  "proptest",
  "rusqlite",
  "serde",

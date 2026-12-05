@@ -15,6 +15,10 @@ use crate::event::MAX_CHANGE_BYTES;
 /// writes, its whole serialised form.
 pub const MAX_LINE_BYTES: usize = MAX_CHANGE_BYTES;
 
+// A local change over the byte limit is refused before `check_line` runs,
+// so `check_line` refusing one can only mean too many values.
+const _: () = assert!(MAX_LINE_BYTES == MAX_CHANGE_BYTES);
+
 /// The most JSON values one line may hold. A real event holds a few
 /// hundred; this many, all empty strings, take about 60 MB decoded.
 pub const MAX_VALUES: usize = 1 << 20;

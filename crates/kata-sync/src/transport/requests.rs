@@ -370,5 +370,5 @@ fn answer_attempt(asked: &Range, attempt: u32, run: &Range) -> Option<u32> {
 /// The events a run of one writer's consecutive events holds.
 fn run_range(run: &[StoredEvent]) -> Range {
     let (first, last) = (&run[0], &run[run.len() - 1]);
-    Range { writer: first.id.device, first: first.id.seq, last: last.id.seq }
+    Range { writer: first.id().device, first: first.id().seq, last: last.id().seq }
 }
