@@ -15,9 +15,8 @@ mod math;
 mod probe;
 mod sanitise;
 mod segment;
-// Shared with the integration tests, which use more of it.
+// Shared with the integration tests.
 #[cfg(test)]
-#[allow(dead_code)]
 #[path = "../tests/common/timing.rs"]
 mod timing;
 

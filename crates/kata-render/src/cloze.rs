@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn huge_input_is_linear() {
         let text = "{{c1::x}} {{".repeat(100_000);
-        let start = std::time::Instant::now();
+        let start = crate::timing::Stopwatch::now();
         assert_eq!(mark(&text).matches(CLOSE).count(), 200_000);
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
     }

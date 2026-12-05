@@ -2,7 +2,7 @@
 //! Maths: kept as TeX in marked elements for the frontend to typeset.
 
 mod common;
-use common::{SENTINELS, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{SENTINELS, Tok, assert_balanced, assert_linear, assert_safe, cloze_text, tokens};
 use kata_render::Renderer;
 
 fn render(text: &str, clozes: bool) -> String {
@@ -123,4 +123,23 @@ fn separator_in_maths_is_part_of_the_tex() {
     let html = render("${{c1::a::b}}$", true);
     assert_eq!(maths(&html)[0].2, "a::b", "{html}");
     assert!(!html.contains("data-hint"), "{html}");
+}
+
+/// Maths in clozes grows linearly in every arrangement: many formulas, many
+/// in one cloze, many clozes each holding one, and many clozes in one
+/// formula (found by review: no growth test reached the maths writer).
+#[test]
+fn maths_in_clozes_is_linear() {
+    let inputs: [fn(usize) -> String; 4] = [
+        |n| "$x$ ".repeat(n),
+        |n| format!("{{{{c1::{}}}}}", "$x$ ".repeat(n)),
+        |n| "{{c1::$x$}} ".repeat(n),
+        |n| format!("${}$", "{{c1::a}}+".repeat(n)),
+    ];
+    for input in inputs {
+        let html = assert_linear(input, 16_000, |text| Renderer::new().render(text, true));
+        assert_safe(&html);
+        assert_balanced(&html);
+        assert!(!html.contains(SENTINELS), "sentinel left");
+    }
 }

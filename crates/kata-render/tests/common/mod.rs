@@ -186,8 +186,8 @@ pub fn cloze_text(html: &str, number: u16) -> (String, String) {
     (inside, outside)
 }
 
-/// The time limit for one pathological input, in the time of the thread
-/// rendering it ([`Stopwatch`]). Optimised builds get the plan's 1 s. Debug
+/// The time limit for one pathological input, timed by [`Stopwatch`] (the
+/// rendering thread's own time where the target has a thread clock). Optimised builds get the plan's 1 s. Debug
 /// builds get 5 s: our own code is unoptimised there, yet anything
 /// quadratic still blows far past it.
 pub const BUDGET: std::time::Duration = if cfg!(debug_assertions) {
