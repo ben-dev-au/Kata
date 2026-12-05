@@ -78,6 +78,8 @@ pub struct SyncReport {
     /// Whether this round wrote today's full backup. A partial one, written
     /// by a round behind the folder, doesn't count.
     pub backed_up: bool,
+    /// Whether this round wrote a partial backup for today instead.
+    pub partial_backup: bool,
 }
 
 /// Why a round stopped.
@@ -483,7 +485,10 @@ impl<F: Folder> Transport for FolderTransport<F> {
             // goes, say) is skipped: it never stops sync.
             let holds = survey.whole && coverage.held_by(&known);
             match backup::back_up(&self.folder, library, self.wall.now_ms(), holds) {
-                Ok(done) => report.backed_up = done.wrote && !done.partial,
+                Ok(done) => {
+                    report.backed_up = done.wrote && !done.partial;
+                    report.partial_backup = done.wrote && done.partial;
+                }
                 Err(_) => report.skipped += 1,
             }
             self.compact(library, &survey, &known, &mut report)?;

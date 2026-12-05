@@ -272,7 +272,8 @@ fn a_skipped_day_never_lets_a_device_behind_write_the_full_backup() {
     clock.advance(2 * DAY);
     let mut b = Library::open_in_memory(Box::new(ManualClock::new(NOON))).unwrap();
     let mut sync_b = FolderTransport::new(sim.device(), Box::new(clock.clone()));
-    assert!(!sync_b.sync(&mut b).unwrap().backed_up, "a partial backup reported as the day's");
+    let behind = sync_b.sync(&mut b).unwrap();
+    assert!(!behind.backed_up && behind.partial_backup, "{behind:?}");
     sim.step();
     assert!(sync_a.sync(&mut a).unwrap().backed_up);
     let held = a.events_since(&VersionVector::default()).unwrap().len();

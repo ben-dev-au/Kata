@@ -3,7 +3,7 @@
 
 mod sim;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 
 use kata_core::clock::ManualClock;
@@ -1779,16 +1779,23 @@ fn requests_are_made_a_bounded_number_a_round() {
     let (most, standing) = rounds(&mut d, 60);
     assert!(most <= 64, "{most} requests in one round");
     assert_eq!(standing, 300, "not every range was asked");
+    // Each request's attempt, by the events it asks for.
+    let attempts = || -> HashMap<(DeviceId, u64), u32> {
+        requests(&sim)
+            .iter()
+            .filter_map(|p| p.rsplit('/').next().and_then(format::parse_wanted_name))
+            .map(|w| ((w.range.writer, w.range.first), w.attempt))
+            .collect()
+    };
     // After a gap every request falls due to be asked again at once (found
     // by review: all written again in one round).
+    let before = attempts();
     sim.clock().advance(3 * 60 * 60 * 1000);
     let (most, standing) = rounds(&mut d, 10);
     assert!(most <= 64, "{most} requests asked again in one round");
     assert_eq!(standing, 300, "a request was lost");
-    // Every one held back by the cap is asked again in a later round.
-    let first_asks = requests(&sim)
-        .iter()
-        .filter(|p| p.rsplit('/').next().and_then(format::parse_wanted_name).is_some_and(|w| w.attempt == 0))
-        .count();
-    assert_eq!(first_asks, 0, "requests never asked again");
+    // Every one, held back by the cap or not, is asked again in time.
+    let after = attempts();
+    let stuck = before.iter().filter(|(range, was)| after.get(range).is_none_or(|now| now <= was)).count();
+    assert_eq!(stuck, 0, "requests never asked again after the gap");
 }
