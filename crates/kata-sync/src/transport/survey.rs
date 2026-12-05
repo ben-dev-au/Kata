@@ -45,8 +45,11 @@ pub(super) struct Survey {
     pub(super) own: Vec<Request>,
     /// The archives listed with their covers, readable or not.
     pub(super) standing: HashSet<uuid::Uuid>,
-    /// The archives listed without their covers.
-    pub(super) uncovered: Vec<uuid::Uuid>,
+    /// Every archive id listed, by its archive, its cover or both.
+    pub(super) listed: HashSet<uuid::Uuid>,
+    /// The paths of archives listed without their covers, and of covers
+    /// without their archives.
+    pub(super) alone: Vec<String>,
 }
 
 /// What reading a cover gave.
@@ -77,9 +80,9 @@ impl<F: Folder> FolderTransport<F> {
     pub(super) fn survey(&mut self, me: DeviceId, report: &mut SyncReport, round: &mut Strikes) -> Survey {
         let mut whole = true;
         let mut found = self.segments(report, &mut whole);
-        let (cover_pending, standing, uncovered) = self.archives(&mut found, report, round, &mut whole);
+        let (cover_pending, standing, alone, listed) = self.archives(&mut found, report, round, &mut whole);
         let (requests, own) = self.requests(me, report, &mut true);
-        Survey { found, cover_pending, whole, requests, own, standing, uncovered }
+        Survey { found, cover_pending, whole, requests, own, standing, listed, alone }
     }
 
     /// A folder's entries. One that can't be listed (not a folder, or no
@@ -111,14 +114,15 @@ impl<F: Folder> FolderTransport<F> {
 
     /// Add each archive whose cover can be read to `found`. Return whether a
     /// cover that can't be read yet holds back publishing, the archives
-    /// listed with their covers, and those listed without.
+    /// listed with their covers, the paths of halves listed alone, and every
+    /// archive id listed.
     fn archives(
         &mut self,
         found: &mut Vec<Found>,
         report: &mut SyncReport,
         round: &mut Strikes,
         whole: &mut bool,
-    ) -> (bool, HashSet<uuid::Uuid>, Vec<uuid::Uuid>) {
+    ) -> (bool, HashSet<uuid::Uuid>, Vec<String>, HashSet<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
         for file in self.list("archive", report, whole) {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
@@ -131,11 +135,15 @@ impl<F: Folder> FolderTransport<F> {
             .filter(|(_, pair)| pair.0.is_some() && pair.1.is_some())
             .map(|(&id, _)| id)
             .collect();
-        let uncovered = pairs
+        let alone = pairs
             .iter()
-            .filter(|(_, pair)| pair.0.is_some() && pair.1.is_none())
-            .map(|(&id, _)| id)
+            .filter_map(|(&id, pair)| match pair {
+                (Some(_), None) => Some(format::archive_path(id)),
+                (None, Some(_)) => Some(format::cover_path(id)),
+                _ => None,
+            })
             .collect();
+        let listed = pairs.keys().copied().collect();
         let mut pending = false;
         for (id, pair) in pairs {
             // An archive counts only with its cover, which is written after it.
@@ -169,7 +177,7 @@ impl<F: Folder> FolderTransport<F> {
                 }
             }
         }
-        (pending, standing, uncovered)
+        (pending, standing, alone, listed)
     }
 
     /// Read and decode a cover, keeping what it gave for later rounds.

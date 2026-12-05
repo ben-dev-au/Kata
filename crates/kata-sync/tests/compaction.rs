@@ -413,6 +413,28 @@ fn a_compaction_not_downloaded_is_asked_for_or_written_again() {
     }
 }
 
+/// Another device's compaction of the same events, found cut short, is
+/// waited on and used once whole, not written again.
+#[test]
+fn a_compaction_found_cut_short_is_waited_on() {
+    let sim = Sim::new(14, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, COMPACT_SEGMENTS + 1);
+    let (range, id) = whole(&a);
+    let (archive, cover) = format::encode_archive(id, vec![range], &a.events());
+    sim.put(&format::archive_path(id), &archive[..archive.len() / 2]);
+    sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+    sim.step();
+    a.round();
+    sim.put(&format::archive_path(id), &archive);
+    for _ in 0..5 {
+        sim.step();
+        a.round();
+    }
+    assert_eq!((segments(&sim), covers(&sim)), (0, 1), "{:?}", sim.paths());
+    folder_holds_all(&sim, &a);
+}
+
 fn compaction_not_downloaded(never: bool) {
     let sim = Sim::new(10, Faults::NONE);
     let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
@@ -471,17 +493,113 @@ fn an_archive_left_without_its_cover_is_removed_after_a_day() {
     a.segments(&sim, 2);
     let orphan = format::archive_path(uuid::Uuid::new_v4());
     sim.put(&orphan, b"left behind");
-    sim.step();
-    a.round();
-    for _ in 0..60 {
-        sim.step();
-    }
-    a.round();
+    every_half_hour(&sim, &mut a, 2);
     assert!(sim.paths().contains(&orphan), "removed within the hour");
-    for _ in 0..24 * 60 {
+    every_half_hour(&sim, &mut a, 50);
+    assert!(!sim.paths().contains(&orphan));
+}
+
+/// Run a round on `d` every half hour, `n` times.
+fn every_half_hour(sim: &Sim, d: &mut Device, n: usize) {
+    for _ in 0..n {
+        d.round();
+        for _ in 0..30 {
+            sim.step();
+        }
+    }
+}
+
+/// A cover left without its archive is removed once it has stood so a day
+/// (found by review: kept for good).
+#[test]
+fn a_cover_left_without_its_archive_is_removed_after_a_day() {
+    let sim = Sim::new(13, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.segments(&sim, 2);
+    let orphan = format::cover_path(uuid::Uuid::new_v4());
+    sim.put(&orphan, b"left behind");
+    sim.step();
+    every_half_hour(&sim, &mut a, 2);
+    assert!(sim.paths().contains(&orphan), "removed within the hour");
+    every_half_hour(&sim, &mut a, 50);
+    assert!(!sim.paths().contains(&orphan));
+}
+
+/// Make `n` edits without syncing, and return every event.
+fn unsynced(d: &mut Device, n: usize) -> Vec<Event> {
+    let card = d.card();
+    for i in 0..n {
+        d.lib.edit_card(card, vec![CardField::Back(format!("Edit {i}"))]).unwrap();
+    }
+    d.events()
+}
+
+/// Put archive `id` holding `events` as `ranges`, with its cover.
+fn put_archive(sim: &Sim, id: uuid::Uuid, ranges: Vec<Range>, events: &[Event]) {
+    let (archive, cover) = format::encode_archive(id, ranges, events);
+    sim.put(&format::archive_path(id), &archive);
+    sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+}
+
+/// A device that slept past a day, syncing on waking before its provider
+/// has caught up, never removes an archive whose cover is on its way
+/// (found by review: every event lost until the writer ran again).
+#[test]
+fn a_device_waking_keeps_an_archive_whose_cover_is_on_its_way() {
+    let sim = Sim::new(22, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    let events = unsynced(&mut a, 20);
+    let range = Range { writer: events[0].id.device, first: 1, last: events.len() as u64 };
+    let id = uuid::Uuid::new_v4();
+    let (archive, cover) = format::encode_archive(id, vec![range], &events);
+    sim.put(&format::archive_path(id), &archive);
+    sim.step();
+    b.round();
+    // B sleeps a day; A's cover is on its way when B wakes.
+    sim.clock().advance(DAY_MS + 60_000);
+    sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+    for _ in 0..30 {
+        b.round();
         sim.step();
     }
-    a.round();
+    holds_all(&b, &a);
+}
+
+/// Two devices merging at once, one using the second name because the
+/// first never downloaded for it, never remove each other's archive
+/// (found by review: every copy of the events removed), and the folder
+/// later keeps only the first.
+#[test]
+fn devices_merging_under_both_names_lose_nothing() {
+    let sim = Sim::new(21, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    let events = unsynced(&mut a, 20);
+    let writer = events[0].id.device;
+    let range = Range { writer, first: 1, last: events.len() as u64 };
+    let x = format::compaction_id(&[range]);
+    let y = format::second_id(x);
+    sim.stick(&format::archive_path(x));
+    put_archive(&sim, x, vec![range], &events);
+    put_archive(&sim, y, vec![range], &events);
+    // Enough that both merge, the second-named twin left out.
+    for (i, event) in (1..).zip(&events[..MERGE_ARCHIVES]) {
+        let one = Range { writer, first: i, last: i };
+        put_archive(&sim, uuid::Uuid::new_v4(), vec![one], std::slice::from_ref(event));
+    }
     sim.step();
-    assert!(!sim.paths().contains(&orphan));
+    for _ in 0..30 {
+        b.round();
+        sim.step();
+    }
+    holds_all(&b, &a);
+    // Both compact within one step.
+    a.round();
+    b.round();
+    sim.step();
+    sim.unstick(&format::archive_path(x));
+    folder_holds_all(&sim, &a);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let paths = sim.paths();
+    assert!(paths.contains(&format::cover_path(x)) && !paths.contains(&format::cover_path(y)), "{paths:?}");
+    folder_holds_all(&sim, &a);
 }

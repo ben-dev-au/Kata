@@ -20,7 +20,7 @@
 use std::cmp::Reverse;
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 
 use kata_core::event::Event;
 use kata_core::ids::DeviceId;
@@ -190,9 +190,12 @@ impl<F: Folder> FolderTransport<F> {
             let (mut part, mut done, mut progressed) = (Vec::new(), true, false);
             for run in runs.finish() {
                 let run = (run_range(&run), run);
-                let id =
+                let first =
                     format::answer_id(request.requester, &run.0, answer_attempt(&range, attempt, &run.0));
-                let Some(id) = self.free_name(id) else {
+                // An answer standing under either name is the answer.
+                let standing =
+                    [first, format::second_id(first)].into_iter().find(|id| survey.standing.contains(id));
+                let Some(id) = standing.or_else(|| self.free_name(first)) else {
                     // Every name for this part is taken: nothing more can
                     // be sent for this request.
                     self.memory.stuck.insert(request.path.clone());
@@ -207,9 +210,18 @@ impl<F: Folder> FolderTransport<F> {
                     done = false;
                     break;
                 }
-                written += 1;
-                let stands = self.publish_archive(id, &run.1, report)?;
-                (done, progressed) = (done && stands, progressed || stands);
+                match self.publish_archive(id, &run.1, report)? {
+                    Published::Stands => {
+                        written += 1;
+                        progressed = true;
+                    }
+                    // Only asked for: no write spent.
+                    Published::Waiting => done = false,
+                    Published::Not => {
+                        written += 1;
+                        done = false;
+                    }
+                }
             }
             if !done {
                 // A part that went nowhere doesn't keep other requests from
@@ -235,21 +247,21 @@ impl<F: Folder> FolderTransport<F> {
     /// already there under `id` (a write that stopped before its cover) is
     /// kept, and its cover written, if it holds what this one would; one
     /// that doesn't, or doesn't download, gets no cover, and the run is
-    /// written under a second name next time. `true` once both stand.
+    /// written under a second name next time.
     pub(super) fn publish_archive(
         &mut self,
         id: Uuid,
         run: &[Event],
         report: &mut SyncReport,
-    ) -> Result<bool, SyncError> {
+    ) -> Result<Published, SyncError> {
         if run.is_empty() {
-            return Ok(true);
+            return Ok(Published::Stands);
         }
         let (archive, cover) = format::encode_archive(id, vec![run_range(run)], run);
         if archive.len() as u64 > format::MAX_FILE {
             // One event too big for any file; it can't sync.
             report.skipped += 1;
-            return Ok(false);
+            return Ok(Published::Not);
         }
         let path = format::archive_path(id);
         match self.folder.create(&path, &archive) {
@@ -257,22 +269,42 @@ impl<F: Folder> FolderTransport<F> {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 // Another release's encoding, or damage, would leave a cover
                 // claiming a length the archive hasn't.
-                let read = self.folder.read(&path, format::MAX_FILE).map(|bytes| bytes == archive);
-                if self.judge(id, &path, read, report) != Already::Same {
-                    return Ok(false);
+                // One cut short may still be arriving.
+                let read = self.folder.read(&path, format::MAX_FILE).and_then(|bytes| {
+                    if bytes.len() < archive.len() && archive.starts_with(&bytes) {
+                        Err(io::Error::new(ErrorKind::WouldBlock, "still arriving"))
+                    } else {
+                        Ok(bytes == archive)
+                    }
+                });
+                match self.judge(id, &path, read, report) {
+                    Already::Same => {}
+                    Already::Waiting => return Ok(Published::Waiting),
+                    Already::Foreign => return Ok(Published::Not),
                 }
             }
-            Err(e) => return failed(e, report).map(|()| false),
+            Err(e) => return failed(e, report).map(|()| Published::Not),
         }
         // The events are published once the cover is written, and only then:
         // an answer met again, or finished after a failure, counts once.
         match self.folder.create(&format::cover_path(id), &format::encode_cover(&cover)) {
             Ok(()) => report.published += run.len() as u64,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return failed(e, report).map(|()| false),
+            Err(e) => return failed(e, report).map(|()| Published::Not),
         }
-        Ok(true)
+        Ok(Published::Stands)
     }
+}
+
+/// What publishing an archive came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Published {
+    /// The archive and its cover stand.
+    Stands,
+    /// Another archive under its name is still downloading: asked for.
+    Waiting,
+    /// Not written: failed, too big, or its name taken by another archive.
+    Not,
 }
 
 /// Whether a request's asker has gone: the request stands far longer than

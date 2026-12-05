@@ -848,8 +848,8 @@ fn requests_nobody_can_answer_cost_little() {
         sim.put(&format!("wanted/{}/{writer}-1-5-0-{START_MS}.json", uuid::Uuid::new_v4()), b"x");
     }
     sim.step();
-    // The median round, so another test's burst on a shared machine can't
-    // fail it.
+    // The 90th percentile round, so a burst from another test on a shared
+    // machine can't fail it, but one slow round in three would.
     let mut rounds: Vec<_> = (0..30)
         .map(|_| {
             let start = std::time::Instant::now();
@@ -859,8 +859,11 @@ fn requests_nobody_can_answer_cost_little() {
         })
         .collect();
     rounds.sort();
-    let median = rounds[rounds.len() / 2];
-    assert!(median < quiet * 10 + std::time::Duration::from_millis(50), "median {median:?}, quiet {quiet:?}");
+    let slow = rounds[rounds.len() * 9 / 10];
+    assert!(
+        slow < quiet * 10 + std::time::Duration::from_millis(50),
+        "90th percentile {slow:?}, quiet {quiet:?}"
+    );
 }
 
 /// A second asker whose copy of an earlier answer is damaged gets its own
@@ -1536,18 +1539,18 @@ fn a_part_that_can_t_be_finished_never_holds_up_older_requests() {
             b.round();
             sim.step();
         }
-        let mut rounds: Vec<_> = (0..5)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                b.round();
-                start.elapsed()
-            })
-            .collect();
-        rounds.sort();
-        let median = rounds[2];
+        let stuck_round = median_round(&mut b);
+        // Against the same device's rounds once the requests are gone, so
+        // the check holds on any machine.
+        for path in sim.paths().into_iter().filter(|p| p.starts_with("wanted/")) {
+            sim.device().remove(&path).unwrap();
+        }
+        sim.step();
+        b.round();
+        let quiet = median_round(&mut b);
         assert!(
-            median < std::time::Duration::from_millis(20),
-            "stuck {stuck}, both {both}: {median:?} a round"
+            stuck_round < quiet * 4 + std::time::Duration::from_millis(2),
+            "stuck {stuck}, both {both}: {stuck_round:?} a round, quiet {quiet:?}"
         );
     }
 }
@@ -1574,4 +1577,118 @@ fn a_part_whose_name_is_taken_is_sent_under_another() {
         sim.step();
     }
     assert_eq!(r.count(), a.count());
+}
+
+/// A writer holding `n` events, settled, and the answer a gone asker's
+/// request for all of them would get: its id, archive and cover. The
+/// request is put in the folder, asked at `START_MS`.
+fn a_request_for_all(sim: &Sim, n: usize) -> (Device, uuid::Uuid, Vec<u8>, Vec<u8>) {
+    let mut b = Device::new(sim);
+    b.add(n);
+    settle(sim, &mut [&mut b]);
+    let events = b.lib.events_since(&VersionVector::default()).unwrap();
+    let range = Range { writer: b.lib.device(), first: 1, last: events.len() as u64 };
+    let asker = DeviceId::random();
+    let id = format::answer_id(asker, &range, None);
+    let (archive, cover) = format::encode_archive(id, vec![range], &events);
+    sim.put(&format!("wanted/{asker}/{}-1-{}-0-{START_MS}.json", range.writer, range.last), b"{}");
+    (b, id, archive, format::encode_cover(&cover))
+}
+
+/// An answer's archive found cut short, still arriving, is waited on, not
+/// written again under a second name (found by review: a duplicate of up
+/// to 16 MB).
+#[test]
+fn an_answer_found_cut_short_is_waited_on() {
+    let sim = Sim::new(78, Faults::NONE);
+    let (mut b, id, archive, _) = a_request_for_all(&sim, 50);
+    sim.put(&format::archive_path(id), &archive[..archive.len() / 2]);
+    sim.step();
+    b.round();
+    sim.put(&format::archive_path(id), &archive);
+    for _ in 0..5 {
+        sim.step();
+        b.round();
+    }
+    let paths = sim.paths();
+    assert!(paths.contains(&format::cover_path(id)), "not answered");
+    assert!(!paths.contains(&format::archive_path(format::second_id(id))), "written again");
+}
+
+/// An answer standing under its first name is the answer, though this
+/// device found something else there before (found by review: a duplicate
+/// under the second name).
+#[test]
+fn an_answer_standing_under_its_name_is_not_sent_again() {
+    let sim = Sim::new(79, Faults::NONE);
+    let (mut b, id, archive, cover) = a_request_for_all(&sim, 50);
+    sim.put(&format::archive_path(id), b"not this answer");
+    sim.step();
+    b.round();
+    // Another device sets it right, cover and all.
+    sim.put(&format::archive_path(id), &archive);
+    sim.put(&format::cover_path(id), &cover);
+    for _ in 0..5 {
+        sim.step();
+        b.round();
+    }
+    assert!(!sim.paths().contains(&format::archive_path(format::second_id(id))), "sent again");
+}
+
+/// Answers waiting on downloads don't use up the round's writes (found by
+/// review: four of them held back every other answer for 20 rounds).
+#[test]
+fn answers_waiting_on_downloads_hold_up_no_others() {
+    let sim = Sim::new(80, Faults::NONE);
+    let mut b = Device::new(&sim);
+    b.add(50);
+    settle(&sim, &mut [&mut b]);
+    let me = b.lib.device();
+    let range = Range { writer: me, first: 1, last: b.count() as u64 };
+    let older = DeviceId::random();
+    sim.put(&format!("wanted/{older}/{me}-1-{}-0-{START_MS}.json", range.last), b"{}");
+    for i in 1..=4 {
+        let asker = DeviceId::random();
+        let name = format::archive_path(format::answer_id(asker, &range, None));
+        sim.stick(&name);
+        sim.put(&name, b"never downloads");
+        sim.put(&format!("wanted/{asker}/{me}-1-{}-0-{}.json", range.last, START_MS + i), b"{}");
+    }
+    sim.step();
+    b.round();
+    sim.step();
+    assert!(sim.paths().contains(&format::cover_path(format::answer_id(older, &range, None))));
+}
+
+/// A name freed when the archive under it is removed is used again (found by
+/// review: judgements of archives gone were kept for the session).
+#[test]
+fn a_name_freed_is_used_again() {
+    let sim = Sim::new(81, Faults::NONE);
+    let (mut b, id, _, _) = a_request_for_all(&sim, 50);
+    let junk = format::archive_path(id);
+    sim.put(&junk, b"not this answer");
+    sim.step();
+    b.round();
+    sim.device().remove(&junk).unwrap();
+    for _ in 0..5 {
+        sim.step();
+        b.round();
+    }
+    let paths = sim.paths();
+    assert!(paths.contains(&format::cover_path(id)), "not answered under its name");
+    assert!(!paths.contains(&format::archive_path(format::second_id(id))), "sent under the second name");
+}
+
+/// The median time of five rounds on `d`.
+fn median_round(d: &mut Device) -> std::time::Duration {
+    let mut rounds: Vec<_> = (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            d.round();
+            start.elapsed()
+        })
+        .collect();
+    rounds.sort();
+    rounds[2]
 }
