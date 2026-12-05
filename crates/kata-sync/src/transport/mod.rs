@@ -313,12 +313,14 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Count a round `format.json` couldn't be used: perhaps still arriving,
-    /// damaged once it stays this way.
+    /// so waiting, and damaged, so skipped, once it stays this way. Either
+    /// way nothing is published, and the report says so.
     fn format_unusable(&self, report: &mut SyncReport, round: &mut Strikes) -> Format {
-        report.skipped += 1;
         if round.strike(&self.memory.strikes, "format.json") >= PATIENCE {
+            report.skipped += 1;
             Format::Damaged
         } else {
+            report.waiting += 1;
             Format::NotYet
         }
     }

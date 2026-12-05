@@ -284,6 +284,22 @@ fn a_damaged_format_file_is_reported() {
     );
 }
 
+/// A round that finds `format.json` unreadable, perhaps still arriving,
+/// publishes nothing and says it is waiting, so a caller never takes it for
+/// done while the device's own events are unpublished (found by the random
+/// run: a device retired after such a round, its edit never published).
+#[test]
+fn a_format_file_still_arriving_counts_as_waiting() {
+    let sim = Sim::new(61, Faults::NONE);
+    sim.put("format.json", b"{\"format\":1");
+    let mut a = Device::new(&sim);
+    a.add(1);
+    sim.step();
+    let report = a.sync.sync(&mut a.lib).unwrap();
+    assert_eq!(report.published, 0, "{report:?}");
+    assert!(report.waiting > 0, "{report:?}");
+}
+
 /// While an archive's cover is still downloading, a device holds back from
 /// publishing: it can't tell which events the archive holds, and publishing
 /// them all again would undo compaction.
