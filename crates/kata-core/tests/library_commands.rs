@@ -275,6 +275,7 @@ fn two_handles_on_one_file_can_both_write() {
 #[test]
 fn a_field_over_the_limit_is_refused() {
     use kata_core::event::MAX_FIELD_BYTES;
+    assert_eq!(MAX_FIELD_BYTES, 256 * 1024, "the owner's limit");
     let (mut lib, _) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let before = lib.events_since(&VersionVector::default()).unwrap().len();

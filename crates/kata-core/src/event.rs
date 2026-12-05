@@ -26,7 +26,7 @@ pub struct Event {
 /// The most bytes a field may hold when made on this device (a list counts
 /// whole), so every event fits a sync file with room to spare. Events from
 /// other devices are taken as they are.
-pub const MAX_FIELD_BYTES: usize = 1024 * 1024;
+pub const MAX_FIELD_BYTES: usize = 256 * 1024;
 
 /// What changed. Creating an entity is a `Set*` op carrying all its fields.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
