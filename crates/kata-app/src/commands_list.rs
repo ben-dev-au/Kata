@@ -3,4 +3,4 @@
 // webview always match the commands registered.
 
 /// Every command the webview may call. Nothing else is exposed.
-pub const COMMANDS: &[&str] = &[];
+pub const COMMANDS: &[&str] = &["app_info", "decks", "collections"];

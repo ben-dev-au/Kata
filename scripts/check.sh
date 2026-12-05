@@ -19,6 +19,7 @@ pnpm -C app install --frozen-lockfile --silent
 pnpm -C app check
 pnpm -C app lint
 pnpm -C app test
+pnpm -C app e2e
 echo "==> cargo deny (vulnerabilities, licences, sources)"
 cargo deny check
 echo "==> no long dashes"

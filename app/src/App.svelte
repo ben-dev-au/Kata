@@ -1,2 +1,37 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<main data-shell></main>
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { CoreError, type CoreApi, type OpenFailure } from "./core/api";
+  import { chooseCore } from "./core/choose";
+  import OpenError from "./pages/OpenError.svelte";
+
+  interface Props {
+    /** The core to use; chosen from where the app runs when not given. */
+    core?: CoreApi;
+  }
+
+  const { core }: Props = $props();
+
+  let failed = $state<{ reason: OpenFailure; folder: string } | null>(null);
+
+  onMount(() => {
+    void (async () => {
+      const api = core ?? (await chooseCore());
+      try {
+        await api.decks();
+      } catch (error) {
+        if (error instanceof CoreError && error.detail.kind === "openFailed") {
+          failed = { reason: error.detail.reason, folder: error.detail.folder };
+        } else {
+          throw error;
+        }
+      }
+    })();
+  });
+</script>
+
+{#if failed}
+  <OpenError reason={failed.reason} folder={failed.folder} />
+{:else}
+  <main data-shell></main>
+{/if}

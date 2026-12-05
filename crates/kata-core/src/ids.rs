@@ -8,6 +8,12 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
+/// Text that isn't an id as Kata writes one (kept to its first 64
+/// characters).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("not an id: {0:?}")]
+pub struct ParseIdError(String);
+
 macro_rules! uuid_id {
     ($(#[$doc:meta])* $name:ident, $make:ident, $ctor:ident) => {
         $(#[$doc])*
@@ -45,6 +51,20 @@ macro_rules! uuid_id {
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 self.0.fmt(f)
+            }
+        }
+
+        /// Only the hyphenated lower-case form `Display` writes, so one id
+        /// has one spelling.
+        impl FromStr for $name {
+            type Err = ParseIdError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Uuid::try_parse(s)
+                    .ok()
+                    .filter(|uuid| uuid.hyphenated().to_string() == s)
+                    .map(Self)
+                    .ok_or_else(|| ParseIdError(s.chars().take(64).collect()))
             }
         }
     };

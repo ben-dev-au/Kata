@@ -36,6 +36,7 @@ use crate::version_vector::VersionVector;
 pub use self::export::EXPORT_FORMAT;
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
+pub use self::schema::SCHEMA_VERSION;
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 
