@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The rendered cache: each card's fields as safe HTML, stored beside it.
 //!
-//! The cache is device-local. It derives entirely from the card's fields and
-//! the renderer version, so it is never shared or compared between devices.
+//! The cache is device-local. It derives from the card's fields and the
+//! renderer version, so it is never shared or compared between devices. One
+//! exception: a card whose render ran out of time (a stall, a busy device)
+//! is stored under the version negated. It reads as current, so it shows at
+//! once, but counts as stale, so the next launch's re-render tries it again.
 
 use std::collections::{BTreeSet, HashSet};
 use std::num::NonZeroU16;
+use std::time::Duration;
 
-use kata_render::{RENDER_VERSION, Renderer};
+use kata_render::{Fallback, RENDER_VERSION, Rendered, Renderer, SLOW_FIELD_TIME};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::codec::{kind_from_text, list_from_json};
 use crate::error::Result;
 use crate::event::{CardField, Event, Op};
+use crate::ids::CardId;
 use crate::model::CardKind;
 
 /// A card's fields as HTML.
@@ -25,6 +30,61 @@ pub(crate) struct CardHtml {
     pub choices: Vec<String>,
     /// Cloze numbers on the front that sit where they can't be hidden.
     pub unhideable: Vec<NonZeroU16>,
+}
+
+/// Which of a card's fields.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RenderedField {
+    Front,
+    Back,
+    Extra,
+    /// A multiple-choice option, by its place in the list.
+    Choice(usize),
+}
+
+/// How one field of a card rendered, for the app's log.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FieldReport {
+    pub card: CardId,
+    pub field: RenderedField,
+    /// How long it took, if the app gave the library a clock.
+    pub took: Option<Duration>,
+    /// What of it was shown as text instead of HTML.
+    pub fallback: Fallback,
+    /// Whether that was because time ran out.
+    pub timed_out: bool,
+}
+
+/// Where the app logs fields that rendered slowly or fell back to text, so
+/// each cause can be found and fixed. Reports carry no card text.
+pub trait RenderLog: Send {
+    fn field(&self, report: &FieldReport);
+}
+
+/// How one field rendered, kept until the card is stored.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FieldNote {
+    field: RenderedField,
+    took: Option<Duration>,
+    fallback: Fallback,
+    timed_out: bool,
+}
+
+impl FieldNote {
+    fn of(field: RenderedField, rendered: &Rendered) -> Self {
+        Self { field, took: rendered.took, fallback: rendered.fallback, timed_out: rendered.timed_out }
+    }
+
+    /// Whether the app should hear of it: it fell back, or was slow.
+    fn worth_logging(&self) -> bool {
+        self.fallback != Fallback::None || self.took.is_some_and(|t| t > SLOW_FIELD_TIME)
+    }
+}
+
+/// The version a render is stored under: negated if time ran out.
+fn stored_version(notes: &[FieldNote]) -> i64 {
+    let version = i64::from(RENDER_VERSION);
+    if notes.iter().any(|n| n.timed_out) { -version } else { version }
 }
 
 /// A card's stored fields, as the renderer needs them.
@@ -39,16 +99,31 @@ pub(crate) struct CardText<'a> {
 /// Render a card's fields, sharing one highlighting allowance. Turn clozes
 /// on for the front of a cloze card only, since prompts come from the front
 /// alone.
-pub(crate) fn render(renderer: &Renderer, card: &CardText<'_>) -> CardHtml {
+pub(crate) fn render(renderer: &Renderer, card: &CardText<'_>) -> (CardHtml, Vec<FieldNote>) {
     let fields = renderer.card();
-    let front = fields.render_field(card.front, card.kind == CardKind::Cloze);
-    CardHtml {
+    let mut notes = Vec::new();
+    let mut field = |which, text: &str, clozes| {
+        let out = fields.render_field(text, clozes);
+        notes.push(FieldNote::of(which, &out));
+        out
+    };
+    let front = field(RenderedField::Front, card.front, card.kind == CardKind::Cloze);
+    let back = field(RenderedField::Back, card.back, false).html;
+    let extra = field(RenderedField::Extra, card.extra, false).html;
+    let choices = card
+        .choices
+        .iter()
+        .enumerate()
+        .map(|(i, c)| field(RenderedField::Choice(i), c, false).html)
+        .collect();
+    let html = CardHtml {
         front: front.html,
-        back: fields.render(card.back, false),
-        extra: fields.render(card.extra, false),
-        choices: card.choices.iter().map(|c| fields.render(c, false)).collect(),
+        back,
+        extra,
+        choices,
         unhideable: front.unhideable.into_iter().collect(),
-    }
+    };
+    (html, notes)
 }
 
 /// Return the card's HTML: the stored copy when it is from this renderer
@@ -61,7 +136,8 @@ pub(crate) fn load(
 ) -> Result<CardHtml> {
     let row: Option<(String, String, String, String, String)> = conn
         .prepare_cached(
-            "SELECT front, back, extra, choices, unhideable FROM rendered WHERE card = ?1 AND version = ?2",
+            "SELECT front, back, extra, choices, unhideable FROM rendered
+             WHERE card = ?1 AND version IN (?2, -?2)",
         )?
         .query_row(params![id, RENDER_VERSION], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -77,7 +153,7 @@ pub(crate) fn load(
             unhideable: serde_json::from_str(&unhideable).ok()?,
         })
     });
-    Ok(stored.unwrap_or_else(|| render(renderer, card)))
+    Ok(stored.unwrap_or_else(|| render(renderer, card).0))
 }
 
 /// Collect the cards whose rendered fields these events may change: those
@@ -127,9 +203,17 @@ struct Read {
     choices: String,
 }
 
-/// Render these cards and store the HTML, returning the cards that won't
-/// decode (damaged, or from a newer Kata): those stay stale until they
-/// change. Every other card not stored is gone, has newer HTML already, or
+/// Cards `fill` left stale.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct Left {
+    /// Damaged, or from a newer Kata: stale until they change.
+    pub undecodable: Vec<Uuid>,
+    /// Stored as text because time ran out: the next launch tries again.
+    pub timed_out: Vec<Uuid>,
+}
+
+/// Render these cards and store the HTML, telling `log` of fields worth
+/// logging, and return the cards left stale. Every other card not stored is gone, has newer HTML already, or
 /// changed while it rendered and is the changing writer's to render.
 ///
 /// Render outside any transaction, so another program writing the same file
@@ -138,13 +222,34 @@ struct Read {
 /// rendered: a card changed in between was invalidated by that change, and
 /// the writer that changed it renders it. Skip a card whose kind isn't known
 /// yet (only an edit has arrived); its creating event renders it.
-pub(crate) fn fill(conn: &mut Connection, renderer: &Renderer, ids: &[Uuid]) -> Result<Vec<Uuid>> {
-    let mut undecodable = Vec::new();
+pub(crate) fn fill(
+    conn: &mut Connection,
+    renderer: &Renderer,
+    log: Option<&dyn RenderLog>,
+    ids: &[Uuid],
+) -> Result<Left> {
+    let mut left = Left::default();
     for batch in ids.chunks(FILL_BATCH) {
-        let done = render_batch(conn, renderer, batch, &mut undecodable)?;
-        store_batch(conn, &done)?;
+        let done = render_batch(conn, renderer, batch, &mut left.undecodable)?;
+        let stored: HashSet<Uuid> = store_batch(conn, &done)?.into_iter().collect();
+        for (card, _, notes) in done.iter().filter(|(card, ..)| stored.contains(&card.id)) {
+            if stored_version(notes) < 0 {
+                left.timed_out.push(card.id);
+            }
+            for note in notes.iter().filter(|n| n.worth_logging()) {
+                if let Some(log) = log {
+                    log.field(&FieldReport {
+                        card: CardId::from_uuid(card.id),
+                        field: note.field,
+                        took: note.took,
+                        fallback: note.fallback,
+                        timed_out: note.timed_out,
+                    });
+                }
+            }
+        }
     }
-    Ok(undecodable)
+    Ok(left)
 }
 
 /// Read and render cards, with no transaction held, adding the cards that
@@ -154,7 +259,7 @@ fn render_batch(
     renderer: &Renderer,
     ids: &[Uuid],
     undecodable: &mut Vec<Uuid>,
-) -> Result<Vec<(Read, CardHtml)>> {
+) -> Result<Vec<(Read, CardHtml, Vec<FieldNote>)>> {
     let mut done = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(card) = read(conn, id)? else { continue };
@@ -164,22 +269,22 @@ fn render_batch(
             undecodable.push(id);
             continue;
         };
-        let html = render(
+        let (html, notes) = render(
             renderer,
             &CardText { kind, front: &card.front, back: &card.back, extra: &card.extra, choices: &choices },
         );
-        done.push((card, html));
+        done.push((card, html, notes));
     }
     Ok(done)
 }
 
 /// Store rendered cards in one short write transaction, skipping any whose
 /// fields changed after they were read. Return the cards stored.
-fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml)]) -> Result<Vec<Uuid>> {
+fn store_batch(conn: &mut Connection, rendered: &[(Read, CardHtml, Vec<FieldNote>)]) -> Result<Vec<Uuid>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut stored = Vec::with_capacity(rendered.len());
-    for (card, html) in rendered {
-        if unchanged(&tx, card)? && store(&tx, card.id, html)? {
+    for (card, html, notes) in rendered {
+        if unchanged(&tx, card)? && store(&tx, card.id, html, stored_version(notes))? {
             stored.push(card.id);
         }
     }
@@ -215,9 +320,9 @@ fn unchanged(conn: &Connection, card: &Read) -> Result<bool> {
         .exists(params![card.id, card.kind, card.front, card.back, card.extra, card.choices])?)
 }
 
-/// Store a card's HTML unless a newer Kata has stored its own; return
-/// whether it was stored.
-fn store(conn: &Connection, id: Uuid, html: &CardHtml) -> Result<bool> {
+/// Store a card's HTML under `version` unless a newer Kata has stored its
+/// own, or this version's full render stands; return whether it was stored.
+fn store(conn: &Connection, id: Uuid, html: &CardHtml, version: i64) -> Result<bool> {
     let written = conn
         .prepare_cached(
             "INSERT INTO rendered (card, version, front, back, extra, choices, unhideable)
@@ -225,11 +330,11 @@ fn store(conn: &Connection, id: Uuid, html: &CardHtml) -> Result<bool> {
          ON CONFLICT (card) DO UPDATE SET
            version = excluded.version, front = excluded.front, back = excluded.back,
            extra = excluded.extra, choices = excluded.choices, unhideable = excluded.unhideable
-         WHERE excluded.version >= rendered.version",
+         WHERE (abs(excluded.version), excluded.version) >= (abs(rendered.version), rendered.version)",
         )?
         .execute(params![
             id,
-            RENDER_VERSION,
+            version,
             html.front,
             html.back,
             html.extra,
@@ -334,7 +439,7 @@ mod tests {
         )
         .unwrap();
         let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
-        assert_eq!(fill(&mut conn, &Renderer::new(), &ids).unwrap(), [Uuid::from_u128(1)]);
+        assert_eq!(fill(&mut conn, &Renderer::new(), None, &ids).unwrap().undecodable, [Uuid::from_u128(1)]);
     }
 
     /// An older build racing a newer one never stores its HTML over the
@@ -360,7 +465,7 @@ mod tests {
     fn a_card_that_wont_decode_is_skipped() {
         let mut conn = library_with(&[(1, "[]"), (2, "not json"), (3, "[]")]);
         let ids = [1, 2, 3].map(Uuid::from_u128);
-        assert_eq!(fill(&mut conn, &Renderer::new(), &ids).unwrap(), [ids[1]]);
+        assert_eq!(fill(&mut conn, &Renderer::new(), None, &ids).unwrap().undecodable, [ids[1]]);
     }
 
     /// From a bookmark, the catch-up query jumps to it rather than scanning

@@ -36,7 +36,7 @@ use html5ever::tree_builder::{
 };
 use html5ever::{Attribute, ExpandedName, LocalName, QualName, TokenizerResult, local_name, ns};
 
-use crate::watch::Deadline;
+use crate::clock::{Deadline, RenderClock};
 
 /// The most steps the parser may take building a field's tree (about 0.15 s
 /// in the sanitiser).
@@ -62,6 +62,14 @@ const ATTRIBUTE_COPY_STEPS: usize = 12;
 /// steps, for each name the root already has: it copies every one into a
 /// new set (about 40 nanoseconds a name).
 const MERGE_NAME_STEPS: usize = 16;
+
+/// Elements moved down the parser's open elements per step (about 0.2
+/// nanoseconds each: a pointer copied).
+const MOVES_PER_STEP: usize = 16;
+
+/// `MAX_STEPS` as a count of elements' work.
+#[allow(clippy::cast_possible_truncation)]
+const MAX_STEPS_USIZE: usize = MAX_STEPS as usize;
 
 /// The tokenizer's comparisons of an attribute's name with an earlier one
 /// of its tag, per step.
@@ -110,15 +118,16 @@ pub(crate) enum Verdict {
     SlowToParse,
     /// Its writer would be slow writing text out.
     SlowToWrite,
-    /// It passed the field's time limit while being judged.
+    /// It passed the probe's share of the time limit while being judged.
     TooLong,
 }
 
 /// Judge how hard `html` is for the sanitiser.
-pub(crate) fn judge(html: &str, deadline: &Deadline<'_>) -> Verdict {
+pub(crate) fn judge(html: &str, clock: Option<&dyn RenderClock>) -> Verdict {
     if html.len() < PROBE_FROM {
         return Verdict::Light;
     }
+    let deadline = Deadline::start(clock);
     let cost = Rc::new(Cost::default());
     // Before the tokenizer, which makes these comparisons before any tag
     // reaches the tree.
@@ -287,19 +296,44 @@ impl Watch {
         let tree = &self.builder.sink;
         let made = tree.formatting_made.get();
         let before = (!start).then(|| self.search(tag));
+        // One tag letting go of all it holds could cost more than the whole
+        // budget by itself: judge it before it runs.
+        if let Some((_, held)) = before
+            && held.saturating_mul(held) / (2 * MOVES_PER_STEP) > MAX_STEPS_USIZE
+        {
+            self.cost.step(held.saturating_mul(held) / (2 * MOVES_PER_STEP));
+            return TokenSinkResult::Continue;
+        }
         let result = self.builder.process_token(token, line);
+        if let Some((_, held)) = before {
+            self.charge_shifts(held);
+        }
         // Every round of moving elements makes a copy of formatting, after a
         // search of its own; a start tag makes its own element, and reopens
         // formatting after one search of the list in all.
         let copies = (tree.formatting_made.get() - made).saturating_sub(usize::from(start));
         let searches = if start { 1 + copies.min(1) } else { 1 + copies };
-        let steps = before.unwrap_or_else(|| self.search(tag));
+        let (steps, _) = before.unwrap_or_else(|| self.search(tag));
         self.cost.step(steps.saturating_mul(searches));
         result
     }
 
-    /// Return the cost of one search of what the parser holds for `tag`.
-    fn search(&self, tag: &Tag) -> usize {
+    /// Charge an end tag that let go of many of the `held` elements: the
+    /// parser takes each out of its open elements one by one, moving every
+    /// element above it down. An end tag closing its own formatting lets go
+    /// of one or two, at no charge; one closing out of order over a deep
+    /// stack can let go of thousands, the square of them in moves, all in
+    /// one tag, where no check between chunks can stop it.
+    fn charge_shifts(&self, held: usize) {
+        let count = Count(Cell::new(0));
+        self.builder.trace_handles(&count);
+        let gone = held.saturating_sub(count.0.get()).saturating_sub(2);
+        self.cost.step(gone.saturating_mul(held) / MOVES_PER_STEP);
+    }
+
+    /// Return the cost of one search of what the parser holds for `tag`,
+    /// and how many elements it holds.
+    fn search(&self, tag: &Tag) -> (usize, usize) {
         self.searches.set(self.searches.get() + 1);
         let search = Search {
             name: &tag.name,
@@ -307,9 +341,21 @@ impl Watch {
             compare: tag.kind == TagKind::StartTag,
             number: self.searches.get(),
             steps: Cell::new(0),
+            held: Cell::new(0),
         };
         self.builder.trace_handles(&search);
-        search.steps.get()
+        (search.steps.get(), search.held.get())
+    }
+}
+
+/// Counts what the parser holds.
+struct Count(Cell<usize>);
+
+impl Tracer for Count {
+    type Handle = Handle;
+
+    fn trace_handle(&self, _: &Handle) {
+        self.0.set(self.0.get() + 1);
     }
 }
 
@@ -325,6 +371,8 @@ struct Search<'a> {
     /// is both open and in the list, where its attributes are compared.
     number: u64,
     steps: Cell<usize>,
+    /// Elements met.
+    held: Cell<usize>,
 }
 
 impl Tracer for Search<'_> {
@@ -332,6 +380,7 @@ impl Tracer for Search<'_> {
 
     fn trace_handle(&self, node: &Handle) {
         let alike = self.compare && node.name.ns == ns!(html) && node.name.local == *self.name;
+        self.held.set(self.held.get() + 1);
         let again = node.met.replace(self.number) == self.number;
         let compared = alike && again;
         let steps = if compared {

@@ -1,72 +1,124 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The time limit on a field, with a watch whose clock the test sets, so
-//! the outcome never depends on how fast the machine is.
+//! The time limit on a field, with a clock the test drives, so the outcome
+//! never depends on how fast the machine is; and what each field reports.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use kata_render::{RenderWatch, Renderer};
+use kata_render::{Fallback, RenderClock, Rendered, Renderer};
 
-/// A clock that reads zero at a field's start and `later` after it, and a
-/// list of the slow fields reported.
-struct Fake {
-    later: Duration,
-    calls: Mutex<u32>,
-    slow: Reports,
+/// A clock that moves on by `step` each time it is read.
+struct Ticking {
+    step: Duration,
+    now: Mutex<Duration>,
 }
 
-/// Slow fields reported: the field's length, how long it took, and whether
-/// it was shown as text.
-type Reports = Arc<Mutex<Vec<(usize, Duration, bool)>>>;
-
-impl Fake {
-    /// A watch reading `later` once a field has started, and its reports.
-    fn new(later: Duration) -> (Box<Self>, Reports) {
-        let slow = Reports::default();
-        (Box::new(Self { later, calls: Mutex::new(0), slow: Arc::clone(&slow) }), slow)
+impl Ticking {
+    fn new(step: Duration) -> Self {
+        Self { step, now: Mutex::new(Duration::ZERO) }
     }
 }
 
-impl RenderWatch for Fake {
+impl RenderClock for Ticking {
     fn now(&self) -> Duration {
-        let mut calls = self.calls.lock().unwrap();
-        *calls += 1;
-        if *calls == 1 { Duration::ZERO } else { self.later }
-    }
-
-    fn slow(&self, field: &str, took: Duration, as_text: bool) {
-        self.slow.lock().unwrap().push((field.len(), took, as_text));
+        let mut now = self.now.lock().unwrap();
+        *now += self.step;
+        *now
     }
 }
 
-/// Raw HTML long enough to be parsed in many chunks.
+/// A clock running so slow the limit can't be reached.
+fn quick() -> Ticking {
+    Ticking::new(Duration::from_micros(1))
+}
+
+/// A clock passing the probe's share of the limit at its first look.
+fn stalled() -> Ticking {
+    Ticking::new(Duration::from_millis(1_500))
+}
+
+/// Raw HTML long enough to be judged in many chunks.
 fn long_html() -> String {
     "<span>word</span> ".repeat(3_000)
 }
 
-#[test]
-fn a_field_past_the_time_limit_shows_as_text() {
-    let field = long_html();
-    assert!(Renderer::new().render(&field, false).contains("<span>word</span>"));
-    let (watch, slow) = Fake::new(Duration::from_millis(2_500));
-    let html = Renderer::with_watch(watch).render(&field, false);
-    assert!(html.contains("&lt;span&gt;word&lt;/span&gt;"), "{}", &html[..200]);
-    assert_eq!(*slow.lock().unwrap(), [(field.len(), Duration::from_millis(2_500), true)]);
+/// One `</b>` whose adoption removes tens of thousands of open elements,
+/// each removal shifting every element open above it (found by review:
+/// 0.4 s in a single tag, past any check between chunks).
+fn shift(n: usize, depth: usize) -> String {
+    let run = |n: usize| format!("{}<i>", "<span>".repeat(depth)).repeat(n / depth);
+    format!("<div><b>{}<div>{}</b>", run(n), run(n))
+}
+
+fn render(clock: Option<Ticking>, field: &str, clozes: bool) -> Rendered {
+    let renderer = match clock {
+        Some(clock) => Renderer::with_clock(Box::new(clock)),
+        None => Renderer::new(),
+    };
+    renderer.render_field(field, clozes)
 }
 
 #[test]
-fn a_slow_field_is_reported_and_kept() {
+fn a_field_past_the_time_limit_shows_its_raw_html_as_text() {
     let field = long_html();
-    let (watch, slow) = Fake::new(Duration::from_millis(900));
-    let html = Renderer::with_watch(watch).render(&field, false);
-    assert!(html.contains("<span>word</span>"));
-    assert_eq!(*slow.lock().unwrap(), [(field.len(), Duration::from_millis(900), false)]);
+    assert!(render(None, &field, false).html.contains("<span>word</span>"));
+    let timed = render(Some(stalled()), &field, false);
+    assert!(timed.html.contains("&lt;span&gt;word&lt;/span&gt;"), "{}", &timed.html[..200]);
+    assert_eq!((timed.fallback, timed.timed_out), (Fallback::RawHtmlAsText, true));
 }
 
 #[test]
-fn a_quick_field_is_not_reported() {
-    let (watch, slow) = Fake::new(Duration::from_millis(400));
-    let html = Renderer::with_watch(watch).render(&long_html(), false);
-    assert!(html.contains("<span>word</span>"));
-    assert_eq!(*slow.lock().unwrap(), []);
+fn a_timed_out_field_keeps_its_markdown() {
+    let field = format!("**bold** {}", long_html());
+    let timed = render(Some(stalled()), &field, false);
+    assert!(timed.html.contains("<strong>bold</strong>"), "{}", &timed.html[..200]);
+    assert!(timed.html.contains("&lt;span&gt;"));
+}
+
+/// Time spent on a field with no raw HTML loses nothing: the same HTML,
+/// nothing reported as shown as text (found by review).
+#[test]
+fn markdown_alone_past_the_limit_is_kept() {
+    let field = "word ".repeat(3_000);
+    let timed = render(Some(stalled()), &field, false);
+    assert_eq!(timed.html, render(None, &field, false).html);
+    assert_eq!((timed.fallback, timed.timed_out), (Fallback::None, false));
+}
+
+#[test]
+fn a_cloze_field_past_the_limit_falls_back_too() {
+    let field = format!("{}{{{{c1::x}}}}", long_html());
+    let timed = render(Some(stalled()), &field, true);
+    assert_eq!((timed.fallback, timed.timed_out), (Fallback::RawHtmlAsText, true));
+}
+
+#[test]
+fn each_field_reports_its_time_given_a_clock() {
+    let timed = render(Some(quick()), &long_html(), false);
+    assert!(
+        timed.took.is_some_and(|t| t > Duration::ZERO && t < Duration::from_millis(1)),
+        "{:?}",
+        timed.took
+    );
+    assert_eq!((timed.fallback, timed.timed_out), (Fallback::None, false));
+    assert_eq!(render(None, &long_html(), false).took, None);
+}
+
+/// A fallback is reported however quick, so every cause can be found.
+#[test]
+fn every_fallback_is_reported() {
+    let shifted = render(None, &shift(50_000, 200), false);
+    assert_eq!((shifted.fallback, shifted.timed_out), (Fallback::RawHtmlAsText, false));
+    let plain = render(None, &"\u{b0}".repeat(500_000), false);
+    assert_eq!(plain.fallback, Fallback::PlainText);
+}
+
+/// Shifts too small to judge before their tag runs still add up (found by
+/// review: each out-of-order close moves the square of what it lets go).
+#[test]
+fn repeated_shifts_are_charged() {
+    let run = format!("{}<i>", "<span>".repeat(200)).repeat(75);
+    let block = format!("<div><b>{run}<div>{run}</b></div></div>");
+    let shifted = render(None, &block.repeat(4), false);
+    assert_eq!(shifted.fallback, Fallback::RawHtmlAsText);
 }

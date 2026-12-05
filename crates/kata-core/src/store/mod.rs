@@ -30,6 +30,7 @@ use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
+pub use self::render::{FieldReport, RenderLog, RenderedField};
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 
@@ -52,6 +53,8 @@ pub struct Library {
     wall: Box<dyn WallClock>,
     scheduler: Scheduler,
     renderer: kata_render::Renderer,
+    /// Where the app logs fields that fell back or were slow.
+    render_log: Option<Box<dyn RenderLog>>,
     /// Where the next idle render batch starts: just after the last card the
     /// previous batch took. In memory only, so a new session starts again
     /// from the first card.
@@ -59,6 +62,9 @@ pub struct Library {
     /// Cards the current pass of idle rendering found won't decode
     /// (damaged, or from a newer Kata).
     render_skipped: HashSet<uuid::Uuid>,
+    /// Cards whose render ran out of time, tried again at the next launch;
+    /// an edit to one renders it again sooner.
+    render_later: HashSet<uuid::Uuid>,
 }
 
 impl Library {
@@ -98,16 +104,26 @@ impl Library {
             wall,
             scheduler: Scheduler::new(DEFAULT_RETENTION)?,
             renderer: kata_render::Renderer::new(),
+            render_log: None,
             render_from: None,
             render_skipped: HashSet::new(),
+            render_later: HashSet::new(),
         })
     }
 
-    /// Time every field rendered from now on by `watch`, which the app
-    /// supplies: raw HTML still being judged after `kata_render::MAX_FIELD_TIME`
-    /// shows as text, and slow fields are reported to it for logging.
-    pub fn watch_renders(&mut self, watch: Box<dyn kata_render::RenderWatch>) {
-        self.renderer = kata_render::Renderer::with_watch(watch);
+    /// Time every field rendered from now on by `clock`, a steady clock the
+    /// app supplies: raw HTML still being judged near
+    /// `kata_render::MAX_FIELD_TIME` shows as text, and the card is tried
+    /// again at the next launch.
+    pub fn time_renders(&mut self, clock: Box<dyn kata_render::RenderClock>) {
+        self.renderer = kata_render::Renderer::with_clock(clock);
+    }
+
+    /// Tell `log` of every field rendered and stored from now on that fell
+    /// back to text or was slow, by card and field, so its cause can be
+    /// found and fixed.
+    pub fn log_renders(&mut self, log: Box<dyn RenderLog>) {
+        self.render_log = Some(log);
     }
 
     /// The id this session writes under. Each opening of the library gets a
@@ -447,16 +463,21 @@ impl Library {
             // End of a pass, which ran from the first card. Start another
             // only if a card that decoded is stale: one that went stale
             // behind it (an edit, a rebuild, another program). Cards that
-            // won't decode would only be skipped again.
+            // won't decode would only be skipped again, and cards that ran
+            // out of time wait for the next launch.
             let skipped = std::mem::take(&mut self.render_skipped);
-            if !render::stale_besides(&self.conn, &skipped)? {
+            let left: HashSet<_> = skipped.union(&self.render_later).copied().collect();
+            if !render::stale_besides(&self.conn, &left)? {
                 return Ok(0);
             }
             ids = render::stale_ids(&self.conn, None, limit)?;
         }
         self.render_from = ids.last().copied();
         let looked = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        self.render_skipped.extend(render::fill(&mut self.conn, &self.renderer, &ids)?);
+        ids.retain(|id| !self.render_later.contains(id));
+        let left = render::fill(&mut self.conn, &self.renderer, self.render_log.as_deref(), &ids)?;
+        self.render_skipped.extend(left.undecodable);
+        self.render_later.extend(left.timed_out);
         Ok(looked)
     }
 
@@ -499,15 +520,16 @@ impl Library {
     /// pass looks at it again, unless rendering it now shows it still won't
     /// decode.
     fn render_soon(&mut self, cards: &BTreeSet<uuid::Uuid>) {
-        if !self.render_skipped.is_empty() {
-            for id in cards {
-                self.render_skipped.remove(id);
-            }
+        for id in cards {
+            self.render_skipped.remove(id);
+            self.render_later.remove(id);
         }
         if cards.len() <= RENDER_AT_ONCE {
             let ids: Vec<_> = cards.iter().copied().collect();
-            self.render_skipped
-                .extend(render::fill(&mut self.conn, &self.renderer, &ids).unwrap_or_default());
+            let left = render::fill(&mut self.conn, &self.renderer, self.render_log.as_deref(), &ids)
+                .unwrap_or_default();
+            self.render_skipped.extend(left.undecodable);
+            self.render_later.extend(left.timed_out);
         }
     }
 

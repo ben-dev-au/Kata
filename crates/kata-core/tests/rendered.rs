@@ -10,7 +10,8 @@ use common::{T0, card, device_at, send};
 use kata_core::clock::ManualClock;
 use kata_core::event::CardField;
 use kata_core::model::CardKind;
-use kata_core::store::{Library, Scope};
+use kata_core::store::{FieldReport, Library, RenderLog, RenderedField, Scope};
+use kata_render::Fallback;
 use rusqlite::Connection;
 
 fn open(path: &Path) -> Library {
@@ -495,40 +496,71 @@ fn a_skipped_card_edited_but_still_undecodable_stays_skipped() {
     assert_eq!(looked, 136, "the pass looked at the card again");
 }
 
-/// A watch whose clock reads zero, then `later` ever after; it keeps the
-/// lengths of the slow fields reported.
-struct Slow {
-    later: Duration,
-    started: std::sync::atomic::AtomicBool,
-    reported: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
-}
+/// A clock that stalls past the probe's share of the time limit over its
+/// first three reads (a field's start, its probe's start, its first look),
+/// then runs normally.
+struct StallsOnce(std::sync::Mutex<(u32, Duration)>);
 
-impl kata_render::RenderWatch for Slow {
+impl kata_render::RenderClock for StallsOnce {
     fn now(&self) -> Duration {
-        if self.started.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            self.later
-        } else {
-            Duration::ZERO
-        }
-    }
-
-    fn slow(&self, field: &str, _took: Duration, _as_text: bool) {
-        self.reported.lock().unwrap().push(field.len());
+        let mut state = self.0.lock().unwrap();
+        state.0 += 1;
+        let step = if state.0 <= 3 { Duration::from_millis(1_500) } else { Duration::from_micros(1) };
+        state.1 += step;
+        state.1
     }
 }
 
-/// The app hands the library a watch, and the library's renders use it.
+/// The fields logged: card, field, fallback, and whether time ran out.
+type Logged = std::sync::Arc<std::sync::Mutex<Vec<(kata_core::ids::CardId, RenderedField, Fallback, bool)>>>;
+
+struct Log(Logged);
+
+impl RenderLog for Log {
+    fn field(&self, report: &FieldReport) {
+        self.0.lock().unwrap().push((report.card, report.field, report.fallback, report.timed_out));
+    }
+}
+
+/// Every field shown as text is logged by card and field, however quick,
+/// so its cause can be found; no card text is passed on.
 #[test]
-fn renders_are_timed_by_the_apps_watch() {
+fn fallbacks_are_logged_by_card_and_field() {
     let (mut lib, _) = device_at(T0);
-    let reported = std::sync::Arc::default();
-    let watch = Slow {
-        later: Duration::from_millis(900),
-        started: std::sync::atomic::AtomicBool::new(false),
-        reported: std::sync::Arc::clone(&reported),
-    };
-    lib.watch_renders(Box::new(watch));
+    let logged = Logged::default();
+    lib.log_renders(Box::new(Log(std::sync::Arc::clone(&logged))));
     let deck = lib.create_deck("D", None).unwrap();
-    lib.add_card(deck, card(CardKind::Basic, "A slow front")).unwrap();
-    assert_eq!(reported.lock().unwrap().first(), Some(&"A slow front".len()));
+    let mut new = card(CardKind::Basic, "fine");
+    // Slow for the sanitiser's writer: shown as plain text.
+    new.back = "\u{b0}".repeat(100_000);
+    let id = lib.add_card(deck, new).unwrap();
+    assert_eq!(*logged.lock().unwrap(), [(id, RenderedField::Back, Fallback::PlainText, false)]);
+}
+
+/// A field that ran out of time (a stall, a busy device) shows as text at
+/// once but is tried again at the next launch, not kept as text for good
+/// (found by review).
+#[test]
+fn a_timed_out_render_is_tried_again_at_the_next_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let id = {
+        let mut lib = open(&path);
+        lib.time_renders(Box::new(StallsOnce(std::sync::Mutex::default())));
+        let deck = lib.create_deck("D", None).unwrap();
+        let id = lib.add_card(deck, card(CardKind::Basic, &"<span>word</span> ".repeat(3_000))).unwrap();
+        assert!(lib.card(id).unwrap().unwrap().front_html.contains("&lt;span&gt;"));
+        while lib.rerender(100).unwrap() > 0 {}
+        assert!(
+            lib.card(id).unwrap().unwrap().front_html.contains("&lt;span&gt;"),
+            "tried again this session"
+        );
+        id
+    };
+    let mut lib = open(&path);
+    assert_eq!(lib.stale_renders().unwrap(), 1);
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("&lt;span&gt;"), "not shown at once");
+    lib.rerender(100).unwrap();
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("<span>word</span>"));
 }
