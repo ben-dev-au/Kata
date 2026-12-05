@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * Kata's design tokens: the Desk prototype's screen tokens
+ * (dev/docs/design/mockups/2026-12-03-desk-prototype.html, `.scr`) under
+ * Kata's names, each a light-dark() pair. The scheme follows the system,
+ * or Kata's own setting through `data-scheme` on the root.
+ *
+ * Changed from the prototype for contrast (WCAG AA), the least that passes:
+ * light --learn #9A6300 to #8D5A00 and --done #257A4E to #237349 (text on
+ * the ground). --line is new: control edges at 3 to 1; the prototype's
+ * hairline is --rule, for dividers, which are decorative.
+ */
+:root {
+  color-scheme: light dark;
+
+  /* Grounds, back to front. */
+  --bg: light-dark(#E2E3E1, #141619);
+  --sidebar: light-dark(#EEEFED, #191B1E);
+  --soft: light-dark(#F7F7F5, #212429);
+  --surface: light-dark(#FFFFFF, #26292E);
+  --sunk: light-dark(#E9E9E7, #1E2124);
+  --select: light-dark(#E0E1DE, #33363C);
+  --scrim: light-dark(rgba(20,22,26,.30), rgba(0,0,0,.5));
+
+  /* Text and lines. */
+  --ink: light-dark(#1B1E22, #ECEDEF);
+  --muted: light-dark(#5B6068, #A0A6AE);
+  --rule: light-dark(rgba(28,31,36,.12), rgba(255,255,255,.12));
+  --line: light-dark(rgba(28,31,36,.5), rgba(255,255,255,.34));
+  --ruled: light-dark(rgba(70,110,190,.24), rgba(150,180,240,.18));
+
+  /* The one action colour, and what is written on it. */
+  --action: light-dark(#23262B, #E6E7EA);
+  --action-ink: light-dark(#FFFFFF, #16181B);
+
+  /* Card states and marks. */
+  --learn: light-dark(#8D5A00, #E2AA48);
+  --done: light-dark(#237349, #5DC690);
+  --stamp: light-dark(#4A46A6, #ABA8F2);
+  --pen: light-dark(#26314D, #DCE3F4);
+  --danger: light-dark(#DD5470, #E7798D);
+
+  /* Highlighter. */
+  --highlight: light-dark(#FFE04A, rgba(255,212,51,.34));
+  --highlight-ink: light-dark(#1C1F24, #FFF5CC);
+  --highlight-edge: light-dark(#B89200, #C7A62E);
+
+  /* Code. */
+  --code: light-dark(#E7E8E5, #111215);
+  --code-edge: light-dark(rgba(28,31,36,.10), rgba(255,255,255,.17));
+  --code-keyword: light-dark(#7B3B9E, #D4A9FF);
+  --code-string: light-dark(#98480F, #F2B37E);
+  --code-function: light-dark(#0D6670, #7FD4DA);
+  --code-type: light-dark(#875700, #E8C36A);
+
+  /* Shape. */
+  --radius: 8px;
+  --shadow: 0 1px 0 rgba(20,22,26,.07), 0 1px 3px rgba(20,22,26,.11);
+  --shadow-raised: 0 2px 6px rgba(20,22,26,.10), 0 14px 34px rgba(20,22,26,.18);
+
+  /* Type. */
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+:root[data-scheme="light"] {
+  color-scheme: light;
+}
+
+/* Shadows aren't colours, so light-dark() can't pair them: dark sets them
+   again, when the system is dark and Kata follows it, or Kata is set dark. */
+:root[data-scheme="dark"] {
+  color-scheme: dark;
+  --shadow: 0 1px 0 rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.4);
+  --shadow-raised: 0 2px 8px rgba(0,0,0,.5), 0 14px 34px rgba(0,0,0,.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme="light"]) {
+    --shadow: 0 1px 0 rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.4);
+    --shadow-raised: 0 2px 8px rgba(0,0,0,.5), 0 14px 34px rgba(0,0,0,.55);
+  }
+}
