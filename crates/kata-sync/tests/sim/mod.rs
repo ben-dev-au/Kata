@@ -429,4 +429,10 @@ impl Folder for SimFolder {
         }
         Ok(())
     }
+
+    /// Folders here are only the paths of their files, so an empty one is
+    /// already gone.
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        check(dir)
+    }
 }

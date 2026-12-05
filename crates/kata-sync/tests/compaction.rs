@@ -215,6 +215,11 @@ impl Folder for Stopping {
         self.spend()?;
         self.inner.remove(path)
     }
+
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.spend()?;
+        self.inner.remove_dir(dir)
+    }
 }
 
 /// Run one round on `d` that stops after `left` changes to the folder.

@@ -82,12 +82,18 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Remove requests whose askers have gone, and halves of archives that
-    /// this device has watched stand alone a day.
+    /// Remove requests whose askers have gone, request folders left empty,
+    /// and halves of archives that this device has watched stand alone a
+    /// day.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
         for request in survey.requests.iter().filter(|r| is_gone(&r.wanted, now)) {
             if let Err(e) = self.folder.remove(&request.path) {
+                failed(e, report)?;
+            }
+        }
+        for dir in &survey.empty {
+            if let Err(e) = self.folder.remove_dir(dir) {
                 failed(e, report)?;
             }
         }

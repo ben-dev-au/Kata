@@ -64,6 +64,13 @@ pub trait Folder: Send {
     /// # Errors
     /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
     fn remove(&self, path: &str) -> io::Result<()>;
+
+    /// Remove the folder `dir` if it is empty. One gone, or holding
+    /// anything, is fine and left as it is.
+    ///
+    /// # Errors
+    /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
+    fn remove_dir(&self, dir: &str) -> io::Result<()>;
 }
 
 /// Whether `path` is safe to use inside the sync folder: one to three parts,
@@ -283,6 +290,15 @@ impl Folder for LocalFolder {
     fn remove(&self, path: &str) -> io::Result<()> {
         match fs::remove_file(self.full(path)?) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            done => done,
+        }
+    }
+
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        // The system refuses a folder with anything in it, so a file another
+        // device adds meanwhile is never lost.
+        match fs::remove_dir(self.full(dir)?) {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty) => Ok(()),
             done => done,
         }
     }

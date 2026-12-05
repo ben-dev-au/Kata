@@ -50,6 +50,8 @@ pub(super) struct Survey {
     /// The paths of archives listed without their covers, and of covers
     /// without their archives.
     pub(super) alone: Vec<String>,
+    /// Request folders listed empty.
+    pub(super) empty: Vec<String>,
 }
 
 /// What reading a cover gave.
@@ -81,8 +83,8 @@ impl<F: Folder> FolderTransport<F> {
         let mut whole = true;
         let mut found = self.segments(report, &mut whole);
         let (cover_pending, standing, alone, listed) = self.archives(&mut found, report, round, &mut whole);
-        let (requests, own) = self.requests(me, report, &mut true);
-        Survey { found, cover_pending, whole, requests, own, standing, listed, alone }
+        let (requests, own, empty) = self.requests(me, report);
+        Survey { found, cover_pending, whole, requests, own, standing, listed, alone, empty }
     }
 
     /// A folder's entries. One that can't be listed (not a folder, or no
@@ -203,24 +205,29 @@ impl<F: Folder> FolderTransport<F> {
         Some(state)
     }
 
-    /// Other devices' requests and this device's own.
-    fn requests(
-        &self,
-        me: DeviceId,
-        report: &mut SyncReport,
-        whole: &mut bool,
-    ) -> (Vec<Request>, Vec<Request>) {
-        let (mut theirs, mut own) = (Vec::new(), Vec::new());
-        for dir in self.list("wanted", report, whole) {
+    /// Other devices' requests, this device's own, and the request folders
+    /// listed empty.
+    fn requests(&self, me: DeviceId, report: &mut SyncReport) -> (Vec<Request>, Vec<Request>, Vec<String>) {
+        let (mut theirs, mut own, mut empty) = (Vec::new(), Vec::new(), Vec::new());
+        for dir in self.list("wanted", report, &mut true) {
             let Some(requester) = format::parse_writer(&dir.name) else { continue };
-            for file in self.list(&format!("wanted/{}", dir.name), report, whole) {
+            let folder = format!("wanted/{}", dir.name);
+            let Ok(files) = self.folder.list(&folder) else {
+                report.skipped += 1;
+                continue;
+            };
+            if files.is_empty() {
+                empty.push(folder);
+                continue;
+            }
+            for file in files {
                 let Some(wanted) = format::parse_wanted_name(&file.name) else { continue };
-                let path = format!("wanted/{}/{}", dir.name, file.name);
+                let path = format!("{folder}/{}", file.name);
                 let request = Request { path, requester, wanted };
                 if requester == me { own.push(request) } else { theirs.push(request) }
             }
         }
-        (theirs, own)
+        (theirs, own, empty)
     }
 
     /// A file's bytes, if it can be read now. A placeholder is asked for and

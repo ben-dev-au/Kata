@@ -158,3 +158,52 @@ fn placeholders_are_listed_not_ready() {
     let names: Vec<_> = listed.iter().map(|l| (l.name.as_str(), l.ready)).collect();
     assert_eq!(names, [("a.cover.json", false)]);
 }
+
+#[test]
+fn only_empty_folders_are_removed() {
+    let (dir, folder) = folder();
+    folder.create("wanted/a/x.json", b"{}").unwrap();
+    folder.remove_dir("wanted/a").unwrap();
+    assert!(dir.path().join("wanted/a/x.json").exists(), "a folder with a file stays");
+    folder.remove("wanted/a/x.json").unwrap();
+    folder.remove_dir("wanted/a").unwrap();
+    assert!(!dir.path().join("wanted/a").exists());
+    folder.remove_dir("wanted/a").unwrap();
+    assert_eq!(folder.remove_dir("../x").unwrap_err().kind(), ErrorKind::InvalidInput);
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_a_folder_never_follows_a_link() {
+    let (dir, folder) = folder();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("empty");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir(dir.path().join("wanted")).unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join("wanted/a")).unwrap();
+    let _ = folder.remove_dir("wanted/a");
+    assert!(target.exists(), "the folder the link points at stays");
+}
+
+/// Once the requests in a folder are gone, a round removes the folder, so
+/// gone devices' folders don't slow every round down (1,000 of them took a
+/// quiet round from about 2 ms to 61 ms).
+#[test]
+fn a_round_removes_emptied_request_folders() {
+    use kata_core::clock::ManualClock;
+    use kata_core::store::Library;
+    use kata_sync::{FolderTransport, Transport};
+
+    const T0: i64 = 1_764_800_000_000;
+    let (dir, folder) = folder();
+    let gone = uuid::Uuid::new_v4();
+    let busy = uuid::Uuid::new_v4();
+    std::fs::create_dir_all(dir.path().join(format!("wanted/{gone}"))).unwrap();
+    std::fs::create_dir_all(dir.path().join(format!("wanted/{busy}"))).unwrap();
+    std::fs::write(dir.path().join(format!("wanted/{busy}/notes.txt")), b"not Kata's").unwrap();
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let mut sync = FolderTransport::new(folder, Box::new(ManualClock::new(T0)));
+    sync.sync(&mut lib).unwrap();
+    assert!(!dir.path().join(format!("wanted/{gone}")).exists(), "the empty folder stays");
+    assert!(dir.path().join(format!("wanted/{busy}/notes.txt")).exists());
+}
