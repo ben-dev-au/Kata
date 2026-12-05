@@ -442,3 +442,71 @@ fn raw_html_shown_as_text_keeps_the_card_s_highlighting() {
     assert!(alone > 2000, "only {alone} spans");
     assert_eq!(spans(r.render(&heavy, false)), alone);
 }
+
+/// Attributes merged into the root one tag at a time are fast (found by
+/// review: the sanitiser's tree looks through every attribute already
+/// there, so 20,000 took 8 s).
+#[test]
+fn attributes_merged_into_the_root_are_fast() {
+    let n = if cfg!(debug_assertions) { 8_000 } else { 20_000 };
+    let mut text = "<div>\n".to_string();
+    for i in 0..n {
+        let _ = write!(text, "<html a{i}>");
+    }
+    timed(&text);
+}
+
+/// The parser's searches of the formatting it keeps in play are charged
+/// whatever its markers do (found by review: a stray `</td>`, open
+/// `object`s, and cells closed by a table's end each hid them).
+#[test]
+fn formatting_searches_past_markers_are_fast() {
+    let (stray, objects, cells) =
+        if cfg!(debug_assertions) { (5_000, 50_000, 60_000) } else { (10_000, 50_000, 100_000) };
+    let mut stale = "<div>\n<table><tr>".to_string() + &"<td>".repeat(stray) + "</table>";
+    for i in 0..stray {
+        let _ = write!(stale, "<b x={i}><math><mi><div></td>");
+    }
+    let open = "<div>\n".to_string() + &"<object>".repeat(objects) + &"<b></b>".repeat(objects);
+    let closed =
+        "<div>\n<table><tr>".to_string() + &"<td>".repeat(cells) + "</table>" + &"<b></b>".repeat(cells);
+    for text in [stale, open, closed] {
+        timed(&text);
+    }
+}
+
+/// A field shown as plain text gives its highlighting back to the card
+/// (found by review: only one shown with its raw HTML as text did).
+#[test]
+fn a_field_shown_as_plain_text_keeps_the_card_s_highlighting() {
+    let code = "```python\n".to_string() + &"def f(x):\n    return x + 1\n".repeat(900) + "```\n\n";
+    let heavy = code.clone() + &"&".repeat(200_000);
+    let r = Renderer::new();
+    let spans = |html: String| html.matches("<span").count();
+    let alone = spans(r.card().render(&code, false));
+    let card = r.card();
+    assert!(!card.render(&heavy, false).contains("<span"), "not shown as plain text");
+    assert_eq!(spans(card.render(&code, false)), alone);
+}
+
+/// Raw HTML in an image's alt text, shown as text, is escaped once (found
+/// by review: `&lt;` showed as written).
+#[test]
+fn alt_text_shown_as_text_is_escaped_once() {
+    let mut text = "![alt <b>x</b> & y](a.png)\n\n".to_string();
+    for i in 0..3000 {
+        let _ = write!(text, "<b x={i}>");
+    }
+    let html = Renderer::new().render(&text, false);
+    assert!(html.contains("&lt;b x="), "raw HTML not shown as text");
+    assert!(html.contains("alt=\"alt &lt;b&gt;x&lt;/b&gt; &amp; y\""), "{}", &html[..200]);
+}
+
+/// Text full of `<` that never closes a tag stays HTML (found by review:
+/// the count of attribute comparisons grew with the cube of its length).
+#[test]
+fn many_unclosed_angle_brackets_stay_html() {
+    let text = "<div>\n".to_string() + &"x<y and ".repeat(1000) + "</div>";
+    let html = Renderer::new().render(&text, false);
+    assert!(!html.contains("&lt;div&gt;"), "shown as text: {}", &html[..200]);
+}

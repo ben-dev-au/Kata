@@ -9,19 +9,20 @@
 //! then searches on from every `&` in a text to the next `<` or `>`.
 //! Guessing all this from tag names misses cases, so the probe runs the
 //! parser itself, the way the sanitiser does, into a tree shaped like the
-//! sanitiser's, charging each step what it costs there. Three costs never
-//! reach the tree, so the probe counts them itself: the tokenizer comparing
-//! each attribute with the others of its tag (counted before parsing), the
-//! parser's searches of its list of formatting in play (followed tag by
-//! tag), and the sanitiser's climb above each `selectedcontent` (counted
-//! in the finished tree). It feeds the HTML a little at a time and stops
-//! as soon as the cost passes a budget, so a heavy field costs the probe
-//! little more than the budget.
+//! sanitiser's, charging each step what it costs there. Some costs never
+//! reach the tree as steps, so the probe counts them itself: the tokenizer
+//! comparing each attribute with the others of its tag (counted before
+//! parsing); the parser's searches of what it holds (its open elements and
+//! its list of formatting in play) at each formatting tag, charged by
+//! what it holds, read from the parser itself; the tree comparing
+//! attributes merged into an element with those already there; and the
+//! sanitiser's climb above each `selectedcontent` (counted in the finished
+//! tree). It feeds the HTML a little at a time and stops as soon as either
+//! budget is passed, so a heavy field costs the probe little more than the
+//! budget.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use html5ever::tendril::StrTendril;
@@ -29,7 +30,7 @@ use html5ever::tokenizer::{
     BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use html5ever::tree_builder::{
-    ElementFlags, NodeOrText, QuirksMode, TreeBuilder, TreeBuilderOpts, TreeSink, create_element,
+    ElementFlags, NodeOrText, QuirksMode, Tracer, TreeBuilder, TreeBuilderOpts, TreeSink, create_element,
 };
 use html5ever::{Attribute, ExpandedName, LocalName, QualName, TokenizerResult, local_name, ns};
 
@@ -37,8 +38,8 @@ use html5ever::{Attribute, ExpandedName, LocalName, QualName, TokenizerResult, l
 /// in the sanitiser).
 const MAX_STEPS: u64 = 50_000_000;
 
-/// What the parser's search of its formatting list costs, in steps, for
-/// each formatting element in play: little for one of another name; for
+/// What the parser's search of what it holds costs, in steps, for each
+/// element: little for one of another name; before making formatting, for
 /// one of the same name it copies and sorts both tags' attributes.
 const OTHER_NAME_STEPS: usize = 1;
 const SAME_NAME_STEPS: usize = 16;
@@ -86,13 +87,6 @@ const FORMATTING: [LocalName; 14] = [
     local_name!("u"),
 ];
 
-/// What the parser reports when an end tag leaves its formatting element
-/// in play: one closes it, outside it, such as in a table.
-const NOT_IN_SCOPE: &str = "Formatting element not in scope";
-
-/// What the parser reports when it ignores a tag.
-const UNEXPECTED: &str = "Unexpected token";
-
 /// What the sanitiser would make of a field's HTML.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Verdict {
@@ -123,7 +117,7 @@ pub(crate) fn judge(html: &str) -> Verdict {
         initial_state: Some(builder.tokenizer_state_for_context_elem(false)),
         ..TokenizerOpts::default()
     };
-    let watch = Watch { builder, cost: Rc::clone(&cost), in_play: RefCell::default() };
+    let watch = Watch { builder, cost: Rc::clone(&cost), searches: Cell::new(0) };
     let tokenizer = Tokenizer::new(watch, opts);
     let input = BufferQueue::default();
     let mut rest = html;
@@ -163,8 +157,9 @@ enum Lex {
 
 const LEX_STATES: usize = 10;
 
-/// Where the tokenizer goes from `state` on byte `b`, as the HTML standard
-/// says (`None` once the tag ends), and whether `b` starts an attribute.
+/// Return where the tokenizer goes from `state` on byte `b`, as the HTML
+/// standard says (`None` once the tag ends), and whether `b` starts an
+/// attribute.
 fn lex(state: Lex, b: u8) -> (Option<Lex>, bool) {
     use Lex::{
         AfterAttribute, AfterQuoted, Attribute, BeforeAttribute, BeforeValue, DoubleQuoted, Name,
@@ -194,12 +189,14 @@ fn lex(state: Lex, b: u8) -> (Option<Lex>, bool) {
     (next, false)
 }
 
-/// The comparisons the tokenizer makes between each attribute's name and
-/// those before it in its tag. Which `<` start the tags the tokenizer sees
-/// depends on the tree (text in a `style` holds none) and on quotes before
-/// it, so a tag is lexed from every `<` before a letter: tags the tokenizer
-/// never sees only add to the count. Tags lexed alike from a byte on go on
-/// alike, so they are lexed as one group, keeping the count linear.
+/// Count, at most, the comparisons the tokenizer makes between each
+/// attribute's name and those before it in its tag. Which `<` start the
+/// tags the tokenizer sees depends on the tree (text in a `style` holds
+/// none) and on quotes before it, so a tag is lexed from every `<` before a
+/// letter. Tags lexed alike from a byte on go on alike, so they are lexed
+/// as one group, keeping the count linear. The tokenizer is inside one tag
+/// at a time, so each attribute is charged as in the group's tag with the
+/// most attributes, not in every tag of the group.
 fn attribute_checks(html: &[u8]) -> u64 {
     const STATES: [Lex; LEX_STATES] = [
         Lex::Name,
@@ -213,8 +210,8 @@ fn attribute_checks(html: &[u8]) -> u64 {
         Lex::AfterQuoted,
         Lex::SelfClosing,
     ];
-    // For each state: the tags in it, and their attributes so far, summed.
-    let (mut tags, mut attributes) = ([0u64; LEX_STATES], [0u64; LEX_STATES]);
+    // For each state: the tags in it, and the most attributes one has so far.
+    let (mut tags, mut most) = ([0u64; LEX_STATES], [0u64; LEX_STATES]);
     let mut checks = 0u64;
     for (i, &b) in html.iter().enumerate() {
         let opens = b.is_ascii_alphabetic()
@@ -225,190 +222,100 @@ fn attribute_checks(html: &[u8]) -> u64 {
         if tags == [0; LEX_STATES] {
             continue;
         }
-        let (mut next_tags, mut next_attributes) = ([0u64; LEX_STATES], [0u64; LEX_STATES]);
+        let (mut next_tags, mut next_most) = ([0u64; LEX_STATES], [0u64; LEX_STATES]);
         for (s, &state) in STATES.iter().enumerate() {
             if tags[s] == 0 {
                 continue;
             }
             let (next, starts) = lex(state, b);
             if starts {
-                // Each tag compares the new name with every one before it.
-                checks = checks.saturating_add(attributes[s]);
-                attributes[s] = attributes[s].saturating_add(tags[s]);
+                // The new name is compared with every one before it.
+                checks = checks.saturating_add(most[s]);
+                most[s] += 1;
             }
             if let Some(next) = next {
                 next_tags[next as usize] += tags[s];
-                next_attributes[next as usize] = next_attributes[next as usize].saturating_add(attributes[s]);
+                next_most[next as usize] = next_most[next as usize].max(most[s]);
             }
         }
-        (tags, attributes) = (next_tags, next_attributes);
+        (tags, most) = (next_tags, next_most);
     }
     checks
 }
 
-/// A formatting element in the parser's list of formatting in play.
-struct Formatting {
-    name: LocalName,
-    attributes: usize,
-    /// Its name and attributes in any order: the parser keeps at most
-    /// three alike.
-    key: u64,
-}
-
-impl Formatting {
-    fn of(tag: &Tag) -> Self {
-        let mut attributes: Vec<_> = tag.attrs.iter().map(|a| (&a.name.local, &a.value)).collect();
-        attributes.sort_unstable();
-        let mut hasher = DefaultHasher::new();
-        tag.name.hash(&mut hasher);
-        for (name, value) in attributes {
-            name.hash(&mut hasher);
-            value.as_bytes().hash(&mut hasher);
-        }
-        Self { name: tag.name.clone(), attributes: tag.attrs.len(), key: hasher.finish() }
-    }
-}
-
-/// The parser's list of formatting in play, as far as its tags show. A
-/// marker (an `object`, a table cell) hides what is before it from the
-/// parser's searches. Markers are added as the parser adds them, and
-/// cleared when an end tag clears them; one cleared some other way stays,
-/// so searches here stop at it or later. The searches are charged for
-/// every formatting element, past markers too, so neither error makes the
-/// charge smaller than the parser's work.
-#[derive(Default)]
-struct InPlay {
-    entries: Vec<Option<Formatting>>,
-    formatting: usize,
-}
-
-impl InPlay {
-    /// Where the parser's searches start: after the last marker.
-    fn searched_from(&self) -> usize {
-        self.entries.iter().rposition(Option::is_none).map_or(0, |i| i + 1)
-    }
-
-    /// The last formatting element named `name` the parser would find.
-    fn find(&self, name: &LocalName) -> Option<usize> {
-        let from = self.searched_from();
-        self.entries[from..]
-            .iter()
-            .rposition(|e| e.as_ref().is_some_and(|f| f.name == *name))
-            .map(|i| from + i)
-    }
-
-    fn remove(&mut self, at: usize) {
-        if self.entries.remove(at).is_some() {
-            self.formatting -= 1;
-        }
-    }
-
-    fn push(&mut self, entry: Option<Formatting>) {
-        self.formatting += usize::from(entry.is_some());
-        self.entries.push(entry);
-    }
-
-    /// Remove everything after the last marker, and the marker.
-    fn clear_to_marker(&mut self) {
-        if let Some(at) = self.entries.iter().rposition(Option::is_none) {
-            self.formatting -= self.entries[at..].iter().filter(|e| e.is_some()).count();
-            self.entries.truncate(at);
-        }
-    }
-}
-
-/// The elements whose making adds a marker, and whose end tags clear one.
-const MARKERS: [LocalName; 7] = [
-    local_name!("applet"),
-    local_name!("caption"),
-    local_name!("marquee"),
-    local_name!("object"),
-    local_name!("td"),
-    local_name!("template"),
-    local_name!("th"),
-];
-
-/// The parser's tree builder, with each tag seen on its way in. The parser
-/// searches its list of formatting in play, without asking the tree, before
-/// it makes formatting and at each formatting end tag; this keeps the same
-/// list, to charge the searches.
+/// The parser's tree builder, with each formatting tag seen on its way in.
+/// Before making formatting, and at each formatting end tag, the parser
+/// searches its open elements and its list of formatting in play without
+/// asking the tree, once more for each round of moving elements. The list's
+/// markers (an `object`, a table cell) never outnumber the open elements, so
+/// these searches are charged by the elements the parser holds, read from
+/// the parser itself: before an end tag, and after a start tag, by when the
+/// parser has reopened all the formatting it compares the new element with.
 struct Watch {
     builder: TreeBuilder<Handle, Tree>,
     cost: Rc<Cost>,
-    in_play: RefCell<InPlay>,
+    /// Searches charged so far, numbering each.
+    searches: Cell<u64>,
 }
 
 impl Watch {
-    /// Charge and follow what the parser does with its list for a
-    /// formatting start tag.
-    fn opening(&self, tag: &Tag) {
-        let mut in_play = self.in_play.borrow_mut();
-        let new = Formatting::of(tag);
-        // An `a` already in play is closed first, once found.
-        if new.name == local_name!("a") {
-            self.cost.step(in_play.formatting);
-            if let Some(at) = in_play.find(&new.name) {
-                in_play.remove(at);
-            }
-        }
-        let from = in_play.searched_from();
-        let (mut alike, mut first) = (0, None);
-        for (i, f) in in_play.entries.iter().enumerate().filter_map(|(i, e)| Some((i, e.as_ref()?))) {
-            if f.name == new.name {
-                self.cost.step(SAME_NAME_STEPS + ATTRIBUTE_STEPS * (new.attributes + f.attributes));
-                if i >= from && f.key == new.key {
-                    alike += 1;
-                    first.get_or_insert(i);
-                }
-            } else {
-                self.cost.step(OTHER_NAME_STEPS);
-            }
-        }
-        if let Some(first) = first.filter(|_| alike >= 3) {
-            in_play.remove(first);
-        }
-        in_play.push(Some(new));
-    }
-
-    /// Charge and follow what the parser does with its list for a
-    /// formatting end tag: it searches for the tag's name, once for each
-    /// round of moving elements (each makes a copy of formatting).
-    fn closing(&self, name: &LocalName, token: Token, line: u64) -> TokenSinkResult<Handle> {
+    /// Charge and pass on a formatting tag.
+    fn formatting(&self, tag: &Tag, token: Token, line: u64) -> TokenSinkResult<Handle> {
+        let start = tag.kind == TagKind::StartTag;
         let tree = &self.builder.sink;
         let made = tree.formatting_made.get();
-        tree.left_in_play.set(false);
-        let result = self.forward(token, line);
-        let copies = tree.formatting_made.get() - made;
-        let mut in_play = self.in_play.borrow_mut();
-        self.cost.step(in_play.formatting.saturating_mul(1 + copies));
-        // Copied, it stays in play as the copy; outside it, it stays as is.
-        if copies == 0
-            && !tree.left_in_play.get()
-            && let Some(at) = in_play.find(name)
-        {
-            in_play.remove(at);
-        }
+        let before = (!start).then(|| self.search(tag));
+        let result = self.builder.process_token(token, line);
+        // Every round of moving elements makes a copy of formatting; a
+        // start tag also makes its own element.
+        let copies = (tree.formatting_made.get() - made).saturating_sub(usize::from(start));
+        let steps = before.unwrap_or_else(|| self.search(tag));
+        self.cost.step(steps.saturating_mul(1 + copies));
         result
     }
 
-    /// Pass a token to the tree builder, following the markers it adds and
-    /// the ones a marker element's end tag clears.
-    fn forward(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
-        let tree = &self.builder.sink;
-        let clears =
-            matches!(&token, Token::TagToken(t) if t.kind == TagKind::EndTag && MARKERS.contains(&t.name));
-        let made = tree.markers_made.get();
-        tree.unexpected.set(false);
-        let result = self.builder.process_token(token, line);
-        let mut in_play = self.in_play.borrow_mut();
-        // An end tag the parser ignores reports itself.
-        if clears && !tree.unexpected.get() {
-            in_play.clear_to_marker();
-        }
-        for _ in made..tree.markers_made.get() {
-            in_play.push(None);
-        }
-        result
+    /// The cost of one search of what the parser holds for `tag`.
+    fn search(&self, tag: &Tag) -> usize {
+        self.searches.set(self.searches.get() + 1);
+        let search = Search {
+            name: &tag.name,
+            attributes: tag.attrs.len(),
+            compare: tag.kind == TagKind::StartTag,
+            number: self.searches.get(),
+            steps: Cell::new(0),
+        };
+        self.builder.trace_handles(&search);
+        search.steps.get()
+    }
+}
+
+/// The cost of one search of what the parser holds, for a tag named `name`
+/// with `attributes` attributes.
+struct Search<'a> {
+    name: &'a LocalName,
+    attributes: usize,
+    /// Whether formatting of the same name compares attributes, as before
+    /// making formatting.
+    compare: bool,
+    /// This search's number, marked on each element it meets. One met again
+    /// is both open and in the list, where its attributes are compared.
+    number: u64,
+    steps: Cell<usize>,
+}
+
+impl Tracer for Search<'_> {
+    type Handle = Handle;
+
+    fn trace_handle(&self, node: &Handle) {
+        let alike = self.compare && node.name.ns == ns!(html) && node.name.local == *self.name;
+        let again = node.met.replace(self.number) == self.number;
+        let compared = alike && again;
+        let steps = if compared {
+            SAME_NAME_STEPS + ATTRIBUTE_STEPS * (self.attributes + node.attributes)
+        } else {
+            OTHER_NAME_STEPS
+        };
+        self.steps.set(self.steps.get().saturating_add(steps));
     }
 }
 
@@ -422,15 +329,10 @@ impl TokenSink for Watch {
         }
         match &token {
             Token::TagToken(tag) if FORMATTING.contains(&tag.name) => {
-                if tag.kind == TagKind::StartTag {
-                    self.opening(tag);
-                    self.forward(token, line)
-                } else {
-                    let name = tag.name.clone();
-                    self.closing(&name, token, line)
-                }
+                let tag = tag.clone();
+                self.formatting(&tag, token, line)
             }
-            _ => self.forward(token, line),
+            _ => self.builder.process_token(token, line),
         }
     }
 
@@ -494,12 +396,16 @@ impl Cost {
     }
 }
 
-/// A node as the parser holds it: its place in `Tree::nodes`, and its name
-/// (empty for a node that isn't an element).
+/// A node as the parser holds it: its place in `Tree::nodes`, its name
+/// (empty for a node that isn't an element), and the attributes it was made
+/// with.
 struct Data {
     id: usize,
     name: QualName,
+    attributes: usize,
     integration_point: bool,
+    /// The last search of what the parser holds that met it.
+    met: Cell<u64>,
 }
 
 type Handle = Rc<Data>;
@@ -516,6 +422,8 @@ struct Node {
     /// A `selectedcontent`, which makes the sanitiser climb past every
     /// element above it.
     selected: bool,
+    /// The attributes it has, counting those merged in since it was made.
+    attributes: usize,
 }
 
 /// A tree shaped like the sanitiser's, which joins text the same way, so
@@ -525,27 +433,13 @@ struct Tree {
     cost: Rc<Cost>,
     /// Formatting elements made so far.
     formatting_made: Cell<usize>,
-    /// Elements made so far that add a marker to the formatting in play.
-    markers_made: Cell<usize>,
-    /// Whether the parser has reported a formatting end tag that leaves its
-    /// element in play.
-    left_in_play: Cell<bool>,
-    /// Whether the parser has reported a tag it ignores.
-    unexpected: Cell<bool>,
 }
 
 impl Tree {
     fn new(cost: Rc<Cost>) -> Self {
         // Node 0 is the document.
         let nodes = RefCell::new(vec![Node::default()]);
-        Self {
-            nodes,
-            cost,
-            formatting_made: Cell::new(0),
-            markers_made: Cell::new(0),
-            left_in_play: Cell::new(false),
-            unexpected: Cell::new(false),
-        }
+        Self { nodes, cost, formatting_made: Cell::new(0) }
     }
 
     /// Charge the sanitiser's climb from each `selectedcontent` past every
@@ -566,9 +460,10 @@ impl Tree {
 
     fn add(&self, name: QualName, node: Node, integration_point: bool) -> Handle {
         let mut nodes = self.nodes.borrow_mut();
+        let attributes = node.attributes;
         nodes.push(node);
         self.cost.step(NODE_STEPS);
-        Rc::new(Data { id: nodes.len() - 1, name, integration_point })
+        Rc::new(Data { id: nodes.len() - 1, name, attributes, integration_point, met: Cell::new(0) })
     }
 
     fn unnamed() -> QualName {
@@ -624,16 +519,16 @@ impl TreeSink for Tree {
 
     fn finish(self) {}
 
-    fn parse_error(&self, msg: Cow<'static, str>) {
-        if msg == NOT_IN_SCOPE {
-            self.left_in_play.set(true);
-        } else if msg == UNEXPECTED {
-            self.unexpected.set(true);
-        }
-    }
+    fn parse_error(&self, _msg: Cow<'static, str>) {}
 
     fn get_document(&self) -> Handle {
-        Rc::new(Data { id: 0, name: Self::unnamed(), integration_point: false })
+        Rc::new(Data {
+            id: 0,
+            name: Self::unnamed(),
+            attributes: 0,
+            integration_point: false,
+            met: Cell::new(0),
+        })
     }
 
     fn elem_name<'a>(&'a self, target: &'a Handle) -> ExpandedName<'a> {
@@ -646,12 +541,9 @@ impl TreeSink for Tree {
         if name.ns == ns!(html) && FORMATTING.contains(&name.local) {
             self.formatting_made.set(self.formatting_made.get() + 1);
         }
-        if name.ns == ns!(html) && MARKERS.contains(&name.local) {
-            self.markers_made.set(self.markers_made.get() + 1);
-        }
         let selected = name.ns == ns!(html) && name.local == local_name!("selectedcontent");
         let contents = flags.template.then(|| self.add(Self::unnamed(), Node::default(), false).id);
-        let node = Node { contents, selected, ..Node::default() };
+        let node = Node { contents, selected, attributes: attrs.len(), ..Node::default() };
         self.add(name, node, flags.mathml_annotation_xml_integration_point)
     }
 
@@ -688,7 +580,13 @@ impl TreeSink for Tree {
     fn get_template_contents(&self, target: &Handle) -> Handle {
         self.cost.step(1);
         let id = self.nodes.borrow()[target.id].contents.unwrap_or(target.id);
-        Rc::new(Data { id, name: Self::unnamed(), integration_point: false })
+        Rc::new(Data {
+            id,
+            name: Self::unnamed(),
+            attributes: 0,
+            integration_point: false,
+            met: Cell::new(0),
+        })
     }
 
     fn same_node(&self, x: &Handle, y: &Handle) -> bool {
@@ -704,7 +602,12 @@ impl TreeSink for Tree {
         }
     }
 
-    fn add_attrs_if_missing(&self, _target: &Handle, attrs: Vec<Attribute>) {
+    fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
+        // The sanitiser's tree gathers the names already there, every time.
+        let mut nodes = self.nodes.borrow_mut();
+        let node = &mut nodes[target.id];
+        self.cost.step(node.attributes);
+        node.attributes += attrs.len();
         self.cost.attributes(&attrs);
     }
 

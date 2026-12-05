@@ -124,18 +124,24 @@ fn finish<'a>(
     html
 }
 
-/// Escape a raw HTML node's markup, so it is written out as text.
+/// Write a raw HTML node's markup out as text. Inline, it becomes text,
+/// which is escaped once wherever it lands (an image's alt text too); a
+/// block, which can't be text, is escaped in place.
 fn show_as_text(node: &AstNode<'_>) {
     let mut data = node.data_mut();
-    let literal = match &mut data.value {
-        NodeValue::HtmlInline(html) => html,
-        NodeValue::HtmlBlock(block) => &mut block.literal,
-        _ => return,
-    };
-    let mut escaped = String::with_capacity(literal.len() + literal.len() / 4);
-    // Writing to a String can't fail.
-    let _ = escape_into(&mut escaped, literal);
-    *literal = escaped;
+    match &mut data.value {
+        NodeValue::HtmlInline(html) => {
+            let literal = std::mem::take(html);
+            data.value = NodeValue::Text(Cow::Owned(literal));
+        }
+        NodeValue::HtmlBlock(block) => {
+            let mut escaped = String::with_capacity(block.literal.len() + block.literal.len() / 4);
+            // Writing to a String can't fail.
+            let _ = escape_into(&mut escaped, &block.literal);
+            block.literal = escaped;
+        }
+        _ => {}
+    }
 }
 
 /// An autolink runs on to the next space, through any cloze marker in its

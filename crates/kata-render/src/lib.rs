@@ -105,7 +105,7 @@ impl CardRenderer<'_> {
     #[must_use]
     pub fn render_field(&self, markdown: &str, clozes: bool) -> Rendered {
         let Renderer { markdown: options, sanitiser } = self.renderer;
-        let to_html = |text: &str| {
+        let rendered = |text: &str| {
             let allowance = self.highlighter.checkpoint();
             let mut html = markdown::to_html(text, options, Raw::Html, &self.highlighter);
             match probe::judge(&html) {
@@ -115,14 +115,21 @@ impl CardRenderer<'_> {
                     self.highlighter.restore(allowance);
                     html = markdown::to_html(text, options, Raw::Text, &self.highlighter);
                     if probe::judge(&html) != Verdict::Light {
-                        return sanitise::plain(text);
+                        return Err(allowance);
                     }
                 }
                 // Text full of `&`: shown as text, it would be the same.
-                Verdict::SlowToWrite => return sanitise::plain(text),
+                Verdict::SlowToWrite => return Err(allowance),
             }
             let html = sanitiser.clean(&html);
-            if is_bloated(html.len(), text.len()) { sanitise::plain(text) } else { html }
+            if is_bloated(html.len(), text.len()) { Err(allowance) } else { Ok(html) }
+        };
+        // A field shown as plain text gives its highlighting back to the card.
+        let to_html = |text: &str| {
+            rendered(text).unwrap_or_else(|allowance| {
+                self.highlighter.restore(allowance);
+                sanitise::plain(text)
+            })
         };
         if !clozes {
             return Rendered { html: to_html(markdown), unhideable: BTreeSet::new() };

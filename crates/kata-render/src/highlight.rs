@@ -240,8 +240,8 @@ impl Highlighter {
         Self { allowance: AtomicUsize::new(HIGHLIGHT_ALLOWANCE) }
     }
 
-    /// The allowance left, to give back with `restore` when a render is
-    /// thrown away.
+    /// Return the allowance left, to give back with `restore` when a render
+    /// is thrown away.
     pub(crate) fn checkpoint(&self) -> usize {
         self.allowance.load(Ordering::Relaxed)
     }
