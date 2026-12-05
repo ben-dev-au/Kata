@@ -301,7 +301,8 @@ fn a_skipped_day_never_lets_a_device_behind_write_the_full_backup() {
     let behind = sync_b.sync(&mut b).unwrap();
     assert!(!behind.backed_up && behind.partial_backup, "{behind:?}");
     sim.step();
-    assert!(sync_a.sync(&mut a).unwrap().backed_up);
+    let full = sync_a.sync(&mut a).unwrap();
+    assert!(full.backed_up && !full.partial_backup, "{full:?}");
     let held = a.events_since(&VersionVector::default()).unwrap().len();
     assert_eq!(restores(&sim, &name(2)), held, "the day's backup misses events the folder held");
     let partial = name(2).replace(".jsonl", " partial.jsonl");

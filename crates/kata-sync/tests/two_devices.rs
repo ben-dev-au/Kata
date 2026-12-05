@@ -1775,13 +1775,18 @@ fn requests_held_up_by_downloads_go_last() {
 #[test]
 fn requests_are_made_a_bounded_number_a_round() {
     let sim = Sim::new(61, Faults::NONE);
-    let ranges: Vec<Range> =
-        (0..300).map(|_| Range { writer: DeviceId::random(), first: 1, last: 1 }).collect();
-    let id = uuid::Uuid::new_v4();
-    let junk = vec![b'x'; 1_000_000];
-    sim.put(&format::archive_path(id), &junk);
-    let cover = format::Cover { id, ranges, len: junk.len() as u64 };
-    sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+    // An archive that can't be read, claiming `n` events of fresh writers.
+    let junk_claiming = |n: usize| -> Vec<Range> {
+        let ranges: Vec<Range> =
+            (0..n).map(|_| Range { writer: DeviceId::random(), first: 1, last: 1 }).collect();
+        let id = uuid::Uuid::new_v4();
+        let junk = vec![b'x'; 1_000_000];
+        sim.put(&format::archive_path(id), &junk);
+        let cover = format::Cover { id, ranges: ranges.clone(), len: junk.len() as u64 };
+        sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+        ranges
+    };
+    junk_claiming(300);
     let mut d = Device::new(&sim);
     d.add(1);
     // The most requests written in one round, and those standing after.
@@ -1809,10 +1814,21 @@ fn requests_are_made_a_bounded_number_a_round() {
     // After a gap every request falls due to be asked again at once (found
     // by review: all written again in one round).
     let before = attempts();
+    assert_eq!(before.len(), 300, "a request's name couldn't be read");
+    // New wants arrive as every request falls due: they share the 64, and
+    // those asked again go first (found by review: never tested together).
+    let fresh = junk_claiming(100);
     sim.clock().advance(3 * 60 * 60 * 1000);
-    let (most, standing) = rounds(&mut d, 10);
+    let mut most = 0;
+    for _ in 0..12 {
+        most = most.max(rounds(&mut d, 1).0);
+        let now = attempts();
+        let still_due = before.iter().any(|(range, was)| now.get(range).is_none_or(|n| n <= was));
+        let new_asked = fresh.iter().any(|r| now.contains_key(&(r.writer, r.first)));
+        assert!(!(still_due && new_asked), "a new want went before one due to be asked again");
+    }
     assert!(most <= 64, "{most} requests asked again in one round");
-    assert_eq!(standing, 300, "a request was lost");
+    assert_eq!(requests(&sim).len(), 400, "a request was lost");
     // Every one, held back by the cap or not, is asked again in time.
     let after = attempts();
     let stuck = before.iter().filter(|(range, was)| after.get(range).is_none_or(|now| now <= was)).count();
