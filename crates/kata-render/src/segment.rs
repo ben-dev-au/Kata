@@ -396,7 +396,7 @@ fn hint_across(pieces: &[Piece<'_>], from: usize, to: usize, tail: &str, lead: &
     for piece in pieces.iter().take(to).skip(from + 1) {
         match piece {
             Piece::Text(t) => text.push_str(t),
-            Piece::Tag(tag) if is_maths(tag) || tag.contains(r#" id=""#) => return None,
+            Piece::Tag(tag) if is_maths(tag) || attribute(tag, r#" id=""#).is_some() => return None,
             Piece::Tag(tag) if tag.starts_with("</") => depth = depth.checked_sub(1)?,
             Piece::Tag(_) => depth += 1,
         }
@@ -408,10 +408,18 @@ fn hint_across(pieces: &[Piece<'_>], from: usize, to: usize, tail: &str, lead: &
 /// Whether `tag` opens a maths element (its class list holds `kata-math`).
 fn is_maths(tag: &str) -> bool {
     !tag.starts_with("</")
-        && tag
-            .split_once(r#" class=""#)
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .is_some_and(|(classes, _)| classes.split_ascii_whitespace().any(|c| c == math::CLASS))
+        && attribute(tag, r#" class=""#)
+            .is_some_and(|classes| classes.split_ascii_whitespace().any(|c| c == math::CLASS))
+}
+
+/// The value of the attribute `opening` (` name="`) in a serialised start
+/// tag. The serialiser lowercases names, double-quotes every value and
+/// escapes a `"` in one, so a match after an even number of quotes is a
+/// name, never text inside another attribute's value.
+fn attribute<'t>(tag: &'t str, opening: &str) -> Option<&'t str> {
+    let (at, _) =
+        tag.match_indices(opening).find(|(at, _)| tag[..*at].matches('"').count().is_multiple_of(2))?;
+    tag[at + opening.len()..].split_once('"').map(|(value, _)| value)
 }
 
 /// For each piece, the index of the piece that ends it: an element's closing

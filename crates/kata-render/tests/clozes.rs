@@ -679,13 +679,22 @@ fn tabs_in_a_card_stay() {
     assert!(html.contains(r#"href="https://a.com/b""#) && html.contains("x\t"), "{html}");
 }
 
+/// Measured by growth, not a fixed time: alone it took 3.2 s of a 5 s
+/// budget in a debug build, and failed beside other tests (found by
+/// review). Eight times the input takes about eight times as long when
+/// linear, and up to 64 times when quadratic; a quadratic part that
+/// doubles the time at 5,000 clozes came out at 19 times.
 #[test]
 fn many_addresses_ending_at_clozes_are_linear() {
-    let text = "{{c1::(https://a.com/x)}} ".repeat(20_000);
-    let start = Instant::now();
-    let html = render(&text);
-    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
-    assert!(!html.contains("x)\""), "an address kept its bracket");
+    let time = |n: usize| {
+        let text = "{{c1::(https://a.com/x)}} ".repeat(n);
+        let start = Instant::now();
+        let html = render(&text);
+        assert!(!html.contains("x)\""), "an address kept its bracket");
+        start.elapsed()
+    };
+    let (small, large) = (time(2_500), time(20_000));
+    assert!(large < small * 12, "2,500 took {small:?}, 20,000 took {large:?}");
 }
 
 /// Found by review round 4: cases where an address still ran into its cloze,
@@ -760,16 +769,40 @@ fn a_footnote_reference_keeps_a_hint_from_standing() {
     let html = render("a {{c1::b::x[^1] y}} c\n\n[^1]: note");
     assert_eq!(hint_of(&html), None, "{html}");
     assert!(html.contains(r##"<a href="#kata-fn-1" id="kata-fnref-1""##), "{html}");
+    for target in [r#"<a id="t">x</a>"#, r#"<sup id="t">x</sup>"#] {
+        let html = render(&format!("{{{{c1::a::{target} y}}}} [go](#t)"));
+        assert_eq!(hint_of(&html), None, "{target}: {html}");
+    }
 }
 
-/// Block HTML ends a paragraph, so it keeps a hint there from standing; in
-/// a tight list item, with no paragraph to end, it becomes its text.
+/// Only an `id` attribute counts, not the text ` id="` in another one's
+/// value; and maths is found by its class whatever comes before it (found
+/// by review).
+#[test]
+fn attributes_are_read_by_name() {
+    assert_eq!(hint_of(&render(r#"{{c1::a::[x](u "b id=") y}}"#)).as_deref(), Some("x y"));
+    let html = render(r#"{{c1::a::x <span lang="q class=" class="kata-math">m</span> y}}"#);
+    assert_eq!(hint_of(&html), None, "{html}");
+}
+
+/// Block HTML ends a paragraph, so it keeps a hint there from standing;
+/// where there is no paragraph (a tight list item, a heading, a table cell)
+/// it becomes its text. An element with no end tag never does.
 #[test]
 fn block_html_in_a_hint_stands_only_where_no_paragraph_ends() {
     for block in ["<div>x</div>", "<pre>x</pre>", "<table><tr><td>x</td></tr></table>"] {
         assert_eq!(hint_of(&render(&format!("{{{{c1::a::{block} y}}}}"))), None, "{block}");
     }
-    assert_eq!(hint_of(&render("- {{c1::a::x <pre>p</pre> y}}")).as_deref(), Some("x p y"));
+    for field in [
+        "- {{c1::a::x <pre>p</pre> y}}",
+        "# {{c1::a::x <div>p</div> y}}",
+        "| h |\n|---|\n| {{c1::a::x <div>p</div> y}} |",
+    ] {
+        assert_eq!(hint_of(&render(field)).as_deref(), Some("x p y"), "{field}");
+    }
+    for field in ["- {{c1::a::x <hr> y}}", "{{c1::a::x <input type=checkbox> y}}"] {
+        assert_eq!(hint_of(&render(field)), None, "{field}");
+    }
 }
 
 /// What the sanitiser unwraps shows as text in a hint as it does anywhere,
@@ -818,19 +851,13 @@ fn a_standing_hint_leaves_the_rest_of_the_field_alone() {
                 let with = render(&format!("{before}{{{{c1::ans::{hint}}}}}{after}{note}"));
                 let Some(value) = hint_of(&with) else { continue };
                 stood += 1;
-                let attr = format!(r#" data-hint="{}""#, value.replace('&', "&amp;").replace('"', "&quot;"));
-                let attr = if with.contains(&attr) {
-                    attr
-                } else {
-                    format!(
-                        r#" data-hint="{}""#,
-                        value
-                            .replace('&', "&amp;")
-                            .replace('"', "&quot;")
-                            .replace('<', "&lt;")
-                            .replace('>', "&gt;")
-                    )
-                };
+                let escaped = value
+                    .replace('&', "&amp;")
+                    .replace('\u{a0}', "&nbsp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                let attr = format!(r#" data-hint="{escaped}""#);
                 let without = render(&format!("{before}{{{{c1::ans}}}}{after}{note}"));
                 assert_eq!(with.replacen(&attr, "", 1), without, "{before:?} {hint:?} {after:?}");
             }
