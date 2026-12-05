@@ -28,6 +28,10 @@ pub struct Event {
 /// other devices are taken as they are.
 pub const MAX_FIELD_BYTES: usize = 256 * 1024;
 
+/// The most bytes one change made on this device may take as an event,
+/// fields repeated and escaped, well within the largest sync file (64 MB).
+pub const MAX_CHANGE_BYTES: usize = 16 * 1024 * 1024;
+
 /// What changed. Creating an entity is a `Set*` op carrying all its fields.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

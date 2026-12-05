@@ -90,7 +90,7 @@ Deleting a deck:
 | Deck | `name`, `collection` (or `null`) |
 | Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options) |
 
-A field made on a device holds at most 256 KB (`tags` and `choices` count whole), so every event fits a sync file; a bigger one is refused with `FieldTooLarge`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are taken as they are.
+A field made on a device holds at most 256 KB (`tags` and `choices` count whole), and one change at most 16 MB as an event, fields repeated and escaped, so every event fits a sync file; bigger ones are refused with `FieldTooLarge` or `ChangeTooLarge`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are taken as they are.
 
 Grades are `again`, `hard`, `good` and `easy`. Study modes are `flip`, `typed`, `multiple_choice`, `match` and `cram`.
 
@@ -122,7 +122,7 @@ The `rendered` table holds each card's fields as HTML, with the renderer version
 - A device on a newer app may hold newer HTML for the same card. That is expected.
 - A stored render from another renderer version is ignored on read (the card renders on the fly) and redone in idle batches.
 
-The database schema version is **3** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions (they are this device's alone: no events, never synced or exported).
+The database schema version is **3** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported).
 
 ## Deleting
 

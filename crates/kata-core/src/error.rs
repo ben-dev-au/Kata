@@ -22,6 +22,8 @@ pub enum CoreError {
     NewerSchema { found: u32, supported: u32 },
     #[error("a field can hold at most {limit} bytes")]
     FieldTooLarge { limit: usize },
+    #[error("a change can hold at most {limit} bytes")]
+    ChangeTooLarge { limit: usize },
 }
 
 /// Result type used throughout the core.

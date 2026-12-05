@@ -139,7 +139,8 @@ fn failed_command_writes_nothing() {
 fn odd_content_round_trips() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("", None).unwrap();
-    let long = "é".repeat(500_000);
+    // As long as a field may be, in two-byte letters.
+    let long = "é".repeat(kata_core::event::MAX_FIELD_BYTES / 2);
     let odd = "emoji 🙂, right to left: مرحبا, nul: \0 end".to_string();
     let card = lib
         .add_card(
@@ -292,4 +293,26 @@ fn a_field_over_the_limit_is_refused() {
         before + 1,
         "only the card at the limit"
     );
+}
+
+/// A change too big for any sync file is refused, though each field is
+/// within its limit (found by review: 70 copies of one field made a 73 MB
+/// event, and empty tags counted as nothing).
+#[test]
+fn a_change_over_the_limit_is_refused() {
+    use kata_core::event::{MAX_CHANGE_BYTES, MAX_FIELD_BYTES};
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let card = lib.add_card(deck, basic("Q", "A")).unwrap();
+    let copies = MAX_CHANGE_BYTES / MAX_FIELD_BYTES + 1;
+    let fields = vec![CardField::Front("x".repeat(MAX_FIELD_BYTES)); copies];
+    assert!(matches!(
+        lib.edit_card(card, fields),
+        Err(CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES })
+    ));
+    let empties = vec![String::new(); MAX_CHANGE_BYTES / 2];
+    assert!(matches!(
+        lib.edit_card(card, vec![CardField::Tags(empties)]),
+        Err(CoreError::ChangeTooLarge { .. })
+    ));
 }

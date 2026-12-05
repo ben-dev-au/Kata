@@ -100,7 +100,7 @@ The `kata-sync` crate keeps libraries in step through a folder the user picks (i
 6. Write today's backup if none exists, and remove backups past 30 days.
 7. Tidy and compact: remove requests whose askers have been gone over 30 days, archives watched a day without their covers, and second-named twins of archives that read back whole; then, past 256 segments or 8 small archives (none holding events a listed request asks for), pack the smallest into one archive, read it back, then remove them.
 
-A round holds the database's write lock only while applying one chunk, so study goes on during sync. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart.
+A round holds the database's write lock only while applying one chunk, so study goes on during sync. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart, except the rounds spent waiting on files, which the library keeps for each folder (`sync_counts`) so short sessions add up.
 
 `cargo run --release -p kata-sync --example sync_bench` times rounds on a folder on this disk with 35,000 cards and about 22,500 reviews (57,520 events), and exits 1 if a budget is missed. Measured on an Apple silicon Mac (5 Dec 2026):
 
