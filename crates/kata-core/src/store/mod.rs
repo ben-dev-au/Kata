@@ -320,19 +320,27 @@ impl Library {
         Ok(events)
     }
 
-    /// The events of `writer` numbered `first` to `last` that are stored, in
-    /// order. Gaps are skipped.
+    /// Return the events of `writer` numbered `first` to `last` that are
+    /// stored, in order and at most `limit` of them. Gaps are skipped.
     ///
     /// # Errors
     /// Database or decoding errors.
-    pub fn events_between(&self, writer: DeviceId, first: u64, last: u64) -> Result<Vec<Event>> {
+    pub fn events_between(
+        &self,
+        writer: DeviceId,
+        first: u64,
+        last: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
+            "SELECT body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq LIMIT ?4",
         )?;
         // Stored numbers fit an i64; anything past that is past them all.
         let bound = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        let rows =
-            stmt.query_map(params![writer.as_uuid(), bound(first), bound(last)], |r| r.get::<_, String>(0))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![writer.as_uuid(), bound(first), bound(last), limit], |r| {
+            r.get::<_, String>(0)
+        })?;
         rows.map(|body| Ok(serde_json::from_str(&body?)?)).collect()
     }
 

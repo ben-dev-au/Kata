@@ -358,7 +358,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
         let coverage = Coverage::of(survey.found.iter());
         if format == Format::Ready {
             self.push(library, &survey, &coverage, &mut report)?;
-            self.ask(me, &known, &wants, &survey.own, &coverage, &mut report)?;
+            self.ask(me, &known, &wants, &survey, &coverage, &mut report)?;
             self.answer(library, &survey, &mut report)?;
             // A backup that can't be made (a junk entry where `backups/`
             // goes, say) is skipped: it never stops sync.

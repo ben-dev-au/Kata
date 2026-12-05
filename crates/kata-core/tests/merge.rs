@@ -337,10 +337,14 @@ fn events_between_gives_one_writer_s_held_events_in_a_range() {
     let held: Vec<_> = events.iter().filter(|e| e.id.seq != 3).cloned().collect();
     b.apply_remote(&held).unwrap();
     let seqs = |first, last| -> Vec<u64> {
-        b.events_between(a.device(), first, last).unwrap().iter().map(|e| e.id.seq).collect()
+        b.events_between(a.device(), first, last, usize::MAX).unwrap().iter().map(|e| e.id.seq).collect()
     };
     assert_eq!(seqs(2, 5), [2, 4, 5]);
     assert_eq!(seqs(3, 3), Vec::<u64>::new());
     assert_eq!(seqs(6, u64::MAX), [6]);
-    assert_eq!(b.events_between(DeviceId::random(), 1, 10).unwrap(), []);
+    assert_eq!(b.events_between(DeviceId::random(), 1, 10, usize::MAX).unwrap(), []);
+    // At most `limit`, the first ones.
+    let first_two: Vec<u64> =
+        b.events_between(a.device(), 1, u64::MAX, 2).unwrap().iter().map(|e| e.id.seq).collect();
+    assert_eq!(first_two, [1, 2]);
 }
