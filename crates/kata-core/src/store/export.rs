@@ -17,8 +17,13 @@ use crate::event::Event;
 /// The export format this build reads and writes.
 pub const EXPORT_FORMAT: u32 = 1;
 
-/// Events applied per transaction while importing.
+/// The most events applied per transaction while importing.
 const IMPORT_CHUNK: usize = 10_000;
+
+/// The most bytes of event lines applied per transaction while importing,
+/// so a few large events (each line may be up to `MAX_LINE`) are never held
+/// all at once.
+const IMPORT_CHUNK_BYTES: usize = 32 * 1024 * 1024;
 
 /// The longest line an import reads, so a damaged file can't exhaust memory.
 const MAX_LINE: u64 = 64 * 1024 * 1024;
@@ -91,16 +96,19 @@ impl Library {
         }
         let header: Header = serde_json::from_str(&head).map_err(|_| bad("unreadable header"))?;
         let mut read = 0u64;
-        let mut chunk: Vec<Event> = Vec::with_capacity(IMPORT_CHUNK);
+        let mut chunk: Vec<Event> = Vec::new();
+        let mut bytes = 0;
         while let Some(text) = line(input)? {
             read += 1;
             if read > header.events {
                 return Err(bad("more events than the header says"));
             }
+            bytes += text.len();
             chunk.push(serde_json::from_str(&text).map_err(|_| bad("a line that isn't an event"))?);
-            if chunk.len() == IMPORT_CHUNK {
+            if chunk.len() == IMPORT_CHUNK || bytes >= IMPORT_CHUNK_BYTES {
                 self.apply_remote(&chunk)?;
                 chunk.clear();
+                bytes = 0;
             }
         }
         if read != header.events {
