@@ -79,11 +79,40 @@ fn separator_inside_inline_code_is_part_of_the_answer() {
     assert!(!html.contains("data-hint"), "{html}");
 }
 
+/// Formatting, code and links in a hint become their text, so the hint stays
+/// a hint (a hint is plain text, shown on its own).
 #[test]
-fn hint_followed_by_markup_stays_in_the_answer() {
-    let html = render("{{c1::a::b **c**}}");
-    let (inside, _) = cloze_text(&html, 1);
-    assert_eq!(inside, "a::b c");
+fn formatting_in_a_hint_becomes_its_text() {
+    for (text, hint) in [
+        ("{{c1::a::b **c**}}", "b c"),
+        ("{{c1::a::*hint*}}", "hint"),
+        ("{{c1::a::~~old~~ _new_}}", "old new"),
+        ("{{c1::a::**bold *and em***}}", "bold and em"),
+        ("{{c1::a::see `Vec<T>`}}", "see Vec&lt;T&gt;"),
+        ("{{c1::a::[docs](https://e.org) here}}", "docs here"),
+    ] {
+        let html = render(text);
+        assert!(html.contains(&format!(r#"data-hint="{hint}""#)), "{text}: {html}");
+        let (inside, _) = cloze_text(&html, 1);
+        assert_eq!(inside, "a", "{text}: {html}");
+    }
+}
+
+/// Formatting that runs past a hint's end is left as it is, and the `::`
+/// stays in the answer.
+#[test]
+fn formatting_past_a_hint_s_end_stays() {
+    let html = render("*{{c1::a::b* c}}");
+    assert!(!html.contains("data-hint"), "{html}");
+    let html = render("{{c1::a::*b}} c*");
+    assert!(!html.contains("data-hint"), "{html}");
+}
+
+/// Formatting after a hint's cloze is untouched.
+#[test]
+fn formatting_after_a_hint_is_untouched() {
+    let html = render("{{c1::a::b}} **c**");
+    assert!(html.contains(r#"data-hint="b""#) && html.contains("<strong>c</strong>"), "{html}");
 }
 
 #[test]

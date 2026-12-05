@@ -41,7 +41,7 @@ Each run of answer text sits in its own span:
 - A new opener abandons an earlier unclosed one. An unclosed cloze stays as text.
 - Numbers run from 1 to 65535.
 - The hint starts at the last `::`, in prose only. In code and maths, `::` is part of the answer.
-- A hint is plain text. If Markdown formats any of it (`{{c1::answer::*hint*}}`), it isn't taken as a hint: the `::` and the text stay in the answer. Addresses in a hint are not linked, so they don't break it.
+- A hint is plain text. Formatting, code and links in it become their text (`{{c1::answer::*hint*}}` has the hint `hint`), and addresses in it are not linked. Formatting that runs past the hint's end (`*{{c1::a::b* c}}`) stays, and then the `::` and the text stay in the answer.
 
 **Clozes that can't be hidden.** A cloze inside an image's alt text, a link address, a comment or a `<style>` block can't become a span. Its prompt still exists, because prompts come from the text alone and never change with the renderer. `Rendered::unhideable` lists these numbers, and `CardDetail::unhideable_clozes` carries them to the editor, which warns.
 

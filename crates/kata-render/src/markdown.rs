@@ -107,7 +107,7 @@ fn finish<'a>(
     math::mark(root);
     link_www_after_markers(arena, root, options, source);
     end_autolinks_at_markers(arena, root);
-    unlink_hints(root);
+    flatten_hints(root);
     clean_addresses(root);
     for node in written {
         show_as_text(node);
@@ -269,33 +269,65 @@ fn is_bare_address(url: &str, shown: &str) -> bool {
     url == shown || ["http://", "mailto:"].iter().any(|p| url.strip_prefix(p) == Some(shown))
 }
 
-/// A hint is plain text, so a bare address in one (`{{c1::a::see
-/// www.b.org}}`) stays text instead of breaking the hint. The hint runs from
-/// its marker to the next cloze marker, across line breaks, within a block.
-fn unlink_hints<'a>(root: &'a AstNode<'a>) {
+/// A hint is plain text, so formatting, code and links in one become their
+/// text (`{{c1::a::*hint*}}`, `{{c1::a::see www.b.org}}`) instead of
+/// breaking the hint. The hint runs from its marker to the next cloze
+/// marker, across line breaks, within a block. Formatting holding a marker
+/// runs past the hint's end, so it stays, and so does the `::`.
+fn flatten_hints<'a>(root: &'a AstNode<'a>) {
     let mut in_hint = false;
-    let mut unlink = Vec::new();
+    let mut flatten: Vec<&'a AstNode<'a>> = Vec::new();
     for node in root.descendants() {
         let value = &node.data().value;
         if value.block() {
             in_hint = false;
+            continue;
+        }
+        let inside = |outer: &&'a AstNode<'a>| node.ancestors().any(|a| a.same_node(outer));
+        if in_hint
+            && is_formatting(value)
+            && !flatten.last().is_some_and(inside)
+            && node
+                .descendants()
+                .all(|n| inline_text(&n.data().value).is_none_or(|t| cloze::next_marker(t).is_none()))
+        {
+            flatten.push(node);
         } else if let Some(t) = inline_text(value) {
+            // Markers in formatting left as it is still end the hint.
             let mut rest = t;
             while let Some((_, marker, after)) = cloze::next_marker(rest) {
                 in_hint = matches!(marker, cloze::Marker::Hint);
                 rest = after;
             }
-        } else if in_hint && autolink(node).is_some_and(|(url, shown)| is_bare_address(&url, &shown)) {
-            unlink.push(node);
         }
     }
-    for link in unlink {
-        let Some((_, shown)) = autolink(link) else { continue };
-        if let Some(child) = link.first_child() {
+    for node in flatten {
+        let text: String =
+            node.descendants().filter_map(|n| inline_text(&n.data().value).map(str::to_owned)).collect();
+        while let Some(child) = node.first_child() {
             child.detach();
         }
-        link.data_mut().value = NodeValue::Text(Cow::Owned(shown));
+        node.data_mut().value = NodeValue::Text(Cow::Owned(text));
     }
+}
+
+/// Whether an inline node formats its text, or is code or a link: what a
+/// hint, being plain text, can't hold.
+fn is_formatting(value: &NodeValue) -> bool {
+    matches!(
+        value,
+        NodeValue::Emph(_)
+            | NodeValue::Strong(_)
+            | NodeValue::Strikethrough(_)
+            | NodeValue::Insert
+            | NodeValue::Underline
+            | NodeValue::Highlight
+            | NodeValue::Superscript
+            | NodeValue::Subscript
+            | NodeValue::SpoileredText
+            | NodeValue::Code(_)
+            | NodeValue::Link(_)
+    )
 }
 
 /// The text an inline node holds that cloze markers can sit in: text, code,
