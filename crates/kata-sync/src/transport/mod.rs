@@ -148,7 +148,10 @@ struct Memory {
 
 impl Memory {
     /// Memory as the library's counts for the folder at `place` leave it,
-    /// from an earlier session.
+    /// from an earlier session. Every other count (another folder's, or of a
+    /// kind no longer kept) counts as saved, so the first save drops it: a
+    /// library syncs through one folder, and a folder left behind would
+    /// keep its counts for ever.
     fn from_counts(all: &HashMap<String, u32>, place: &str) -> Self {
         let mut memory = Self::default();
         let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
@@ -157,8 +160,6 @@ impl Memory {
                 memory.strikes.insert(path.to_owned(), count);
             } else if let Some(id) = k.strip_prefix(&wait).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                 memory.waits.insert(id, count);
-            } else {
-                continue;
             }
             memory.saved.insert(k.clone(), count);
         }

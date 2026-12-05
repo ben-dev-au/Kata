@@ -406,7 +406,8 @@ impl Library {
             }
             hlc.observe(event.hlc, now);
             apply_event(&tx, &self.scheduler, event)?;
-            insert_event(&tx, event)?;
+            // Other devices' events are taken as they are.
+            insert_event(&tx, event, None)?;
             report.applied += 1;
             applied.push(event);
         }
@@ -492,9 +493,6 @@ impl Library {
             if op.largest_field() > MAX_FIELD_BYTES {
                 return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
             }
-            if serde_json::to_vec(op)?.len() > MAX_CHANGE_BYTES {
-                return Err(CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES });
-            }
         }
         let now = self.wall.now_ms();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -508,7 +506,7 @@ impl Library {
             };
             let event = Event { id: EventId { device: self.device, seq }, hlc: reading, op };
             apply_event(&tx, &self.scheduler, &event)?;
-            insert_event(&tx, &event)?;
+            insert_event(&tx, &event, Some(MAX_CHANGE_BYTES))?;
             seq += 1;
             events.push(event);
         }
@@ -604,14 +602,13 @@ fn save_hlc(conn: &Connection, hlc: &HlcClock) -> Result<()> {
     Ok(())
 }
 
-fn insert_event(conn: &Connection, event: &Event) -> Result<()> {
-    conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?.execute(
-        params![
-            event.id.device.as_uuid(),
-            seq_value(event.id.seq)?,
-            hlc_key(&event.hlc),
-            serde_json::to_string(event)?,
-        ],
-    )?;
+/// Store `event`, refusing one whose body is over `limit` bytes.
+fn insert_event(conn: &Connection, event: &Event, limit: Option<usize>) -> Result<()> {
+    let body = serde_json::to_string(event)?;
+    if let Some(limit) = limit.filter(|&limit| body.len() > limit) {
+        return Err(CoreError::ChangeTooLarge { limit });
+    }
+    conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?
+        .execute(params![event.id.device.as_uuid(), seq_value(event.id.seq)?, hlc_key(&event.hlc), body])?;
     Ok(())
 }

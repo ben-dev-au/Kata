@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 /// How old a temporary file must be before it counts as left by a crash.
@@ -111,13 +111,15 @@ pub struct LocalFolder {
     root: PathBuf,
     /// Folders already cleared of stale temporary files.
     cleared: Mutex<HashSet<PathBuf>>,
+    /// The root as the system names it, once it could be resolved.
+    place: OnceLock<String>,
 }
 
 impl LocalFolder {
     /// The folder whose `Kata` root is `root`.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
-        Self { root, cleared: Mutex::new(HashSet::new()) }
+        Self { root, cleared: Mutex::new(HashSet::new()), place: OnceLock::new() }
     }
 
     /// `path` under the root, refusing a path through a link.
@@ -308,8 +310,17 @@ impl Folder for LocalFolder {
         Ok(())
     }
 
+    /// The root with links, `.` and `..` resolved and no trailing slash, so
+    /// one folder named two ways is one place; as given, if it can't be
+    /// resolved yet.
     fn place(&self) -> String {
-        self.root.to_string_lossy().into_owned()
+        if let Some(place) = self.place.get() {
+            return place.clone();
+        }
+        match fs::canonicalize(&self.root) {
+            Ok(resolved) => self.place.get_or_init(|| resolved.to_string_lossy().into_owned()).clone(),
+            Err(_) => self.root.to_string_lossy().into_owned(),
+        }
     }
 
     fn remove_dir(&self, dir: &str) -> io::Result<()> {

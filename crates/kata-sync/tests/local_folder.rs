@@ -185,12 +185,10 @@ fn removing_a_folder_never_follows_a_link() {
     assert!(target.exists(), "the folder the link points at stays");
 }
 
-/// A request folder watched empty for a day is removed, so gone devices'
-/// folders don't slow every round down (1,000 of them took a quiet round
-/// from about 2 ms to 61 ms). Not sooner: across a cloud provider, removing
-/// a folder may meet a request another device has just written there.
-#[test]
-fn request_folders_watched_empty_a_day_are_removed() {
+/// Run hourly rounds over a folder holding one empty request folder and
+/// one with a file that isn't Kata's, with gaps of `gaps` hours between
+/// rounds; return whether the empty folder still stands after each.
+fn empty_folder_after(gaps: &[i64]) -> Vec<bool> {
     use kata_core::clock::ManualClock;
     use kata_core::store::Library;
     use kata_sync::{FolderTransport, Transport};
@@ -199,19 +197,47 @@ fn request_folders_watched_empty_a_day_are_removed() {
     const HOUR: i64 = 60 * 60 * 1000;
     let clock = ManualClock::new(T0);
     let (dir, folder) = folder();
-    let gone = uuid::Uuid::new_v4();
-    let busy = uuid::Uuid::new_v4();
-    std::fs::create_dir_all(dir.path().join(format!("wanted/{gone}"))).unwrap();
-    std::fs::create_dir_all(dir.path().join(format!("wanted/{busy}"))).unwrap();
-    std::fs::write(dir.path().join(format!("wanted/{busy}/notes.txt")), b"not Kata's").unwrap();
+    let empty = dir.path().join(format!("wanted/{}", uuid::Uuid::new_v4()));
+    let busy = dir.path().join(format!("wanted/{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::create_dir_all(&busy).unwrap();
+    std::fs::write(busy.join("notes.txt"), b"not Kata's").unwrap();
     let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
     let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
-    sync.sync(&mut lib).unwrap();
-    assert!(dir.path().join(format!("wanted/{gone}")).exists(), "removed at once");
-    for _ in 0..25 {
-        clock.advance(HOUR);
+    let mut stands = Vec::new();
+    for gap in std::iter::once(&0).chain(gaps) {
+        clock.advance(gap * HOUR);
         sync.sync(&mut lib).unwrap();
+        stands.push(empty.exists());
+        assert!(busy.join("notes.txt").exists());
     }
-    assert!(!dir.path().join(format!("wanted/{gone}")).exists(), "the empty folder stays");
-    assert!(dir.path().join(format!("wanted/{busy}/notes.txt")).exists());
+    stands
+}
+
+/// A request folder seen empty for a day is removed, so gone devices'
+/// folders don't slow every round down (1,000 of them took a quiet round
+/// from about 2 ms to 61 ms). Not sooner: across a cloud provider, removing
+/// a folder may meet a request another device has just written there.
+#[test]
+fn request_folders_seen_empty_a_day_are_removed() {
+    let stands = empty_folder_after(&[1; 25]);
+    assert!(stands[..25].iter().all(|&s| s), "removed within the day");
+    assert!(!stands[25], "kept past the day");
+}
+
+/// Sleep between rounds doesn't restart the day for an empty folder: a lost
+/// request is only asked again, so phones that never sync a day straight
+/// still clear them (found by review).
+#[test]
+fn a_gap_doesnt_restart_an_empty_folders_day() {
+    assert_eq!(empty_folder_after(&[12, 13]), [true, true, false]);
+}
+
+#[test]
+fn removing_a_file_removes_its_placeholder() {
+    let (dir, folder) = folder();
+    std::fs::create_dir_all(dir.path().join("archive")).unwrap();
+    std::fs::write(dir.path().join("archive/.a.cover.json.icloud"), b"plist").unwrap();
+    folder.remove("archive/a.cover.json").unwrap();
+    assert_eq!(folder.list("archive").unwrap(), []);
 }
