@@ -458,7 +458,7 @@ impl<F: Folder> FolderTransport<F> {
         let mut runs = Runs::default();
         // As stored: events are sent on without decoding them.
         for event in library.stored_since(&coverage.unbroken())? {
-            if !coverage.covers(event.id.device, event.id.seq) {
+            if !coverage.covers(event.id().device, event.id().seq) {
                 runs.push(event);
             }
         }
@@ -474,7 +474,7 @@ impl<F: Folder> FolderTransport<F> {
     /// events as an archive instead, under a fresh name.
     fn publish(&mut self, run: &[StoredEvent], report: &mut SyncReport) -> Result<(), SyncError> {
         let (Some(first), Some(last)) = (run.first(), run.last()) else { return Ok(()) };
-        let range = Range { writer: first.id.device, first: first.id.seq, last: last.id.seq };
+        let range = Range { writer: first.id().device, first: first.id().seq, last: last.id().seq };
         let bytes = format::encode_segment_stored(&range, run);
         let len = bytes.len() as u64;
         if len > MAX_FILE {
@@ -705,12 +705,11 @@ struct Runs {
 
 impl Runs {
     fn push(&mut self, event: StoredEvent) {
-        let line = event.body.len() + 1;
-        let follows = self
-            .runs
-            .last()
-            .and_then(|run| run.last())
-            .is_some_and(|last| last.id.device == event.id.device && last.id.seq + 1 == event.id.seq);
+        let line = event.body().len() + 1;
+        let follows =
+            self.runs.last().and_then(|run| run.last()).is_some_and(|last| {
+                last.id().device == event.id().device && last.id().seq + 1 == event.id().seq
+            });
         match self.runs.last_mut() {
             Some(run) if follows && self.size + line <= SEGMENT_BYTES => run.push(event),
             _ => {

@@ -21,6 +21,7 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+peak_alloc = "=0.3.0"
 proptest.workspace = true
 tempfile.workspace = true
 

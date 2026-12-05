@@ -512,9 +512,9 @@ pub fn encode_segment_stored(range: &Range, events: &[StoredEvent]) -> Vec<u8> {
 /// The lines of events as stored: their JSON, each with a newline, the
 /// same bytes `to_line` writes for the decoded event.
 fn stored_lines(events: &[StoredEvent]) -> Vec<u8> {
-    let mut lines = Vec::with_capacity(events.iter().map(|e| e.body.len() + 1).sum());
+    let mut lines = Vec::with_capacity(events.iter().map(|e| e.body().len() + 1).sum());
     for event in events {
-        lines.extend_from_slice(event.body.as_bytes());
+        lines.extend_from_slice(event.body().as_bytes());
         lines.push(b'\n');
     }
     lines

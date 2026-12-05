@@ -686,9 +686,10 @@ fn save_hlc(conn: &Connection, hlc: &HlcClock) -> Result<()> {
 /// An event as stored: its id, and its JSON undecoded.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StoredEvent {
-    pub id: EventId,
-    /// The event's JSON, one line, as `serde_json` writes it.
-    pub body: String,
+    id: EventId,
+    /// The event's JSON, one line, as `serde_json` writes it. Private, so
+    /// only the library makes one, and the text is always its stored line.
+    body: String,
 }
 
 impl StoredEvent {
@@ -696,6 +697,17 @@ impl StoredEvent {
         let seq = u64::try_from(seq)
             .map_err(|_| CoreError::InvalidInput(format!("stored sequence number {seq}")))?;
         Ok(Self { id: EventId { device, seq }, body })
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> EventId {
+        self.id
+    }
+
+    /// The event's JSON, one line with no newline, as stored.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.body
     }
 
     /// The event itself.
