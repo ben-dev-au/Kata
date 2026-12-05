@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use kata_core::clock::ManualClock;
 use kata_sync::folder::{Folder, Listed, valid_path};
 
 /// How badly the folder behaves. Chances are per file per delivery.
@@ -56,6 +57,8 @@ struct Delivery {
 struct State {
     rng: u64,
     step: u64,
+    /// Every device's wall clock: a step is a minute.
+    clock: ManualClock,
     faults: Faults,
     /// What the provider's servers hold.
     cloud: BTreeMap<String, Arc<Vec<u8>>>,
@@ -158,6 +161,10 @@ pub fn conflict_name(path: &str) -> String {
 }
 
 /// The shared folder. Clone it freely; every clone is the same folder.
+/// The wall clock's time at the start, and how far a step moves it.
+pub const START_MS: i64 = 1_764_800_000_000;
+pub const STEP_MS: i64 = 60_000;
+
 #[derive(Clone)]
 pub struct Sim(Arc<Mutex<State>>);
 
@@ -166,6 +173,7 @@ impl Sim {
         Self(Arc::new(Mutex::new(State {
             rng: seed,
             step: 0,
+            clock: ManualClock::new(START_MS),
             faults,
             cloud: BTreeMap::new(),
             devices: Vec::new(),
@@ -194,10 +202,16 @@ impl Sim {
         SimFolder { sim: self.clone(), device: s.devices.len() - 1 }
     }
 
+    /// The wall clock every device shares.
+    pub fn clock(&self) -> ManualClock {
+        self.state().clock.clone()
+    }
+
     /// Move time on one step, delivering what is due.
     pub fn step(&self) {
         let mut s = self.state();
         s.step += 1;
+        s.clock.advance(STEP_MS);
         let now = s.step;
         let (due, later): (Vec<_>, Vec<_>) =
             std::mem::take(&mut s.pending).into_iter().partition(|d| d.at <= now);

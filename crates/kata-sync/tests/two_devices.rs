@@ -14,7 +14,7 @@ use kata_core::version_vector::VersionVector;
 use kata_sync::folder::Folder;
 use kata_sync::format::{self, Range};
 use kata_sync::{FolderTransport, SyncError, SyncReport, Transport};
-use sim::{Faults, Sim, SimFolder, conflict_name};
+use sim::{Faults, START_MS, Sim, SimFolder, conflict_name};
 
 const T0: i64 = 1_764_800_000_000;
 
@@ -27,12 +27,21 @@ impl Device {
     fn new(sim: &Sim) -> Self {
         Self {
             lib: Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap(),
-            sync: FolderTransport::new(sim.device(), Box::new(ManualClock::new(T0))),
+            sync: FolderTransport::new(sim.device(), Box::new(sim.clock())),
         }
     }
 
     fn round(&mut self) -> SyncReport {
         self.sync.sync(&mut self.lib).unwrap()
+    }
+
+    /// Quit and start again: a new transport, remembering nothing.
+    fn restart(&mut self, sim: &Sim) {
+        self.sync = FolderTransport::new(sim.device(), Box::new(sim.clock()));
+    }
+
+    fn count(&self) -> usize {
+        self.lib.events_since(&VersionVector::default()).unwrap().len()
     }
 
     fn add(&mut self, n: usize) -> Vec<kata_core::ids::CardId> {
@@ -157,8 +166,7 @@ fn a_new_empty_folder_receives_everything() {
     settle(&old, &mut [&mut a, &mut b]);
     // The user picks a new folder; one device moves to it first.
     let new = Sim::new(6, Faults::NONE);
-    let mut moved =
-        Device { lib: a.lib, sync: FolderTransport::new(new.device(), Box::new(ManualClock::new(T0))) };
+    let mut moved = Device { lib: a.lib, sync: FolderTransport::new(new.device(), Box::new(new.clock())) };
     let mut c = Device::new(&new);
     settle(&new, &mut [&mut moved, &mut c]);
     same(&moved, &b);
@@ -542,7 +550,7 @@ fn a_dead_request_costs_one_answer_at_most() {
     drop(d);
     let mut counts = vec![];
     for _ in 0..5 {
-        a.sync = FolderTransport::new(sim.device(), Box::new(ManualClock::new(T0)));
+        a.sync = FolderTransport::new(sim.device(), Box::new(sim.clock()));
         for _ in 0..3 {
             a.round();
             sim.step();
@@ -607,31 +615,6 @@ fn an_unusable_answer_is_asked_for_again() {
     }
     assert!(spoiled);
     same(&a, &d);
-}
-
-/// Requests for one writer's events up to any end share one answer: junk
-/// requests can't make a device publish its history again and again
-/// (found by review: 40 archives in one round).
-#[test]
-fn junk_requests_share_one_answer() {
-    let sim = Sim::new(33, Faults::NONE);
-    let mut a = Device::new(&sim);
-    a.add(50);
-    a.round();
-    sim.step();
-    let me = a.lib.device();
-    for i in 0..40 {
-        sim.put(
-            &format!("wanted/{}/{me}-1-{}-0.json", uuid::Uuid::new_v4(), 9_000_000_000_000_000_000u64 - i),
-            b"x",
-        );
-    }
-    sim.step();
-    for _ in 0..5 {
-        a.round();
-        sim.step();
-    }
-    assert_eq!(covers(&sim), 1);
 }
 
 /// A holder missing earlier events still answers with those it holds
@@ -778,9 +761,336 @@ fn many_requests_are_answered_a_few_a_round() {
     sim.step();
     let me = a.lib.device();
     for first in 1..=40 {
-        sim.put(&format!("wanted/{}/{me}-{first}-100-0.json", uuid::Uuid::new_v4()), b"x");
+        sim.put(&format!("wanted/{}/{me}-{first}-100-0-{START_MS}.json", uuid::Uuid::new_v4()), b"x");
     }
     sim.step();
     a.round();
     assert!(covers(&sim) <= 4, "{} answers in one round", covers(&sim));
+}
+
+/// A holder whose sessions are short still answers in time: waits are
+/// measured on the clock, not in rounds of one session (found by review:
+/// it never answered).
+#[test]
+fn a_holder_with_short_sessions_still_answers() {
+    let sim = Sim::new(40, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(3);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    // The writer is gone.
+    drop(a);
+    let mut d = Device::new(&sim);
+    for round in 0..200 {
+        if round % 5 == 0 {
+            b.restart(&sim);
+        }
+        b.round();
+        d.round();
+        sim.step();
+    }
+    assert_eq!(d.count(), b.count());
+}
+
+/// An asker whose sessions are short still asks again (found by review: it
+/// never did).
+#[test]
+fn an_asker_with_short_sessions_asks_again() {
+    let sim = Sim::new(41, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    let mut d = Device::new(&sim);
+    let mut spoilt = false;
+    for round in 0..400 {
+        if round % 10 == 9 {
+            d.restart(&sim);
+        }
+        a.round();
+        d.round();
+        sim.step();
+        if !spoilt
+            && let Some(answer) = sim
+                .paths()
+                .into_iter()
+                .find(|p| p.starts_with("archive/") && !p.ends_with(".cover.json") && d.sync.folder().has(p))
+        {
+            spoil(&sim, &a, &answer);
+            spoilt = true;
+        }
+    }
+    assert!(spoilt);
+    assert_eq!(d.count(), a.count());
+}
+
+/// Requests nobody here can answer cost little each round (found by
+/// review: over half a second a round with 500 of them).
+#[test]
+fn requests_nobody_can_answer_cost_little() {
+    let sim = Sim::new(42, Faults::NONE);
+    let mut b = Device::new(&sim);
+    for _ in 0..20 {
+        b.add(1000);
+    }
+    let mut quiet = std::time::Duration::ZERO;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        b.round();
+        quiet = start.elapsed();
+        sim.step();
+    }
+    for _ in 0..500 {
+        let writer = uuid::Uuid::new_v4();
+        sim.put(&format!("wanted/{}/{writer}-1-5-0-{START_MS}.json", uuid::Uuid::new_v4()), b"x");
+    }
+    sim.step();
+    for round in 0..30 {
+        let start = std::time::Instant::now();
+        b.round();
+        let took = start.elapsed();
+        assert!(
+            took < quiet * 10 + std::time::Duration::from_millis(50),
+            "round {round}: {took:?}, quiet {quiet:?}"
+        );
+        sim.step();
+    }
+}
+
+/// A second asker whose copy of an earlier answer is damaged gets its own
+/// answer soon (found by review: it waited for its next attempt).
+#[test]
+fn each_asker_gets_its_own_answer() {
+    let sim = Sim::new(43, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    let mut first = Device::new(&sim);
+    for _ in 0..10 {
+        a.round();
+        first.round();
+        sim.step();
+    }
+    assert_eq!(first.count(), a.count());
+    let answer =
+        sim.paths().into_iter().find(|p| p.starts_with("archive/") && !p.ends_with(".cover.json")).unwrap();
+    spoil(&sim, &a, &answer);
+    let mut second = Device::new(&sim);
+    for _ in 0..20 {
+        a.round();
+        second.round();
+        sim.step();
+    }
+    assert_eq!(second.count(), a.count());
+}
+
+/// A holder with gaps writes no more archives in a round than the cap
+/// (found by review: one for each run, 40 in a round).
+#[test]
+fn answers_with_many_runs_keep_to_the_cap() {
+    let sim = Sim::new(44, Faults::NONE);
+    let mut a = Device::new(&sim);
+    for _ in 0..40 {
+        a.add(1);
+    }
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let mut b = Device::new(&sim);
+    let odd: Vec<_> = events.iter().filter(|e| e.id.seq % 2 == 1).cloned().collect();
+    b.lib.apply_remote(&odd).unwrap();
+    let writer = a.lib.device();
+    sim.put(&format!("wanted/{}/{writer}-1-{}-0-{START_MS}.json", uuid::Uuid::new_v4(), events.len()), b"x");
+    sim.step();
+    let mut total = 0;
+    for _ in 0..40 {
+        let before = covers(&sim);
+        b.round();
+        sim.step();
+        let written = covers(&sim) - before;
+        assert!(written <= 4, "{written} archives in one round");
+        total += written;
+    }
+    assert_eq!(total, odd.len(), "every run answered in the end");
+}
+
+/// A holder missing the first events asked for sends the later ones it
+/// holds once, not again at every attempt (found by review: eight copies).
+#[test]
+fn a_holder_with_a_gap_sends_its_later_events_once() {
+    let sim = Sim::new(45, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(10);
+    a.round();
+    sim.step();
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let mut b = Device::new(&sim);
+    let later: Vec<_> = events.iter().filter(|e| e.id.seq >= 4).cloned().collect();
+    b.lib.apply_remote(&later).unwrap();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    drop(a);
+    let mut d = Device::new(&sim);
+    for _ in 0..400 {
+        b.round();
+        d.round();
+        sim.step();
+    }
+    assert!(covers(&sim) <= 2, "{} archives", covers(&sim));
+}
+
+/// A request whose cause is gone (junk claiming events, since removed) is
+/// removed too (found by review: it stood for good).
+#[test]
+fn a_request_whose_cause_is_gone_is_removed() {
+    let sim = Sim::new(46, Faults::NONE);
+    let mut d = Device::new(&sim);
+    d.add(1);
+    d.round();
+    let junk = format!("log/{}/1000-2000-{}.jsonl", uuid::Uuid::new_v4(), 1001 * 40);
+    sim.put(&junk, &vec![b'x'; 1001 * 40]);
+    sim.step();
+    for _ in 0..30 {
+        d.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim).len(), 1, "a request for the junk");
+    d.sync.folder().remove(&junk).unwrap();
+    let mut last = SyncReport::default();
+    for _ in 0..30 {
+        last = d.round();
+        sim.step();
+    }
+    assert_eq!(last.asking, 0);
+    assert_eq!(requests(&sim), Vec::<String>::new());
+}
+
+/// A needed file listed but not found counts as waiting (found by review:
+/// the report looked idle).
+#[test]
+fn a_file_listed_but_not_found_counts_as_waiting() {
+    let sim = Sim::new(47, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    sim.fail(&segment, ErrorKind::NotFound);
+    let mut d = Device::new(&sim);
+    for round in 0..25 {
+        let report = d.round();
+        assert!(
+            busy(&report) || report.asking > 0 || report.skipped > 0,
+            "idle in round {round}: {report:?}"
+        );
+        sim.step();
+    }
+}
+
+/// An answer whose archive is lost, its cover left, is written again.
+#[test]
+fn an_answer_whose_archive_is_lost_is_written_again() {
+    let sim = Sim::new(48, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    let mut d = Device::new(&sim);
+    let mut lost = false;
+    for _ in 0..30 {
+        a.round();
+        if !lost
+            && let Some(answer) =
+                sim.paths().into_iter().find(|p| p.starts_with("archive/") && !p.ends_with(".cover.json"))
+        {
+            a.sync.folder().remove(&answer).unwrap();
+            lost = true;
+        }
+        d.round();
+        sim.step();
+    }
+    assert!(lost);
+    assert_eq!(d.count(), a.count());
+}
+
+/// An answer met twice in one round counts its events once (found by
+/// review: counted at each).
+#[test]
+fn an_answer_met_twice_in_a_round_counts_once() {
+    let sim = Sim::new(49, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(5);
+    a.round();
+    sim.step();
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    // b holds all but the first three, so its answer is the same at every attempt.
+    let mut b = Device::new(&sim);
+    let later: Vec<_> = events.iter().filter(|e| e.id.seq > 3).cloned().collect();
+    b.lib.apply_remote(&later).unwrap();
+    let (asker, writer, n) = (uuid::Uuid::new_v4(), a.lib.device(), events.len());
+    let long_ago = START_MS - 3_600_000;
+    for attempt in [0, 1] {
+        sim.put(&format!("wanted/{asker}/{writer}-1-{n}-{attempt}-{long_ago}.json"), b"x");
+    }
+    sim.step();
+    assert_eq!(b.round().published, later.len() as u64);
+    assert_eq!(covers(&sim), 1);
+}
+
+/// Requests still standing count in a round that can't write (found by
+/// review: none counted).
+#[test]
+fn requests_count_in_a_round_that_cannot_write() {
+    let sim = Sim::new(50, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    let mut d = Device::new(&sim);
+    for _ in 0..5 {
+        d.round();
+        sim.step();
+    }
+    assert_eq!(requests(&sim).len(), 1);
+    sim.fail("format.json", ErrorKind::WouldBlock);
+    assert_eq!(d.round().asking, 1);
+}
+
+/// An answer whose cover couldn't be written at first counts its events
+/// once its cover is written.
+#[test]
+fn an_answer_finished_later_counts_its_events() {
+    let sim = Sim::new(51, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    let mut d = Device::new(&sim);
+    let n = a.count() as u64;
+    let range = Range { writer: a.lib.device(), first: 1, last: n };
+    let cover = format::cover_path(format::answer_id(a.lib.device(), d.lib.device(), &range, Some(0)));
+    sim.fail(&cover, ErrorKind::PermissionDenied);
+    let mut published = 0;
+    for round in 0..20 {
+        if round == 10 {
+            sim.unfail(&cover);
+        }
+        published += a.round().published;
+        d.round();
+        sim.step();
+    }
+    assert_eq!(published, n);
+    assert_eq!(d.count(), a.count());
 }

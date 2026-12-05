@@ -1,14 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Asking for events no usable file holds, and answering such requests.
 //!
 //! Only a device that lacks a file's events finds out it can't use the
 //! file: its own copy may be damaged while every other copy is fine. So it
-//! asks, with a file in `wanted/<its id>/` naming the events, and a device
-//! holding them publishes them again as a new archive. The writer answers
-//! at once; other devices wait, so one request costs one archive unless the
-//! writer is away. An answer's id comes from the request and the answerer,
-//! so a request seen again is never answered twice. The asking device
-//! removes its request once events for it arrive; if none arrive, it asks
-//! again under a new attempt, waiting twice as long each time.
+//! asks, with a file in `wanted/<its id>/` naming the events and the time it
+//! asked, and a device holding them publishes them again as a new archive,
+//! for that device alone. The writer answers at once; other devices wait,
+//! so one request costs one archive unless the writer is away. An answer's
+//! id comes from the request and the answerer, so a request seen again is
+//! never answered twice. The asking device removes its request once events
+//! for it arrive, or once no file claims its events; if none arrive, it
+//! asks again under a new attempt, waiting twice as long each time. Every
+//! wait is measured from the time in the request's name, so it lasts across
+//! restarts.
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -19,48 +23,61 @@ use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
 use uuid::Uuid;
 
+use super::coverage::Coverage;
 use super::survey::{Request, Survey};
-use super::{DOWNLOAD_PATIENCE, FolderTransport, Runs, Strikes, SyncError, SyncReport, failed};
+use super::{FolderTransport, Runs, SyncError, SyncReport, failed};
 use crate::folder::Folder;
-use crate::format::{self, MAX_ATTEMPT, Range};
+use crate::format::{self, MAX_ATTEMPT, Range, Wanted};
 
-/// Rounds a request stands unanswered before its first new attempt; each
+const MINUTE_MS: i64 = 60_000;
+
+/// How long other devices give a request's writer to answer before they
+/// answer it themselves: time for the request to reach the writer, its
+/// answer to reach the asker, and the asker's removal of the request to
+/// reach everyone else.
+const WRITER_FIRST_MS: i64 = 20 * MINUTE_MS;
+
+/// How long a request stands unanswered before its first new attempt; each
 /// attempt after waits twice as long. Long enough for an answer to be
 /// written, to arrive, and to finish downloading.
-const ASK_AGAIN: u32 = 2 * DOWNLOAD_PATIENCE;
+const ASK_AGAIN_MS: i64 = 2 * WRITER_FIRST_MS;
 
 /// The most answers written in one round, so many requests at once (junk,
 /// say) cost a little each round rather than much at once.
 const MAX_ANSWERS: usize = 4;
 
 impl<F: Folder> FolderTransport<F> {
-    /// Remove this device's requests that something arrived for, ask again
-    /// for any left unanswered too long, and ask for each wanted range not
-    /// already asked for. Count the requests left standing.
+    /// Remove this device's requests that something arrived for, or whose
+    /// events no file claims any more; ask again for any left unanswered too
+    /// long; and ask for each wanted range not already asked for. Count the
+    /// requests left standing.
     pub(super) fn ask(
         &self,
         me: DeviceId,
         known: &VersionVector,
         wants: &[Range],
         own: &[Request],
+        coverage: &Coverage,
         report: &mut SyncReport,
-        round: &mut Strikes,
     ) -> Result<(), SyncError> {
+        let now = self.wall.now_ms();
         let mut asked = HashSet::new();
         for request in own {
-            let Range { writer, first, .. } = request.range;
-            if known.get(writer) >= first {
+            let Wanted { range, attempt, asked: at } = request.wanted;
+            if known.get(range.writer) >= range.first || !coverage.claims_any(&range) {
                 if let Err(e) = self.folder.remove(&request.path) {
                     failed(e, report)?;
                 }
                 continue;
             }
-            asked.insert((writer, first));
+            // A request asked again stands under both names until the old
+            // one is removed: count it once.
+            if !asked.insert((range.writer, range.first)) {
+                continue;
+            }
             report.asking += 1;
-            let stood = round.strike(&self.memory.strikes, &request.path);
-            let attempt = request.attempt;
-            if attempt < MAX_ATTEMPT && stood >= ASK_AGAIN.saturating_mul(1 << attempt.min(16)) {
-                let path = format::wanted_path(me, &request.range, attempt + 1);
+            if attempt < MAX_ATTEMPT && waited(at, now, ASK_AGAIN_MS << attempt) {
+                let path = format::wanted_path(me, &Wanted { range, attempt: attempt + 1, asked: now });
                 if self.create_request(&path, report)? {
                     // Only once the new one stands, so a request always does.
                     if let Err(e) = self.folder.remove(&request.path) {
@@ -70,11 +87,11 @@ impl<F: Folder> FolderTransport<F> {
             }
         }
         for want in wants {
-            let first = want.first.max(known.get(want.writer) + 1);
-            if first > want.last || !asked.insert((want.writer, first)) {
+            let range = Range { first: want.first.max(known.get(want.writer) + 1), ..*want };
+            if range.first > range.last || !asked.insert((range.writer, range.first)) {
                 continue;
             }
-            let path = format::wanted_path(me, &Range { first, ..*want }, 0);
+            let path = format::wanted_path(me, &Wanted { range, attempt: 0, asked: now });
             if self.create_request(&path, report)? {
                 report.asking += 1;
             }
@@ -96,8 +113,9 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Publish again, as new archives, the events each due request asks
-    /// for that this device holds, a few answers a round. A request is
-    /// answered once its answer stands in the folder, whoever wrote it.
+    /// for that this device holds, a few archives a round. A request is
+    /// answered once all its answer's archives stand in the folder, each
+    /// with its cover; one that loses either is answered again.
     pub(super) fn answer(
         &mut self,
         library: &Library,
@@ -105,41 +123,47 @@ impl<F: Folder> FolderTransport<F> {
         report: &mut SyncReport,
     ) -> Result<(), SyncError> {
         let me = library.device();
+        let now = self.wall.now_ms();
+        let listed: HashSet<&str> = survey.requests.iter().map(|r| r.path.as_str()).collect();
+        self.memory.answered.retain(|path, _| listed.contains(path.as_str()));
         let mut written = 0;
         for request in &survey.requests {
-            if !request.due || self.memory.answered.contains(&request.path) {
+            let Wanted { range, attempt, asked } = request.wanted;
+            // The writer answers at once; others wait, in case it does.
+            let due = range.writer == me || waited(asked, now, WRITER_FIRST_MS);
+            let stands = |ids: &Vec<Uuid>| ids.iter().all(|id| survey.standing.contains(id));
+            if !due || self.memory.answered.get(&request.path).is_some_and(stands) {
                 continue;
             }
             if written >= MAX_ANSWERS {
                 break;
             }
-            let Range { writer, first, last } = request.range;
-            // Every other writer as held, so only this writer's events come,
-            // all of those held from `first`, past any gap.
-            let mut seen = library.version_vector()?;
-            seen.set(writer, first - 1);
+            let held = library.events_between(range.writer, range.first, range.last)?;
+            // Nothing held yet; it may be later.
+            let Some(start) = held.first().map(|e| e.id.seq) else { continue };
+            // An answer lacking the first event asked for can't complete the
+            // request, so asking again won't bring a different one.
+            let attempt = (start == range.first).then_some(attempt);
             let mut runs = Runs::default();
-            for event in library.events_since(&seen)? {
-                if event.id.device == writer && event.id.seq <= last {
-                    runs.push(event);
-                }
+            for event in held {
+                runs.push(event);
             }
-            let runs = runs.finish();
-            if runs.is_empty() {
-                // Nothing held yet; it may be later.
-                continue;
-            }
-            let mut done = true;
-            for run in runs {
-                let id = format::answer_id(me, &run_range(&run), request.attempt);
-                if survey.covers.contains(&id) {
+            let (mut ids, mut done) = (Vec::new(), true);
+            for run in runs.finish() {
+                let id = format::answer_id(me, request.requester, &run_range(&run), attempt);
+                ids.push(id);
+                if survey.standing.contains(&id) {
                     continue;
                 }
-                done &= self.publish_archive(id, &run, report)?;
+                if written >= MAX_ANSWERS {
+                    done = false;
+                    break;
+                }
                 written += 1;
+                done &= self.publish_archive(id, &run, report)?;
             }
             if done {
-                self.memory.answered.insert(request.path.clone());
+                self.memory.answered.insert(request.path.clone(), ids);
             }
         }
         Ok(())
@@ -163,17 +187,35 @@ impl<F: Folder> FolderTransport<F> {
             report.skipped += 1;
             return Ok(false);
         }
-        for (path, bytes) in
-            [(format::archive_path(id), archive), (format::cover_path(id), format::encode_cover(&cover))]
+        if let Err(e) = self.folder.create(&format::archive_path(id), &archive)
+            && e.kind() != ErrorKind::AlreadyExists
         {
-            match self.folder.create(&path, &bytes) {
-                Err(e) if e.kind() != ErrorKind::AlreadyExists => return failed(e, report).map(|()| false),
-                _ => {}
-            }
+            return failed(e, report).map(|()| false);
         }
-        report.published += run.len() as u64;
+        // The events are published once the cover is written, and only then:
+        // an answer met again, or finished after a failure, counts once.
+        match self.folder.create(&format::cover_path(id), &format::encode_cover(&cover)) {
+            Ok(()) => report.published += run.len() as u64,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return failed(e, report).map(|()| false),
+        }
         Ok(true)
     }
+}
+
+/// How many of this device's requests still stand unanswered, each counted
+/// once however many names it stands under.
+pub(super) fn standing(own: &[Request], known: &VersionVector) -> u32 {
+    let unanswered = own.iter().map(|r| r.wanted.range).filter(|r| known.get(r.writer) < r.first);
+    let count = unanswered.map(|r| (r.writer, r.first)).collect::<HashSet<_>>().len();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Whether `wait` has passed since `at`, by a clock now at `now`. A time
+/// further ahead than `wait` (a clock set wrong, or one that has since gone
+/// back) counts as passed, so no wait lasts more than twice `wait`.
+fn waited(at: i64, now: i64, wait: i64) -> bool {
+    now >= at.saturating_add(wait) || at > now.saturating_add(wait)
 }
 
 /// The events a run of one writer's consecutive events holds.

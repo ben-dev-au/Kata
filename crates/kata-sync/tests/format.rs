@@ -3,6 +3,7 @@
 
 use kata_core::clock::ManualClock;
 use kata_core::event::Event;
+use kata_core::ids::DeviceId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
@@ -264,4 +265,34 @@ proptest! {
         let _ = decode_segment(&range, text.as_bytes());
         let _ = decode_cover(text.as_bytes());
     }
+}
+
+#[test]
+fn request_names_carry_the_time_asked() {
+    let (me, writer) = (DeviceId::random(), DeviceId::random());
+    let wanted = format::Wanted { range: Range { writer, first: 3, last: 9 }, attempt: 2, asked: T0 };
+    let path = format::wanted_path(me, &wanted);
+    assert_eq!(path, format!("wanted/{me}/{writer}-3-9-2-{T0}.json"));
+    let file = path.rsplit('/').next().unwrap();
+    assert_eq!(format::parse_wanted_name(file), Some(wanted));
+    for junk in [
+        format!("{writer}-3-9-2.json"),
+        format!("{writer}-3-9-2-0{T0}.json"),
+        format!("{writer}-3-9-2--5.json"),
+        format!("{writer}-3-9-17-{T0}.json"),
+        format!("{writer}-3-9-2-{T0}-1.json"),
+    ] {
+        assert_eq!(format::parse_wanted_name(&junk), None, "{junk}");
+    }
+}
+
+#[test]
+fn answers_are_each_requester_s_own() {
+    let (me, a, b) = (DeviceId::random(), DeviceId::random(), DeviceId::random());
+    let range = Range { writer: DeviceId::random(), first: 1, last: 5 };
+    let id = |requester, attempt| format::answer_id(me, requester, &range, attempt);
+    assert_eq!(id(a, Some(0)), id(a, Some(0)));
+    assert_ne!(id(a, Some(0)), id(b, Some(0)));
+    assert_ne!(id(a, Some(0)), id(a, Some(1)));
+    assert_ne!(id(a, Some(0)), id(a, None));
 }
