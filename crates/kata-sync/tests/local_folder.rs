@@ -143,3 +143,18 @@ fn stale_temporary_files_are_cleared() {
     assert!(!old.exists(), "the stale temporary file stayed");
     assert!(new.exists(), "a recent temporary file was removed");
 }
+
+/// An iCloud placeholder (`.name.icloud`, a file not downloaded) is listed
+/// under its file's name, not ready, so a file seen only as a placeholder
+/// is never taken for missing.
+#[test]
+fn placeholders_are_listed_not_ready() {
+    let (dir, folder) = folder();
+    std::fs::create_dir_all(dir.path().join("archive")).unwrap();
+    std::fs::write(dir.path().join("archive/.a.cover.json.icloud"), b"plist").unwrap();
+    std::fs::write(dir.path().join("archive/.hidden"), b"x").unwrap();
+    std::fs::write(dir.path().join("archive/..icloud"), b"x").unwrap();
+    let listed = folder.list("archive").unwrap();
+    let names: Vec<_> = listed.iter().map(|l| (l.name.as_str(), l.ready)).collect();
+    assert_eq!(names, [("a.cover.json", false)]);
+}

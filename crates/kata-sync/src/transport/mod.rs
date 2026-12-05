@@ -119,9 +119,11 @@ struct Memory {
     /// Other devices' requests that can't be answered further, as each name
     /// for a part is taken: not taken up again.
     stuck: HashSet<String>,
-    /// Archives listed without their covers, and when this device first saw
-    /// each so.
-    uncovered: HashMap<uuid::Uuid, i64>,
+    /// Archives listed without their covers and covers without their
+    /// archives, by path: when this device began watching each so.
+    alone: HashMap<String, i64>,
+    /// When this device last tidied the folder.
+    tidied: Option<i64>,
     /// How many rounds in a row each path has been struck.
     strikes: HashMap<String, u32>,
 }
@@ -371,6 +373,12 @@ impl<F: Folder> Transport for FolderTransport<F> {
         // one whose `format.json` is damaged still takes files in.
         let format = self.check_format(&mut report, &mut round)?;
         let survey = self.survey(me, &mut report, &mut round);
+        // Judgements of archives no longer in the folder are forgotten, so
+        // a name freed is used again.
+        if survey.whole {
+            self.memory.foreign.retain(|id| survey.listed.contains(id));
+            self.memory.waits.retain(|id, _| survey.listed.contains(id));
+        }
         let (known, wants) = self.pull(library, &survey.found, &mut report, &mut round)?;
         let coverage = Coverage::of(survey.found.iter());
         if format == Format::Ready {
@@ -409,8 +417,6 @@ enum Format {
     Damaged,
 }
 
-/// The strike key for rounds `path` has spent not downloaded, counted
-/// apart from rounds it has spent unusable.
 /// What an archive already under a name this device would write is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Already {
@@ -469,6 +475,8 @@ impl<F: Folder> FolderTransport<F> {
     }
 }
 
+/// The strike key for rounds `path` has spent not downloaded, counted
+/// apart from rounds it has spent unusable.
 fn downloading(path: &str) -> String {
     format!("{path} downloading")
 }

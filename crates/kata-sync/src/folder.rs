@@ -184,6 +184,12 @@ fn no_hard_links(e: &io::Error) -> bool {
     e.kind() == ErrorKind::Unsupported || (cfg!(unix) && e.raw_os_error() == Some(EPERM))
 }
 
+/// The file an iCloud placeholder (`.name.icloud`) stands in for.
+fn placeholder(name: &str) -> Option<&str> {
+    let file = name.strip_prefix('.')?.strip_suffix(".icloud")?;
+    (!file.is_empty() && !file.starts_with('.')).then_some(file)
+}
+
 impl Folder for LocalFolder {
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let entries = match fs::read_dir(self.dir(dir)?) {
@@ -196,6 +202,12 @@ impl Folder for LocalFolder {
             let entry = entry?;
             // A name that isn't UTF-8 can't be one of Kata's; skip it.
             let Ok(name) = entry.file_name().into_string() else { continue };
+            if let Some(file) = placeholder(&name) {
+                // An iCloud file not downloaded: listed under its own name,
+                // not ready, so it is waited on rather than taken for gone.
+                listed.push(Listed { name: file.to_owned(), ready: false, len: 0 });
+                continue;
+            }
             if name.starts_with('.') {
                 continue;
             }
@@ -212,7 +224,9 @@ impl Folder for LocalFolder {
                 listed.push(Listed { name, ready: true, len: 0 });
             }
         }
-        listed.sort_by(|a, b| a.name.cmp(&b.name));
+        // A file both downloaded and still shown as a placeholder is ready.
+        listed.sort_by(|a, b| (&a.name, !a.ready).cmp(&(&b.name, !b.ready)));
+        listed.dedup_by(|later, first| later.name == first.name);
         Ok(listed)
     }
 
