@@ -114,13 +114,13 @@ fn version_one_file_opens_and_renders_on_the_fly() {
         lib.add_card(deck, card(CardKind::Basic, "*hi*")).unwrap()
     };
     // What a Phase 1 build left: no rendered table, schema version 1.
-    raw(&path, "DROP TABLE rendered; PRAGMA user_version = 1;");
+    raw(&path, "DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;");
     let lib = open(&path);
     assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>hi</em></p>\n");
     assert_eq!(lib.stale_renders().unwrap(), 1, "read on the fly, not stored");
     let version: u32 =
         Connection::open(&path).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn two_programs_can_upgrade_a_file_at_once() {
         let path = dir.path().join("library.kata");
         if round % 2 == 1 {
             drop(open(&path));
-            raw(&path, "DROP TABLE rendered; PRAGMA user_version = 1;");
+            raw(&path, "DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;");
         }
         let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
         let openers: Vec<_> = (0..2)

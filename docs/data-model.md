@@ -120,7 +120,7 @@ The `rendered` table holds each card's fields as HTML, with the renderer version
 - A device on a newer app may hold newer HTML for the same card. That is expected.
 - A stored render from another renderer version is ignored on read (the card renders on the fly) and redone in idle batches.
 
-The database schema version is **2** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table.
+The database schema version is **3** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions (they are this device's alone: no events, never synced or exported).
 
 ## Deleting
 
