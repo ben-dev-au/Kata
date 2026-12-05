@@ -3,11 +3,13 @@
 //! keeping the 7 backups to appear last and 4 older ones about a week
 //! apart. Days are UTC dates, so devices whose clocks are right agree on
 //! them. Which backups are newest, and how old each is, comes from the
-//! order this device saw them appear (seven to a week at one a day), never
-//! from a clock or the dates in their names, so no clock set wrong can
-//! empty the history or take the weekly ones. A date a clock running fast
-//! took early gets a fresh backup when it comes. A new backup dated days
-//! ahead is reported as a clock that looks wrong.
+//! order this device saw them appear (seven to a week at one a day), or,
+//! for ones it never saw appear, from the gaps between their dates; never
+//! from its clock. So no clock set wrong can empty the history, though
+//! while one is, there are more backups a day and the 11 reach less far
+//! back. A date a clock running fast took early gets a fresh backup when it
+//! comes. A new backup dated days ahead is reported as a clock that looks
+//! wrong.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -36,6 +38,10 @@ pub const KEEP_WEEKS: u32 = 4;
 const REMEMBER: usize = 70;
 
 const DAY_MS: i64 = 86_400_000;
+
+/// Orders at or above this are taken as damaged when restored, so one bad
+/// count can't pin every later backup to the same place.
+const MAX_ORDER: u32 = 1 << 31;
 
 /// A new backup dated more than this many days after this device's today
 /// means a clock looks wrong. The margin allows for midnight falling at
@@ -98,6 +104,10 @@ impl Seen {
     /// Restore what [`Self::saved`] gave for a date's `key`.
     pub fn restore(&mut self, kept: Kept, key: &str, value: u32) {
         let Ok(day) = key.parse() else { return };
+        // An order this high is damaged: orders grow by a few a day.
+        if kept != Kept::On && value >= MAX_ORDER {
+            return;
+        }
         let entry = Entry { day: Day(day), fresh: kept == Kept::FreshOrder };
         let sighting = self.0.entry(entry).or_default();
         match kept {
@@ -117,39 +127,38 @@ impl Seen {
         })
     }
 
-    /// Note the backups `present` in the folder, seen on `today`: new ones
-    /// after every known one, the earliest date first. At a first look,
-    /// with nothing known, the gaps between their dates up to today (a week
-    /// at most each) stand in for the backups this device never saw appear,
-    /// so they keep their spacing; a date ahead counts as one backup. A date's own backup is first seen today, or on
-    /// its date if that came before. One gone from the listing is kept while
-    /// among the `REMEMBER` newest, so a listing that misses some for a
-    /// while doesn't reorder them; older ones are forgotten. The dates of
-    /// new backups of their own.
+    /// Note the backups `present` in the folder, seen on `today`, and
+    /// return the dates of new backups of their own. New ones go after
+    /// every known one, the earliest date first. When most of those listed
+    /// are new (a first look, a device back after months, or a first
+    /// listing that showed only some), this device never saw them appear:
+    /// all listed are placed afresh after every known one, the gaps between
+    /// their dates (a week at most each) standing in for the backups it
+    /// missed, so they keep their spacing. A date's own backup is first
+    /// seen today, or on its date if that came before. One gone from the
+    /// listing is kept while among the `REMEMBER` newest, so a listing that
+    /// misses some for a while doesn't reorder them; older ones are
+    /// forgotten.
     fn update(&mut self, present: &BTreeSet<Entry>, today: Day) -> Vec<Day> {
         self.follow_clock_back(today);
-        let newest = self.newest(REMEMBER);
-        self.0.retain(|entry, _| present.contains(entry) || newest.contains(entry));
-        let first_look = self.0.is_empty();
-        let mut next = self.0.values().map(|s| s.order).max().map_or(0, |n| n.saturating_add(1));
+        let known: BTreeSet<Entry> = self.0.keys().copied().collect();
+        let (keep, newest) = (self.kept(&known), self.newest(REMEMBER));
+        self.0.retain(|entry, _| present.contains(entry) || (keep.contains(entry) && newest.contains(entry)));
+        let new: Vec<Entry> = present.iter().filter(|entry| !self.0.contains_key(entry)).copied().collect();
+        let unseen = new.len() > present.len() - new.len();
+        let mut next = self.0.values().map(|s| s.order).max().map_or(0, |top| top.saturating_add(1));
         let mut last: Option<Day> = None;
-        let mut new = Vec::new();
-        for &entry in present {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.0.entry(entry) {
-                if let Some(last) = last.filter(|_| first_look && entry.day <= today) {
-                    let gap = (entry.day.0 - last.0).clamp(1, 7);
-                    next = next.saturating_add(u32::try_from(gap).unwrap_or(1) - 1);
-                }
-                let on = (!entry.fresh).then_some(entry.day.min(today));
-                e.insert(Sighting { order: next, on });
-                next = next.saturating_add(1);
-                last = Some(entry.day);
-                if !entry.fresh {
-                    new.push(entry.day);
-                }
+        for &entry in if unseen { present.iter().collect::<Vec<_>>() } else { new.iter().collect() } {
+            if let Some(last) = last.filter(|_| unseen) {
+                let gap = (entry.day.0 - last.0).clamp(1, 7);
+                next = next.saturating_add(u32::try_from(gap).unwrap_or(1) - 1);
             }
+            let on = self.0.get(&entry).map_or((!entry.fresh).then_some(entry.day.min(today)), |s| s.on);
+            self.0.insert(entry, Sighting { order: next, on });
+            next = next.saturating_add(1);
+            last = Some(entry.day);
         }
-        new
+        new.into_iter().filter(|entry| !entry.fresh).map(|entry| entry.day).collect()
     }
 
     /// Move every day dates were first seen on back by as far as this
@@ -244,7 +253,7 @@ pub fn reader<R: Read>(file: R) -> impl BufRead {
 /// `backups/<yyyy-mm-dd> fresh.jsonl.gz` (or `fresh partial`, for a
 /// partial one): a day's backup written when the date's own was written
 /// early, by a clock running fast or seen early by one running slow. It
-/// counts as a copy of the day's, so it expires with it.
+/// counts as a backup of its own, and ages as one.
 #[must_use]
 pub fn fresh_path(day: Day, partial: bool) -> String {
     let kind = if partial { " fresh partial" } else { " fresh" };
@@ -259,10 +268,6 @@ pub fn partial_path(day: Day) -> String {
     backup_path(day).replace(SUFFIX, &format!(" partial{SUFFIX}"))
 }
 
-/// The day a name in `backups/` is for: Kata's own name, a partial one
-/// (`2026-12-05 partial.jsonl.gz`), or a provider's conflict copy of either,
-/// its copy text before the first dot (`2026-12-05 2.jsonl.gz`) or the last
-/// (`2026-12-05.jsonl 2.gz`), so they all expire with their date.
 /// The backup a file in `backups/` is: its date, and whether it is a fresh
 /// copy (` fresh`, ` fresh partial`, or a copy of either).
 fn backup_entry(name: &str) -> Option<Entry> {
@@ -272,6 +277,10 @@ fn backup_entry(name: &str) -> Option<Entry> {
     Some(Entry { day, fresh })
 }
 
+/// The day a name in `backups/` is for: Kata's own name, a partial one
+/// (`2026-12-05 partial.jsonl.gz`), or a provider's conflict copy of either,
+/// its copy text before the first dot (`2026-12-05 2.jsonl.gz`) or the last
+/// (`2026-12-05.jsonl 2.gz`), so they all expire with their date.
 fn backup_day(name: &str) -> Option<Day> {
     let (rest, last_copy) = name.strip_suffix(".gz")?.split_once(".jsonl")?;
     let (date, copy) = rest.split_at_checked(10)?;
@@ -324,7 +333,9 @@ pub fn back_up<F: Folder + ?Sized>(
     // doesn't hold everything waits for a day with none of its own before.
     let path = if partial && (backed_up(today) || backed_up(Day(today.0 - 1))) {
         None
-    } else if seen.early(today) {
+    } else if seen.early(today) || present.contains(&Entry { day: today, fresh: true }) {
+        // A fresh one there means another device saw the date's own early;
+        // writing the own again would be removed as old there.
         Some(fresh_path(today, partial))
     } else {
         Some(if partial { partial_path(today) } else { backup_path(today) })
