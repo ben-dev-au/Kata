@@ -138,7 +138,9 @@ impl<F: Folder> FolderTransport<F> {
                 Some((len, state)) if *len == listed.len && listed.ready => Some(state.clone()),
                 _ => self.read_cover(id, &path, &listed, report),
             };
-            *whole &= matches!(state, Some(CoverState::Read(_)));
+            // A newer Kata's archive is passed over at once, so it can't be
+            // waited on.
+            *whole &= matches!(state, Some(CoverState::Read(_) | CoverState::Newer));
             match state {
                 Some(CoverState::Read(cover)) => {
                     let ranges = cover.ranges.clone();

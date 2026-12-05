@@ -9,7 +9,8 @@
 //! so one request costs one archive unless the writer is away. An answer's
 //! id comes from the request and the events it holds, not from who answers,
 //! so a request seen again, after a restart or by another holder, is never
-//! answered twice. A request for many events is answered a part at a time.
+//! answered twice. A request for many events is answered a part at a time,
+//! one part a round, the parts fixed by the events' numbers.
 //! The asking device removes its request once events for it arrive, or once
 //! no file claims its events (when every file could be listed and read); if
 //! none arrive, it asks again under a new attempt, waiting twice as long
@@ -53,8 +54,10 @@ const MAX_ANSWERS: usize = 4;
 /// The most events loaded for one answer, and the events loaded in a round
 /// after which no other request is taken up, so a round's answers cost
 /// little in time and memory however many requests stand. A request for
-/// more is answered a part at a time: its asker asks again for the rest.
+/// more is answered a part at a time, each part the events numbered from
+/// one multiple of this to the next.
 const MAX_LOADED: usize = 10_000;
+const PART: u64 = MAX_LOADED as u64;
 
 /// How long a request stands, at least, before a device takes its asker
 /// for gone (an app opened again asks under a new id) and removes it.
@@ -152,8 +155,13 @@ impl<F: Folder> FolderTransport<F> {
         let mut loaded = 0;
         let listed: HashSet<&str> = survey.requests.iter().map(|r| r.path.as_str()).collect();
         self.memory.answered.retain(|path, _| listed.contains(path.as_str()));
+        self.memory.parts.retain(|path, _| listed.contains(path.as_str()));
         let mut written = 0;
-        for request in &survey.requests {
+        // Newest first, so a new request never waits behind old ones a
+        // device opened again must check again.
+        let mut requests: Vec<_> = survey.requests.iter().collect();
+        requests.sort_by_key(|r| Reverse(r.wanted.asked));
+        for request in requests {
             let Wanted { range, attempt, asked } = request.wanted;
             // The writer answers at once; others wait, in case it does.
             let due = range.writer == me || waited(asked, now, WRITER_FIRST_MS);
@@ -164,43 +172,53 @@ impl<F: Folder> FolderTransport<F> {
             if written >= MAX_ANSWERS || loaded >= MAX_LOADED {
                 break;
             }
-            let held = library.events_between(range.writer, range.first, range.last, MAX_LOADED)?;
+            // Carry on from the part an earlier round reached.
+            let (from, mut ids) =
+                self.memory.parts.remove(&request.path).unwrap_or((range.first, Vec::new()));
+            let last = range.last.min(part_end(from));
+            let held = library.events_between(range.writer, from, last, MAX_LOADED)?;
             loaded += held.len();
-            // Nothing held yet; it may be later.
-            let Some(start) = held.first().map(|e| e.id.seq) else { continue };
-            // An answer lacking the first event asked for can't complete the
-            // request, so asking again won't bring a different one.
-            let attempt = (start == range.first).then_some(attempt);
             let mut runs = Runs::default();
             for event in held {
                 runs.push(event);
             }
-            let (mut ids, mut done) = (Vec::new(), true);
+            let (mut part, mut done) = (Vec::new(), true);
             for run in runs.finish() {
-                let id = format::answer_id(request.requester, &run_range(&run), attempt);
-                ids.push(id);
+                let run = (run_range(&run), run);
+                let id =
+                    format::answer_id(request.requester, &run.0, answer_attempt(&range, attempt, &run.0));
+                part.push(id);
                 if survey.standing.contains(&id) {
                     continue;
                 }
-                if written >= MAX_ANSWERS {
+                if written >= MAX_ANSWERS || self.memory.foreign.contains(&id) {
                     done = false;
                     break;
                 }
                 written += 1;
-                done &= self.publish_archive(id, &run, report)?;
+                done &= self.publish_archive(id, &run.1, report)?;
             }
-            if done {
+            if !done {
+                self.memory.parts.insert(request.path.clone(), (from, ids));
+                continue;
+            }
+            ids.extend(part);
+            if last < range.last {
+                self.memory.parts.insert(request.path.clone(), (last + 1, ids));
+            } else if !ids.is_empty() {
                 self.memory.answered.insert(request.path.clone(), ids);
             }
+            // Nothing held: it may be later, so the request is taken up again.
         }
         Ok(())
     }
 
     /// Write one run of events as archive `id` and its cover. An archive
     /// already there under `id` (a write that stopped before its cover) is
-    /// kept, and its cover written. `true` once both stand.
+    /// kept, and its cover written, if it holds what this one would; one
+    /// that doesn't gets no cover. `true` once both stand.
     pub(super) fn publish_archive(
-        &self,
+        &mut self,
         id: Uuid,
         run: &[Event],
         report: &mut SyncReport,
@@ -214,10 +232,22 @@ impl<F: Folder> FolderTransport<F> {
             report.skipped += 1;
             return Ok(false);
         }
-        if let Err(e) = self.folder.create(&format::archive_path(id), &archive)
-            && e.kind() != ErrorKind::AlreadyExists
-        {
-            return failed(e, report).map(|()| false);
+        let path = format::archive_path(id);
+        match self.folder.create(&path, &archive) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => match self.folder.read(&path, format::MAX_FILE)
+            {
+                Ok(bytes) if bytes == archive => {}
+                // Another release's encoding, or damage: a cover would claim
+                // a length it hasn't.
+                Ok(_) => {
+                    self.memory.foreign.insert(id);
+                    report.skipped += 1;
+                    return Ok(false);
+                }
+                Err(e) => return failed(e, report).map(|()| false),
+            },
+            Err(e) => return failed(e, report).map(|()| false),
         }
         // The events are published once the cover is written, and only then:
         // an answer met again, or finished after a failure, counts once.
@@ -250,6 +280,19 @@ pub(super) fn standing(own: &[Request], known: &VersionVector) -> u32 {
 /// back) counts as passed, so no wait lasts more than twice `wait`.
 fn waited(at: i64, now: i64, wait: i64) -> bool {
     now >= at.saturating_add(wait) || at > now.saturating_add(wait)
+}
+
+/// The last event of the part holding event `from`.
+fn part_end(from: u64) -> u64 {
+    (from.saturating_sub(1) / PART).saturating_add(1).saturating_mul(PART)
+}
+
+/// The attempt an answer's run is named with. Only a run starting at the
+/// first event asked for completes the request, so only it differs between
+/// attempts, and not on the first: a part sent before its asker asks for
+/// it again is the same answer as the one it would ask for.
+fn answer_attempt(asked: &Range, attempt: u32, run: &Range) -> Option<u32> {
+    (run.first == asked.first && attempt > 0).then_some(attempt)
 }
 
 /// The events a run of one writer's consecutive events holds.
