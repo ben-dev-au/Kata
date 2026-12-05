@@ -40,7 +40,16 @@ pre { background: var(--code-bg); border-radius: 8px; padding: .75rem 1rem; over
 code { background: var(--code-bg); border-radius: 4px; padding: .05rem .3rem; font-size: .9em; }
 pre code { padding: 0; background: none; }
 table { border-collapse: collapse; } td, th { border: 1px solid var(--line); padding: .3rem .6rem; }
+a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: .15em; }
+a:hover { text-decoration-color: currentColor; }
 img { max-width: 100%; }
+li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.2em; }
+input[type=checkbox] { appearance: none; width: 1.1em; height: 1.1em; margin: 0 .5em 0 0; vertical-align: -.18em;
+  border: 1.5px solid var(--text); border-radius: .35em; background: transparent; display: inline-grid;
+  place-content: center; }
+input[type=checkbox]:checked::after { content: ""; width: .28em; height: .56em; margin-top: -.12em;
+  border: solid var(--text); border-width: 0 .14em .14em 0; transform: rotate(45deg); }
+.note { color: var(--muted); font-size: .85rem; margin: 0 0 .5rem; }
 .tok-comment { color: var(--comment); font-style: italic; } .tok-keyword { color: var(--keyword); }
 .tok-string { color: var(--string); } .tok-number { color: var(--number); } .tok-function { color: var(--function); }
 .tok-type { color: var(--type); } .tok-variable { color: var(--variable); } .tok-property { color: var(--property); }
@@ -105,6 +114,9 @@ fn page(renderer: &Renderer) -> String {
     );
     for (name, text, clozes) in golden() {
         let _ = write!(html, "<article><h2>{name}</h2>");
+        if let Some(note) = note(&name) {
+            let _ = write!(html, r#"<p class="note">{note}</p>"#);
+        }
         if clozes {
             html.push_str(r#"<div class="switch"><button aria-pressed="true" data-ask="">Answer</button>"#);
             for n in cloze_numbers(&text) {
@@ -126,6 +138,18 @@ fn page(renderer: &Renderer) -> String {
 
 fn default_output() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/docs/design/mockups/2026-12-04-rendered-cards.html")
+}
+
+/// What a reader of the preview should know about a card that looks wrong
+/// on purpose.
+fn note(name: &str) -> Option<&'static str> {
+    match name {
+        "links_images" => Some(
+            "No images show here, by design: the remote ones are never loaded, so cards work offline and no \
+             server learns who is studying; the local one is the card's own media file, which the app supplies.",
+        ),
+        _ => None,
+    }
 }
 
 fn main() -> ExitCode {

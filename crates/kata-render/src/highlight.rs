@@ -240,6 +240,17 @@ impl Highlighter {
         Self { allowance: AtomicUsize::new(HIGHLIGHT_ALLOWANCE) }
     }
 
+    /// Return the allowance left, to give back with `restore` when a render
+    /// is thrown away.
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.allowance.load(Ordering::Relaxed)
+    }
+
+    /// Set the allowance back to what `checkpoint` gave.
+    pub(crate) fn restore(&self, left: usize) {
+        self.allowance.store(left, Ordering::Relaxed);
+    }
+
     /// Take whole lines from the start of `code` that fit in the allowance,
     /// stopping at the first line longer than `LONGEST_LINE`, and return
     /// their length.

@@ -10,7 +10,8 @@ use common::{T0, card, device_at, send};
 use kata_core::clock::ManualClock;
 use kata_core::event::CardField;
 use kata_core::model::CardKind;
-use kata_core::store::{Library, Scope};
+use kata_core::store::{FieldReport, Library, RenderLog, RenderedField, Scope};
+use kata_render::Fallback;
 use rusqlite::Connection;
 
 fn open(path: &Path) -> Library {
@@ -269,24 +270,44 @@ fn a_damaged_render_falls_back() {
     assert!(lib.next_prompt(Scope::All).unwrap().is_some());
 }
 
-/// A render from a newer renderer is left alone by an older build: it reads
-/// those cards on the fly rather than storing older HTML over them.
+/// A render from a newer renderer is left alone by an older build, also one
+/// the newer build marked as timed out: it reads those cards on the fly
+/// rather than storing older HTML over them (found by review: a marked one
+/// was taken for stale and tried for ever).
 #[test]
 fn a_newer_render_is_not_overwritten() {
+    let newer = i64::from(kata_render::RENDER_VERSION) + 1;
+    for version in [newer, -newer] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.kata");
+        let mut lib = open(&path);
+        let deck = lib.create_deck("D", None).unwrap();
+        lib.add_card(deck, card(CardKind::Basic, "x")).unwrap();
+        raw(&path, &format!("UPDATE rendered SET version = {version}, front = 'newer';"));
+        assert_eq!(lib.stale_renders().unwrap(), 0, "version {version}");
+        assert_eq!(lib.rerender(10).unwrap(), 0, "version {version}");
+        let front: String = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT front FROM rendered", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(front, "newer");
+    }
+}
+
+/// A damaged version, the lowest number SQLite holds, never breaks the
+/// count or the re-render (found by review: `abs` overflowed). It reads as
+/// a newer Kata's timed-out render, so is left alone and read on the fly.
+#[test]
+fn a_damaged_version_breaks_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.kata");
     let mut lib = open(&path);
     let deck = lib.create_deck("D", None).unwrap();
-    lib.add_card(deck, card(CardKind::Basic, "x")).unwrap();
-    raw(
-        &path,
-        &format!("UPDATE rendered SET version = {}, front = 'newer';", kata_render::RENDER_VERSION + 1),
-    );
+    let id = lib.add_card(deck, card(CardKind::Basic, "*x*")).unwrap();
+    raw(&path, &format!("UPDATE rendered SET version = {};", i64::MIN));
     assert_eq!(lib.stale_renders().unwrap(), 0);
     assert_eq!(lib.rerender(10).unwrap(), 0);
-    let front: String =
-        Connection::open(&path).unwrap().query_row("SELECT front FROM rendered", [], |r| r.get(0)).unwrap();
-    assert_eq!(front, "newer");
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("<em>x</em>"));
 }
 
 /// A big import saves and returns without rendering. Its cards read
@@ -393,4 +414,236 @@ fn a_rebuild_after_a_fruitless_batch_still_renders_everything() {
         assert!(calls < 20, "the catch-up never ends");
     }
     assert_eq!(lib.stale_renders().unwrap(), 0);
+}
+
+/// A skipped card that stops being stale (deleted, or rendered by another
+/// copy of Kata) never hides a card that went stale behind the bookmark
+/// (found by review: the pass compared counts, not cards).
+#[test]
+fn a_skipped_card_gone_never_hides_a_stale_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..200).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    let hex = |i: usize| format!("X'{}'", ids[i].as_uuid().simple());
+    let bad = hex(150);
+    raw(
+        &path,
+        &format!(
+            "UPDATE cards SET kind = 'future' WHERE id = {bad}; DELETE FROM rendered WHERE card = {bad};"
+        ),
+    );
+    assert_eq!(lib.rerender(64).unwrap(), 1, "looks at the card it can't render");
+    // Elsewhere, the skipped card is deleted and an earlier card goes stale.
+    let early = hex(10);
+    raw(
+        &path,
+        &format!("UPDATE cards SET live = 0 WHERE id = {bad}; DELETE FROM rendered WHERE card = {early};"),
+    );
+    while lib.rerender(64).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}
+
+/// A card the pass skipped as undecodable is looked at again once an edit
+/// reaches it, even in a sync too big to render at once (found by review:
+/// the skipped card waited for the next session).
+#[test]
+fn a_skipped_card_edited_since_is_rendered_in_the_same_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..200).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    let mut other = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    send(&lib, &mut other);
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    let bad = format!("X'{}'", ids[150].as_uuid().simple());
+    raw(
+        &path,
+        &format!(
+            "UPDATE cards SET kind = 'future' WHERE id = {bad}; DELETE FROM rendered WHERE card = {bad};"
+        ),
+    );
+    assert_eq!(lib.rerender(64).unwrap(), 1, "looks at the card it can't render");
+    // The card is mended, then edited on another device with 49 others.
+    raw(&path, &format!("UPDATE cards SET kind = 'basic' WHERE id = {bad};"));
+    for &id in &ids[150..] {
+        other.edit_card(id, vec![CardField::Front("edited".into())]).unwrap();
+    }
+    send(&other, &mut lib);
+    let mut calls = 0;
+    while lib.rerender(64).unwrap() > 0 {
+        calls += 1;
+        assert!(calls < 20, "the catch-up never ends");
+    }
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}
+
+/// A small edit to a card that still won't decode keeps it skipped, so the
+/// pass doesn't start again just to look at it (found by review).
+#[test]
+fn a_skipped_card_edited_but_still_undecodable_stays_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let cards = (0..200).map(|i| card(CardKind::Basic, &format!("card {i}"))).collect();
+    let mut ids = lib.add_cards(deck, cards).unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    let mut other = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    send(&lib, &mut other);
+    ids.sort_by_key(kata_core::ids::CardId::as_uuid);
+    let bad = format!("X'{}'", ids[10].as_uuid().simple());
+    raw(&path, &format!("UPDATE cards SET choices = 'not a list' WHERE id = {bad}; DELETE FROM rendered;"));
+    // The pass's first batch skips the card; then a small edit reaches it.
+    assert_eq!(lib.rerender(64).unwrap(), 64);
+    other.edit_card(ids[10], vec![CardField::Front("edited".into())]).unwrap();
+    send(&other, &mut lib);
+    let mut looked = 0;
+    loop {
+        let n = lib.rerender(64).unwrap();
+        if n == 0 {
+            break;
+        }
+        looked += n;
+    }
+    assert_eq!(looked, 136, "the pass looked at the card again");
+}
+
+/// A clock that stalls past the probe's share of the time limit over its
+/// first three reads (a field's start, its probe's start, its first look),
+/// then runs normally.
+struct StallsOnce(std::sync::Mutex<(u32, Duration)>);
+
+impl kata_render::RenderClock for StallsOnce {
+    fn now(&self) -> Duration {
+        let mut state = self.0.lock().unwrap();
+        state.0 += 1;
+        let step = if state.0 <= 3 { Duration::from_millis(1_500) } else { Duration::from_micros(1) };
+        state.1 += step;
+        state.1
+    }
+}
+
+/// A clock that moves on by its step each time it is read.
+struct Ticking(Duration, std::sync::Mutex<Duration>);
+
+impl kata_render::RenderClock for Ticking {
+    fn now(&self) -> Duration {
+        let mut now = self.1.lock().unwrap();
+        *now += self.0;
+        *now
+    }
+}
+
+/// The reports logged.
+type Logged = std::sync::Arc<std::sync::Mutex<Vec<FieldReport>>>;
+
+struct Log(Logged);
+
+impl RenderLog for Log {
+    fn field(&self, report: &FieldReport) {
+        self.0.lock().unwrap().push(*report);
+    }
+}
+
+/// Every field shown as text is logged by card and field, however quick,
+/// so its cause can be found; no card text is passed on.
+#[test]
+fn fallbacks_are_logged_by_card_and_field() {
+    let (mut lib, _) = device_at(T0);
+    let logged = Logged::default();
+    lib.log_renders(Box::new(Log(std::sync::Arc::clone(&logged))));
+    let deck = lib.create_deck("D", None).unwrap();
+    let mut new = card(CardKind::Basic, "fine");
+    // Slow for the sanitiser's writer: shown as plain text.
+    new.back = "\u{b0}".repeat(100_000);
+    let id = lib.add_card(deck, new).unwrap();
+    let report = FieldReport {
+        card: id,
+        field: RenderedField::Back,
+        took: None,
+        fallback: Fallback::PlainText,
+        timed_out: false,
+    };
+    assert_eq!(*logged.lock().unwrap(), [report]);
+}
+
+/// A field over half a second is logged though nothing fell back, once, as
+/// its card is stored; reading a card never logs, even one rendered as it is
+/// read (found by review: untested).
+#[test]
+fn slow_fields_are_logged_when_stored_never_on_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let slow = Duration::from_millis(600);
+    let logged = Logged::default();
+    let id = {
+        let mut lib = open(&path);
+        lib.time_renders(Box::new(Ticking(slow, std::sync::Mutex::default())));
+        lib.log_renders(Box::new(Log(std::sync::Arc::clone(&logged))));
+        let deck = lib.create_deck("D", None).unwrap();
+        lib.add_card(deck, card(CardKind::Basic, "fine")).unwrap()
+    };
+    let fields: Vec<_> =
+        logged.lock().unwrap().iter().map(|r| (r.card, r.field, r.took, r.fallback)).collect();
+    let slow_field = |field| (id, field, Some(slow), Fallback::None);
+    assert_eq!(fields, [RenderedField::Front, RenderedField::Back, RenderedField::Extra].map(slow_field));
+    raw(&path, "DELETE FROM rendered;");
+    let mut lib = open(&path);
+    lib.time_renders(Box::new(Ticking(slow, std::sync::Mutex::default())));
+    let read = Logged::default();
+    lib.log_renders(Box::new(Log(std::sync::Arc::clone(&read))));
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("fine"));
+    assert_eq!(read.lock().unwrap().len(), 0, "a read was logged");
+}
+
+/// A rebuild renders again a card held back for the session as timed out,
+/// rather than leaving it to render on every read (found by review).
+#[test]
+fn a_rebuild_renders_a_timed_out_card_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    lib.time_renders(Box::new(StallsOnce(std::sync::Mutex::default())));
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, &"<span>word</span> ".repeat(3_000))).unwrap();
+    lib.rebuild_projection().unwrap();
+    while lib.rerender(100).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("<span>word</span>"));
+}
+
+/// A field that ran out of time (a stall, a busy device) shows as text at
+/// once but is tried again at the next launch, not kept as text for good
+/// (found by review).
+#[test]
+fn a_timed_out_render_is_tried_again_at_the_next_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let id = {
+        let mut lib = open(&path);
+        lib.time_renders(Box::new(StallsOnce(std::sync::Mutex::default())));
+        let deck = lib.create_deck("D", None).unwrap();
+        let id = lib.add_card(deck, card(CardKind::Basic, &"<span>word</span> ".repeat(3_000))).unwrap();
+        assert!(lib.card(id).unwrap().unwrap().front_html.contains("&lt;span&gt;"));
+        while lib.rerender(100).unwrap() > 0 {}
+        assert!(
+            lib.card(id).unwrap().unwrap().front_html.contains("&lt;span&gt;"),
+            "tried again this session"
+        );
+        id
+    };
+    let mut lib = open(&path);
+    assert_eq!(lib.stale_renders().unwrap(), 1);
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("&lt;span&gt;"), "not shown at once");
+    lib.rerender(100).unwrap();
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+    assert!(lib.card(id).unwrap().unwrap().front_html.contains("<span>word</span>"));
 }

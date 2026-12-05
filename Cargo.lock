@@ -643,6 +643,7 @@ dependencies = [
  "comrak",
  "html5ever",
  "proptest",
+ "rustix",
  "syntect",
  "two-face",
 ]

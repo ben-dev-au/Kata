@@ -2,10 +2,11 @@
 //! Highlighted code blocks, with clozes inside.
 
 mod common;
-use common::{BUDGET, SENTINELS, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{
+    BUDGET, SENTINELS, Stopwatch, Tok, assert_balanced, assert_linear, assert_safe, cloze_text, tokens,
+};
 use kata_render::Renderer;
 use std::fmt::Write as _;
-use std::time::Instant;
 
 fn render(text: &str, clozes: bool) -> String {
     let html = Renderer::new().render(text, clozes);
@@ -175,7 +176,7 @@ fn ten_thousand_lines() {
         writeln!(code, "let x{i} = {i};").unwrap();
     }
     let text = format!("```rust\n{code}```");
-    let start = Instant::now();
+    let start = Stopwatch::now();
     let html = render(&text, true);
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
     assert!(html.contains("x9999"));
@@ -187,7 +188,7 @@ const TS_LINE: &str = "export async function load<T extends Item>(id: string, op
 #[test]
 fn a_huge_block_in_the_slowest_grammar_is_fast() {
     let text = format!("```typescript\n{}```", TS_LINE.repeat(10_000));
-    let start = Instant::now();
+    let start = Stopwatch::now();
     render(&text, false);
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
 }
@@ -195,7 +196,7 @@ fn a_huge_block_in_the_slowest_grammar_is_fast() {
 #[test]
 fn many_blocks_share_one_highlighting_allowance() {
     let text = format!("```typescript\n{}```\n\n", TS_LINE.repeat(100)).repeat(30);
-    let start = Instant::now();
+    let start = Stopwatch::now();
     render(&text, false);
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
 }
@@ -229,4 +230,27 @@ fn a_long_line_ends_highlighting() {
     assert!(pieces.iter().take(3).any(|(c, _)| c.is_some()), "the first line is highlighted: {html}");
     let at_long = pieces.iter().position(|(_, t)| t.contains("let s")).unwrap();
     assert!(pieces[at_long..].iter().all(|(c, _)| c.is_none()), "{html}");
+}
+
+/// Clozes in code grow linearly in these arrangements: many in one
+/// highlighted block, in a plain block, with hints, many blocks of one
+/// each, and many in inline code (found by review: a scan of every marker
+/// at each cut in the highlighter passed the suite).
+#[test]
+fn many_clozes_in_code_are_linear() {
+    let inputs: [fn(usize) -> String; 5] = [
+        |n| format!("```rust\n{}\n```", "{{c1::x}} ".repeat(n)),
+        |n| format!("```\n{}\n```", "{{c1::x}} ".repeat(n)),
+        |n| format!("```rust\n{}\n```", "let {{c1::a::hint}} = 1;\n".repeat(n)),
+        |n| "```rust\nlet {{c1::a}} = 1;\n```\n\n".repeat(n),
+        |n| "`{{c1::x}}` ".repeat(n),
+    ];
+    for input in inputs {
+        let renderer = Renderer::new();
+        let html = assert_linear(input, 4_000, |text| renderer.render(text, true));
+        assert_safe(&html);
+        assert_balanced(&html);
+        assert!(!html.contains(SENTINELS), "sentinel left");
+        assert!(html.contains("kata-cloze"), "no cloze made");
+    }
 }

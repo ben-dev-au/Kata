@@ -3,9 +3,8 @@
 //! that try to reach another host.
 
 mod common;
-use common::{BUDGET, Tok, assert_balanced, assert_safe, cloze_text, tokens};
+use common::{Tok, assert_balanced, assert_linear, assert_safe, cloze_text, tokens};
 use kata_render::Renderer;
-use std::time::Instant;
 
 fn render(text: &str) -> String {
     let html = Renderer::new().render(text, true);
@@ -64,10 +63,11 @@ fn forged_hint_keeps_the_cloze() {
 
 #[test]
 fn many_encoded_hints_are_linear() {
-    let text = "&#x1D001;".repeat(120_000);
-    let start = Instant::now();
-    render(&text);
-    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+    let input = |n| "&#x1D001;".repeat(n);
+    let renderer = Renderer::new();
+    let html = assert_linear(input, 120_000, |text| renderer.render(text, true));
+    assert_safe(&html);
+    assert_balanced(&html);
 }
 
 #[test]

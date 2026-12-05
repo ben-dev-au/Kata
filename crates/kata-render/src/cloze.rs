@@ -25,6 +25,13 @@ pub(crate) const HINT: char = '\u{1D001}';
 /// only with its own opener.
 pub(crate) const CLOSE: char = '\u{1D002}';
 pub(crate) const SENTINELS: [char; 3] = [OPEN, HINT, CLOSE];
+/// Follows the tab Kata puts before a marker to end an address there (see
+/// `markdown.rs`), so those tabs, and only those, can be taken out.
+pub(crate) const BREAK_MARK: char = '\u{1D003}';
+/// What Kata puts before a marker, for Markdown to end an address there.
+pub(crate) const BREAK: &str = "\t\u{1D003}";
+/// Characters only Kata may put in a field: a card's own become U+FFFD.
+const RESERVED: [char; 4] = [OPEN, HINT, CLOSE, BREAK_MARK];
 
 /// The cloze numbers a field asks, sorted and unique.
 #[must_use]
@@ -77,12 +84,12 @@ fn push_unit(out: &mut String, sentinel: char, number: NonZeroU16) {
 /// leading zeros, with or without `;`), which comrak or the HTML parser would
 /// otherwise decode into real sentinels.
 fn neutralise(text: &str) -> Cow<'_, str> {
-    if !text.contains(SENTINELS) && !text.contains("&#") {
+    if !text.contains(RESERVED) && !text.contains("&#") {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(|c| c == '&' || SENTINELS.contains(&c)) {
+    while let Some(at) = rest.find(|c| c == '&' || RESERVED.contains(&c)) {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         if let Some(len) = sentinel_reference(rest) {
@@ -114,7 +121,7 @@ fn sentinel_reference(text: &str) -> Option<usize> {
     let value = digits[..len]
         .chars()
         .fold(0u32, |v, d| v.saturating_mul(radix).saturating_add(d.to_digit(radix).unwrap_or(0)));
-    let is_sentinel = char::from_u32(value).is_some_and(|c| SENTINELS.contains(&c));
+    let is_sentinel = char::from_u32(value).is_some_and(|c| RESERVED.contains(&c));
     let semicolon = usize::from(digits[len..].starts_with(';'));
     is_sentinel.then_some(prefix + len + semicolon)
 }
@@ -308,9 +315,9 @@ mod tests {
     }
 
     #[test]
-    fn huge_input_is_linear() {
+    fn huge_input_is_marked_within_budget() {
         let text = "{{c1::x}} {{".repeat(100_000);
-        let start = std::time::Instant::now();
+        let start = crate::timing::Stopwatch::now();
         assert_eq!(mark(&text).matches(CLOSE).count(), 200_000);
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
     }
@@ -318,7 +325,7 @@ mod tests {
     #[test]
     fn encoded_sentinels_are_neutralised() {
         for text in ["&#x1D000;", "&#X1d001", "&#118786;", "&#000118784", "&#x01D002;x"] {
-            assert!(!mark(text).contains(SENTINELS), "{text}");
+            assert!(!mark(text).contains(RESERVED), "{text}");
             assert!(mark(text).contains('\u{FFFD}'), "{text}");
         }
         assert_eq!(mark("&#x41; &amp; &#"), "&#x41; &amp; &#");

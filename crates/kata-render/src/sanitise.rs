@@ -6,6 +6,7 @@ use ammonia::Builder;
 
 use crate::cloze;
 use crate::highlight::{LANGUAGES, TokenClass};
+use crate::html;
 use crate::math;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -14,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 /// the app's own page uses (DOM clobbering).
 pub(crate) const ID_PREFIX: &str = "kata-";
 
-const TAGS: &[&str] = &[
+pub(crate) const TAGS: &[&str] = &[
     "a",
     "abbr",
     "b",
@@ -151,6 +152,22 @@ impl Sanitiser {
     }
 }
 
+/// Show a field as plain text, for one the sanitiser would be slow on.
+/// Kata escapes it itself, so it is safe without the sanitiser.
+pub(crate) fn plain(text: &str) -> String {
+    let mut html = String::with_capacity(text.len() + text.len() / 4 + 16);
+    html.push_str("<p>");
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            html.push_str("<br>\n");
+        }
+        // Writing to a String can't fail.
+        let _ = html::escape_into(&mut html, line);
+    }
+    html.push_str("</p>\n");
+    html
+}
+
 /// Judge an attribute value after ammonia's own rules. Images load only the
 /// deck's own media (relative paths), so a shared deck can't track who
 /// studies it. In-page links follow the id prefix. Drop any attribute
@@ -203,6 +220,16 @@ fn scheme(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::scheme;
+
+    #[test]
+    fn huge_plain_text_is_written_within_budget() {
+        let text = "a & b\n".repeat(200_000);
+        let start = crate::timing::Stopwatch::now();
+        let html = super::plain(&text);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(html.matches("<br>").count(), 199_999);
+        assert_eq!(html.matches("a &amp; b").count(), 200_000);
+    }
 
     #[test]
     fn language_classes_match_the_highlighted_languages() {
