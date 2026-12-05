@@ -266,7 +266,7 @@ fn a_bad_backups_folder_never_stops_a_round() {
 fn a_bad_backup_entry_never_stops_pruning() {
     let sim = Sim::new(5, Faults::NONE);
     month_of_backups(&sim);
-    sim.put(&format!("backups/2020-01-01 {}.jsonl", "x".repeat(195)), b"junk\n");
+    sim.put(&format!("backups/2020-01-01 {}.jsonl.gz", "x".repeat(195)), b"junk\n");
     sim.put(&name(-40), b"old\n");
     let folder = sim.device();
     sim.step();

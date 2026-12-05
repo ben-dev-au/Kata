@@ -311,8 +311,8 @@ fn strict<T: DeserializeOwned>(line: &str) -> Result<T, FormatError> {
 
 /// The header and the event lines of a whole file, the lines walked as they
 /// are needed. A file must be UTF-8 and end with a newline, so one cut short
-/// at any byte is refused, and its lines must have the CRC-32 its header
-/// names, so one changed at any byte is refused too.
+/// at any byte is refused, and the lines after its header must have the
+/// CRC-32 the header names, so a change to any event is refused too.
 fn lines(bytes: &[u8]) -> Result<(Header, std::str::Split<'_, char>), FormatError> {
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8"))?;
     let body = text.strip_suffix('\n').ok_or_else(|| invalid("cut short"))?;
