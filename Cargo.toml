@@ -33,6 +33,8 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 libc = "0.2"
 # Browser builds only: random numbers from the browser's crypto API.
 getrandom = "0.4"
+# Checksums in sync files. Already in the build through syntect.
+crc32fast = "1.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

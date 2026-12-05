@@ -361,6 +361,25 @@ fn a_file_damaged_at_its_length_is_published_again() {
     same(&a, &c);
 }
 
+/// A letter swapped inside a card's text, the file's length unchanged, is
+/// caught: a new device ends with the card as written (owner decision 17).
+#[test]
+fn a_letter_swapped_in_a_file_is_caught() {
+    let sim = Sim::new(11, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    let mut bytes = a.sync.folder().read(&path, u64::MAX).unwrap();
+    let at = bytes.windows(10).position(|w| w == b"Question 0").unwrap() + 9;
+    bytes[at] = b'9';
+    sim.damage(&path, &bytes);
+    let mut c = Device::new(&sim);
+    settle(&sim, &mut [&mut a, &mut c]);
+    same(&a, &c);
+}
+
 /// Junk under a writer's own folder, claiming events the writer hasn't
 /// made yet, never keeps them from other devices.
 #[test]

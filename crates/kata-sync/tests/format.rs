@@ -296,3 +296,42 @@ fn answers_are_each_requester_s_own() {
     assert_ne!(id(a, Some(0)), id(a, Some(1)));
     assert_ne!(id(a, Some(0)), id(a, None));
 }
+
+/// `bytes` with the first `Q 0` in it read as `Q 9`: one letter of a card's
+/// text swapped, the length and the JSON unchanged.
+fn swapped(bytes: &[u8]) -> Vec<u8> {
+    let at = bytes.windows(3).position(|w| w == b"Q 0").unwrap() + 2;
+    let mut out = bytes.to_vec();
+    out[at] = b'9';
+    out
+}
+
+/// A file whose bytes change but not its length is refused, not applied
+/// (owner decision 17: a swapped letter in a card's text went unnoticed).
+#[test]
+fn a_letter_swapped_in_a_segment_is_refused() {
+    let (lib, events) = library(2);
+    let range = whole(&lib, &events);
+    let bytes = swapped(&encode_segment(&range, &events));
+    assert!(matches!(decode_segment(&range, &bytes), Err(FormatError::Invalid(_))));
+}
+
+#[test]
+fn a_letter_swapped_in_an_archive_is_refused() {
+    let (lib, events) = library(2);
+    let (archive, cover) = encode_archive(Uuid::new_v4(), vec![whole(&lib, &events)], &events);
+    assert!(matches!(decode_archive(&cover, &swapped(&archive)), Err(FormatError::Invalid(_))));
+}
+
+/// A cover still readable after a digit changes is refused too.
+#[test]
+fn a_digit_changed_in_a_cover_is_refused() {
+    let (lib, events) = library(3);
+    let (_, cover) = encode_archive(Uuid::new_v4(), vec![whole(&lib, &events)], &events);
+    let bytes = encode_cover(&cover);
+    let text = String::from_utf8(bytes).unwrap();
+    let last = format!("\"last\":{}", events.len());
+    assert!(text.contains(&last), "{text}");
+    let changed = text.replace(&last, &format!("\"last\":{}", events.len() - 1));
+    assert!(matches!(decode_cover(changed.as_bytes()), Err(FormatError::Invalid(_))));
+}
