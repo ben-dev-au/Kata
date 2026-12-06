@@ -447,6 +447,12 @@ fn end_autolinks_at_markers<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>) {
         };
         let Some((before, _, _)) = cloze::next_marker(&text) else { continue };
         let tail = &text[before.len()..];
+        // A link written with brackets starts before its text; a bare
+        // address starts with it. Only a bare address is cut: a written
+        // link keeps its address whole for `clean_addresses`.
+        if child.data().sourcepos.start != link.data().sourcepos.start {
+            continue;
+        }
         {
             let mut data = link.data_mut();
             let NodeValue::Link(l) = &mut data.value else { continue };

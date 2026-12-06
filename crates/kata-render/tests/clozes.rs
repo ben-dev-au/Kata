@@ -893,3 +893,26 @@ fn an_element_with_no_end_tag_keeps_a_hint_from_standing() {
         assert_eq!(hint_of(&html), None, "{field}: {html}");
     }
 }
+
+/// A written link whose text ends its address keeps its whole address: only
+/// a bare address comrak linked is cut at a marker (found by review: the
+/// address lost everything after the cloze's start).
+#[test]
+fn written_links_keep_their_whole_address() {
+    let html = render("[abc{{c1::x}}](https://example.org/abc{{c1::x}})");
+    let found = links(&html);
+    assert_eq!(found.len(), 1, "{html}");
+    assert_eq!(found[0].0, "https://example.org/abcx", "{html}");
+    let (inside, _) = cloze_text(&html, 1);
+    assert_eq!(inside, "x", "{html}");
+}
+
+/// Even a written link whose text is its whole address: its brackets make
+/// it no bare address.
+#[test]
+fn written_links_shown_as_their_address_keep_it() {
+    let html = render("[www.a{{c1::b}}.org](www.a{{c1::b}}.org)");
+    let found = links(&html);
+    assert_eq!(found.len(), 1, "{html}");
+    assert!(found[0].0.ends_with("www.ab.org"), "{html}");
+}
