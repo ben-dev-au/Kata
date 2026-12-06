@@ -1,17 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { invoke } from "@tauri-apps/api/core";
-import { CoreError, type AppInfo, type CollectionSummary, type CoreApi, type CoreErrorDetail, type DeckSummary } from "./api";
+import {
+  CoreError,
+  type AppInfo,
+  type BrowsePage,
+  type BrowseQuery,
+  type CardView,
+  type CollectionSummary,
+  type CoreApi,
+  type CoreErrorDetail,
+  type DeckSummary,
+} from "./api";
 
-const KINDS = new Set(["openFailed", "badId", "failed"]);
+const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "failed"]);
 
 function isDetail(value: unknown): value is CoreErrorDetail {
   return typeof value === "object" && value !== null && KINDS.has(String((value as { kind?: unknown }).kind));
 }
 
 /** Call a command, turning the core's errors into `CoreError`. */
-async function call<T>(command: string): Promise<T> {
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
-    return await invoke<T>(command);
+    return await invoke<T>(command, args);
   } catch (error) {
     throw new CoreError(isDetail(error) ? error : { kind: "failed", message: String(error) });
   }
@@ -22,12 +32,36 @@ export class TauriCore implements CoreApi {
     return call("app_info");
   }
 
-  decks(): Promise<DeckSummary[]> {
-    return call("decks");
+  decks(dayStart: number): Promise<DeckSummary[]> {
+    return call("decks", { dayStart });
   }
 
   collections(): Promise<CollectionSummary[]> {
     return call("collections");
+  }
+
+  browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
+    return call("browse", { query, after, limit });
+  }
+
+  card(id: string): Promise<CardView | null> {
+    return call("card", { id });
+  }
+
+  createDeck(name: string, collection: string | null): Promise<string> {
+    return call("create_deck", { name, collection });
+  }
+
+  createCollection(name: string): Promise<string> {
+    return call("create_collection", { name });
+  }
+
+  renameDeck(id: string, name: string): Promise<void> {
+    return call("rename_deck", { id, name });
+  }
+
+  moveDeck(id: string, collection: string | null): Promise<void> {
+    return call("move_deck", { id, collection });
   }
 
   launched(): Promise<void> {

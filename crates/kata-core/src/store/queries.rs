@@ -45,6 +45,7 @@ pub struct CardDetail {
 
 /// A live deck with its counts. Counts leave out suspended cards.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeckSummary {
     pub id: DeckId,
     pub name: String,
@@ -199,7 +200,8 @@ impl Library {
         }))
     }
 
-    /// Live decks by name, with due, new and total counts, how far along
+    /// Live decks by name (ASCII case ignored, the order card lists use),
+    /// with due, new and total counts, how far along
     /// their cards are, and how many reviews they had since `day_start_ms`
     /// (the start of the user's day, which only they know).
     ///
@@ -234,7 +236,7 @@ impl Library {
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
              WHERE {DECK_IS_LIVE}
-             ORDER BY d.name, d.id"
+             ORDER BY COALESCE(lower(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![now, day_start_ms], |r| {

@@ -1,26 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Times the app's commands on a made-up library of 35,000 cards in 40
-//! decks, 5,000 of them reviewed, on a file on this disk. Exits 1 if a
-//! budget is missed. Run with `cargo run --release -p kata-app --example
+//! decks, 5,000 of them reviewed, on a file on this disk, each answer
+//! serialised as it crosses to the webview. Each budget is the core's own
+//! plus 1 ms. Exits 1 if a budget is missed. Run with `cargo run --release -p kata-app --example
 //! commands_bench`.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kata_app::commands;
+use kata_app::commands::{self, BrowseInput};
 use kata_core::clock::ManualClock;
 use kata_core::ids::PromptRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
-use kata_core::store::Library;
+use kata_core::store::{CardState, Library};
 
 const T0: i64 = 1_764_800_000_000;
 const CARDS: usize = 35_000;
 const DECKS: usize = 40;
 const REVIEWED: usize = 5_000;
 const RUNS: usize = 50;
-/// The Rust side of `decks`, answer serialised as it crosses to the webview.
-const DECKS_BUDGET: Duration = Duration::from_millis(5);
+
+struct Gate {
+    missed: bool,
+}
+
+impl Gate {
+    fn check(&mut self, what: &str, took: Duration, budget_ms: f64) {
+        let ms = took.as_secs_f64() * 1e3;
+        let ok = ms <= budget_ms;
+        self.missed |= !ok;
+        println!(
+            "{what:<32} {ms:>7.3} ms   budget {budget_ms:>5.1} ms   {}",
+            if ok { "ok" } else { "MISSED" }
+        );
+    }
+}
+
+fn serialised<T: serde::Serialize>(value: T) {
+    std::hint::black_box(serde_json::to_vec(&value).unwrap());
+}
 
 fn card(n: usize) -> NewCard {
     NewCard {
@@ -65,17 +84,55 @@ fn main() -> ExitCode {
         }
     }
     clock.set(T0 + 30 * DAY_MS);
-    let took = median(|| {
-        let decks = commands::decks(&lib).unwrap();
-        std::hint::black_box(serde_json::to_vec(&decks).unwrap());
-    });
     println!("library: {CARDS} cards in {DECKS} decks, {reviewed} reviewed");
-    let ok = took <= DECKS_BUDGET;
-    println!(
-        "decks, serialised          {:>7.3} ms   budget {:>5.1} ms   {}",
-        took.as_secs_f64() * 1e3,
-        DECKS_BUDGET.as_secs_f64() * 1e3,
-        if ok { "ok" } else { "MISSED" }
+    let mut gate = Gate { missed: false };
+    let day = T0 + 30 * DAY_MS - 3_600_000;
+    gate.check("decks", median(|| serialised(commands::decks(&lib, day).unwrap())), 6.0);
+
+    let all = BrowseInput { text: String::new(), state: None, deck: None };
+    let due = BrowseInput { state: Some(CardState::Due), ..all.clone() };
+    let search = BrowseInput { text: "question 12".into(), ..all.clone() };
+    let first = commands::browse(&lib, all.clone(), None, 100).unwrap();
+    gate.check(
+        "browse, first page",
+        median(|| serialised(commands::browse(&lib, all.clone(), None, 100).unwrap())),
+        31.0,
     );
-    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    gate.check(
+        "browse, due, first page",
+        median(|| serialised(commands::browse(&lib, due.clone(), None, 100).unwrap())),
+        31.0,
+    );
+    gate.check(
+        "browse, search",
+        median(|| serialised(commands::browse(&lib, search.clone(), None, 100).unwrap())),
+        31.0,
+    );
+    gate.check(
+        "browse, next page",
+        median(|| serialised(commands::browse(&lib, all.clone(), first.next.as_deref(), 100).unwrap())),
+        4.0,
+    );
+    let id = first.rows[0].id.to_string();
+    gate.check("card", median(|| serialised(commands::card(&lib, &id).unwrap())), 4.0);
+
+    let deck = lib.decks(0).unwrap()[0].id.to_string();
+    let mut n = 0;
+    gate.check(
+        "rename_deck",
+        median(|| {
+            n += 1;
+            commands::rename_deck(&mut lib, &deck, &format!("Deck renamed {n}")).unwrap();
+        }),
+        6.0,
+    );
+    gate.check(
+        "create_deck",
+        median(|| {
+            n += 1;
+            serialised(commands::create_deck(&mut lib, &format!("New deck {n}"), None).unwrap());
+        }),
+        6.0,
+    );
+    if gate.missed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }

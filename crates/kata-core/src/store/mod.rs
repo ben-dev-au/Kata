@@ -144,6 +144,12 @@ impl Library {
         self.device
     }
 
+    /// The library's clock: the time it stamps changes and judges due by.
+    #[must_use]
+    pub fn now_ms(&self) -> i64 {
+        self.wall.now_ms()
+    }
+
     // ---------- commands ----------
 
     /// # Errors

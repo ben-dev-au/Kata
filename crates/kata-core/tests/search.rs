@@ -459,3 +459,17 @@ proptest! {
         prop_assert_eq!(found(&lib, &query), oracle(&cards, &query));
     }
 }
+
+#[test]
+fn decks_are_listed_in_the_order_their_cards_are() {
+    let (mut lib, _) = library();
+    for name in ["Banana", "apple", "Cherry"] {
+        let deck = lib.create_deck(name, None).unwrap();
+        lib.add_cards(deck, vec![note(name, "", "")]).unwrap();
+    }
+    let decks: Vec<DeckId> = lib.decks(0).unwrap().into_iter().map(|d| d.id).collect();
+    let names: Vec<String> = lib.decks(0).unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, ["apple", "Banana", "Cherry"]);
+    let page = lib.browse(&BrowseQuery::default(), None, 10).unwrap();
+    assert_eq!(page.rows.iter().map(|r| r.deck).collect::<Vec<_>>(), decks);
+}

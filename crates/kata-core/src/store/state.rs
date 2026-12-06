@@ -2,7 +2,7 @@
 //! Where each card stands: never reviewed, learning, mastered, or due now.
 
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::Library;
 use crate::Result;
@@ -15,7 +15,7 @@ pub const MASTERED_DAYS: f64 = 21.0;
 
 /// Where a card stands, as a list shows it. Due wins over the others: a
 /// mastered card that is due shows as due.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardState {
     /// No prompt of it reviewed yet.
