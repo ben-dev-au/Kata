@@ -146,7 +146,7 @@ impl<F: Folder> FolderTransport<F> {
     /// keep, so no two devices each keep a different twin.
     fn drop_twin(&mut self, first: &Found, report: &mut SyncReport) -> Result<(), SyncError> {
         let Some(cover) = &first.cover else { return Ok(()) };
-        if self.read_back(cover, report) != Already::Same {
+        if self.read_back(cover, None, report) != Already::Same {
             return Ok(());
         }
         let second = format::second_id(cover.id);
@@ -187,19 +187,21 @@ impl<F: Folder> FolderTransport<F> {
             return Ok(false);
         }
         // An archive already under this id is another device's compaction
-        // of the same events: kept, and read back like this one.
+        // of the same events: kept, and read back like this one, so it
+        // must be just what this one would be.
         for (path, bytes) in
-            [(format::archive_path(id), archive), (format::cover_path(id), format::encode_cover(&cover))]
+            [(format::archive_path(id), &archive), (format::cover_path(id), &format::encode_cover(&cover))]
         {
-            if let Err(e) = self.folder.create(&path, &bytes)
+            if let Err(e) = self.folder.create(&path, bytes)
                 && e.kind() != ErrorKind::AlreadyExists
             {
                 return failed(e, report).map(|()| false);
             }
         }
-        if self.read_back(&cover, report) != Already::Same {
+        if self.read_back(&cover, Some(&archive), report) != Already::Same {
             return Ok(false);
         }
+        drop(archive);
         for file in files {
             let paths = match &file.cover {
                 // The archive just written, when it holds no more than one
@@ -222,12 +224,18 @@ impl<F: Folder> FolderTransport<F> {
     }
 
     /// Read back the archive `cover` describes, and judge whether it holds
-    /// just the events its cover lists.
-    fn read_back(&mut self, cover: &Cover, report: &mut SyncReport) -> Already {
+    /// just the events its cover lists, under the id its name gives. With
+    /// `archive`, the bytes this device wrote, the pair must be just those
+    /// and that cover: only then is it sure a new device can take in every
+    /// event, as this device's own library did.
+    fn read_back(&mut self, cover: &Cover, archive: Option<&[u8]>, report: &mut SyncReport) -> Already {
         let path = format::cover_path(cover.id);
         let there = match self.folder.read(&path, MAX_FILE) {
             Ok(bytes) => match format::decode_cover(&bytes) {
-                Ok(there) if there.ranges == cover.ranges => there,
+                Ok(there) if archive.is_some() && there == *cover => there,
+                Ok(there) if archive.is_none() && there.ranges == cover.ranges && there.id == cover.id => {
+                    there
+                }
                 // One cut short of this cover may still be arriving.
                 Err(_) if format::encode_cover(cover).starts_with(&bytes) => {
                     let arriving = io::Error::new(ErrorKind::WouldBlock, "still arriving");
@@ -238,13 +246,16 @@ impl<F: Folder> FolderTransport<F> {
             Err(e) => return self.judge(cover.id, &path, Err(e), report),
         };
         let path = format::archive_path(cover.id);
-        let read = self.folder.read(&path, MAX_FILE).and_then(|b| {
+        let read = self.folder.read(&path, MAX_FILE).and_then(|b| match archive {
             // One cut short may still be arriving.
-            if (b.len() as u64) < there.len {
+            Some(archive) if b.len() < archive.len() && archive.starts_with(&b) => {
                 Err(io::Error::new(ErrorKind::WouldBlock, "still arriving"))
-            } else {
-                Ok(format::check_archive(&there, &b).is_ok())
             }
+            Some(archive) => Ok(b == archive),
+            None if (b.len() as u64) < there.len => {
+                Err(io::Error::new(ErrorKind::WouldBlock, "still arriving"))
+            }
+            None => Ok(format::check_archive(&there, &b).is_ok()),
         });
         self.judge(cover.id, &path, read, report)
     }
