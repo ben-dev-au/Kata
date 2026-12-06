@@ -272,19 +272,21 @@ fn formatting_after_a_hint_is_untouched() {
     assert!(html.contains(r#"data-hint="b""#) && html.contains("<strong>c</strong>"), "{html}");
 }
 
+/// Each cloze hides exactly its answer, one-letter answers too (found by
+/// review: those went unchecked), and leaves the rest showing.
 #[test]
 fn overlapping_markup_stays_well_formed() {
-    for text in
-        ["**{{c1::bold** more}}", "{{c1::para one\n\npara two}}", "- {{c1::one\n- two}}", "*a {{c1::b* c}}"]
-    {
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    for (text, hidden, shown) in [
+        ("**{{c1::bold** more}}", "boldmore", ""),
+        ("{{c1::para one\n\npara two}}", "paraoneparatwo", ""),
+        ("- {{c1::one\n- two}}", "onetwo", ""),
+        ("*a {{c1::b* c}}", "bc", "a"),
+    ] {
         let html = render(text);
         let (inside, outside) = cloze_text(&html, 1);
-        for word in ["bold", "more", "one", "two", "para", "b", "c"] {
-            if text.contains(word) && word.len() > 1 {
-                assert!(inside.contains(word), "{word} not hidden in {html}");
-                assert!(!outside.contains(word), "{word} left visible in {html}");
-            }
-        }
+        assert_eq!(compact(&inside), hidden, "{text}: {html}");
+        assert_eq!(compact(&outside), shown, "{text}: {html}");
     }
 }
 
@@ -596,8 +598,9 @@ fn links(html: &str) -> Vec<(String, String)> {
 
 /// Only bare addresses become links. Escaped link syntax stays text, so a
 /// link never shows one address and goes to another. (comrak links
-/// `www.a.com\](...)` after `[` and the sanitiser drops the bad address,
-/// leaving a link that goes nowhere.)
+/// `www.a.com\](...)` after `[`; the sanitiser drops that bad address,
+/// leaving an `<a>` with no `href`, which is plain text to a browser: not
+/// a link, not focusable, going nowhere. That outcome is the intended one.)
 #[test]
 fn escaped_link_syntax_stays_text() {
     for text in [
@@ -609,6 +612,7 @@ fn escaped_link_syntax_stays_text() {
         r"{{c1::x}} \[a\](http://x.com)",
     ] {
         let html = render(text);
+        // An `<a>` with no address is inert text, not a link: skip it.
         for (href, shown) in links(&html).into_iter().filter(|(href, _)| !href.is_empty()) {
             let plain =
                 href.strip_prefix("http://").or_else(|| href.strip_prefix("mailto:")).unwrap_or(&href);
