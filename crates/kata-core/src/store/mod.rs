@@ -15,6 +15,7 @@ mod snapshot;
 mod sync_counts;
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Duration;
 
@@ -338,23 +339,43 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn stored_since(&self, seen: &VersionVector) -> Result<Vec<StoredEvent>> {
-        let mut first = self.conn.prepare_cached("SELECT MIN(device) FROM events")?;
-        let mut next = self.conn.prepare_cached("SELECT MIN(device) FROM events WHERE device > ?1")?;
-        let mut after = self
-            .conn
-            .prepare_cached("SELECT seq, body FROM events WHERE device = ?1 AND seq > ?2 ORDER BY seq")?;
         let mut events = Vec::new();
-        // One index seek per device, then only the events `seen` lacks.
-        let mut device: Option<uuid::Uuid> = first.query_row([], |r| r.get(0))?;
-        while let Some(found) = device {
-            let known = seq_value(seen.get(DeviceId::from_uuid(found)))?;
-            let rows = after.query_map(params![found, known], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
-            for row in rows {
-                events.push(StoredEvent::new(DeviceId::from_uuid(found), row?)?);
-            }
-            device = next.query_row(params![found], |r| r.get(0))?;
-        }
+        self.each_stored_since(seen, |event| {
+            events.push(event);
+            Ok::<_, CoreError>(ControlFlow::Continue(()))
+        })?;
         Ok(events)
+    }
+
+    /// As `stored_since`, handing `visit` the events one at a time, so a
+    /// caller that writes them on as it goes holds only what it is writing,
+    /// however long the history. Stops early when `visit` breaks.
+    ///
+    /// # Errors
+    /// Database errors, and any error `visit` returns.
+    pub fn each_stored_since<E: From<CoreError>>(
+        &self,
+        seen: &VersionVector,
+        mut visit: impl FnMut(StoredEvent) -> std::result::Result<ControlFlow<()>, E>,
+    ) -> std::result::Result<(), E> {
+        let mut first =
+            self.conn.prepare_cached("SELECT MIN(device) FROM events").map_err(CoreError::from)?;
+        let mut next = self
+            .conn
+            .prepare_cached("SELECT MIN(device) FROM events WHERE device > ?1")
+            .map_err(CoreError::from)?;
+        // One index seek per device, then only the events `seen` lacks.
+        let mut device: Option<uuid::Uuid> = first.query_row([], |r| r.get(0)).map_err(CoreError::from)?;
+        while let Some(found) = device {
+            let writer = DeviceId::from_uuid(found);
+            let more =
+                self.each_stored_between(writer, seen.get(writer).saturating_add(1), u64::MAX, &mut visit)?;
+            if more.is_break() {
+                return Ok(());
+            }
+            device = next.query_row(params![found], |r| r.get(0)).map_err(CoreError::from)?;
+        }
+        Ok(())
     }
 
     /// Return the events of `writer` numbered `first` to `last` that are
@@ -384,20 +405,54 @@ impl Library {
         last: u64,
         limit: usize,
     ) -> Result<Vec<StoredEvent>> {
+        let mut events = Vec::new();
+        if limit > 0 {
+            // Stopping at the limit is no different from running out.
+            let _ = self.each_stored_between(writer, first, last, |event| {
+                events.push(event);
+                Ok::<_, CoreError>(if events.len() < limit {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                })
+            })?;
+        }
+        Ok(events)
+    }
+
+    /// As `stored_between` with no limit, handing `visit` the events one at
+    /// a time and stopping early when it breaks; says whether it did.
+    ///
+    /// # Errors
+    /// Database errors, and any error `visit` returns.
+    pub fn each_stored_between<E: From<CoreError>>(
+        &self,
+        writer: DeviceId,
+        first: u64,
+        last: u64,
+        mut visit: impl FnMut(StoredEvent) -> std::result::Result<ControlFlow<()>, E>,
+    ) -> std::result::Result<ControlFlow<()>, E> {
         // Stored numbers fit an i64: a range starting past that holds none,
         // and one ending past it ends at the largest.
         let Ok(first) = i64::try_from(first) else {
-            return Ok(Vec::new());
+            return Ok(ControlFlow::Continue(()));
         };
         let last = i64::try_from(last).unwrap_or(i64::MAX);
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT seq, body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq LIMIT ?4",
-        )?;
-        let rows = stmt.query_map(params![writer.as_uuid(), first, last, limit], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get(1)?))
-        })?;
-        rows.map(|row| StoredEvent::new(writer, row?)).collect()
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT seq, body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
+            )
+            .map_err(CoreError::from)?;
+        let mut rows = stmt.query(params![writer.as_uuid(), first, last]).map_err(CoreError::from)?;
+        while let Some(row) = rows.next().map_err(CoreError::from)? {
+            let stored =
+                (row.get::<_, i64>(0).map_err(CoreError::from)?, row.get(1).map_err(CoreError::from)?);
+            if visit(StoredEvent::new(writer, stored)?)?.is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     /// For each device, the highest seq such that every event from 1 up to it
