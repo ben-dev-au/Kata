@@ -179,9 +179,27 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 2 {
         tx.execute_batch(V2)?;
+        if found == 1 {
+            reask_clozes(&tx)?;
+        }
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Version 2 counts clozes by the renderer's rules: an unclosed opener, or
+/// the outer one of two nested, is text. A version 1 file asked those too,
+/// so bring every cloze card's prompts in line, keeping the history of any
+/// it no longer asks.
+fn reask_clozes(tx: &Connection) -> Result<()> {
+    let cards: Vec<uuid::Uuid> = tx
+        .prepare("SELECT id FROM cards WHERE kind = 'cloze'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for card in cards {
+        super::apply::refresh_card_prompts(tx, card)?;
+    }
     Ok(())
 }
 

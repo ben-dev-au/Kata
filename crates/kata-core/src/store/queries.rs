@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU16;
 
 use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -102,10 +102,21 @@ pub struct CardRow {
 const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
 
 impl Library {
+    /// Begin a read that sees one moment of the file: until the snapshot is
+    /// dropped, every statement through it reads the same committed state,
+    /// whatever another program commits meanwhile. Dropping it ends the
+    /// read; it never writes.
+    fn read_snapshot(&self) -> Result<Transaction<'_>> {
+        Ok(self.conn.unchecked_transaction()?)
+    }
+
     /// Decode a card's stored kind and choices, and return them with its
-    /// HTML (cached, or rendered on the fly). The text is front, back, extra.
+    /// HTML (cached, or rendered on the fly). The text is front, back,
+    /// extra, read through `snapshot`, which the HTML is read through too,
+    /// so both come from one revision of the card.
     fn decode_with_html(
         &self,
+        snapshot: &Transaction<'_>,
         id: Uuid,
         kind: &str,
         choices: &str,
@@ -114,7 +125,7 @@ impl Library {
         let kind = kind_from_text(kind)?;
         let choices = list_from_json(choices)?;
         let html = render::load(
-            &self.conn,
+            snapshot,
             &self.renderer,
             id,
             &CardText { kind, front, back, extra, choices: &choices },
@@ -128,8 +139,8 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn card(&self, id: CardId) -> Result<Option<CardDetail>> {
-        let row = self
-            .conn
+        let snapshot = self.read_snapshot()?;
+        let row = snapshot
             .prepare_cached(
                 "SELECT deck, kind, front, back, extra, tags, suspended, choices FROM cards
                  WHERE id = ?1 AND live = 1 AND deck IS NOT NULL AND kind IS NOT NULL",
@@ -150,7 +161,7 @@ impl Library {
         let Some((deck, kind, front, back, extra, tags, suspended, choices)) = row else {
             return Ok(None);
         };
-        let mut stmt = self.conn.prepare_cached(&format!(
+        let mut stmt = snapshot.prepare_cached(&format!(
             "SELECT key, {SCHEDULE_COLUMNS} FROM prompts WHERE card = ?1 AND active = 1 ORDER BY ord"
         ))?;
         let mut prompts = Vec::new();
@@ -161,7 +172,7 @@ impl Library {
             prompts.push((parse_key(&key)?, schedule));
         }
         let (kind, choices, html) =
-            self.decode_with_html(id.as_uuid(), &kind, &choices, [&front, &back, &extra])?;
+            self.decode_with_html(&snapshot, id.as_uuid(), &kind, &choices, [&front, &back, &extra])?;
         Ok(Some(CardDetail {
             id,
             deck: DeckId::from_uuid(deck),
@@ -230,6 +241,7 @@ impl Library {
     /// Database or decoding errors.
     pub fn next_prompt(&self, scope: Scope) -> Result<Option<PromptView>> {
         let now = self.wall.now_ms();
+        let snapshot = self.read_snapshot()?;
         // One statement per scope and kind, with no optional terms, so each
         // walks its index in order and stops at the first row.
         let pick = |due: bool| -> Result<Option<(Uuid, String)>> {
@@ -245,8 +257,7 @@ impl Library {
             } else {
                 sql.push_str(" AND p.due IS NULL ORDER BY p.card, p.ord LIMIT 1");
             }
-            Ok(self
-                .conn
+            Ok(snapshot
                 .prepare_cached(&sql)?
                 .query_row(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?)
@@ -256,8 +267,7 @@ impl Library {
             None => pick(false)?,
         };
         let Some((card, key)) = found else { return Ok(None) };
-        let row = self
-            .conn
+        let row = snapshot
             .prepare_cached("SELECT deck, kind, front, back, extra, choices FROM cards WHERE id = ?1")?
             .query_row(params![card], |r| {
                 Ok((
@@ -270,7 +280,8 @@ impl Library {
                 ))
             })?;
         let (deck, kind, front, back, extra, choices) = row;
-        let (kind, choices, html) = self.decode_with_html(card, &kind, &choices, [&front, &back, &extra])?;
+        let (kind, choices, html) =
+            self.decode_with_html(&snapshot, card, &kind, &choices, [&front, &back, &extra])?;
         Ok(Some(PromptView {
             prompt: PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? },
             deck: DeckId::from_uuid(deck),
@@ -356,4 +367,39 @@ fn schedule_from_row(r: &Row<'_>, at: usize) -> rusqlite::Result<PromptSchedule>
 
 fn parse_key(text: &str) -> Result<PromptKey> {
     text.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {text:?} is malformed")))
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::clock::ManualClock;
+
+    /// A read snapshot sees one moment of the file: a commit by another
+    /// program after its first read stays out of it, so a card's text and
+    /// its HTML are read from one revision (found by review: they could
+    /// come from two).
+    #[test]
+    fn a_read_snapshot_sees_one_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.kata");
+        let lib = Library::open(&path, Box::new(ManualClock::new(0))).unwrap();
+        let id = Uuid::from_u128(1);
+        lib.conn
+            .execute("INSERT INTO cards (id, kind, front) VALUES (?1, 'basic', 'old')", params![id])
+            .unwrap();
+        let front = |conn: &Connection| -> String {
+            conn.query_row("SELECT front FROM cards WHERE id = ?1", params![id], |r| r.get(0)).unwrap()
+        };
+        let snapshot = lib.read_snapshot().unwrap();
+        assert_eq!(front(&snapshot), "old");
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE cards SET front = 'new' WHERE id = ?1", params![id])
+            .unwrap();
+        assert_eq!(front(&snapshot), "old", "the other program's commit shows inside the snapshot");
+        drop(snapshot);
+        assert_eq!(front(&lib.conn), "new");
+    }
 }

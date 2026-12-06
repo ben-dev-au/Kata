@@ -647,3 +647,89 @@ fn a_timed_out_render_is_tried_again_at_the_next_launch() {
     assert_eq!(lib.stale_renders().unwrap(), 0);
     assert!(lib.card(id).unwrap().unwrap().front_html.contains("<span>word</span>"));
 }
+
+/// A Phase 1 file asked a cloze for `{{c1::` text the current rules don't
+/// count as a cloze (an unclosed or outer nested one). Its upgrade drops
+/// those prompts, so review never asks a cloze the card doesn't hide (found
+/// by review).
+#[test]
+fn an_upgrade_drops_prompts_from_the_old_cloze_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let id = {
+        let mut lib = open(&path);
+        let deck = lib.create_deck("D", None).unwrap();
+        lib.add_card(deck, card(CardKind::Cloze, "{{c1::a {{c2::b}} c}}")).unwrap()
+    };
+    let card_hex = format!("X'{}'", id.as_uuid().simple());
+    // What a Phase 1 build left: the outer cloze asked too.
+    raw(
+        &path,
+        &format!(
+            "INSERT INTO prompts (card, key, ord, active, deck, studyable)
+             SELECT card, 'c1', 2, 1, deck, studyable FROM prompts WHERE card = {card_hex};
+             DROP TABLE rendered; PRAGMA user_version = 1;"
+        ),
+    );
+    let lib = open(&path);
+    let asked: Vec<String> = Connection::open(&path)
+        .unwrap()
+        .prepare(&format!("SELECT key FROM prompts WHERE card = {card_hex} AND active = 1 ORDER BY key"))
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(asked, ["c2"]);
+    let next = lib.next_prompt(Scope::All).unwrap().unwrap();
+    assert_eq!(next.prompt.key.to_string(), "c2");
+}
+
+/// A card the pass skipped as undecodable, repaired by a rebuild, renders
+/// in the next batch, even as the only stale card (found by review: the old
+/// skip hid it).
+#[test]
+fn a_rebuild_forgets_the_cards_a_pass_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "only")).unwrap();
+    let hex = format!("X'{}'", id.as_uuid().simple());
+    raw(
+        &path,
+        &format!(
+            "UPDATE cards SET kind = 'future' WHERE id = {hex}; DELETE FROM rendered WHERE card = {hex};"
+        ),
+    );
+    assert_eq!(lib.rerender(64).unwrap(), 1, "looks at the card it can't render");
+    lib.rebuild_projection().unwrap();
+    while lib.rerender(64).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}
+
+/// A card held back as timed out is held back only while its timed-out
+/// render stands: once another program changes the card and removes that
+/// render, leaving it to render later, this copy renders it (found by
+/// review: it was read on the fly all session).
+#[test]
+fn a_timed_out_card_changed_elsewhere_renders_this_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = open(&path);
+    lib.time_renders(Box::new(StallsOnce(std::sync::Mutex::default())));
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, &"<span>word</span> ".repeat(3_000))).unwrap();
+    while lib.rerender(100).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 1, "held back as timed out");
+    // Another program edits it in a big change: its render goes, for later.
+    let hex = format!("X'{}'", id.as_uuid().simple());
+    raw(
+        &path,
+        &format!(
+            "UPDATE cards SET front = 'changed' WHERE id = {hex}; DELETE FROM rendered WHERE card = {hex};"
+        ),
+    );
+    while lib.rerender(100).unwrap() > 0 {}
+    assert_eq!(lib.stale_renders().unwrap(), 0);
+}

@@ -371,6 +371,22 @@ fn after_bookmark(after: Option<Uuid>) -> Vec<u8> {
     after.map_or_else(Vec::new, |id| id.as_bytes().to_vec())
 }
 
+/// Keep only the cards whose stored render is still this version's
+/// timed-out one. Reads one row per card.
+pub(crate) fn keep_timed_out(conn: &Connection, cards: &mut HashSet<Uuid>) -> Result<()> {
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM rendered WHERE card = ?1 AND version = -?2")?;
+    let mut gone = Vec::new();
+    for &id in cards.iter() {
+        if !stmt.exists(params![id, RENDER_VERSION])? {
+            gone.push(id);
+        }
+    }
+    for id in gone {
+        cards.remove(&id);
+    }
+    Ok(())
+}
+
 /// Count live cards whose stored render is missing, from an older version,
 /// or timed out.
 pub(crate) fn stale_count(conn: &Connection) -> Result<u32> {
