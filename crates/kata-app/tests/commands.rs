@@ -31,7 +31,7 @@ fn library() -> Library {
 #[test]
 fn decks_match_the_library() {
     let lib = library();
-    assert_eq!(commands::decks(&lib).unwrap(), lib.decks().unwrap());
+    assert_eq!(commands::decks(&lib).unwrap(), lib.decks(0).unwrap());
     assert_eq!(commands::collections(&lib).unwrap(), lib.collections().unwrap());
     let json = serde_json::to_value(commands::decks(&lib).unwrap()).unwrap();
     assert!(json[0]["id"].is_string(), "ids cross as strings: {json}");
@@ -42,7 +42,7 @@ fn a_bad_id_is_an_error() {
     for text in ["", "x", "not-a-uuid", "../../etc/passwd", "00000000-0000-0000-0000-00000000000g"] {
         assert!(matches!(commands::deck_id(text), Err(CommandError::BadId { .. })), "{text}");
     }
-    let id = library().decks().unwrap()[0].id;
+    let id = library().decks(0).unwrap()[0].id;
     assert_eq!(commands::deck_id(&id.to_string()).unwrap(), id);
     // One id has one spelling.
     for other in [id.to_string().to_uppercase(), format!("{{{id}}}"), id.to_string().replace('-', "")] {

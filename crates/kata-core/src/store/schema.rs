@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -147,6 +147,36 @@ fn use_wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
+/// on the card by triggers whenever its prompts change (a card's row is
+/// always written before its prompts, so it starts `new`), so counting a
+/// deck's cards by progress reads an index rather than every prompt; and
+/// reviews indexed by time, for the day's count. Both are projection only,
+/// rebuilt with it.
+fn v4() -> String {
+    let of = |card: &str| super::state::progress_of(card);
+    format!(
+        "ALTER TABLE cards ADD COLUMN progress TEXT NOT NULL DEFAULT 'new';
+         UPDATE cards SET progress = ({all});
+         CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1;
+         CREATE INDEX reviews_by_time ON reviews (at);
+         CREATE TRIGGER progress_on_prompt_insert AFTER INSERT ON prompts BEGIN
+           UPDATE cards SET progress = ({new}) WHERE id = NEW.card;
+         END;
+         CREATE TRIGGER progress_on_prompt_update
+           AFTER UPDATE OF card, active, last_review, stability ON prompts BEGIN
+           UPDATE cards SET progress = ({old}) WHERE id = OLD.card;
+           UPDATE cards SET progress = ({new}) WHERE id = NEW.card;
+         END;
+         CREATE TRIGGER progress_on_prompt_delete AFTER DELETE ON prompts BEGIN
+           UPDATE cards SET progress = ({old}) WHERE id = OLD.card;
+         END;",
+        all = of("cards.id"),
+        new = of("NEW.card"),
+        old = of("OLD.card"),
+    )
+}
+
 /// Checks the schema version and creates the schema in a new database.
 /// A database from a newer Kata is refused before anything is written.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
@@ -168,7 +198,8 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 
 /// Bring the file up a version at a time. A version 1 file gains the
 /// rendered table empty; its cards render on read until re-rendered. A
-/// version 2 file gains the sync counts table empty. Take
+/// version 2 file gains the sync counts table empty. A version 3 file
+/// gains each card's progress, worked out from its prompts. Take
 /// the write lock first and read the version again: another program opening
 /// the file at the same moment may have upgraded it, perhaps further than
 /// this build knows.
@@ -194,6 +225,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 3 {
         tx.execute_batch(V3)?;
+    }
+    if found < 4 {
+        tx.execute_batch(&v4())?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

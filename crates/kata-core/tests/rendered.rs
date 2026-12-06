@@ -6,11 +6,11 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{T0, card, device_at, send};
+use common::{T0, UNDO_V4, card, device_at, send};
 use kata_core::clock::ManualClock;
 use kata_core::event::CardField;
 use kata_core::model::CardKind;
-use kata_core::store::{FieldReport, Library, RenderLog, RenderedField, Scope};
+use kata_core::store::{FieldReport, Library, RenderLog, RenderedField, SCHEMA_VERSION, Scope};
 use kata_render::Fallback;
 use rusqlite::Connection;
 
@@ -114,13 +114,13 @@ fn version_one_file_opens_and_renders_on_the_fly() {
         lib.add_card(deck, card(CardKind::Basic, "*hi*")).unwrap()
     };
     // What a Phase 1 build left: no rendered table, schema version 1.
-    raw(&path, "DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;");
+    raw(&path, &format!("{UNDO_V4} DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"));
     let lib = open(&path);
     assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>hi</em></p>\n");
     assert_eq!(lib.stale_renders().unwrap(), 1, "read on the fly, not stored");
     let version: u32 =
         Connection::open(&path).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, SCHEMA_VERSION);
 }
 
 #[test]
@@ -237,7 +237,10 @@ fn two_programs_can_upgrade_a_file_at_once() {
         let path = dir.path().join("library.kata");
         if round % 2 == 1 {
             drop(open(&path));
-            raw(&path, "DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;");
+            raw(
+                &path,
+                &format!("{UNDO_V4} DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"),
+            );
         }
         let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
         let openers: Vec<_> = (0..2)
@@ -666,7 +669,8 @@ fn an_upgrade_drops_prompts_from_the_old_cloze_rules() {
     raw(
         &path,
         &format!(
-            "INSERT INTO prompts (card, key, ord, active, deck, studyable)
+            "{UNDO_V4}
+             INSERT INTO prompts (card, key, ord, active, deck, studyable)
              SELECT card, 'c1', 2, 1, deck, studyable FROM prompts WHERE card = {card_hex};
              DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"
         ),

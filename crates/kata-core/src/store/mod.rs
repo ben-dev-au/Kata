@@ -12,6 +12,7 @@ mod queries;
 mod render;
 mod schema;
 mod snapshot;
+mod state;
 mod sync_counts;
 
 use std::collections::{BTreeSet, HashSet};
@@ -40,6 +41,7 @@ pub use self::render::{FieldReport, RenderLog, RenderedField};
 pub use self::schema::SCHEMA_VERSION;
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
+pub use self::state::{CardState, MASTERED_DAYS};
 
 /// Prepared statements kept per connection.
 const STATEMENT_CACHE: usize = 128;

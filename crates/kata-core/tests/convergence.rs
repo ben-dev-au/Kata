@@ -176,7 +176,7 @@ impl Device {
     }
 
     fn decks(&self) -> Vec<DeckId> {
-        self.lib.decks().unwrap().into_iter().map(|d| d.id).collect()
+        self.lib.decks(0).unwrap().into_iter().map(|d| d.id).collect()
     }
 
     fn collections(&self) -> Vec<CollectionId> {

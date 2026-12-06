@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Counts sync keeps between sessions, held in the library.
 
+mod common;
+
 use std::collections::HashMap;
 use std::path::Path;
 
+use common::UNDO_V4;
 use kata_core::clock::ManualClock;
-use kata_core::store::Library;
+use kata_core::store::{Library, SCHEMA_VERSION};
 use kata_core::version_vector::VersionVector;
 use rusqlite::Connection;
 
@@ -48,12 +51,12 @@ fn a_version_two_file_gains_the_counts() {
     // What a Phase 2 build left: no counts table, schema version 2.
     Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE sync_counts; PRAGMA user_version = 2;")
+        .execute_batch(&format!("{UNDO_V4} DROP TABLE sync_counts; PRAGMA user_version = 2;"))
         .unwrap();
     let mut lib = open(&path);
     lib.update_sync_counts(&counts(&[("a", 2)]), &[]).unwrap();
     assert_eq!(lib.sync_counts().unwrap(), counts(&[("a", 2)]));
     let version: u32 =
         Connection::open(&path).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, SCHEMA_VERSION);
 }

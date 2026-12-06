@@ -146,9 +146,13 @@ fn main() -> ExitCode {
         slowest.as_secs_f64() * 1e3
     );
 
-    let due: u32 = lib.decks().unwrap().iter().map(|d| d.due).sum();
+    // A heavy day: the last week's round of reviews all fell in it.
+    let day_start = T0 + 49 * DAY_MS;
+    let today: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.reviewed_today).sum();
+    println!("{:<34} {today} reviews today", "");
+    let due: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "state");
-    gate.check("decks()", median(|| assert_eq!(lib.decks().unwrap().len(), DECKS)), 5.0);
+    gate.check("decks()", median(|| assert_eq!(lib.decks(day_start).unwrap().len(), DECKS)), 5.0);
     gate.check("next_prompt(All)", median(|| assert!(lib.next_prompt(Scope::All).unwrap().is_some())), 1.0);
     gate.check(
         "next_prompt(Deck)",

@@ -50,7 +50,7 @@ pub fn app_info() -> AppInfo {
 /// # Errors
 /// The library's own errors.
 pub fn decks(lib: &Library) -> Result<Vec<DeckSummary>, CommandError> {
-    Ok(lib.decks()?)
+    Ok(lib.decks(0)?)
 }
 
 /// Every live collection.
