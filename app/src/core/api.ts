@@ -45,4 +45,6 @@ export interface CoreApi {
   appInfo(): Promise<AppInfo>;
   decks(): Promise<DeckSummary[]>;
   collections(): Promise<CollectionSummary[]>;
+  /** Tell the core the first screen has painted, for launch timing. Only the first call counts. */
+  launched(): Promise<void>;
 }

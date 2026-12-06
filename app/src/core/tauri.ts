@@ -29,4 +29,8 @@ export class TauriCore implements CoreApi {
   collections(): Promise<CollectionSummary[]> {
     return call("collections");
   }
+
+  launched(): Promise<void> {
+    return call("launched");
+  }
 }

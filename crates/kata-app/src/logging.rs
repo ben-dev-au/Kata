@@ -36,7 +36,7 @@ pub fn attach(library: &mut Library, folder: &Path) {
 }
 
 /// Time since the app started, from the system's monotonic clock.
-struct SteadyClock(Instant);
+pub(crate) struct SteadyClock(Instant);
 
 impl Default for SteadyClock {
     fn default() -> Self {
@@ -74,14 +74,24 @@ impl RenderFileLog {
 }
 
 fn open(path: &Path, cap: u64) -> io::Result<Open> {
+    let file = open_capped(path, cap)?;
+    let len = file.metadata()?.len();
+    Ok(Open { file, len, cap })
+}
+
+/// Open the log at `path` to add to. One at or over `cap` bytes is set
+/// aside first, as `<path>.1`, replacing the last one, so two at most are
+/// kept.
+///
+/// # Errors
+/// I/O errors setting it aside or opening it.
+pub(crate) fn open_capped(path: &Path, cap: u64) -> io::Result<File> {
     if fs::metadata(path).is_ok_and(|m| m.len() >= cap) {
         let mut aside = path.as_os_str().to_owned();
         aside.push(".1");
         fs::rename(path, aside)?;
     }
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
-    let len = file.metadata()?.len();
-    Ok(Open { file, len, cap })
+    OpenOptions::new().create(true).append(true).open(path)
 }
 
 impl RenderLog for RenderFileLog {
@@ -134,6 +144,6 @@ const fn fallback_name(fallback: Fallback) -> &'static str {
 }
 
 /// Milliseconds since 1970, or 0 if the clock is before it.
-fn now_ms() -> u128 {
+pub(crate) fn now_ms() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }

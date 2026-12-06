@@ -19,6 +19,8 @@ function tauriOver(fake: FakeCore): TauriCore {
         return fake.decks();
       case "collections":
         return fake.collections();
+      case "launched":
+        return fake.launched();
       default:
         throw new Error(`no command ${command}`);
     }
@@ -93,4 +95,14 @@ test("an error the core didn't shape is still a CoreError", async () => {
   const error: unknown = await new TauriCore().decks().catch((e: unknown) => e);
   expect(error).toBeInstanceOf(CoreError);
   expect((error as CoreError).detail).toEqual({ kind: "failed", message: "the bridge broke" });
+});
+
+test("the first paint reaches the app's launched command", async () => {
+  const called: string[] = [];
+  mockIPC((command) => {
+    called.push(command);
+    return null;
+  });
+  await new TauriCore().launched();
+  expect(called).toEqual(["launched"]);
 });

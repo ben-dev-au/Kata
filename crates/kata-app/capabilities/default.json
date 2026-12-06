@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "What Kata's own window may call: Tauri's basics and Kata's commands, nothing that reaches files, the shell or the network.",
   "windows": ["main"],
-  "permissions": ["core:default", "allow-app-info", "allow-decks", "allow-collections"]
+  "permissions": ["core:default", "allow-app-info", "allow-decks", "allow-collections", "allow-launched"]
 }

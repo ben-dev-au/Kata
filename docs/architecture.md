@@ -113,7 +113,12 @@ A round holds the database's write lock only while applying one chunk, so study 
 
 The folder then holds 28.3 MB in 6 files: the segments, and a backup of 1.1 MB (gzip).
 
+## Launch timing
+
+The app times each launch from its start (`run`) and writes one line to `launch.log` in its log folder (on a Mac, `~/Library/Logs/au.ben-dev.kata/`) once three marks are in: the library opened or failed to (`library_open_ms`), the first library command answered (`first_answer_ms`) and the first screen painted (`first_paint_ms`). The webview reports its paint once, through the `launched` command, after the frame following its first screen; that command takes nothing from the webview, and only its first call counts. The log is set aside as `launch.log.1` at 64 KB, so it never grows without bound. The budget is first paint within 1 s on the Mac; the iPhone's is 0.5 s.
+
 ## Builds
 
 - `scripts/check.sh`: formatting, lints, tests and the dash check.
 - `scripts/check-web.sh`: builds the core for the browser (`wasm32-unknown-unknown`). Needs Homebrew's LLVM for SQLite's C code.
+- `scripts/launch-time.sh`: launches the built Mac app 5 times and prints each launch's timing (see "Launch timing").

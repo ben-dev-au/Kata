@@ -63,6 +63,10 @@ export class FakeCore implements CoreApi {
     return this.#answer(() => this.#collections.map((c) => ({ ...c })));
   }
 
+  launched(): Promise<void> {
+    return Promise.resolve();
+  }
+
   #answer<T>(make: () => T): Promise<T> {
     if (this.#failure) {
       return Promise.reject(new CoreError({ kind: "openFailed", reason: this.#failure, folder: "/Users/someone/Library/Application Support/au.ben-dev.kata" }));
