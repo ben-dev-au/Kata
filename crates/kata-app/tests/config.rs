@@ -28,7 +28,8 @@ fn capabilities_allow_only_kata_commands() {
     let mut names: Vec<&str> =
         permissions.iter().map(|p| p.as_str().expect("plain permission names, no scoped ones")).collect();
     names.sort_unstable();
-    let mut expected: Vec<String> = KATA_COMMANDS.iter().map(|c| format!("allow-{}", c.replace('_', "-"))).collect();
+    let mut expected: Vec<String> =
+        KATA_COMMANDS.iter().map(|c| format!("allow-{}", c.replace('_', "-"))).collect();
     expected.sort_unstable();
     // Only Kata's commands: none of Tauri's own (menus, paths, windows),
     // which a tricked webview could use against the user.
@@ -52,8 +53,16 @@ fn csp_allows_no_remote_or_inline_script() {
     // Only the directives named here: another (`script-src-elem`, say)
     // could widen what these allow.
     let known = [
-        "default-src", "script-src", "style-src", "img-src", "font-src", "connect-src", "object-src", "base-uri",
-        "form-action", "frame-src",
+        "default-src",
+        "script-src",
+        "style-src",
+        "img-src",
+        "font-src",
+        "connect-src",
+        "object-src",
+        "base-uri",
+        "form-action",
+        "frame-src",
     ];
     for d in csp.split(';').map(str::trim).filter(|d| !d.is_empty()) {
         let name = d.split_whitespace().next().unwrap_or_default();
