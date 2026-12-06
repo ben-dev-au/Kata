@@ -108,6 +108,12 @@ fn main() -> ExitCode {
         median(|| serialised(commands::browse(&lib, search.clone(), None, 100).unwrap())),
         31.0,
     );
+    let last = first.total.unwrap_or(0).saturating_sub(100);
+    gate.check(
+        "browse_at, the last page",
+        median(|| serialised(commands::browse_at(&lib, all.clone(), last, 100).unwrap())),
+        31.0,
+    );
     gate.check(
         "browse, next page",
         median(|| serialised(commands::browse(&lib, all.clone(), first.next.as_deref(), 100).unwrap())),
