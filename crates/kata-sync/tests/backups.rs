@@ -1583,3 +1583,120 @@ fn a_damaged_backup_never_stands_for_its_day() {
         }
     }
 }
+
+/// A first listing that shows most backups, then all, costs none: the
+/// ones shown late are placed by their dates among those known (found by
+/// review: ranked newest, they cost three daily backups; decision 31).
+#[test]
+fn a_first_listing_of_most_backups_keeps_every_backup() {
+    let sim = Sim::new(47, Faults::NONE);
+    for days in SPACED {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    let folder = Shown::new(&device);
+    let (lib, mut seen) = (library(), Seen::default());
+    for shown in [Some(&[-5, -4, -3, -2, -1, 0][..]), None, None] {
+        folder.show(shown);
+        let done = back_up(&folder, &lib, NOON + 3_600_000, true, &mut seen).unwrap();
+        sim.step();
+        assert_eq!(done.removed, 0, "showing {shown:?}: {done:?}");
+    }
+    for days in SPACED {
+        assert!(device.has(&name(days)), "{days}");
+    }
+}
+
+/// Two devices that saw the backups appear in different orders, pruning
+/// from listings taken before either's removals arrive, keep the same
+/// ones: each places those it sees late by their dates, so both settle on
+/// one order (found by review: five were left of thirteen; decision 31).
+#[test]
+fn two_rounds_pruning_from_one_listing_leave_most_backups() {
+    let sim = Sim::new(48, Faults::NONE);
+    let (mine, theirs) = ([-12, -10, -8, -6, -4, -2, 0], [-11, -9, -7, -5, -3, -1, 0]);
+    for days in mine.iter().chain(&theirs[..6]) {
+        sim.put(&name(*days), b"kept\n");
+    }
+    sim.step();
+    let (a, b) = (sim.device(), sim.device());
+    let (a_folder, b_folder) = (Shown::new(&a), Shown::new(&b));
+    let lib = library();
+    let (mut a_seen, mut b_seen) = (Seen::default(), Seen::default());
+    // Each first sees its own six and today's.
+    a_folder.show(Some(&mine));
+    b_folder.show(Some(&theirs));
+    back_up(&a_folder, &lib, NOON, true, &mut a_seen).unwrap();
+    back_up(&b_folder, &lib, NOON, true, &mut b_seen).unwrap();
+    sim.step();
+    // Then both list all thirteen and prune before the other's removals
+    // arrive.
+    a_folder.show(None);
+    b_folder.show(None);
+    back_up(&a_folder, &lib, NOON + 3_600_000, true, &mut a_seen).unwrap();
+    back_up(&b_folder, &lib, NOON + 3_600_000, true, &mut b_seen).unwrap();
+    for _ in 0..5 {
+        sim.step();
+    }
+    // What either keeps alone: the 7 newest and the oldest a week back.
+    let left: Vec<i64> = (-12..=0).filter(|&days| sim.device().has(&name(days))).collect();
+    assert_eq!(left, [-12, -6, -5, -4, -3, -2, -1, 0]);
+}
+
+/// A backup this device removes and another writes again before this
+/// device lists the folder once more counts as new, not as the one it
+/// removed, so it isn't removed again every round (found while placing
+/// late backups by date: fresh copies went and came back each round).
+#[test]
+fn a_backup_written_again_before_the_next_listing_counts_as_new() {
+    let sim = Sim::new(50, Faults::NONE);
+    for days in -20..=0 {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    back_up(&device, &lib, NOON, true, &mut seen).unwrap();
+    sim.step();
+    assert!(!device.has(&name(-8)), "the test needs -8 removed");
+    // Written again by another device before this one's next round.
+    sim.put(&name(-8), b"kept\n");
+    sim.step();
+    back_up(&device, &lib, NOON + 3_600_000, true, &mut seen).unwrap();
+    sim.step();
+    assert!(device.has(&name(-8)), "removed again");
+}
+
+/// The time of the first look is kept across a restart, so backups that
+/// turn up hours later (from devices whose clocks run slow) are new, not
+/// placed by their dates, however soon after a restart they appear.
+#[test]
+fn the_first_look_ends_across_a_restart() {
+    let sim = Sim::new(51, Faults::NONE);
+    for days in -6..=0 {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    let device = sim.device();
+    let lib = library();
+    let mut seen = Seen::default();
+    back_up(&device, &lib, NOON, true, &mut seen).unwrap();
+    sim.step();
+    let mut restarted = Seen::default();
+    for (kept, key, value) in seen.saved() {
+        restarted.restore(kept, &key, value);
+    }
+    back_up(&device, &lib, NOON + 7 * 3_600_000, true, &mut restarted).unwrap();
+    sim.step();
+    for days in [-10, -9] {
+        sim.put(&name(days), b"kept\n");
+    }
+    sim.step();
+    back_up(&device, &lib, NOON + 8 * 3_600_000, true, &mut restarted).unwrap();
+    sim.step();
+    // New, so ranked newest; by their dates, -9 would go.
+    for days in [-10, -9] {
+        assert!(device.has(&name(days)), "{days}");
+    }
+}

@@ -211,6 +211,7 @@ impl Memory {
         let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
         let (seen, seen_on, seen_fresh) =
             (key(place, SEEN, ""), key(place, SEEN_ON, ""), key(place, SEEN_FRESH, ""));
+        let seen_since = key(place, SEEN_SINCE, "");
         let standing = key(place, STANDING, "");
         for (k, &count) in all {
             if let Some(path) = k.strip_prefix(&strike) {
@@ -223,6 +224,8 @@ impl Memory {
                 memory.seen.restore(backup::Kept::On, day, count);
             } else if let Some(day) = k.strip_prefix(&seen_fresh) {
                 memory.seen.restore(backup::Kept::FreshOrder, day, count);
+            } else if *k == seen_since {
+                memory.seen.restore(backup::Kept::Since, "", count);
             } else if let Some(id) = k.strip_prefix(&standing).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                 memory.standing.insert(id, i64::from(count) * MINUTE_MS);
             }
@@ -242,6 +245,7 @@ impl Memory {
                 backup::Kept::Order => SEEN,
                 backup::Kept::On => SEEN_ON,
                 backup::Kept::FreshOrder => SEEN_FRESH,
+                backup::Kept::Since => SEEN_SINCE,
             };
             (key(place, kind, &day), n)
         });
@@ -260,6 +264,7 @@ const WAIT: &str = "wait";
 const SEEN: &str = "seen";
 const SEEN_ON: &str = "seen-on";
 const SEEN_FRESH: &str = "seen-fresh";
+const SEEN_SINCE: &str = "seen-since";
 const STANDING: &str = "standing";
 
 /// A standing pair's time is kept to the minute.
@@ -837,7 +842,8 @@ mod tests {
     use kata_core::store::Library;
     use kata_core::version_vector::VersionVector;
 
-    use super::{FolderTransport, Transport};
+    use super::{FolderTransport, MINUTE_MS, Memory, Transport};
+    use crate::backup;
     use crate::folder::LocalFolder;
     use crate::format::{self, Range};
 
@@ -851,6 +857,24 @@ mod tests {
             extra: String::new(),
             tags: vec![],
         }
+    }
+
+    /// What a session keeps in the library comes back whole in the next:
+    /// strikes, waits, the order backups appeared in and when this device
+    /// first listed one, and when each standing pair was first read back.
+    #[test]
+    fn counts_come_back_whole() {
+        let mut memory = Memory::default();
+        memory.strikes.insert("log/a/1-1-10.jsonl".into(), 2);
+        memory.waits.insert(uuid::Uuid::from_u128(7), 3);
+        memory.standing.insert(uuid::Uuid::from_u128(9), 29_413_334 * MINUTE_MS);
+        memory.seen.restore(backup::Kept::Order, "20000", 4);
+        memory.seen.restore(backup::Kept::On, "20000", 19_999);
+        memory.seen.restore(backup::Kept::FreshOrder, "20001", 5);
+        memory.seen.restore(backup::Kept::Since, "", 29_413_000);
+        let counts = memory.counts("place");
+        assert_eq!(counts.len(), 7);
+        assert_eq!(Memory::from_counts(&counts, "place").counts("place"), counts);
     }
 
     /// Files gone from the folder are forgotten after a whole survey, so a
