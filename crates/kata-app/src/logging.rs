@@ -27,10 +27,11 @@ pub const LOG_FILE: &str = "render.log";
 pub const LOG_CAP: u64 = 1024 * 1024;
 
 /// Give `library` a steady clock, and a render log in `folder`. Without a
-/// log folder the clock is still given, and nothing is logged.
-pub fn attach(library: &mut Library, folder: &Path) {
+/// log folder, or one that can't be made, the clock is still given, and
+/// nothing is logged.
+pub fn attach(library: &mut Library, folder: Option<&Path>) {
     library.time_renders(Box::new(SteadyClock::default()));
-    if fs::create_dir_all(folder).is_ok() {
+    if let Some(folder) = folder.filter(|folder| fs::create_dir_all(folder).is_ok()) {
         library.log_renders(Box::new(RenderFileLog::open(&folder.join(LOG_FILE), LOG_CAP)));
     }
 }

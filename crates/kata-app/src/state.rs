@@ -3,8 +3,9 @@
 //! the window shows at once; commands wait for it. If it can't be opened,
 //! why is kept for the error screen, and the file is left as it was.
 
+use std::fs;
 use std::path::Path;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kata_core::CoreError;
 use kata_core::clock::SystemClock;
@@ -13,6 +14,10 @@ use rusqlite::ErrorCode;
 use serde::Serialize;
 
 use crate::commands::CommandError;
+use crate::logging;
+
+/// The library's file name in the app's data folder.
+pub const LIBRARY_FILE: &str = "library.kata";
 
 /// Why the library couldn't be opened, in the words the screen explains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -26,6 +31,9 @@ pub enum OpenFailure {
     Damaged,
     /// The disk refused: full, gone, or no permission.
     Disk,
+    /// Anything else: a fault while opening, or a library that opened but
+    /// can't be read.
+    Unknown,
 }
 
 /// The library couldn't be opened: why, and the folder it is in.
@@ -46,6 +54,24 @@ pub fn open_library(path: &Path) -> Result<Library, OpenFailed> {
         reason: classify(&e),
         folder: path.parent().map_or_else(String::new, |p| p.display().to_string()),
     })
+}
+
+/// Open the library in the app's data `folder`, making the folder if need
+/// be, and give it a steady clock always and a render log in `logs` when
+/// there is one: the clock bounds each render, log or not.
+///
+/// # Errors
+/// `Disk` without a data folder, or one that can't be made; otherwise as
+/// `open_library`.
+pub fn open_in(folder: Option<&Path>, logs: Option<&Path>) -> Result<Library, OpenFailed> {
+    let Some(folder) = folder else {
+        return Err(OpenFailed { reason: OpenFailure::Disk, folder: String::new() });
+    };
+    fs::create_dir_all(folder)
+        .map_err(|_| OpenFailed { reason: OpenFailure::Disk, folder: folder.display().to_string() })?;
+    let mut lib = open_library(&folder.join(LIBRARY_FILE))?;
+    logging::attach(&mut lib, logs);
+    Ok(lib)
 }
 
 fn classify(e: &CoreError) -> OpenFailure {
@@ -80,8 +106,16 @@ impl Default for Shared {
 }
 
 impl Shared {
+    /// The one way to settle the library: whoever opens it holds this, and
+    /// a fault that drops it unfinished still settles it as failed, so no
+    /// command waits for ever.
+    #[must_use]
+    pub fn opener(self: &Arc<Self>) -> Opener {
+        Opener(Some(Arc::clone(self)))
+    }
+
     /// Keep what opening gave, and wake every command waiting for it.
-    pub fn opened(&self, result: Result<Library, OpenFailed>) {
+    fn opened(&self, result: Result<Library, OpenFailed>) {
         *self.lock() = match result {
             Ok(lib) => Opening::Open(Box::new(lib)),
             Err(failed) => Opening::Failed(failed),
@@ -112,5 +146,26 @@ impl Shared {
     /// each change is one transaction, so going on is safe.
     fn lock(&self) -> MutexGuard<'_, Opening> {
         self.opening.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Settles the shared library once: with what opening gave, or, if dropped
+/// unfinished (a panic while opening), as an `Unknown` failure.
+pub struct Opener(Option<Arc<Shared>>);
+
+impl Opener {
+    /// Settle the library with what opening gave.
+    pub fn finish(mut self, result: Result<Library, OpenFailed>) {
+        if let Some(shared) = self.0.take() {
+            shared.opened(result);
+        }
+    }
+}
+
+impl Drop for Opener {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0.take() {
+            shared.opened(Err(OpenFailed { reason: OpenFailure::Unknown, folder: String::new() }));
+        }
     }
 }

@@ -16,7 +16,7 @@ const T0: i64 = 1_764_800_000_000;
 
 fn library(dir: &Path) -> Library {
     let mut lib = Library::open(&dir.join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
-    logging::attach(&mut lib, &dir.join("logs"));
+    logging::attach(&mut lib, Some(&dir.join("logs")));
     lib
 }
 

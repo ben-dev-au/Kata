@@ -16,12 +16,9 @@ use tauri::Manager;
 use crate::commands::{AppInfo, CommandError};
 use crate::launch::{Launch, Mark};
 use crate::logging::SteadyClock;
-use crate::state::{OpenFailed, OpenFailure, Shared};
+use crate::state::Shared;
 
 include!("commands_list.rs");
-
-/// The library's file name in the app's data folder.
-const LIBRARY_FILE: &str = "library.kata";
 
 /// This launch's timing, where there is a log folder to write it to.
 #[derive(Clone, Default)]
@@ -81,23 +78,14 @@ fn launched(timing: tauri::State<'_, Timing>) {
 
 /// Open the library on a background thread, so the window shows at once,
 /// and give it a steady clock and the render log.
-fn open_in_background(app: &tauri::App, shared: Arc<Shared>, timing: Timing) {
-    let folder = app.path().app_data_dir();
-    let logs = app.path().app_log_dir();
+fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
+    let folder = app.path().app_data_dir().ok();
+    let logs = app.path().app_log_dir().ok();
+    // Taken before the thread starts, so even a thread that never runs
+    // settles the library when it is dropped.
+    let opener = shared.opener();
     std::thread::spawn(move || {
-        let result = match folder {
-            Ok(folder) => match std::fs::create_dir_all(&folder) {
-                Ok(()) => state::open_library(&folder.join(LIBRARY_FILE)).map(|mut lib| {
-                    if let Ok(logs) = &logs {
-                        logging::attach(&mut lib, logs);
-                    }
-                    lib
-                }),
-                Err(_) => Err(OpenFailed { reason: OpenFailure::Disk, folder: folder.display().to_string() }),
-            },
-            Err(_) => Err(OpenFailed { reason: OpenFailure::Disk, folder: String::new() }),
-        };
-        shared.opened(result);
+        opener.finish(state::open_in(folder.as_deref(), logs.as_deref()));
         timing.mark(Mark::LibraryOpen);
     });
 }
@@ -123,7 +111,7 @@ pub fn run() {
                     .map(|logs| Arc::new(Launch::new(Box::new(started), &logs))),
             );
             app.manage(timing.clone());
-            open_in_background(app, shared, timing);
+            open_in_background(app, &shared, timing);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![app_info, decks, collections, launched])
