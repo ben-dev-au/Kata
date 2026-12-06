@@ -2,7 +2,6 @@
 <!-- The app's frame: tabs on the phone or a sidebar on the desktop, around the page stack. -->
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { MediaQuery } from "svelte/reactivity";
   import { Motion, settleAll } from "../motion/motion.svelte";
   import { driftBeneath, returnFromBeneath, rise, slideIn, slideOut } from "../motion/page";
   import ReviewStub from "../pages/ReviewStub.svelte";
@@ -14,6 +13,7 @@
   import Sidebar from "./Sidebar.svelte";
   import { onBackSwipe } from "./swipe";
   import Tabs from "./Tabs.svelte";
+  import { roomForSidebar } from "./wide";
 
   const { library }: { library: Library } = $props();
 
@@ -24,8 +24,16 @@
   // svelte-ignore state_referenced_locally
   provideApp({ router, library, motion, review });
 
-  /** From this width, a sidebar instead of tabs. */
-  const wide = new MediaQuery("min-width: 760px");
+  /** The window's width, kept up to date as it is resized. */
+  let width = $state(window.innerWidth);
+  /** One rem in px, measured, so a change of text size is seen at once. */
+  let remPx = $state(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+  /**
+   * A sidebar instead of tabs from 760 px, but only with room beside it for
+   * a page of 20rem at the current text size: on a touch screen the root
+   * follows the system text size, which can reach about 53 px.
+   */
+  const wide = $derived(roomForSidebar(width, remPx));
   let pages: HTMLElement;
 
   onMount(() => onBackSwipe(pages, () => router.back()));
@@ -48,7 +56,7 @@
       for (const animation of top.getAnimations()) {
         animation.cancel();
       }
-      if (wide.current) {
+      if (wide) {
         rise(top);
       } else if (move === "push") {
         slideIn(top);
@@ -73,7 +81,7 @@
         if (page?.hasAttribute("data-sliding")) {
           continue;
         }
-        if (page && !motion.reduced && !wide.current) {
+        if (page && !motion.reduced && !wide) {
           page.toggleAttribute("data-sliding", true);
           for (const animation of page.getAnimations()) {
             animation.cancel();
@@ -124,10 +132,11 @@
   }
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} bind:innerWidth={width} />
 
-<div class="app" class:wide={wide.current} data-shell inert={review.isOpen}>
-  {#if wide.current}<Sidebar />{/if}
+<span class="rem" aria-hidden="true" bind:clientWidth={remPx}></span>
+<div class="app" class:wide={wide} data-shell inert={review.isOpen}>
+  {#if wide}<Sidebar />{/if}
   <div class="pages" data-pages bind:this={pages}>
     {#each router.rendered as entry (entry.key)}
       {@const top = entry === router.current}
@@ -150,11 +159,19 @@
       </section>
     {/each}
   </div>
-  {#if !wide.current}<Tabs />{/if}
+  {#if !wide}<Tabs />{/if}
 </div>
 {#if review.isOpen}<ReviewStub />{/if}
 
 <style>
+  .rem {
+    position: fixed;
+    width: 1rem;
+    height: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   .app {
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto;

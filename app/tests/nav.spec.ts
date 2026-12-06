@@ -171,3 +171,26 @@ test("largest_text_size_still_fits", async ({ page }) => {
   });
   expect(problems).toEqual([]);
 });
+
+test("the largest text never squeezes the page beside the sidebar", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("[data-deck]").first()).toBeVisible();
+  // The largest iOS Dynamic Type size sets the root to about 53 px.
+  for (const [width, size] of [[760, "331%"], [1024, "331%"], [760, "200%"], [1280, "200%"]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.evaluate((s) => {
+      document.documentElement.style.fontSize = s;
+      window.dispatchEvent(new Event("resize"));
+    }, size);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          if (document.querySelector("[data-tabs]")) return "tabs";
+          const column = document.querySelector("[data-pages]")?.getBoundingClientRect().width ?? 0;
+          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+          return column >= 20 * rem ? "room" : `squeezed to ${column} px`;
+        }),
+      )
+      .toMatch(/^(tabs|room)$/);
+  }
+});
