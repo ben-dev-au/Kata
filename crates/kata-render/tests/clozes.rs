@@ -920,3 +920,34 @@ fn written_links_shown_as_their_address_keep_it() {
     assert_eq!(found.len(), 1, "{html}");
     assert!(found[0].0.ends_with("www.ab.org"), "{html}");
 }
+
+/// A close and an opener lost with removed markup leave two clozes of one
+/// number, each half gone: they are not joined into one that hides the text
+/// between them (found by review), and the editor hears of it.
+#[test]
+fn halves_of_two_clozes_are_never_joined() {
+    let text = "{{c1::first<!-- }} --> Outside <!-- {{c1:: -->second}}";
+    let rendered = Renderer::new().render_field(text, true);
+    let html = checked(rendered.html);
+    let (_, outside) = cloze_text(&html, 1);
+    assert!(outside.contains("Outside"), "{html}");
+    assert!(rendered.unhideable.iter().any(|n| n.get() == 1), "{html}");
+}
+
+/// Markdown moves a footnote's text to the card's end. A cloze opened in
+/// the body and closed in a footnote would hide everything between, so it
+/// is reported instead (found by review); one wholly in a footnote stays.
+#[test]
+fn a_cloze_split_by_a_moved_footnote_hides_nothing_else() {
+    let text = "See [^n].\n\n{{c1::start\n\n[^n]: answer}}\n\nUnrelated.";
+    let rendered = Renderer::new().render_field(text, true);
+    let html = checked(rendered.html);
+    let (_, outside) = cloze_text(&html, 1);
+    assert!(outside.contains("Unrelated."), "{html}");
+    assert!(rendered.unhideable.iter().any(|n| n.get() == 1), "{html}");
+
+    let html = render("See [^n].\n\n[^n]: the {{c1::answer}} here\n\nAfter.");
+    let (inside, outside) = cloze_text(&html, 1);
+    assert_eq!(inside, "answer", "{html}");
+    assert!(outside.contains("After.") && outside.contains("here"), "{html}");
+}

@@ -178,7 +178,7 @@ impl CardRenderer<'_> {
             // Clozes become sentinels before Markdown, survive it and the
             // sanitiser as plain characters, then become spans.
             let marked = cloze::mark(markdown);
-            let (html, placed) = segment::segment(&to_html(&marked));
+            let (html, placed) = segment::segment(&to_html(&marked.text), &marked.numbers);
             // A line holding only a marker (`{{c1::` above a list, `}}` below
             // it) leaves an empty paragraph once its marker becomes a span
             // boundary. Drop it, so it adds no space.

@@ -541,7 +541,7 @@ mod tests {
             // Marked as a card's field is, so hints, addresses after clozes
             // and the reparse for crossed markers are all reached.
             let joined: String = picks.into_iter().map(|i| PIECES[i]).collect();
-            let field = crate::cloze::mark(&joined);
+            let field = crate::cloze::mark(&joined).text;
             let highlighter = Highlighter::new();
             let html = to_html(&field, &options(), Raw::Html, &highlighter);
             if !html.has_raw_html {
