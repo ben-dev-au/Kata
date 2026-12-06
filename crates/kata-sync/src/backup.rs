@@ -56,6 +56,24 @@ const DOUBT_AHEAD_DAYS: i64 = 2;
 /// fresh backup. The margin is as for [`DOUBT_AHEAD_DAYS`].
 const EARLY_DAYS: i64 = 2;
 
+/// How far before a known date listed a backup first seen while this
+/// device first looks is placed by its date: as far back as any is kept.
+const WINDOW_DAYS: i64 = 7 * (KEEP_WEEKS as i64 + 1);
+
+/// How long after it first lists a backup this device places those it sees
+/// late by their dates: time for a provider to list the whole folder, and
+/// too short for a device whose clock runs slow to write many, which it
+/// would take for late.
+const FIRST_LOOK_MS: i64 = 6 * 60 * 60 * 1000;
+
+/// How many backups seen late at once are taken for ones a first listing
+/// left out: a device writes one at a time, so one alone, dated early, is
+/// more likely a new one from a device whose clock runs slow.
+const MIN_LATE: usize = 2;
+
+/// The first listing's time is kept to the minute.
+const MINUTE_MS: i64 = 60 * 1000;
+
 /// A day, as the number of days since 1 January 1970 (UTC).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Day(i64);
@@ -81,7 +99,7 @@ struct Entry {
 /// library between sessions, so a restart never ranks backups by their
 /// names again.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Seen(HashMap<Entry, Sighting>, Checks);
+pub struct Seen(HashMap<Entry, Sighting>, Checks, Option<i64>);
 
 /// Backups read this session to see whether they read whole: those that
 /// did, and the rounds spent on each that didn't yet. Not kept between
@@ -129,11 +147,17 @@ pub enum Kept {
     On,
     /// Its fresh copy's place in the order.
     FreshOrder,
+    /// The minute, by this device's clock, when it first listed a backup.
+    Since,
 }
 
 impl Seen {
     /// Restore what [`Self::saved`] gave for a date's `key`.
     pub fn restore(&mut self, kept: Kept, key: &str, value: u32) {
+        if kept == Kept::Since {
+            self.2 = Some(i64::from(value) * MINUTE_MS);
+            return;
+        }
         let Some(day) = key.parse().ok().filter(|day| DAYS.contains(day)) else { return };
         // An order this high is damaged: orders grow by a few a day.
         if kept != Kept::On && value >= MAX_ORDER {
@@ -144,18 +168,23 @@ impl Seen {
         match kept {
             Kept::Order | Kept::FreshOrder => sighting.order = value,
             Kept::On => sighting.on = Some(Day(i64::from(value))),
+            Kept::Since => {}
         }
     }
 
     /// What to save in the library for each date: what it is, the date's
     /// key, and its value.
     pub fn saved(&self) -> impl Iterator<Item = (Kept, String, u32)> + '_ {
-        self.0.iter().flat_map(|(entry, s)| {
+        let since = self
+            .2
+            .and_then(|ms| u32::try_from(ms / MINUTE_MS).ok())
+            .map(|minute| (Kept::Since, String::new(), minute));
+        since.into_iter().chain(self.0.iter().flat_map(|(entry, s)| {
             let key = entry.day.0.to_string();
             let order = if entry.fresh { Kept::FreshOrder } else { Kept::Order };
             let on = s.on.and_then(|on| u32::try_from(on.0).ok());
             [Some((order, key.clone(), s.order)), on.map(|on| (Kept::On, key, on))].into_iter().flatten()
-        })
+        }))
     }
 
     /// Whether the backup `listed` reads whole: a gzip stream that decodes
@@ -181,43 +210,66 @@ impl Seen {
         if *rounds < BACKUP_PATIENCE { Judged::Waiting } else { Judged::Damaged }
     }
 
-    /// Note the backups `present` in the folder, seen on `today`, and
-    /// return the dates of new backups of their own. New ones go after
-    /// every known one, the earliest date first. When most of those listed
-    /// are new (a first look, a device back after days or months), this
-    /// device never saw them appear: the gaps between their dates (a week
-    /// at most each, from the newest known one's) stand in for the backups
-    /// it missed, so they keep their spacing. If some of them are dated
-    /// before a known one also listed (a first listing that showed only
-    /// some), every listed one is placed afresh that way; a remembered one
-    /// missing from the listing keeps its place, which may then rank it
-    /// oldest until it ages out. A date's own backup is first seen today,
-    /// or on its date if that came before. One gone from the listing is
-    /// remembered while this device would still keep it, so a listing that
-    /// misses some for a while doesn't reorder them. Any other is forgotten
-    /// and counts as new if it comes back: a device whose clock differs may
+    /// Note the backups `present` in the folder at `now_ms`, and return
+    /// the dates of new backups of their own. A new one goes after every
+    /// known one, the earliest date first: this device saw it appear. But
+    /// within `FIRST_LOOK_MS` of this device first listing a backup, when
+    /// most listed are known and `MIN_LATE` or more never seen before are
+    /// dated before a known one listed (by up to `WINDOW_DAYS`), they were
+    /// there before it looked, its first listing showing only some: they
+    /// are placed by their dates among the known ones, so devices that
+    /// first saw different ones settle on one order. When most listed are
+    /// new (a first look, a device back after days or months), this device
+    /// never saw them appear: the gaps between their dates (a week at most
+    /// each, from the newest known one's) stand in for the backups it
+    /// missed, so they keep their spacing; if some are dated before a known
+    /// one also listed, every listed one is placed afresh that way, and a
+    /// remembered one missing from the listing keeps its place, which may
+    /// then rank it oldest until it ages out. A date's own backup is first
+    /// seen today, or on its date if that came before. One gone from the
+    /// listing is remembered while this device would still keep it, so a
+    /// listing that misses some for a while doesn't reorder them. Any
+    /// other, like one this device removes (`forget`), is forgotten and
+    /// counts as new if it comes back: a device whose clock differs may
     /// write a date's backup again after it aged out, and taking it for the
-    /// old one would remove it every round. Backups put back or hidden just
-    /// as they aged out then hold newest places until they age through.
-    fn update(&mut self, present: &BTreeSet<Entry>, today: Day) -> Vec<Day> {
+    /// old one would remove it every round. Backups put back or hidden
+    /// just as they aged out then hold newest places until they age through.
+    fn update(&mut self, present: &BTreeSet<Entry>, now_ms: i64) -> Vec<Day> {
+        let today = day_of(now_ms);
         self.0.retain(|_, s| s.order != UNKNOWN);
         self.follow_clock_back(today);
         let keep = self.kept(&self.0.keys().copied().collect());
         self.0.retain(|entry, _| present.contains(entry) || keep.contains(entry));
         let new: Vec<Entry> = present.iter().filter(|entry| !self.0.contains_key(entry)).copied().collect();
         let unseen = new.len() > present.len() - new.len();
-        // Compare with listed known ones only: re-placing remembered ones
-        // by date misplaces them beside a clock that differs.
+        // Compare with listed known ones only: a remembered one's date may
+        // be far from the folder's, beside a clock that differs.
         let newest_listed =
             present.iter().filter(|known| self.0.contains_key(known)).map(|known| known.day).max();
-        let afresh = unseen && new.iter().any(|entry| newest_listed.is_some_and(|day| day > entry.day));
-        let top = self.0.iter().max_by_key(|(_, s)| s.order).map(|(entry, s)| (s.order, entry.day));
+        // A clock gone back since ends the first look. When most listed are
+        // new, they are placed afresh below instead.
+        let first_look = self.2.is_some_and(|first| (0..=FIRST_LOOK_MS).contains(&(now_ms - first)));
+        let (late, after): (Vec<Entry>, Vec<Entry>) = new.iter().partition(|entry| {
+            first_look
+                && !unseen
+                && !entry.fresh
+                && newest_listed.is_some_and(|day| entry.day < day && day.0 - entry.day.0 <= WINDOW_DAYS)
+        });
+        if self.2.is_none() && !present.is_empty() {
+            self.2 = Some(now_ms);
+        }
+        let (late, after) = if late.len() >= MIN_LATE { (late, after) } else { (Vec::new(), new.clone()) };
+        // The latest first, so each earlier one finds its neighbours placed.
+        for &entry in late.iter().rev() {
+            self.place_by_date(entry, today);
+        }
+        let afresh = unseen && after.iter().any(|entry| newest_listed.is_some_and(|day| day > entry.day));
+        let top = self.0.iter().map(|(entry, s)| (s.order, *entry)).max();
         let mut next = top.map_or(0, |(order, _)| order.saturating_add(1));
-        let mut last = top.map(|(_, day)| day).filter(|_| !afresh);
-        for &entry in if afresh { present.iter().collect::<Vec<_>>() } else { new.iter().collect() } {
+        let mut last = top.map(|(_, entry)| entry.day).filter(|_| !afresh);
+        for &entry in if afresh { present.iter().collect::<Vec<_>>() } else { after.iter().collect() } {
             if let Some(last) = last.filter(|_| unseen) {
-                let gap = entry.day.0.saturating_sub(last.0).clamp(1, 7);
-                next = next.saturating_add(u32::try_from(gap).unwrap_or(1) - 1);
+                next = next.saturating_add(gap(last, entry.day) - 1);
             }
             let on = self.0.get(&entry).map_or((!entry.fresh).then_some(entry.day.min(today)), |s| s.on);
             self.0.insert(entry, Sighting { order: next, on });
@@ -225,6 +277,57 @@ impl Seen {
             last = Some(entry.day);
         }
         new.into_iter().filter(|entry| !entry.fresh).map(|entry| entry.day).collect()
+    }
+
+    /// Forget `entry`, whose every file this device removed: written
+    /// again before the next listing, it is new.
+    fn forget(&mut self, entry: Entry) {
+        self.0.remove(&entry);
+    }
+
+    /// Place `entry`, a date's own backup seen late, by its date: after the
+    /// known own backup placed last of those dated no later, by the gap
+    /// between their dates if there is room, or else just after it; or
+    /// before the first, by the gap. Known ones move up to make room.
+    /// Fresh copies are no guide, as they appear days after their dates.
+    fn place_by_date(&mut self, entry: Entry, today: Day) {
+        let own: Vec<(u32, Entry)> =
+            self.0.iter().filter(|(e, _)| !e.fresh).map(|(e, s)| (s.order, *e)).collect();
+        let before = own.iter().filter(|(_, e)| e.day <= entry.day).max();
+        let order = match before {
+            Some(&(at, known)) => {
+                let after = self.0.values().filter(|s| s.order > at).map(|s| s.order).min();
+                let want = gap(known.day, entry.day);
+                match after {
+                    Some(next) if next - at > 1 => at + want.min(next - at - 1),
+                    Some(_) => {
+                        self.make_room(at + 1, 1);
+                        at + 1
+                    }
+                    None => at.saturating_add(want),
+                }
+            }
+            None => match own.iter().min() {
+                Some(&(at, first)) => {
+                    let want = gap(entry.day, first.day);
+                    if at >= want {
+                        at - want
+                    } else {
+                        self.make_room(0, want - at);
+                        0
+                    }
+                }
+                None => 0,
+            },
+        };
+        self.0.insert(entry, Sighting { order, on: Some(entry.day.min(today)) });
+    }
+
+    /// Move every placed backup from `from` on up by `by`.
+    fn make_room(&mut self, from: u32, by: u32) {
+        for s in self.0.values_mut().filter(|s| s.order >= from) {
+            s.order = s.order.saturating_add(by);
+        }
     }
 
     /// Move every day dates were first seen on back by as far as this
@@ -400,7 +503,7 @@ pub fn back_up<F: Folder + ?Sized>(
     let mut done = Backup::default();
     let listed = folder.list("backups")?;
     let mut present: BTreeSet<Entry> = listed.iter().filter_map(|l| backup_entry(&l.name)).collect();
-    let new = seen.update(&present, today);
+    let new = seen.update(&present, now_ms);
     done.clock_doubt = new.iter().rev().find(|d| d.0 > today.0 + DOUBT_AHEAD_DAYS).copied();
     // Today's and yesterday's backups count only once one of their files
     // reads whole, or while one may still be arriving.
@@ -466,7 +569,7 @@ pub fn back_up<F: Folder + ?Sized>(
                 done.wrote = true;
                 done.partial = partial;
                 present.extend(backup_entry(path.trim_start_matches("backups/")));
-                seen.update(&present, today);
+                seen.update(&present, now_ms);
             }
             // Another device wrote today's first.
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
@@ -474,16 +577,29 @@ pub fn back_up<F: Folder + ?Sized>(
         }
     }
     let kept = seen.kept(&present);
-    for entry in listed {
+    let (mut removed, mut stayed) = (HashSet::new(), HashSet::new());
+    for (name, entry) in listed.iter().filter_map(|l| Some((&l.name, backup_entry(&l.name)?))) {
+        if kept.contains(&entry) {
+            continue;
+        }
         // One that can't be removed (a name the folder refuses, a folder
         // under a backup's name) stays; the others still go.
-        if backup_entry(&entry.name).is_some_and(|e| !kept.contains(&e))
-            && folder.remove(&format!("backups/{}", entry.name)).is_ok()
-        {
+        if folder.remove(&format!("backups/{name}")).is_ok() {
             done.removed += 1;
+            removed.insert(entry);
+        } else {
+            stayed.insert(entry);
         }
     }
+    for entry in removed.difference(&stayed) {
+        seen.forget(*entry);
+    }
     Ok(done)
+}
+
+/// The days from `from` to `to`, as a step in the order: 1 to 7.
+fn gap(from: Day, to: Day) -> u32 {
+    u32::try_from(to.0.saturating_sub(from.0).clamp(1, 7)).unwrap_or(1)
 }
 
 /// Whether `bytes` are a whole gzip stream holding something.
