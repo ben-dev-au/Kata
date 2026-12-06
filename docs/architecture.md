@@ -1,6 +1,6 @@
 # Kata core architecture
 
-How the `kata-core` crate is put together. For the stored format and the merge rules, see [data-model.md](data-model.md).
+How the `kata-core` crate is put together. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
 
 ## Layers
 
@@ -10,7 +10,7 @@ Each layer uses only the ones above it.
 |---|---|---|
 | Ids and clocks | `ids.rs`, `clock.rs`, `version_vector.rs` | Ids for devices, collections, decks and cards. Hybrid logical clocks. Which events a device has seen. |
 | Events | `event.rs`, `model.rs` | Every kind of change, and its JSON form. |
-| Rules | `prompts.rs`, `scheduler.rs` | Which prompts a card asks. FSRS schedules worked out from reviews. |
+| Rules | `prompts.rs`, `scheduler.rs` | Which prompts a card asks (cloze numbers come from `kata-render`'s scanner). FSRS schedules worked out from reviews. |
 | Store | `store/` | The SQLite database: commands, applying events, read models, merging. |
 
 Inside `store/`:
@@ -20,6 +20,7 @@ Inside `store/`:
 | `mod.rs` | `Library`: opening, commands, `apply_remote`, `events_since`, rebuilding. |
 | `apply.rs` | Applying one event to the tables. The only code that changes them. |
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
+| `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
 | `codec.rs` | How values are stored in columns, including clocks as sortable bytes. |
 | `snapshot.rs` | A complete, ordered copy of the state, for comparing devices. |
@@ -33,10 +34,17 @@ Every command (add a card, review, delete...) runs as **one transaction**:
 3. Build one event per change, numbered with the next sequence number. Its clock reading is later than both the device's clock and the latest change to what it changes (see "Merging" in the data model).
 4. Apply each event to the tables (`apply.rs`).
 5. Store each event in the log.
-6. Save the clock.
-7. Commit. Every commit is synced to disk before the command returns.
+6. Delete the stored HTML of each card whose kind, front, back, extra or choices changed (`render.rs`).
+7. Save the clock.
+8. Commit. Every commit is synced to disk before the command returns.
 
 If any step fails, nothing is kept: not the event, not the table changes, not the clock or sequence number.
+
+**After the commit, a small change's cards are rendered, once each** (up to 32 cards, `RENDER_AT_ONCE`). Rendering runs outside any transaction, so a slow render (a long code block) never holds up another program writing the same file. The HTML is then stored in short write transactions, 64 cards at a time, and only for cards that haven't changed since they were read.
+
+**A bigger change (an import, a large sync batch) returns without rendering.** Its cards render in idle batches: the app calls `rerender` at launch, after an import or sync, and whenever it is idle, until it returns 0. Keep batches small, since the library is busy while one runs: 8 cards of 40-line TypeScript take about 0.1 s, and one card can take up to about 0.11 s (its whole highlighting allowance). Each batch starts where the last one stopped, so a long catch-up doesn't rescan finished cards. `rerender` returns how many cards it looked at. Past the last card it starts a new pass from the first if any card is stale that decodes, which catches any card that went stale behind it (an edit, a rebuild, another program). A card that won't decode (damaged, or from a newer Kata) is skipped; when only such cards remain, `rerender` returns 0. Missing or out-of-date HTML never stops a read: a card that decodes is rendered on the fly. A card that won't decode can't be read either: `card` and `next_prompt` return its decoding error (an unknown kind, say, or choices that aren't a list), as they would with no renderer at all.
+
+**Nothing is lost if the app quits part-way.** The command's own transaction deletes the old HTML, so the cards still to render are simply those with no current HTML, and the next session finds them again. Until a card is rendered, and if rendering fails, it reads correctly: it is rendered on the fly, and it counts in `stale_renders`.
 
 An edit that changes nothing writes no event.
 
@@ -49,6 +57,8 @@ An edit that changes nothing writes no event.
 3. applies it through the **same `apply.rs` code** a local command uses;
 4. stores it in the log.
 
+Then, after the commit, it renders each card the batch changed, once, however many of its edits arrived.
+
 Because both paths share one apply step, there is one set of merge rules to get right. The rules never depend on the order events arrive in. Property tests (`tests/convergence.rs`) check this with random actions on three devices and random, partial, repeated delivery.
 
 ## The log is the truth
@@ -57,11 +67,12 @@ The tables (collections, decks, cards, prompts, reviews, field clocks) are a **p
 
 - `rebuild_projection` clears every table and re-applies the whole log. The result equals the tables built event by event; a property test checks that too.
 - So a bug in the projection can be fixed by rebuilding, and a rewind (planned) is a rebuild from part of the log.
+- `rebuild_projection` also clears the rendered cache; every card then renders in idle batches.
 - Some projection columns are copies kept for speed. For example, each prompt holds its card's deck and whether it can be studied, so deck counts need no join. `apply.rs` refreshes them after every change to the card, so a rebuild produces them too.
 
 ## Performance
 
-`cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed.
+`cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed. Building the cards leaves them to render in idle batches, as an import does; the bench then times that catch-up and its slowest batch (not budgeted).
 
 ## Builds
 

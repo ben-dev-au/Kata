@@ -8,9 +8,11 @@
 mod apply;
 mod codec;
 mod queries;
+mod render;
 mod schema;
 mod snapshot;
 
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,6 +30,7 @@ use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
+pub use self::render::{FieldReport, RenderLog, RenderedField};
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 
@@ -49,6 +52,19 @@ pub struct Library {
     device: DeviceId,
     wall: Box<dyn WallClock>,
     scheduler: Scheduler,
+    renderer: kata_render::Renderer,
+    /// Where the app logs fields that fell back or were slow.
+    render_log: Option<Box<dyn RenderLog>>,
+    /// Where the next idle render batch starts: just after the last card the
+    /// previous batch took. In memory only, so a new session starts again
+    /// from the first card.
+    render_from: Option<uuid::Uuid>,
+    /// Cards the current pass of idle rendering found won't decode
+    /// (damaged, or from a newer Kata).
+    render_skipped: HashSet<uuid::Uuid>,
+    /// Cards whose render ran out of time, tried again at the next launch;
+    /// an edit to one renders it again sooner.
+    render_later: HashSet<uuid::Uuid>,
 }
 
 impl Library {
@@ -72,16 +88,42 @@ impl Library {
         // Applying one event uses a few dozen distinct statements; a cache
         // smaller than that re-prepares them on every event.
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        // Another handle on this file (a command line tool beside the app)
+        // waits for a write to finish rather than failing at once. Set it
+        // before preparing the schema, which may wait for another opener.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         schema::prepare(&mut conn)?;
         // A new writer id every time the library is opened, never stored in
         // the file. A copied, restored or rewound file then can't number its
         // changes the same as the original, so no copy goes unnoticed. The
         // cost is one more entry in the version vector per session that writes.
         let device = DeviceId::random();
-        // Another handle on this file (a command line tool beside the app)
-        // waits for a write to finish rather than failing at once.
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        Ok(Self { conn, device, wall, scheduler: Scheduler::new(DEFAULT_RETENTION)? })
+        Ok(Self {
+            conn,
+            device,
+            wall,
+            scheduler: Scheduler::new(DEFAULT_RETENTION)?,
+            renderer: kata_render::Renderer::new(),
+            render_log: None,
+            render_from: None,
+            render_skipped: HashSet::new(),
+            render_later: HashSet::new(),
+        })
+    }
+
+    /// Time every field rendered from now on by `clock`, a steady clock the
+    /// app supplies: raw HTML still being judged near
+    /// `kata_render::MAX_FIELD_TIME` shows as text, and the card is tried
+    /// again at the next launch.
+    pub fn time_renders(&mut self, clock: Box<dyn kata_render::RenderClock>) {
+        self.renderer = kata_render::Renderer::with_clock(clock);
+    }
+
+    /// Tell `log` of every field rendered and stored from now on that fell
+    /// back to text or was slow, by card and field, so its cause can be
+    /// found and fixed.
+    pub fn log_renders(&mut self, log: Box<dyn RenderLog>) {
+        self.render_log = Some(log);
     }
 
     /// The id this session writes under. Each opening of the library gets a
@@ -341,6 +383,7 @@ impl Library {
         // read from the log at each command.
         let (mut hlc, _) = position(&tx, self.device)?;
         let mut report = ApplyReport::default();
+        let mut applied = Vec::with_capacity(events.len());
         for event in events {
             if event.id.seq == 0 || event.hlc.device != event.id.device {
                 return Err(CoreError::InvalidInput(format!(
@@ -359,13 +402,20 @@ impl Library {
             apply_event(&tx, &self.scheduler, event)?;
             insert_event(&tx, event)?;
             report.applied += 1;
+            applied.push(event);
         }
+        // Render each changed card once, however many of its edits arrived.
+        let changed = render::cards_to_render(applied);
+        render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
+        self.render_soon(&changed);
         Ok(report)
     }
 
-    /// Clears every projection table and re-applies all stored events.
+    /// Clears every projection table and the rendered cache and re-applies
+    /// all stored events. Every card then renders in idle batches
+    /// (`rerender`), reading correctly meanwhile.
     ///
     /// # Errors
     /// Database or decoding errors.
@@ -374,6 +424,7 @@ impl Library {
         for (table, _) in SHARED_TABLES.iter().filter(|(t, _)| *t != "events") {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
+        tx.execute("DELETE FROM rendered", [])?;
         {
             let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;
             for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -382,7 +433,61 @@ impl Library {
             }
         }
         tx.commit()?;
+        // Every render is gone, so a card held back as timed out renders
+        // again, rather than on every read. The events may have repaired a
+        // card the pass skipped, so no card stays skipped.
+        self.render_later.clear();
+        self.render_skipped.clear();
         Ok(())
+    }
+
+    /// Count live cards whose rendered HTML is missing, from an older
+    /// renderer, or stored as text because time ran out. Those still read
+    /// correctly: rendered on the fly, or as stored.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn stale_renders(&self) -> Result<u32> {
+        render::stale_count(&self.conn)
+    }
+
+    /// Re-render up to `limit` stale cards and return how many it looked at.
+    /// Call it in small batches when the app is idle, at launch and after an
+    /// import or sync, until it returns 0: nothing left that it can render.
+    /// A card that can't be rendered (damaged, or from a newer Kata) stays
+    /// stale; reading it returns its decoding error. Progress is saved batch by batch, so a
+    /// quit part-way resumes where it stopped.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn rerender(&mut self, limit: u32) -> Result<u32> {
+        // A card held back as timed out waits only while that render stands:
+        // another program that changed it removed it.
+        render::keep_timed_out(&self.conn, &mut self.render_later)?;
+        // Start after the previous batch, so a long catch-up doesn't rescan
+        // the cards it has done. Past the last card, start a new pass from
+        // the first whenever cards went stale behind the batches.
+        let mut ids = render::stale_ids(&self.conn, self.render_from, limit)?;
+        if ids.is_empty() && self.render_from.take().is_some() {
+            // End of a pass, which ran from the first card. Start another
+            // only if a card that decoded is stale: one that went stale
+            // behind it (an edit, a rebuild, another program). Cards that
+            // won't decode would only be skipped again, and cards that ran
+            // out of time wait for the next launch.
+            let skipped = std::mem::take(&mut self.render_skipped);
+            let left: HashSet<_> = skipped.union(&self.render_later).copied().collect();
+            if !render::stale_besides(&self.conn, &left)? {
+                return Ok(0);
+            }
+            ids = render::stale_ids(&self.conn, None, limit)?;
+        }
+        self.render_from = ids.last().copied();
+        let looked = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        ids.retain(|id| !self.render_later.contains(id));
+        let left = render::fill(&mut self.conn, &self.renderer, self.render_log.as_deref(), &ids)?;
+        self.render_skipped.extend(left.undecodable);
+        self.render_later.extend(left.timed_out);
+        Ok(looked)
     }
 
     // ---------- internals ----------
@@ -406,9 +511,35 @@ impl Library {
             seq += 1;
             events.push(event);
         }
+        let changed = render::cards_to_render(&events);
+        render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
+        self.render_soon(&changed);
         Ok(events)
+    }
+
+    /// Render a small change's cards now, after its transaction has
+    /// committed; leave a bigger one (an import, a sync batch) to `rerender`
+    /// in idle batches, so it returns at once. Either way the change stands:
+    /// its transaction already removed the old HTML, so a card not yet
+    /// rendered reads correctly (on the fly) and counts in `stale_renders`,
+    /// across quits too. A render failure is therefore not the command's.
+    /// A changed card the current pass skipped is skipped no longer, so the
+    /// pass looks at it again, unless rendering it now shows it still won't
+    /// decode.
+    fn render_soon(&mut self, cards: &BTreeSet<uuid::Uuid>) {
+        for id in cards {
+            self.render_skipped.remove(id);
+            self.render_later.remove(id);
+        }
+        if cards.len() <= RENDER_AT_ONCE {
+            let ids: Vec<_> = cards.iter().copied().collect();
+            let left = render::fill(&mut self.conn, &self.renderer, self.render_log.as_deref(), &ids)
+                .unwrap_or_default();
+            self.render_skipped.extend(left.undecodable);
+            self.render_later.extend(left.timed_out);
+        }
     }
 
     /// Keeps only the fields whose value differs from what is stored. An edit
@@ -450,6 +581,10 @@ impl Library {
         if self.live(table, id)? { Ok(()) } else { Err(CoreError::NotFound(format!("{what} {id}"))) }
     }
 }
+
+/// The most cards a change renders before returning. Bigger changes render
+/// in idle batches instead.
+const RENDER_AT_ONCE: usize = 32;
 
 /// How long a write waits for another handle's write to finish.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

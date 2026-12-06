@@ -98,6 +98,15 @@ The format version is **1**. Files that carry events record the version they wer
 
 **Readers refuse what they don't understand.** An event with an unknown field, kind or value is an error, not something to skip. That way an older Kata never silently drops data written by a newer one.
 
+## Local tables
+
+The `rendered` table holds each card's fields as HTML, with the renderer version that made them. It is **local to each device**:
+- It is worked out from the card and the renderer, so it is never synced and never compared between devices.
+- A device on a newer app may hold newer HTML for the same card. That is expected.
+- A stored render from another renderer version is ignored on read (the card renders on the fly) and redone in idle batches.
+
+The database schema version is **2** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table.
+
 ## Deleting
 
 Two devices can disagree: one deletes a card while the other, not yet synced, edits it. Kata settles this with one rule.

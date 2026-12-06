@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The database schema and its version.
 
-use rusqlite::Connection;
+use std::time::Duration;
+
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+
+use super::BUSY_TIMEOUT;
 
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -100,6 +104,41 @@ CREATE INDEX prompts_to_study ON prompts (due, card, ord) WHERE active = 1 AND s
 CREATE INDEX prompts_to_study_by_deck ON prompts (deck, due, card, ord) WHERE active = 1 AND studyable = 1;
 ";
 
+/// Version 2: each card's rendered HTML. Device-local, derived from the card
+/// and the renderer version, so it is left out of snapshots and never shared.
+const V2: &str = "
+CREATE TABLE rendered (
+    card BLOB PRIMARY KEY,
+    version INTEGER NOT NULL,
+    front TEXT NOT NULL,
+    back TEXT NOT NULL,
+    extra TEXT NOT NULL,
+    -- JSON list of HTML strings.
+    choices TEXT NOT NULL,
+    -- JSON list of cloze numbers the renderer couldn't hide.
+    unhideable TEXT NOT NULL
+) STRICT;
+";
+
+/// Switch the file to write-ahead logging. SQLite refuses the switch at once,
+/// without waiting, while another program opening the same new file holds
+/// the lock, so retry in short steps for as long as any write would wait.
+/// Counting steps rather than reading a clock keeps this working on the web,
+/// where one connection means it is never busy.
+fn use_wal(conn: &Connection) -> Result<()> {
+    const STEP: Duration = Duration::from_millis(5);
+    let mut tries = BUSY_TIMEOUT.as_millis() / STEP.as_millis();
+    loop {
+        match conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(())) {
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::DatabaseBusy && tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(STEP);
+            }
+            done => return Ok(done?),
+        }
+    }
+}
+
 /// Checks the schema version and creates the schema in a new database.
 /// A database from a newer Kata is refused before anything is written.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
@@ -107,17 +146,59 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     if found > SCHEMA_VERSION {
         return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
     }
-    conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    use_wal(conn)?;
     // FULL syncs every commit, so an operating system crash can't lose a
     // review the app already showed as saved. It costs about 0.04 ms a review.
     // Apple's stronger `fullfsync` (against power loss) costs about 6 ms, over
     // the review budget, so it is not used.
     conn.pragma_update(None, "synchronous", "FULL")?;
-    if found == 0 {
-        let tx = conn.transaction()?;
+    if found < SCHEMA_VERSION {
+        upgrade(conn)?;
+    }
+    Ok(())
+}
+
+/// Bring the file up a version at a time. A version 1 file gains the
+/// rendered table empty; its cards render on read until re-rendered. Take
+/// the write lock first and read the version again: another program opening
+/// the file at the same moment may have upgraded it, perhaps further than
+/// this build knows.
+fn upgrade(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found > SCHEMA_VERSION {
+        // A newer Kata upgraded it meanwhile; dropping the transaction
+        // leaves the file untouched.
+        return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
+    }
+    if found == SCHEMA_VERSION {
+        return Ok(());
+    }
+    if found < 1 {
         tx.execute_batch(V1)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
+    }
+    if found < 2 {
+        tx.execute_batch(V2)?;
+        if found == 1 {
+            reask_clozes(&tx)?;
+        }
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Version 2 counts clozes by the renderer's rules: an unclosed opener, or
+/// the outer one of two nested, is text. A version 1 file asked those too,
+/// so bring every cloze card's prompts in line, keeping the history of any
+/// it no longer asks.
+fn reask_clozes(tx: &Connection) -> Result<()> {
+    let cards: Vec<uuid::Uuid> = tx
+        .prepare("SELECT id FROM cards WHERE kind = 'cloze'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for card in cards {
+        super::apply::refresh_card_prompts(tx, card)?;
     }
     Ok(())
 }
@@ -135,5 +216,20 @@ mod tests {
         prepare(&mut conn).unwrap();
         let level: u32 = conn.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
         assert_eq!(level, 2, "2 is FULL");
+    }
+
+    /// Another program may upgrade the file between the version check and
+    /// the write lock. If that program is a newer Kata, refuse the file and
+    /// leave its version alone.
+    #[test]
+    fn a_file_upgraded_by_a_newer_kata_meanwhile_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("library.kata")).unwrap();
+        prepare(&mut conn).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+        let refused = upgrade(&mut conn);
+        assert!(matches!(refused, Err(CoreError::NewerSchema { .. })), "{refused:?}");
+        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION + 1);
     }
 }

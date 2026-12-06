@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Finding clozes: `{{c1::answer}}` and `{{c1::answer::hint}}`.
+//!
+//! One scanner serves both the prompts a card asks and how it renders, so the
+//! two always agree.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::{NonZeroU16, NonZeroU32};
+
+// The sentinels stand in for cloze markers while the text is rendered. They
+// are symbols (Unicode category So), as `{` and `:` are punctuation, so
+// Markdown reads emphasis and links beside a cloze exactly as it would
+// without one. Each is a rarely typed Byzantine musical symbol; any typed or
+// entity-encoded copy becomes U+FFFD before rendering, so only real clozes
+// carry them.
+
+/// Stands in for `{{cN::`, written as OPEN, the cloze's occurrence (its
+/// place among the field's clozes, from 1) in digits, OPEN, so each cloze is
+/// known wherever Markdown moves it (footnotes move to the end).
+pub(crate) const OPEN: char = '\u{1D000}';
+/// Stands in for the last `::` inside a cloze (where a hint would start).
+pub(crate) const HINT: char = '\u{1D001}';
+/// Stands in for `}}`, written as CLOSE, the occurrence, CLOSE, so a close
+/// pairs only with its own opener, never with another cloze of its number.
+pub(crate) const CLOSE: char = '\u{1D002}';
+pub(crate) const SENTINELS: [char; 3] = [OPEN, HINT, CLOSE];
+/// Follows the tab Kata puts before a marker to end an address there (see
+/// `markdown.rs`), so those tabs, and only those, can be taken out.
+pub(crate) const BREAK_MARK: char = '\u{1D003}';
+/// What Kata puts before a marker, for Markdown to end an address there.
+pub(crate) const BREAK: &str = "\t\u{1D003}";
+/// Characters only Kata may put in a field: a card's own become U+FFFD.
+const RESERVED: [char; 4] = [OPEN, HINT, CLOSE, BREAK_MARK];
+
+/// The cloze numbers a field asks, sorted and unique.
+#[must_use]
+pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
+    scan(text).into_iter().map(|c| c.number).collect()
+}
+
+/// How many times each cloze number occurs in a field.
+pub(crate) fn cloze_counts(text: &str) -> BTreeMap<u16, usize> {
+    let mut counts = BTreeMap::new();
+    for c in scan(text) {
+        *counts.entry(c.number.get()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// A field with its clozes marked.
+pub(crate) struct Marked {
+    pub(crate) text: String,
+    /// Each occurrence's cloze number: occurrence `n` is `numbers[n - 1]`.
+    pub(crate) numbers: Vec<u16>,
+}
+
+/// Swaps each cloze's markers for the sentinels, after neutralising any
+/// sentinel already in the text.
+pub(crate) fn mark(text: &str) -> Marked {
+    let text = neutralise(text);
+    let clozes = scan(&text);
+    let mut out = String::with_capacity(text.len() + clozes.len() * 24);
+    let mut at = 0;
+    for (c, occurrence) in clozes.iter().zip((1..=u32::MAX).filter_map(NonZeroU32::new)) {
+        out.push_str(&text[at..c.open_start]);
+        push_unit(&mut out, OPEN, occurrence);
+        match c.hint {
+            Some(hint) => {
+                out.push_str(&text[c.content_start..hint]);
+                out.push(HINT);
+                out.push_str(&text[hint + 2..c.close_start]);
+            }
+            None => out.push_str(&text[c.content_start..c.close_start]),
+        }
+        push_unit(&mut out, CLOSE, occurrence);
+        at = c.close_start + 2;
+    }
+    out.push_str(&text[at..]);
+    Marked { text: out, numbers: clozes.iter().map(|c| c.number.get()).collect() }
+}
+
+fn push_unit(out: &mut String, sentinel: char, occurrence: NonZeroU32) {
+    out.push(sentinel);
+    out.push_str(&occurrence.to_string());
+    out.push(sentinel);
+}
+
+/// Replaces every sentinel in `text` with U+FFFD: typed ones, and numeric
+/// character references to them (`&#x1D000;`, `&#118784;`, any case, any
+/// leading zeros, with or without `;`), which comrak or the HTML parser would
+/// otherwise decode into real sentinels.
+fn neutralise(text: &str) -> Cow<'_, str> {
+    if !text.contains(RESERVED) && !text.contains("&#") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(|c| c == '&' || RESERVED.contains(&c)) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(len) = sentinel_reference(rest) {
+            out.push('\u{FFFD}');
+            rest = &rest[len..];
+        } else {
+            let c = rest.chars().next().expect("found above");
+            out.push(if c == '&' { c } else { '\u{FFFD}' });
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// If `text` starts with a numeric character reference to a sentinel, its
+/// length in bytes.
+fn sentinel_reference(text: &str) -> Option<usize> {
+    let body = text.strip_prefix("&#")?;
+    let (digits, radix, prefix) = match body.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16, 3),
+        None => (body, 10, 2),
+    };
+    let len = digits.bytes().take_while(|b| (*b as char).is_digit(radix)).count();
+    if len == 0 {
+        return None;
+    }
+    // Saturates, so a huge number is simply not a sentinel.
+    let value = digits[..len]
+        .chars()
+        .fold(0u32, |v, d| v.saturating_mul(radix).saturating_add(d.to_digit(radix).unwrap_or(0)));
+    let is_sentinel = char::from_u32(value).is_some_and(|c| RESERVED.contains(&c));
+    let semicolon = usize::from(digits[len..].starts_with(';'));
+    is_sentinel.then_some(prefix + len + semicolon)
+}
+
+/// One sentinel unit in rendered text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Marker {
+    /// The opener of this occurrence.
+    Open(u32),
+    Hint,
+    /// The close of this occurrence.
+    Close(u32),
+    /// A sentinel that isn't part of a well-formed unit: dropped, alone.
+    Stray,
+}
+
+/// The next sentinel unit in `text`: the text before it, the unit, and the
+/// text after it. Strict: OPEN and CLOSE count only as the sentinel, 1 to 10
+/// ASCII digits (1 to `u32::MAX`), the same sentinel; anything else is a
+/// `Stray` of one character, so a broken unit never swallows the text around
+/// it.
+pub(crate) fn next_marker(text: &str) -> Option<(&str, Marker, &str)> {
+    let at = text.find(SENTINELS)?;
+    let (before, rest) = text.split_at(at);
+    let sentinel = rest.chars().next().expect("found above");
+    let after = &rest[sentinel.len_utf8()..];
+    if sentinel == HINT {
+        return Some((before, Marker::Hint, after));
+    }
+    let digits = after.bytes().take(11).take_while(u8::is_ascii_digit).count();
+    let unit = (1..=10)
+        .contains(&digits)
+        .then(|| after[..digits].parse::<NonZeroU32>().ok())
+        .flatten()
+        .filter(|_| after[digits..].starts_with(sentinel));
+    match unit {
+        Some(number) => {
+            let marker =
+                if sentinel == OPEN { Marker::Open(number.get()) } else { Marker::Close(number.get()) };
+            Some((before, marker, &after[digits + sentinel.len_utf8()..]))
+        }
+        None => Some((before, Marker::Stray, after)),
+    }
+}
+
+/// `text` with every sentinel unit removed and hint separators back as `::`.
+pub(crate) fn strip(text: &str) -> Cow<'_, str> {
+    if !text.contains(SENTINELS) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, marker, after)) = next_marker(rest) {
+        out.push_str(before);
+        if marker == Marker::Hint {
+            out.push_str("::");
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// Where one cloze sits in the text (byte offsets).
+struct Found {
+    number: NonZeroU16,
+    /// Start of `{{cN::`.
+    open_start: usize,
+    /// Just after `{{cN::`.
+    content_start: usize,
+    /// Start of the last `::` inside the content, if any.
+    hint: Option<usize>,
+    /// Start of the closing `}}`.
+    close_start: usize,
+}
+
+/// Finds every cloze in one pass. A cloze ends at the end of the first run
+/// of two or more `}`; a new opener before that abandons the earlier one,
+/// which stays as text (so nested clozes are never half-applied).
+fn scan(text: &str) -> Vec<Found> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut open: Option<(usize, usize, NonZeroU16)> = None;
+    let mut i = 0;
+    while let Some(step) = bytes[i..].iter().position(|&b| b == b'{' || b == b'}') {
+        i += step;
+        if let Some((content_start, number)) = opener(text, i) {
+            open = Some((i, content_start, number));
+            i = content_start;
+        } else if bytes[i] == b'}' && bytes.get(i + 1) == Some(&b'}') {
+            let run_end = i + bytes[i..].iter().take_while(|&&b| b == b'}').count();
+            if let Some((open_start, content_start, number)) = open.take() {
+                let close_start = run_end - 2;
+                let hint = text[content_start..close_start].rfind("::").map(|h| content_start + h);
+                found.push(Found { number, open_start, content_start, hint, close_start });
+            }
+            i = run_end;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// If an opener `{{c<n>::` with 1 <= n <= 65535 starts at `at`, where its
+/// content starts and its number.
+fn opener(text: &str, at: usize) -> Option<(usize, NonZeroU16)> {
+    let rest = text[at..].strip_prefix("{{c")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let number = rest[..digits].parse::<NonZeroU16>().ok()?;
+    rest[digits..].starts_with("::").then_some((at + 3 + digits + 2, number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbers(text: &str) -> Vec<u16> {
+        cloze_numbers(text).into_iter().map(NonZeroU16::get).collect()
+    }
+
+    /// The marked text, checking each occurrence's number.
+    fn marked(text: &str, expected: &[u16]) -> String {
+        let marked = mark(text);
+        assert_eq!(marked.numbers, expected, "{text:?}");
+        marked.text
+    }
+
+    #[test]
+    fn simple_cloze_is_marked() {
+        assert_eq!(
+            marked("The {{c1::sun}} is hot.", &[1]),
+            format!("The {OPEN}1{OPEN}sun{CLOSE}1{CLOSE} is hot.")
+        );
+    }
+
+    #[test]
+    fn hint_follows_the_last_separator() {
+        assert_eq!(
+            marked("{{c2::std::io::Read}}", &[2]),
+            format!("{OPEN}1{OPEN}std::io{HINT}Read{CLOSE}1{CLOSE}")
+        );
+    }
+
+    #[test]
+    fn closing_run_keeps_braces() {
+        assert_eq!(
+            marked("{{c1::fn f() { x }}}", &[1]),
+            format!("{OPEN}1{OPEN}fn f() {{ x }}{CLOSE}1{CLOSE}")
+        );
+        assert_eq!(numbers("{{c1::fn f() { x }}}"), [1]);
+    }
+
+    #[test]
+    fn unclosed_is_text() {
+        assert_eq!(numbers("{{c1::never closed"), Vec::<u16>::new());
+        assert_eq!(marked("{{c1::never closed", &[]), "{{c1::never closed");
+    }
+
+    #[test]
+    fn nested_outer_is_text() {
+        assert_eq!(numbers("{{c1::a {{c2::b}} c}}"), [2]);
+        assert_eq!(
+            marked("{{c1::a {{c2::b}} c}}", &[2]),
+            format!("{{{{c1::a {OPEN}1{OPEN}b{CLOSE}1{CLOSE} c}}}}")
+        );
+    }
+
+    #[test]
+    fn go_template_is_not_a_cloze() {
+        assert_eq!(numbers("Hello {{.Name}} and {{ .Age }}"), Vec::<u16>::new());
+        assert_eq!(marked("{{.Name}}", &[]), "{{.Name}}");
+    }
+
+    #[test]
+    fn sentinels_in_input_are_replaced() {
+        assert_eq!(marked(&format!("a{OPEN}b{HINT}c{CLOSE}d"), &[]), "a\u{FFFD}b\u{FFFD}c\u{FFFD}d");
+    }
+
+    #[test]
+    fn number_limits() {
+        assert_eq!(numbers("{{c0::a}} {{c65536::b}} {{c65535::c}} {{c99999999999999999999::d}}"), [65535]);
+        assert_eq!(marked("{{c0::a}}", &[]), "{{c0::a}}");
+    }
+
+    #[test]
+    fn malformed_openers_are_text() {
+        for text in ["{{c::x}}", "{c1::x}", "{{c1:x}}", "{{ c1::x}}", "{{C1::x}}", "{{c1"] {
+            assert_eq!(numbers(text), Vec::<u16>::new(), "{text:?}");
+            assert_eq!(marked(text, &[]), text, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn several_clozes_keep_their_order() {
+        assert_eq!(numbers("{{c2::b}} then {{c1::a}} then {{c2::c::hint}}"), [1, 2]);
+        assert_eq!(
+            marked("{{c2::b}} then {{c1::a}} then {{c2::c::hint}}", &[2, 1, 2]),
+            format!(
+                "{OPEN}1{OPEN}b{CLOSE}1{CLOSE} then {OPEN}2{OPEN}a{CLOSE}2{CLOSE} then {OPEN}3{OPEN}c{HINT}hint{CLOSE}3{CLOSE}"
+            )
+        );
+    }
+
+    #[test]
+    fn empty_answer_is_still_a_cloze() {
+        assert_eq!(numbers("{{c1::}}"), [1]);
+    }
+
+    #[test]
+    fn clozes_span_lines_and_multibyte_text() {
+        assert_eq!(numbers("é{{c1::ü\n日本}}{{c2::🙂}}"), [1, 2]);
+    }
+
+    #[test]
+    fn huge_input_is_marked_within_budget() {
+        let text = "{{c1::x}} {{".repeat(100_000);
+        let start = crate::timing::Stopwatch::now();
+        assert_eq!(mark(&text).text.matches(CLOSE).count(), 200_000);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn encoded_sentinels_are_neutralised() {
+        for text in ["&#x1D000;", "&#X1d001", "&#118786;", "&#000118784", "&#x01D002;x"] {
+            assert!(!mark(text).text.contains(RESERVED), "{text}");
+            assert!(mark(text).text.contains('\u{FFFD}'), "{text}");
+        }
+        assert_eq!(marked("&#x41; &amp; &#", &[]), "&#x41; &amp; &#");
+        assert_eq!(marked("&#99999999999999999999;", &[]), "&#99999999999999999999;");
+    }
+
+    #[test]
+    fn markers_parse_strictly() {
+        let unit = |s: char, n: &str| format!("{s}{n}{s}");
+        assert_eq!(next_marker(&unit(OPEN, "7")).map(|m| m.1), Some(Marker::Open(7)));
+        assert_eq!(next_marker(&unit(CLOSE, "65536")).map(|m| m.1), Some(Marker::Close(65_536)));
+        assert_eq!(next_marker(&unit(OPEN, "4294967295")).map(|m| m.1), Some(Marker::Open(u32::MAX)));
+        for bad in [
+            unit(OPEN, ""),
+            unit(OPEN, "0"),
+            unit(OPEN, "4294967296"),
+            unit(OPEN, "12345678901"),
+            unit(OPEN, "a"),
+            format!("{OPEN}12{CLOSE}"),
+        ] {
+            let (before, marker, after) = next_marker(&bad).unwrap();
+            assert_eq!((before, marker), ("", Marker::Stray), "{bad:?}");
+            assert_eq!(after.len(), bad.len() - OPEN.len_utf8(), "a stray drops one character: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn strip_removes_units_and_restores_separators() {
+        assert_eq!(strip(&mark("a {{c1::b::c}} d").text), "a b::c d");
+        assert_eq!(strip(&format!("x{OPEN}y\"z")), "xy\"z");
+    }
+}

@@ -1,0 +1,5 @@
+<pre><code class="language-rust"><span class="tok-comment">/// Counts the jars on a shelf.
+</span><span class="tok-keyword">fn</span> <span class="tok-function">count</span><span class="tok-punctuation">(</span><span class="tok-variable">shelf</span><span class="tok-punctuation">:</span> <span class="tok-punctuation">&amp;</span>[Jar]<span class="tok-punctuation">)</span> <span class="tok-punctuation">-&gt;</span> <span class="tok-keyword">usize</span> <span class="tok-punctuation">{</span>
+    shelf<span class="tok-punctuation">.</span><span class="tok-function">iter</span><span class="tok-punctuation">().</span><span class="tok-function">filter</span><span class="tok-punctuation">(|</span><span class="tok-variable">j</span><span class="tok-punctuation">|</span> j<span class="tok-punctuation">.</span>full<span class="tok-punctuation">).</span><span class="tok-function">count</span><span class="tok-punctuation">()</span> <span class="tok-comment">// full ones only
+</span><span class="tok-punctuation">}</span>
+</code></pre>

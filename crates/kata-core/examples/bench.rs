@@ -124,7 +124,28 @@ fn main() -> ExitCode {
         50.0,
     );
 
+    // A big import leaves its cards to render in idle batches. Render them
+    // as the app does, before timing study, which reads the stored HTML.
     let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    assert_eq!(lib.stale_renders().unwrap(), u32::try_from(CARDS).unwrap());
+    let (start, mut slowest, mut rendered) = (Instant::now(), Duration::ZERO, 0);
+    loop {
+        let batch = Instant::now();
+        let done = lib.rerender(64).unwrap();
+        slowest = slowest.max(batch.elapsed());
+        if done == 0 {
+            break;
+        }
+        rendered += done;
+    }
+    assert_eq!(rendered, u32::try_from(CARDS).unwrap());
+    println!(
+        "{:<34} {:>10.0} ms   (not budgeted; slowest batch of 64 {:.1} ms)",
+        "rendering 35,000 in idle batches",
+        start.elapsed().as_secs_f64() * 1e3,
+        slowest.as_secs_f64() * 1e3
+    );
+
     let due: u32 = lib.decks().unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "state");
     gate.check("decks()", median(|| assert_eq!(lib.decks().unwrap().len(), DECKS)), 5.0);

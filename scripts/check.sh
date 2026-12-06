@@ -4,12 +4,25 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
+# Look for the tools the steps need before running any, so a missing one
+# is named at once, not after the long steps have run.
+need() {
+  command -v "$1" >/dev/null || { echo "Missing $1. Install it with: $2" >&2; exit 1; }
+}
+need cargo-deny "cargo install --locked cargo-deny"
+
 echo "==> cargo fmt"
 cargo fmt --all --check
 echo "==> cargo clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> cargo test"
 cargo test --workspace
+echo "==> render tests with the web demo's highlighting engine"
+# The apps highlight with Oniguruma; the web build can't. The golden
+# fingerprint test fails if the two engines' HTML ever differs.
+CARGO_TARGET_DIR=target/fancy RUSTFLAGS="--cfg kata_fancy_regex" cargo test -p kata-render
+echo "==> cargo deny (vulnerabilities, licences, sources)"
+cargo deny check
 echo "==> no long dashes"
 scripts/no-dashes.sh
 echo "All checks passed."

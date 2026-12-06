@@ -98,8 +98,7 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
                 set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
             refresh_live(conn, Table::Cards, id)?;
-            refresh_prompts(conn, id)?;
-            copy_card_to_prompts(conn, id)
+            refresh_card_prompts(conn, id)
         }
         Op::Delete { target } => {
             let (table, id) = Table::of(*target);
@@ -187,6 +186,13 @@ fn refresh_live(conn: &Connection, table: Table, id: Uuid) -> Result<()> {
 /// produce. Prompts no longer produced are kept, inactive, with their history;
 /// ones never reviewed are removed. So a prompt row exists exactly when it is
 /// asked now or has reviews, whichever fronts this device happened to see.
+/// Bring a card's prompts in line with its kind and front, and copy the
+/// card's deck and state onto them.
+pub(super) fn refresh_card_prompts(conn: &Connection, card: Uuid) -> Result<()> {
+    refresh_prompts(conn, card)?;
+    copy_card_to_prompts(conn, card)
+}
+
 fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     let row: Option<(Option<String>, String)> = conn
         .prepare_cached("SELECT kind, front FROM cards WHERE id = ?1")?
