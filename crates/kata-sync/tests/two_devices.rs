@@ -66,15 +66,27 @@ fn busy(r: &SyncReport) -> bool {
     r.applied > 0 || r.published > 0 || r.waiting > 0
 }
 
-/// Sync every device and move time on until a whole round changes nothing.
+/// Sync every device and move time on until a whole round changes nothing
+/// and asks for nothing: a request still standing may yet be answered by a
+/// device that waits its turn (found by review).
 fn settle(sim: &Sim, devices: &mut [&mut Device]) {
+    settle_until(sim, devices, true);
+}
+
+/// As [`settle`], for a test that leaves a request no device can answer.
+fn settle_leaving_requests(sim: &Sim, devices: &mut [&mut Device]) {
+    settle_until(sim, devices, false);
+}
+
+fn settle_until(sim: &Sim, devices: &mut [&mut Device], answered: bool) {
     for _ in 0..200 {
         // Quiet before the round: everything sent has arrived, so a round
         // that then does nothing means the devices are in step.
         let quiet = sim.quiet();
         let mut any = false;
         for d in devices.iter_mut() {
-            any |= busy(&d.round());
+            let r = d.round();
+            any |= busy(&r) || (answered && r.asking > 0);
         }
         if !any && quiet {
             return;
@@ -211,7 +223,7 @@ fn junk_files_are_ignored() {
     for (path, bytes) in &junk {
         sim.put(path, bytes);
     }
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
     let paths = sim.paths();
     for (path, _) in &junk {
@@ -265,10 +277,10 @@ fn one_bad_entry_never_stops_a_round() {
         format!("{{\"kind\":\"segment\",\"kata_sync\":2,\"writer\":\"{newer}\",\"first\":1,\"last\":1}}\n");
     let padded = format!("{header}{}\n", "x".repeat(100));
     sim.put(&format!("log/{newer}/1-1-{}.jsonl", padded.len()), padded.as_bytes());
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
     b.add(1);
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
 }
 
@@ -478,10 +490,10 @@ fn junk_claiming_a_writer_s_events_never_hides_them() {
     let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
     sim.put(&format!("log/{}/1-1000-32000.jsonl", a.lib.device()), &vec![b'x'; 32_000]);
     a.add(5);
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
     a.add(1);
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
 }
 
