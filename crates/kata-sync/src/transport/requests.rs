@@ -21,6 +21,7 @@ use std::cmp::Reverse;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 
 use kata_core::ids::DeviceId;
 use kata_core::store::{Library, StoredEvent};
@@ -60,11 +61,11 @@ const MAX_NEW_REQUESTS: usize = 64;
 /// and encodes its part, so they are capped too.
 const MAX_WAITING: usize = 2 * MAX_ANSWERS;
 
-/// The most events loaded for one answer, and the events loaded in a round
+/// The most events read for one answer, and the events read in a round
 /// after which no other request is taken up, so a round's answers cost
-/// little in time and memory however many requests stand. A request for
-/// more is answered a part at a time, each part the events numbered from
-/// one multiple of this to the next.
+/// little in time however many requests stand; they are held a run at a
+/// time. A request for more is answered a part at a time, each part the
+/// events numbered from one multiple of this to the next.
 const MAX_LOADED: usize = 10_000;
 const PART: u64 = MAX_LOADED as u64;
 
@@ -211,17 +212,12 @@ impl<F: Folder> FolderTransport<F> {
             // Carry on from the part an earlier round reached.
             let (from, mut ids) =
                 self.memory.parts.remove(&request.path).unwrap_or((range.first, Vec::new()));
-            // As stored: events are sent on without decoding them.
+            // As stored: events are sent on without decoding them, and each
+            // run is written as soon as it closes, so a part is never held
+            // whole.
             let last = range.last.min(part_end(from));
-            let held = library.stored_between(range.writer, from, last, MAX_LOADED)?;
-            let load = held.len();
-            loaded += load;
-            let mut runs = Runs::default();
-            for event in held {
-                runs.push(event);
-            }
-            let (mut part, mut done, mut progressed) = (Vec::new(), true, false);
-            for run in runs.finish() {
+            let (mut part, mut done, mut progressed, mut load) = (Vec::new(), true, false, 0);
+            let mut answer = |run: Vec<StoredEvent>| -> Result<ControlFlow<()>, SyncError> {
                 let run = (run_range(&run), run);
                 let first =
                     format::answer_id(request.requester, &run.0, answer_attempt(&range, attempt, &run.0));
@@ -233,15 +229,15 @@ impl<F: Folder> FolderTransport<F> {
                     // be sent for this request.
                     self.memory.stuck.insert(request.path.clone(), first);
                     done = false;
-                    break;
+                    return Ok(ControlFlow::Break(()));
                 };
                 part.push(id);
                 if survey.standing.contains(&id) {
-                    continue;
+                    return Ok(ControlFlow::Continue(()));
                 }
                 if written >= MAX_ANSWERS {
                     done = false;
-                    break;
+                    return Ok(ControlFlow::Break(()));
                 }
                 match self.publish_archive(id, &run.1, report)? {
                     Published::Stands => {
@@ -253,7 +249,7 @@ impl<F: Folder> FolderTransport<F> {
                         waiting += 1;
                         self.memory.held_up.insert(request.path.clone());
                         done = false;
-                        break;
+                        return Ok(ControlFlow::Break(()));
                     }
                     Published::Not => {
                         written += 1;
@@ -261,7 +257,20 @@ impl<F: Folder> FolderTransport<F> {
                         done = false;
                     }
                 }
+                Ok(ControlFlow::Continue(()))
+            };
+            let mut runs = Runs::default();
+            let read = library.each_stored_between(range.writer, from, last, |event| {
+                load += 1;
+                runs.push(event).map_or(Ok(ControlFlow::Continue(())), &mut answer)
+            })?;
+            if read.is_continue()
+                && let Some(run) = runs.finish()
+            {
+                // The last run: nothing follows for a break to stop.
+                let _ = answer(run)?;
             }
+            loaded += load;
             if !done {
                 // A part that went nowhere doesn't keep other requests from
                 // being taken up.

@@ -11,6 +11,7 @@ mod survey;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 
 use kata_core::CoreError;
 use kata_core::clock::WallClock;
@@ -473,13 +474,17 @@ impl<F: Folder> FolderTransport<F> {
             return Ok(());
         }
         let mut runs = Runs::default();
-        // As stored: events are sent on without decoding them.
-        for event in library.stored_since(&coverage.unbroken())? {
-            if !coverage.covers(event.id().device, event.id().seq) {
-                runs.push(event);
+        // As stored: events are sent on without decoding them, and each run
+        // is written as soon as it closes, so a long history is never held.
+        library.each_stored_since(&coverage.unbroken(), |event| {
+            if !coverage.covers(event.id().device, event.id().seq)
+                && let Some(run) = runs.push(event)
+            {
+                self.publish(&run, report)?;
             }
-        }
-        for run in runs.finish() {
+            Ok::<_, SyncError>(ControlFlow::Continue(()))
+        })?;
+        if let Some(run) = runs.finish() {
             self.publish(&run, report)?;
         }
         Ok(())
@@ -714,32 +719,35 @@ impl Strikes {
 }
 
 /// Events split into runs of consecutive events of one writer, each about
-/// `SEGMENT_BYTES` at most.
+/// `SEGMENT_BYTES` at most, handed back one at a time as each closes: only
+/// the run being gathered is held.
 #[derive(Default)]
 struct Runs {
-    runs: Vec<Vec<StoredEvent>>,
+    run: Vec<StoredEvent>,
     size: usize,
 }
 
 impl Runs {
-    fn push(&mut self, event: StoredEvent) {
+    /// Add `event`, returning the run it closes, if it starts a new one.
+    fn push(&mut self, event: StoredEvent) -> Option<Vec<StoredEvent>> {
         let line = event.body().len() + 1;
-        let follows =
-            self.runs.last().and_then(|run| run.last()).is_some_and(|last| {
-                last.id().device == event.id().device && last.id().seq + 1 == event.id().seq
-            });
-        match self.runs.last_mut() {
-            Some(run) if follows && self.size + line <= SEGMENT_BYTES => run.push(event),
-            _ => {
-                self.runs.push(vec![event]);
-                self.size = 0;
-            }
+        let follows = self
+            .run
+            .last()
+            .is_some_and(|last| last.id().device == event.id().device && last.id().seq + 1 == event.id().seq);
+        if follows && self.size + line <= SEGMENT_BYTES {
+            self.run.push(event);
+            self.size += line;
+            return None;
         }
-        self.size += line;
+        self.size = line;
+        let closed = std::mem::replace(&mut self.run, vec![event]);
+        (!closed.is_empty()).then_some(closed)
     }
 
-    fn finish(self) -> Vec<Vec<StoredEvent>> {
-        self.runs
+    /// The last run, if any.
+    fn finish(self) -> Option<Vec<StoredEvent>> {
+        (!self.run.is_empty()).then_some(self.run)
     }
 }
 
