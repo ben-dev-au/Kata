@@ -12,7 +12,7 @@
 
 mod sim;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use kata_core::clock::{ManualClock, WallClock};
@@ -237,17 +237,16 @@ fn is_conflict_copy(path: &str) -> bool {
         || (dir.is_empty() && in_layout(&format!("{original}.{ext}")))
 }
 
-fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
+/// Run `steps` through a rough folder, check every device ends the same,
+/// and return the paths the folder ended with.
+fn run(seed: u64, offsets: &[i64], steps: &[Step]) -> BTreeSet<String> {
+    // Every id from the seed too, so a saved case replays exactly.
+    kata_core::ids::seed_ids(seed);
     let sim = Sim::new(seed, Faults::ROUGH);
     let mut devices: Vec<Device> = offsets.iter().map(|&by| Device::new(&sim, by)).collect();
     let deck = devices[0].lib.create_deck("Shared", None).unwrap();
     devices[0].lib.add_cards(deck, (0..3).map(|i| new_card(i, i)).collect()).unwrap();
     let mut made: HashSet<EventId> = HashSet::new();
-    let check_layout = |sim: &Sim| {
-        let paths = sim.paths();
-        let stray: Vec<_> = paths.iter().filter(|p| !in_layout(p) && !is_conflict_copy(p)).collect();
-        assert!(stray.is_empty(), "outside the layout: {stray:?}");
-    };
     for step in steps {
         let n = devices.len();
         match *step {
@@ -312,12 +311,26 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
     }
     check_layout(&sim);
 
+    settle_and_check(&sim, &mut devices, &made);
+    sim.paths()
+}
+
+/// Every path in the folder is Kata's, or a provider's copy of one.
+fn check_layout(sim: &Sim) {
+    let paths = sim.paths();
+    let stray: Vec<_> = paths.iter().filter(|p| !in_layout(p) && !is_conflict_copy(p)).collect();
+    assert!(stray.is_empty(), "outside the layout: {stray:?}");
+}
+
+/// Calm the folder, settle every device, and check they all hold the same
+/// library and every event made, as does the folder alone and each backup.
+fn settle_and_check(sim: &Sim, devices: &mut [Device], made: &HashSet<EventId>) {
     sim.calm();
     let mut settled = false;
     for _ in 0..1000 {
         let quiet = sim.quiet();
         let mut any = false;
-        for d in &mut devices {
+        for d in devices.iter_mut() {
             any |= busy_round(d);
         }
         if !any && quiet {
@@ -327,7 +340,7 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
         sim.step();
     }
     assert!(settled, "still busy after 1000 calm rounds");
-    check_layout(&sim);
+    check_layout(sim);
     let first = devices[0].lib.snapshot().unwrap();
     for (i, d) in devices.iter().enumerate() {
         assert_eq!(d.lib.snapshot().unwrap(), first, "device {i} differs");
@@ -336,12 +349,12 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) {
         assert_eq!(missing, 0, "device {i} lacks {missing} events");
     }
     // The folder alone holds every event: a new device gets them all.
-    let mut fresh = Device::new(&sim, 0);
-    assert!(settle_alone(&sim, &mut fresh), "a new device never settled");
+    let mut fresh = Device::new(sim, 0);
+    assert!(settle_alone(sim, &mut fresh), "a new device never settled");
     let held = fresh.held();
     let missing = made.iter().filter(|id| !held.contains(id)).count();
     assert_eq!(missing, 0, "the folder lacks {missing} events");
-    backups_restore(&sim, &devices[0].held());
+    backups_restore(sim, &devices[0].held());
 }
 
 /// Sync `d` alone until it has nothing left to do and the folder is quiet;
@@ -395,6 +408,24 @@ fn cases() -> u32 {
     } else {
         64
     }
+}
+
+/// A case replays exactly, so a saved one still shows the failure it was
+/// saved for: the same files, the same bytes in them, and so the same
+/// faults drawn (found by review: random writer ids reordered them).
+#[test]
+fn a_case_replays_the_same_folder() {
+    let steps: Vec<Step> = (0..80)
+        .map(|i| match i % 5 {
+            0 => Step::Add { device: i, kind: i % KINDS.len(), front: i % FRONTS.len() },
+            1 | 3 => Step::Sync { device: i },
+            2 => Step::Tick,
+            _ => Step::Restart { device: i },
+        })
+        .collect();
+    let offsets = [0, 60_000, -60_000];
+    let first = run(7, &offsets, &steps);
+    assert_eq!(run(7, &offsets, &steps), first);
 }
 
 proptest! {

@@ -1202,6 +1202,9 @@ fn a_fresh_backup_s_copy_counts_as_fresh() {
     sim.step();
     // Read as the date's own, it would have had the own name written.
     assert!(!device.has(&name(0)), "the copy was read as the date's own backup");
+    // A copy never stands for the day: the fresh backup is written under
+    // its own name too, and the copy ages out with its date.
+    assert!(device.has(&name(0).replace(".jsonl.gz", " fresh.jsonl.gz")), "no fresh backup of its own");
 }
 
 /// A fresh backup of today stands for the day: a device that never saw
