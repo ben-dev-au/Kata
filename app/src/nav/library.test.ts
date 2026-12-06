@@ -71,3 +71,48 @@ test("a reload after a change bumps the count lists watch", async () => {
   expect(library.decks).toHaveLength(before + 1);
   expect(library.changes).toBe(1);
 });
+
+test("a_reload_after_the_clock_jumps_reads_the_new_day", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 6, 10, 0, 0));
+  const core = new DayCore(SCREENSHOT);
+  const library = new Library(core);
+  await library.load();
+  // Set three days on, with nothing watching: a write's reload still works.
+  vi.setSystemTime(new Date(2026, 11, 9, 10, 0, 0));
+  await library.reload();
+  expect(library.day).toEqual(new Date(2026, 11, 9));
+  expect(core.days.at(-1)).toBe(new Date(2026, 11, 9).getTime());
+});
+
+test("the_day_follows_the_clock_set_back_within_a_minute", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0));
+  const library = new Library(new FakeCore(SCREENSHOT));
+  await library.load();
+  const stop = library.watchDay();
+  // The window keeps focus while the clock (or the time zone) moves back a day.
+  vi.setSystemTime(new Date(2026, 11, 6, 10, 0, 0));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(library.day).toEqual(new Date(2026, 11, 6));
+  expect(library.changes).toBe(1);
+  // Nothing more while the day stays put.
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(library.changes).toBe(1);
+  stop();
+});
+
+test("coming_back_into_view_reads_again", async () => {
+  const library = new Library(new FakeCore(SCREENSHOT));
+  await library.load();
+  const stop = library.watchDay();
+  // On a phone the app comes back into view without a window focus.
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => {
+    expect(library.changes).toBe(1);
+  });
+  stop();
+  document.dispatchEvent(new Event("visibilitychange"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(library.changes).toBe(1);
+});

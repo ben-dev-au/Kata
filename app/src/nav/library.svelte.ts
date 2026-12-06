@@ -5,6 +5,8 @@ import type { CollectionSummary, CoreApi, DeckSummary } from "../core/api";
 import { byId } from "./by-id";
 import { today, untilMidnight } from "./day";
 
+const MINUTE_MS = 60_000;
+
 export class Library {
   readonly core: CoreApi;
   decks = $state.raw<readonly DeckSummary[]>([]);
@@ -20,8 +22,10 @@ export class Library {
     this.core = core;
   }
 
-  /** Read the decks and collections; throws as the core does. */
+  /** Read the decks and collections for today; throws as the core does. */
   async load(): Promise<void> {
+    // Today as the clock says now: it may have moved since the last read.
+    this.day = today();
     const [decks, collections] = await Promise.all([this.core.decks(this.day.getTime()), this.core.collections()]);
     this.decks = decks;
     this.collections = collections;
@@ -34,15 +38,16 @@ export class Library {
   }
 
   /**
-   * Keep `day` on today, checked at each local midnight; and read the
-   * library again whenever the window comes back, as another window may
-   * have changed it, or the computer slept through midnight. Returns the
-   * function that stops watching.
+   * Keep `day` on today: checked at each local midnight, and each minute,
+   * since the clock or the time zone can change with the app open. Read
+   * the library again whenever the app comes back (window focus, or into
+   * view on a phone), as another window may have changed it, or the
+   * computer slept through midnight. Returns the function that stops
+   * watching.
    */
   watchDay(): () => void {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
-      this.day = today();
       // A failed read keeps what is shown; the next change or focus reads again.
       this.reload().catch(() => undefined);
     };
@@ -57,11 +62,20 @@ export class Library {
         arm();
       }, untilMidnight());
     };
+    const shown = () => {
+      if (document.visibilityState === "visible") {
+        read();
+      }
+    };
     arm();
+    const minutely = setInterval(check, MINUTE_MS);
     window.addEventListener("focus", read);
+    document.addEventListener("visibilitychange", shown);
     return () => {
       clearTimeout(timer);
+      clearInterval(minutely);
       window.removeEventListener("focus", read);
+      document.removeEventListener("visibilitychange", shown);
     };
   }
 
