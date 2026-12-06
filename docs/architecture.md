@@ -132,7 +132,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 
 **Security model.** The webview is treated as untrusted, since cards come from other people:
 
-- It may call only Kata's own commands, listed in `capabilities/default.json`; nothing that reaches files, the shell or the network. A test fails if a permission is added that isn't one of Kata's commands.
+- It may call only Kata's own commands, listed in `capabilities/default.json`: none of Tauri's own (menus, paths, windows), and nothing that reaches files, the shell or the network. A test reads what the build compiled (every capability file, and any written inline in `tauri.conf.json`) and fails if any permission isn't one of Kata's commands.
 - The CSP allows only the app's own scripts, styles, images and fonts: no inline or remote script, no `eval`, no frames, no forms. A test checks each directive.
 - Navigation is limited to the bundled frontend (and the dev server in dev builds), so a link in a card never loads a site in Kata's window.
 - Card HTML is sanitised by the core when rendered, and again in the webview before it is shown.

@@ -13,20 +13,28 @@ fn read(path: &str) -> Value {
 /// command is generated at build time.
 const KATA_COMMANDS: &[&str] = kata_app::COMMANDS;
 
+/// What the build compiled the webview's capabilities to: every file in
+/// `capabilities/` and any written inline in `tauri.conf.json`, merged. The
+/// build script writes it before the tests are compiled.
+const COMPILED: &str = "gen/schemas/capabilities.json";
+
 #[test]
 fn capabilities_allow_only_kata_commands() {
-    let capability = read("capabilities/default.json");
+    let compiled = read(COMPILED);
+    let capabilities = compiled.as_object().expect("capabilities by name");
+    assert_eq!(capabilities.keys().collect::<Vec<_>>(), ["default"], "one capability, Kata's own");
+    let capability = &capabilities["default"];
     let permissions = capability["permissions"].as_array().expect("a permissions list");
-    assert_ne!(permissions.len(), 0);
-    for permission in permissions {
-        let name = permission.as_str().expect("plain permission names, no scoped ones");
-        let allowed = ["core:default", "log:default"].contains(&name)
-            || name
-                .strip_prefix("allow-")
-                .is_some_and(|command| KATA_COMMANDS.contains(&command.replace('-', "_").as_str()));
-        assert!(allowed, "{name} is not Kata's own");
-    }
+    let mut names: Vec<&str> =
+        permissions.iter().map(|p| p.as_str().expect("plain permission names, no scoped ones")).collect();
+    names.sort_unstable();
+    let mut expected: Vec<String> = KATA_COMMANDS.iter().map(|c| format!("allow-{}", c.replace('_', "-"))).collect();
+    expected.sort_unstable();
+    // Only Kata's commands: none of Tauri's own (menus, paths, windows),
+    // which a tricked webview could use against the user.
+    assert_eq!(names, expected);
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(capability["local"], Value::Bool(true));
     assert!(capability.get("remote").is_none(), "no remote origin may call commands");
 }
 
@@ -41,6 +49,16 @@ fn csp_allows_no_remote_or_inline_script() {
             .find_map(|d| d.strip_prefix(name))
             .map_or_else(String::new, |sources| sources.trim().to_owned())
     };
+    // Only the directives named here: another (`script-src-elem`, say)
+    // could widen what these allow.
+    let known = [
+        "default-src", "script-src", "style-src", "img-src", "font-src", "connect-src", "object-src", "base-uri",
+        "form-action", "frame-src",
+    ];
+    for d in csp.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+        let name = d.split_whitespace().next().unwrap_or_default();
+        assert!(known.contains(&name), "unchecked directive {name}");
+    }
     assert_eq!(directive("default-src"), "'self'");
     assert_eq!(directive("script-src"), "'self'");
     assert_eq!(directive("object-src"), "'none'");
