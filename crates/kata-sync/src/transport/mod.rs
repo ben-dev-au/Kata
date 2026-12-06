@@ -139,11 +139,17 @@ struct Memory {
     /// would write to download.
     waits: HashMap<uuid::Uuid, u32>,
     /// Other devices' requests that can't be answered further, as each name
-    /// for a part is taken: not taken up again.
-    stuck: HashSet<String>,
-    /// Other devices' requests whose answers have waited on a download
-    /// since last sent, by path: taken up after the others.
+    /// for a part is taken, by path, with the first of those names: not
+    /// taken up again until one of the names is free.
+    stuck: HashMap<String, uuid::Uuid>,
+    /// Other devices' requests whose answers have waited on a download, or
+    /// failed to write, since last sent, by path: taken up after the
+    /// others, so they never keep the rest from being answered.
     held_up: HashSet<String>,
+    /// Archives whose covers this round wrote or found, by path, so the
+    /// tidy after never takes one for an archive left alone: the survey
+    /// it would go by was taken before.
+    covered: HashSet<String>,
     /// Archives judged this round, so one read twice a round (by a twin's
     /// removal and a merge onto its name) counts one round of waiting.
     judged: HashMap<uuid::Uuid, Already>,
@@ -312,18 +318,16 @@ impl<F: Folder> FolderTransport<F> {
             };
         };
         if !listed.ready {
-            self.folder.request("format.json")?;
-            report.waiting += 1;
-            if round.strike(&self.memory.strikes, &downloading("format.json")) >= DOWNLOAD_PATIENCE {
-                return Ok(Format::NotDownloaded);
-            }
-            return Ok(Format::NotYet);
+            // A request that fails shows as waiting, which is bounded below.
+            let _ = self.folder.request("format.json");
+            return Ok(self.format_downloading(report, round));
         }
         let decoded = match self.folder.read("format.json", 4096) {
             Ok(bytes) => format::decode_format(&bytes),
+            // Listed but not readable yet: waited on as a download is, so
+            // a read that never works is reported, not waited on for ever.
             Err(e) if is_passing(&e) || e.kind() == ErrorKind::NotFound => {
-                report.waiting += 1;
-                return Ok(Format::NotYet);
+                return Ok(self.format_downloading(report, round));
             }
             Err(e) => Err(FormatError::Invalid(e.to_string())),
         };
@@ -331,6 +335,17 @@ impl<F: Folder> FolderTransport<F> {
             Ok(_) => Ok(Format::Ready),
             Err(FormatError::Newer(v)) => Err(SyncError::NewerFormat(v)),
             Err(FormatError::Invalid(_)) => Ok(self.format_unusable(report, round)),
+        }
+    }
+
+    /// Count a round `format.json` couldn't be read for now, and give up on
+    /// it once that has lasted as long as any download is waited on.
+    fn format_downloading(&self, report: &mut SyncReport, round: &mut Strikes) -> Format {
+        report.waiting += 1;
+        if round.strike(&self.memory.strikes, &downloading("format.json")) >= DOWNLOAD_PATIENCE {
+            Format::NotDownloaded
+        } else {
+            Format::NotYet
         }
     }
 
@@ -517,6 +532,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
         let mut report = SyncReport::default();
         let mut round = Strikes::default();
         self.memory.judged.clear();
+        self.memory.covered.clear();
         // Reading is safe before the format is known (each file names its
         // own version), so a new device asks for every file at once, and
         // one whose `format.json` is damaged still takes files in.

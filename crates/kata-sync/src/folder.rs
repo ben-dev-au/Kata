@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -121,6 +121,12 @@ impl LocalFolder {
     /// The folder whose `Kata` root is `root`.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
+        // Drop a trailing slash and any `.`: the system follows a link
+        // spelled with either before looking at it, which would hide a
+        // root that is a link from the check below. Paths compare by their
+        // parts, so the spellings are compared as written.
+        let plain: PathBuf = root.components().collect();
+        let root = if plain.as_os_str() == root.as_os_str() { root } else { plain };
         Self { root, cleared: Mutex::new(HashSet::new()), place: OnceLock::new() }
     }
 
@@ -143,8 +149,17 @@ impl LocalFolder {
     }
 
     /// Refuse a root that is itself a link: following it would reach
-    /// outside the picked folder. The folder the root is in may be one.
+    /// outside the picked folder. The folder the root is in may be one. A
+    /// root through `..` is refused too, as it may climb out of a link.
     fn root_is_no_link(&self) -> io::Result<()> {
+        if !matches!(self.root.components().next_back(), Some(Component::Normal(_)))
+            || self.root.components().any(|part| part == Component::ParentDir)
+        {
+            return Err(io::Error::new(
+                ErrorKind::NotFound,
+                format!("{} doesn't name a folder plainly", self.root.display()),
+            ));
+        }
         match fs::symlink_metadata(&self.root) {
             Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
                 ErrorKind::NotFound,

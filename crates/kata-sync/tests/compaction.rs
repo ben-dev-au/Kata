@@ -316,8 +316,8 @@ fn rough_folders_compacting_lose_nothing() {
 }
 
 /// Requests far older than their asker would wait are removed as the folder
-/// is compacted: their asker has gone (a new id at every open). Recent ones
-/// stay.
+/// is compacted, once this device has watched them a day (a clock may be
+/// wrong): their asker has gone (a new id at every open). Recent ones stay.
 #[test]
 fn compaction_removes_requests_long_gone() {
     let sim = Sim::new(6, Faults::NONE);
@@ -330,6 +330,8 @@ fn compaction_removes_requests_long_gone() {
     a.segments(&sim, COMPACT_SEGMENTS + 1);
     a.round();
     sim.step();
+    assert!(sim.paths().contains(&gone), "removed before this device watched it a day");
+    every_half_hour(&sim, &mut a, 50);
     assert!(!sim.paths().contains(&gone), "a request long gone stays");
     assert!(sim.paths().contains(&recent), "a recent request was removed");
 }
@@ -475,7 +477,8 @@ fn compaction_not_downloaded(never: bool) {
 }
 
 /// A request whose asker has long gone is removed whether or not the folder
-/// needs compacting (found by review: only after a compaction).
+/// needs compacting (found by review: only after a compaction), once
+/// watched a day.
 #[test]
 fn requests_long_gone_are_removed_from_a_quiet_folder() {
     let sim = Sim::new(11, Faults::NONE);
@@ -485,10 +488,7 @@ fn requests_long_gone_are_removed_from_a_quiet_folder() {
     let gone = format!("wanted/{}/{me}-1-1-0-{}.json", uuid::Uuid::new_v4(), START_MS - 60 * 86_400_000);
     sim.put(&gone, b"{}");
     sim.step();
-    for _ in 0..3 {
-        a.round();
-        sim.step();
-    }
+    every_half_hour(&sim, &mut a, 50);
     assert!(!sim.paths().contains(&gone));
 }
 

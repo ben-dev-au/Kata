@@ -101,14 +101,13 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Remove requests whose askers have gone, providers' conflict copies
-    /// listed beside their originals, archives this device has
-    /// watched stand without their covers a day, and request and writer
-    /// folders it has seen empty a day.
+    /// Remove providers' conflict copies listed beside their originals,
+    /// and what this device has watched a day: requests whose askers look
+    /// gone, archives standing without their covers, and request and writer
+    /// folders standing empty.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
-        let gone = survey.requests.iter().filter(|r| is_gone(&r.wanted, now)).map(|r| &r.path);
-        for path in gone.chain(&survey.copies) {
+        for path in &survey.copies {
             if let Err(e) = self.folder.remove(path) {
                 failed(e, report)?;
             }
@@ -119,9 +118,14 @@ impl<F: Folder> FolderTransport<F> {
         let watching = self.memory.tidied.is_some_and(|t| t <= now && now - t <= WATCH_GAP_MS);
         self.memory.tidied = Some(now);
         let seen = std::mem::take(&mut self.memory.alone);
-        let archives = survey.alone.iter().map(|path| (path, false));
+        // An archive whose cover this round wrote isn't alone any more. A
+        // request's name dates it by its asker's clock, which may be wrong,
+        // or this device's may be: a day watched here as well means one
+        // clock far ahead can't remove every request as it's made.
+        let archives = survey.alone.iter().filter(|path| !self.memory.covered.contains(*path));
+        let gone = survey.requests.iter().filter(|r| is_gone(&r.wanted, now)).map(|r| &r.path);
         let folders = survey.empty.iter().map(|path| (path, true));
-        for (path, folder) in archives.chain(folders) {
+        for (path, folder) in archives.chain(gone).map(|path| (path, false)).chain(folders) {
             let since = seen.get(path).copied().filter(|_| watching || folder).unwrap_or(now);
             // Nor is a folder removed in the first round after a gap, when
             // this device's copy of it is at its most out of date.

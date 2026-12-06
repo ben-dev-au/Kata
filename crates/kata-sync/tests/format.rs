@@ -394,3 +394,31 @@ fn hostile_lines_are_refused_unparsed() {
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
+
+/// Only a provider's own marks make a conflict copy, so a file someone
+/// named beside Kata's is never taken for one and tidied (found by review:
+/// any text after a space counted).
+#[test]
+fn only_a_provider_s_mark_makes_a_conflict_copy() {
+    let copies = [
+        ("1-5-900 2.jsonl", "1-5-900.jsonl"),
+        ("1-5-900 (1).jsonl", "1-5-900.jsonl"),
+        ("1-5-900 (Sam's conflicted copy 2026-12-05).jsonl", "1-5-900.jsonl"),
+        ("1-5-900 copy.jsonl", "1-5-900.jsonl"),
+        ("1-5-900 copy 2.jsonl", "1-5-900.jsonl"),
+        ("1-5-900.sync-conflict-20261205-101010-ABCDEFG.jsonl", "1-5-900.jsonl"),
+    ];
+    for (copy, original) in copies {
+        assert_eq!(format::copied_from(copy).as_deref(), Some(original), "{copy}");
+    }
+    for not_a_copy in [
+        "1-5-900 notes.jsonl",
+        "1-5-900 2b.jsonl",
+        "1-5-900 (1.jsonl",
+        "1-5-900 .jsonl",
+        "1-5-900.jsonl",
+        " 2.jsonl",
+    ] {
+        assert_eq!(format::copied_from(not_a_copy), None, "{not_a_copy}");
+    }
+}
