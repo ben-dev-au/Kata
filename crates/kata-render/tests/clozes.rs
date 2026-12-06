@@ -272,19 +272,21 @@ fn formatting_after_a_hint_is_untouched() {
     assert!(html.contains(r#"data-hint="b""#) && html.contains("<strong>c</strong>"), "{html}");
 }
 
+/// Each cloze hides exactly its answer, one-letter answers too (found by
+/// review: those went unchecked), and leaves the rest showing.
 #[test]
 fn overlapping_markup_stays_well_formed() {
-    for text in
-        ["**{{c1::bold** more}}", "{{c1::para one\n\npara two}}", "- {{c1::one\n- two}}", "*a {{c1::b* c}}"]
-    {
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    for (text, hidden, shown) in [
+        ("**{{c1::bold** more}}", "boldmore", ""),
+        ("{{c1::para one\n\npara two}}", "paraoneparatwo", ""),
+        ("- {{c1::one\n- two}}", "onetwo", ""),
+        ("*a {{c1::b* c}}", "bc", "a"),
+    ] {
         let html = render(text);
         let (inside, outside) = cloze_text(&html, 1);
-        for word in ["bold", "more", "one", "two", "para", "b", "c"] {
-            if text.contains(word) && word.len() > 1 {
-                assert!(inside.contains(word), "{word} not hidden in {html}");
-                assert!(!outside.contains(word), "{word} left visible in {html}");
-            }
-        }
+        assert_eq!(compact(&inside), hidden, "{text}: {html}");
+        assert_eq!(compact(&outside), shown, "{text}: {html}");
     }
 }
 
@@ -596,8 +598,9 @@ fn links(html: &str) -> Vec<(String, String)> {
 
 /// Only bare addresses become links. Escaped link syntax stays text, so a
 /// link never shows one address and goes to another. (comrak links
-/// `www.a.com\](...)` after `[` and the sanitiser drops the bad address,
-/// leaving a link that goes nowhere.)
+/// `www.a.com\](...)` after `[`; the sanitiser drops that bad address,
+/// leaving an `<a>` with no `href`, which is plain text to a browser: not
+/// a link, not focusable, going nowhere. That outcome is the intended one.)
 #[test]
 fn escaped_link_syntax_stays_text() {
     for text in [
@@ -609,6 +612,7 @@ fn escaped_link_syntax_stays_text() {
         r"{{c1::x}} \[a\](http://x.com)",
     ] {
         let html = render(text);
+        // An `<a>` with no address is inert text, not a link: skip it.
         for (href, shown) in links(&html).into_iter().filter(|(href, _)| !href.is_empty()) {
             let plain =
                 href.strip_prefix("http://").or_else(|| href.strip_prefix("mailto:")).unwrap_or(&href);
@@ -892,4 +896,58 @@ fn an_element_with_no_end_tag_keeps_a_hint_from_standing() {
         let html = render(field);
         assert_eq!(hint_of(&html), None, "{field}: {html}");
     }
+}
+
+/// A written link whose text ends its address keeps its whole address: only
+/// a bare address comrak linked is cut at a marker (found by review: the
+/// address lost everything after the cloze's start).
+#[test]
+fn written_links_keep_their_whole_address() {
+    let html = render("[abc{{c1::x}}](https://example.org/abc{{c1::x}})");
+    let found = links(&html);
+    assert_eq!(found.len(), 1, "{html}");
+    assert_eq!(found[0].0, "https://example.org/abcx", "{html}");
+    let (inside, _) = cloze_text(&html, 1);
+    assert_eq!(inside, "x", "{html}");
+}
+
+/// Even a written link whose text is its whole address: its brackets make
+/// it no bare address.
+#[test]
+fn written_links_shown_as_their_address_keep_it() {
+    let html = render("[www.a{{c1::b}}.org](www.a{{c1::b}}.org)");
+    let found = links(&html);
+    assert_eq!(found.len(), 1, "{html}");
+    assert!(found[0].0.ends_with("www.ab.org"), "{html}");
+}
+
+/// A close and an opener lost with removed markup leave two clozes of one
+/// number, each half gone: they are not joined into one that hides the text
+/// between them (found by review), and the editor hears of it.
+#[test]
+fn halves_of_two_clozes_are_never_joined() {
+    let text = "{{c1::first<!-- }} --> Outside <!-- {{c1:: -->second}}";
+    let rendered = Renderer::new().render_field(text, true);
+    let html = checked(rendered.html);
+    let (_, outside) = cloze_text(&html, 1);
+    assert!(outside.contains("Outside"), "{html}");
+    assert!(rendered.unhideable.iter().any(|n| n.get() == 1), "{html}");
+}
+
+/// Markdown moves a footnote's text to the card's end. A cloze opened in
+/// the body and closed in a footnote would hide everything between, so it
+/// is reported instead (found by review); one wholly in a footnote stays.
+#[test]
+fn a_cloze_split_by_a_moved_footnote_hides_nothing_else() {
+    let text = "See [^n].\n\n{{c1::start\n\n[^n]: answer}}\n\nUnrelated.";
+    let rendered = Renderer::new().render_field(text, true);
+    let html = checked(rendered.html);
+    let (_, outside) = cloze_text(&html, 1);
+    assert!(outside.contains("Unrelated."), "{html}");
+    assert!(rendered.unhideable.iter().any(|n| n.get() == 1), "{html}");
+
+    let html = render("See [^n].\n\n[^n]: the {{c1::answer}} here\n\nAfter.");
+    let (inside, outside) = cloze_text(&html, 1);
+    assert_eq!(inside, "answer", "{html}");
+    assert!(outside.contains("After.") && outside.contains("here"), "{html}");
 }

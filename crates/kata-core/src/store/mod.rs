@@ -498,8 +498,10 @@ impl Library {
         }
         tx.commit()?;
         // Every render is gone, so a card held back as timed out renders
-        // again, rather than on every read.
+        // again, rather than on every read. The events may have repaired a
+        // card the pass skipped, so no card stays skipped.
         self.render_later.clear();
+        self.render_skipped.clear();
         Ok(())
     }
 
@@ -517,12 +519,15 @@ impl Library {
     /// Call it in small batches when the app is idle, at launch and after an
     /// import or sync, until it returns 0: nothing left that it can render.
     /// A card that can't be rendered (damaged, or from a newer Kata) stays
-    /// stale and reads on the fly. Progress is saved batch by batch, so a
+    /// stale; reading it returns its decoding error. Progress is saved batch by batch, so a
     /// quit part-way resumes where it stopped.
     ///
     /// # Errors
     /// Database or decoding errors.
     pub fn rerender(&mut self, limit: u32) -> Result<u32> {
+        // A card held back as timed out waits only while that render stands:
+        // another program that changed it removed it.
+        render::keep_timed_out(&self.conn, &mut self.render_later)?;
         // Start after the previous batch, so a long catch-up doesn't rescan
         // the cards it has done. Past the last card, start a new pass from
         // the first whenever cards went stale behind the batches.

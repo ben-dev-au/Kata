@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 
 use crate::cloze::{self, CLOSE, HINT, Marker, OPEN};
 use crate::math;
+use crate::sanitise::ID_PREFIX;
 
 /// One piece of the HTML: a whole tag, or the text between tags.
 enum Piece<'a> {
@@ -40,11 +41,11 @@ struct Cloze {
 }
 
 /// The HTML with clozes as spans, and how many times each cloze number was
-/// placed.
-pub(crate) fn segment(html: &str) -> (String, BTreeMap<u16, usize>) {
+/// placed. Occurrence `n`'s cloze number is `numbers[n - 1]`.
+pub(crate) fn segment(html: &str, numbers: &[u16]) -> (String, BTreeMap<u16, usize>) {
     let pieces = split(html);
     let ends = element_ends(&pieces);
-    let clozes = pair(&pieces, &ends);
+    let clozes = pair(&pieces, &ends, numbers);
     let mut placed = BTreeMap::new();
     for c in clozes.values() {
         *placed.entry(c.number).or_insert(0) += 1;
@@ -310,12 +311,14 @@ fn flush(out: &mut String, run: &mut String, active: Option<&mut Active>, place:
     run.clear();
 }
 
-/// The first pass: pairs each opener with a close of its own number, and
-/// decides whether its hint separator starts a `data-hint`. An opener whose
-/// close was lost (moved into an attribute, or removed with unsafe markup) is
-/// dropped, so it can never wrap the rest of the card. Keyed by the opener's
-/// marker index. Linear: each hint's text is read only up to the next marker.
-fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
+/// The first pass: pairs each opener with its own close, and decides
+/// whether its hint separator starts a `data-hint`. An opener whose close was
+/// lost (moved into an attribute, or removed with unsafe markup) is dropped,
+/// so it can never wrap the rest of the card. So is one whose close Markdown
+/// moved elsewhere with a footnote's text, which would wrap whatever lies
+/// between. Keyed by the opener's marker index. Linear: each hint's text is
+/// read only up to the next marker.
+fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize], numbers: &[u16]) -> HashMap<usize, Cloze> {
     struct Seen<'a> {
         piece: usize,
         marker: Marker,
@@ -325,13 +328,28 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
         tail: Option<&'a str>,
         /// The text before it, back to the previous marker or its piece's start.
         lead: &'a str,
+        /// The footnote it sits in, by the piece that starts it, if any.
+        footnote: Option<usize>,
     }
+    let footnote_id = format!("{ID_PREFIX}fn-");
     let mut seen: Vec<Seen<'a>> = Vec::new();
     let mut code_depth = 0usize;
     let mut maths_until: Option<usize> = None;
+    // The footnotes open around the next piece: where each starts and ends.
+    let mut footnotes: Vec<(usize, usize)> = Vec::new();
     for (piece, p) in pieces.iter().enumerate() {
         if maths_until.is_some_and(|end| piece > end) {
             maths_until = None;
+        }
+        while footnotes.last().is_some_and(|&(_, end)| piece > end) {
+            footnotes.pop();
+        }
+        if let Piece::Tag(tag) = p
+            && tag.starts_with("<li")
+            && tag_name(tag) == "li"
+            && attribute(tag, "id").is_some_and(|id| id.starts_with(&footnote_id))
+        {
+            footnotes.push((piece, ends[piece]));
         }
         match p {
             Piece::Tag(tag) if maths_until.is_none() && is_maths(tag) => {
@@ -344,14 +362,15 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
                     let tail = (marker == Marker::Hint)
                         .then(|| &after[..after.find([OPEN, HINT, CLOSE]).unwrap_or(after.len())]);
                     let literal = code_depth > 0 || maths_until.is_some();
-                    seen.push(Seen { piece, marker, literal, tail, lead });
+                    let footnote = footnotes.last().map(|&(start, _)| start);
+                    seen.push(Seen { piece, marker, literal, tail, lead, footnote });
                     rest = after;
                 }
             }
         }
     }
     let mut clozes = HashMap::new();
-    let mut open: Option<(usize, u16)> = None;
+    let mut open: Option<(usize, u32)> = None;
     let mut hint: Option<usize> = None;
     for (i, s) in seen.iter().enumerate() {
         match s.marker {
@@ -360,8 +379,10 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize]) -> HashMap<usize, Cloze> {
                 hint = None;
             }
             Marker::Hint => hint = Some(i),
-            Marker::Close(number) => {
-                let Some((at, _)) = open.take_if(|(_, n)| *n == number) else { continue };
+            Marker::Close(occurrence) => {
+                let Some((at, _)) = open.take_if(|(_, n)| *n == occurrence) else { continue };
+                let number = usize::try_from(occurrence - 1).ok().and_then(|n| numbers.get(n));
+                let Some(&number) = number.filter(|_| seen[at].footnote == s.footnote) else { continue };
                 // A hint counts in prose when its close comes straight after
                 // it, past nothing but text and inline tags it closes itself.
                 let hint = hint.take().filter(|h| h + 1 == i).and_then(|h| {
@@ -572,7 +593,7 @@ mod tests {
         ];
         for input in inputs {
             let (small, large) = (input(2_500), input(20_000));
-            let (html, placed) = crate::timing::assert_grows_linearly(&small, &large, segment);
+            let (html, placed) = crate::timing::assert_grows_linearly(&small, &large, |h| segment(h, &[1]));
             assert!(html.contains("kata-cloze") && !placed.is_empty(), "no cloze made");
         }
     }
@@ -584,7 +605,8 @@ mod tests {
         let input = |n: usize| {
             format!("<p>{}</p>", format!("{OPEN}1{OPEN}a{HINT}<em>b</em>c{CLOSE}1{CLOSE} ").repeat(n))
         };
-        let (html, _) = crate::timing::assert_grows_linearly(&input(2_500), &input(20_000), segment);
+        let (html, _) =
+            crate::timing::assert_grows_linearly(&input(2_500), &input(20_000), |h| segment(h, &[1]));
         assert!(html.contains(r#"data-hint="bc""#), "no hint made");
     }
 
@@ -592,7 +614,7 @@ mod tests {
     fn many_hints_are_linear() {
         let html = HINT.to_string().repeat(200_000);
         let start = crate::timing::Stopwatch::now();
-        assert_eq!(segment(&html).0, "::".repeat(200_000));
+        assert_eq!(segment(&html, &[]).0, "::".repeat(200_000));
         assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
     }
 
@@ -622,6 +644,6 @@ mod tests {
     #[test]
     fn a_stray_marker_in_a_tag_keeps_the_tag_whole() {
         let html = format!(r#"<a title="{OPEN}">x</a> " onclick="y""#);
-        assert_eq!(segment(&html).0, r#"<a title="">x</a> " onclick="y""#);
+        assert_eq!(segment(&html, &[]).0, r#"<a title="">x</a> " onclick="y""#);
     }
 }
