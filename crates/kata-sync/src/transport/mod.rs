@@ -41,6 +41,11 @@ const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 /// for a damaged `format.json` (then it is reported).
 const PATIENCE: u32 = 3;
 
+/// Rounds a whole file or cover judged unusable is passed over unread
+/// before it is read again: a provider may repair it under the same name
+/// and length, and no other device may be left to answer for it.
+const REREAD_ROUNDS: u32 = 20;
+
 /// Rounds in a row a needed file or a cover may stay undownloaded (or
 /// listed yet not found) before giving up on waiting. Big files take a
 /// while.
@@ -122,9 +127,10 @@ struct Memory {
     /// Files taken in, by path. A file never changes under its name, so
     /// none is read twice, even past a gap in the events.
     taken: HashSet<String>,
-    /// Whole files that wouldn't decode or apply, by path and length, so
-    /// they aren't read every round.
-    unusable: HashSet<(String, u64)>,
+    /// Whole files that wouldn't decode or apply, by path and length, with
+    /// the rounds left before reading each again, so they aren't read every
+    /// round.
+    unusable: HashMap<(String, u64), u32>,
     /// Covers read, by path: the length read, and what it gave.
     covers: HashMap<String, (u64, CoverState)>,
     /// Other devices' requests answered, by path, with their answers'
@@ -184,7 +190,7 @@ impl Memory {
         };
         self.taken.retain(|path| listed(path));
         self.covers.retain(|path, _| listed(path));
-        self.unusable.retain(|(path, _)| listed(path));
+        self.unusable.retain(|(path, _), _| listed(path));
     }
 
     /// Memory as the library's counts for the folder at `place` leave it,
@@ -432,8 +438,15 @@ impl<F: Folder> FolderTransport<F> {
         let seen = (file.path.clone(), file.len);
         // Shorter than promised (still arriving, or damaged), or known bad.
         // One not downloaded is listed with no length, so it is asked for.
-        if (file.listed.ready && file.listed.len != file.len) || self.memory.unusable.contains(&seen) {
+        if file.listed.ready && file.listed.len != file.len {
             return Ok(Taken::Unusable);
+        }
+        if let Some(left) = self.memory.unusable.get_mut(&seen) {
+            *left -= 1;
+            if *left > 0 {
+                return Ok(Taken::Unusable);
+            }
+            self.memory.unusable.remove(&seen);
         }
         let bytes = match self.fetch(&file.path, &file.listed) {
             Fetched::Bytes(bytes) => bytes,
@@ -454,8 +467,9 @@ impl<F: Folder> FolderTransport<F> {
             return Ok(Taken::Applied);
         }
         if bytes.len() as u64 == file.len {
-            // Whole, yet unusable: reading it again won't help.
-            self.memory.unusable.insert(seen);
+            // Whole, yet unusable: reading it again won't help until the
+            // provider repairs it, if it ever does.
+            self.memory.unusable.insert(seen, REREAD_ROUNDS);
         }
         Ok(Taken::Unusable)
     }
@@ -865,7 +879,7 @@ mod tests {
         let memory = &sync_b.memory;
         let stale: Vec<&str> = (memory.taken.iter().map(String::as_str))
             .chain(memory.covers.keys().map(String::as_str))
-            .chain(memory.unusable.iter().map(|(path, _)| path.as_str()))
+            .chain(memory.unusable.keys().map(|(path, _)| path.as_str()))
             .filter(|path| !there(path))
             .collect();
         assert!(stale.is_empty(), "{stale:?}");
