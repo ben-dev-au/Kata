@@ -23,7 +23,7 @@ use kata_core::store::Library;
 
 use crate::folder::{Folder, Listed};
 use crate::format::MAX_FILE;
-use crate::transport::SyncError;
+use crate::transport::{DOWNLOADING_PATIENCE, SyncError};
 
 /// How many of the backups to appear last are kept.
 pub const KEEP_NEWEST: usize = 7;
@@ -102,12 +102,15 @@ struct Entry {
 pub struct Seen(HashMap<Entry, Sighting>, Checks, Option<i64>);
 
 /// Backups read this session to see whether they read whole: those that
-/// did, and the rounds spent on each that didn't yet. Not kept between
-/// sessions; a restart reads them again.
+/// did, and the rounds spent on each that didn't yet, counted apart while
+/// the provider says it is fetching the file, so a slow download doesn't
+/// use up the ordinary wait. Not kept between sessions; a restart reads
+/// them again.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 struct Checks {
     whole: HashSet<String>,
     failing: HashMap<String, u32>,
+    fetching: HashMap<String, u32>,
 }
 
 /// What reading a backup gave.
@@ -189,14 +192,21 @@ impl Seen {
 
     /// Whether the backup `listed` reads whole: a gzip stream that decodes
     /// to its end, its checksum right. Each is read once a session if it
-    /// does, and once a round, for `BACKUP_PATIENCE` rounds, if not.
+    /// does, and once a round, for `BACKUP_PATIENCE` rounds, if not
+    /// (`DOWNLOADING_PATIENCE` while the provider says it is fetching the
+    /// file, as for any file).
     fn judge<F: Folder + ?Sized>(&mut self, folder: &F, listed: &Listed) -> Judged {
         let path = format!("backups/{}", listed.name);
         let checks = &mut self.1;
         if checks.whole.contains(&path) {
             return Judged::Whole;
         }
-        if checks.failing.get(&path).is_some_and(|&n| n >= BACKUP_PATIENCE) {
+        let (counts, patience) = if listed.downloading {
+            (&mut checks.fetching, DOWNLOADING_PATIENCE)
+        } else {
+            (&mut checks.failing, BACKUP_PATIENCE)
+        };
+        if counts.get(&path).is_some_and(|&n| n >= patience) {
             return Judged::Damaged;
         }
         if !listed.ready {
@@ -205,9 +215,9 @@ impl Seen {
             checks.whole.insert(path);
             return Judged::Whole;
         }
-        let rounds = checks.failing.entry(path).or_insert(0);
+        let rounds = counts.entry(path).or_insert(0);
         *rounds += 1;
-        if *rounds < BACKUP_PATIENCE { Judged::Waiting } else { Judged::Damaged }
+        if *rounds < patience { Judged::Waiting } else { Judged::Damaged }
     }
 
     /// Note the backups `present` in the folder at `now_ms`, and return

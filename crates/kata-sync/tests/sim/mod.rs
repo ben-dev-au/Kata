@@ -74,6 +74,8 @@ struct State {
     kept: HashSet<String>,
     /// Paths that stay placeholders however often they are requested.
     stuck: HashSet<String>,
+    /// Placeholders the provider lists as downloading now.
+    downloading: HashSet<String>,
 }
 
 impl State {
@@ -192,6 +194,7 @@ impl Sim {
             failing: HashMap::new(),
             kept: HashSet::new(),
             stuck: HashSet::new(),
+            downloading: HashSet::new(),
         })))
     }
 
@@ -295,6 +298,16 @@ impl Sim {
         self.state().stuck.remove(path);
     }
 
+    /// List `path`, where it is a placeholder, as downloading now or not.
+    pub fn downloading(&self, path: &str, now: bool) {
+        let mut s = self.state();
+        if now {
+            s.downloading.insert(path.to_owned())
+        } else {
+            s.downloading.remove(path)
+        };
+    }
+
     /// Put a file in the folder as another program would, reaching every
     /// device in time. The path is not checked.
     pub fn put(&self, path: &str, bytes: &[u8]) {
@@ -337,19 +350,27 @@ impl Folder for SimFolder {
         for (path, file) in s.devices[self.device].range(prefix.clone()..) {
             let Some(rest) = path.strip_prefix(&prefix) else { break };
             if let Some((sub, _)) = rest.split_once('/') {
-                listed.entry(sub.to_owned()).or_insert(Listed { name: sub.to_owned(), ready: true, len: 0 });
+                listed.entry(sub.to_owned()).or_insert(Listed {
+                    name: sub.to_owned(),
+                    ready: true,
+                    len: 0,
+                    downloading: false,
+                });
             } else {
                 let ready = file.ready_at.is_some_and(|t| t <= s.step);
-                // A placeholder shows no length, as iCloud's does.
+                // A placeholder shows no length, as iCloud's does on older
+                // systems; odd devices keep the file without its data, as
+                // current Macs do, and show its whole length.
                 let shown = if !ready {
-                    0
+                    if self.device % 2 == 1 { file.bytes.len() } else { 0 }
                 } else if s.step < file.whole_at {
                     file.part
                 } else {
                     file.bytes.len()
                 };
                 let len = u64::try_from(shown).unwrap_or(u64::MAX);
-                listed.insert(rest.to_owned(), Listed { name: rest.to_owned(), ready, len });
+                let downloading = !ready && s.downloading.contains(path);
+                listed.insert(rest.to_owned(), Listed { name: rest.to_owned(), ready, len, downloading });
             }
         }
         Ok(listed.into_values().collect())

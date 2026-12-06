@@ -1,6 +1,6 @@
 # Kata core architecture
 
-How the `kata-core` crate is put together, and how `kata-sync` uses it. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
+How the `kata-core` crate is put together, how `kata-sync` uses it, and how the app (`kata-app` and `app/`) sits on top. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
 
 ## Layers
 
@@ -113,7 +113,37 @@ A round holds the database's write lock only while applying one chunk, so study 
 
 The folder then holds 28.3 MB in 6 files: the segments, and a backup of 1.1 MB (gzip).
 
+## The app
+
+The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`). It holds no product logic: each command calls `kata-core`.
+
+**Rust side (`crates/kata-app/src`):**
+
+| File | What it does |
+|---|---|
+| `lib.rs` | Starts the window, opens the library on a background thread so the window shows at once, and registers the commands. |
+| `state.rs` | The one library, shared by every command. Commands wait for it to open; if it can't be, why (newer, locked, damaged, disk) is kept for the error screen, and the file is left as it was. |
+| `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. |
+| `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. |
+| `navigation.rs` | Keeps the window on Kata's own pages. |
+| `logging.rs`, `launch.rs` | The render log and launch timing. |
+
+**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again.
+
+**Security model.** The webview is treated as untrusted, since cards come from other people:
+
+- It may call only Kata's own commands, listed in `capabilities/default.json`: none of Tauri's own (menus, paths, windows), and nothing that reaches files, the shell or the network. A test reads what the build compiled (every capability file, and any written inline in `tauri.conf.json`) and fails if any permission isn't one of Kata's commands.
+- The CSP allows only the app's own scripts, styles, images and fonts: no inline or remote script, no `eval`, no frames, no forms. A test checks each directive.
+- Navigation is limited to the bundled frontend (and the dev server in dev builds), so a link in a card never loads a site in Kata's window.
+- Card HTML is sanitised by the core when rendered, and again in the webview before it is shown.
+- Commands take only ids from the webview, parsed by the core; a bad one is an error, never a panic.
+
+## Launch timing
+
+The app times each launch from its start (`run`) and writes one line to `launch.log` in its log folder (on a Mac, `~/Library/Logs/au.ben-dev.kata/`) once three marks are in: the library opened or failed to (`library_open_ms`), the first library command answered (`first_answer_ms`) and the first screen painted (`first_paint_ms`). The webview reports its paint once, through the `launched` command, after the frame following its first screen; that command takes nothing from the webview, and only its first call counts. The log is set aside as `launch.log.1` at 64 KB, so it never grows without bound. The budget is first paint within 1 s on the Mac; the iPhone's is 0.5 s.
+
 ## Builds
 
 - `scripts/check.sh`: formatting, lints, tests and the dash check.
 - `scripts/check-web.sh`: builds the core for the browser (`wasm32-unknown-unknown`). Needs Homebrew's LLVM for SQLite's C code.
+- `scripts/launch-time.sh`: launches the built Mac app 5 times and prints each launch's timing (see "Launch timing").

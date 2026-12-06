@@ -668,7 +668,7 @@ fn an_upgrade_drops_prompts_from_the_old_cloze_rules() {
         &format!(
             "INSERT INTO prompts (card, key, ord, active, deck, studyable)
              SELECT card, 'c1', 2, 1, deck, studyable FROM prompts WHERE card = {card_hex};
-             DROP TABLE rendered; PRAGMA user_version = 1;"
+             DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"
         ),
     );
     let lib = open(&path);

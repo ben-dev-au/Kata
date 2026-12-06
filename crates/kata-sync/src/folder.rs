@@ -24,6 +24,9 @@ pub struct Listed {
     pub ready: bool,
     /// Its size in bytes, as listed (0 for a folder).
     pub len: u64,
+    /// Whether the provider says it is fetching the file now, so waiting
+    /// for it costs no patience. Only a file not ready can be.
+    pub downloading: bool,
 }
 
 /// The file operations sync needs. Paths are `/`-separated and relative to
@@ -33,18 +36,20 @@ pub trait Folder: Send {
     /// The entries in `dir` (`""` for the top level), files and folders
     /// alike. A missing `dir` lists as empty. Hidden entries (names starting
     /// with `.`) are left out, but a provider's placeholder for a file not
-    /// downloaded is listed under the file's name, not ready.
+    /// downloaded is listed under the file's name, not ready. So is a file
+    /// the system keeps without its data, with its real size.
     ///
     /// # Errors
     /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>>;
 
-    /// Ask the provider to download `path`, where it can. Does nothing where
-    /// every file is already local, or where only the provider or the
-    /// person can start a download (`LocalFolder`).
+    /// Ask the provider to download `path`, where it can: `LocalFolder` asks
+    /// iCloud Drive on a Mac. Does nothing where every file is already
+    /// local, or where only the provider or the person can start a download.
     ///
     /// # Errors
-    /// I/O errors, or `InvalidInput` for a path `valid_path` refuses.
+    /// I/O errors, the provider's refusal, or `InvalidInput` for a path
+    /// `valid_path` refuses or one through a link.
     fn request(&self, path: &str) -> io::Result<()>;
 
     /// The whole file. A file longer than `limit` bytes is refused with
@@ -255,9 +260,48 @@ fn placeholder(name: &str) -> Option<&str> {
     (!file.is_empty() && !file.starts_with('.')).then_some(file)
 }
 
+/// The Mac's mark (`SF_DATALESS` in `sys/stat.h`) on a file kept without its
+/// data: an iCloud file not downloaded, on Macs that make no placeholders.
+#[cfg(target_os = "macos")]
+const SF_DATALESS: u32 = 0x4000_0000;
+
+/// Whether a file's flags say the file system keeps it without its data.
+#[cfg(target_os = "macos")]
+fn kept_without_data(flags: u32) -> bool {
+    flags & SF_DATALESS != 0
+}
+
+/// Whether the file `meta` describes can be read now, without waiting for a
+/// download. Only a Mac keeps files without their data; elsewhere, yes.
+fn readable_now(meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        !kept_without_data(meta.st_flags())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = meta;
+        true
+    }
+}
+
+/// Whether the provider says it is fetching the file at `path` now. Only
+/// iCloud Drive on a Mac can say; elsewhere, no.
+fn provider_is_fetching(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::icloud::downloading(path);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 impl Folder for LocalFolder {
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
-        let entries = match fs::read_dir(self.dir(dir)?) {
+        let here = self.dir(dir)?;
+        let entries = match fs::read_dir(&here) {
             Ok(entries) => entries,
             // A folder not made yet lists as empty, but only inside a picked
             // folder still there: one gone fails the round at its first look.
@@ -272,7 +316,8 @@ impl Folder for LocalFolder {
             if let Some(file) = placeholder(&name) {
                 // An iCloud file not downloaded: listed under its own name,
                 // not ready, so it is waited on rather than taken for gone.
-                listed.push(Listed { name: file.to_owned(), ready: false, len: 0 });
+                let downloading = provider_is_fetching(&here.join(file));
+                listed.push(Listed { name: file.to_owned(), ready: false, len: 0, downloading });
                 continue;
             }
             if name.starts_with('.') {
@@ -286,9 +331,17 @@ impl Folder for LocalFolder {
                 Err(e) => return Err(e),
             };
             if meta.is_file() {
-                listed.push(Listed { name, ready: true, len: meta.len() });
+                // A file kept without its data is like a placeholder: reading
+                // it would wait for the whole download, so it is asked for and
+                // waited on instead. Its size is the real one.
+                if !readable_now(&meta) {
+                    let downloading = provider_is_fetching(&here.join(&name));
+                    listed.push(Listed { name, ready: false, len: meta.len(), downloading });
+                    continue;
+                }
+                listed.push(Listed { name, ready: true, len: meta.len(), downloading: false });
             } else if meta.is_dir() {
-                listed.push(Listed { name, ready: true, len: 0 });
+                listed.push(Listed { name, ready: true, len: 0, downloading: false });
             }
         }
         // A file both downloaded and still shown as a placeholder is ready.
@@ -298,7 +351,12 @@ impl Folder for LocalFolder {
     }
 
     fn request(&self, path: &str) -> io::Result<()> {
-        checked(path).map(|_| ())
+        let full = self.full(path)?;
+        #[cfg(target_os = "macos")]
+        crate::icloud::request(&full)?;
+        #[cfg(not(target_os = "macos"))]
+        let _ = full;
+        Ok(())
     }
 
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
@@ -389,6 +447,25 @@ impl Folder for LocalFolder {
         match fs::remove_dir(self.full(dir)?) {
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty) => Ok(()),
             done => done,
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::kept_without_data;
+
+    /// The flags from the Mac's `sys/stat.h` that sit beside the dataless
+    /// mark and must not be taken for it.
+    const OTHER_FLAGS: [u32; 7] = [0x20, 0x8000, 0x1_0000, 0x2_0000, 0x8_0000, 0x80_0000, 0x8000_0000];
+
+    #[test]
+    fn only_the_dataless_mark_means_a_file_is_kept_without_its_data() {
+        assert!(kept_without_data(0x4000_0000));
+        assert!(!kept_without_data(0));
+        for flag in OTHER_FLAGS {
+            assert!(!kept_without_data(flag), "flag {flag:#x} taken for dataless");
+            assert!(kept_without_data(flag | 0x4000_0000), "flag {flag:#x} hid the mark");
         }
     }
 }

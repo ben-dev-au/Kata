@@ -7,9 +7,7 @@ use std::io::ErrorKind;
 
 use kata_core::ids::DeviceId;
 
-use super::{
-    DOWNLOAD_PATIENCE, FolderTransport, PATIENCE, REREAD_ROUNDS, Strikes, SyncReport, downloading, is_passing,
-};
+use super::{FolderTransport, PATIENCE, REREAD_ROUNDS, Strikes, SyncReport, count_wait, is_passing};
 use crate::folder::{Folder, Listed};
 use crate::format::{self, Cover, FormatError, MAX_FILE, Range, Wanted};
 
@@ -246,21 +244,11 @@ impl<F: Folder> FolderTransport<F> {
                 Some(CoverState::Newer) => report.skipped += 1,
                 // Perhaps still arriving: waited on, then passed over.
                 Some(CoverState::Damaged(_)) => {
-                    if round.strike(&self.memory.strikes, &path) < PATIENCE {
-                        pending = true;
-                        report.waiting += 1;
-                    } else {
-                        report.skipped += 1;
-                    }
+                    pending |= count_wait(round.strike(&self.memory.strikes, &path) < PATIENCE, report);
                 }
                 // Downloading: waited on, then passed over.
                 None => {
-                    if round.strike(&self.memory.strikes, &downloading(&path)) < DOWNLOAD_PATIENCE {
-                        pending = true;
-                        report.waiting += 1;
-                    } else {
-                        report.skipped += 1;
-                    }
+                    pending |= count_wait(round.waiting(&self.memory.strikes, &path, &listed), report);
                 }
             }
         }
@@ -322,10 +310,8 @@ impl<F: Folder> FolderTransport<F> {
             return Fetched::Unusable;
         }
         if !listed.ready {
-            if self.folder.request(path).is_ok() {
-                return Fetched::Waiting;
-            }
-            return Fetched::Unusable;
+            self.ask_download(path);
+            return Fetched::Waiting;
         }
         match self.folder.read(path, MAX_FILE) {
             Ok(bytes) => Fetched::Bytes(bytes),

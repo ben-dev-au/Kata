@@ -20,6 +20,11 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# iCloud Drive on a Mac.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+
 [dev-dependencies]
 kata-core = { workspace = true, features = ["testing"] }
 peak_alloc = "=0.3.0"

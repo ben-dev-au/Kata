@@ -14,6 +14,7 @@ use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
 use kata_sync::folder::Folder;
 use kata_sync::format::{self, Range};
+use kata_sync::transport::{DOWNLOAD_PATIENCE, DOWNLOADING_PATIENCE};
 use kata_sync::{FolderTransport, SyncError, SyncReport, Transport};
 use sim::{Faults, START_MS, Sim, SimFolder, conflict_name};
 
@@ -416,6 +417,34 @@ fn a_cover_still_downloading_holds_back_publishing() {
     }
 }
 
+/// A cover the provider lists as downloading holds back publishing past the
+/// usual patience: its archive's events would otherwise be published again.
+#[test]
+fn a_cover_downloading_holds_back_publishing_past_patience() {
+    let sim = Sim::new(13, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(3);
+    settle(&sim, &mut [&mut a, &mut b]);
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let range = Range { writer: a.lib.device(), first: 1, last: events.len() as u64 };
+    let (archive, cover) = format::encode_archive(uuid::Uuid::new_v4(), vec![range], &events);
+    sim.stick(&format::cover_path(cover.id));
+    sim.downloading(&format::cover_path(cover.id), true);
+    sim.put(&format::archive_path(cover.id), &archive);
+    sim.put(&format::cover_path(cover.id), &format::encode_cover(&cover));
+    for path in log_files(&sim) {
+        a.sync.folder().remove(&path).unwrap();
+    }
+    sim.step();
+    for _ in 0..3 * DOWNLOAD_PATIENCE {
+        for d in [&mut a, &mut b] {
+            let report = d.round();
+            assert_eq!(report.published, 0, "{report:?}");
+        }
+        sim.step();
+    }
+}
+
 /// Folders that misbehave in every way at once still bring three devices
 /// into step once they calm down.
 #[test]
@@ -514,6 +543,146 @@ fn a_file_that_never_downloads_is_published_again() {
         b.round();
         sim.step();
     }
+    same(&a, &b);
+}
+
+/// The log files in the folder.
+fn log_files(sim: &Sim) -> Vec<String> {
+    sim.paths().into_iter().filter(|p| p.starts_with("log/")).collect()
+}
+
+/// Rounds of both devices, a step apart.
+fn rounds(sim: &Sim, a: &mut Device, b: &mut Device, n: u32) {
+    for _ in 0..n {
+        a.round();
+        b.round();
+        sim.step();
+    }
+}
+
+/// Two devices, the first with cards published in files that stay
+/// placeholders on the second, listed as downloading.
+fn downloading_slowly(seed: u64) -> (Sim, Device, Device, Vec<String>) {
+    let sim = Sim::new(seed, Faults { placeholder: 1.0, ..Faults::NONE });
+    let (mut a, b) = (Device::new(&sim), Device::new(&sim));
+    a.add(2);
+    a.round();
+    let logs = log_files(&sim);
+    logs.first().expect("files published");
+    for path in &logs {
+        sim.stick(path);
+        sim.downloading(path, true);
+    }
+    (sim, a, b, logs)
+}
+
+/// A file the provider lists as downloading spends none of its patience
+/// however long it takes: its events are never asked for, and it is
+/// applied once it arrives.
+#[test]
+fn a_file_downloading_spends_no_patience() {
+    let (sim, mut a, mut b, logs) = downloading_slowly(90);
+    rounds(&sim, &mut a, &mut b, 3 * DOWNLOAD_PATIENCE);
+    // Asked for, they would have come another way by now.
+    assert_eq!(b.count(), 0, "the events of a file downloading were asked for");
+    for path in &logs {
+        sim.unstick(path);
+    }
+    settle(&sim, &mut [&mut a, &mut b]);
+    same(&a, &b);
+}
+
+/// Once a file stops downloading without arriving, its patience runs again,
+/// and in the end its events are asked for and arrive another way.
+#[test]
+fn a_file_that_stops_downloading_is_asked_for_in_the_end() {
+    let (sim, mut a, mut b, logs) = downloading_slowly(91);
+    rounds(&sim, &mut a, &mut b, 2 * DOWNLOAD_PATIENCE);
+    for path in &logs {
+        sim.downloading(path, false);
+    }
+    rounds(&sim, &mut a, &mut b, DOWNLOAD_PATIENCE - 2);
+    assert_eq!(b.count(), 0, "asked for before its patience ran out");
+    rounds(&sim, &mut a, &mut b, 40);
+    same(&a, &b);
+}
+
+/// A download a provider shows stuck in progress is given up in the end,
+/// so its events still arrive another way.
+#[test]
+fn a_file_downloading_for_ever_is_asked_for_in_the_end() {
+    // A fixed bound, not one taken from the patience itself, so a patience
+    // grown too long (or none at all) fails here rather than hangs.
+    const CAP: u32 = 20 * DOWNLOAD_PATIENCE;
+    let (sim, mut a, mut b, _) = downloading_slowly(92);
+    let mut waited = 0;
+    while b.count() == 0 {
+        assert!(waited < CAP, "never asked for");
+        rounds(&sim, &mut a, &mut b, 1);
+        waited += 1;
+    }
+    assert!(waited >= DOWNLOADING_PATIENCE - 2, "asked for after {waited} rounds");
+    rounds(&sim, &mut a, &mut b, 40);
+    same(&a, &b);
+}
+
+/// A file shown downloading for long spells, with a round between them
+/// when it isn't, keeps its downloading count across those rounds: the
+/// other count never runs out, so only that one ends the wait.
+#[test]
+fn a_file_downloading_in_long_spells_is_asked_for_in_the_end() {
+    // Spells of 19 rounds downloading and 1 not, until the downloading
+    // rounds pass their patience while the others stay short of theirs.
+    const SPELL: u32 = 20;
+    let spells = DOWNLOADING_PATIENCE.div_ceil(SPELL - 1) + 1;
+    assert!(spells < DOWNLOAD_PATIENCE, "the other count would run out too");
+    let (sim, mut a, mut b, logs) = downloading_slowly(95);
+    for round in 0..spells * SPELL {
+        for path in &logs {
+            sim.downloading(path, round % SPELL != SPELL - 1);
+        }
+        rounds(&sim, &mut a, &mut b, 1);
+    }
+    for path in &logs {
+        sim.downloading(path, true);
+    }
+    rounds(&sim, &mut a, &mut b, 40);
+    same(&a, &b);
+}
+
+/// A file that flips in and out of downloading keeps both its counts, so
+/// its patience still runs out and its events arrive another way.
+#[test]
+fn a_file_flipping_in_and_out_of_downloading_is_asked_for_in_the_end() {
+    let (sim, mut a, mut b, logs) = downloading_slowly(94);
+    for round in 0..3 * DOWNLOAD_PATIENCE + 40 {
+        for path in &logs {
+            sim.downloading(path, round % 2 == 0);
+        }
+        rounds(&sim, &mut a, &mut b, 1);
+    }
+    same(&a, &b);
+}
+
+/// `format.json` listed as downloading is waited on without end of
+/// patience, never reported as not downloaded.
+#[test]
+fn a_format_file_downloading_is_waited_on() {
+    let sim = Sim::new(93, Faults { placeholder: 1.0, ..Faults::NONE });
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    a.add(1);
+    a.round();
+    sim.stick("format.json");
+    sim.downloading("format.json", true);
+    // Let it reach the second device, as a placeholder, before it looks.
+    sim.step();
+    assert!(!b.sync.folder().list("").unwrap().iter().any(|l| l.name == "format.json" && l.ready));
+    for _ in 0..3 * DOWNLOAD_PATIENCE {
+        b.round();
+        sim.step();
+    }
+    sim.unstick("format.json");
+    settle(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
 }
 

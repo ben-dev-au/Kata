@@ -5,6 +5,8 @@
 pub mod backup;
 pub mod folder;
 pub mod format;
+#[cfg(target_os = "macos")]
+mod icloud;
 pub mod transport;
 
 pub use transport::{FolderTransport, SyncError, SyncReport, Transport};

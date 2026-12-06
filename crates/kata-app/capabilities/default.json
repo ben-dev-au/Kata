@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What Kata's own window may call: Kata's commands only, none of Tauri's own, so nothing that reaches files, menus, windows, the shell or the network.",
+  "windows": ["main"],
+  "permissions": ["allow-app-info", "allow-decks", "allow-collections", "allow-launched"]
+}

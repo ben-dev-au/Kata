@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Pick the core: the app's commands inside Kata, or made-up data in a plain
+// browser (tests, screenshots, design work). Each is loaded only when used.
+import type { CoreApi, OpenFailure } from "./api";
+
+const FAILURES = new Set<string>(["newer", "locked", "damaged", "disk", "unknown"]);
+
+function isFailure(value: string | null): value is OpenFailure {
+  return value !== null && FAILURES.has(value);
+}
+
+export async function chooseCore(where: Window = window): Promise<CoreApi> {
+  if ("__TAURI_INTERNALS__" in where) {
+    const { TauriCore } = await import("./tauri");
+    return new TauriCore();
+  }
+  const { FakeCore, LARGE, SCREENSHOT } = await import("./fake");
+  const params = new URLSearchParams(where.location.search);
+  const failure = params.get("fail");
+  const size = params.get("library") === "large" ? LARGE : SCREENSHOT;
+  return new FakeCore(isFailure(failure) ? { ...size, failure } : size);
+}

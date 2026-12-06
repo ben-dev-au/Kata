@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kata-core", "crates/kata-render", "crates/kata-sync"]
+members = ["crates/kata-app", "crates/kata-core", "crates/kata-render", "crates/kata-sync"]
 
 [workspace.package]
 version = "0.1.0"
@@ -37,6 +37,12 @@ getrandom = "0.4"
 crc32fast = "1.5"
 # Compressed backups, pure Rust. Already in the build through syntect.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Mac builds only: asking iCloud Drive to download a file. Already in the
+# build through Tauri.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue",
+] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -49,3 +55,13 @@ module_name_repetitions = "allow"
 # checks in tests measure what users get. Our own crates stay debuggable.
 [profile.dev.package."*"]
 opt-level = 3
+
+# The shipped app: small and quick to start, at the cost of a slow build.
+# A profile of its own, so release test runs keep their quick builds.
+[profile.app]
+inherits = "release"
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

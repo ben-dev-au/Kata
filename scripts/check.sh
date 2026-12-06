@@ -10,6 +10,7 @@ need() {
   command -v "$1" >/dev/null || { echo "Missing $1. Install it with: $2" >&2; exit 1; }
 }
 need cargo-deny "cargo install --locked cargo-deny"
+need pnpm "corepack enable pnpm (or see pnpm.io/installation)"
 
 echo "==> cargo fmt"
 cargo fmt --all --check
@@ -21,6 +22,12 @@ echo "==> render tests with the web demo's highlighting engine"
 # The apps highlight with Oniguruma; the web build can't. The golden
 # fingerprint test fails if the two engines' HTML ever differs.
 CARGO_TARGET_DIR=target/fancy RUSTFLAGS="--cfg kata_fancy_regex" cargo test -p kata-render
+echo "==> frontend (types, lint, tests)"
+pnpm -C app install --frozen-lockfile --silent
+pnpm -C app check
+pnpm -C app lint
+pnpm -C app test
+pnpm -C app e2e
 echo "==> cargo deny (vulnerabilities, licences, sources)"
 cargo deny check
 echo "==> no long dashes"

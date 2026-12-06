@@ -1,0 +1,60 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import { CoreError, type CoreApi, type OpenFailure } from "./core/api";
+  import { chooseCore } from "./core/choose";
+  import { Library } from "./nav/library.svelte";
+  import Shell from "./nav/Shell.svelte";
+  import OpenError from "./pages/OpenError.svelte";
+
+  interface Props {
+    /** The core to use; chosen from where the app runs when not given. */
+    core?: CoreApi;
+  }
+
+  const { core }: Props = $props();
+
+  let library = $state<Library | null>(null);
+  let failed = $state<{ reason: OpenFailure; folder: string } | null>(null);
+
+  /** Once the first screen has drawn, mark it and tell the core, for launch timing. */
+  async function reportPainted(chosen: CoreApi): Promise<void> {
+    await tick();
+    // The second frame's callback runs only once the first has been drawn.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        performance.mark("kata:first-paint");
+        chosen.launched().catch(() => undefined);
+      });
+    });
+  }
+
+  onMount(() => {
+    void (async () => {
+      let chosen: CoreApi | null = null;
+      try {
+        chosen = core ?? (await chooseCore());
+        const loading = new Library(chosen);
+        await loading.load();
+        library = loading;
+      } catch (error) {
+        // Every failure reaches a screen: a core whose code didn't load, one
+        // that opened but can't be read (a damaged page, say) and one that
+        // couldn't be opened.
+        failed =
+          error instanceof CoreError && error.detail.kind === "openFailed"
+            ? { reason: error.detail.reason, folder: error.detail.folder }
+            : { reason: "unknown", folder: "" };
+      }
+      if (chosen) {
+        await reportPainted(chosen);
+      }
+    })();
+  });
+</script>
+
+{#if failed}
+  <OpenError reason={failed.reason} folder={failed.folder} />
+{:else if library}
+  <Shell {library} />
+{/if}
