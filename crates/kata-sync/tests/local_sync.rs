@@ -360,3 +360,92 @@ fn a_request_through_a_link_is_refused() {
     assert_eq!(folder.request("log/x").unwrap_err().kind(), io::ErrorKind::InvalidInput);
     assert_eq!(folder.request("../x").unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }
+
+/// A folder whose provider refuses every request to download, as iCloud
+/// may when signed out or out of space.
+struct Refusing(LocalFolder);
+
+impl Folder for Refusing {
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.0.list(dir)
+    }
+
+    fn request(&self, _path: &str) -> io::Result<()> {
+        Err(io::Error::other("the provider refused"))
+    }
+
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.0.read(path, limit)
+    }
+
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.create(path, bytes)
+    }
+
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.0.remove(path)
+    }
+
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.0.remove_dir(dir)
+    }
+
+    fn place(&self) -> String {
+        self.0.place()
+    }
+}
+
+fn refusing(root: &Path, clock: &ManualClock) -> (Library, FolderTransport<Refusing>) {
+    let lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let sync = FolderTransport::new(Refusing(LocalFolder::new(root.to_path_buf())), Box::new(clock.clone()));
+    (lib, sync)
+}
+
+/// A refused request is waited on like any file not yet downloaded, with
+/// the same patience, and then reported: never a failed round at once.
+#[test]
+fn a_refused_request_for_the_format_is_waited_on_then_reported() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(".format.json.icloud"), b"plist").unwrap();
+    let (mut b, mut sync) = refusing(dir.path(), &clock);
+    add(&mut b, 3);
+    for round in 1..DOWNLOAD_PATIENCE {
+        clock.advance(60_000);
+        let report = sync.sync(&mut b).unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+        assert_eq!(report.published, 0);
+    }
+    clock.advance(60_000);
+    let reported = sync.sync(&mut b);
+    assert!(
+        matches!(&reported, Err(SyncError::NotDownloaded { file, .. }) if file == "format.json"),
+        "{reported:?}"
+    );
+}
+
+/// A segment whose download is refused is waited on, not judged damaged
+/// and skipped.
+#[test]
+fn a_refused_request_for_a_segment_is_waited_on() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, mut a_sync) = device(dir.path(), &clock);
+    add(&mut a, 3);
+    a_sync.sync(&mut a).unwrap();
+    for writer in files(dir.path(), "log") {
+        for segment in files(dir.path(), &format!("log/{writer}")) {
+            evict(dir.path(), &format!("log/{writer}/{segment}"));
+        }
+    }
+    let (mut b, mut b_sync) = refusing(dir.path(), &clock);
+    let mut skipped = 0;
+    let mut waiting = 0;
+    for _ in 0..5 {
+        clock.advance(60_000);
+        let report = b_sync.sync(&mut b).unwrap();
+        skipped += report.skipped;
+        waiting += report.waiting;
+    }
+    assert_eq!(skipped, 0);
+    assert!(waiting > 0);
+}

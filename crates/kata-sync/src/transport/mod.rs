@@ -318,7 +318,7 @@ impl<F: Folder> FolderTransport<F> {
             };
         };
         if !listed.ready {
-            self.folder.request("format.json")?;
+            self.ask_download("format.json");
             report.waiting += 1;
             if !round.waiting(&self.memory.strikes, "format.json", listed) {
                 return Ok(Format::NotDownloaded);
@@ -600,6 +600,14 @@ enum Already {
 }
 
 impl<F: Folder> FolderTransport<F> {
+    /// Ask the provider to download `path`. Asking is all that can be done:
+    /// a refusal (signed out, out of space, a path through a link) leaves the
+    /// file waited on, with the same patience as any other, and then
+    /// reported or asked of another device.
+    fn ask_download(&self, path: &str) {
+        let _ = self.folder.request(path);
+    }
+
     /// Keep this round's counts in the library, changing only those that
     /// changed. One not kept only means waiting longer in a later session.
     fn save_counts(&mut self, library: &mut Library) {
@@ -648,8 +656,7 @@ impl<F: Folder> FolderTransport<F> {
                 return Already::Same;
             }
             Err(e) if is_passing(&e) || e.kind() == ErrorKind::NotFound => {
-                // Asking is all that can be done; a failure shows as waiting.
-                let _ = self.folder.request(path);
+                self.ask_download(path);
                 let waited = self.memory.waits.entry(id).or_default();
                 *waited = waited.saturating_add(1);
                 if *waited < DOWNLOAD_PATIENCE {

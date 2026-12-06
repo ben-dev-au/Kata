@@ -300,11 +300,9 @@ impl<F: Folder> FolderTransport<F> {
             return Fetched::Unusable;
         }
         if !listed.ready {
-            if self.folder.request(path).is_ok() {
-                report.waiting += 1;
-                return Fetched::Waiting;
-            }
-            return Fetched::Unusable;
+            self.ask_download(path);
+            report.waiting += 1;
+            return Fetched::Waiting;
         }
         match self.folder.read(path, MAX_FILE) {
             Ok(bytes) => Fetched::Bytes(bytes),
