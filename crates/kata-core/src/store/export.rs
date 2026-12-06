@@ -58,30 +58,54 @@ impl Library {
     }
 
     /// Make a new library at `path` from an export. Refuses a path that
-    /// exists. An export that is damaged, cut short or from a newer Kata
-    /// leaves no file behind.
+    /// exists. The library is made under a hidden name beside `path` and
+    /// put at `path` only once whole, so an export that is damaged, cut
+    /// short or from a newer Kata leaves nothing at `path`, and nor does an
+    /// import stopped partway. A stopped import can leave its hidden file
+    /// (`.<name>.<id>.importing`), which is safe to delete.
     ///
     /// # Errors
     /// `InvalidInput` for an existing file or an export that can't be used;
     /// database or read errors.
     pub fn import_export(path: &Path, wall: Box<dyn WallClock>, input: &mut dyn BufRead) -> Result<Self> {
-        match OpenOptions::new().write(true).create_new(true).open(path) {
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                return Err(CoreError::InvalidInput(format!("{} already exists", path.display())));
-            }
-            Err(e) => return Err(e.into()),
+        let exists = || CoreError::InvalidInput(format!("{} already exists", path.display()));
+        if path.symlink_metadata().is_ok() {
+            return Err(exists());
         }
-        let made = Self::open(path, wall).and_then(|mut library| {
+        let name = path
+            .file_name()
+            .ok_or_else(|| CoreError::InvalidInput(format!("{} names no file", path.display())))?;
+        let temp =
+            path.with_file_name(format!(".{}.{}.importing", name.to_string_lossy(), uuid::Uuid::new_v4()));
+        OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let made = Self::open(&temp, wall).and_then(|mut library| {
             library.read_export(input)?;
-            Ok(library)
+            library.close_whole()
         });
-        if made.is_err() {
-            for file in with_sidecars(path) {
-                let _ = std::fs::remove_file(file);
+        let wall = match made.and_then(|wall| place(&temp, path).map(|()| wall)) {
+            Ok(wall) => wall,
+            Err(e) => {
+                for file in with_sidecars(&temp) {
+                    let _ = std::fs::remove_file(file);
+                }
+                return Err(match e {
+                    CoreError::Io(io) if io.kind() == ErrorKind::AlreadyExists => exists(),
+                    e => e,
+                });
             }
-        }
-        made
+        };
+        Self::open(path, wall)
+    }
+
+    /// Close the library with every change in its main file, none left in
+    /// a file beside it, so the file alone can be moved. Gives back its
+    /// clock.
+    fn close_whole(self) -> Result<Box<dyn WallClock>> {
+        // Leaving write-ahead logging writes the log into the file and
+        // removes it. The library turns it on again when next opened.
+        self.conn.pragma_update(None, "journal_mode", "DELETE")?;
+        self.conn.close().map_err(|(_, e)| e)?;
+        Ok(self.wall)
     }
 
     fn read_export(&mut self, input: &mut dyn BufRead) -> Result<()> {
@@ -97,9 +121,18 @@ impl Library {
             return Err(bad("written by a newer Kata"));
         }
         let header: Header = serde_json::from_str(&head).map_err(|_| bad("unreadable header"))?;
+        if header.kata_export != EXPORT_FORMAT {
+            return Err(bad("a version no Kata writes"));
+        }
         let mut read = 0u64;
         let mut chunk: Vec<Event> = Vec::new();
         let mut bytes = 0;
+        // The library is new, so an event already stored was in the export
+        // before: a damaged export, whatever its count says.
+        let apply = |library: &mut Self, chunk: &[Event]| match library.apply_remote(chunk)? {
+            report if report.duplicates > 0 => Err(bad("an event twice")),
+            _ => Ok(()),
+        };
         while let Some(text) = line(input)? {
             read += 1;
             if read > header.events {
@@ -109,7 +142,7 @@ impl Library {
             untrusted::check_line(&text).map_err(bad)?;
             chunk.push(serde_json::from_str(&text).map_err(|_| bad("a line that isn't an event"))?);
             if chunk.len() == IMPORT_CHUNK || bytes >= IMPORT_CHUNK_BYTES {
-                self.apply_remote(&chunk)?;
+                apply(self, &chunk)?;
                 chunk.clear();
                 bytes = 0;
             }
@@ -117,9 +150,27 @@ impl Library {
         if read != header.events {
             return Err(bad("fewer events than the header says"));
         }
-        self.apply_remote(&chunk)?;
-        Ok(())
+        apply(self, &chunk)
     }
+}
+
+/// Put the whole file `temp` at `path`, never over a file there, and
+/// remove `temp`. Linking refuses a name that exists; where a file system
+/// can't link, it's renamed after a last look.
+fn place(temp: &Path, path: &Path) -> Result<()> {
+    match std::fs::hard_link(temp, path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(e.into()),
+        Err(_) if path.symlink_metadata().is_ok() => {
+            return Err(std::io::Error::from(ErrorKind::AlreadyExists).into());
+        }
+        Err(_) => {
+            std::fs::rename(temp, path)?;
+            return Ok(());
+        }
+    }
+    std::fs::remove_file(temp)?;
+    Ok(())
 }
 
 /// The next whole line without its newline, `None` at the end. A last line

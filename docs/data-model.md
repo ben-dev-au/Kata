@@ -90,7 +90,7 @@ Deleting a deck:
 | Deck | `name`, `collection` (or `null`) |
 | Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options) |
 
-A field made on a device holds at most 256 KB (`tags` and `choices` count whole), and one change at most 16 MB as an event, fields repeated and escaped, so every event fits a sync file; bigger ones are refused with `FieldTooLarge` or `ChangeTooLarge`, and one holding over a million JSON values (2^20: tags, choices and the like, empty ones included) with `TooManyValues`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are refused only past the 16 MB and million-value limits, which no device writes; field sizes are taken as they are.
+A field made on a device holds at most 256 KB (`tags` and `choices` count whole), and one change at most 16 MB as an event, fields repeated and escaped, so every event fits a sync file; bigger ones are refused with `FieldTooLarge` or `ChangeTooLarge`, and one holding over a million JSON values (2^20: tags, choices and the like, empty ones included) with `TooManyValues`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are refused only past the 16 MB and million-value limits, which no Kata writes; field sizes are taken as they are. The limits count the event as this device stores it, which can be a little longer than the line it came in (a uuid written without hyphens gains them), so every stored event fits an export line.
 
 Grades are `again`, `hard`, `good` and `easy`. Study modes are `flip`, `typed`, `multiple_choice`, `match` and `cram`.
 
@@ -108,10 +108,10 @@ An export holds a whole library as plain text, and a library can be rebuilt from
 - **The first line is a header:** `{"kata_export":1,"events":<count>}`.
 - **Then every event,** one per line, exactly as described above, ordered by writer id and then sequence number.
 
-**Importing** makes a new library file and refuses a path that exists. It refuses the whole export, leaving no file, when:
+**Importing** makes a new library file and refuses a path that exists. It builds the library under a hidden name beside the path (`.<name>.<id>.importing`) and puts it at the path only once whole. So nothing appears at the path when an import is stopped partway; a stopped import can leave the hidden file, which is safe to delete. It refuses the whole export, leaving nothing at the path, when:
 - the export is cut short, or holds a line that isn't an event;
-- the count differs from the header's;
-- the header is from a newer Kata.
+- the count differs from the header's, or an event appears twice;
+- the header is from a newer Kata, or has a version no Kata writes (0).
 
 The export format version is **1**, separate from the event format version.
 

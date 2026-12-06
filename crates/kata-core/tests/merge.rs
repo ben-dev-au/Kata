@@ -347,4 +347,34 @@ fn events_between_gives_one_writer_s_held_events_in_a_range() {
     let first_two: Vec<u64> =
         b.events_between(a.device(), 1, u64::MAX, 2).unwrap().iter().map(|e| e.id.seq).collect();
     assert_eq!(first_two, [1, 2]);
+    // A range past the largest number a log can store holds nothing, even
+    // beside an event at that number (found by review).
+    let mut last = events[0].clone();
+    last.id.seq = i64::MAX as u64;
+    b.apply_remote(&[last]).unwrap();
+    let seqs = |first, last| -> Vec<u64> {
+        b.events_between(a.device(), first, last, usize::MAX).unwrap().iter().map(|e| e.id.seq).collect()
+    };
+    assert_eq!(seqs(i64::MAX as u64 + 1, u64::MAX), Vec::<u64>::new());
+    assert_eq!(seqs(i64::MAX as u64, u64::MAX), [i64::MAX as u64]);
+    let stored = |first| b.stored_between(a.device(), first, u64::MAX, usize::MAX).unwrap().len();
+    assert_eq!((stored(i64::MAX as u64 + 1), stored(i64::MAX as u64)), (0, 1));
+}
+
+/// Another device's event is stored as this device writes it, which can be
+/// longer than the line it came in (a uuid written without hyphens gains
+/// four). One past the line limit once stored is refused, as a file it
+/// came in: kept, every export and backup would hold a line import refuses
+/// (found by review).
+#[test]
+fn a_remote_event_too_long_once_stored_is_refused() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let mut big = all_events(&a).pop().unwrap();
+    let kata_core::event::Op::SetCard { fields, .. } = &mut big.op else { panic!("not a card") };
+    fields.push(CardField::Extra("x".repeat(kata_core::event::MAX_CHANGE_BYTES)));
+    assert!(matches!(b.apply_remote(&[big]), Err(kata_core::CoreError::InvalidInput(_))));
+    assert_eq!(all_events(&b), []);
 }

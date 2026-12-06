@@ -66,17 +66,22 @@ fn import_refuses_an_existing_file() {
     assert_eq!(std::fs::read(&path).unwrap(), b"mine");
 }
 
-/// An export cut short, or holding a line that isn't an event, makes no
-/// library at all.
+/// An export cut short, holding a line that isn't an event, or of a version
+/// that was never written, makes no library at all.
 #[test]
 fn a_damaged_export_is_refused_and_leaves_no_file() {
     let bytes = export(&library());
     let last_line = bytes[..bytes.len() - 1].iter().rposition(|&b| b == b'\n').unwrap() + 1;
     let mut junk = bytes.clone();
     junk.splice(last_line..last_line, b"{\"not\":\"an event\"}\n".iter().copied());
-    for damaged in
-        [&bytes[..last_line], &bytes[..bytes.len() - 3], &junk[..], b"", b"{\"kata_export\":1,\"events\":0}"]
-    {
+    for damaged in [
+        &bytes[..last_line],
+        &bytes[..bytes.len() - 3],
+        &junk[..],
+        b"",
+        b"{\"kata_export\":1,\"events\":0}",
+        b"{\"kata_export\":0,\"events\":0}\n",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("copy.kata");
         assert!(import(&path, damaged).is_err());
@@ -114,4 +119,66 @@ fn an_export_with_too_many_values_is_refused_unparsed() {
     let err = import(&path, long.as_bytes()).err().expect("refused");
     assert!(err.to_string().contains("over 16 MB"), "{err}");
     assert!(!path.exists(), "no file is left");
+}
+
+/// An export holding one event twice is damaged, though its count matches:
+/// whatever the lost line held would be missing without a word.
+#[test]
+fn an_export_with_an_event_twice_is_refused() {
+    let text = String::from_utf8(export(&library())).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut doubled = lines.clone();
+    *doubled.last_mut().unwrap() = lines[1];
+    let doubled = doubled.join("\n") + "\n";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.kata");
+    assert!(matches!(import(&path, doubled.as_bytes()), Err(CoreError::InvalidInput(_))));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a file was left");
+}
+
+/// Reads an export, but gives up partway as a crash or a kill would.
+struct DiesAfter<'a> {
+    bytes: &'a [u8],
+    left: usize,
+}
+
+impl std::io::Read for DiesAfter<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        assert!(self.left > 0, "the program stops here");
+        let n = out.len().min(self.bytes.len()).min(self.left);
+        out[..n].copy_from_slice(&self.bytes[..n]);
+        self.bytes = &self.bytes[n..];
+        self.left -= n;
+        Ok(n)
+    }
+}
+
+/// An import stopped partway, by a crash or a kill, leaves no library at
+/// the path: a file there would look whole while holding part of the
+/// export (found by review).
+#[test]
+fn an_import_stopped_partway_leaves_no_library() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Deck", None).unwrap();
+    // Enough events for several applied batches before the stop.
+    for chunk in 0..3 {
+        let cards = (0..5_000).map(|i| card(CardKind::Basic, &format!("Q {chunk} {i}"))).collect();
+        lib.add_cards(deck, cards).unwrap();
+    }
+    let bytes = export(&lib);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.kata");
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let input = DiesAfter { bytes: &bytes, left: bytes.len() * 9 / 10 };
+        Library::import_export(
+            &path,
+            Box::new(ManualClock::new(T0)),
+            &mut BufReader::with_capacity(4096, input),
+        )
+    }));
+    assert!(stopped.is_err(), "the import ran to the end");
+    assert!(!path.exists(), "a part-made library is at the path");
+    // The same path imports in full afterwards.
+    let copy = import(&path, &bytes).unwrap();
+    assert!(copy.snapshot().unwrap() == lib.snapshot().unwrap(), "the import differs");
 }
