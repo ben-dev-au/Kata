@@ -134,6 +134,9 @@ struct Memory {
     /// Originals of conflict copies read and checked whole, by path, so
     /// each is read once.
     verified: HashSet<String>,
+    /// Compactions' pairs read back whole, by archive id: when this device
+    /// first did. Their files go once a pair has stood a day.
+    standing: HashMap<uuid::Uuid, i64>,
     /// Covers read, by path: the length read, and what it gave.
     covers: HashMap<String, (u64, CoverState)>,
     /// Other devices' requests answered, by path, with their answers'
@@ -195,6 +198,7 @@ impl Memory {
         self.covers.retain(|path, _| listed(path));
         self.unusable.retain(|(path, _), _| listed(path));
         self.verified.retain(|path| listed(path));
+        self.standing.retain(|id, _| survey.listed.contains(id));
     }
 
     /// Memory as the library's counts for the folder at `place` leave it,
@@ -207,6 +211,7 @@ impl Memory {
         let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
         let (seen, seen_on, seen_fresh) =
             (key(place, SEEN, ""), key(place, SEEN_ON, ""), key(place, SEEN_FRESH, ""));
+        let standing = key(place, STANDING, "");
         for (k, &count) in all {
             if let Some(path) = k.strip_prefix(&strike) {
                 memory.strikes.insert(path.to_owned(), count);
@@ -218,14 +223,17 @@ impl Memory {
                 memory.seen.restore(backup::Kept::On, day, count);
             } else if let Some(day) = k.strip_prefix(&seen_fresh) {
                 memory.seen.restore(backup::Kept::FreshOrder, day, count);
+            } else if let Some(id) = k.strip_prefix(&standing).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
+                memory.standing.insert(id, i64::from(count) * MINUTE_MS);
             }
             memory.saved.insert(k.clone(), count);
         }
         memory
     }
 
-    /// The counts worth keeping past this session: strikes, waits, and the
-    /// order backups appeared in.
+    /// The counts worth keeping past this session: strikes, waits, the
+    /// order backups appeared in, and the minute each standing pair was
+    /// first read back.
     fn counts(&self, place: &str) -> HashMap<String, u32> {
         let strikes = self.strikes.iter().map(|(path, &n)| (key(place, STRIKE, path), n));
         let waits = self.waits.iter().map(|(id, &n)| (key(place, WAIT, &id.to_string()), n));
@@ -237,7 +245,12 @@ impl Memory {
             };
             (key(place, kind, &day), n)
         });
-        strikes.chain(waits).chain(seen).collect()
+        // A clock before 1970 or past 10,000 counts as far ahead, so the
+        // day starts again when it is read.
+        let standing = self.standing.iter().map(|(id, &ms)| {
+            (key(place, STANDING, &id.to_string()), u32::try_from(ms / MINUTE_MS).unwrap_or(u32::MAX))
+        });
+        strikes.chain(waits).chain(seen).chain(standing).collect()
     }
 }
 
@@ -247,6 +260,10 @@ const WAIT: &str = "wait";
 const SEEN: &str = "seen";
 const SEEN_ON: &str = "seen-on";
 const SEEN_FRESH: &str = "seen-fresh";
+const STANDING: &str = "standing";
+
+/// A standing pair's time is kept to the minute.
+const MINUTE_MS: i64 = 60_000;
 
 /// The library's key for a count of `kind` about `what` in the folder at
 /// `place`. The place comes first, so one folder's counts never match
