@@ -369,16 +369,7 @@ impl Library {
         last: u64,
         limit: usize,
     ) -> Result<Vec<Event>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq LIMIT ?4",
-        )?;
-        // Stored numbers fit an i64; anything past that is past them all.
-        let bound = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = stmt.query_map(params![writer.as_uuid(), bound(first), bound(last), limit], |r| {
-            r.get::<_, String>(0)
-        })?;
-        rows.map(|body| Ok(serde_json::from_str(&body?)?)).collect()
+        self.stored_between(writer, first, last, limit)?.iter().map(StoredEvent::decode).collect()
     }
 
     /// As `events_between`, as stored: nothing is decoded. For sending
@@ -393,12 +384,17 @@ impl Library {
         last: u64,
         limit: usize,
     ) -> Result<Vec<StoredEvent>> {
+        // Stored numbers fit an i64: a range starting past that holds none,
+        // and one ending past it ends at the largest.
+        let Ok(first) = i64::try_from(first) else {
+            return Ok(Vec::new());
+        };
+        let last = i64::try_from(last).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare_cached(
             "SELECT seq, body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq LIMIT ?4",
         )?;
-        let bound = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = stmt.query_map(params![writer.as_uuid(), bound(first), bound(last), limit], |r| {
+        let rows = stmt.query_map(params![writer.as_uuid(), first, last, limit], |r| {
             Ok((r.get::<_, i64>(0)?, r.get(1)?))
         })?;
         rows.map(|row| StoredEvent::new(writer, row?)).collect()
@@ -463,8 +459,7 @@ impl Library {
             }
             hlc.observe(event.hlc, now);
             apply_event(&tx, &self.scheduler, event)?;
-            // Other devices' events are taken as they are.
-            insert_event(&tx, event, None)?;
+            insert_event(&tx, event, Made::Elsewhere)?;
             report.applied += 1;
             applied.push(event);
         }
@@ -576,7 +571,7 @@ impl Library {
             };
             let event = Event { id: EventId { device: self.device, seq }, hlc: reading, op };
             apply_event(&tx, &self.scheduler, &event)?;
-            insert_event(&tx, &event, Some(MAX_CHANGE_BYTES))?;
+            insert_event(&tx, &event, Made::Here)?;
             seq += 1;
             events.push(event);
         }
@@ -722,15 +717,34 @@ impl StoredEvent {
 /// Store `event`. With a `limit`, refuse one whose body is over `limit`
 /// bytes, or that any reader would refuse (`untrusted::check_line`), so
 /// nothing is written that can't sync.
-fn insert_event(conn: &Connection, event: &Event, limit: Option<usize>) -> Result<()> {
+/// Where an event being stored was made, which decides how a stored body
+/// past the line limits is refused.
+#[derive(Clone, Copy)]
+enum Made {
+    /// On this device: the change is too large, and the user is told so.
+    Here,
+    /// On another device: the event is unusable, so the file it came in is
+    /// skipped like any other damaged one.
+    Elsewhere,
+}
+
+/// Store an event's body as this device writes it. A body must fit the
+/// line limits whoever made it: every export, backup and sync file holds it
+/// as one line, and a longer one would be refused there. Another device's
+/// event can grow when stored (a uuid gains its hyphens), so it's checked
+/// as stored, not as it arrived.
+fn insert_event(conn: &Connection, event: &Event, made: Made) -> Result<()> {
     let body = serde_json::to_string(event)?;
-    if let Some(limit) = limit {
-        if body.len() > limit {
-            return Err(CoreError::ChangeTooLarge { limit });
-        }
-        if crate::untrusted::check_line(&body).is_err() {
-            return Err(CoreError::TooManyValues { limit: crate::untrusted::MAX_VALUES });
-        }
+    let too_long = body.len() > MAX_CHANGE_BYTES;
+    if too_long || crate::untrusted::check_line(&body).is_err() {
+        return Err(match made {
+            Made::Here if too_long => CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES },
+            Made::Here => CoreError::TooManyValues { limit: crate::untrusted::MAX_VALUES },
+            Made::Elsewhere => CoreError::InvalidInput(format!(
+                "event {}:{} is past the line limits once stored",
+                event.id.device, event.id.seq
+            )),
+        });
     }
     conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?
         .execute(params![event.id.device.as_uuid(), seq_value(event.id.seq)?, hlc_key(&event.hlc), body])?;
