@@ -15,3 +15,14 @@ if (typeof window.matchMedia !== "function") {
       }),
   });
 }
+
+// jsdom has no layout, so nothing is ever resized: an observer that never
+// reports. Sizes are tested in Playwright.
+if (typeof window.ResizeObserver !== "function") {
+  class StillObserver {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  Object.defineProperty(window, "ResizeObserver", { configurable: true, value: StillObserver });
+}
