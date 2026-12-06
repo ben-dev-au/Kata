@@ -5,7 +5,7 @@
 //!
 //! Run with `cargo run -p kata-render --example render_preview [-- <output>]`.
 //! Without an output path, write into the design mockups folder of the
-//! private `dev` checkout beside the workspace.
+//! private `dev` checkout inside the workspace root (git-ignored).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -63,9 +63,13 @@ div.kata-math { margin: .75rem 0; }
 "#;
 
 const SCRIPT: &str = r"
-document.querySelectorAll('.kata-math').forEach(el => {
-  katex.render(el.textContent, el, { displayMode: el.dataset.mathStyle === 'display', throwOnError: false });
-});
+// Without KaTeX (offline, say), maths stays as its TeX source and the
+// controls below still work.
+if (window.katex) {
+  document.querySelectorAll('.kata-math').forEach(el => {
+    katex.render(el.textContent, el, { displayMode: el.dataset.mathStyle === 'display', throwOnError: false });
+  });
+}
 document.querySelectorAll('.kata-cloze[data-first]').forEach(el => { el.dataset.blank = el.dataset.hint || '...'; });
 document.querySelectorAll('.switch').forEach(bar => {
   const card = bar.closest('article');
@@ -154,7 +158,9 @@ fn note(name: &str) -> Option<&'static str> {
 
 fn main() -> ExitCode {
     let output = std::env::args().nth(1).map_or_else(default_output, PathBuf::from);
-    if !output.parent().is_some_and(Path::is_dir) {
+    // A bare file name's folder is the current one.
+    let folder = output.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p });
+    if !folder.is_some_and(Path::is_dir) {
         eprintln!("No folder for {}; pass an output path.", output.display());
         return ExitCode::FAILURE;
     }
