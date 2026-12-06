@@ -21,12 +21,38 @@ function homeDeck(page: Page, name: string): Locator {
   return page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly(name) }) });
 }
 
+/**
+ * Wait until no page is sliding. A person taps what they see; a test aims
+ * where an element was, and under load a sliding page has moved on by the
+ * time the click lands.
+ */
+async function still(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.getAnimations().filter((a) => {
+            const target = a.effect instanceof KeyframeEffect ? a.effect.target : null;
+            return a.playState === "running" && target instanceof Element && target.matches("[data-page]");
+          }).length,
+      ),
+    )
+    .toBe(0);
+}
+
 async function openDeck(page: Page, url: string, name: string): Promise<Locator> {
   await page.goto(url);
   await homeDeck(page, name).click();
   await expect(top(page)).toHaveAttribute("data-page", "deck");
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(name);
+  await still(page);
   return top(page);
+}
+
+async function openSettings(page: Page): Promise<void> {
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+  await still(page);
 }
 
 const MODES = [
@@ -113,9 +139,8 @@ test("each_mode_opens_review_named", async ({ page }) => {
 });
 
 test("rename_and_move_show_everywhere", async ({ page }) => {
-  const deck = await openDeck(page, "/", "Anatomy");
-  await deck.getByRole("button", { name: "Deck settings" }).click();
-  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
   await top(page).getByRole("button", { name: "Rename" }).click();
   const dialog = page.getByRole("dialog", { name: "Rename deck" });
   await expect(dialog.getByLabel("Name")).toHaveValue("Anatomy");
@@ -143,7 +168,7 @@ test("rename_and_move_show_everywhere", async ({ page }) => {
 
 test("a_bad_rename_is_refused_and_escape_stays_on_the_page", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
-  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await openSettings(page);
   await top(page).getByRole("button", { name: "Rename" }).click();
   const dialog = page.getByRole("dialog", { name: "Rename deck" });
   await dialog.getByLabel("Name").fill("a\tb");
@@ -220,7 +245,7 @@ test("scrolling_35000_cards_shows_no_empty_rows", async ({ page }) => {
 
 test("a_failed_move_keeps_the_collection", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
-  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await openSettings(page);
   await page.evaluate(() => {
     const fake = (window as unknown as { kataFake: { moveDeck(): Promise<void> } }).kataFake;
     fake.moveDeck = () => Promise.reject(new Error("disk full"));

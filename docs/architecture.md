@@ -93,7 +93,7 @@ A card is in one of four states, as lists show it:
 
 `Library::browse(query, after, limit)` lists cards in deck order (deck name with case folded, then card id), a page at a time.
 
-- **What it takes:** text (every word must match, case and accents ignored), an optional state and an optional deck. Empty text matches everything.
+- **What it takes:** text (every word must match; the index ignores case and accents, `LIKE` only the case of ASCII letters; see "Long searches"), an optional state and an optional deck. Empty text matches everything.
 - **The index:** an FTS5 table, `card_text`, with the `trigram` tokenizer (decision 42). It holds the front, back and extra of live cards only, kept by triggers on `cards`. A rebuild fills it again.
 - **Typed text is never syntax.** Each word of three characters or more goes to the index as a quoted phrase, so `AND`, `*`, `NEAR(` or a stray quote are only text. Shorter words are looked for with `LIKE`, with its wildcards escaped.
 - **Long searches:** only the four longest distinct words go to the index (each costs about 2 ms a page on 35,000 cards); the rest are checked with `LIKE` on the cards it lets through. `LIKE` ignores case in ASCII letters only and does not ignore accents, so a short word, or a word past the fourth longest, must match accents as typed.
