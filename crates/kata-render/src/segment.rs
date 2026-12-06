@@ -605,7 +605,8 @@ mod tests {
         let input = |n: usize| {
             format!("<p>{}</p>", format!("{OPEN}1{OPEN}a{HINT}<em>b</em>c{CLOSE}1{CLOSE} ").repeat(n))
         };
-        let (html, _) = crate::timing::assert_grows_linearly(&input(2_500), &input(20_000), |h| segment(h, &[1]));
+        let (html, _) =
+            crate::timing::assert_grows_linearly(&input(2_500), &input(20_000), |h| segment(h, &[1]));
         assert!(html.contains(r#"data-hint="bc""#), "no hint made");
     }
 

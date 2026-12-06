@@ -259,17 +259,26 @@ mod tests {
 
     #[test]
     fn simple_cloze_is_marked() {
-        assert_eq!(marked("The {{c1::sun}} is hot.", &[1]), format!("The {OPEN}1{OPEN}sun{CLOSE}1{CLOSE} is hot."));
+        assert_eq!(
+            marked("The {{c1::sun}} is hot.", &[1]),
+            format!("The {OPEN}1{OPEN}sun{CLOSE}1{CLOSE} is hot.")
+        );
     }
 
     #[test]
     fn hint_follows_the_last_separator() {
-        assert_eq!(marked("{{c2::std::io::Read}}", &[2]), format!("{OPEN}1{OPEN}std::io{HINT}Read{CLOSE}1{CLOSE}"));
+        assert_eq!(
+            marked("{{c2::std::io::Read}}", &[2]),
+            format!("{OPEN}1{OPEN}std::io{HINT}Read{CLOSE}1{CLOSE}")
+        );
     }
 
     #[test]
     fn closing_run_keeps_braces() {
-        assert_eq!(marked("{{c1::fn f() { x }}}", &[1]), format!("{OPEN}1{OPEN}fn f() {{ x }}{CLOSE}1{CLOSE}"));
+        assert_eq!(
+            marked("{{c1::fn f() { x }}}", &[1]),
+            format!("{OPEN}1{OPEN}fn f() {{ x }}{CLOSE}1{CLOSE}")
+        );
         assert_eq!(numbers("{{c1::fn f() { x }}}"), [1]);
     }
 
@@ -282,7 +291,10 @@ mod tests {
     #[test]
     fn nested_outer_is_text() {
         assert_eq!(numbers("{{c1::a {{c2::b}} c}}"), [2]);
-        assert_eq!(marked("{{c1::a {{c2::b}} c}}", &[2]), format!("{{{{c1::a {OPEN}1{OPEN}b{CLOSE}1{CLOSE} c}}}}"));
+        assert_eq!(
+            marked("{{c1::a {{c2::b}} c}}", &[2]),
+            format!("{{{{c1::a {OPEN}1{OPEN}b{CLOSE}1{CLOSE} c}}}}")
+        );
     }
 
     #[test]

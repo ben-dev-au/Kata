@@ -218,11 +218,10 @@ fn lex(state: Lex, b: u8) -> (Option<Lex>, bool) {
         }
         (Name | BeforeAttribute | Attribute | AfterAttribute | AfterQuoted, b'/') => Some(SelfClosing),
         (Name, _) => Some(Name),
-        // After a stray `/`, the tokenizer goes back to before a name, so
-        // a space there starts nothing.
         (BeforeAttribute | AfterAttribute | BeforeValue, _) if space => Some(state),
-        (SelfClosing, _) if space => Some(BeforeAttribute),
-        (Unquoted | AfterQuoted, _) if space => Some(BeforeAttribute),
+        // After a stray `/`, the tokenizer goes back to before a name, so a
+        // space there starts nothing.
+        (Unquoted | AfterQuoted | SelfClosing, _) if space => Some(BeforeAttribute),
         (Attribute | AfterAttribute, b'=') => Some(BeforeValue),
         (Attribute, _) => Some(Attribute),
         (BeforeValue, b'"') => Some(DoubleQuoted),
@@ -764,6 +763,7 @@ impl TreeSink for Tree {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
@@ -814,7 +814,10 @@ mod tests {
     /// tag's other attributes from the count (found by review).
     #[test]
     fn a_space_after_a_stray_slash_starts_no_attribute() {
-        let names: String = (0..100).map(|i| format!(" a{i}")).collect();
+        let names = (0..100).fold(String::new(), |mut names, i| {
+            let _ = write!(names, " a{i}");
+            names
+        });
         // `="` and the 100 names: each compared with every one before it.
         let checks = attribute_checks(format!("<a / =\"{names}>").as_bytes());
         assert!(checks >= 101 * 100 / 2, "counted {checks}");
