@@ -3,7 +3,7 @@
 // browser (tests, screenshots, design work). Each is loaded only when used.
 import type { CoreApi, OpenFailure } from "./api";
 
-const FAILURES = new Set<string>(["newer", "locked", "damaged", "disk"]);
+const FAILURES = new Set<string>(["newer", "locked", "damaged", "disk", "unknown"]);
 
 function isFailure(value: string | null): value is OpenFailure {
   return value !== null && FAILURES.has(value);

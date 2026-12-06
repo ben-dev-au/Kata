@@ -23,7 +23,8 @@ export interface CollectionSummary {
   name: string;
 }
 
-export type OpenFailure = "newer" | "locked" | "damaged" | "disk";
+/** Why the library couldn't be opened or read; `unknown` for any other failure. */
+export type OpenFailure = "newer" | "locked" | "damaged" | "disk" | "unknown";
 
 /** Why a command couldn't answer, as the core says it. */
 export type CoreErrorDetail =

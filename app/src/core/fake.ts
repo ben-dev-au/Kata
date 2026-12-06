@@ -11,6 +11,8 @@ export interface FakeOptions {
   cards?: number;
   /** Fail every library command as opening would. */
   failure?: OpenFailure;
+  /** Open, but fail every library command as a damaged page would. */
+  broken?: boolean;
 }
 
 /** A small library for screenshots. */
@@ -33,11 +35,13 @@ export class FakeCore implements CoreApi {
   readonly #decks: DeckSummary[];
   readonly #collections: CollectionSummary[];
   readonly #failure: OpenFailure | undefined;
+  readonly #broken: boolean;
 
   constructor(options: FakeOptions = SCREENSHOT) {
     const decks = options.decks ?? 0;
     const cards = options.cards ?? 0;
     this.#failure = options.failure;
+    this.#broken = options.broken ?? false;
     this.#collections = COLLECTIONS.map((name, i) => ({ id: id(1, i), name }));
     this.#decks = Array.from({ length: decks }, (_, i) => {
       const total = Math.floor(cards / decks) + (i < cards % decks ? 1 : 0);
@@ -72,6 +76,9 @@ export class FakeCore implements CoreApi {
   #answer<T>(make: () => T): Promise<T> {
     if (this.#failure) {
       return Promise.reject(new CoreError({ kind: "openFailed", reason: this.#failure, folder: "/Users/someone/Library/Application Support/au.ben-dev.kata" }));
+    }
+    if (this.#broken) {
+      return Promise.reject(new CoreError({ kind: "failed", message: "database disk image is malformed" }));
     }
     return Promise.resolve(make());
   }

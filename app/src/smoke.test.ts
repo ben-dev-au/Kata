@@ -34,3 +34,12 @@ test.each([
   expect(core.painted).toBe(1);
   void unmount(app);
 });
+
+test("a library that opens but can't be read shows the error screen", async () => {
+  const core = new CountingCore({ ...SCREENSHOT, broken: true });
+  const target = document.createElement("div");
+  const app = mount(App, { target, props: { core } });
+  await vi.waitFor(() => expect(target.querySelector("[data-open-error=unknown]")).not.toBeNull());
+  await vi.waitFor(() => expect(core.painted).toBe(1));
+  void unmount(app);
+});

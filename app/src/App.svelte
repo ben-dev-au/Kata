@@ -37,11 +37,12 @@
         await loading.load();
         library = loading;
       } catch (error) {
-        if (error instanceof CoreError && error.detail.kind === "openFailed") {
-          failed = { reason: error.detail.reason, folder: error.detail.folder };
-        } else {
-          throw error;
-        }
+        // Every failure reaches a screen: one that opened but can't be read
+        // (a damaged page, say) as well as one that couldn't be opened.
+        failed =
+          error instanceof CoreError && error.detail.kind === "openFailed"
+            ? { reason: error.detail.reason, folder: error.detail.folder }
+            : { reason: "unknown", folder: "" };
       }
       await reportPainted(chosen);
     })();
