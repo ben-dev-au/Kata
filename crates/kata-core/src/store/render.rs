@@ -100,7 +100,7 @@ pub(crate) struct CardText<'a> {
 /// on for the front of a cloze card only, since prompts come from the front
 /// alone.
 pub(crate) fn render(renderer: &Renderer, card: &CardText<'_>) -> (CardHtml, Vec<FieldNote>) {
-    let fields = renderer.card();
+    let mut fields = renderer.card();
     let mut notes = Vec::new();
     let mut field = |which, text: &str, clozes| {
         let out = fields.render_field(text, clozes);

@@ -505,7 +505,7 @@ fn a_field_shown_as_plain_text_keeps_the_card_s_highlighting() {
     let r = Renderer::new();
     let spans = |html: String| html.matches("<span").count();
     let alone = spans(r.card().render(&code, false));
-    let card = r.card();
+    let mut card = r.card();
     assert!(!card.render(&heavy, false).contains("<span"), "not shown as plain text");
     assert_eq!(spans(card.render(&code, false)), alone);
 }
