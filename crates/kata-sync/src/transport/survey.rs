@@ -7,7 +7,9 @@ use std::io::ErrorKind;
 
 use kata_core::ids::DeviceId;
 
-use super::{DOWNLOAD_PATIENCE, FolderTransport, PATIENCE, Strikes, SyncReport, downloading, is_passing};
+use super::{
+    DOWNLOAD_PATIENCE, FolderTransport, PATIENCE, REREAD_ROUNDS, Strikes, SyncReport, downloading, is_passing,
+};
 use crate::folder::{Folder, Listed};
 use crate::format::{self, Cover, FormatError, MAX_FILE, Range, Wanted};
 
@@ -65,8 +67,9 @@ pub(super) enum CoverState {
     Read(Cover),
     /// Not this format's: a newer Kata wrote it. Its archive is passed over.
     Newer,
-    /// Cut short, damaged, or not the archive's.
-    Damaged,
+    /// Cut short, damaged, or not the archive's, with the rounds left
+    /// before it is read again.
+    Damaged(u32),
 }
 
 /// What fetching a file gave.
@@ -203,6 +206,14 @@ impl<F: Folder> FolderTransport<F> {
             // An archive counts only with its cover, which is written after it.
             let (Some(archive), Some(listed)) = pair else { continue };
             let path = format::cover_path(id);
+            // A damaged cover is read again now and then: a provider may
+            // repair it.
+            if let Some((_, CoverState::Damaged(left))) = self.memory.covers.get_mut(&path) {
+                *left -= 1;
+                if *left == 0 {
+                    self.memory.covers.remove(&path);
+                }
+            }
             // A cover never changes under its name, so one read stays read
             // once evicted, listed with no length.
             let state = match self.memory.covers.get(&path) {
@@ -223,7 +234,7 @@ impl<F: Folder> FolderTransport<F> {
                 }
                 Some(CoverState::Newer) => report.skipped += 1,
                 // Perhaps still arriving: waited on, then passed over.
-                Some(CoverState::Damaged) => {
+                Some(CoverState::Damaged(_)) => {
                     if round.strike(&self.memory.strikes, &path) < PATIENCE {
                         pending = true;
                         report.waiting += 1;
@@ -251,12 +262,12 @@ impl<F: Folder> FolderTransport<F> {
         let bytes = match self.fetch(path, listed) {
             Fetched::Bytes(bytes) => bytes,
             Fetched::Waiting | Fetched::Gone => return None,
-            Fetched::Unusable => return Some(CoverState::Damaged),
+            Fetched::Unusable => return Some(CoverState::Damaged(REREAD_ROUNDS)),
         };
         let state = match format::decode_cover(&bytes) {
             Ok(cover) if cover.id == id => CoverState::Read(cover),
             Err(FormatError::Newer(_)) => CoverState::Newer,
-            _ => CoverState::Damaged,
+            _ => CoverState::Damaged(REREAD_ROUNDS),
         };
         self.memory.covers.insert(path.to_owned(), (bytes.len() as u64, state.clone()));
         Some(state)
