@@ -88,6 +88,25 @@ test("keyboard_opens_each_place", async ({ page }) => {
   }
 });
 
+test("place shortcuts follow the key's position, whatever the layout", async ({ page }) => {
+  await page.goto("/");
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await page.keyboard.press("ControlOrMeta+3");
+  await expect(top(page)).toHaveAttribute("data-page", "stats");
+  // On an AZERTY keyboard the 1 key types "&" without Shift.
+  await page.evaluate(() =>
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "&", code: "Digit1", metaKey: true, ctrlKey: true, bubbles: true })),
+  );
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+});
+
+test("the page is the main landmark", async ({ page }) => {
+  await page.goto("/");
+  const main = page.getByRole("main");
+  await expect(main).toHaveCount(1);
+  await expect(main.locator("[data-page][data-top]")).toHaveCount(1);
+});
+
 test("keyboard_reaches_every_control", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("[data-deck]").first()).toBeVisible();

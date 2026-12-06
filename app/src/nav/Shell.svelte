@@ -120,7 +120,10 @@
       return;
     }
     const command = event.metaKey || event.ctrlKey;
-    const place = command && !event.altKey && !event.shiftKey ? PLACES[Number(event.key) - 1] : undefined;
+    // By the key's position, not what it types: the 1 key types "&" on
+    // AZERTY keyboards.
+    const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1];
+    const place = command && !event.altKey && !event.shiftKey && digit ? PLACES[Number(digit) - 1] : undefined;
     if (place) {
       event.preventDefault();
       router.go(place);
@@ -137,7 +140,7 @@
 <span class="rem" aria-hidden="true" bind:clientWidth={remPx}></span>
 <div class="app" class:wide={wide} data-shell inert={review.isOpen}>
   {#if wide}<Sidebar />{/if}
-  <div class="pages" data-pages bind:this={pages}>
+  <main class="pages" data-pages bind:this={pages}>
     {#each router.rendered as entry (entry.key)}
       {@const top = entry === router.current}
       {@const page = entry.page}
@@ -158,7 +161,7 @@
         {/if}
       </section>
     {/each}
-  </div>
+  </main>
   {#if !wide}<Tabs />{/if}
 </div>
 {#if review.isOpen}<ReviewStub />{/if}
