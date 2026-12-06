@@ -670,3 +670,13 @@ fn branches_found_by_review_grow_linearly() {
         assert!(!html.contains(SENTINELS), "shape {shape}: sentinel left");
     }
 }
+
+/// A link to a heading in the card follows the id prefix the sanitiser puts
+/// on ids, even with spaces around the address, which a browser ignores.
+#[test]
+fn padded_in_page_links_follow_the_id_prefix() {
+    for text in [r##"<a href="#answer">x</a>"##, r##"<a href=" #answer ">x</a>"##] {
+        let html = Renderer::new().render(text, false);
+        assert!(html.contains(r##"href="#kata-answer""##), "{text}: {html}");
+    }
+}
