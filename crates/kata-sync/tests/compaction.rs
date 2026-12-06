@@ -99,6 +99,16 @@ fn settle(sim: &Sim, devices: &mut [&mut Device]) {
     panic!("never settled");
 }
 
+/// A day on, a round each: the files the devices' standing pairs replace
+/// go.
+fn a_day_later(sim: &Sim, devices: &mut [&mut Device]) {
+    sim.clock().advance(DAY_MS);
+    for d in devices.iter_mut() {
+        d.round();
+    }
+    sim.step();
+}
+
 /// Whether a new device, syncing alone, gets every event `from` holds from
 /// the folder.
 fn folder_holds_all(sim: &Sim, from: &Device) {
@@ -122,6 +132,12 @@ fn many_segments_become_one_archive() {
     assert_eq!((segments(&sim), covers(&sim)), (COMPACT_SEGMENTS + 1, 0));
     let report = a.round();
     sim.step();
+    // The pair stands a day before the segments go.
+    assert_eq!(report.compacted, 0);
+    assert_eq!((segments(&sim), covers(&sim)), (COMPACT_SEGMENTS + 1, 1));
+    sim.clock().advance(DAY_MS);
+    let report = a.round();
+    sim.step();
     assert_eq!(report.compacted as usize, COMPACT_SEGMENTS + 1);
     assert_eq!((segments(&sim), covers(&sim)), (0, 1));
     let mut b = Device::new(&sim);
@@ -137,6 +153,7 @@ fn a_device_behind_catches_up_from_an_archive() {
     a.segments(&sim, COMPACT_SEGMENTS + 1);
     a.round();
     sim.step();
+    a_day_later(&sim, &mut [&mut a]);
     assert_eq!(segments(&sim), 0);
     settle(&sim, &mut [&mut a, &mut b]);
     holds_all(&b, &a);
@@ -174,6 +191,7 @@ fn archives_merge_when_many() {
     assert!(covers(&sim) > MERGE_ARCHIVES);
     let mut b = Device::new(&sim);
     settle(&sim, &mut [&mut b]);
+    a_day_later(&sim, &mut [&mut b]);
     assert_eq!((segments(&sim), covers(&sim)), (0, 1));
     let mut c = Device::new(&sim);
     settle(&sim, &mut [&mut a, &mut b, &mut c]);
@@ -256,7 +274,9 @@ fn a_compaction_interrupted_at_any_step_loses_nothing() {
         let mut b = Device::new(&sim);
         settle(&sim, &mut [&mut a, &mut b]);
         holds_all(&b, &a);
+        a_day_later(&sim, &mut [&mut a, &mut b]);
         assert!(segments(&sim) <= COMPACT_SEGMENTS, "stopped after {left}: {} segments", segments(&sim));
+        folder_holds_all(&sim, &a);
     }
 }
 
@@ -313,7 +333,9 @@ fn rough_folders_compacting_lose_nothing() {
         settle(&sim, &mut [&mut a, &mut b, &mut c]);
         holds_all(&c, &a);
         holds_all(&c, &b);
+        a_day_later(&sim, &mut [&mut a, &mut b, &mut c]);
         assert!(segments(&sim) <= COMPACT_SEGMENTS, "seed {seed}: {} segments", segments(&sim));
+        folder_holds_all(&sim, &a);
     }
 }
 
@@ -365,6 +387,7 @@ fn an_archive_that_won_t_read_back_removes_nothing() {
     // pair as it is.
     a.round();
     sim.step();
+    a_day_later(&sim, &mut [&mut a]);
     assert_eq!(segments(&sim), 0);
     assert!(sim.paths().contains(&format::archive_path(id)));
     folder_holds_all(&sim, &a);
@@ -414,6 +437,7 @@ fn merging_into_an_archive_already_there_keeps_it() {
     sim.step();
     a.round();
     sim.step();
+    a_day_later(&sim, &mut [&mut a]);
     assert_eq!(covers(&sim), 1);
     folder_holds_all(&sim, &a);
 }
@@ -479,6 +503,7 @@ fn a_compaction_found_cut_short_is_waited_on() {
         sim.step();
         a.round();
     }
+    a_day_later(&sim, &mut [&mut a]);
     assert_eq!((segments(&sim), covers(&sim)), (0, 1), "{:?}", sim.paths());
     folder_holds_all(&sim, &a);
 }
@@ -507,6 +532,7 @@ fn compaction_not_downloaded(never: bool) {
         b.round();
         sim.step();
     }
+    a_day_later(&sim, &mut [&mut b]);
     assert_eq!(segments(&sim), 0);
     // Asked for, the first archive is used rather than another written.
     assert_eq!(covers(&sim), if never { 2 } else { 1 });
@@ -689,11 +715,15 @@ fn merge_under_both_names() -> usize {
     // B alone, its changes not yet delivered anywhere.
     let mut first_merge = None;
     for round in 1..=40 {
+        // A day a round, so a merge's files go in the round after it.
+        sim.clock().advance(DAY_MS);
         if b.round().compacted > 0 && first_merge.is_none() {
             first_merge = Some(round);
         }
     }
     holds_all(&b, &a);
+    a.round();
+    sim.clock().advance(DAY_MS);
     a.round();
     sim.step();
     sim.unstick(&format::archive_path(x));
@@ -755,6 +785,7 @@ fn a_compaction_cover_found_cut_short_is_waited_on() {
         sim.step();
         a.round();
     }
+    a_day_later(&sim, &mut [&mut a]);
     assert!(!sim.paths().contains(&format::cover_path(format::second_id(id))), "written again");
     assert_eq!((segments(&sim), covers(&sim)), (0, 1), "{:?}", sim.paths());
 }
@@ -832,5 +863,46 @@ fn devices_compacting_at_once_from_different_views_lose_nothing() {
             holds_all(&c, &a);
             holds_all(&b, &a);
         }
+    }
+}
+
+/// The files a compaction replaces stay until its pair has stood a day,
+/// read back whole every round, so a provider that loses or damages the
+/// pair soon after costs nothing (decision 35). The day is kept across a
+/// restart, and a pair damaged before it ends removes nothing.
+#[test]
+fn compacted_files_go_only_once_the_pair_has_stood_a_day() {
+    for damaged in [false, true] {
+        let sim = Sim::new(61, Faults::NONE);
+        let mut a = Device::new(&sim);
+        a.segments(&sim, COMPACT_SEGMENTS + 1);
+        let (_, id) = whole(&a);
+        a.round();
+        sim.step();
+        assert!(sim.paths().contains(&format::archive_path(id)), "no pair written");
+        let before = segments(&sim);
+        assert!(before > COMPACT_SEGMENTS, "removed in the round it was written");
+        sim.clock().advance(DAY_MS - 10 * 60_000);
+        a.round();
+        sim.step();
+        assert_eq!(segments(&sim), before, "damaged {damaged}: removed before a day");
+        if damaged {
+            // As long as the pair's cover says, so only reading it whole
+            // shows it.
+            let path = format::archive_path(id);
+            let len = sim.device().read(&path, u64::MAX).unwrap().len();
+            sim.damage(&path, &vec![b'x'; len]);
+        }
+        // A new session keeps the day.
+        a.sync = FolderTransport::new(sim.device(), Box::new(sim.clock()));
+        sim.clock().advance(20 * 60_000);
+        a.round();
+        sim.step();
+        if damaged {
+            assert!(segments(&sim) > COMPACT_SEGMENTS, "a damaged pair's files were removed");
+        } else {
+            assert!(segments(&sim) < 3, "kept after a day: {}", segments(&sim));
+        }
+        folder_holds_all(&sim, &a);
     }
 }

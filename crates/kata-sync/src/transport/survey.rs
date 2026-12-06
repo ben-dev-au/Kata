@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 
 use kata_core::ids::DeviceId;
 
-use super::{FolderTransport, PATIENCE, Strikes, SyncReport, count_wait, is_passing};
+use super::{FolderTransport, PATIENCE, REREAD_ROUNDS, Strikes, SyncReport, count_wait, is_passing};
 use crate::folder::{Folder, Listed};
 use crate::format::{self, Cover, FormatError, MAX_FILE, Range, Wanted};
 
@@ -56,7 +56,13 @@ pub(super) struct Survey {
     pub(super) empty: Vec<String>,
     /// Providers' conflict copies of segments and archives listed beside
     /// their originals. They never count as holding events.
-    pub(super) copies: Vec<String>,
+    pub(super) copies: Vec<Copied>,
+}
+
+/// A provider's conflict copy and the original it copies, by path.
+pub(super) struct Copied {
+    pub(super) path: String,
+    pub(super) original: String,
 }
 
 /// What reading a cover gave.
@@ -65,8 +71,9 @@ pub(super) enum CoverState {
     Read(Cover),
     /// Not this format's: a newer Kata wrote it. Its archive is passed over.
     Newer,
-    /// Cut short, damaged, or not the archive's.
-    Damaged,
+    /// Cut short, damaged, or not the archive's, with the rounds left
+    /// before it is read again.
+    Damaged(u32),
 }
 
 /// What fetching a file gave.
@@ -114,7 +121,7 @@ impl<F: Folder> FolderTransport<F> {
         report: &mut SyncReport,
         whole: &mut bool,
         empty: &mut Vec<String>,
-        copies: &mut Vec<String>,
+        copies: &mut Vec<Copied>,
     ) -> Vec<Found> {
         let mut found = Vec::new();
         for dir in self.list("log", report, whole) {
@@ -132,18 +139,21 @@ impl<F: Folder> FolderTransport<F> {
                 continue;
             }
             let names: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
-            let is_copy = |name: &str| {
-                format::copied_from(name).is_some_and(|original| {
+            let original_of = |name: &str| {
+                format::copied_from(name).filter(|original| {
                     names.contains(original.as_str())
-                        && format::parse_segment_name(&dir.name, &original).is_some()
+                        && format::parse_segment_name(&dir.name, original).is_some()
                 })
             };
             for file in &files {
                 if let Some((range, len)) = format::parse_segment_name(&dir.name, &file.name) {
                     let path = format!("log/{}/{}", dir.name, file.name);
                     found.push(Found { path, listed: file.clone(), len, cover: None, ranges: vec![range] });
-                } else if is_copy(&file.name) {
-                    copies.push(format!("log/{}/{}", dir.name, file.name));
+                } else if let Some(original) = original_of(&file.name) {
+                    copies.push(Copied {
+                        path: format!("log/{}/{}", dir.name, file.name),
+                        original: format!("log/{}/{original}", dir.name),
+                    });
                 }
             }
         }
@@ -160,7 +170,7 @@ impl<F: Folder> FolderTransport<F> {
         report: &mut SyncReport,
         round: &mut Strikes,
         whole: &mut bool,
-        copies: &mut Vec<String>,
+        copies: &mut Vec<Copied>,
     ) -> (bool, HashSet<uuid::Uuid>, Vec<String>, HashSet<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
         // Ids under names that differ only in case, which hold a name on a
@@ -168,17 +178,19 @@ impl<F: Folder> FolderTransport<F> {
         let mut look_alikes = HashSet::new();
         let files = self.list("archive", report, whole);
         let names: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
-        let mut archive_copies = Vec::new();
         for file in &files {
-            let original = format::copied_from(&file.name);
-            if format::parse_archive_name(&file.name).is_none()
-                && original
-                    .is_some_and(|o| names.contains(o.as_str()) && format::parse_archive_name(&o).is_some())
-            {
-                archive_copies.push(format!("archive/{}", file.name));
+            if format::parse_archive_name(&file.name).is_some() {
+                continue;
+            }
+            let original = format::copied_from(&file.name)
+                .filter(|o| names.contains(o.as_str()) && format::parse_archive_name(o).is_some());
+            if let Some(original) = original {
+                copies.push(Copied {
+                    path: format!("archive/{}", file.name),
+                    original: format!("archive/{original}"),
+                });
             }
         }
-        copies.extend(archive_copies);
         for file in files {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
                 let entry = pairs.entry(id).or_default();
@@ -203,6 +215,14 @@ impl<F: Folder> FolderTransport<F> {
             // An archive counts only with its cover, which is written after it.
             let (Some(archive), Some(listed)) = pair else { continue };
             let path = format::cover_path(id);
+            // A damaged cover is read again now and then: a provider may
+            // repair it.
+            if let Some((_, CoverState::Damaged(left))) = self.memory.covers.get_mut(&path) {
+                *left -= 1;
+                if *left == 0 {
+                    self.memory.covers.remove(&path);
+                }
+            }
             // A cover never changes under its name, so one read stays read
             // once evicted, listed with no length.
             let state = match self.memory.covers.get(&path) {
@@ -223,7 +243,7 @@ impl<F: Folder> FolderTransport<F> {
                 }
                 Some(CoverState::Newer) => report.skipped += 1,
                 // Perhaps still arriving: waited on, then passed over.
-                Some(CoverState::Damaged) => {
+                Some(CoverState::Damaged(_)) => {
                     pending |= count_wait(round.strike(&self.memory.strikes, &path) < PATIENCE, report);
                 }
                 // Downloading: waited on, then passed over.
@@ -241,12 +261,12 @@ impl<F: Folder> FolderTransport<F> {
         let bytes = match self.fetch(path, listed) {
             Fetched::Bytes(bytes) => bytes,
             Fetched::Waiting | Fetched::Gone => return None,
-            Fetched::Unusable => return Some(CoverState::Damaged),
+            Fetched::Unusable => return Some(CoverState::Damaged(REREAD_ROUNDS)),
         };
         let state = match format::decode_cover(&bytes) {
             Ok(cover) if cover.id == id => CoverState::Read(cover),
             Err(FormatError::Newer(_)) => CoverState::Newer,
-            _ => CoverState::Damaged,
+            _ => CoverState::Damaged(REREAD_ROUNDS),
         };
         self.memory.covers.insert(path.to_owned(), (bytes.len() as u64, state.clone()));
         Some(state)

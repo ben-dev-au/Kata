@@ -41,6 +41,11 @@ const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 /// for a damaged `format.json` (then it is reported).
 const PATIENCE: u32 = 3;
 
+/// Rounds a whole file or cover judged unusable is passed over unread
+/// before it is read again: a provider may repair it under the same name
+/// and length, and no other device may be left to answer for it.
+const REREAD_ROUNDS: u32 = 20;
+
 /// Rounds in a row a needed file or a cover may stay undownloaded (or
 /// listed yet not found) before giving up on waiting. Big files take a
 /// while.
@@ -128,9 +133,16 @@ struct Memory {
     /// Files taken in, by path. A file never changes under its name, so
     /// none is read twice, even past a gap in the events.
     taken: HashSet<String>,
-    /// Whole files that wouldn't decode or apply, by path and length, so
-    /// they aren't read every round.
-    unusable: HashSet<(String, u64)>,
+    /// Whole files that wouldn't decode or apply, by path and length, with
+    /// the rounds left before reading each again, so they aren't read every
+    /// round.
+    unusable: HashMap<(String, u64), u32>,
+    /// Originals of conflict copies read and checked whole, by path, so
+    /// each is read once.
+    verified: HashSet<String>,
+    /// Compactions' pairs read back whole, by archive id: when this device
+    /// first did. Their files go once a pair has stood a day.
+    standing: HashMap<uuid::Uuid, i64>,
     /// Covers read, by path: the length read, and what it gave.
     covers: HashMap<String, (u64, CoverState)>,
     /// Other devices' requests answered, by path, with their answers'
@@ -190,7 +202,9 @@ impl Memory {
         };
         self.taken.retain(|path| listed(path));
         self.covers.retain(|path, _| listed(path));
-        self.unusable.retain(|(path, _)| listed(path));
+        self.unusable.retain(|(path, _), _| listed(path));
+        self.verified.retain(|path| listed(path));
+        self.standing.retain(|id, _| survey.listed.contains(id));
     }
 
     /// Memory as the library's counts for the folder at `place` leave it,
@@ -203,6 +217,8 @@ impl Memory {
         let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
         let (seen, seen_on, seen_fresh) =
             (key(place, SEEN, ""), key(place, SEEN_ON, ""), key(place, SEEN_FRESH, ""));
+        let seen_since = key(place, SEEN_SINCE, "");
+        let standing = key(place, STANDING, "");
         for (k, &count) in all {
             if let Some(path) = k.strip_prefix(&strike) {
                 memory.strikes.insert(path.to_owned(), count);
@@ -214,14 +230,19 @@ impl Memory {
                 memory.seen.restore(backup::Kept::On, day, count);
             } else if let Some(day) = k.strip_prefix(&seen_fresh) {
                 memory.seen.restore(backup::Kept::FreshOrder, day, count);
+            } else if *k == seen_since {
+                memory.seen.restore(backup::Kept::Since, "", count);
+            } else if let Some(id) = k.strip_prefix(&standing).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
+                memory.standing.insert(id, i64::from(count) * MINUTE_MS);
             }
             memory.saved.insert(k.clone(), count);
         }
         memory
     }
 
-    /// The counts worth keeping past this session: strikes, waits, and the
-    /// order backups appeared in.
+    /// The counts worth keeping past this session: strikes, waits, the
+    /// order backups appeared in, and the minute each standing pair was
+    /// first read back.
     fn counts(&self, place: &str) -> HashMap<String, u32> {
         let strikes = self.strikes.iter().map(|(path, &n)| (key(place, STRIKE, path), n));
         let waits = self.waits.iter().map(|(id, &n)| (key(place, WAIT, &id.to_string()), n));
@@ -230,10 +251,16 @@ impl Memory {
                 backup::Kept::Order => SEEN,
                 backup::Kept::On => SEEN_ON,
                 backup::Kept::FreshOrder => SEEN_FRESH,
+                backup::Kept::Since => SEEN_SINCE,
             };
             (key(place, kind, &day), n)
         });
-        strikes.chain(waits).chain(seen).collect()
+        // A clock before 1970 or past 10,000 counts as far ahead, so the
+        // day starts again when it is read.
+        let standing = self.standing.iter().map(|(id, &ms)| {
+            (key(place, STANDING, &id.to_string()), u32::try_from(ms / MINUTE_MS).unwrap_or(u32::MAX))
+        });
+        strikes.chain(waits).chain(seen).chain(standing).collect()
     }
 }
 
@@ -243,6 +270,11 @@ const WAIT: &str = "wait";
 const SEEN: &str = "seen";
 const SEEN_ON: &str = "seen-on";
 const SEEN_FRESH: &str = "seen-fresh";
+const SEEN_SINCE: &str = "seen-since";
+const STANDING: &str = "standing";
+
+/// A standing pair's time is kept to the minute.
+const MINUTE_MS: i64 = 60_000;
 
 /// The library's key for a count of `kind` about `what` in the folder at
 /// `place`. The place comes first, so one folder's counts never match
@@ -431,8 +463,15 @@ impl<F: Folder> FolderTransport<F> {
         let seen = (file.path.clone(), file.len);
         // Shorter than promised (still arriving, or damaged), or known bad.
         // One not downloaded is listed with no length, so it is asked for.
-        if (file.listed.ready && file.listed.len != file.len) || self.memory.unusable.contains(&seen) {
+        if file.listed.ready && file.listed.len != file.len {
             return Ok(Taken::Unusable);
+        }
+        if let Some(left) = self.memory.unusable.get_mut(&seen) {
+            *left -= 1;
+            if *left > 0 {
+                return Ok(Taken::Unusable);
+            }
+            self.memory.unusable.remove(&seen);
         }
         let bytes = match self.fetch(&file.path, &file.listed) {
             Fetched::Bytes(bytes) => bytes,
@@ -453,8 +492,9 @@ impl<F: Folder> FolderTransport<F> {
             return Ok(Taken::Applied);
         }
         if bytes.len() as u64 == file.len {
-            // Whole, yet unusable: reading it again won't help.
-            self.memory.unusable.insert(seen);
+            // Whole, yet unusable: reading it again won't help until the
+            // provider repairs it, if it ever does.
+            self.memory.unusable.insert(seen, REREAD_ROUNDS);
         }
         Ok(Taken::Unusable)
     }
@@ -566,6 +606,11 @@ impl<F: Folder> Transport for FolderTransport<F> {
                     report.backed_up = done.wrote && !done.partial;
                     report.partial_backup = done.wrote && done.partial;
                     report.clock_doubt = done.clock_doubt;
+                    match done.unread {
+                        Some(backup::Unread::Arriving) => report.waiting += 1,
+                        Some(backup::Unread::Damaged) => report.skipped += 1,
+                        None => {}
+                    }
                 }
                 Err(SyncError::Folder(e)) if is_passing(&e) => report.waiting += 1,
                 Err(_) => report.skipped += 1,
@@ -842,7 +887,8 @@ mod tests {
     use kata_core::store::Library;
     use kata_core::version_vector::VersionVector;
 
-    use super::{FolderTransport, Transport};
+    use super::{FolderTransport, MINUTE_MS, Memory, Transport};
+    use crate::backup;
     use crate::folder::LocalFolder;
     use crate::format::{self, Range};
 
@@ -856,6 +902,24 @@ mod tests {
             extra: String::new(),
             tags: vec![],
         }
+    }
+
+    /// What a session keeps in the library comes back whole in the next:
+    /// strikes, waits, the order backups appeared in and when this device
+    /// first listed one, and when each standing pair was first read back.
+    #[test]
+    fn counts_come_back_whole() {
+        let mut memory = Memory::default();
+        memory.strikes.insert("log/a/1-1-10.jsonl".into(), 2);
+        memory.waits.insert(uuid::Uuid::from_u128(7), 3);
+        memory.standing.insert(uuid::Uuid::from_u128(9), 29_413_334 * MINUTE_MS);
+        memory.seen.restore(backup::Kept::Order, "20000", 4);
+        memory.seen.restore(backup::Kept::On, "20000", 19_999);
+        memory.seen.restore(backup::Kept::FreshOrder, "20001", 5);
+        memory.seen.restore(backup::Kept::Since, "", 29_413_000);
+        let counts = memory.counts("place");
+        assert_eq!(counts.len(), 7);
+        assert_eq!(Memory::from_counts(&counts, "place").counts("place"), counts);
     }
 
     /// Files gone from the folder are forgotten after a whole survey, so a
@@ -910,7 +974,7 @@ mod tests {
         let memory = &sync_b.memory;
         let stale: Vec<&str> = (memory.taken.iter().map(String::as_str))
             .chain(memory.covers.keys().map(String::as_str))
-            .chain(memory.unusable.iter().map(|(path, _)| path.as_str()))
+            .chain(memory.unusable.keys().map(|(path, _)| path.as_str()))
             .filter(|path| !there(path))
             .collect();
         assert!(stale.is_empty(), "{stale:?}");

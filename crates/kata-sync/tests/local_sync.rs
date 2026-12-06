@@ -347,9 +347,11 @@ fn a_picked_folder_gone_is_never_made_again() {
 }
 
 /// A provider's conflict copy of one of Kata's files, listed beside its
-/// original, is removed: copies never count as holding events, so nothing
-/// is lost, and kept they would pile up (found by review). A copy whose
-/// original isn't there, or a file that only looks like one, is left.
+/// original, is removed once the original checks whole: copies never count
+/// as holding events, so nothing is lost, and kept they would pile up
+/// (found by review). A copy whose original isn't there or can't be
+/// checked (an archive with no cover), or a file that only looks like one,
+/// is left (decision 34).
 #[test]
 fn conflict_copies_beside_their_originals_are_removed() {
     let dir = tempfile::tempdir().unwrap();
@@ -374,8 +376,8 @@ fn conflict_copies_beside_their_originals_are_removed() {
     for name in &keep {
         fs::write(root.join(&log).join(name), b"x").unwrap();
     }
-    // An archive alone (watched a day before removal), its copy, and a copy
-    // of a cover that isn't listed.
+    // An archive alone (watched a day before removal, and with no cover to
+    // check it by), its copy, and a copy of a cover that isn't listed.
     let id = "0b9d2f0e-6a43-4c5e-9d55-2f6c1c3c7a10";
     fs::create_dir_all(root.join("archive")).unwrap();
     for name in [format!("{id}.jsonl"), format!("{id} 2.jsonl"), format!("{id}.cover 2.json")] {
@@ -385,7 +387,7 @@ fn conflict_copies_beside_their_originals_are_removed() {
     sync.sync(&mut lib).unwrap();
     let mut archive = files(&root, "archive");
     archive.sort();
-    assert_eq!(archive, [format!("{id}.cover 2.json"), format!("{id}.jsonl")]);
+    assert_eq!(archive, [format!("{id} 2.jsonl"), format!("{id}.cover 2.json"), format!("{id}.jsonl")]);
     let mut left = files(&root, &log);
     left.sort();
     let mut expected: Vec<String> = keep.to_vec();

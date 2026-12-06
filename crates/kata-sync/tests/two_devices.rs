@@ -2268,3 +2268,90 @@ fn a_file_given_up_on_counts_as_skipped() {
         }
     }
 }
+
+/// A file judged unusable is read again every 20 rounds, so one the
+/// provider repairs under the same name and length is taken in this
+/// session, with no other device left to answer (decision 33).
+#[test]
+fn a_repaired_file_is_taken_in_the_same_session() {
+    let sim = Sim::new(96, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    let bytes = a.sync.folder().read(&segment, u64::MAX).unwrap();
+    sim.damage(&segment, &vec![b'x'; bytes.len()]);
+    sim.step();
+    let mut b = Device::new(&sim);
+    for _ in 0..5 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(b.count(), 0, "a damaged file was taken in");
+    sim.damage(&segment, &bytes);
+    for _ in 0..25 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(b.count(), a.count(), "the repaired file was never read again");
+}
+
+/// A cover judged damaged is read again every 20 rounds, so its archive
+/// is taken in once the provider repairs it (decision 33).
+#[test]
+fn a_repaired_cover_is_read_in_the_same_session() {
+    let sim = Sim::new(97, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let range = Range { writer: a.lib.device(), first: 1, last: events.len() as u64 };
+    let id = uuid::Uuid::new_v4();
+    let (archive, cover) = format::encode_archive(id, vec![range], &events);
+    let cover = format::encode_cover(&cover);
+    sim.put(&format::archive_path(id), &archive);
+    sim.put(&format::cover_path(id), &vec![b'x'; cover.len()]);
+    sim.step();
+    let mut b = Device::new(&sim);
+    for _ in 0..5 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(b.count(), 0, "an archive with a damaged cover was taken in");
+    sim.damage(&format::cover_path(id), &cover);
+    for _ in 0..25 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(b.count(), events.len(), "the repaired cover was never read again");
+}
+
+/// A conflict copy is removed only once its original checks whole: a good
+/// copy beside a damaged original stays, so its events are never lost with
+/// it when no device is left to answer (decision 34).
+#[test]
+fn a_copy_of_a_damaged_original_is_kept() {
+    let sim = Sim::new(98, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    let bytes = a.sync.folder().read(&segment, u64::MAX).unwrap();
+    let copy = conflict_name(&segment);
+    sim.put(&copy, &bytes);
+    sim.damage(&segment, &vec![b'x'; bytes.len()]);
+    sim.step();
+    let mut b = Device::new(&sim);
+    for _ in 0..30 {
+        b.round();
+        sim.step();
+    }
+    assert!(sim.paths().contains(&copy), "the only good copy was removed");
+    // Once the original is put right, the copy goes.
+    sim.damage(&segment, &bytes);
+    for _ in 0..25 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(b.count(), a.count());
+    assert!(!sim.paths().contains(&copy), "a copy of a whole original was kept");
+}

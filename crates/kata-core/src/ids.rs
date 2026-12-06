@@ -14,6 +14,60 @@ use uuid::Uuid;
 #[error("not an id: {0:?}")]
 pub struct ParseIdError(String);
 
+/// A random id.
+fn fresh_v4() -> Uuid {
+    #[cfg(feature = "testing")]
+    if let Some((_, bytes)) = seeded::next() {
+        return uuid::Builder::from_random_bytes(bytes).into_uuid();
+    }
+    Uuid::new_v4()
+}
+
+/// A time-ordered id: later ones sort after earlier ones.
+fn fresh_v7() -> Uuid {
+    #[cfg(feature = "testing")]
+    if let Some((n, bytes)) = seeded::next() {
+        let mut tail = [0; 10];
+        tail.copy_from_slice(&bytes[6..]);
+        return uuid::Builder::from_unix_timestamp_millis(n, &tail).into_uuid();
+    }
+    Uuid::now_v7()
+}
+
+/// Ids drawn from a seed, for tests that must replay exactly: a saved
+/// random case then makes the same files and draws the same faults.
+#[cfg(feature = "testing")]
+mod seeded {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SEED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    }
+
+    /// Make every new id on this thread come from `seed`, in order. For
+    /// tests only: real ids must never repeat across devices.
+    pub fn seed_ids(seed: u64) {
+        SEED.set(Some((seed, 0)));
+    }
+
+    /// The next count and its bytes, if this thread is seeded. The count
+    /// goes first, low byte first: an id's version and variant bits (bytes
+    /// 6 and 8) then fall on bytes no test's count reaches, so no two ids
+    /// are alike.
+    pub(super) fn next() -> Option<(u64, [u8; 16])> {
+        let (seed, n) = SEED.get()?;
+        let n = n + 1;
+        SEED.set(Some((seed, n)));
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&n.to_le_bytes());
+        bytes[8..].copy_from_slice(&seed.to_le_bytes());
+        Some((n, bytes))
+    }
+}
+
+#[cfg(feature = "testing")]
+pub use seeded::seed_ids;
+
 macro_rules! uuid_id {
     ($(#[$doc:meta])* $name:ident, $make:ident, $ctor:ident) => {
         $(#[$doc])*
@@ -28,7 +82,7 @@ macro_rules! uuid_id {
         impl $name {
             #[must_use]
             pub fn $make() -> Self {
-                Self(Uuid::$ctor())
+                Self($ctor())
             }
 
             #[must_use]
@@ -74,25 +128,25 @@ uuid_id!(
     /// One installation of Kata. Random, so two devices never collide.
     DeviceId,
     random,
-    new_v4
+    fresh_v4
 );
 uuid_id!(
     /// A group of decks. Time-ordered, so sorting by id follows creation order.
     CollectionId,
     new,
-    now_v7
+    fresh_v7
 );
 uuid_id!(
     /// A deck. Time-ordered, so sorting by id follows creation order.
     DeckId,
     new,
-    now_v7
+    fresh_v7
 );
 uuid_id!(
     /// A card the user writes. Time-ordered, so sorting by id follows creation order.
     CardId,
     new,
-    now_v7
+    fresh_v7
 );
 
 /// Which part of a card a prompt asks about. One card can produce several prompts:
@@ -237,5 +291,31 @@ mod tests {
     #[test]
     fn device_ids_are_random() {
         assert_ne!(DeviceId::random(), DeviceId::random());
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod seeded_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    /// Seeded ids never repeat, and time-ordered ones still sort in the
+    /// order they were made (found while seeding: the variant bits made
+    /// every 64th id a repeat).
+    #[test]
+    fn seeded_ids_are_unique_and_ordered() {
+        seed_ids(7);
+        let mut seen = HashSet::new();
+        let mut last = CardId::new();
+        for _ in 0..100_000 {
+            assert!(seen.insert(DeviceId::random().as_uuid()));
+            let card = CardId::new();
+            assert!(seen.insert(card.as_uuid()));
+            assert!(card > last);
+            last = card;
+        }
+        seed_ids(7);
+        assert_eq!(DeviceId::random().as_uuid().as_bytes()[0], 1, "a seed starts its count again");
     }
 }

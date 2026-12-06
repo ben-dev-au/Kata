@@ -131,8 +131,12 @@ fn a_planted_file_is_never_held_whole() {
     b.create_deck("Own", None).unwrap();
     let mut sync = FolderTransport::new(LocalFolder::new(root.clone()), Box::new(clock.clone()))
         .with_thresholds(Thresholds { segments: 0, small_archives: usize::MAX });
+    // The pair stands a day, read back whole every round, before the
+    // files it replaces go: that round is measured too.
     let compacted = peak_of(|| {
         sync.sync(&mut b).unwrap();
+        sync.sync(&mut b).unwrap();
+        clock.advance(24 * 60 * 60 * 1000);
         sync.sync(&mut b).unwrap();
     });
     // Restoring an export that holds them, as a backup in the folder would.
