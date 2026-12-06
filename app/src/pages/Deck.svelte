@@ -3,7 +3,7 @@
 <script lang="ts">
   import type { BrowseRow } from "../core/api";
   import CardList from "../list/CardList.svelte";
-  import { PAGE_ROWS, type Fetch } from "../list/pages";
+  import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
@@ -25,7 +25,7 @@
   const deck = $derived(library.deck(id));
   const collection = $derived(deck?.collection ? (library.collection(deck.collection)?.name ?? "No collection") : "No collection");
   const n = (count: number) => count.toLocaleString("en-AU");
-  const fetch: Fetch = (after) => library.core.browse({ text: "", state: null, deck: id }, after, PAGE_ROWS);
+  const source = listOf(library.core, { text: "", state: null, deck: id });
 
   const resting = $derived.by(() => {
     if (!deck || deck.total === 0) {
@@ -126,7 +126,7 @@
       <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
       {#if deck.total > 0}
         <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
-        <CardList {fetch} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} />
+        <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} />
       {:else}
         <p class="empty">This deck is empty. Cards you add will show here.</p>
       {/if}

@@ -21,7 +21,7 @@ Inside `store/`:
 | `apply.rs` | Applying one event to the tables. The only code that changes them. |
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
 | `state.rs` | Where each card stands: new, learning, mastered or due (see "Card state"). |
-| `search.rs` | `browse`: every card's text searched, filtered by state and deck, a page at a time (see "Search"). |
+| `search.rs` | `browse` and `browse_at`: every card's text searched, filtered by state and deck, a page at a time (see "Search"). |
 | `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
 | `sync_counts.rs` | Counts sync keeps between sessions. |
@@ -96,7 +96,9 @@ A card is in one of four states, as lists show it:
 - **What it takes:** text (every word must match, case and accents ignored), an optional state and an optional deck. Empty text matches everything.
 - **The index:** an FTS5 table, `card_text`, with the `trigram` tokenizer (decision 42). It holds the front, back and extra of live cards only, kept by triggers on `cards`. A rebuild fills it again.
 - **Typed text is never syntax.** Each word of three characters or more goes to the index as a quoted phrase, so `AND`, `*`, `NEAR(` or a stray quote are only text. Shorter words are looked for with `LIKE`, with its wildcards escaped.
+- **Long searches:** only the four longest distinct words go to the index (each costs about 2 ms a page on 35,000 cards); the rest are checked with `LIKE` on the cards it lets through. `LIKE` ignores case in ASCII letters only and does not ignore accents, so a short word, or a word past the fourth longest, must match accents as typed.
 - **Paging:** a page ends with `next`, the position to read on from. Only the first page counts the matches (`total`); later pages skip the count, so scrolling stays quick.
+- **A page by row number:** `Library::browse_at(query, index, limit)` reads the page starting at row `index`, with the count. It skips the rows before by their keys only, so it costs about as much as counting them (within 21 ms on 35,000 cards). Lists use it for a jump, and after the library changes, when an old `next` may no longer start the page it did.
 - **Limits:** a page holds 1 to 500 rows, and search text is at most 200 characters. Anything else is `InvalidInput`; a bad position is `BadCursor`.
 
 ## Performance
@@ -164,7 +166,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `app_info` | The app's and the library's versions. |
 | `decks` | Every deck with its counts, for a day that starts at `dayStart`. The day must be within 36 hours of now. |
 | `collections` | Every collection. |
-| `browse` | A page of cards (see "Search"). |
+| `browse`, `browse_at` | A page of cards, after a position or at a row number (see "Search"). |
 | `card` | One card's HTML, state and deck, or nothing if it is gone. |
 | `create_deck`, `create_collection` | Make one, with a checked name. |
 | `rename_deck`, `move_deck` | Change a deck's name or collection. |
@@ -172,7 +174,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 
 Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search or day) or `failed` (anything else, such as a deck that no longer exists).
 
-**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again; `home/` the date stamp, ready bar and deck stacks; `list/` long card lists, drawn only near the screen and fetched a page ahead, holding at most ten pages; `names/` the dialog that names a deck or collection. The library is read again when the window comes back and at midnight, so counts and deleted decks stay current.
+**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again; `home/` the date stamp, ready bar and deck stacks; `list/` long card lists, drawn only near the screen and fetched a page ahead, holding at most ten pages (a page whose start isn't known, after a jump or a change, is read by its row number); `names/` the dialog that names a deck or collection. The library is read again when the window comes back and at midnight, so counts and deleted decks stay current.
 
 **Security model.** The webview is treated as untrusted, since cards come from other people:
 

@@ -82,6 +82,17 @@ async fn browse(
 }
 
 #[tauri::command]
+async fn browse_at(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    query: BrowseInput,
+    index: u32,
+    limit: u32,
+) -> Result<BrowsePage, CommandError> {
+    on_library(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
+}
+
+#[tauri::command]
 async fn card(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
@@ -180,6 +191,7 @@ pub fn run() {
             decks,
             collections,
             browse,
+            browse_at,
             card,
             create_deck,
             create_collection,

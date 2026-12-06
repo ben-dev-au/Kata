@@ -17,28 +17,36 @@ class Source {
     this.ids = Array.from({ length: count }, (_, i) => `r${String(i * 10).padStart(7, "0")}`);
   }
 
-  fetch = async (after: string | null): Promise<BrowsePage> => {
+  /** Row numbers asked for with `at`. */
+  jumps: number[] = [];
+
+  after = (after: string | null): Promise<BrowsePage> => {
     this.calls.push(after);
+    const start = after === null ? 0 : this.ids.findIndex((id) => id > after);
+    return this.#answer(start < 0 ? this.ids.length : start, after === null);
+  };
+
+  at = (index: number): Promise<BrowsePage> => {
+    this.jumps.push(index);
+    return this.#answer(index, true);
+  };
+
+  async #answer(start: number, counted: boolean): Promise<BrowsePage> {
     // Answer from the rows as they are when asked, however late the answer comes.
-    const answer = this.#page(after);
+    const slice = this.ids.slice(start, start + ROWS + 1);
+    const rows: BrowseRow[] = slice.slice(0, ROWS).map((id) => ({ id, deck: "d", kind: "basic", front: id, state: "new" }));
+    const answer = { total: counted ? this.ids.length : null, rows, next: slice.length > ROWS ? (rows.at(-1)?.id ?? null) : null };
     if (this.holding) {
       await new Promise<void>((resolve) => this.held.push(resolve));
     }
     return answer;
-  };
-
-  #page(after: string | null): BrowsePage {
-    const start = after === null ? 0 : this.ids.findIndex((id) => id > after);
-    const slice = start < 0 ? [] : this.ids.slice(start, start + ROWS + 1);
-    const rows: BrowseRow[] = slice.slice(0, ROWS).map((id) => ({ id, deck: "d", kind: "basic", front: id, state: "new" }));
-    return { total: after === null ? this.ids.length : null, rows, next: slice.length > ROWS ? (rows.at(-1)?.id ?? null) : null };
   }
 }
 
 test("pages_are_fetched_ahead_and_dropped_behind", async () => {
   const source = new Source(3_500);
   let changes = 0;
-  const cache = new PageCache(source.fetch, () => (changes += 1), { pageRows: ROWS, keep: 10 });
+  const cache = new PageCache(source, () => (changes += 1), { pageRows: ROWS, keep: 10 });
   expect(cache.total).toBeNull();
   await cache.view(0, 20);
   expect(cache.total).toBe(3_500);
@@ -48,13 +56,24 @@ test("pages_are_fetched_ahead_and_dropped_behind", async () => {
   expect(cache.row(250)).toBeUndefined();
   expect(changes).toBeGreaterThan(0);
 
-  // Far down: every row on screen is there, and at most 10 pages are held.
+  // Far down at once: read by row number, not by walking the pages between.
+  source.calls = [];
   await cache.view(3_020, 3_040);
   for (let i = 3_020; i <= 3_040; i += 1) {
     expect(cache.row(i)?.id).toBe(source.ids[i]);
   }
+  expect(source.jumps).toEqual([3_000]);
+  expect(source.calls).toHaveLength(1);
+
+  // Scrolling on reads each page from the one before, and keeps 10 at most.
+  source.jumps = [];
+  for (let first = 0; first <= 1_500; first += 50) {
+    await cache.view(first, first + 20);
+  }
+  expect(source.jumps).toEqual([]);
   expect(cache.held).toBeLessThanOrEqual(10);
   expect(cache.row(0)).toBeUndefined();
+  expect(cache.row(1_500)?.id).toBe(source.ids[1_500]);
 
   // The last page, short, and nothing past it.
   await cache.view(3_480, 3_499);
@@ -70,16 +89,16 @@ test("pages_are_fetched_ahead_and_dropped_behind", async () => {
 
 test("a_change_refetches_without_losing_the_place", async () => {
   const source = new Source(3_500);
-  const cache = new PageCache(source.fetch, () => undefined, { pageRows: ROWS, keep: 10 });
+  const cache = new PageCache(source, () => undefined, { pageRows: ROWS, keep: 10 });
   await cache.view(1_000, 1_020);
-  const before = cache.row(1_000)?.id;
 
-  // A row added near the top and one removed on screen.
+  // A row added near the top and one removed on screen: the screen stays at
+  // row 1,000, which now holds the card one place up.
   source.ids.splice(1, 0, "r0000005");
   const gone = source.ids.splice(1_010, 1)[0];
   await cache.refresh(1_000);
   expect(cache.total).toBe(3_500);
-  expect(cache.row(1_000)?.id).toBe(before);
+  expect(cache.row(1_000)?.id).toBe(source.ids[1_000]);
   const shown = Array.from({ length: 100 }, (_, i) => cache.row(1_000 + i)?.id);
   expect(shown).not.toContain(gone);
   expect(shown.every((id) => id !== undefined)).toBe(true);
@@ -99,5 +118,43 @@ test("a_change_refetches_without_losing_the_place", async () => {
   // No row past the 500 left, from any page asked for before the change.
   for (let i = 500; i < 3_500; i += 50) {
     expect(cache.row(i)).toBeUndefined();
+  }
+});
+
+/** Every row from the top to the end, as the list would draw it, a screen at a time. */
+async function walk(cache: PageCache, from: number, to: number): Promise<(string | undefined)[]> {
+  const seen: (string | undefined)[] = [];
+  const step = from <= to ? 20 : -20;
+  for (let i = from; step > 0 ? i < to : i > to; i += step) {
+    const first = step > 0 ? i : Math.max(0, i + step);
+    await cache.view(first, first + 19);
+    for (let k = first; k < first + 20 && k < (cache.total ?? 0); k += 1) {
+      seen[k] = cache.row(k)?.id;
+    }
+  }
+  return seen;
+}
+
+test("after_a_change_every_row_shows_once", async () => {
+  for (const change of ["added", "removed"] as const) {
+    const source = new Source(3_500);
+    const cache = new PageCache(source, () => undefined, { pageRows: ROWS, keep: 10 });
+    // Scrolled down to row 1,000, so where each page starts is known.
+    await walk(cache, 0, 1_020);
+    if (change === "added") {
+      source.ids.splice(150, 0, "r0001505", "r0001506");
+    } else {
+      source.ids.splice(150, 3);
+    }
+    await cache.refresh(1_000);
+    expect(cache.total, change).toBe(source.ids.length);
+    // Up from the place, then down past it to the end.
+    const up = await walk(cache, 1_000, 0);
+    const down = await walk(cache, 1_000, source.ids.length);
+    const seen = up.map((id, i) => id ?? down[i]);
+    for (let i = 1_000; i < source.ids.length; i += 1) {
+      seen[i] = down[i];
+    }
+    expect(seen, change).toEqual(source.ids);
   }
 });

@@ -533,3 +533,105 @@ fn a_decks_due_cards_are_those_the_due_filter_lists() {
     let filtered = BrowseQuery { text: String::new(), state: Some(CardState::Due), deck: Some(deck) };
     assert_eq!(lib.browse(&filtered, None, MAX_PAGE).unwrap().total, Some(4));
 }
+
+#[test]
+fn a_page_at_a_row_number_is_the_page_a_walk_reaches() {
+    let (mut lib, clock) = library();
+    let names = ["beta", "Alpha", "alpha", "Gamma", "delta"];
+    let decks: Vec<DeckId> = names.iter().map(|n| lib.create_deck(n, None).unwrap()).collect();
+    for (i, deck) in decks.iter().enumerate() {
+        let notes = (0..230)
+            .map(|n| note(&format!("card {i} {n}"), if n % 4 == 0 { "four" } else { "" }, ""))
+            .collect();
+        let ids = lib.add_cards(*deck, notes).unwrap();
+        for id in ids.iter().step_by(9) {
+            lib.review(PromptRef { card: *id, key: PromptKey::Front }, Grade::Again, StudyMode::Flip, 2_000)
+                .unwrap();
+        }
+    }
+    clock.set(T0 + 86_400_000);
+    let queries = [
+        BrowseQuery { text: String::new(), state: None, deck: None },
+        text("four"),
+        BrowseQuery { text: String::new(), state: Some(CardState::Due), deck: None },
+        BrowseQuery { text: String::new(), state: None, deck: Some(decks[2]) },
+    ];
+    for query in &queries {
+        let every = all(&lib, query, 37);
+        let count = u32::try_from(every.len()).unwrap();
+        assert!(count > 37, "{query:?}");
+        for at in [0, 1, 36, 37, 100, count - 1, count, count + 50] {
+            let page = lib.browse_at(query, at, 37).unwrap();
+            assert_eq!(page.total, Some(count), "{query:?} at {at}");
+            let want: Vec<CardId> = every.iter().skip(at as usize).take(37).copied().collect();
+            assert_eq!(page.rows.iter().map(|r| r.id).collect::<Vec<_>>(), want, "{query:?} at {at}");
+            // The page's `next` carries on where a walk would.
+            match &page.next {
+                Some(next) => {
+                    let after = lib.browse(query, Some(next), 37).unwrap();
+                    let then: Vec<CardId> = every.iter().skip(at as usize + 37).take(37).copied().collect();
+                    assert_eq!(after.rows.iter().map(|r| r.id).collect::<Vec<_>>(), then);
+                }
+                None => assert!(at as usize + 37 >= every.len(), "{query:?} at {at}"),
+            }
+        }
+    }
+    assert!(matches!(lib.browse_at(&queries[0], 0, 0), Err(CoreError::InvalidInput(_))));
+}
+
+#[test]
+fn a_pasted_paragraph_finds_the_cards_holding_every_word() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let words = [
+        "the",
+        "cardiac",
+        "cycle",
+        "has",
+        "two",
+        "phases",
+        "systole",
+        "and",
+        "diastole",
+        "during",
+        "which",
+        "ventricles",
+        "contract",
+        "relax",
+        "in",
+        "turn",
+        "pressure",
+        "volume",
+    ];
+    // Each card leaves out one word, but for the last, which holds them all;
+    // some cards hold the words in another order, or in other case.
+    let mut fields: Vec<[String; 3]> = (0..words.len())
+        .map(|skip| {
+            let text: Vec<&str> =
+                words.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, w)| *w).collect();
+            [text[..6].join(" "), text[6..].join(" ").to_uppercase(), String::new()]
+        })
+        .collect();
+    fields.push([words.join(" "), String::new(), String::new()]);
+    fields.push([words.iter().rev().copied().collect::<Vec<_>>().join(" "), String::new(), "x".into()]);
+    let ids = lib.add_cards(deck, fields.iter().map(|[f, b, e]| note(f, b, e)).collect()).unwrap();
+    let cards: Vec<_> = ids.iter().copied().zip(fields).collect();
+    let paragraph = words.join(" ");
+    let hits = found(&lib, &paragraph);
+    assert_eq!(hits, oracle(&cards, &paragraph));
+    // Both cards with every word; not the one without "cardiac", nor the
+    // one without "volume" (no other word holds either).
+    assert!(hits.contains(&ids[18]) && hits.contains(&ids[19]));
+    assert!(!hits.contains(&ids[1]) && !hits.contains(&ids[17]));
+    // Every word counts, even the shortest and the last.
+    for skip in [0, 14, 17] {
+        let fewer: Vec<&str> =
+            words.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, w)| *w).collect();
+        assert_eq!(
+            found(&lib, &fewer.join(" ")),
+            oracle(&cards, &fewer.join(" ")),
+            "without {}",
+            words[skip]
+        );
+    }
+}

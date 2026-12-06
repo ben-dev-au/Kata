@@ -44,6 +44,10 @@ export class TauriCore implements CoreApi {
     return call("browse", { query, after, limit });
   }
 
+  browseAt(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage> {
+    return call("browse_at", { query, index, limit });
+  }
+
   card(id: string): Promise<CardView | null> {
     return call("card", { id });
   }

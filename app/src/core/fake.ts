@@ -319,58 +319,73 @@ export class FakeCore implements CoreApi {
   }
 
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
+    return this.#answer(() => this.#page(query, after, 0, limit));
+  }
+
+  browseAt(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage> {
     return this.#answer(() => {
-      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) {
-        throw badInput(`a page holds 1 to ${String(MAX_PAGE)} rows`);
+      if (!Number.isInteger(index) || index < 0 || index > 0xffff_ffff) {
+        throw badInput("a row number is a whole number from 0");
       }
-      if ([...query.text].length > MAX_SEARCH_CHARS) {
-        throw badInput("the search text is too long");
+      return this.#page(query, null, index, limit);
+    });
+  }
+
+  /** Rows after `after` (or from the top), skipping `skip` of them first. */
+  #page(query: BrowseQuery, after: string | null, skip: number, limit: number): BrowsePage {
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) {
+      throw badInput(`a page holds 1 to ${String(MAX_PAGE)} rows`);
+    }
+    if ([...query.text].length > MAX_SEARCH_CHARS) {
+      throw badInput("the search text is too long");
+    }
+    const deck = query.deck === null ? null : parsedId(query.deck);
+    const cursor = after === null ? null : decodeCursor(after);
+    if (after !== null && cursor === null) {
+      throw badInput("that list position is not one a page gave");
+    }
+    const words = fold(query.text)
+      .split(/\s+/)
+      .filter((w) => w !== "");
+    const matches = (card: FakeCard): boolean =>
+      (query.state === null || this.#state(card) === query.state) && words.every((w) => card.folded.includes(w));
+    const rows: BrowseRow[] = [];
+    let total = 0;
+    let more = false;
+    // The first page counts every match; later ones seek to the cursor and stop at the page's end.
+    decks: for (const d of this.#decks) {
+      const key = deckKey(d);
+      if ((deck !== null && d.id !== deck) || (cursor !== null && key < cursor.deck)) {
+        continue;
       }
-      const deck = query.deck === null ? null : parsedId(query.deck);
-      const cursor = after === null ? null : decodeCursor(after);
-      if (after !== null && cursor === null) {
-        throw badInput("that list position is not one a page gave");
-      }
-      const words = fold(query.text)
-        .split(/\s+/)
-        .filter((w) => w !== "");
-      const matches = (card: FakeCard): boolean =>
-        (query.state === null || this.#state(card) === query.state) && words.every((w) => card.folded.includes(w));
-      const rows: BrowseRow[] = [];
-      let total = 0;
-      let more = false;
-      // The first page counts every match; later ones seek to the cursor and stop at the page's end.
-      decks: for (const d of this.#decks) {
-        const key = deckKey(d);
-        if ((deck !== null && d.id !== deck) || (cursor !== null && key < cursor.deck)) {
+      const list = this.#cards.get(d.id) ?? [];
+      const start = cursor !== null && key === cursor.deck ? firstAfter(list, cursor.card) : 0;
+      for (let i = start; i < list.length; i += 1) {
+        const card = list[i];
+        if (!card || !matches(card)) {
           continue;
         }
-        const list = this.#cards.get(d.id) ?? [];
-        const start = cursor !== null && key === cursor.deck ? firstAfter(list, cursor.card) : 0;
-        for (let i = start; i < list.length; i += 1) {
-          const card = list[i];
-          if (!card || !matches(card)) {
-            continue;
-          }
-          total += 1;
-          if (rows.length < limit) {
-            rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(card.front), state: this.#state(card) });
-          } else {
-            more = true;
-            if (cursor !== null) {
-              break decks;
-            }
+        total += 1;
+        if (total <= skip) {
+          continue;
+        }
+        if (rows.length < limit) {
+          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(card.front), state: this.#state(card) });
+        } else {
+          more = true;
+          if (cursor !== null) {
+            break decks;
           }
         }
       }
-      const last = rows.at(-1);
-      const lastDeck = this.#decks.find((d) => d.id === last?.deck);
-      return {
-        total: after === null ? total : null,
-        rows,
-        next: more && last && lastDeck ? encodeCursor(lastDeck, last.id) : null,
-      };
-    });
+    }
+    const last = rows.at(-1);
+    const lastDeck = this.#decks.find((d) => d.id === last?.deck);
+    return {
+      total: after === null ? total : null,
+      rows,
+      next: more && last && lastDeck ? encodeCursor(lastDeck, last.id) : null,
+    };
   }
 
   card(cardId: string): Promise<CardView | null> {

@@ -4,7 +4,7 @@
 <script lang="ts">
   import { MAX_SEARCH, type BrowseRow, type CardState } from "../core/api";
   import CardList from "../list/CardList.svelte";
-  import { PAGE_ROWS, type Fetch } from "../list/pages";
+  import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
   import { useApp } from "../nav/context";
   import PageHead from "./PageHead.svelte";
@@ -40,10 +40,7 @@
   });
 
   // Each new query is a new list; answers to an older one are never shown.
-  const fetch: Fetch = $derived.by(() => {
-    const query = { text: searched, state: browse.state, deck: browse.deck };
-    return (after) => library.core.browse(query, after, PAGE_ROWS);
-  });
+  const source = $derived(listOf(library.core, { text: searched, state: browse.state, deck: browse.deck }));
 
   $effect(() => {
     if (count !== null) {
@@ -114,7 +111,7 @@
 {:else if count === 0}
   <p class="note" data-no-matches>{searching ? "No cards match. Try fewer words." : "No cards yet. Cards you add will show here."}</p>
 {/if}
-<CardList {fetch} changes={library.changes} label="Cards" {deckName} onopen={openCard} bind:count bind:failed />
+<CardList {source} changes={library.changes} label="Cards" {deckName} onopen={openCard} bind:count bind:failed />
 
 <style>
   .search {

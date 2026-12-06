@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use rusqlite::types::Value;
-use rusqlite::{Row, Statement, Transaction, params_from_iter};
+use rusqlite::{OptionalExtension as _, Row, Statement, Transaction, params_from_iter};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -24,6 +24,13 @@ pub const MAX_SEARCH_CHARS: usize = 200;
 /// The index finds words of this many characters or more (it is built of
 /// three-character pieces); shorter words are scanned for.
 const INDEXED_CHARS: usize = 3;
+
+/// The most words a search sends to the index, longest first; the rest are
+/// checked like short words, on the cards the index lets through. Each word
+/// the index takes costs about 2 ms a first page on 35,000 cards: a pasted
+/// 200-character paragraph took 47 ms with every word, 31 ms with 8, and
+/// 21 ms with 4.
+const INDEXED_WORDS: usize = 4;
 
 /// A row shows this many characters of the front at most.
 const ROW_CHARS: usize = 200;
@@ -154,29 +161,39 @@ impl Filter {
         format!("?{}", self.values.len())
     }
 
-    /// Every word must match. A word the index can find goes to it as a
-    /// quoted phrase, so FTS5's own syntax (`AND`, `*`, `NEAR`, quotes) is
-    /// only ever text; a shorter one is looked for in each field with
-    /// `LIKE`, which ignores case in ASCII letters only.
+    /// Every word must match. Up to [`INDEXED_WORDS`] of the longest words
+    /// the index can find go to it, each as a quoted phrase, so FTS5's own
+    /// syntax (`AND`, `*`, `NEAR`, quotes) is only ever text. The others
+    /// are looked for in each field with `LIKE` (which ignores case in ASCII
+    /// letters only, and not accents), after the index has narrowed the
+    /// cards.
     fn text(&mut self, text: &str) {
-        let mut phrases = Vec::new();
+        let mut words: Vec<&str> = Vec::new();
         for word in text.split_whitespace() {
-            if word.chars().count() >= INDEXED_CHARS {
-                phrases.push(format!("\"{}\"", word.replace('"', "\"\"")));
-            } else {
-                let pattern = self.value(Value::Text(format!("%{}%", escape_like(word))));
-                let _ = write!(
-                    self.sql,
-                    " AND (k.front LIKE {pattern} ESCAPE '\\' OR k.back LIKE {pattern} ESCAPE '\\'
-                       OR k.extra LIKE {pattern} ESCAPE '\\')"
-                );
+            if !words.contains(&word) {
+                words.push(word);
             }
         }
-        if !phrases.is_empty() {
+        // Longest first: a long word is likely the rarest. The sort is
+        // stable, so words of one length keep the order typed.
+        words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+        let indexed =
+            words.iter().take(INDEXED_WORDS).take_while(|w| w.chars().count() >= INDEXED_CHARS).count();
+        if indexed > 0 {
+            let phrases: Vec<String> =
+                words[..indexed].iter().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect();
             let phrases = self.value(Value::Text(phrases.join(" ")));
             let _ = write!(
                 self.sql,
                 " AND k.rowid IN (SELECT rowid FROM card_text WHERE card_text MATCH {phrases})"
+            );
+        }
+        for word in &words[indexed..] {
+            let pattern = self.value(Value::Text(format!("%{}%", escape_like(word))));
+            let _ = write!(
+                self.sql,
+                " AND (k.front LIKE {pattern} ESCAPE '\\' OR k.back LIKE {pattern} ESCAPE '\\'
+                   OR k.extra LIKE {pattern} ESCAPE '\\')"
             );
         }
     }
@@ -225,6 +242,22 @@ impl Library {
     /// `BadCursor` for an `after` no page gave; `InvalidInput` for a limit
     /// of 0 or over [`MAX_PAGE`], or text over [`MAX_SEARCH_CHARS`].
     pub fn browse(&self, query: &BrowseQuery, after: Option<&str>, limit: u32) -> Result<BrowsePage> {
+        self.page(query, Start::After(after), limit)
+    }
+
+    /// The page starting at row `index` of the same list (0 is the top),
+    /// with the count. It skips the rows before, so it costs about as much
+    /// as counting them: it serves a jump, or reading a list again after the
+    /// library changed (when earlier pages' `next` may point elsewhere).
+    /// Scrolling on uses [`Library::browse`] with the page's `next`.
+    ///
+    /// # Errors
+    /// `InvalidInput` as for [`Library::browse`].
+    pub fn browse_at(&self, query: &BrowseQuery, index: u32, limit: u32) -> Result<BrowsePage> {
+        self.page(query, Start::At(index), limit)
+    }
+
+    fn page(&self, query: &BrowseQuery, start: Start<'_>, limit: u32) -> Result<BrowsePage> {
         if limit == 0 || limit > MAX_PAGE {
             return Err(CoreError::InvalidInput(format!("a page holds 1 to {MAX_PAGE} rows")));
         }
@@ -233,12 +266,18 @@ impl Library {
                 "search text is {MAX_SEARCH_CHARS} characters at most"
             )));
         }
-        let after = after.map(Cursor::decode).transpose()?;
         let filter = Filter::new(query, self.wall.now_ms());
         let snapshot = self.read_snapshot()?;
-        let total = match after {
-            None => Some(count(&snapshot, &filter)?),
-            Some(_) => None,
+        let (after, total) = match start {
+            Start::After(None) | Start::At(0) => (None, Some(count(&snapshot, &filter)?)),
+            Start::After(Some(text)) => (Some(Cursor::decode(text)?), None),
+            Start::At(index) => {
+                let total = Some(count(&snapshot, &filter)?);
+                match key_of_row(&snapshot, &filter, index - 1)? {
+                    Some(cursor) => (Some(cursor), total),
+                    None => return Ok(BrowsePage { total, rows: Vec::new(), next: None }),
+                }
+            }
         };
         let fetch = limit + 1;
         let mut rows = Vec::new();
@@ -259,6 +298,13 @@ impl Library {
         };
         Ok(BrowsePage { total, rows: rows.into_iter().map(|(row, _)| row).collect(), next })
     }
+}
+
+/// Where a page starts: after a cursor (or at the top), or at a row number.
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    After(Option<&'a str>),
+    At(u32),
 }
 
 /// How many live cards `filter` matches, in decks that are known.
@@ -332,6 +378,40 @@ fn later_decks(
         filter = filter.sql,
     );
     page_rows(snapshot, &filter, &sql)
+}
+
+/// The place in the order of row `index` (0 is the top), or `None` past the
+/// end. It reads only the keys of the rows it skips, not their text or
+/// state (measured on 35,000 cards: the last row in 31 ms reading whole
+/// rows).
+fn key_of_row(snapshot: &Transaction<'_>, filter: &Filter, index: u32) -> Result<Option<Cursor>> {
+    let mut filter = filter.clone();
+    let index = filter.value(Value::Integer(index.into()));
+    // Due cards are few: start from them and sort, rather than walk every
+    // card in order and test each.
+    let join = if filter.due_only {
+        "cards k JOIN dk ON dk.id = +k.deck"
+    } else {
+        "dk CROSS JOIN cards k ON k.deck = dk.id"
+    };
+    let sql = format!(
+        "WITH dk AS MATERIALIZED (
+           SELECT id, COALESCE(lower(name), '') AS fname FROM decks ORDER BY 2, 1
+         )
+         SELECT dk.fname, dk.id, k.id
+         FROM {join}
+         WHERE k.live = 1 {filter}
+         ORDER BY dk.fname, dk.id, k.id LIMIT 1 OFFSET {index}",
+        filter = filter.sql,
+    );
+    let mut stmt = snapshot.prepare_cached(&sql)?;
+    let values = filter.used_by(&stmt);
+    let key = stmt
+        .query_row(params_from_iter(values), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Uuid>(1)?, r.get::<_, Uuid>(2)?))
+        })
+        .optional()?;
+    Ok(key.map(|(name, deck, card)| Cursor { name, deck, card }))
 }
 
 fn page_rows(snapshot: &Transaction<'_>, filter: &Filter, sql: &str) -> Result<Vec<(BrowseRow, String)>> {

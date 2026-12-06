@@ -8,6 +8,7 @@ pub const COMMANDS: &[&str] = &[
     "decks",
     "collections",
     "browse",
+    "browse_at",
     "card",
     "create_deck",
     "create_collection",

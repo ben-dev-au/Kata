@@ -149,6 +149,49 @@ fn query(text: &str, state: Option<CardState>) -> BrowseQuery {
     BrowseQuery { text: text.into(), state, deck: None }
 }
 
+/// Each state's list: its first page (which counts), its last page by
+/// `next`, and its last page by row number.
+fn lists(lib: &Library, gate: &mut Gate) {
+    for (what, q) in [
+        ("page: all cards", query("", None)),
+        ("page: new cards", query("", Some(CardState::New))),
+        ("page: due cards", query("", Some(CardState::Due))),
+        ("page: mastered cards", query("", Some(CardState::Mastered))),
+    ] {
+        let total = lib.browse(&q, None, PAGE).unwrap().total.unwrap();
+        // The first page also counts the matches, once per list: it is
+        // budgeted as a search. The pages scrolling fetches are not.
+        gate.check(
+            &format!("{what} ({total}), first"),
+            median(|| drop(lib.browse(&q, None, PAGE).unwrap())),
+            30.0,
+        );
+        let mut after = None;
+        let mut last = None;
+        for _ in 0..1_000 {
+            let page = lib.browse(&q, after.as_deref(), PAGE).unwrap();
+            match page.next {
+                Some(next) => {
+                    last = after.replace(next);
+                }
+                None => break,
+            }
+        }
+        let cursor = after.or(last);
+        gate.check(
+            &format!("{what}, last"),
+            median(|| drop(lib.browse(&q, cursor.as_deref(), PAGE).unwrap())),
+            3.0,
+        );
+        // A jump to the end by row number, as after a change far down.
+        gate.check(
+            &format!("{what}, at the last row"),
+            median(|| drop(lib.browse_at(&q, total.saturating_sub(PAGE), PAGE).unwrap())),
+            30.0,
+        );
+    }
+}
+
 #[allow(clippy::cast_precision_loss, reason = "sizes are reported to one decimal place")]
 fn main() -> ExitCode {
     let dir = tempfile::tempdir().unwrap();
@@ -193,6 +236,8 @@ fn main() -> ExitCode {
     let rare = words[3_999].clone();
     let part: String = words[1].chars().skip(1).take(4).collect();
     let pair = format!("{} {}", words[0], words[2]);
+    // About 200 characters of common words, as if pasted from notes.
+    let paragraph = words[..40].join(" ").chars().take(200).collect::<String>();
     let searches = [
         ("search: a common word", query(&common, None)),
         ("search: a rare word", query(&rare, None)),
@@ -202,44 +247,21 @@ fn main() -> ExitCode {
         ("search: one letter", query("k", None)),
         ("search: two letters, new cards", query("fn", Some(CardState::New))),
         ("search: nothing matches", query("qqqqzz", None)),
+        ("search: a pasted paragraph", query(&paragraph, None)),
     ];
     for (what, q) in &searches {
         let total = lib.browse(q, None, PAGE).unwrap().total.unwrap();
         gate.check(&format!("{what} ({total})"), median(|| drop(lib.browse(q, None, PAGE).unwrap())), 30.0);
     }
 
-    for (what, q) in [
-        ("page: all cards", query("", None)),
-        ("page: new cards", query("", Some(CardState::New))),
-        ("page: due cards", query("", Some(CardState::Due))),
-        ("page: mastered cards", query("", Some(CardState::Mastered))),
-    ] {
-        let total = lib.browse(&q, None, PAGE).unwrap().total.unwrap();
-        // The first page also counts the matches, once per list: it is
-        // budgeted as a search. The pages scrolling fetches are not.
-        gate.check(
-            &format!("{what} ({total}), first"),
-            median(|| drop(lib.browse(&q, None, PAGE).unwrap())),
-            30.0,
-        );
-        let mut after = None;
-        let mut last = None;
-        for _ in 0..1_000 {
-            let page = lib.browse(&q, after.as_deref(), PAGE).unwrap();
-            match page.next {
-                Some(next) => {
-                    last = after.replace(next);
-                }
-                None => break,
-            }
-        }
-        let cursor = after.or(last);
-        gate.check(
-            &format!("{what}, last"),
-            median(|| drop(lib.browse(&q, cursor.as_deref(), PAGE).unwrap())),
-            3.0,
-        );
-    }
+    lists(&lib, &mut gate);
+    let q = query(&common, None);
+    let total = lib.browse(&q, None, PAGE).unwrap().total.unwrap();
+    gate.check(
+        "search: a common word, at the last row",
+        median(|| drop(lib.browse_at(&q, total.saturating_sub(PAGE), PAGE).unwrap())),
+        30.0,
+    );
     if gate.missed {
         println!("A budget was missed.");
         ExitCode::FAILURE

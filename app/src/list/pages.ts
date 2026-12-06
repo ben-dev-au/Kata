@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The rows of a long list, held a page at a time. The core pages by
-// position (each page's `next` starts the one after), so reaching a far
-// page walks the pages between; only the pages near the screen are kept.
-import type { BrowsePage, BrowseRow } from "../core/api";
+// The rows of a long list, held a page at a time. Scrolling on reads each
+// page from where the one before ended (its `next`), which is cheap; a page
+// with no known start (a jump, or any page after the library changed) is
+// read by its row number. Only the pages near the screen are kept.
+import type { BrowsePage, BrowseQuery, BrowseRow, CoreApi } from "../core/api";
 
-/** A page of rows after `after` (a page's `next`), or from the top. */
-export type Fetch = (after: string | null) => Promise<BrowsePage>;
+/** Where a list's pages come from. */
+export interface PageSource {
+  /** The page after `after` (a page's `next`), or the first. */
+  after(after: string | null): Promise<BrowsePage>;
+  /** The page starting at row `index`, with the count. */
+  at(index: number): Promise<BrowsePage>;
+}
 
 export interface CacheOptions {
   /** Rows a page holds; the fetch must give pages of this size. */
@@ -16,8 +22,16 @@ export interface CacheOptions {
 
 export const PAGE_ROWS = 100;
 
+/** The pages of the cards `query` matches. */
+export function listOf(core: CoreApi, query: BrowseQuery): PageSource {
+  return {
+    after: (after) => core.browse(query, after, PAGE_ROWS),
+    at: (index) => core.browseAt(query, index, PAGE_ROWS),
+  };
+}
+
 export class PageCache {
-  readonly #fetch: Fetch;
+  readonly #source: PageSource;
   readonly #changed: () => void;
   readonly #rows: number;
   readonly #keep: number;
@@ -33,8 +47,8 @@ export class PageCache {
   /** Bumped on each change; an answer for an older one is dropped. */
   #generation = 0;
 
-  constructor(fetch: Fetch, changed: () => void, options: CacheOptions = {}) {
-    this.#fetch = fetch;
+  constructor(source: PageSource, changed: () => void, options: CacheOptions = {}) {
+    this.#source = source;
     this.#changed = changed;
     this.#rows = options.pageRows ?? PAGE_ROWS;
     this.#keep = options.keep ?? 10;
@@ -72,11 +86,12 @@ export class PageCache {
     this.#pages.clear();
     this.#pending.clear();
     const page = Math.floor(Math.max(0, first) / this.#rows);
-    // Where pages after it start may have moved.
-    this.#starts = this.#starts.slice(0, page + 1);
+    // Rows may have come or gone anywhere, so where any page but the first
+    // starts is no longer known: each is read again by its row number.
+    this.#starts = [null];
     this.#last = undefined;
     this.#focus = page;
-    await Promise.all([this.#load(0), this.#load(page)]);
+    await this.#load(page);
     this.#changed();
   }
 
@@ -99,14 +114,15 @@ export class PageCache {
   }
 
   async #fetchPage(page: number, generation: number): Promise<void> {
-    if (this.#starts[page] === undefined) {
-      // Walk from the page before, which tells where this one starts.
+    if (this.#starts[page] === undefined && (this.#pages.has(page - 1) || this.#pending.has(page - 1))) {
+      // The page before is here or coming, and tells where this one starts.
       await this.#load(page - 1);
-      if (this.#generation !== generation || this.#starts[page] === undefined) {
+      if (this.#generation !== generation || (this.#last !== undefined && page > this.#last)) {
         return;
       }
     }
-    const answer = await this.#fetch(this.#starts[page] ?? null);
+    const start = this.#starts[page];
+    const answer = await (start === undefined ? this.#source.at(page * this.#rows) : this.#source.after(start));
     if (this.#generation !== generation) {
       return;
     }

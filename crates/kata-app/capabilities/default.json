@@ -8,6 +8,7 @@
     "allow-decks",
     "allow-collections",
     "allow-browse",
+    "allow-browse-at",
     "allow-card",
     "allow-create-deck",
     "allow-create-collection",

@@ -113,6 +113,11 @@ export interface CoreApi {
   collections(): Promise<CollectionSummary[]>;
   /** A page of the cards `query` matches, after `after` (a page's `next`), `limit` rows at most (1 to 500). */
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage>;
+  /**
+   * The page of the same list starting at row `index` (0 is the top), with the count. Costs about a count:
+   * for a jump, or reading a list again after the library changed; scrolling on uses `browse` with `next`.
+   */
+  browseAt(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage>;
   /** The card, or `null` when it is missing or deleted. */
   card(id: string): Promise<CardView | null>;
   /** Make a deck; its id. Names are trimmed and checked. */

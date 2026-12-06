@@ -5,13 +5,13 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import type { BrowseRow } from "../core/api";
-  import { PageCache, type Fetch } from "./pages";
+  import { PageCache, type PageSource } from "./pages";
   import StateMark from "./StateMark.svelte";
   import { STATE_NAMES } from "./states";
 
   interface Props {
-    /** Pages of rows; a new function starts the list again. */
-    fetch: Fetch;
+    /** Pages of rows; a new source starts the list again. */
+    source: PageSource;
     /** The library's change count: a change reads the rows on screen again. */
     changes: number;
     /** The list's name, for screen readers. */
@@ -25,7 +25,7 @@
     failed?: boolean;
   }
 
-  let { fetch, changes, label, deckName = null, onopen, count = $bindable(null), failed = $bindable(false) }: Props = $props();
+  let { source, changes, label, deckName = null, onopen, count = $bindable(null), failed = $bindable(false) }: Props = $props();
 
   const ROW_REM = 3.25;
   /** Rows drawn beyond each edge of the screen. */
@@ -36,7 +36,7 @@
   let rowPx = $state(52);
   let firstSeen = $state(0);
   let seen = $state(20);
-  const cache = $derived(new PageCache(fetch, () => (version += 1)));
+  const cache = $derived(new PageCache(source, () => (version += 1)));
   const total = $derived.by(() => {
     void version;
     return cache.total ?? 0;

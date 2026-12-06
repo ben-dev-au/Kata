@@ -33,6 +33,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.collections();
         case "browse":
           return await fake.browse(a["query"] as BrowseQuery, maybe("after"), a["limit"] as number);
+        case "browse_at":
+          return await fake.browseAt(a["query"] as BrowseQuery, a["index"] as number, a["limit"] as number);
         case "card":
           return await fake.card(text("id"));
         case "create_deck":
@@ -151,6 +153,27 @@ describe.each(implementations)("%s", (_, make) => {
     const page = await core.browse({ ...ALL, deck: first.id }, null, 10);
     expect(page.total).toBe(first.total);
     expect(page.rows.every((r) => r.deck === first.id)).toBe(true);
+  });
+
+  test("a page at a row number is the page a walk reaches", async () => {
+    const core = make();
+    for (const query of [ALL, { ...ALL, state: "due" as const }, { ...ALL, text: "the" }]) {
+      const rows = (await everyRow(core, query, 37)).map((r) => r.id);
+      expect(rows.length).toBeGreaterThan(37);
+      for (const at of [0, 1, 37, rows.length - 1, rows.length, rows.length + 9]) {
+        const page = await core.browseAt(query, at, 37);
+        expect(page.total).toBe(rows.length);
+        expect(page.rows.map((r) => r.id)).toEqual(rows.slice(at, at + 37));
+        if (page.next === null) {
+          expect(at + 37).toBeGreaterThanOrEqual(rows.length);
+        } else {
+          const after = await core.browse(query, page.next, 37);
+          expect(after.rows.map((r) => r.id)).toEqual(rows.slice(at + 37, at + 74));
+        }
+      }
+    }
+    expect((await failure(core.browseAt(ALL, -1, 10))).kind).toBe("badInput");
+    expect((await failure(core.browseAt(ALL, 0, 0))).kind).toBe("badInput");
   });
 
   test("a state filter keeps only that state", async () => {

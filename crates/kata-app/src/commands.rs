@@ -130,6 +130,23 @@ pub fn browse(
     Ok(lib.browse(&query, after, limit)?)
 }
 
+/// The page of the same list starting at row `index`, with the count: for a
+/// jump, or reading a list again after the library changed.
+///
+/// # Errors
+/// `BadId` for a deck that isn't an id; `BadInput` for a limit outside 1 to
+/// 500; the library's own errors.
+pub fn browse_at(
+    lib: &Library,
+    query: BrowseInput,
+    index: u32,
+    limit: u32,
+) -> Result<BrowsePage, CommandError> {
+    let deck = query.deck.as_deref().map(deck_id).transpose()?;
+    let query = BrowseQuery { text: query.text, state: query.state, deck };
+    Ok(lib.browse_at(&query, index, limit)?)
+}
+
 /// The card, to show; `None` when it is missing or deleted.
 ///
 /// # Errors

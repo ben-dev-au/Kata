@@ -125,8 +125,12 @@ fn each_new_command_matches_the_library() {
     let page = commands::browse(&lib, query.clone(), None, 2).unwrap();
     let core = BrowseQuery { text: "q".into(), state: Some(CardState::New), deck: None };
     assert_eq!(page, lib.browse(&core, None, 2).unwrap());
-    let rest = commands::browse(&lib, query, page.next.as_deref(), 2).unwrap();
+    let rest = commands::browse(&lib, query.clone(), page.next.as_deref(), 2).unwrap();
     assert_eq!((rest.rows.len(), rest.next), (1, None));
+    // The same page read by row number, with the count.
+    let at = commands::browse_at(&lib, query, 2, 2).unwrap();
+    assert_eq!(at, lib.browse_at(&core, 2, 2).unwrap());
+    assert_eq!((at.rows, at.total), (rest.rows, page.total));
     let rust_deck = deck_named(&lib, "Rust").id;
     let other = NewCard {
         kind: CardKind::Basic,
@@ -188,7 +192,11 @@ fn bad_ids_cursors_and_days_are_errors() {
     assert!(bad_input(commands::browse(&lib, all_cards(), Some("garbage"), 10).map(|_| ())));
     for limit in [0, 501] {
         assert!(bad_input(commands::browse(&lib, all_cards(), None, limit).map(|_| ())), "{limit}");
+        assert!(bad_input(commands::browse_at(&lib, all_cards(), 0, limit).map(|_| ())), "{limit}");
     }
+    assert!(bad_id(
+        commands::browse_at(&lib, BrowseInput { deck: Some("x".into()), ..all_cards() }, 0, 10).map(|_| ())
+    ));
     for day in [T0 - 36 * HOUR_MS - 1, T0 + 36 * HOUR_MS + 1, i64::MIN, i64::MAX] {
         assert!(bad_input(commands::decks(&lib, day).map(|_| ())), "{day}");
     }
