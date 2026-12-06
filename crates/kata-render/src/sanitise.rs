@@ -41,6 +41,7 @@ pub(crate) const TAGS: &[&str] = &[
     "input",
     "ins",
     "kbd",
+    "label",
     "li",
     "mark",
     "ol",
@@ -182,11 +183,15 @@ fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, 
         // Browsers strip and skip control characters in URLs, so an address
         // holding one can't be judged by its text. Drop it.
         ("img", "src") if value.chars().any(char::is_control) => None,
-        ("img", "src") => (scheme(value).is_none() && !network_path(value)).then_some(Cow::Borrowed(value)),
+        ("img", "src") => (scheme(value).is_none() && !from_root(value)).then_some(Cow::Borrowed(value)),
         // Maths elements: inline or display in a span, display in a div.
         ("span", "data-math-style") => matches!(value, "inline" | "display").then_some(Cow::Borrowed(value)),
         ("div", "data-math-style") => (value == "display").then_some(Cow::Borrowed(value)),
-        ("a", "href") if value.starts_with('#') => Some(Cow::Owned(format!("#{ID_PREFIX}{}", &value[1..]))),
+        // Read as a browser reads it, so `" #x"` follows the prefix too.
+        ("a", "href") => match as_read(value).strip_prefix('#') {
+            Some(fragment) => Some(Cow::Owned(format!("#{ID_PREFIX}{fragment}"))),
+            None => Some(Cow::Borrowed(value)),
+        },
         _ => Some(Cow::Borrowed(value)),
     }
 }
@@ -197,13 +202,12 @@ fn as_read(url: &str) -> String {
     url.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect()
 }
 
-/// Whether a URL with no scheme names another host (`//host/x`), read the
-/// way a browser reads it: leading spaces trimmed, tabs and newlines ignored,
-/// and `\\` taken as `/`.
-fn network_path(url: &str) -> bool {
-    let url = as_read(url);
-    let mut slashes = url.chars();
-    matches!((slashes.next(), slashes.next()), (Some('/' | '\\'), Some('/' | '\\')))
+/// Whether a URL with no scheme starts at the root (`/x`) or names another
+/// host (`//host/x`), read the way a browser reads it: leading spaces
+/// trimmed, tabs and newlines ignored, and `\\` taken as `/`. Either way it
+/// isn't the deck's own media, which is named relative to the deck.
+fn from_root(url: &str) -> bool {
+    as_read(url).starts_with(['/', '\\'])
 }
 
 /// The URL's scheme, lowercased, read the way a browser reads it: leading
@@ -239,12 +243,12 @@ mod tests {
     }
 
     #[test]
-    fn network_paths_are_read_like_a_browser() {
-        for url in ["//x", " //x", "/\t/x", "\\\\x", "/\\x", "\\/x", "/\n/x"] {
-            assert!(super::network_path(url), "{url:?}");
+    fn root_paths_are_read_like_a_browser() {
+        for url in ["//x", " //x", "/\t/x", "\\\\x", "/\\x", "\\/x", "/\n/x", "/x", "\\x", "\t/x"] {
+            assert!(super::from_root(url), "{url:?}");
         }
-        for url in ["/x", "x//y", "./x", "a.png"] {
-            assert!(!super::network_path(url), "{url:?}");
+        for url in ["x//y", "./x", "a.png", "media/a.png", "x/"] {
+            assert!(!super::from_root(url), "{url:?}");
         }
     }
 

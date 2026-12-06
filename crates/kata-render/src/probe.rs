@@ -160,7 +160,12 @@ pub(crate) fn judge(html: &str, clock: Option<&dyn RenderClock>) -> Verdict {
     }
     tokenizer.end();
     tokenizer.sink.builder.sink.charge_climbs();
-    cost.verdict()
+    // Time can run out while the tree is finished, too. Work found too
+    // much stays the verdict: rendering it again could never pass.
+    match cost.verdict() {
+        Verdict::Light if deadline.passed() => Verdict::TooLong,
+        verdict => verdict,
+    }
 }
 
 /// A tokenizer feeding a counting tree, as the sanitiser parses: a
@@ -214,7 +219,9 @@ fn lex(state: Lex, b: u8) -> (Option<Lex>, bool) {
         (Name | BeforeAttribute | Attribute | AfterAttribute | AfterQuoted, b'/') => Some(SelfClosing),
         (Name, _) => Some(Name),
         (BeforeAttribute | AfterAttribute | BeforeValue, _) if space => Some(state),
-        (Unquoted | AfterQuoted, _) if space => Some(BeforeAttribute),
+        // After a stray `/`, the tokenizer goes back to before a name, so a
+        // space there starts nothing.
+        (Unquoted | AfterQuoted | SelfClosing, _) if space => Some(BeforeAttribute),
         (Attribute | AfterAttribute, b'=') => Some(BeforeValue),
         (Attribute, _) => Some(Attribute),
         (BeforeValue, b'"') => Some(DoubleQuoted),
@@ -756,6 +763,9 @@ impl TreeSink for Tree {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
 
     /// Feed `html` to `tokenizer` whole, and return how many elements its
@@ -797,5 +807,45 @@ mod tests {
             assert_eq!(feed(&tokenizer, close), held, "{close}: the tag ran");
             assert_eq!(cost.verdict(), Verdict::SlowToParse, "{close}");
         }
+    }
+
+    /// A space after a stray `/` starts no attribute: the tokenizer skips
+    /// it, so a `="` after it begins a name, not a quote that would hide the
+    /// tag's other attributes from the count (found by review).
+    #[test]
+    fn a_space_after_a_stray_slash_starts_no_attribute() {
+        let names = (0..100).fold(String::new(), |mut names, i| {
+            let _ = write!(names, " a{i}");
+            names
+        });
+        // `="` and the 100 names: each compared with every one before it.
+        let checks = attribute_checks(format!("<a / =\"{names}>").as_bytes());
+        assert!(checks >= 101 * 100 / 2, "counted {checks}");
+    }
+
+    /// Reads 0 for the first `reads` calls, then far past the probe's
+    /// share of the time limit.
+    struct Jumps {
+        reads: AtomicU32,
+        until: u32,
+    }
+
+    impl RenderClock for Jumps {
+        fn now(&self) -> std::time::Duration {
+            let read = self.reads.fetch_add(1, Ordering::Relaxed);
+            if read < self.until { std::time::Duration::ZERO } else { std::time::Duration::from_secs(60) }
+        }
+    }
+
+    /// Time that runs out while the probe finishes the tree counts too, so
+    /// a field judged past its share never reaches the sanitiser as light
+    /// (found by review).
+    #[test]
+    fn time_running_out_while_finishing_counts() {
+        let html = "x".repeat(CHUNK);
+        // The start and the check after the one chunk read 0.
+        let clock = Jumps { reads: AtomicU32::new(0), until: 2 };
+        assert_eq!(judge(&html, Some(&clock)), Verdict::TooLong);
+        assert_eq!(judge(&html, None), Verdict::Light);
     }
 }

@@ -36,7 +36,7 @@ use sanitise::Sanitiser;
 
 /// Goes up by one whenever the HTML for any input changes, so stored
 /// renders from an older version can be found and redone.
-pub const RENDER_VERSION: u32 = 3;
+pub const RENDER_VERSION: u32 = 4;
 
 /// Renders card fields. Build one and reuse it: setting up is the costly part.
 pub struct Renderer {
@@ -105,7 +105,16 @@ fn is_bloated(html: usize, text: usize) -> bool {
 const EMPTY_PARAGRAPH: &str = "<p></p>\n";
 
 /// Renders the fields of one card. They share one allowance of highlighted
-/// code, so a card full of long code blocks still renders quickly.
+/// code, so a card full of long code blocks still renders quickly. Fields
+/// render one at a time: a field thrown away gives its highlighting back,
+/// which must never include another field's, so a shared card renders
+/// nothing:
+///
+/// ```compile_fail
+/// let renderer = kata_render::Renderer::new();
+/// let card = renderer.card();
+/// let _ = card.render("x", false);
+/// ```
 pub struct CardRenderer<'r> {
     renderer: &'r Renderer,
     highlighter: Highlighter,
@@ -115,14 +124,14 @@ impl CardRenderer<'_> {
     /// Render one field to HTML. With `clozes` off, cloze syntax is plain
     /// text.
     #[must_use]
-    pub fn render(&self, markdown: &str, clozes: bool) -> String {
+    pub fn render(&mut self, markdown: &str, clozes: bool) -> String {
         self.render_field(markdown, clozes).html
     }
 
     /// Render one field and report the clozes it couldn't hide, how long it
     /// took and how it fell back.
     #[must_use]
-    pub fn render_field(&self, markdown: &str, clozes: bool) -> Rendered {
+    pub fn render_field(&mut self, markdown: &str, clozes: bool) -> Rendered {
         let Renderer { markdown: options, sanitiser, clock } = self.renderer;
         let clock = clock.as_deref();
         let start = clock.map(RenderClock::now);
@@ -169,7 +178,7 @@ impl CardRenderer<'_> {
             // Clozes become sentinels before Markdown, survive it and the
             // sanitiser as plain characters, then become spans.
             let marked = cloze::mark(markdown);
-            let (html, placed) = segment::segment(&to_html(&marked));
+            let (html, placed) = segment::segment(&to_html(&marked.text), &marked.numbers);
             // A line holding only a marker (`{{c1::` above a list, `}}` below
             // it) leaves an empty paragraph once its marker becomes a span
             // boundary. Drop it, so it adds no space.

@@ -111,6 +111,7 @@ fn finish<'a>(
         .filter(|n| matches!(n.data().value, NodeValue::HtmlInline(_) | NodeValue::HtmlBlock(_)))
         .collect();
     math::mark(root);
+    label_tasks(arena, root);
     link_www_after_markers(arena, root, options, source);
     end_autolinks_at_markers(arena, root);
     let own: HashSet<*const AstNode<'_>> = written.iter().map(|node| std::ptr::from_ref(*node)).collect();
@@ -229,6 +230,37 @@ fn drop_breaks<'a>(root: &'a AstNode<'a>) {
         {
             *t = Cow::Owned(t.replace(cloze::BREAK, "").replace(cloze::BREAK_MARK, ""));
         }
+    }
+}
+
+/// Put each task's checkbox in a `label` with the task's first paragraph,
+/// so the checkbox is named by its text. comrak writes a bare checkbox, so
+/// the task becomes a plain item and Kata writes the checkbox itself. The
+/// label holds only the paragraph's inline content: a list nested in the
+/// task stays outside it. A task with no paragraph first keeps comrak's
+/// bare checkbox. These tags are Kata's, not the field's, so they stay
+/// HTML whatever the field's own raw HTML becomes.
+fn label_tasks<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>) {
+    let tasks: Vec<_> =
+        root.descendants().filter(|n| matches!(n.data().value, NodeValue::TaskItem(_))).collect();
+    for task in tasks {
+        let Some(paragraph) = task.first_child().filter(|c| matches!(c.data().value, NodeValue::Paragraph))
+        else {
+            continue;
+        };
+        let Some(NodeValue::List(list)) = task.parent().map(|p| p.data().value.clone()) else { continue };
+        let checked = match &task.data().value {
+            NodeValue::TaskItem(item) => item.symbol.is_some(),
+            _ => continue,
+        };
+        task.data_mut().value = NodeValue::Item(list);
+        let checkbox = if checked {
+            r#"<label><input type="checkbox" checked="" disabled="" /> "#
+        } else {
+            r#"<label><input type="checkbox" disabled="" /> "#
+        };
+        paragraph.prepend(arena.alloc(AstNode::from(NodeValue::HtmlInline(checkbox.to_owned()))));
+        paragraph.append(arena.alloc(AstNode::from(NodeValue::HtmlInline("</label>".to_owned()))));
     }
 }
 
@@ -447,6 +479,12 @@ fn end_autolinks_at_markers<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>) {
         };
         let Some((before, _, _)) = cloze::next_marker(&text) else { continue };
         let tail = &text[before.len()..];
+        // A link written with brackets starts before its text; a bare
+        // address starts with it. Only a bare address is cut: a written
+        // link keeps its address whole for `clean_addresses`.
+        if child.data().sourcepos.start != link.data().sourcepos.start {
+            continue;
+        }
         {
             let mut data = link.data_mut();
             let NodeValue::Link(l) = &mut data.value else { continue };
@@ -535,7 +573,7 @@ mod tests {
             // Marked as a card's field is, so hints, addresses after clozes
             // and the reparse for crossed markers are all reached.
             let joined: String = picks.into_iter().map(|i| PIECES[i]).collect();
-            let field = crate::cloze::mark(&joined);
+            let field = crate::cloze::mark(&joined).text;
             let highlighter = Highlighter::new();
             let html = to_html(&field, &options(), Raw::Html, &highlighter);
             if !html.has_raw_html {

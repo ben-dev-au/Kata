@@ -57,6 +57,8 @@ fn main() -> ExitCode {
         .collect();
     cards.extend(golden());
     // Load the grammars first; that happens once per app run, not per card.
+    // Each language's patterns still compile the first time a card uses it,
+    // as they do once per app run, so that cost is left in the timings.
     let _ = renderer.render("```rust\nx\n```", false);
 
     let mut slowest = (Duration::ZERO, String::new());

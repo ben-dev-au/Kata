@@ -11,9 +11,9 @@ A local-first flashcard app for code and Markdown, with spaced repetition.
 
 ## Building
 
-You need Rust, pnpm and, for the Apple apps, Xcode.
+You need Rust (rustup installs the version in `rust-toolchain.toml`), `cargo-deny` (`cargo install --locked cargo-deny`), pnpm and, for the Apple apps, Xcode.
 
-- **Checks:** `scripts/check.sh` formats, lints, tests and checks the text rules, and stops at the first failure.
+- **Checks:** `scripts/check.sh` formats, lints, tests and checks the text rules, and stops at the first failure. It names any tool that is missing before it starts.
 - **Install the frontend's packages:** `pnpm -C app install`.
 - **Run on the Mac while developing:** from `crates/kata-app`, `../../app/node_modules/.bin/tauri dev`.
 - **Build the Mac app:** from `crates/kata-app`, `../../app/node_modules/.bin/tauri build --bundles app -- --profile app`. The app is in `target/app/bundle/macos/Kata.app`.

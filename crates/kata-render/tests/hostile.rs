@@ -124,3 +124,20 @@ fn images_from_other_sites_are_dropped() {
     let html = Renderer::new().render("![chart](media/chart.png)", false);
     assert!(html.contains(r#"src="media/chart.png""#), "{html}");
 }
+
+/// Deck media is named relative to the deck. An address from the root
+/// would be answered by the app itself, so it is dropped too, however a
+/// browser would read its start (a backslash as a slash, spaces trimmed).
+#[test]
+fn images_from_the_app_root_are_dropped() {
+    for text in [
+        "![logo](/assets/logo.png)",
+        r#"<img src="/assets/logo.png">"#,
+        r#"<img src="\assets\logo.png">"#,
+        r#"<img src=" /assets/logo.png">"#,
+        "<img src=\"\n/assets/logo.png\">",
+    ] {
+        let html = Renderer::new().render(text, false);
+        assert!(!html.contains("src="), "{text:?}: {html}");
+    }
+}
