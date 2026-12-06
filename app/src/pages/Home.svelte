@@ -1,32 +1,170 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
+  import type { DeckSummary } from "../core/api";
+  import DateStamp from "../home/DateStamp.svelte";
+  import DeckItem from "../home/DeckItem.svelte";
+  import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
+  import ReadyBar from "../home/ReadyBar.svelte";
+  import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
-  import PageHead from "./PageHead.svelte";
-  import Rows, { type Row } from "./Rows.svelte";
-  import { deckRows } from "./rows";
 
-  const { router, library, review } = useApp();
-  const due = $derived(library.decks.reduce((sum, d) => sum + d.due, 0));
-  const rows: Row[] = $derived(deckRows(library.decks, router));
+  interface Group {
+    readonly key: string;
+    readonly name: string;
+    readonly decks: readonly DeckSummary[];
+  }
+
+  const { router, library } = useApp();
+
+  const groups: Group[] = $derived.by(() => {
+    const list = library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id) }));
+    const loose = library.decksIn(null);
+    return loose.length > 0 ? [...list, { key: "none", name: "No collection", decks: loose }] : list;
+  });
+
+  let making = $state<NewKind | null>(null);
+  let opener: HTMLElement | null = null;
+
+  function status(decks: readonly DeckSummary[]): string {
+    const due = decks.reduce((sum, d) => sum + d.due, 0);
+    return due > 0 ? `${due.toLocaleString("en-AU")} due` : decks.length > 0 ? "Nothing due" : "Empty";
+  }
+
+  function choose(kind: NewKind, from: HTMLElement) {
+    opener = from;
+    making = kind;
+  }
+
+  async function make(name: string, collection: string | null) {
+    if (making === "deck") {
+      await library.core.createDeck(name, collection);
+    } else {
+      await library.core.createCollection(name);
+    }
+    await library.reload();
+  }
+
+  function closed() {
+    making = null;
+    opener?.focus();
+  }
 </script>
 
-<PageHead title="Home" sub={due > 0 ? `${due.toLocaleString("en-AU")} cards due` : "Nothing due"} />
-{#if due > 0}
-  <button class="review" data-review-open onclick={(e) => review.open(e.currentTarget)}>Review</button>
+{#snippet newMenu()}
+  <NewMenu onchoose={choose} />
+{/snippet}
+
+<header class="head">
+  <div class="heading">
+    <h1 class="title" tabindex="-1">Home</h1>
+    <DateStamp day={library.day} />
+  </div>
+  {#if library.decks.length > 0}{@render newMenu()}{/if}
+</header>
+
+<ReadyBar decks={library.decks}>{@render newMenu()}</ReadyBar>
+
+<div class="sections">
+  {#each groups as group (group.key)}
+    <section data-collection-section aria-labelledby="group-{group.key}">
+      <div class="section-head" data-section-head>
+        <h2 id="group-{group.key}" dir="auto">{group.name}</h2>
+        <span data-section-status>{status(group.decks)}</span>
+      </div>
+      {#each group.decks as deck (deck.id)}
+        <DeckItem {deck} onopen={(from) => router.push("deck", { id: deck.id }, from)} />
+      {:else}
+        <p class="empty">Nothing here yet. Add a deck when you're ready.</p>
+      {/each}
+    </section>
+  {/each}
+</div>
+
+{#if making}
+  <NameDialog
+    title={making === "deck" ? "New deck" : "New collection"}
+    action="Create"
+    collections={making === "deck" ? library.collections : null}
+    collection={library.collections[0]?.id ?? null}
+    save={make}
+    onclose={closed}
+  />
 {/if}
-<Rows {rows} kind="deck" />
 
 <style>
-  .review {
-    min-height: 3rem;
-    margin-bottom: 1.25rem;
-    padding: 0 1.25rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--action);
-    color: var(--action-ink);
-    font-weight: 600;
-    font-size: 0.96875rem;
-    cursor: pointer;
+  .head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+
+  .heading {
+    display: grid;
+    justify-items: start;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+
+  .title {
+    margin: 0;
+    font-size: 1.75rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1.15;
+  }
+
+  :global(.wide) .title {
+    font-size: 2.125rem;
+  }
+
+  .sections {
+    display: grid;
+    align-items: start;
+  }
+
+  :global(.wide) .sections {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 1.75rem;
+  }
+
+  section {
+    min-width: 0;
+  }
+
+  .section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.25rem;
+    margin: 1.625rem 0 0.75rem;
+    padding-bottom: 0.5rem;
+    box-shadow: inset 0 -1px 0 var(--rule);
+  }
+
+  h2 {
+    margin: 0;
+    min-width: 0;
+    font-size: 1.0625rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+
+  .section-head span {
+    flex: none;
+    color: var(--muted);
+    font-size: 0.84375rem;
+    white-space: nowrap;
+  }
+
+  .empty {
+    margin: 0;
+    padding: 0.875rem 1rem;
+    border-radius: var(--radius);
+    box-shadow: inset 0 0 0 1.5px var(--rule);
+    color: var(--muted);
+    font-size: 0.875rem;
   }
 </style>

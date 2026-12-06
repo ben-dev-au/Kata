@@ -14,9 +14,10 @@ export async function chooseCore(where: Window = window): Promise<CoreApi> {
     const { TauriCore } = await import("./tauri");
     return new TauriCore();
   }
-  const { FakeCore, LARGE, SCREENSHOT } = await import("./fake");
+  const { FakeCore, PRESETS, SCREENSHOT } = await import("./fake");
   const params = new URLSearchParams(where.location.search);
   const failure = params.get("fail");
-  const size = params.get("library") === "large" ? LARGE : SCREENSHOT;
+  const preset = params.get("library") ?? "";
+  const size = Object.hasOwn(PRESETS, preset) ? (PRESETS[preset] ?? SCREENSHOT) : SCREENSHOT;
   return new FakeCore(isFailure(failure) ? { ...size, failure } : size);
 }

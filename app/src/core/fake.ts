@@ -19,11 +19,26 @@ import {
 } from "./api";
 import { nameProblem } from "./names";
 
+/** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
+export interface DeckSpec {
+  name: string;
+  /** Index into the collections, or `null` for none. */
+  collection: number | null;
+  cards: number;
+  due: number;
+  mastered: number;
+  reviewedToday: number;
+}
+
 export interface FakeOptions {
   /** How many decks. */
   decks?: number;
   /** Cards spread over the decks. */
   cards?: number;
+  /** Collection names, in place of the usual three. */
+  collections?: string[];
+  /** Decks drawn exactly, in place of `decks` and `cards`. */
+  specs?: DeckSpec[];
   /** Fail every library command as opening would. */
   failure?: OpenFailure;
   /** Open, but fail every library command as a damaged page would. */
@@ -34,6 +49,45 @@ export interface FakeOptions {
 export const SCREENSHOT: FakeOptions = { decks: 12, cards: 1_240 };
 /** A library the size of a large medical deck. */
 export const LARGE: FakeOptions = { decks: 40, cards: 35_000 };
+
+const spec = (name: string, collection: number | null, cards: number, due: number, mastered: number, reviewedToday = 0): DeckSpec => ({
+  name,
+  collection,
+  cards,
+  due,
+  mastered,
+  reviewedToday,
+});
+
+/** Libraries for showing each state of the screens, by name (`?library=` in a plain browser). */
+export const PRESETS: Readonly<Record<string, FakeOptions>> = {
+  large: LARGE,
+  empty: { specs: [] },
+  /** Nothing due; one deck reviewed today, one empty, one collection with no decks. */
+  resting: {
+    collections: ["Languages", "Medicine", "Music", "Programming"],
+    specs: [
+      spec("Spanish verbs", 0, 60, 0, 60),
+      spec("Anatomy", 1, 120, 0, 80, 14),
+      spec("Rust", 3, 0, 0, 0),
+      spec("Trivia", null, 30, 0, 12),
+    ],
+  },
+  /** Stacks for 0, 1, 5, 9 and 40 due. */
+  stacks: {
+    specs: [spec("None due", 0, 50, 0, 5), spec("One due", 0, 50, 1, 5), spec("Five due", 1, 50, 5, 5), spec("Nine due", 2, 50, 9, 5), spec("Forty due", null, 50, 40, 5)],
+  },
+  /** Names at the edges: the longest the app writes, one far longer from elsewhere, right to left. */
+  names: {
+    collections: [`${"Pathology and pharmacology of the cardiovascular system ".repeat(2).trim()}`, "עברית"],
+    specs: [
+      spec("Physiology ".repeat(11).trim().slice(0, 120), 0, 40, 12, 4),
+      spec("Antidote".repeat(1_250), 0, 10, 2, 1),
+      spec("עברית למתחילים: פעלים בבניין פיעל", 1, 30, 7, 3),
+      spec("Supercalifragilisticexpialidocious".repeat(3), null, 5, 0, 5, 2),
+    ],
+  },
+};
 
 const COLLECTIONS = ["Languages", "Medicine", "Programming"];
 // Deck i goes in no collection when i % 4 is 3, and otherwise in collection
@@ -178,7 +232,11 @@ export class FakeCore implements CoreApi {
     const cards = options.cards ?? 0;
     this.#failure = options.failure;
     this.#broken = options.broken ?? false;
-    this.#collections = COLLECTIONS.map((name, i) => ({ id: id(1, i), name }));
+    this.#collections = (options.collections ?? COLLECTIONS).map((name, i) => ({ id: id(1, i), name }));
+    if (options.specs) {
+      this.#drawn(options.specs);
+      return;
+    }
     let n = 0;
     for (let i = 0; i < decks; i += 1) {
       const total = Math.floor(cards / decks) + (i < cards % decks ? 1 : 0);
@@ -198,6 +256,29 @@ export class FakeCore implements CoreApi {
       this.#decks.push(deck);
       this.#cards.set(deck.id, list);
     }
+    this.#sortDecks();
+  }
+
+  /** Decks made exactly as `specs` say. */
+  #drawn(specs: readonly DeckSpec[]): void {
+    let n = 0;
+    specs.forEach((s, i) => {
+      const deck: FakeDeck = {
+        id: id(2, i),
+        name: s.name,
+        collection: s.collection === null ? null : (this.#collections[s.collection]?.id ?? null),
+        reviewedToday: s.reviewedToday,
+      };
+      const list: FakeCard[] = [];
+      for (let k = 0; k < s.cards; k += 1, n += 1) {
+        const progress: Progress = k < s.due ? "learning" : k < s.due + s.mastered ? "mastered" : "new";
+        const card = { ...made(n, deck.id, deck.name), progress, due: k < s.due };
+        list.push(card);
+        this.#cardsById.set(card.id, card);
+      }
+      this.#decks.push(deck);
+      this.#cards.set(deck.id, list);
+    });
     this.#sortDecks();
   }
 
