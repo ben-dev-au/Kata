@@ -77,6 +77,8 @@ export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   stacks: {
     specs: [spec("None due", 0, 50, 0, 5), spec("One due", 0, 50, 1, 5), spec("Five due", 1, 50, 5, 5), spec("Nine due", 2, 50, 9, 5), spec("Forty due", null, 50, 40, 5)],
   },
+  /** One deck of 35,000 cards, the size of a large medical deck. */
+  huge: { specs: [spec("Everything", 1, 35_000, 2_900, 9_000)] },
   /** Names at the edges: the longest the app writes, one far longer from elsewhere, right to left. */
   names: {
     collections: [`${"Pathology and pharmacology of the cardiovascular system ".repeat(2).trim()}`, "עברית"],
@@ -176,6 +178,21 @@ function made(n: number, deck: string, deckName: string): FakeCard {
     due: progress !== "new" && n % 3 === 0,
     folded: fold(`${front}\n${back}\n${extra}`),
   };
+}
+
+/** Where the first card with an id after `id` sits in `cards` (in id order). */
+function firstAfter(cards: readonly FakeCard[], id: string): number {
+  let low = 0;
+  let high = cards.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((cards[middle]?.id ?? "") <= id) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
 }
 
 /** A list position: the deck key and card id of the last row given. */
@@ -320,24 +337,27 @@ export class FakeCore implements CoreApi {
       const rows: BrowseRow[] = [];
       let total = 0;
       let more = false;
-      for (const d of this.#decks) {
-        if (deck !== null && d.id !== deck) {
+      // The first page counts every match; later ones seek to the cursor and stop at the page's end.
+      decks: for (const d of this.#decks) {
+        const key = deckKey(d);
+        if ((deck !== null && d.id !== deck) || (cursor !== null && key < cursor.deck)) {
           continue;
         }
-        const key = deckKey(d);
-        for (const card of this.#cards.get(d.id) ?? []) {
-          if (!matches(card)) {
+        const list = this.#cards.get(d.id) ?? [];
+        const start = cursor !== null && key === cursor.deck ? firstAfter(list, cursor.card) : 0;
+        for (let i = start; i < list.length; i += 1) {
+          const card = list[i];
+          if (!card || !matches(card)) {
             continue;
           }
           total += 1;
-          const past = cursor === null || key > cursor.deck || (key === cursor.deck && card.id > cursor.card);
-          if (!past) {
-            continue;
-          }
           if (rows.length < limit) {
             rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(card.front), state: this.#state(card) });
           } else {
             more = true;
+            if (cursor !== null) {
+              break decks;
+            }
           }
         }
       }
@@ -410,6 +430,24 @@ export class FakeCore implements CoreApi {
 
   launched(): Promise<void> {
     return Promise.resolve();
+  }
+
+  /** For tests: a deck's id by its name. */
+  deckNamed(name: string): string | undefined {
+    return this.#decks.find((d) => d.name === name)?.id;
+  }
+
+  /** For tests: delete a deck and its cards, as another device would. */
+  deleteDeck(deckId: string): void {
+    const at = this.#decks.findIndex((d) => d.id === deckId);
+    if (at < 0) {
+      return;
+    }
+    this.#decks.splice(at, 1);
+    for (const card of this.#cards.get(deckId) ?? []) {
+      this.#cardsById.delete(card.id);
+    }
+    this.#cards.delete(deckId);
   }
 
   #state(card: FakeCard): CardState {

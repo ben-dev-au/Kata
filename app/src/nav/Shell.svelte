@@ -5,6 +5,7 @@
   import { Motion, settleAll } from "../motion/motion.svelte";
   import { driftBeneath, returnFromBeneath, rise, slideIn, slideOut } from "../motion/page";
   import ReviewStub from "../pages/ReviewStub.svelte";
+  import { BrowseFilter } from "./browse-filter.svelte";
   import { provideApp } from "./context";
   import type { Library } from "./library.svelte";
   import { OPENED_PAGES, PLACE_PAGES, isOpened } from "./pages";
@@ -20,9 +21,10 @@
   const router = new Router();
   const motion = new Motion();
   const review = new ReviewLayer();
+  const browse = new BrowseFilter();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library, motion, review });
+  provideApp({ router, library, motion, review, browse });
 
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);
@@ -115,8 +117,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (review.isOpen) {
-      // Review takes its own keys.
+    if (review.isOpen || document.querySelector("dialog[open]")) {
+      // Review and dialogs take their own keys.
       return;
     }
     const command = event.metaKey || event.ctrlKey;

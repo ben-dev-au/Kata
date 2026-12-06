@@ -1,17 +1,372 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
+  import type { BrowseRow } from "../core/api";
+  import CardList from "../list/CardList.svelte";
+  import { PAGE_ROWS, type Fetch } from "../list/pages";
+  import Icon from "../nav/Icon.svelte";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
-  const { library } = useApp();
-  const deck = $derived(library.deck(params["id"] ?? ""));
-  const count = (n: number) => n.toLocaleString("en-AU");
+  const { library, router, review, motion, browse } = useApp();
+
+  // About three reviews a minute.
+  const PER_MINUTE = 3;
+  const OTHER_MODES = [
+    { key: "typed", label: "Typed answer", says: "Type it, then check." },
+    { key: "choice", label: "Multiple choice", says: "Pick from four." },
+    { key: "match", label: "Match", says: "Pair questions and answers." },
+    { key: "cram", label: "Cram", says: "Every card, due or not." },
+  ] as const;
+
+  const id = (() => params["id"] ?? "")();
+  const deck = $derived(library.deck(id));
+  const collection = $derived(deck?.collection ? (library.collection(deck.collection)?.name ?? "No collection") : "No collection");
+  const n = (count: number) => count.toLocaleString("en-AU");
+  const fetch: Fetch = (after) => library.core.browse({ text: "", state: null, deck: id }, after, PAGE_ROWS);
+
+  const resting = $derived.by(() => {
+    if (!deck || deck.total === 0) {
+      return "Add cards to start.";
+    }
+    return "Nothing due. Your deck is resting.";
+  });
+
+  function shrug(row: HTMLElement) {
+    if (!motion.reduced) {
+      row.animate(
+        [{ transform: "none" }, { transform: "translateX(-6px)" }, { transform: "translateX(5px)" }, { transform: "translateX(-3px)" }, { transform: "none" }],
+        { duration: 200, easing: "ease-out" },
+      );
+    }
+  }
+
+  function study(mode: string, from: HTMLElement) {
+    if (deck) {
+      review.open(from, mode, deck.name);
+    }
+  }
+
+  function searchDeck() {
+    browse.onlyDeck(id);
+    router.go("browse");
+  }
+
+  function openCard(row: BrowseRow, from: HTMLElement) {
+    router.push("card", { id: row.id }, from);
+  }
+
+  function part(count: number, total: number): string {
+    return `${total > 0 ? ((count / total) * 100).toFixed(2) : "0"}%`;
+  }
 </script>
 
 {#if deck}
-  <PageHead title={deck.name} sub={`${count(deck.total)} cards, ${count(deck.due)} due, ${count(deck.new)} new`} back />
+  <PageHead title={deck.name} back />
+  <p class="collection" data-deck-collection dir="auto">{collection}</p>
+  <div class="layout">
+    <div class="figures">
+      <div data-figure="due"><b>{n(deck.due)}</b><span>due today</span></div>
+      <div data-figure="mastered"><b>{n(deck.mastered)}</b><span>mastered</span></div>
+      <div data-figure="cards"><b>{n(deck.total)}</b><span>cards</span></div>
+    </div>
+
+    <section class="study" data-study aria-labelledby="study-{id}">
+      <h2 class="head" id="study-{id}">Study</h2>
+      <div class="modes">
+        {#if deck.due > 0}
+          <button class="mode" data-mode="review" onclick={(e) => study("Review", e.currentTarget)}>
+            <span><b>Review due</b><span>Spaced repetition. {n(deck.due)} {deck.due === 1 ? "card" : "cards"}, about {Math.max(1, Math.round(deck.due / PER_MINUTE))} min.</span></span>
+            <span class="start">Start</span>
+          </button>
+        {:else}
+          <button class="mode" data-mode="review" disabled={deck.total === 0} onclick={(e) => shrug(e.currentTarget)}>
+            <span><b>Review due</b><span>{resting}</span></span>
+          </button>
+        {/if}
+        {#each OTHER_MODES as mode (mode.key)}
+          <button class="mode" data-mode={mode.key} disabled={deck.total === 0} onclick={(e) => study(mode.label, e.currentTarget)}>
+            <span><b>{mode.label}</b><span>{mode.says}</span></span>
+            <Icon name="chevron" />
+          </button>
+        {/each}
+      </div>
+    </section>
+
+    <aside class="side">
+      <section data-progress aria-labelledby="progress-{id}">
+        <div class="head row-head"><h2 id="progress-{id}">Progress</h2><span>{n(deck.total)} cards</span></div>
+        <div class="panel">
+          <div class="bar" data-bar aria-hidden="true">
+            <i data-part class="mastered" style:width={part(deck.mastered, deck.total)}></i>
+            <i data-part class="learning" style:width={part(deck.learning, deck.total)}></i>
+            <i data-part class="new" style:width={part(deck.unreviewed, deck.total)}></i>
+          </div>
+          <dl>
+            <div><dt>Mastered</dt><dd data-count={deck.mastered}>{n(deck.mastered)}</dd></div>
+            <div><dt>Learning</dt><dd data-count={deck.learning}>{n(deck.learning)}</dd></div>
+            <div><dt>New</dt><dd data-count={deck.unreviewed}>{n(deck.unreviewed)}</dd></div>
+          </dl>
+        </div>
+      </section>
+      <section aria-labelledby="more-{id}">
+        <h2 class="head" id="more-{id}">More</h2>
+        <div class="modes">
+          <button class="mode" onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
+            <span><b>Deck settings</b></span>
+            <Icon name="chevron" />
+          </button>
+        </div>
+      </section>
+    </aside>
+
+    <section class="cards" aria-labelledby="cards-{id}">
+      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
+      {#if deck.total > 0}
+        <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
+        <CardList {fetch} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} />
+      {:else}
+        <p class="empty">This deck is empty. Cards you add will show here.</p>
+      {/if}
+    </section>
+  </div>
 {:else}
   <PageHead title="Deck not found" sub="It may have been deleted on another device." back />
 {/if}
+
+<style>
+  .collection {
+    margin: -1rem 0 1rem;
+    color: var(--muted);
+    font-size: 0.90625rem;
+    overflow-wrap: anywhere;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "figures" "study" "side" "cards";
+    align-items: start;
+  }
+
+  :global(.wide) .layout {
+    grid-template-columns: minmax(0, 1fr) 18rem;
+    grid-template-areas: "figures side" "study side" "cards side";
+    column-gap: 2rem;
+  }
+
+  .figures {
+    grid-area: figures;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .figures div {
+    padding: 0.6875rem 0.875rem;
+    box-shadow: inset 1px 0 0 var(--rule);
+    min-width: 0;
+  }
+
+  .figures div:first-child {
+    box-shadow: none;
+  }
+
+  .figures b {
+    display: block;
+    font-size: 1.375rem;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .figures span {
+    color: var(--muted);
+    font-size: 0.8125rem;
+  }
+
+  .study {
+    grid-area: study;
+  }
+
+  .side {
+    grid-area: side;
+  }
+
+  .cards {
+    grid-area: cards;
+  }
+
+  .head {
+    margin: 1.625rem 0 0.75rem;
+    padding-bottom: 0.5rem;
+    box-shadow: inset 0 -1px 0 var(--rule);
+    font-size: 1.0625rem;
+    font-weight: 700;
+  }
+
+  .row-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.625rem;
+  }
+
+  .row-head h2 {
+    margin: 0;
+    font-size: inherit;
+  }
+
+  .row-head span {
+    color: var(--muted);
+    font-size: 0.84375rem;
+    font-weight: 400;
+  }
+
+  :global(.wide) .side > section:first-child .head {
+    margin-top: 0;
+  }
+
+  .modes,
+  .panel {
+    display: grid;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+
+  .mode {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.75rem;
+    min-height: 3.5rem;
+    padding: 0.75rem 0.875rem;
+    border: 0;
+    background: none;
+    box-shadow: inset 0 1px 0 var(--rule);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .mode:first-child {
+    box-shadow: none;
+  }
+
+  .mode:disabled {
+    cursor: default;
+  }
+
+  .mode:disabled b {
+    color: var(--muted);
+  }
+
+  .mode b {
+    display: block;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .mode span span {
+    display: block;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    line-height: 1.35;
+  }
+
+  .mode :global(.icon) {
+    color: var(--muted);
+  }
+
+  .start {
+    padding: 0.5rem 1rem;
+    border-radius: 999px;
+    background: var(--action);
+    color: var(--action-ink);
+    font-weight: 600;
+    font-size: 0.875rem;
+  }
+
+  .panel {
+    padding: 0.875rem 1rem;
+  }
+
+  .bar {
+    display: flex;
+    height: 0.5rem;
+    border-radius: 0.25rem;
+    background: var(--sunk);
+    overflow: hidden;
+  }
+
+  .bar i {
+    display: block;
+    height: 100%;
+  }
+
+  .bar .mastered {
+    background: var(--done);
+  }
+
+  .bar .learning {
+    background: var(--learn);
+  }
+
+  .bar .new {
+    background: var(--line);
+  }
+
+  dl {
+    display: grid;
+    gap: 0.375rem;
+    margin: 0.75rem 0 0;
+    font-size: 0.84375rem;
+  }
+
+  dl div {
+    display: flex;
+    justify-content: space-between;
+  }
+
+  dt {
+    color: var(--muted);
+  }
+
+  dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    min-height: 2.75rem;
+    margin-bottom: 0.75rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.9375rem;
+    cursor: pointer;
+  }
+
+  .empty {
+    margin: 0;
+    padding: 0.875rem 1rem;
+    border-radius: var(--radius);
+    box-shadow: inset 0 0 0 1.5px var(--rule);
+    color: var(--muted);
+    font-size: 0.875rem;
+  }
+</style>

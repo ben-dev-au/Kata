@@ -47,7 +47,8 @@
 
 <div class="review" data-review role="dialog" aria-modal="true" aria-labelledby="review-title" bind:this={layer}>
   <div class="content" bind:this={content}>
-    <h1 id="review-title">Review</h1>
+    <h1 id="review-title">{review.mode}</h1>
+    <p class="what" dir="auto">{review.what}</p>
     <p>Your cards show here, one at a time.</p>
     <button class="done" data-review-close bind:this={done} onclick={close}>Done</button>
   </div>
@@ -81,6 +82,12 @@
   p {
     margin: 0;
     color: var(--muted);
+  }
+
+  .what {
+    color: var(--ink);
+    font-weight: 600;
+    overflow-wrap: anywhere;
   }
 
   .done {

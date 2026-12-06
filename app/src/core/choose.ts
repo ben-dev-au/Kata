@@ -19,5 +19,8 @@ export async function chooseCore(where: Window = window): Promise<CoreApi> {
   const failure = params.get("fail");
   const preset = params.get("library") ?? "";
   const size = Object.hasOwn(PRESETS, preset) ? (PRESETS[preset] ?? SCREENSHOT) : SCREENSHOT;
-  return new FakeCore(isFailure(failure) ? { ...size, failure } : size);
+  const fake = new FakeCore(isFailure(failure) ? { ...size, failure } : size);
+  // Only made-up data is reachable this way: tests change it as another window would.
+  Object.defineProperty(where, "kataFake", { value: fake });
+  return fake;
 }

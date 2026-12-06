@@ -41,7 +41,7 @@ test("the day moves at midnight", async () => {
   expect(library.day).toEqual(new Date(2026, 11, 8));
 });
 
-test("coming back to the window on a new day moves the day", async () => {
+test("coming back to the window reads again, and moves the day", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 11, 6, 22, 0, 0));
   const library = new Library(new FakeCore(SCREENSHOT));
@@ -49,14 +49,15 @@ test("coming back to the window on a new day moves the day", async () => {
   const stop = library.watchDay();
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => {
-    expect(library.changes).toBe(0);
+    expect(library.changes).toBe(1);
   });
+  expect(library.day).toEqual(new Date(2026, 11, 6));
   // The computer slept through midnight, so no timer ran.
   vi.setSystemTime(new Date(2026, 11, 7, 9, 0, 0));
   window.dispatchEvent(new Event("focus"));
   expect(library.day).toEqual(new Date(2026, 11, 7));
   await vi.waitFor(() => {
-    expect(library.changes).toBe(1);
+    expect(library.changes).toBe(2);
   });
   stop();
 });

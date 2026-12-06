@@ -1,0 +1,149 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- A deck's settings: its name and its collection (decision 43). -->
+<script lang="ts">
+  import NameDialog from "../names/NameDialog.svelte";
+  import type { Params } from "../nav/router.svelte";
+  import { useApp } from "../nav/context";
+  import PageHead from "./PageHead.svelte";
+
+  const { params }: { params: Params } = $props();
+  const { library } = useApp();
+  const id = (() => params["id"] ?? "")();
+  const deck = $derived(library.deck(id));
+  let renaming = $state(false);
+  let renameButton = $state<HTMLButtonElement>();
+  let problem = $state("");
+  /** Bumped when a move fails, to draw the choices again from what is saved. */
+  let attempt = $state(0);
+
+  async function rename(name: string) {
+    await library.core.renameDeck(id, name);
+    await library.reload();
+  }
+
+  async function move(collection: string | null) {
+    problem = "";
+    try {
+      await library.core.moveDeck(id, collection);
+      await library.reload();
+    } catch {
+      problem = "Kata couldn't move the deck. Try again.";
+      attempt += 1;
+    }
+  }
+</script>
+
+{#if deck}
+  <PageHead title="Deck settings" back />
+  <section aria-labelledby="name-{id}">
+    <h2 class="head" id="name-{id}">Name</h2>
+    <div class="panel name">
+      <span data-settings-name dir="auto">{deck.name}</span>
+      <button class="btn" bind:this={renameButton} onclick={() => (renaming = true)}>Rename</button>
+    </div>
+  </section>
+  <fieldset class="collections">
+    <legend class="head">Collection</legend>
+    {#key attempt}<div class="panel">
+      {#each library.collections as c (c.id)}
+        <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === c.id} onchange={() => move(c.id)} /><span dir="auto">{c.name}</span></label>
+      {/each}
+      <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === null} onchange={() => move(null)} /><span>No collection</span></label>
+    </div>{/key}
+    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+  </fieldset>
+  {#if renaming}
+    <NameDialog
+      title="Rename deck"
+      action="Rename"
+      name={deck.name}
+      save={rename}
+      onclose={() => {
+        renaming = false;
+        renameButton?.focus();
+      }}
+    />
+  {/if}
+{:else}
+  <PageHead title="Deck not found" sub="It may have been deleted on another device." back />
+{/if}
+
+<style>
+  .head {
+    display: block;
+    width: 100%;
+    margin: 1.25rem 0 0.75rem;
+    padding: 0 0 0.5rem;
+    box-shadow: inset 0 -1px 0 var(--rule);
+    font-size: 1.0625rem;
+    font-weight: 700;
+  }
+
+  .panel {
+    display: grid;
+    padding: 0.25rem 0.875rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .name {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 3.5rem;
+  }
+
+  .name span {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .btn {
+    min-height: 2.75rem;
+    padding: 0 1.125rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    font-size: 0.9375rem;
+    cursor: pointer;
+  }
+
+  fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .pick {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.75rem;
+    min-width: 0;
+  }
+
+  .pick span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .pick input {
+    flex: none;
+    width: 1.125rem;
+    height: 1.125rem;
+    margin: 0;
+    accent-color: var(--action);
+  }
+
+  .problem {
+    margin: 0.5rem 0 0;
+    color: var(--danger);
+    font-size: 0.875rem;
+  }
+</style>
