@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Compaction: many small files in the folder become a few archives. A file
 //! is removed only once an archive holding every event its name or cover
-//! claims stands in the folder, read back by this device (written by it, or
-//! by another device compacting the same events), so no event is lost
-//! wherever a compaction stops or however many devices compact at once.
+//! claims has stood in the folder a day, read back by this device every
+//! round (written by it, or by another device compacting the same events),
+//! so no event is lost wherever a compaction stops, however many devices
+//! compact at once, or if a provider loses the pair soon after.
 //! Every round the folder is also tidied: requests whose askers have gone,
 //! archives left without their covers, request and writer folders left
 //! empty, and second-named twins.
@@ -48,6 +49,14 @@ impl Default for Thresholds {
 /// within the largest file read and a round's compaction costs little.
 const ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// How long a compaction's pair stands, read back whole every round,
+/// before the files it replaces go.
+const STAND_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The most pairs standing at once, as each is read whole every round. No
+/// compaction starts while this many stand.
+const MAX_STANDING: usize = 4;
+
 /// The most originals of conflict copies read in a round to check they
 /// are whole before their copies go.
 const MAX_ORIGINAL_READS: usize = 4;
@@ -86,6 +95,18 @@ impl<F: Folder> FolderTransport<F> {
         {
             self.drop_twin(first, report)?;
         }
+        let held = self.stand(&archives, &survey.found, report)?;
+        if self.memory.standing.len() >= MAX_STANDING {
+            return Ok(());
+        }
+        // Files a standing pair holds wait for it, uncounted.
+        let standing = &self.memory.standing;
+        let free = |f: &&Found| {
+            !f.cover.as_ref().is_some_and(|c| standing.contains_key(&c.id))
+                && !f.ranges.iter().all(|r| within(&held, r))
+        };
+        let segments: Vec<&Found> = segments.into_iter().filter(free).collect();
+        let archives: Vec<&Found> = archives.into_iter().filter(free).collect();
         let asked = merged(survey.requests.iter().chain(&survey.own).map(|r| r.wanted.range).collect());
         let asked_for = |f: &Found| f.ranges.iter().any(|r| overlaps(&asked, r));
         let small: Vec<&Found> =
@@ -198,9 +219,80 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Write one archive holding every event `files` claim, read it back,
-    /// then remove the files: segments, and covers before their archives.
-    /// `true` once the archive stands.
+    /// Read back each pair this device has seen stand, and remove the files
+    /// one holds every event of once it has stood a day. The events of
+    /// pairs still standing, sorted and joined.
+    fn stand(
+        &mut self,
+        archives: &[&Found],
+        found: &[Found],
+        report: &mut SyncReport,
+    ) -> Result<Vec<Range>, SyncError> {
+        let now = self.wall.now_ms();
+        let mut held = Vec::new();
+        for archive in archives {
+            let Some(cover) = &archive.cover else { continue };
+            let Some(&since) = self.memory.standing.get(&cover.id) else { continue };
+            let ranges = merged(cover.ranges.clone());
+            match self.read_back(cover, None, report) {
+                Already::Same => {}
+                // Not here whole yet: its files wait with it.
+                Already::Waiting => {
+                    held.extend(ranges);
+                    continue;
+                }
+                // Damaged or gone: the files stay, and the day starts again
+                // with whatever pair next holds them.
+                Already::Foreign => {
+                    self.memory.standing.remove(&cover.id);
+                    continue;
+                }
+            }
+            // A clock gone back starts the day again.
+            if since > now {
+                self.memory.standing.insert(cover.id, now);
+            }
+            if since > now || now - since < STAND_MS {
+                held.extend(ranges);
+                continue;
+            }
+            // Every file whose events the pair holds, but the pair and any
+            // twin of it, which another device may be keeping.
+            let files: Vec<&Found> = found
+                .iter()
+                .filter(|f| {
+                    !(f.cover.is_some() && f.ranges == cover.ranges)
+                        && f.ranges.iter().all(|r| within(&ranges, r))
+                })
+                .collect();
+            self.remove_files(&files, report)?;
+            self.memory.standing.remove(&cover.id);
+        }
+        Ok(merged(held))
+    }
+
+    /// Remove `files`: segments, and covers before their archives.
+    fn remove_files(&mut self, files: &[&Found], report: &mut SyncReport) -> Result<(), SyncError> {
+        for file in files {
+            let paths = match &file.cover {
+                Some(c) => vec![format::cover_path(c.id), file.path.clone()],
+                None => vec![file.path.clone()],
+            };
+            for path in paths {
+                if let Err(e) = self.folder.remove(&path) {
+                    // A cover that stays keeps its archive too.
+                    failed(e, report)?;
+                    break;
+                }
+                report.compacted += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Write one archive holding every event `files` claim and read it
+    /// back. Its files go once it has stood a day (`stand`). `true` once
+    /// the archive stands.
     fn supersede(
         &mut self,
         library: &Library,
@@ -241,25 +333,7 @@ impl<F: Folder> FolderTransport<F> {
         if self.read_back(&cover, Some(&archive), report) != Already::Same {
             return Ok(false);
         }
-        drop(archive);
-        for file in files {
-            let paths = match &file.cover {
-                // The archive just written, when it holds no more than one
-                // of the files, and its twin under the other name, which
-                // another device may be keeping: kept.
-                Some(c) if c.id == first || c.id == format::second_id(first) => continue,
-                Some(c) => vec![format::cover_path(c.id), file.path.clone()],
-                None => vec![file.path.clone()],
-            };
-            for path in paths {
-                if let Err(e) = self.folder.remove(&path) {
-                    // A cover that stays keeps its archive too.
-                    failed(e, report)?;
-                    break;
-                }
-                report.compacted += 1;
-            }
-        }
+        self.memory.standing.entry(id).or_insert_with(|| self.wall.now_ms());
         Ok(true)
     }
 
@@ -320,6 +394,13 @@ fn twins<'a>(archives: &[&'a Found]) -> Vec<&'a Found> {
 fn overlaps(ranges: &[Range], r: &Range) -> bool {
     let at = ranges.partition_point(|a| (a.writer, a.last) < (r.writer, r.first));
     ranges.get(at).is_some_and(|a| a.writer == r.writer && a.first <= r.last)
+}
+
+/// Whether every event of `r` is in `ranges`, which are sorted and joined
+/// as `merged` leaves them.
+fn within(ranges: &[Range], r: &Range) -> bool {
+    let at = ranges.partition_point(|a| (a.writer, a.last) < (r.writer, r.first));
+    ranges.get(at).is_some_and(|a| a.writer == r.writer && a.first <= r.first && r.last <= a.last)
 }
 
 /// The smallest files first, as many as fit one archive.
