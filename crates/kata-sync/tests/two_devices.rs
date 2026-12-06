@@ -67,15 +67,27 @@ fn busy(r: &SyncReport) -> bool {
     r.applied > 0 || r.published > 0 || r.waiting > 0
 }
 
-/// Sync every device and move time on until a whole round changes nothing.
+/// Sync every device and move time on until a whole round changes nothing
+/// and asks for nothing: a request still standing may yet be answered by a
+/// device that waits its turn (found by review).
 fn settle(sim: &Sim, devices: &mut [&mut Device]) {
+    settle_until(sim, devices, true);
+}
+
+/// As [`settle`], for a test that leaves a request no device can answer.
+fn settle_leaving_requests(sim: &Sim, devices: &mut [&mut Device]) {
+    settle_until(sim, devices, false);
+}
+
+fn settle_until(sim: &Sim, devices: &mut [&mut Device], answered: bool) {
     for _ in 0..200 {
         // Quiet before the round: everything sent has arrived, so a round
         // that then does nothing means the devices are in step.
         let quiet = sim.quiet();
         let mut any = false;
         for d in devices.iter_mut() {
-            any |= busy(&d.round());
+            let r = d.round();
+            any |= busy(&r) || (answered && r.asking > 0);
         }
         if !any && quiet {
             return;
@@ -212,7 +224,7 @@ fn junk_files_are_ignored() {
     for (path, bytes) in &junk {
         sim.put(path, bytes);
     }
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
     let paths = sim.paths();
     for (path, _) in &junk {
@@ -234,6 +246,12 @@ fn a_damaged_file_is_published_again() {
         let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
         let bytes = a.sync.folder().read(&path, u64::MAX).unwrap();
         sim.damage(&path, &bytes[..keep]);
+        // b gets the damaged file, not the one a wrote (found by review:
+        // the write on its way reached b whole, so nothing was repaired).
+        for _ in 0..5 {
+            sim.step();
+        }
+        assert_eq!(b.sync.folder().read(&path, u64::MAX).ok().as_deref(), Some(&bytes[..keep]));
         settle(&sim, &mut [&mut a, &mut b]);
         same(&a, &b);
     }
@@ -260,10 +278,10 @@ fn one_bad_entry_never_stops_a_round() {
         format!("{{\"kind\":\"segment\",\"kata_sync\":2,\"writer\":\"{newer}\",\"first\":1,\"last\":1}}\n");
     let padded = format!("{header}{}\n", "x".repeat(100));
     sim.put(&format!("log/{newer}/1-1-{}.jsonl", padded.len()), padded.as_bytes());
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
     b.add(1);
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
 }
 
@@ -299,6 +317,34 @@ fn a_format_file_still_arriving_counts_as_waiting() {
     let report = a.sync.sync(&mut a.lib).unwrap();
     assert_eq!(report.published, 0, "{report:?}");
     assert!(report.waiting > 0, "{report:?}");
+}
+
+/// A `format.json` listed as there but never readable is waited on for
+/// as long as one that never downloads, then reported, while the round
+/// still takes files in (found by review: waiting for ever, publishing
+/// nothing, with no error).
+#[test]
+fn a_format_that_never_reads_is_reported() {
+    let sim = Sim::new(71, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(2);
+    a.round();
+    sim.step();
+    let mut b = Device::new(&sim);
+    b.add(1);
+    sim.step();
+    sim.fail("format.json", ErrorKind::WouldBlock);
+    for _ in 1..20 {
+        let report = b.round();
+        assert_eq!(report.published, 0, "{report:?}");
+        sim.step();
+    }
+    let reported = b.sync.sync(&mut b.lib);
+    assert!(
+        matches!(&reported, Err(SyncError::NotDownloaded { file, report }) if file == "format.json" && report.skipped > 0 && report.waiting == 0),
+        "{reported:?}"
+    );
+    assert_eq!(b.count(), a.count() + 2, "a's events weren't taken in");
 }
 
 /// A publish that fails for a moment (a write timing out) says the round
@@ -473,10 +519,10 @@ fn junk_claiming_a_writer_s_events_never_hides_them() {
     let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
     sim.put(&format!("log/{}/1-1000-32000.jsonl", a.lib.device()), &vec![b'x'; 32_000]);
     a.add(5);
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
     a.add(1);
-    settle(&sim, &mut [&mut a, &mut b]);
+    settle_leaving_requests(&sim, &mut [&mut a, &mut b]);
     same(&a, &b);
 }
 
@@ -1211,7 +1257,9 @@ fn a_request_whose_cause_is_gone_is_removed() {
 }
 
 /// A needed file listed but not found counts as waiting (found by review:
-/// the report looked idle).
+/// the report looked idle), for as long as a download is waited on: it may
+/// be on its way. Only then are its events asked for (found by review: the
+/// test passed had it been judged unusable, asked for after 3 rounds).
 #[test]
 fn a_file_listed_but_not_found_counts_as_waiting() {
     let sim = Sim::new(47, Faults::NONE);
@@ -1228,8 +1276,13 @@ fn a_file_listed_but_not_found_counts_as_waiting() {
             busy(&report) || report.asking > 0 || report.skipped > 0,
             "idle in round {round}: {report:?}"
         );
+        if round < 19 {
+            assert!(report.waiting > 0 && report.skipped == 0, "round {round}: {report:?}");
+            assert_eq!(requests(&sim), Vec::<String>::new(), "asked for in round {round}");
+        }
         sim.step();
     }
+    assert!(!requests(&sim).is_empty(), "never asked for");
 }
 
 /// An answer whose archive is lost, its cover left, is written again.
@@ -2063,4 +2116,155 @@ fn requests_are_made_a_bounded_number_a_round() {
     let after = attempts();
     let stuck = before.iter().filter(|(range, was)| after.get(range).is_none_or(|now| now <= was)).count();
     assert_eq!(stuck, 0, "requests never asked again after the gap");
+}
+
+/// Run a round on `d` every half hour, `n` times.
+fn every_half_hour(sim: &Sim, d: &mut Device, n: usize) {
+    for _ in 0..n {
+        d.round();
+        for _ in 0..30 {
+            sim.step();
+        }
+    }
+}
+
+/// A request whose answer found both its names taken is answered once
+/// one of them leaves the folder, as the format says (found by review: it
+/// was given up on until its asker asked again, which a gone asker never
+/// does).
+#[test]
+fn a_request_stuck_on_both_names_is_answered_once_one_leaves() {
+    let sim = Sim::new(91, Faults::NONE);
+    let (mut b, id, _, _) = a_request_for_all(&sim, 50);
+    let (first, second) = (format::archive_path(id), format::archive_path(format::second_id(id)));
+    sim.put(&first, b"not this answer");
+    sim.put(&second, b"nor this one");
+    for _ in 0..5 {
+        sim.step();
+        b.round();
+    }
+    assert!(!sim.paths().contains(&format::cover_path(id)), "answered while both names were taken");
+    sim.device().remove(&first).unwrap();
+    for _ in 0..5 {
+        sim.step();
+        b.round();
+    }
+    assert!(sim.paths().contains(&format::cover_path(id)), "not answered once a name was free");
+}
+
+/// A request for a writer's first events never hides a longer one from
+/// the same event: a holder of only the later events answers the longer
+/// one (found by review: the shorter request, which no one could answer,
+/// stood in for both, and the later events never arrived).
+#[test]
+fn a_shorter_request_never_hides_the_rest_of_a_range() {
+    let sim = Sim::new(92, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(8);
+    a.round();
+    sim.step();
+    let events = a.lib.events_since(&VersionVector::default()).unwrap();
+    let writer = a.lib.device();
+    let n = events.len() as u64;
+    // b holds only the later half.
+    let mut b = Device::new(&sim);
+    b.lib.apply_remote(&events[5..]).unwrap();
+    // An archive claiming the first five, damaged, and a's own segment,
+    // damaged too: no device holds the first five any more.
+    let head = Range { writer, first: 1, last: 5 };
+    let id = uuid::Uuid::from_u128(92);
+    let (mut archive, cover) = format::encode_archive(id, vec![head], &events[..5]);
+    let at = archive.len() - 2;
+    archive[at] = b'#';
+    sim.put(&format::archive_path(id), &archive);
+    sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    spoil(&sim, &a, &segment);
+    drop(a);
+    let mut r = Device::new(&sim);
+    for _ in 0..200 {
+        b.round();
+        r.round();
+        sim.step();
+    }
+    let got: Vec<u64> =
+        r.lib.events_between(writer, 1, n, usize::MAX).unwrap().iter().map(|e| e.id.seq).collect();
+    assert_eq!(got, (6..=n).collect::<Vec<_>>(), "the later events never arrived");
+}
+
+/// A clock far ahead takes no request for gone the first time it sees
+/// it: a request goes only once this device has also watched it stand a
+/// day, so one device's clock can't remove every request as it's made.
+/// A request dated far ahead goes the same way (found by review: one a
+/// clock 31 days ahead removed at once; one dated ahead never went).
+#[test]
+fn requests_go_only_once_watched_a_day() {
+    struct Ahead(ManualClock);
+    impl WallClock for Ahead {
+        fn now_ms(&self) -> i64 {
+            self.0.now_ms() + 31 * 24 * 3_600_000
+        }
+    }
+    let sim = Sim::new(93, Faults::NONE);
+    let now = sim.clock().now_ms();
+    let writer = DeviceId::random();
+    let fresh = format!("wanted/{}/{writer}-1-10-0-{now}.json", DeviceId::random());
+    let ahead = format!("wanted/{}/{writer}-1-10-0-{}.json", DeviceId::random(), now + 60 * 24 * 3_600_000);
+    sim.put(&fresh, b"{}");
+    sim.put(&ahead, b"{}");
+    sim.step();
+    let mut fast = Device::new(&sim);
+    fast.sync = FolderTransport::new(sim.device(), Box::new(Ahead(sim.clock())));
+    every_half_hour(&sim, &mut fast, 3);
+    assert!(sim.paths().contains(&fresh), "a clock ahead removed a new request");
+    let mut right = Device::new(&sim);
+    every_half_hour(&sim, &mut right, 50);
+    assert!(!sim.paths().contains(&ahead), "a request dated far ahead never went");
+}
+
+/// An answer's archive a device watched stand without its cover for a
+/// day, whose cover this round writes, is kept: the survey that found it
+/// alone was taken before the answer (found by review: removed, leaving a
+/// cover without its archive).
+#[test]
+fn an_archive_answered_as_it_ages_out_is_kept() {
+    let sim = Sim::new(94, Faults::NONE);
+    let (mut b, id, _, _) = a_request_for_all(&sim, 50);
+    let (archive, cover) = (format::archive_path(id), format::cover_path(id));
+    sim.fail(&cover, ErrorKind::TimedOut);
+    // The request arrives after the first round; the archive is written
+    // in the second and watched from the third, so its day is up at the
+    // 52nd, the round its cover is written in.
+    every_half_hour(&sim, &mut b, 51);
+    assert!(sim.paths().contains(&archive), "removed before its day was up");
+    sim.unfail(&cover);
+    b.round();
+    sim.step();
+    let paths = sim.paths();
+    assert!(paths.contains(&cover), "not answered");
+    assert!(paths.contains(&archive), "the answer's archive was removed");
+}
+
+/// A file given up on, its events asked for, counts as skipped, not as
+/// waiting for ever: the report says what the round is doing now (found by
+/// review: a file that never downloads still counted as downloading).
+#[test]
+fn a_file_given_up_on_counts_as_skipped() {
+    let sim = Sim::new(95, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    sim.stick(&segment);
+    sim.step();
+    let mut b = Device::new(&sim);
+    for round in 0..25 {
+        let report = b.round();
+        sim.step();
+        if round < 19 {
+            assert!(report.waiting > 0 && report.skipped == 0, "round {round}: {report:?}");
+        } else if round > 20 {
+            assert!(report.skipped > 0 && report.waiting == 0, "round {round}: {report:?}");
+        }
+    }
 }

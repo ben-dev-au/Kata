@@ -285,14 +285,19 @@ fn backup_entry(name: &str) -> Option<Entry> {
     Some(Entry { day, fresh })
 }
 
-/// The day a name in `backups/` is for: Kata's own name, a partial one
-/// (`2026-12-05 partial.jsonl.gz`), or a provider's conflict copy of either,
-/// its copy text before the first dot (`2026-12-05 2.jsonl.gz`) or the last
-/// (`2026-12-05.jsonl 2.gz`), so they all expire with their date.
+/// The day a name in `backups/` is for: Kata's own name, a partial or
+/// fresh one (`2026-12-05 partial.jsonl.gz`), or a provider's conflict
+/// copy of any of them, its copy mark before the first dot
+/// (`2026-12-05 2.jsonl.gz`) or the last (`2026-12-05.jsonl 2.gz`), so
+/// they all expire with their date. Any other name is someone's own file.
 fn backup_day(name: &str) -> Option<Day> {
     let (rest, last_copy) = name.strip_suffix(".gz")?.split_once(".jsonl")?;
-    let (date, copy) = rest.split_at_checked(10)?;
-    if ![copy, last_copy].iter().all(|c| c.is_empty() || c.starts_with(' ')) {
+    let (date, kind_and_copy) = rest.split_at_checked(10)?;
+    let copy = [" fresh partial", " fresh", " partial"]
+        .iter()
+        .find_map(|kind| kind_and_copy.strip_prefix(kind))
+        .unwrap_or(kind_and_copy);
+    if ![copy, last_copy].iter().all(|c| c.is_empty() || crate::format::is_copy_mark(c)) {
         return None;
     }
     let mut parts = date.split('-');
@@ -428,7 +433,21 @@ mod tests {
         // Copies named by splitting at the last dot, as macOS does.
         assert_eq!(backup_day("2026-12-05.jsonl 2.gz"), days_from_civil(2026, 12, 5).map(Day));
         assert!(backup_day("2026-12-05 partial.jsonl copy.gz").is_some());
+        // Every provider's copy of a backup is one too.
+        for copy in [
+            "2026-12-05 fresh 2.jsonl.gz",
+            "2026-12-05 fresh partial (1).jsonl.gz",
+            "2026-12-05.jsonl.sync-conflict-20261205-101010-ABCDEFG.gz",
+            "2026-12-05 (Sam's conflicted copy 2026-12-05).jsonl.gz",
+        ] {
+            assert!(backup_day(copy).is_some(), "{copy}");
+        }
         for odd in [
+            // Names someone gave a file of their own, never pruned (found
+            // by review: any text after a space made a backup).
+            "2026-12-05 notes.jsonl.gz",
+            "2026-12-05.jsonl notes.gz",
+            "2026-12-05 partial notes.jsonl.gz",
             "2026-02-30.jsonl.gz",
             "2026-13-01.jsonl.gz",
             "26-12-05.jsonl.gz",

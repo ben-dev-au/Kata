@@ -80,14 +80,16 @@ fn covers(sim: &Sim) -> usize {
     count(sim, "archive/", ".cover.json")
 }
 
-/// Sync until a round changes nothing on any device.
+/// Sync until a round changes nothing on any device and none is asking:
+/// a request still standing may yet be answered by a device that waits
+/// its turn.
 fn settle(sim: &Sim, devices: &mut [&mut Device]) {
     for _ in 0..300 {
         let quiet = sim.quiet();
         let mut busy = false;
         for d in devices.iter_mut() {
             let r = d.round();
-            busy |= r.applied > 0 || r.published > 0 || r.waiting > 0 || r.compacted > 0;
+            busy |= r.applied > 0 || r.published > 0 || r.waiting > 0 || r.compacted > 0 || r.asking > 0;
         }
         if !busy && quiet {
             return;
@@ -316,8 +318,8 @@ fn rough_folders_compacting_lose_nothing() {
 }
 
 /// Requests far older than their asker would wait are removed as the folder
-/// is compacted: their asker has gone (a new id at every open). Recent ones
-/// stay.
+/// is compacted, once this device has watched them a day (a clock may be
+/// wrong): their asker has gone (a new id at every open). Recent ones stay.
 #[test]
 fn compaction_removes_requests_long_gone() {
     let sim = Sim::new(6, Faults::NONE);
@@ -330,6 +332,8 @@ fn compaction_removes_requests_long_gone() {
     a.segments(&sim, COMPACT_SEGMENTS + 1);
     a.round();
     sim.step();
+    assert!(sim.paths().contains(&gone), "removed before this device watched it a day");
+    every_half_hour(&sim, &mut a, 50);
     assert!(!sim.paths().contains(&gone), "a request long gone stays");
     assert!(sim.paths().contains(&recent), "a recent request was removed");
 }
@@ -364,6 +368,35 @@ fn an_archive_that_won_t_read_back_removes_nothing() {
     assert_eq!(segments(&sim), 0);
     assert!(sim.paths().contains(&format::archive_path(id)));
     folder_holds_all(&sim, &a);
+}
+
+/// A pair under the compaction's name that isn't what this device would
+/// write removes nothing, however well it reads: one whose cover names
+/// another archive, or one holding an event no library can take (a clock
+/// from another writer). A new device can't use either (found by review:
+/// both were read back as standing, and the files they replace removed).
+#[test]
+fn a_pair_that_isn_t_this_compaction_removes_nothing() {
+    for case in ["another archive's cover", "an event no library takes"] {
+        let sim = Sim::new(8, Faults::NONE);
+        let mut a = Device::new(&sim);
+        a.segments(&sim, COMPACT_SEGMENTS + 1);
+        let (range, id) = whole(&a);
+        let mut events = a.events();
+        let (archive, cover) = if case == "another archive's cover" {
+            format::encode_archive(uuid::Uuid::from_u128(8), vec![range], &events)
+        } else {
+            events[0].hlc.device = kata_core::ids::DeviceId::random();
+            format::encode_archive(id, vec![range], &events)
+        };
+        sim.put(&format::archive_path(id), &archive);
+        sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+        sim.step();
+        a.round();
+        sim.step();
+        assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1, "{case}: sources removed");
+        folder_holds_all(&sim, &a);
+    }
 }
 
 /// Merging archives into one already in the folder under the same name
@@ -435,6 +468,12 @@ fn a_compaction_found_cut_short_is_waited_on() {
     sim.put(&format::cover_path(id), &format::encode_cover(&cover));
     sim.step();
     a.round();
+    // Waited on: nothing under the second name, nothing removed (found by
+    // review: a second pair written too early could be tidied away later,
+    // and the checks at the end still pass).
+    sim.step();
+    assert!(!sim.paths().contains(&format::cover_path(format::second_id(id))), "not waited on");
+    assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1);
     sim.put(&format::archive_path(id), &archive);
     for _ in 0..5 {
         sim.step();
@@ -475,7 +514,8 @@ fn compaction_not_downloaded(never: bool) {
 }
 
 /// A request whose asker has long gone is removed whether or not the folder
-/// needs compacting (found by review: only after a compaction).
+/// needs compacting (found by review: only after a compaction), once
+/// watched a day.
 #[test]
 fn requests_long_gone_are_removed_from_a_quiet_folder() {
     let sim = Sim::new(11, Faults::NONE);
@@ -485,10 +525,7 @@ fn requests_long_gone_are_removed_from_a_quiet_folder() {
     let gone = format!("wanted/{}/{me}-1-1-0-{}.json", uuid::Uuid::new_v4(), START_MS - 60 * 86_400_000);
     sim.put(&gone, b"{}");
     sim.step();
-    for _ in 0..3 {
-        a.round();
-        sim.step();
-    }
+    every_half_hour(&sim, &mut a, 50);
     assert!(!sim.paths().contains(&gone));
 }
 
@@ -707,6 +744,12 @@ fn a_compaction_cover_found_cut_short_is_waited_on() {
     sim.put(&format::cover_path(id), &cover[..cover.len() / 2]);
     sim.step();
     a.round();
+    // Waited on: nothing under the second name, nothing removed (found by
+    // review: a second pair written too early could be tidied away later,
+    // and the checks at the end still pass).
+    sim.step();
+    assert!(!sim.paths().contains(&format::cover_path(format::second_id(id))), "not waited on");
+    assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1);
     sim.put(&format::cover_path(id), &cover);
     for _ in 0..5 {
         sim.step();

@@ -100,16 +100,16 @@ The `kata-sync` crate keeps libraries in step through a folder the user picks (i
 6. Write today's backup if none exists and the library holds every event the folder claims (a partial one if it doesn't, and neither today nor yesterday has a backup), and keep only the 7 backups this device saw appear last and 4 older ones about a week apart, ages counted in backups appearing (a fresh backup beside today's if today's was written early).
 7. Tidy and compact: remove requests whose askers have been gone over 30 days, archives watched a day without their covers, providers' conflict copies of segments and archives listed beside their originals, request and writer folders seen empty a day, and second-named twins of archives that read back whole; then, past 256 segments or 8 small archives (none holding events a listed request asks for), pack the smallest into one archive, read it back, then remove them.
 
-A round holds the database's write lock only while applying one chunk, so study goes on during sync. But `Transport::sync` borrows its `Library` for the whole round (a first round can take seconds, and the daily backup reads every event), so the app opens a second `Library` on the same file for sync and studies through the first, telling the transport the study handle's writer id (`FolderTransport::answering_for`) so it answers requests for those events at once, as their writer. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart, except the rounds spent waiting on files, so short sessions add up, and the order backups appeared in, which the library keeps for the one folder it syncs through (`sync_counts`).
+A round holds the database's write lock only while applying one chunk, so study goes on during sync. Publishing and answering write each file as soon as its events are read, so a round holds about one file's worth (8 MB), however long the history (`tests/publish_memory.rs`). But `Transport::sync` borrows its `Library` for the whole round (a first round can take seconds, and the daily backup reads every event), so the app opens a second `Library` on the same file for sync and studies through the first, telling the transport the study handle's writer id (`FolderTransport::answering_for`) so it answers requests for those events at once, as their writer. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart, except the rounds spent waiting on files, so short sessions add up, and the order backups appeared in, which the library keeps for the one folder it syncs through (`sync_counts`).
 
-`cargo run --release -p kata-sync --example sync_bench` times rounds on a folder on this disk with 35,000 cards and about 22,500 reviews (57,520 events), and exits 1 if a budget is missed. Measured on an Apple silicon Mac (6 Dec 2026):
+`cargo run --release -p kata-sync --example sync_bench` times rounds on a folder on this disk with 35,000 cards and about 22,500 reviews (57,520 events), and exits 1 if a budget is missed. It holds off compaction, so the second pair of timings is on a folder of over 1,000 segments, one per edit, a folder at its fullest. Measured on an Apple silicon Mac (6 Dec 2026):
 
 | Round | Time | Budget |
 |---|---|---|
-| First sync into an empty folder | 0.27 s | none |
-| A second device's first pull | 1.8 s | none |
-| Nothing new | 3.9 ms (4.3 ms with 39 files) | 20 ms |
-| One edit | 18.3 ms (18.4 ms with 39 files) | 50 ms |
+| First sync into an empty folder | 0.28 s | none |
+| A second device's first pull | 2.1 s | none |
+| Nothing new | 4.4 ms (8.2 ms with 1,056 files) | 20 ms |
+| One edit | 17.9 ms (23.5 ms with 1,056 files) | 50 ms |
 
 The folder then holds 28.3 MB in 6 files: the segments, and a backup of 1.1 MB (gzip).
 

@@ -16,13 +16,14 @@ use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
 use kata_core::store::Library;
 use kata_sync::folder::LocalFolder;
+use kata_sync::transport::Thresholds;
 use kata_sync::{FolderTransport, SyncReport, Transport};
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 20;
 const REVIEWED: usize = 5_000;
 /// Files in the folder for the quiet round: one segment for each round
-/// with an edit, as before compaction.
+/// with an edit, compaction held off so they stay.
 const FILES: usize = 1_000;
 const RUNS: usize = 50;
 const T0: i64 = 1_764_800_000_000;
@@ -136,7 +137,12 @@ fn main() -> ExitCode {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Kata");
     let clock = ManualClock::new(T0);
-    let transport = || FolderTransport::new(LocalFolder::new(root.clone()), Box::new(clock.clone()));
+    // No compaction, so the folder holds every segment the edits make: the
+    // rounds are timed against a folder at its fullest.
+    let transport = || {
+        FolderTransport::new(LocalFolder::new(root.clone()), Box::new(clock.clone()))
+            .with_thresholds(Thresholds { segments: usize::MAX, small_archives: usize::MAX })
+    };
     let mut gate = Gate { missed: false };
 
     let mut a = Library::open(&dir.path().join("a.kata"), Box::new(clock.clone())).unwrap();
@@ -189,7 +195,8 @@ fn main() -> ExitCode {
     Gate::report(&format!("{FILES} rounds with one edit each"), took, "not budgeted");
     round(&mut sync_b, &mut b);
     let (files, bytes) = size(&root);
-    println!("{:<40} {files} files, {}", "folder before compaction", megabytes(bytes));
+    println!("{:<40} {files} files, {}", "folder of many segments", megabytes(bytes));
+    assert!(files >= FILES, "only {files} files: compacted");
     gate.check(
         &format!("a round with nothing new, {files} files"),
         median(|| assert_eq!(round(&mut sync_b, &mut b).applied, 0)),

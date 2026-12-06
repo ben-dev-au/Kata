@@ -1156,8 +1156,8 @@ fn a_damaged_order_never_cuts_the_history() {
 }
 
 /// Only Kata's own fresh names are fresh copies: one with other text after
-/// ` fresh` is a copy of the date's own backup (found by review: the
-/// boundary was untested).
+/// ` fresh` is no backup at all, but someone's own file (found by review:
+/// the boundary was untested).
 #[test]
 fn only_a_fresh_name_is_a_fresh_copy() {
     let sim = Sim::new(50, Faults::NONE);
@@ -1183,6 +1183,25 @@ fn only_a_fresh_name_is_a_fresh_copy() {
     sim.put(&named(" fresh 2"), b"a copy\n");
     sim.step();
     assert!(!back_up(&device, &lib, NOON + 3_600_000, true, &mut seen).unwrap().wrote);
+    for text in [" freshly", " fresh-PC"] {
+        assert!(device.has(&named(text)), "someone's own file was removed");
+    }
+}
+
+/// A provider's copy of a fresh backup counts as fresh: alone, it stands
+/// for the date's fresh backup, not its own (found by review: the test
+/// above passed however the copy was read, the fresh one being there).
+#[test]
+fn a_fresh_backup_s_copy_counts_as_fresh() {
+    let sim = Sim::new(52, Faults::NONE);
+    let copy = name(0).replace(".jsonl.gz", " fresh 2.jsonl.gz");
+    sim.put(&copy, b"a copy\n");
+    sim.step();
+    let device = sim.device();
+    back_up(&device, &library(), NOON, true, &mut Seen::default()).unwrap();
+    sim.step();
+    // Read as the date's own, it would have had the own name written.
+    assert!(!device.has(&name(0)), "the copy was read as the date's own backup");
 }
 
 /// A fresh backup of today stands for the day: a device that never saw

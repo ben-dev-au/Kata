@@ -11,6 +11,7 @@ mod survey;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 
 use kata_core::CoreError;
 use kata_core::clock::WallClock;
@@ -76,8 +77,9 @@ pub struct SyncReport {
     /// A write that keeps failing for a moment (a backup's too) is tried
     /// every round, with no limit: trying again is harmless.
     pub waiting: u32,
-    /// Files needed but not usable (damaged, refused, or unreadable), and
-    /// files that couldn't be written for good.
+    /// Files needed but not usable (damaged, refused, or unreadable, or
+    /// still not downloaded after waiting), and files that couldn't be
+    /// written for good.
     pub skipped: u32,
     /// This device's requests for events no usable file holds, still
     /// unanswered. The app shows it is waiting for another device.
@@ -145,11 +147,17 @@ struct Memory {
     /// would write to download.
     waits: HashMap<uuid::Uuid, u32>,
     /// Other devices' requests that can't be answered further, as each name
-    /// for a part is taken: not taken up again.
-    stuck: HashSet<String>,
-    /// Other devices' requests whose answers have waited on a download
-    /// since last sent, by path: taken up after the others.
+    /// for a part is taken, by path, with the first of those names: not
+    /// taken up again until one of the names is free.
+    stuck: HashMap<String, uuid::Uuid>,
+    /// Other devices' requests whose answers have waited on a download, or
+    /// failed to write, since last sent, by path: taken up after the
+    /// others, so they never keep the rest from being answered.
     held_up: HashSet<String>,
+    /// Archives whose covers this round wrote or found, by path, so the
+    /// tidy after never takes one for an archive left alone: the survey
+    /// it would go by was taken before.
+    covered: HashSet<String>,
     /// Archives judged this round, so one read twice a round (by a twin's
     /// removal and a merge onto its name) counts one round of waiting.
     judged: HashMap<uuid::Uuid, Already>,
@@ -319,17 +327,14 @@ impl<F: Folder> FolderTransport<F> {
         };
         if !listed.ready {
             self.ask_download("format.json");
-            report.waiting += 1;
-            if !round.waiting(&self.memory.strikes, "format.json", listed) {
-                return Ok(Format::NotDownloaded);
-            }
-            return Ok(Format::NotYet);
+            return Ok(self.format_downloading(listed, report, round));
         }
         let decoded = match self.folder.read("format.json", 4096) {
             Ok(bytes) => format::decode_format(&bytes),
+            // Listed but not readable yet: waited on as a download is, so
+            // a read that never works is reported, not waited on for ever.
             Err(e) if is_passing(&e) || e.kind() == ErrorKind::NotFound => {
-                report.waiting += 1;
-                return Ok(Format::NotYet);
+                return Ok(self.format_downloading(listed, report, round));
             }
             Err(e) => Err(FormatError::Invalid(e.to_string())),
         };
@@ -340,16 +345,24 @@ impl<F: Folder> FolderTransport<F> {
         }
     }
 
+    /// Count a round `format.json` couldn't be read for now, and give up on
+    /// it once that has lasted as long as any download is waited on.
+    fn format_downloading(&self, listed: &Listed, report: &mut SyncReport, round: &mut Strikes) -> Format {
+        if count_wait(round.waiting(&self.memory.strikes, "format.json", listed), report) {
+            Format::NotYet
+        } else {
+            Format::NotDownloaded
+        }
+    }
+
     /// Count a round `format.json` couldn't be used: perhaps still arriving,
     /// so waiting, and damaged, so skipped, once it stays this way. Either
     /// way nothing is published, and the report says so.
     fn format_unusable(&self, report: &mut SyncReport, round: &mut Strikes) -> Format {
-        if round.strike(&self.memory.strikes, "format.json") >= PATIENCE {
-            report.skipped += 1;
-            Format::Damaged
-        } else {
-            report.waiting += 1;
+        if count_wait(round.strike(&self.memory.strikes, "format.json") < PATIENCE, report) {
             Format::NotYet
+        } else {
+            Format::Damaged
         }
     }
 
@@ -389,15 +402,11 @@ impl<F: Folder> FolderTransport<F> {
                     continue;
                 }
                 // Listed but not found: like a file not downloaded yet.
-                Taken::Waiting | Taken::Gone => round.waiting(&self.memory.strikes, &file.path, &file.listed),
+                Taken::Waiting | Taken::Gone => {
+                    count_wait(round.waiting(&self.memory.strikes, &file.path, &file.listed), report)
+                }
                 Taken::Unusable => {
-                    let wait_on = round.strike(&self.memory.strikes, &file.path) < PATIENCE;
-                    if wait_on {
-                        report.waiting += 1;
-                    } else {
-                        report.skipped += 1;
-                    }
-                    wait_on
+                    count_wait(round.strike(&self.memory.strikes, &file.path) < PATIENCE, report)
                 }
             };
             if !wait_on {
@@ -425,7 +434,7 @@ impl<F: Folder> FolderTransport<F> {
         if (file.listed.ready && file.listed.len != file.len) || self.memory.unusable.contains(&seen) {
             return Ok(Taken::Unusable);
         }
-        let bytes = match self.fetch(&file.path, &file.listed, report) {
+        let bytes = match self.fetch(&file.path, &file.listed) {
             Fetched::Bytes(bytes) => bytes,
             Fetched::Waiting => return Ok(Taken::Waiting),
             Fetched::Gone => return Ok(Taken::Gone),
@@ -464,13 +473,17 @@ impl<F: Folder> FolderTransport<F> {
             return Ok(());
         }
         let mut runs = Runs::default();
-        // As stored: events are sent on without decoding them.
-        for event in library.stored_since(&coverage.unbroken())? {
-            if !coverage.covers(event.id().device, event.id().seq) {
-                runs.push(event);
+        // As stored: events are sent on without decoding them, and each run
+        // is written as soon as it closes, so a long history is never held.
+        library.each_stored_since(&coverage.unbroken(), |event| {
+            if !coverage.covers(event.id().device, event.id().seq)
+                && let Some(run) = runs.push(event)
+            {
+                self.publish(&run, report)?;
             }
-        }
-        for run in runs.finish() {
+            Ok::<_, SyncError>(ControlFlow::Continue(()))
+        })?;
+        if let Some(run) = runs.finish() {
             self.publish(&run, report)?;
         }
         Ok(())
@@ -525,6 +538,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
         let mut report = SyncReport::default();
         let mut round = Strikes::default();
         self.memory.judged.clear();
+        self.memory.covered.clear();
         // Reading is safe before the format is known (each file names its
         // own version), so a new device asks for every file at once, and
         // one whose `format.json` is damaged still takes files in.
@@ -739,33 +753,47 @@ impl Strikes {
 }
 
 /// Events split into runs of consecutive events of one writer, each about
-/// `SEGMENT_BYTES` at most.
+/// `SEGMENT_BYTES` at most, handed back one at a time as each closes: only
+/// the run being gathered is held.
 #[derive(Default)]
 struct Runs {
-    runs: Vec<Vec<StoredEvent>>,
+    run: Vec<StoredEvent>,
     size: usize,
 }
 
 impl Runs {
-    fn push(&mut self, event: StoredEvent) {
+    /// Add `event`, returning the run it closes, if it starts a new one.
+    fn push(&mut self, event: StoredEvent) -> Option<Vec<StoredEvent>> {
         let line = event.body().len() + 1;
-        let follows =
-            self.runs.last().and_then(|run| run.last()).is_some_and(|last| {
-                last.id().device == event.id().device && last.id().seq + 1 == event.id().seq
-            });
-        match self.runs.last_mut() {
-            Some(run) if follows && self.size + line <= SEGMENT_BYTES => run.push(event),
-            _ => {
-                self.runs.push(vec![event]);
-                self.size = 0;
-            }
+        let follows = self
+            .run
+            .last()
+            .is_some_and(|last| last.id().device == event.id().device && last.id().seq + 1 == event.id().seq);
+        if follows && self.size + line <= SEGMENT_BYTES {
+            self.run.push(event);
+            self.size += line;
+            return None;
         }
-        self.size += line;
+        self.size = line;
+        let closed = std::mem::replace(&mut self.run, vec![event]);
+        (!closed.is_empty()).then_some(closed)
     }
 
-    fn finish(self) -> Vec<Vec<StoredEvent>> {
-        self.runs
+    /// The last run, if any.
+    fn finish(self) -> Option<Vec<StoredEvent>> {
+        (!self.run.is_empty()).then_some(self.run)
     }
+}
+
+/// Count a file this round couldn't use: waiting while `wait_on`, as it
+/// may still come right, and skipped once given up on. Returns `wait_on`.
+fn count_wait(wait_on: bool, report: &mut SyncReport) -> bool {
+    if wait_on {
+        report.waiting += 1;
+    } else {
+        report.skipped += 1;
+    }
+    wait_on
 }
 
 /// A file that couldn't be written. Only a full folder stops the round. A
