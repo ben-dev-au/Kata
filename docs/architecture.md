@@ -20,6 +20,8 @@ Inside `store/`:
 | `mod.rs` | `Library`: opening, commands, `apply_remote`, `events_since`, rebuilding. |
 | `apply.rs` | Applying one event to the tables. The only code that changes them. |
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
+| `state.rs` | Where each card stands: new, learning, mastered or due (see "Card state"). |
+| `search.rs` | `browse`: every card's text searched, filtered by state and deck, a page at a time (see "Search"). |
 | `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
 | `sync_counts.rs` | Counts sync keeps between sessions. |
@@ -70,6 +72,31 @@ The tables (collections, decks, cards, prompts, reviews, field clocks) are a **p
 - So a bug in the projection can be fixed by rebuilding, and a rewind (planned) is a rebuild from part of the log.
 - `rebuild_projection` also clears the rendered cache; every card then renders in idle batches.
 - Some projection columns are copies kept for speed. For example, each prompt holds its card's deck and whether it can be studied, so deck counts need no join. `apply.rs` refreshes them after every change to the card, so a rebuild produces them too.
+
+## Card state
+
+A card is in one of four states, as lists show it:
+
+| State | When |
+|---|---|
+| Due | A prompt of it can be asked now. Due wins over the rest. |
+| Mastered | It asks at least one prompt, and every one has a stability of 21 days or more (decision 40). |
+| Learning | A prompt of it has been reviewed. |
+| New | None reviewed yet. |
+
+- The first three (its **progress**) depend only on its prompts, so they are kept on the card (`cards.progress`, schema version 4) by triggers on `prompts`. A rebuild sets them too.
+- Due depends on the time, so it is worked out when read.
+- Deck counts (`mastered`, `learning`, `unreviewed`, `reviewedToday`) come from the same columns.
+
+## Search
+
+`Library::browse(query, after, limit)` lists cards in deck order (deck name with case folded, then card id), a page at a time.
+
+- **What it takes:** text (every word must match, case and accents ignored), an optional state and an optional deck. Empty text matches everything.
+- **The index:** an FTS5 table, `card_text`, with the `trigram` tokenizer (decision 42). It holds the front, back and extra of live cards only, kept by triggers on `cards`. A rebuild fills it again.
+- **Typed text is never syntax.** Each word of three characters or more goes to the index as a quoted phrase, so `AND`, `*`, `NEAR(` or a stray quote are only text. Shorter words are looked for with `LIKE`, with its wildcards escaped.
+- **Paging:** a page ends with `next`, the position to read on from. Only the first page counts the matches (`total`); later pages skip the count, so scrolling stays quick.
+- **Limits:** a page holds 1 to 500 rows, and search text is at most 200 characters. Anything else is `InvalidInput`; a bad position is `BadCursor`.
 
 ## Performance
 
@@ -124,11 +151,27 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `lib.rs` | Starts the window, opens the library on a background thread so the window shows at once, and registers the commands. |
 | `state.rs` | The one library, shared by every command. Commands wait for it to open; if it can't be, why (newer, locked, damaged, disk) is kept for the error screen, and the file is left as it was. |
 | `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. |
+| `names.rs` | Checks a deck or collection name: trimmed, not empty, at most 120 characters, and no control or direction-changing characters. |
 | `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. |
 | `navigation.rs` | Keeps the window on Kata's own pages. |
 | `logging.rs`, `launch.rs` | The render log and launch timing. |
 
-**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again.
+**Commands:**
+
+| Command | What it does |
+|---|---|
+| `app_info` | The app's and the library's versions. |
+| `decks` | Every deck with its counts, for a day that starts at `dayStart`. The day must be within 36 hours of now. |
+| `collections` | Every collection. |
+| `browse` | A page of cards (see "Search"). |
+| `card` | One card's HTML, state and deck, or nothing if it is gone. |
+| `create_deck`, `create_collection` | Make one, with a checked name. |
+| `rename_deck`, `move_deck` | Change a deck's name or collection. |
+| `launched` | The webview's first paint (see "Launch timing"). |
+
+Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search or day) or `failed` (anything else, such as a deck that no longer exists).
+
+**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again; `home/` the date stamp, ready bar and deck stacks; `list/` long card lists, drawn only near the screen and fetched a page ahead, holding at most ten pages; `names/` the dialog that names a deck or collection. The library is read again when the window comes back and at midnight, so counts and deleted decks stay current.
 
 **Security model.** The webview is treated as untrusted, since cards come from other people:
 

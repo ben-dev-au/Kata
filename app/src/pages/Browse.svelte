@@ -153,7 +153,7 @@
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.5rem;
+    gap: 0.375rem;
     margin-bottom: 1.5rem;
   }
 
@@ -176,11 +176,11 @@
     align-items: center;
     gap: 0.375rem;
     min-height: 2.25rem;
-    padding: 0 0.875rem;
+    padding: 0 0.75rem;
     border-radius: 999px;
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--line);
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
     font-weight: 600;
     cursor: pointer;
   }

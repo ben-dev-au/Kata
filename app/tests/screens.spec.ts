@@ -1,47 +1,101 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Screenshots of each shell (Home, Browse, Stats, You, the error screen),
-// light and dark, at the phone and desktop sizes, in WebKit as on the Mac
-// and iPhone. Saved only when KATA_SCREENS names a folder:
+// Screenshots of each screen (Home with some due, nothing due and empty; a
+// deck; Browse with everything, a search and no matches; a card; Stats,
+// You and the error screen), light and dark, at the phone and desktop
+// sizes, in WebKit as on the Mac and iPhone. Saved only when KATA_SCREENS
+// names a folder:
 //   KATA_SCREENS=/some/folder pnpm exec playwright test screens
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import path from "node:path";
 
 const folder = process.env["KATA_SCREENS"];
 const BREAKPOINT = 760;
 
-const SHELLS = [
-  { name: "home", url: "/", place: "home", heading: "Home" },
-  { name: "browse", url: "/", place: "browse", heading: "Browse" },
-  { name: "stats", url: "/", place: "stats", heading: "Stats" },
-  { name: "you", url: "/", place: "you", heading: "You" },
-  { name: "error", url: "/?fail=locked", place: null, heading: null },
-] as const;
-
-async function show(page: Page, shell: (typeof SHELLS)[number]): Promise<void> {
-  await page.goto(shell.url);
-  if (shell.place === null) {
-    await expect(page.locator("[data-open-error]")).toBeVisible();
-  } else {
-    const wide = (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
-    if (shell.place !== "home") {
-      await page.locator(wide ? "[data-sidebar]" : "[data-tabs]").locator(`[data-place=${shell.place}]`).click();
-    }
-    const top = page.locator("[data-page][data-top]");
-    await expect(top).toHaveAttribute("data-page", shell.place);
-    await expect(top.getByRole("heading", { level: 1 })).toHaveText(shell.heading);
-  }
-  await page.evaluate(() => document.fonts.ready);
+function top(page: Page): Locator {
+  return page.locator("[data-page][data-top]");
 }
 
+async function home(page: Page, url = "/"): Promise<void> {
+  await page.goto(url);
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await expect(page.locator("[data-ready]")).toBeVisible();
+}
+
+async function place(page: Page, name: string): Promise<void> {
+  const wide = (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
+  await page.locator(wide ? "[data-sidebar]" : "[data-tabs]").locator(`[data-place=${name}]`).click();
+  await expect(top(page)).toHaveAttribute("data-page", name);
+}
+
+async function deck(page: Page): Promise<void> {
+  await home(page);
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
+}
+
+async function browse(page: Page, text: string): Promise<void> {
+  await home(page);
+  await place(page, "browse");
+  if (text !== "") {
+    await top(page).getByRole("searchbox", { name: "Search cards" }).fill(text);
+    await expect(top(page).locator("[data-collection]")).toHaveCount(0);
+  }
+  await expect(top(page).locator("[data-count-heading]")).not.toHaveText("Cards");
+  // Past the quiet time, so the count is for what was typed.
+  await page.waitForTimeout(300);
+}
+
+const SCREENS: readonly { name: string; show: (page: Page) => Promise<void> }[] = [
+  { name: "home", show: (page) => home(page) },
+  { name: "home-resting", show: (page) => home(page, "/?library=resting") },
+  { name: "home-empty", show: (page) => home(page, "/?library=empty") },
+  { name: "deck", show: deck },
+  {
+    name: "card",
+    show: async (page) => {
+      await deck(page);
+      await top(page).locator("[data-card-list] [data-card]").first().click();
+      await expect(top(page)).toHaveAttribute("data-page", "card");
+      await expect(top(page).locator("[data-side=back] .card-html")).not.toBeEmpty();
+    },
+  },
+  { name: "browse", show: (page) => browse(page, "") },
+  { name: "browse-search", show: (page) => browse(page, "neuron") },
+  { name: "browse-none", show: (page) => browse(page, "zzqqxx") },
+  {
+    name: "stats",
+    show: async (page) => {
+      await home(page);
+      await place(page, "stats");
+    },
+  },
+  {
+    name: "you",
+    show: async (page) => {
+      await home(page);
+      await place(page, "you");
+    },
+  },
+  {
+    name: "error",
+    show: async (page) => {
+      await page.goto("/?fail=locked");
+      await expect(page.locator("[data-open-error]")).toBeVisible();
+    },
+  },
+];
+
 for (const scheme of ["light", "dark"] as const) {
-  for (const shell of SHELLS) {
-    test(`screenshot ${shell.name} ${scheme}`, async ({ page }, info) => {
+  for (const screen of SCREENS) {
+    test(`screenshot ${screen.name} ${scheme}`, async ({ page }, info) => {
       test.skip(folder === undefined, "set KATA_SCREENS to a folder to save screenshots");
       test.skip(!info.project.name.endsWith("-webkit"), "screenshots are taken in WebKit only");
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-      await show(page, shell);
+      await screen.show(page);
+      await page.evaluate(() => document.fonts.ready);
       const size = info.project.name.replace("-webkit", "");
-      await page.screenshot({ path: path.join(folder ?? "", `${shell.name}-${scheme}-${size}.png`), animations: "disabled" });
+      await page.screenshot({ path: path.join(folder ?? "", `${screen.name}-${scheme}-${size}.png`), animations: "disabled" });
     });
   }
 }
