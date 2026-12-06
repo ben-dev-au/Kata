@@ -41,6 +41,7 @@ pub(crate) const TAGS: &[&str] = &[
     "input",
     "ins",
     "kbd",
+    "label",
     "li",
     "mark",
     "ol",

@@ -16,11 +16,13 @@ fn timed(input: &str) -> String {
     html
 }
 
-/// The version and a fingerprint of every golden card's HTML. When the HTML
-/// changes for any reason (Kata's code, or an upgrade of comrak, ammonia,
-/// syntect or two-face), raise `RENDER_VERSION` and record the new pair
-/// here, so stored renders from before are redone.
-const RENDERED_BY: (u32, u64) = (3, 2_603_104_342_878_764_546);
+/// Each version of the HTML, oldest first, with a fingerprint of every
+/// golden card's HTML. When the HTML changes for any reason (Kata's code,
+/// or an upgrade of comrak, ammonia, syntect or two-face), raise
+/// `RENDER_VERSION` and add a line, so stored renders from before are
+/// redone. Never edit a line: that would pin new HTML to a version stored
+/// renders already carry, and the test can't see it, so review must.
+const RENDERED_BY: &[(u32, u64)] = &[(3, 2_603_104_342_878_764_546), (4, 9_666_501_283_209_978_578)];
 
 #[test]
 fn changed_html_raises_the_version() {
@@ -42,10 +44,14 @@ fn changed_html_raises_the_version() {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
     }
+    assert!(
+        RENDERED_BY.windows(2).all(|w| w[1].0 == w[0].0 + 1 && w[1].1 != w[0].1),
+        "each line of RENDERED_BY raises the version by one, for HTML that changed"
+    );
     assert_eq!(
-        (RENDER_VERSION, hash),
-        RENDERED_BY,
-        "the HTML changed: raise RENDER_VERSION and record the new pair in RENDERED_BY"
+        RENDERED_BY.last(),
+        Some(&(RENDER_VERSION, hash)),
+        "the HTML changed: raise RENDER_VERSION and add a line to RENDERED_BY"
     );
 }
 
@@ -675,8 +681,37 @@ fn branches_found_by_review_grow_linearly() {
 /// on ids, even with spaces around the address, which a browser ignores.
 #[test]
 fn padded_in_page_links_follow_the_id_prefix() {
-    for text in [r##"<a href="#answer">x</a>"##, r##"<a href=" #answer ">x</a>"##] {
+    for text in [r##"<a href="#answer">x</a>"##, r#"<a href=" #answer ">x</a>"#] {
         let html = Renderer::new().render(text, false);
         assert!(html.contains(r##"href="#kata-answer""##), "{text}: {html}");
     }
+}
+
+/// A task's checkbox is named by its text, so a screen reader says what is
+/// done, not just "checkbox" (found by review). A list nested in the task
+/// stays outside the label, which holds only inline content.
+#[test]
+fn task_checkboxes_are_named_by_their_text() {
+    let renderer = Renderer::new();
+    let html = renderer.render("- [x] Umbrella\n- [ ] Map\n  - city", false);
+    assert!(
+        html.contains(r#"<li><label><input checked="" disabled="" type="checkbox"> Umbrella</label></li>"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<li><label><input disabled="" type="checkbox"> Map</label>"#), "{html}");
+    assert!(
+        html.contains("<li>city</li>") && !html.contains("<ul>\n<li>city</li>\n</ul>\n</label>"),
+        "{html}"
+    );
+    let html = renderer.render("- [x] a\n\n- [ ] b", false);
+    assert!(
+        html.contains(r#"<p><label><input checked="" disabled="" type="checkbox"> a</label></p>"#),
+        "{html}"
+    );
+    // Raw HTML shown as text leaves the labels as they are.
+    let html = renderer.render(&format!("- [x] a\n\n{}", "<b>".repeat(30_000)), false);
+    assert!(
+        html.contains(r#"<label><input checked="" disabled="" type="checkbox"> a</label>"#),
+        "{html:.300}"
+    );
 }
