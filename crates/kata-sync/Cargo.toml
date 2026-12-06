@@ -21,6 +21,7 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+kata-core = { workspace = true, features = ["testing"] }
 peak_alloc = "=0.3.0"
 proptest.workspace = true
 tempfile.workspace = true
