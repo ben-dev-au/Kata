@@ -11,9 +11,9 @@
 //! comes. A new backup dated days ahead is reported as a clock that looks
 //! wrong.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -21,7 +21,8 @@ use flate2::write::GzEncoder;
 
 use kata_core::store::Library;
 
-use crate::folder::Folder;
+use crate::folder::{Folder, Listed};
+use crate::format::MAX_FILE;
 use crate::transport::SyncError;
 
 /// How many of the backups to appear last are kept.
@@ -80,7 +81,34 @@ struct Entry {
 /// library between sessions, so a restart never ranks backups by their
 /// names again.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Seen(HashMap<Entry, Sighting>);
+pub struct Seen(HashMap<Entry, Sighting>, Checks);
+
+/// Backups read this session to see whether they read whole: those that
+/// did, and the rounds spent on each that didn't yet. Not kept between
+/// sessions; a restart reads them again.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+struct Checks {
+    whole: HashSet<String>,
+    failing: HashMap<String, u32>,
+}
+
+/// What reading a backup gave.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Judged {
+    Whole,
+    /// Not whole yet: perhaps still arriving.
+    Waiting,
+    /// Not whole after `BACKUP_PATIENCE` rounds.
+    Damaged,
+}
+
+/// Rounds a backup that doesn't read whole is waited on, as it may still
+/// be arriving, before it is taken for damaged.
+const BACKUP_PATIENCE: u32 = 20;
+
+/// What a day's backup written again, as the first under its name never
+/// read whole, adds to that name: `2026-12-05 again.jsonl.gz`.
+const AGAIN: &str = " again";
 
 /// When this device first saw a backup.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,6 +156,29 @@ impl Seen {
             let on = s.on.and_then(|on| u32::try_from(on.0).ok());
             [Some((order, key.clone(), s.order)), on.map(|on| (Kept::On, key, on))].into_iter().flatten()
         })
+    }
+
+    /// Whether the backup `listed` reads whole: a gzip stream that decodes
+    /// to its end, its checksum right. Each is read once a session if it
+    /// does, and once a round, for `BACKUP_PATIENCE` rounds, if not.
+    fn judge<F: Folder + ?Sized>(&mut self, folder: &F, listed: &Listed) -> Judged {
+        let path = format!("backups/{}", listed.name);
+        let checks = &mut self.1;
+        if checks.whole.contains(&path) {
+            return Judged::Whole;
+        }
+        if checks.failing.get(&path).is_some_and(|&n| n >= BACKUP_PATIENCE) {
+            return Judged::Damaged;
+        }
+        if !listed.ready {
+            let _ = folder.request(&path);
+        } else if folder.read(&path, MAX_FILE).is_ok_and(|bytes| reads_whole(&bytes)) {
+            checks.whole.insert(path);
+            return Judged::Whole;
+        }
+        let rounds = checks.failing.entry(path).or_insert(0);
+        *rounds += 1;
+        if *rounds < BACKUP_PATIENCE { Judged::Waiting } else { Judged::Damaged }
     }
 
     /// Note the backups `present` in the folder, seen on `today`, and
@@ -235,6 +286,19 @@ pub struct Backup {
     pub removed: u32,
     /// A backup's date that says some device's clock looks wrong.
     pub clock_doubt: Option<Day>,
+    /// Today's backup, if it is there but doesn't read whole.
+    pub unread: Option<Unread>,
+}
+
+/// Today's backup that is there but doesn't read whole.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unread {
+    /// Not yet: it may still be arriving, so none is written over it
+    /// meanwhile.
+    Arriving,
+    /// Never, under its name or its second: the day has no backup that
+    /// would restore.
+    Damaged,
 }
 
 /// The UTC day a wall clock reading falls on.
@@ -297,6 +361,7 @@ fn backup_day(name: &str) -> Option<Day> {
         .iter()
         .find_map(|kind| kind_and_copy.strip_prefix(kind))
         .unwrap_or(kind_and_copy);
+    let copy = copy.strip_prefix(AGAIN).unwrap_or(copy);
     if ![copy, last_copy].iter().all(|c| c.is_empty() || crate::format::is_copy_mark(c)) {
         return None;
     }
@@ -337,10 +402,23 @@ pub fn back_up<F: Folder + ?Sized>(
     let mut present: BTreeSet<Entry> = listed.iter().filter_map(|l| backup_entry(&l.name)).collect();
     let new = seen.update(&present, today);
     done.clock_doubt = new.iter().rev().find(|d| d.0 > today.0 + DOUBT_AHEAD_DAYS).copied();
+    // Today's and yesterday's backups count only once one of their files
+    // reads whole, or while one may still be arriving.
+    let mut judged = HashMap::new();
+    let mut usable = BTreeSet::new();
+    for l in &listed {
+        if let Some(entry) = backup_entry(&l.name).filter(|e| e.day == today || e.day.0 == today.0 - 1) {
+            let judgement = seen.judge(folder, l);
+            if judgement != Judged::Damaged {
+                usable.insert(entry);
+            }
+            judged.insert(format!("backups/{}", l.name), judgement);
+        }
+    }
     // A date has a backup of its own: a fresh copy, or one not written early.
     let backed_up = |day: Day| {
-        present.contains(&Entry { day, fresh: true })
-            || (present.contains(&Entry { day, fresh: false }) && !seen.early(day))
+        usable.contains(&Entry { day, fresh: true })
+            || (usable.contains(&Entry { day, fresh: false }) && !seen.early(day))
     };
     let partial = !holds;
     // Today's backup, fresh if the date's own was written early. One that
@@ -354,7 +432,31 @@ pub fn back_up<F: Folder + ?Sized>(
     } else {
         Some(if partial { partial_path(today) } else { backup_path(today) })
     };
-    let path = path.filter(|path| !listed.iter().any(|l| format!("backups/{}", l.name) == *path));
+    // One already there stands unless it never reads whole; then the day's
+    // backup goes under a second name, once.
+    let path = path.and_then(|path| {
+        let path = match judged.get(&path) {
+            None if !listed.iter().any(|l| format!("backups/{}", l.name) == path) => return Some(path),
+            Some(Judged::Damaged) => path.replace(SUFFIX, &format!("{AGAIN}{SUFFIX}")),
+            Some(Judged::Waiting) => {
+                done.unread = Some(Unread::Arriving);
+                return None;
+            }
+            _ => return None,
+        };
+        match judged.get(&path) {
+            None => Some(path),
+            Some(Judged::Waiting) => {
+                done.unread = Some(Unread::Arriving);
+                None
+            }
+            Some(Judged::Damaged) => {
+                done.unread = Some(Unread::Damaged);
+                None
+            }
+            Some(Judged::Whole) => None,
+        }
+    });
     if let Some(path) = path {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
         library.export(&mut gzip)?;
@@ -382,6 +484,11 @@ pub fn back_up<F: Folder + ?Sized>(
         }
     }
     Ok(done)
+}
+
+/// Whether `bytes` are a whole gzip stream holding something.
+fn reads_whole(bytes: &[u8]) -> bool {
+    io::copy(&mut GzDecoder::new(bytes), &mut io::sink()).is_ok_and(|n| n > 0)
 }
 
 /// Year, month and day of a day number (Howard Hinnant's algorithm).
@@ -430,6 +537,15 @@ mod tests {
         assert_eq!(backup_day("2026-12-05.jsonl.gz"), days_from_civil(2026, 12, 5).map(Day));
         assert!(backup_day("2026-12-05 2.jsonl.gz").is_some());
         assert!(backup_day("2026-12-05 partial.jsonl.gz").is_some());
+        // Written again under a second name, the first never reading whole.
+        for again in [
+            "2026-12-05 again.jsonl.gz",
+            "2026-12-05 fresh again.jsonl.gz",
+            "2026-12-05 partial again 2.jsonl.gz",
+        ] {
+            assert!(backup_day(again).is_some(), "{again}");
+        }
+        assert!(backup_entry("2026-12-05 fresh again.jsonl.gz").is_some_and(|e| e.fresh));
         // Copies named by splitting at the last dot, as macOS does.
         assert_eq!(backup_day("2026-12-05.jsonl 2.gz"), days_from_civil(2026, 12, 5).map(Day));
         assert!(backup_day("2026-12-05 partial.jsonl copy.gz").is_some());

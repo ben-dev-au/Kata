@@ -585,6 +585,11 @@ impl<F: Folder> Transport for FolderTransport<F> {
                     report.backed_up = done.wrote && !done.partial;
                     report.partial_backup = done.wrote && done.partial;
                     report.clock_doubt = done.clock_doubt;
+                    match done.unread {
+                        Some(backup::Unread::Arriving) => report.waiting += 1,
+                        Some(backup::Unread::Damaged) => report.skipped += 1,
+                        None => {}
+                    }
                 }
                 Err(SyncError::Folder(e)) if is_passing(&e) => report.waiting += 1,
                 Err(_) => report.skipped += 1,
