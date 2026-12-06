@@ -22,7 +22,9 @@
     letter-spacing: 0.06em;
     white-space: nowrap;
     transform: rotate(-3deg);
-    mask-image: var(--ink-mask, none);
+    /* Worn ink: a file served with the app (made by scripts/ink-texture.py),
+       as the content policy refuses images made at run time. */
+    mask-image: url("/ink.png");
     mask-size: 140px 48px;
   }
 </style>

@@ -126,6 +126,8 @@ test("rename_and_move_show_everywhere", async ({ page }) => {
     await expect(sidebar.getByRole("button", { name: /Gross anatomy/ })).toBeVisible();
     await expect(sidebar.getByRole("button", { name: /^Anatomy/ })).toHaveCount(0);
   }
+  // The deck slides back in under the settings; Back is still moving until then.
+  await expect(page.locator("[data-leaving]")).toHaveCount(0);
   await top(page).getByRole("button", { name: "Back" }).click();
   const programming = page.locator("[data-page=home] [data-collection-section]").filter({ has: page.locator("h2", { hasText: "Programming" }) });
   await expect(programming.locator("[data-name]", { hasText: "Gross anatomy" })).toBeVisible();

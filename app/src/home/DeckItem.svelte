@@ -39,8 +39,8 @@
     {:else if deck.reviewedToday > 0}
       <span class="end">
         <svg class="tick" data-tick viewBox="0 0 24 20" aria-hidden="true">
-          <path d="M2.4 11 Q5.8 13.2 9.1 18.4 Q13.9 7.2 22.6 1.2" style="stroke-width:2.2;opacity:.85" />
-          <path d="M2.4 11 Q5.8 13.2 9.1 18.4 Q13.9 7.2 22.6 1.2" transform="translate(.5 .4)" style="stroke-width:1.1;opacity:.3" />
+          <path d="M2.4 11 Q5.8 13.2 9.1 18.4 Q13.9 7.2 22.6 1.2" class="stroke" />
+          <path d="M2.4 11 Q5.8 13.2 9.1 18.4 Q13.9 7.2 22.6 1.2" transform="translate(.5 .4)" class="echo" />
         </svg>
         <small>done today</small>
       </span>
@@ -56,6 +56,17 @@
 </div>
 
 <style>
+  /* In the stylesheet, not style attributes: the content policy refuses those. */
+  .stroke {
+    stroke-width: 2.2;
+    opacity: 0.85;
+  }
+
+  .echo {
+    stroke-width: 1.1;
+    opacity: 0.3;
+  }
+
   .item {
     position: relative;
   }
