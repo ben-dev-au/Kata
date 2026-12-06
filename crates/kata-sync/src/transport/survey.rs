@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 
 use kata_core::ids::DeviceId;
 
-use super::{DOWNLOAD_PATIENCE, FolderTransport, PATIENCE, Strikes, SyncReport, downloading, is_passing};
+use super::{FolderTransport, PATIENCE, Strikes, SyncReport, is_passing};
 use crate::folder::{Folder, Listed};
 use crate::format::{self, Cover, FormatError, MAX_FILE, Range, Wanted};
 
@@ -232,7 +232,7 @@ impl<F: Folder> FolderTransport<F> {
                     }
                 }
                 None => {
-                    pending |= round.strike(&self.memory.strikes, &downloading(&path)) < DOWNLOAD_PATIENCE;
+                    pending |= round.waiting(&self.memory.strikes, &path, &listed);
                 }
             }
         }

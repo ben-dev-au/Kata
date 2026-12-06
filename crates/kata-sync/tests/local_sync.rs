@@ -328,3 +328,35 @@ fn conflict_copies_beside_their_originals_are_removed() {
     expected.sort();
     assert_eq!(left, expected);
 }
+
+/// Outside iCloud Drive, asking for a file changes nothing and fails on
+/// nothing, whether the file is there, a placeholder or missing; and a
+/// placeholder there is never listed as downloading.
+#[test]
+fn a_request_outside_icloud_is_harmless() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("log")).unwrap();
+    fs::write(dir.path().join("log/here"), b"x").unwrap();
+    fs::write(dir.path().join("log/.gone.icloud"), b"plist").unwrap();
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    for path in ["log/here", "log/gone", "log/never"] {
+        folder.request(path).unwrap();
+    }
+    let listed: Vec<_> =
+        folder.list("log").unwrap().into_iter().map(|l| (l.name, l.ready, l.downloading)).collect();
+    assert_eq!(listed, [("gone".to_owned(), false, false), ("here".to_owned(), true, false)]);
+    assert_eq!(fs::read(dir.path().join("log/here")).unwrap(), b"x");
+}
+
+/// A request through a link is refused, like every other operation, so
+/// nothing outside the folder is ever asked for.
+#[cfg(unix)]
+#[test]
+fn a_request_through_a_link_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("log")).unwrap();
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    assert_eq!(folder.request("log/x").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(folder.request("../x").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+}

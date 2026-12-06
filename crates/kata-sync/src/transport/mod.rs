@@ -19,7 +19,7 @@ use kata_core::store::{Library, StoredEvent};
 use kata_core::version_vector::VersionVector;
 
 use crate::backup;
-use crate::folder::Folder;
+use crate::folder::{Folder, Listed};
 use crate::format::{self, EventLines, FormatError, MAX_FILE, Range};
 pub use compact::{COMPACT_SEGMENTS, MERGE_ARCHIVES, Thresholds};
 use coverage::Coverage;
@@ -43,7 +43,13 @@ const PATIENCE: u32 = 3;
 /// Rounds in a row a needed file or a cover may stay undownloaded (or
 /// listed yet not found) before giving up on waiting. Big files take a
 /// while.
-const DOWNLOAD_PATIENCE: u32 = 20;
+pub const DOWNLOAD_PATIENCE: u32 = 20;
+
+/// Rounds a needed file may stay listed as downloading before giving up on
+/// waiting: far longer, since the provider is fetching it, but not for
+/// ever, since a provider can show a download stuck. Giving up only asks
+/// other devices for its events.
+pub const DOWNLOADING_PATIENCE: u32 = 10 * DOWNLOAD_PATIENCE;
 
 /// A way to keep a library in step with other devices.
 pub trait Transport {
@@ -314,7 +320,7 @@ impl<F: Folder> FolderTransport<F> {
         if !listed.ready {
             self.folder.request("format.json")?;
             report.waiting += 1;
-            if round.strike(&self.memory.strikes, &downloading("format.json")) >= DOWNLOAD_PATIENCE {
+            if !round.waiting(&self.memory.strikes, "format.json", listed) {
                 return Ok(Format::NotDownloaded);
             }
             return Ok(Format::NotYet);
@@ -369,7 +375,9 @@ impl<F: Folder> FolderTransport<F> {
             {
                 continue;
             }
-            let patience = match self.take(library, file, report)? {
+            // Waited on while it may still come right; then its events are
+            // asked for, and one unusable counts as skipped.
+            let wait_on = match self.take(library, file, report)? {
                 Taken::Applied => {
                     self.memory.taken.insert(file.path.clone());
                     for range in &file.ranges {
@@ -381,18 +389,18 @@ impl<F: Folder> FolderTransport<F> {
                     continue;
                 }
                 // Listed but not found: like a file not downloaded yet.
-                Taken::Waiting | Taken::Gone => DOWNLOAD_PATIENCE,
-                Taken::Unusable => PATIENCE,
+                Taken::Waiting | Taken::Gone => round.waiting(&self.memory.strikes, &file.path, &file.listed),
+                Taken::Unusable => {
+                    let wait_on = round.strike(&self.memory.strikes, &file.path) < PATIENCE;
+                    if wait_on {
+                        report.waiting += 1;
+                    } else {
+                        report.skipped += 1;
+                    }
+                    wait_on
+                }
             };
-            // Waited on while it may still come right; then its events are
-            // asked for, and it counts as skipped. Rounds spent downloading
-            // count apart from rounds spent unusable.
-            let key = if patience == PATIENCE { file.path.clone() } else { downloading(&file.path) };
-            let strikes = round.strike(&self.memory.strikes, &key);
-            if strikes < patience {
-                report.waiting += u32::from(patience == PATIENCE);
-            } else {
-                report.skipped += u32::from(patience == PATIENCE);
+            if !wait_on {
                 wants.extend(
                     file.ranges
                         .iter()
@@ -678,6 +686,11 @@ fn downloading(path: &str) -> String {
     format!("{path} downloading")
 }
 
+/// The strike key for rounds `path` has spent listed as downloading now.
+fn fetching(path: &str) -> String {
+    format!("{path} fetching")
+}
+
 /// The strikes counted this round.
 #[derive(Default)]
 struct Strikes(HashMap<String, u32>);
@@ -692,6 +705,29 @@ impl Strikes {
         let count = before.get(path).copied().unwrap_or(0) + 1;
         self.0.insert(path.to_owned(), count);
         count
+    }
+
+    /// Carry `path`'s count from `before` into this round unchanged, unless
+    /// it was struck this round already.
+    fn keep(&mut self, before: &HashMap<String, u32>, path: &str) {
+        if let Some(&count) = before.get(path) {
+            self.0.entry(path.to_owned()).or_insert(count);
+        }
+    }
+
+    /// Count a round `path` waited to download, as `listed`, and return
+    /// whether to wait on. A round it is listed as downloading spends none
+    /// of `DOWNLOAD_PATIENCE`, only of the far longer
+    /// `DOWNLOADING_PATIENCE`. Each count is kept while the other is spent,
+    /// so a file that flips between the two still runs out of patience.
+    fn waiting(&mut self, before: &HashMap<String, u32>, path: &str, listed: &Listed) -> bool {
+        let (spent, kept, patience) = if listed.downloading {
+            (fetching(path), downloading(path), DOWNLOADING_PATIENCE)
+        } else {
+            (downloading(path), fetching(path), DOWNLOAD_PATIENCE)
+        };
+        self.keep(before, &kept);
+        self.strike(before, &spent) < patience
     }
 }
 

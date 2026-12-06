@@ -1973,6 +1973,8 @@ dependencies = [
  "flate2",
  "kata-core",
  "libc",
+ "objc2",
+ "objc2-foundation",
  "peak_alloc",
  "proptest",
  "serde",

@@ -37,6 +37,12 @@ getrandom = "0.4"
 crc32fast = "1.5"
 # Compressed backups, pure Rust. Already in the build through syntect.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Mac builds only: asking iCloud Drive to download a file. Already in the
+# build through Tauri.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue",
+] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
