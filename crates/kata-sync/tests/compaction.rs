@@ -368,6 +368,35 @@ fn an_archive_that_won_t_read_back_removes_nothing() {
     folder_holds_all(&sim, &a);
 }
 
+/// A pair under the compaction's name that isn't what this device would
+/// write removes nothing, however well it reads: one whose cover names
+/// another archive, or one holding an event no library can take (a clock
+/// from another writer). A new device can't use either (found by review:
+/// both were read back as standing, and the files they replace removed).
+#[test]
+fn a_pair_that_isn_t_this_compaction_removes_nothing() {
+    for case in ["another archive's cover", "an event no library takes"] {
+        let sim = Sim::new(8, Faults::NONE);
+        let mut a = Device::new(&sim);
+        a.segments(&sim, COMPACT_SEGMENTS + 1);
+        let (range, id) = whole(&a);
+        let mut events = a.events();
+        let (archive, cover) = if case == "another archive's cover" {
+            format::encode_archive(uuid::Uuid::from_u128(8), vec![range], &events)
+        } else {
+            events[0].hlc.device = kata_core::ids::DeviceId::random();
+            format::encode_archive(id, vec![range], &events)
+        };
+        sim.put(&format::archive_path(id), &archive);
+        sim.put(&format::cover_path(id), &format::encode_cover(&cover));
+        sim.step();
+        a.round();
+        sim.step();
+        assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1, "{case}: sources removed");
+        folder_holds_all(&sim, &a);
+    }
+}
+
 /// Merging archives into one already in the folder under the same name
 /// keeps that one.
 #[test]
@@ -437,6 +466,12 @@ fn a_compaction_found_cut_short_is_waited_on() {
     sim.put(&format::cover_path(id), &format::encode_cover(&cover));
     sim.step();
     a.round();
+    // Waited on: nothing under the second name, nothing removed (found by
+    // review: a second pair written too early could be tidied away later,
+    // and the checks at the end still pass).
+    sim.step();
+    assert!(!sim.paths().contains(&format::cover_path(format::second_id(id))), "not waited on");
+    assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1);
     sim.put(&format::archive_path(id), &archive);
     for _ in 0..5 {
         sim.step();
@@ -707,6 +742,12 @@ fn a_compaction_cover_found_cut_short_is_waited_on() {
     sim.put(&format::cover_path(id), &cover[..cover.len() / 2]);
     sim.step();
     a.round();
+    // Waited on: nothing under the second name, nothing removed (found by
+    // review: a second pair written too early could be tidied away later,
+    // and the checks at the end still pass).
+    sim.step();
+    assert!(!sim.paths().contains(&format::cover_path(format::second_id(id))), "not waited on");
+    assert_eq!(segments(&sim), COMPACT_SEGMENTS + 1);
     sim.put(&format::cover_path(id), &cover);
     for _ in 0..5 {
         sim.step();
