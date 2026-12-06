@@ -2179,3 +2179,34 @@ fn a_repaired_cover_is_read_in_the_same_session() {
     }
     assert_eq!(b.count(), events.len(), "the repaired cover was never read again");
 }
+
+/// A conflict copy is removed only once its original checks whole: a good
+/// copy beside a damaged original stays, so its events are never lost with
+/// it when no device is left to answer (decision 34).
+#[test]
+fn a_copy_of_a_damaged_original_is_kept() {
+    let sim = Sim::new(98, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    let bytes = a.sync.folder().read(&segment, u64::MAX).unwrap();
+    let copy = conflict_name(&segment);
+    sim.put(&copy, &bytes);
+    sim.damage(&segment, &vec![b'x'; bytes.len()]);
+    sim.step();
+    let mut b = Device::new(&sim);
+    for _ in 0..30 {
+        b.round();
+        sim.step();
+    }
+    assert!(sim.paths().contains(&copy), "the only good copy was removed");
+    // Once the original is put right, the copy goes.
+    sim.damage(&segment, &bytes);
+    for _ in 0..25 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(b.count(), a.count());
+    assert!(!sim.paths().contains(&copy), "a copy of a whole original was kept");
+}
