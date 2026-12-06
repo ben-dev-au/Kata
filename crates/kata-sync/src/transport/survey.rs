@@ -210,7 +210,7 @@ impl<F: Folder> FolderTransport<F> {
                 Some((_, state @ (CoverState::Read(_) | CoverState::Newer))) if !listed.ready => {
                     Some(state.clone())
                 }
-                _ => self.read_cover(id, &path, &listed, report),
+                _ => self.read_cover(id, &path, &listed),
             };
             // A newer Kata's archive is passed over at once, so it can't be
             // waited on.
@@ -231,8 +231,14 @@ impl<F: Folder> FolderTransport<F> {
                         report.skipped += 1;
                     }
                 }
+                // Downloading: waited on, then passed over.
                 None => {
-                    pending |= round.strike(&self.memory.strikes, &downloading(&path)) < DOWNLOAD_PATIENCE;
+                    if round.strike(&self.memory.strikes, &downloading(&path)) < DOWNLOAD_PATIENCE {
+                        pending = true;
+                        report.waiting += 1;
+                    } else {
+                        report.skipped += 1;
+                    }
                 }
             }
         }
@@ -241,14 +247,8 @@ impl<F: Folder> FolderTransport<F> {
 
     /// Read and decode a cover, keeping what it gave for later rounds.
     /// `None` while it is downloading or gone.
-    fn read_cover(
-        &mut self,
-        id: uuid::Uuid,
-        path: &str,
-        listed: &Listed,
-        report: &mut SyncReport,
-    ) -> Option<CoverState> {
-        let bytes = match self.fetch(path, listed, report) {
+    fn read_cover(&mut self, id: uuid::Uuid, path: &str, listed: &Listed) -> Option<CoverState> {
+        let bytes = match self.fetch(path, listed) {
             Fetched::Bytes(bytes) => bytes,
             Fetched::Waiting | Fetched::Gone => return None,
             Fetched::Unusable => return Some(CoverState::Damaged),
@@ -292,30 +292,23 @@ impl<F: Folder> FolderTransport<F> {
         (theirs, own)
     }
 
-    /// A file's bytes, if it can be read now. A placeholder is asked for and
-    /// counted as waiting, as is a file listed but not found; the caller
-    /// counts a file it can't use.
-    pub(super) fn fetch(&self, path: &str, listed: &Listed, report: &mut SyncReport) -> Fetched {
+    /// A file's bytes, if it can be read now. A placeholder is asked for.
+    /// The caller counts a file it can't read now as waiting or skipped, by
+    /// how long it has waited.
+    pub(super) fn fetch(&self, path: &str, listed: &Listed) -> Fetched {
         if listed.len > MAX_FILE {
             return Fetched::Unusable;
         }
         if !listed.ready {
             if self.folder.request(path).is_ok() {
-                report.waiting += 1;
                 return Fetched::Waiting;
             }
             return Fetched::Unusable;
         }
         match self.folder.read(path, MAX_FILE) {
             Ok(bytes) => Fetched::Bytes(bytes),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                report.waiting += 1;
-                Fetched::Gone
-            }
-            Err(e) if is_passing(&e) => {
-                report.waiting += 1;
-                Fetched::Waiting
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Fetched::Gone,
+            Err(e) if is_passing(&e) => Fetched::Waiting,
             // Too big, not a file, no access: this file only.
             Err(_) => Fetched::Unusable,
         }
