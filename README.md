@@ -11,7 +11,7 @@ A local-first flashcard app for code and Markdown, with spaced repetition.
 
 ## Building
 
-Run `scripts/check.sh`. It formats, lints, tests and checks the text rules, and stops at the first failure.
+Run `scripts/check.sh`. It formats, lints, tests and checks the text rules, and stops at the first failure. It needs Rust (rustup installs the version in `rust-toolchain.toml`) and `cargo-deny` (`cargo install --locked cargo-deny`); it names any tool that is missing before it starts.
 
 ## Licence
 

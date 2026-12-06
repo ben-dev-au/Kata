@@ -455,7 +455,7 @@ impl Library {
     /// Call it in small batches when the app is idle, at launch and after an
     /// import or sync, until it returns 0: nothing left that it can render.
     /// A card that can't be rendered (damaged, or from a newer Kata) stays
-    /// stale and reads on the fly. Progress is saved batch by batch, so a
+    /// stale; reading it returns its decoding error. Progress is saved batch by batch, so a
     /// quit part-way resumes where it stopped.
     ///
     /// # Errors
