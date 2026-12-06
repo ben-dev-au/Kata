@@ -151,14 +151,18 @@ fn use_wal(conn: &Connection) -> Result<()> {
 /// on the card by triggers whenever its prompts change (a card's row is
 /// always written before its prompts, so it starts `new`), so counting a
 /// deck's cards by progress reads an index rather than every prompt; and
-/// reviews indexed by time, for the day's count. Both are projection only,
-/// rebuilt with it.
+/// reviews indexed by time, for the day's count; and an index of live cards'
+/// text, built of three-character pieces so any part of a word (or of code)
+/// is found, kept by triggers on `cards`. It holds `cards` rowids, which
+/// `VACUUM` keeps for a table like this. All are projection only, rebuilt
+/// with it.
 fn v4() -> String {
     let of = |card: &str| super::state::progress_of(card);
     format!(
         "ALTER TABLE cards ADD COLUMN progress TEXT NOT NULL DEFAULT 'new';
          UPDATE cards SET progress = ({all});
          CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1;
+         CREATE INDEX cards_by_state ON cards (progress, deck, id) WHERE live = 1;
          CREATE INDEX reviews_by_time ON reviews (at);
          CREATE TRIGGER progress_on_prompt_insert AFTER INSERT ON prompts BEGIN
            UPDATE cards SET progress = ({new}) WHERE id = NEW.card;
@@ -170,6 +174,25 @@ fn v4() -> String {
          END;
          CREATE TRIGGER progress_on_prompt_delete AFTER DELETE ON prompts BEGIN
            UPDATE cards SET progress = ({old}) WHERE id = OLD.card;
+         END;
+         CREATE VIRTUAL TABLE card_text USING fts5(
+           front, back, extra, content = 'cards', content_rowid = 'rowid',
+           tokenize = 'trigram case_sensitive 0 remove_diacritics 1'
+         );
+         INSERT INTO card_text (rowid, front, back, extra)
+           SELECT rowid, front, back, extra FROM cards WHERE live = 1;
+         CREATE TRIGGER card_text_on_insert AFTER INSERT ON cards WHEN NEW.live = 1 BEGIN
+           INSERT INTO card_text (rowid, front, back, extra) VALUES (NEW.rowid, NEW.front, NEW.back, NEW.extra);
+         END;
+         CREATE TRIGGER card_text_on_update AFTER UPDATE OF front, back, extra, live ON cards BEGIN
+           INSERT INTO card_text (card_text, rowid, front, back, extra)
+             SELECT 'delete', OLD.rowid, OLD.front, OLD.back, OLD.extra WHERE OLD.live = 1;
+           INSERT INTO card_text (rowid, front, back, extra)
+             SELECT NEW.rowid, NEW.front, NEW.back, NEW.extra WHERE NEW.live = 1;
+         END;
+         CREATE TRIGGER card_text_on_delete AFTER DELETE ON cards WHEN OLD.live = 1 BEGIN
+           INSERT INTO card_text (card_text, rowid, front, back, extra)
+             VALUES ('delete', OLD.rowid, OLD.front, OLD.back, OLD.extra);
          END;",
         all = of("cards.id"),
         new = of("NEW.card"),

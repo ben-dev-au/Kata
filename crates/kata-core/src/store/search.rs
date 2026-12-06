@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Searching every card's text, and paging through cards in deck order.
+
+use std::fmt::Write as _;
+
+use rusqlite::types::Value;
+use rusqlite::{Row, Statement, Transaction, params_from_iter};
+use serde::Serialize;
+use uuid::Uuid;
+
+use super::Library;
+use super::codec::kind_from_text;
+use super::state::{CardState, DUE_CARDS, STATE_OF_K};
+use crate::error::{CoreError, Result};
+use crate::ids::{CardId, DeckId};
+use crate::model::CardKind;
+
+/// The most rows one page may hold.
+pub const MAX_PAGE: u32 = 500;
+
+/// The longest search text, in characters.
+pub const MAX_SEARCH_CHARS: usize = 200;
+
+/// The index finds words of this many characters or more (it is built of
+/// three-character pieces); shorter words are scanned for.
+const INDEXED_CHARS: usize = 3;
+
+/// A row shows this many characters of the front at most.
+const ROW_CHARS: usize = 200;
+
+/// How much of the front a row reads to find its first line.
+const ROW_READ_CHARS: u32 = 2_000;
+
+/// What to list: cards holding every word of `text` (case and accents
+/// ignored), in `state`, in `deck`. Empty text and `None` match all.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct BrowseQuery {
+    pub text: String,
+    pub state: Option<CardState>,
+    pub deck: Option<DeckId>,
+}
+
+/// One card in a list.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct BrowseRow {
+    pub id: CardId,
+    pub deck: DeckId,
+    pub kind: CardKind,
+    /// The first non-empty line of the front, as typed (Markdown marks and
+    /// all), cut to 200 characters. Shown as text, never as HTML.
+    pub front: String,
+    pub state: CardState,
+}
+
+/// A page of a list, and where the next one starts.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct BrowsePage {
+    /// How many cards the query matches, on the first page only: counting
+    /// costs more than a page, and scrolling must stay quick. `None` on the
+    /// pages after.
+    pub total: Option<u32>,
+    pub rows: Vec<BrowseRow>,
+    /// Pass back to get the page after this one; `None` on the last.
+    pub next: Option<String>,
+}
+
+/// Where a page ends: the last row's place in the order (its deck's name,
+/// case-folded, the deck, the card). Cards are ordered by id within a deck,
+/// and ids grow with time, so a card added during a scroll lands after the
+/// cards of its deck already there.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Cursor {
+    name: String,
+    deck: Uuid,
+    card: Uuid,
+}
+
+impl Cursor {
+    /// Hex of the deck, the card, then the name's bytes: opaque to callers,
+    /// and decoded strictly.
+    fn encode(&self) -> String {
+        let mut out = String::with_capacity(64 + 2 * self.name.len());
+        for byte in self.deck.as_bytes().iter().chain(self.card.as_bytes()).chain(self.name.as_bytes()) {
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
+    }
+
+    fn decode(text: &str) -> Result<Self> {
+        let bytes = from_hex(text).ok_or(CoreError::BadCursor)?;
+        if bytes.len() < 32 {
+            return Err(CoreError::BadCursor);
+        }
+        let (ids, name) = bytes.split_at(32);
+        let uuid = |b: &[u8]| Uuid::from_slice(b).map_err(|_| CoreError::BadCursor);
+        Ok(Self {
+            deck: uuid(&ids[..16])?,
+            card: uuid(&ids[16..])?,
+            name: String::from_utf8(name.to_vec()).map_err(|_| CoreError::BadCursor)?,
+        })
+    }
+}
+
+/// Lower-case hex to bytes, or `None` for anything else.
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let (pairs, _) = bytes.as_chunks::<2>();
+    pairs.iter().map(|[high, low]| Some(digit(*high)? << 4 | digit(*low)?)).collect()
+}
+
+/// SQL conditions over the card `k`, with their values numbered from `?1`.
+/// The time now is always `?1`, as the state expression expects.
+#[derive(Clone)]
+struct Filter {
+    sql: String,
+    values: Vec<Value>,
+    /// Whether only due cards match, so a count is best led by the due
+    /// prompts rather than by the cards.
+    due_only: bool,
+}
+
+impl Filter {
+    fn new(query: &BrowseQuery, now_ms: i64) -> Self {
+        let mut filter = Self { sql: String::new(), values: vec![Value::Integer(now_ms)], due_only: false };
+        if let Some(deck) = query.deck {
+            let deck = filter.value(Value::Blob(deck.as_uuid().as_bytes().to_vec()));
+            let _ = write!(filter.sql, " AND k.deck = {deck}");
+        }
+        filter.text(&query.text);
+        if let Some(state) = query.state {
+            filter.state(state);
+        }
+        filter
+    }
+
+    /// The values `stmt` takes: placeholders are numbered from `?1`, so
+    /// those it uses are always the first ones (the time now may go
+    /// unused).
+    fn used_by<'a>(&'a self, stmt: &Statement<'_>) -> &'a [Value] {
+        &self.values[..stmt.parameter_count().min(self.values.len())]
+    }
+
+    /// Add `value`, returning its placeholder.
+    fn value(&mut self, value: Value) -> String {
+        self.values.push(value);
+        format!("?{}", self.values.len())
+    }
+
+    /// Every word must match. A word the index can find goes to it as a
+    /// quoted phrase, so FTS5's own syntax (`AND`, `*`, `NEAR`, quotes) is
+    /// only ever text; a shorter one is looked for in each field with
+    /// `LIKE`, which ignores case in ASCII letters only.
+    fn text(&mut self, text: &str) {
+        let mut phrases = Vec::new();
+        for word in text.split_whitespace() {
+            if word.chars().count() >= INDEXED_CHARS {
+                phrases.push(format!("\"{}\"", word.replace('"', "\"\"")));
+            } else {
+                let pattern = self.value(Value::Text(format!("%{}%", escape_like(word))));
+                let _ = write!(
+                    self.sql,
+                    " AND (k.front LIKE {pattern} ESCAPE '\\' OR k.back LIKE {pattern} ESCAPE '\\'
+                       OR k.extra LIKE {pattern} ESCAPE '\\')"
+                );
+            }
+        }
+        if !phrases.is_empty() {
+            let phrases = self.value(Value::Text(phrases.join(" ")));
+            let _ = write!(
+                self.sql,
+                " AND k.rowid IN (SELECT rowid FROM card_text WHERE card_text MATCH {phrases})"
+            );
+        }
+    }
+
+    fn state(&mut self, state: CardState) {
+        let progress = match state {
+            CardState::Due => {
+                self.due_only = true;
+                let _ = write!(self.sql, " AND k.id IN ({DUE_CARDS})");
+                return;
+            }
+            CardState::New => "new",
+            CardState::Learning => "learning",
+            CardState::Mastered => "mastered",
+        };
+        let progress = self.value(Value::Text(progress.into()));
+        let _ = write!(self.sql, " AND k.progress = {progress} AND k.id NOT IN ({DUE_CARDS})");
+    }
+}
+
+/// `word` with `LIKE`'s wildcards (and its escape) taken literally.
+fn escape_like(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    for c in word.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The first non-empty line of `front`, cut to [`ROW_CHARS`] characters.
+fn first_line(front: &str) -> String {
+    let line = front.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    line.chars().take(ROW_CHARS).collect()
+}
+
+impl Library {
+    /// A page of the cards `query` matches, in deck order (name case-folded,
+    /// then deck, then card creation), starting after `after` (a page's
+    /// `next`), `limit` rows at most. Suspended cards are listed; deleted
+    /// ones are not.
+    ///
+    /// # Errors
+    /// `BadCursor` for an `after` no page gave; `InvalidInput` for a limit
+    /// of 0 or over [`MAX_PAGE`], or text over [`MAX_SEARCH_CHARS`].
+    pub fn browse(&self, query: &BrowseQuery, after: Option<&str>, limit: u32) -> Result<BrowsePage> {
+        if limit == 0 || limit > MAX_PAGE {
+            return Err(CoreError::InvalidInput(format!("a page holds 1 to {MAX_PAGE} rows")));
+        }
+        if query.text.chars().count() > MAX_SEARCH_CHARS {
+            return Err(CoreError::InvalidInput(format!(
+                "search text is {MAX_SEARCH_CHARS} characters at most"
+            )));
+        }
+        let after = after.map(Cursor::decode).transpose()?;
+        let filter = Filter::new(query, self.wall.now_ms());
+        let snapshot = self.read_snapshot()?;
+        let total = match after {
+            None => Some(count(&snapshot, &filter)?),
+            Some(_) => None,
+        };
+        let fetch = limit + 1;
+        let mut rows = Vec::new();
+        if let Some(cursor) = &after {
+            rows = rest_of_deck(&snapshot, &filter, cursor, fetch)?;
+        }
+        let left = fetch - u32::try_from(rows.len()).unwrap_or(fetch);
+        if left > 0 {
+            rows.extend(later_decks(&snapshot, &filter, after.as_ref(), left)?);
+        }
+        let next = if rows.len() > limit as usize {
+            rows.truncate(limit as usize);
+            rows.last().map(|(row, name)| {
+                Cursor { name: name.clone(), deck: row.deck.as_uuid(), card: row.id.as_uuid() }.encode()
+            })
+        } else {
+            None
+        };
+        Ok(BrowsePage { total, rows: rows.into_iter().map(|(row, _)| row).collect(), next })
+    }
+}
+
+/// How many live cards `filter` matches, in decks that are known.
+fn count(snapshot: &Transaction<'_>, filter: &Filter) -> Result<u32> {
+    // Led by the due prompts, the deck check must not lead too: SQLite
+    // would otherwise try every deck with every due card (measured: 32 ms
+    // against 4 ms on 35,000 cards). The `+` keeps it off the index.
+    let deck = if filter.due_only { "+k.deck" } else { "k.deck" };
+    let sql = format!(
+        "SELECT COUNT(*) FROM cards k WHERE k.live = 1 AND {deck} IN (SELECT id FROM decks) {}",
+        filter.sql
+    );
+    let mut stmt = snapshot.prepare_cached(&sql)?;
+    let values = filter.used_by(&stmt);
+    Ok(stmt.query_row(params_from_iter(values), |r| r.get(0))?)
+}
+
+/// The cards after the cursor's card in the cursor's deck, by the deck's
+/// index (so a page late in a big deck seeks rather than scans).
+fn rest_of_deck(
+    snapshot: &Transaction<'_>,
+    filter: &Filter,
+    cursor: &Cursor,
+    fetch: u32,
+) -> Result<Vec<(BrowseRow, String)>> {
+    let mut filter = filter.clone();
+    let name = filter.value(Value::Text(cursor.name.clone()));
+    let deck = filter.value(Value::Blob(cursor.deck.as_bytes().to_vec()));
+    let card = filter.value(Value::Blob(cursor.card.as_bytes().to_vec()));
+    let fetch = filter.value(Value::Integer(fetch.into()));
+    let sql = format!(
+        "SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, {name}
+         FROM cards k INDEXED BY cards_by_deck
+         WHERE k.live = 1 AND k.deck = {deck} AND k.id > {card} {filter}
+         ORDER BY k.id LIMIT {fetch}",
+        filter = filter.sql,
+    );
+    page_rows(snapshot, &filter, &sql)
+}
+
+/// The cards of the decks after the cursor's deck (or of every deck), in
+/// order: deck name case-folded, deck, card.
+fn later_decks(
+    snapshot: &Transaction<'_>,
+    filter: &Filter,
+    cursor: Option<&Cursor>,
+    fetch: u32,
+) -> Result<Vec<(BrowseRow, String)>> {
+    let mut filter = filter.clone();
+    let after = match cursor {
+        None => String::new(),
+        Some(c) => {
+            let name = filter.value(Value::Text(c.name.clone()));
+            let deck = filter.value(Value::Blob(c.deck.as_bytes().to_vec()));
+            format!("WHERE (COALESCE(lower(name), ''), id) > ({name}, {deck})")
+        }
+    };
+    let fetch = filter.value(Value::Integer(fetch.into()));
+    // The decks in order, then each deck's cards: `CROSS JOIN` keeps SQLite
+    // to that order, so it sorts within a deck and stops at the page's end,
+    // rather than sorting every card (measured: 0.2 ms against 6 ms for a
+    // first page of 35,000 cards).
+    let sql = format!(
+        "WITH dk AS MATERIALIZED (
+           SELECT id, COALESCE(lower(name), '') AS fname FROM decks {after} ORDER BY 2, 1
+         )
+         SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, dk.fname
+         FROM dk CROSS JOIN cards k ON k.deck = dk.id
+         WHERE k.live = 1 {filter}
+         ORDER BY dk.fname, dk.id, k.id LIMIT {fetch}",
+        filter = filter.sql,
+    );
+    page_rows(snapshot, &filter, &sql)
+}
+
+fn page_rows(snapshot: &Transaction<'_>, filter: &Filter, sql: &str) -> Result<Vec<(BrowseRow, String)>> {
+    let mut stmt = snapshot.prepare_cached(sql)?;
+    let values = filter.used_by(&stmt);
+    stmt.query_map(params_from_iter(values), StoredRow::read)?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(StoredRow::decode)
+        .collect()
+}
+
+/// A row as the page query returns it.
+struct StoredRow {
+    id: Uuid,
+    deck: Uuid,
+    kind: String,
+    front: String,
+    state: String,
+    /// The deck's folded name, for the cursor.
+    deck_name: String,
+}
+
+impl StoredRow {
+    fn read(r: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            deck: r.get(1)?,
+            kind: r.get(2)?,
+            front: r.get(3)?,
+            state: r.get(4)?,
+            deck_name: r.get(5)?,
+        })
+    }
+
+    /// The row, and the deck's folded name.
+    fn decode(self) -> Result<(BrowseRow, String)> {
+        let state = CardState::from_text(&self.state)
+            .ok_or_else(|| CoreError::InvalidInput(format!("unknown card state {:?}", self.state)))?;
+        let row = BrowseRow {
+            id: CardId::from_uuid(self.id),
+            deck: DeckId::from_uuid(self.deck),
+            kind: kind_from_text(&self.kind)?,
+            front: first_line(&self.front),
+            state,
+        };
+        Ok((row, self.deck_name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cursor_reads_back() {
+        let cursor = Cursor {
+            name: "Ünïcode deck".into(),
+            deck: Uuid::from_u128(1),
+            card: Uuid::from_u128(u128::MAX),
+        };
+        assert_eq!(Cursor::decode(&cursor.encode()).unwrap(), cursor);
+    }
+
+    #[test]
+    fn hex_is_strict() {
+        assert_eq!(from_hex("0aff"), Some(vec![10, 255]));
+        for bad in ["0", "0A", "zz", "0g", " 0"] {
+            assert_eq!(from_hex(bad), None, "{bad}");
+        }
+    }
+}

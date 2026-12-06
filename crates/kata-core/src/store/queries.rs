@@ -113,7 +113,7 @@ impl Library {
     /// dropped, every statement through it reads the same committed state,
     /// whatever another program commits meanwhile. Dropping it ends the
     /// read; it never writes.
-    fn read_snapshot(&self) -> Result<Transaction<'_>> {
+    pub(super) fn read_snapshot(&self) -> Result<Transaction<'_>> {
         Ok(self.conn.unchecked_transaction()?)
     }
 

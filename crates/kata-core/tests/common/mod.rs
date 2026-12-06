@@ -11,10 +11,15 @@ pub const HOUR_MS: i64 = 3_600_000;
 
 /// SQL that takes away what schema version 4 added, so a test can make the
 /// file an older build left. Run it before setting the older version.
-pub const UNDO_V4: &str = "DROP TRIGGER progress_on_prompt_insert;
+pub const UNDO_V4: &str = "DROP TRIGGER card_text_on_insert;
+    DROP TRIGGER card_text_on_update;
+    DROP TRIGGER card_text_on_delete;
+    DROP TABLE card_text;
+    DROP TRIGGER progress_on_prompt_insert;
     DROP TRIGGER progress_on_prompt_update;
     DROP TRIGGER progress_on_prompt_delete;
     DROP INDEX cards_by_progress;
+    DROP INDEX cards_by_state;
     DROP INDEX reviews_by_time;
     ALTER TABLE cards DROP COLUMN progress;";
 

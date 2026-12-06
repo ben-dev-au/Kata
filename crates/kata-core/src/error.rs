@@ -26,6 +26,8 @@ pub enum CoreError {
     ChangeTooLarge { limit: usize },
     #[error("a change can hold at most {limit} values (tags, choices and the like)")]
     TooManyValues { limit: usize },
+    #[error("that list position is not one a page gave")]
+    BadCursor,
 }
 
 /// Result type used throughout the core.

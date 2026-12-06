@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Search and paging timed on 35,000 cards of varied made-up text (words
+//! from a made-up vocabulary, and lines of code), against the budgets in
+//! the Phase 5 plan: a page of 100 within 3 ms, a search (and a list's first
+//! page, which counts its matches) within 30 ms. Also
+//! reports what the search index costs on disk and on upgrade. Exits 1 if
+//! a budget is missed.
+//!
+//! Run with `cargo run --release -p kata-core --example search_bench`.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use kata_core::clock::ManualClock;
+use kata_core::ids::{DeckId, PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
+use kata_core::scheduler::DAY_MS;
+use kata_core::store::{BrowseQuery, CardState, Library};
+use rusqlite::Connection;
+
+const CARDS: usize = 35_000;
+const DECKS: usize = 40;
+const RUNS: usize = 50;
+const T0: i64 = 1_764_800_000_000;
+const PAGE: u32 = 100;
+const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
+
+/// Everything schema version 4 added, so the file can be put back to
+/// version 3 and the upgrade timed.
+const UNDO_V4: &str = "DROP TRIGGER card_text_on_insert; DROP TRIGGER card_text_on_update;
+    DROP TRIGGER card_text_on_delete; DROP TABLE card_text;
+    DROP TRIGGER progress_on_prompt_insert; DROP TRIGGER progress_on_prompt_update;
+    DROP TRIGGER progress_on_prompt_delete; DROP INDEX cards_by_progress; DROP INDEX cards_by_state; DROP INDEX reviews_by_time;
+    ALTER TABLE cards DROP COLUMN progress;";
+
+struct Gate {
+    missed: bool,
+}
+
+impl Gate {
+    fn check(&mut self, what: &str, took: Duration, budget_ms: f64) {
+        let ms = took.as_secs_f64() * 1_000.0;
+        let ok = ms <= budget_ms;
+        self.missed |= !ok;
+        println!(
+            "{what:<40} {ms:>9.3} ms   budget {budget_ms:>6.1} ms   {}",
+            if ok { "ok" } else { "MISSED" }
+        );
+    }
+}
+
+fn median(mut f: impl FnMut()) -> Duration {
+    let mut times: Vec<Duration> = (0..RUNS)
+        .map(|_| {
+            let start = Instant::now();
+            f();
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    times[RUNS / 2]
+}
+
+/// A small fixed pseudo-random sequence (xorshift), so every run builds
+/// the same library.
+struct Seq(u64);
+
+impl Seq {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % below as u64).unwrap()
+    }
+}
+
+/// 4,000 made-up words of two to four syllables.
+fn vocabulary(seq: &mut Seq) -> Vec<String> {
+    const SYLLABLES: [&str; 24] = [
+        "ka", "ta", "mo", "ri", "sen", "lu", "pha", "gor", "vel", "ni", "dra", "zo", "quin", "bel", "tor",
+        "ma", "cy", "lex", "on", "ur", "fi", "sto", "ne", "ix",
+    ];
+    (0..4_000).map(|_| (0..2 + seq.next(3)).map(|_| SYLLABLES[seq.next(SYLLABLES.len())]).collect()).collect()
+}
+
+fn sentence(seq: &mut Seq, words: &[String], length: usize) -> String {
+    // Some words far more common than others, as in real text.
+    (0..length)
+        .map(|_| {
+            let range = seq.next(words.len()) + 1;
+            words[seq.next(range)].as_str()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn made_up(seq: &mut Seq, words: &[String], n: usize) -> NewCard {
+    let front = if n.is_multiple_of(6) {
+        format!(
+            "What does this return?\n\n```rust\nfn {}(x: &str) -> Option<usize> {{ x.find('{}') }}\n```",
+            words[seq.next(words.len())],
+            words[seq.next(words.len())]
+        )
+    } else {
+        let length = 6 + seq.next(10);
+        format!("{}?", sentence(seq, words, length))
+    };
+    let length = 10 + seq.next(30);
+    let back = sentence(seq, words, length);
+    let extra = if n.is_multiple_of(3) { sentence(seq, words, 20) } else { String::new() };
+    NewCard { kind: CardKind::Basic, front, back, extra, tags: vec![] }
+}
+
+fn build(path: &Path, clock: &ManualClock) -> Vec<String> {
+    let mut lib = Library::open(path, Box::new(clock.clone())).unwrap();
+    let mut seq = Seq(0x2545_f491_4f6c_dd1d);
+    let words = vocabulary(&mut seq);
+    let decks: Vec<DeckId> =
+        (0..DECKS).map(|d| lib.create_deck(&format!("{} {d}", words[d]), None).unwrap()).collect();
+    let mut ids = Vec::new();
+    for (d, deck) in decks.iter().enumerate() {
+        let cards =
+            (d * CARDS / DECKS..(d + 1) * CARDS / DECKS).map(|n| made_up(&mut seq, &words, n)).collect();
+        ids.extend(lib.add_cards(*deck, cards).unwrap());
+    }
+    // Some cards studied over two months, so states are mixed: learning,
+    // mastered, and (90 days on) due.
+    for (n, id) in ids.iter().enumerate().filter(|(n, _)| n % 12 == 0) {
+        let prompt = PromptRef { card: *id, key: PromptKey::Front };
+        for r in 0..=(n % 5) {
+            clock.set(T0 + i64::try_from(r * 12 + n % 7).unwrap() * DAY_MS);
+            lib.review(prompt, GRADES[(n + r) % 4], StudyMode::Flip, 4_000).unwrap();
+        }
+    }
+    clock.set(T0 + 90 * DAY_MS);
+    words
+}
+
+fn size(path: &Path) -> u64 {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    let page: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    u64::try_from(pages * page).unwrap()
+}
+
+fn query(text: &str, state: Option<CardState>) -> BrowseQuery {
+    BrowseQuery { text: text.into(), state, deck: None }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "sizes are reported to one decimal place")]
+fn main() -> ExitCode {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("search.kata");
+    let clock = ManualClock::new(T0);
+    let start = Instant::now();
+    let words = build(&path, &clock);
+    println!(
+        "{:<40} {:>9.0} ms   (not budgeted)",
+        "building 35,000 cards",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+
+    // The index's cost on disk: the same file with and without it.
+    let with = size(&path);
+    let bare = dir.path().join("bare.kata");
+    std::fs::copy(&path, &bare).unwrap();
+    {
+        let conn = Connection::open(&bare).unwrap();
+        conn.execute_batch(&format!("{UNDO_V4} PRAGMA user_version = 3; VACUUM;")).unwrap();
+    }
+    let without = size(&bare);
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    println!(
+        "{:<40} {:>9.1} MB   ({:.1} MB without version 4, x{:.2})",
+        "library file",
+        mb(with),
+        mb(without),
+        with as f64 / without as f64
+    );
+    let start = Instant::now();
+    drop(Library::open(&bare, Box::new(clock.clone())).unwrap());
+    println!(
+        "{:<40} {:>9.0} ms   (once, not budgeted)",
+        "upgrading version 3 to 4",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+
+    let lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    let mut gate = Gate { missed: false };
+    let common = words[0].clone();
+    let rare = words[3_999].clone();
+    let part: String = words[1].chars().skip(1).take(4).collect();
+    let pair = format!("{} {}", words[0], words[2]);
+    let searches = [
+        ("search: a common word", query(&common, None)),
+        ("search: a rare word", query(&rare, None)),
+        ("search: part of a word", query(&part, None)),
+        ("search: two words", query(&pair, None)),
+        ("search: code (fn main)", query("fn main", None)),
+        ("search: one letter", query("k", None)),
+        ("search: two letters, new cards", query("fn", Some(CardState::New))),
+        ("search: nothing matches", query("qqqqzz", None)),
+    ];
+    for (what, q) in &searches {
+        let total = lib.browse(q, None, PAGE).unwrap().total.unwrap();
+        gate.check(&format!("{what} ({total})"), median(|| drop(lib.browse(q, None, PAGE).unwrap())), 30.0);
+    }
+
+    for (what, q) in [
+        ("page: all cards", query("", None)),
+        ("page: new cards", query("", Some(CardState::New))),
+        ("page: due cards", query("", Some(CardState::Due))),
+        ("page: mastered cards", query("", Some(CardState::Mastered))),
+    ] {
+        let total = lib.browse(&q, None, PAGE).unwrap().total.unwrap();
+        // The first page also counts the matches, once per list: it is
+        // budgeted as a search. The pages scrolling fetches are not.
+        gate.check(
+            &format!("{what} ({total}), first"),
+            median(|| drop(lib.browse(&q, None, PAGE).unwrap())),
+            30.0,
+        );
+        let mut after = None;
+        let mut last = None;
+        for _ in 0..1_000 {
+            let page = lib.browse(&q, after.as_deref(), PAGE).unwrap();
+            match page.next {
+                Some(next) => {
+                    last = after.replace(next);
+                }
+                None => break,
+            }
+        }
+        let cursor = after.or(last);
+        gate.check(
+            &format!("{what}, last"),
+            median(|| drop(lib.browse(&q, cursor.as_deref(), PAGE).unwrap())),
+            3.0,
+        );
+    }
+    if gate.missed {
+        println!("A budget was missed.");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

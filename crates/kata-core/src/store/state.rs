@@ -57,10 +57,17 @@ pub(super) fn progress_of(card: &str) -> String {
     )
 }
 
+/// SQL for the cards due at `?1` (the time now): those with a prompt that
+/// is asked, can be studied, and is due. Built once per statement when used
+/// with `IN`.
+pub(super) const DUE_CARDS: &str =
+    "SELECT p.card FROM prompts p WHERE p.active = 1 AND p.studyable = 1 AND p.due <= ?1";
+
 /// SQL for the card `k`'s state: `due` when a prompt of it can be asked at
-/// `?1` (the time now), else its stored progress.
+/// `?1` (the time now), else its stored progress. For a few rows: it looks
+/// up each card's prompts.
 pub(super) const STATE_OF_K: &str = "CASE WHEN EXISTS (
-    SELECT 1 FROM prompts p WHERE p.card = k.id AND p.studyable = 1 AND p.due <= ?1
+    SELECT 1 FROM prompts p WHERE p.card = k.id AND p.active = 1 AND p.studyable = 1 AND p.due <= ?1
   ) THEN 'due' ELSE k.progress END";
 
 impl Library {

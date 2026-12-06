@@ -12,7 +12,7 @@ use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
-use kata_core::store::{CardState, DeckSummary, Library, MASTERED_DAYS, SCHEMA_VERSION};
+use kata_core::store::{BrowseQuery, CardState, DeckSummary, Library, MASTERED_DAYS, SCHEMA_VERSION};
 use proptest::prelude::*;
 use rusqlite::Connection;
 
@@ -96,6 +96,27 @@ fn due_wins_over_mastered() {
     // The deck's progress still counts it mastered; its due count has it.
     let d = summary(&lib, deck);
     assert_eq!((d.mastered, d.due), (1, 1));
+}
+
+#[test]
+fn a_prompt_no_longer_asked_does_not_make_a_card_due() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let mut cloze = card(CardKind::Cloze);
+    cloze.front = "{{c1::a}} {{c2::b}}".into();
+    let id = lib.add_card(deck, cloze).unwrap();
+    let two = PromptKey::Cloze(std::num::NonZeroU16::new(2).unwrap());
+    let schedule = lib.review(prompt(id, two), Grade::Good, StudyMode::Flip, 2_000).unwrap();
+    // The second cloze goes; its prompt keeps its history but isn't asked.
+    lib.edit_card(id, vec![CardField::Front("{{c1::a}} b".into())]).unwrap();
+    clock.set(schedule.due_ms.unwrap());
+    assert_eq!(lib.card_state(id).unwrap(), Some(CardState::New));
+    assert_eq!(summary(&lib, deck).due, 0);
+    let listed = |state| {
+        let query = BrowseQuery { text: String::new(), state: Some(state), deck: None };
+        lib.browse(&query, None, 10).unwrap().rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    assert_eq!((listed(CardState::Due), listed(CardState::New)), (vec![], vec![id]));
 }
 
 #[test]

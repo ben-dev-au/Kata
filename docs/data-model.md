@@ -122,7 +122,11 @@ The `rendered` table holds each card's fields as HTML, with the renderer version
 - A device on a newer app may hold newer HTML for the same card. That is expected.
 - A stored render from another renderer version is ignored on read (the card renders on the fly) and redone in idle batches.
 
-The database schema version is **3** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported).
+Two more are worked out from the cards and their prompts, and kept by SQLite triggers as those change (so, like the rest of the projection, they are rebuilt from the events and never synced):
+- **Each card's progress** (`cards.progress`): `new` until one of its prompts is reviewed, `mastered` once every prompt it asks has a stability of 21 days or more, `learning` between. Whether a card is due is not stored, as it changes with the clock: a list works it out on read, and shows a due card as due whatever its progress.
+- **The search index** (`card_text`, an SQLite FTS5 table): the front, back and extra of every live card, cut into three-character pieces (case and accents ignored), so any part of a word, or of code, finds its card. Each word searched for must appear in one of a card's fields; FTS5's own syntax is never read from what the user types. A word under three characters is looked for by scanning the cards (case ignored in ASCII letters only). The index points at `cards` rows by rowid, which `VACUUM` keeps for that table.
+
+The database schema version is **4** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once).
 
 ## Deleting
 
