@@ -306,3 +306,26 @@ fn a_kata_link_to_a_real_folder_is_refused() {
     assert!(folder.remove("format.json").is_err());
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1, "nothing made or removed there");
 }
+
+/// A link to a folder is still refused however the root is spelled: a
+/// trailing slash or a `.` makes the system follow the link before looking,
+/// and `..` reaches through it (found by review). A real folder spelled
+/// with a trailing slash still works.
+#[test]
+fn a_kata_link_is_refused_however_it_is_spelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("Kata")).unwrap();
+    let base = dir.path().display();
+    for root in [format!("{base}/Kata/"), format!("{base}/Kata/."), format!("{base}/Kata/../Kata")] {
+        let folder = LocalFolder::new(root.clone().into());
+        let made = folder.create("format.json", b"x");
+        assert!(made.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound), "{root}: {made:?}");
+    }
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "something was made there");
+    std::fs::create_dir(dir.path().join("Real")).unwrap();
+    let real = LocalFolder::new(format!("{base}/Real/").into());
+    real.create("format.json", b"x").unwrap();
+    assert_eq!(std::fs::read(dir.path().join("Real/format.json")).unwrap(), b"x");
+}

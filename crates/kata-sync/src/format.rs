@@ -225,13 +225,30 @@ pub fn parse_segment_name(writer_dir: &str, file: &str) -> Option<(Range, u64)> 
 /// The name a provider's conflict copy `file` was copied from, if it is
 /// spelled as one: the name cut at the provider's mark (`name 2.ext`,
 /// `name (conflicted copy ...).ext`, `name (1).ext`,
-/// `name.sync-conflict-....ext`). Whether that original is Kata's and is
-/// listed is the caller's to check.
+/// `name.sync-conflict-....ext`, `name copy.ext`). Whether that original
+/// is Kata's and is listed is the caller's to check.
 #[must_use]
 pub fn copied_from(file: &str) -> Option<String> {
     let (stem, ext) = file.rsplit_once('.')?;
     let cut = stem.find(' ').into_iter().chain(stem.find(".sync-conflict-")).min()?;
-    (cut > 0).then(|| format!("{}.{ext}", &stem[..cut]))
+    (cut > 0 && is_copy_mark(&stem[cut..])).then(|| format!("{}.{ext}", &stem[..cut]))
+}
+
+/// Whether `mark`, the text a copy adds to a name, is one a provider or
+/// the Mac adds: ` 2`, ` (1)`, ` (... conflicted copy ...)` in any
+/// language, `.sync-conflict-...`, ` copy` or ` copy 2`. Other text is a
+/// name someone chose, so the file is theirs, not a copy.
+#[must_use]
+pub fn is_copy_mark(mark: &str) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if mark.starts_with(".sync-conflict-") {
+        return true;
+    }
+    let Some(mark) = mark.strip_prefix(' ') else { return false };
+    number(mark)
+        || (mark.len() > 2 && mark.starts_with('(') && mark.ends_with(')'))
+        || mark == "copy"
+        || mark.strip_prefix("copy ").is_some_and(number)
 }
 
 /// An archive file's id, and whether it is the cover (`<id>.cover.json`) or

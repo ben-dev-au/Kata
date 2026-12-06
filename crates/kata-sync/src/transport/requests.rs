@@ -19,7 +19,7 @@
 
 use std::cmp::Reverse;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 
 use kata_core::ids::DeviceId;
@@ -98,11 +98,13 @@ impl<F: Folder> FolderTransport<F> {
             let Wanted { range, attempt, asked } = r.wanted;
             (range.writer, range.first, Reverse((attempt, asked)))
         });
-        let mut asked = HashSet::new();
+        // Each standing request by writer and first event: its last event
+        // and attempt.
+        let mut asked: HashMap<(DeviceId, u64), (u64, u32)> = HashMap::new();
         let mut made = 0;
         for request in own {
             let Wanted { range, attempt, asked: at } = request.wanted;
-            let older = asked.contains(&(range.writer, range.first));
+            let older = asked.contains_key(&(range.writer, range.first));
             let arrived = known.get(range.writer) >= range.first;
             let unclaimed = survey.whole && !coverage.claims_any(&range);
             if older || arrived || unclaimed {
@@ -111,7 +113,7 @@ impl<F: Folder> FolderTransport<F> {
                 }
                 continue;
             }
-            asked.insert((range.writer, range.first));
+            asked.insert((range.writer, range.first), (range.last, attempt));
             report.asking += 1;
             if attempt < MAX_ATTEMPT && waited(at, now, ASK_AGAIN_MS << attempt) && made < MAX_NEW_REQUESTS {
                 made += 1;
@@ -124,19 +126,27 @@ impl<F: Folder> FolderTransport<F> {
                 }
             }
         }
-        for want in wants {
-            let range = Range { first: want.first.max(known.get(want.writer) + 1), ..*want };
-            if range.first > range.last || !asked.insert((range.writer, range.first)) {
-                continue;
-            }
+        for range in longest_from_each_first(wants, known) {
+            // A request already standing from the same event stands for
+            // this one if it reaches as far. One that falls short is asked
+            // again for the whole, at its attempt, so the events past its
+            // end are asked for too: a holder of only those can't answer
+            // it. The shorter one is then older, and removed.
+            let attempt = match asked.get(&(range.writer, range.first)) {
+                Some(&(last, _)) if last >= range.last => continue,
+                Some(&(_, attempt)) => attempt,
+                None => 0,
+            };
             if made == MAX_NEW_REQUESTS {
                 break;
             }
             made += 1;
-            let path = format::wanted_path(me, &Wanted { range, attempt: 0, asked: now });
-            if self.create_request(&path, report)? {
+            let path = format::wanted_path(me, &Wanted { range, attempt, asked: now });
+            let new = !asked.contains_key(&(range.writer, range.first));
+            if self.create_request(&path, report)? && new {
                 report.asking += 1;
             }
+            asked.insert((range.writer, range.first), (range.last, attempt));
         }
         Ok(())
     }
@@ -171,12 +181,12 @@ impl<F: Folder> FolderTransport<F> {
         let listed: HashSet<&str> = survey.requests.iter().map(|r| r.path.as_str()).collect();
         self.memory.answered.retain(|path, _| listed.contains(path.as_str()));
         self.memory.parts.retain(|path, _| listed.contains(path.as_str()));
-        self.memory.stuck.retain(|path| listed.contains(path.as_str()));
+        self.memory.stuck.retain(|path, _| listed.contains(path.as_str()));
         self.memory.held_up.retain(|path| listed.contains(path.as_str()));
         let (mut written, mut waiting) = (0, 0);
         // Newest first, so a new request never waits behind old ones a
         // device opened again must check again; those held up by a download
-        // after the rest.
+        // or a failed write after the rest.
         let mut requests: Vec<_> = survey.requests.iter().collect();
         requests.sort_by_key(|r| (self.memory.held_up.contains(&r.path), Reverse(r.wanted.asked)));
         for request in requests {
@@ -185,11 +195,15 @@ impl<F: Folder> FolderTransport<F> {
             let mine = range.writer == me || self.study_writer == Some(range.writer);
             let due = mine || waited(asked, now, WRITER_FIRST_MS);
             let stands = |ids: &Vec<Uuid>| ids.iter().all(|id| survey.standing.contains(id));
-            if !due
-                || self.memory.stuck.contains(&request.path)
-                || self.memory.answered.get(&request.path).is_some_and(stands)
-            {
+            if !due || self.memory.answered.get(&request.path).is_some_and(stands) {
                 continue;
+            }
+            // Stuck until one of the part's names leaves the folder.
+            if let Some(&first) = self.memory.stuck.get(&request.path) {
+                if self.free_name(first).is_none() {
+                    continue;
+                }
+                self.memory.stuck.remove(&request.path);
             }
             if written >= MAX_ANSWERS || waiting >= MAX_WAITING || loaded >= MAX_LOADED {
                 break;
@@ -217,7 +231,7 @@ impl<F: Folder> FolderTransport<F> {
                 let Some(id) = standing.or_else(|| self.free_name(first)) else {
                     // Every name for this part is taken: nothing more can
                     // be sent for this request.
-                    self.memory.stuck.insert(request.path.clone());
+                    self.memory.stuck.insert(request.path.clone(), first);
                     done = false;
                     break;
                 };
@@ -243,6 +257,7 @@ impl<F: Folder> FolderTransport<F> {
                     }
                     Published::Not => {
                         written += 1;
+                        self.memory.held_up.insert(request.path.clone());
                         done = false;
                     }
                 }
@@ -317,6 +332,7 @@ impl<F: Folder> FolderTransport<F> {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return failed(e, report).map(|()| Published::Not),
         }
+        self.memory.covered.insert(path);
         Ok(Published::Stands)
     }
 }
@@ -332,11 +348,13 @@ pub(super) enum Published {
     Not,
 }
 
-/// Whether a request's asker has gone: the request stands far longer than
-/// its asker would wait before asking again, by a clock now at `now`.
+/// Whether a request looks abandoned by its name: it stands far longer
+/// than its asker would wait before asking again, by a clock now at `now`,
+/// or is dated as far ahead. Either clock may be wrong, so it's removed
+/// only once this device has also watched it stand a while (`tidy`).
 pub(super) fn is_gone(wanted: &Wanted, now: i64) -> bool {
     let wait = (ASK_AGAIN_MS << wanted.attempt).saturating_mul(2).max(GONE_MS);
-    now.saturating_sub(wanted.asked) > wait
+    now.saturating_sub(wanted.asked) > wait || wanted.asked.saturating_sub(now) > wait
 }
 
 /// How many of this device's requests still stand unanswered, each counted
@@ -352,6 +370,27 @@ pub(super) fn standing(own: &[Request], known: &VersionVector) -> u32 {
 /// back) counts as passed, so no wait lasts more than twice `wait`.
 fn waited(at: i64, now: i64, wait: i64) -> bool {
     now >= at.saturating_add(wait) || at > now.saturating_add(wait)
+}
+
+/// The ranges `wants` asks for past what `known` holds, one for each
+/// writer and first event, reaching as far as any of them does, in the
+/// order first wanted.
+fn longest_from_each_first(wants: &[Range], known: &VersionVector) -> Vec<Range> {
+    let mut longest: Vec<Range> = Vec::new();
+    let mut at: HashMap<(DeviceId, u64), usize> = HashMap::new();
+    for want in wants {
+        let range = Range { first: want.first.max(known.get(want.writer) + 1), ..*want };
+        if range.first > range.last {
+            continue;
+        }
+        if let Some(&i) = at.get(&(range.writer, range.first)) {
+            longest[i].last = longest[i].last.max(range.last);
+        } else {
+            at.insert((range.writer, range.first), longest.len());
+            longest.push(range);
+        }
+    }
+    longest
 }
 
 /// The last event of the part holding event `from`.

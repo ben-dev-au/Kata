@@ -147,6 +147,71 @@ fn a_format_that_never_downloads_is_reported() {
     );
 }
 
+/// A folder whose requests to download always time out, as a provider's
+/// can while offline.
+struct RequestsTimeOut(LocalFolder);
+
+impl Folder for RequestsTimeOut {
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.0.list(dir)
+    }
+
+    fn request(&self, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.0.read(path, limit)
+    }
+
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.create(path, bytes)
+    }
+
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.0.remove(path)
+    }
+
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.0.remove_dir(dir)
+    }
+
+    fn place(&self) -> String {
+        self.0.place()
+    }
+}
+
+/// A request for `format.json` that fails is waited on like any download:
+/// the round still takes files in, and the wait is reported once it has
+/// lasted (found by review: the error stopped every round before it took
+/// anything in).
+#[test]
+fn a_format_request_that_fails_still_takes_files_in() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, mut a_sync) = device(dir.path(), &clock);
+    add(&mut a, 3);
+    a_sync.sync(&mut a).unwrap();
+    evict(dir.path(), "format.json");
+    let mut b = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let mut sync = FolderTransport::new(
+        RequestsTimeOut(LocalFolder::new(dir.path().to_path_buf())),
+        Box::new(clock.clone()),
+    );
+    let first = sync.sync(&mut b).unwrap();
+    assert!(first.applied > 0, "{first:?}");
+    for _ in 2..DOWNLOAD_PATIENCE {
+        clock.advance(60_000);
+        sync.sync(&mut b).unwrap();
+    }
+    clock.advance(60_000);
+    let reported = sync.sync(&mut b);
+    assert!(
+        matches!(&reported, Err(SyncError::NotDownloaded { file, .. }) if file == "format.json"),
+        "{reported:?}"
+    );
+}
+
 /// An answer's name held by a look-alike (the same name in capitals, on a
 /// file system that ignores case) gets the answer under the second name
 /// (found by review: judged, forgotten and judged again every round).
