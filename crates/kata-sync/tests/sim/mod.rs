@@ -353,9 +353,11 @@ impl Folder for SimFolder {
                 });
             } else {
                 let ready = file.ready_at.is_some_and(|t| t <= s.step);
-                // A placeholder shows no length, as iCloud's does.
+                // A placeholder shows no length, as iCloud's does on older
+                // systems; odd devices keep the file without its data, as
+                // current Macs do, and show its whole length.
                 let shown = if !ready {
-                    0
+                    if self.device % 2 == 1 { file.bytes.len() } else { 0 }
                 } else if s.step < file.whole_at {
                     file.part
                 } else {

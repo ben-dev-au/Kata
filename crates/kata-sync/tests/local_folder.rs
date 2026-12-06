@@ -306,3 +306,35 @@ fn a_kata_link_to_a_real_folder_is_refused() {
     assert!(folder.remove("format.json").is_err());
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1, "nothing made or removed there");
 }
+
+/// A Mac keeps some iCloud files without their data ("dataless"): the name
+/// and size stay, and reading one waits for the whole download. Each lists
+/// not ready, so sync asks for it and waits rather than stalling a round.
+/// Run on a Mac, naming a folder that holds dataless files (none of its
+/// names are printed):
+/// `KATA_DATALESS_DIR=/some/folder cargo test -p kata-sync dataless -- --ignored`
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs KATA_DATALESS_DIR, a folder holding files iCloud keeps without their data"]
+fn dataless_files_list_not_ready_and_stay_dataless() {
+    use std::os::macos::fs::MetadataExt;
+    const DATALESS: u32 = 0x4000_0000;
+    let dir = std::path::PathBuf::from(std::env::var("KATA_DATALESS_DIR").expect("set KATA_DATALESS_DIR"));
+    let dataless = || -> usize {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| e.metadata().ok())
+            .filter(|m| m.is_file() && m.st_flags() & DATALESS != 0)
+            .count()
+    };
+    let before = dataless();
+    assert!(before > 0, "no dataless files in KATA_DATALESS_DIR");
+    let listed = LocalFolder::new(dir.clone()).list("").unwrap();
+    let not_ready = listed.iter().filter(|l| !l.ready).count();
+    println!("dataless {before}, listed not ready {not_ready}, still dataless {}", dataless());
+    assert_eq!(not_ready, before, "each dataless file lists not ready, and only those");
+    assert!(listed.iter().filter(|l| !l.ready).all(|l| l.len > 0), "a dataless file lost its size");
+    assert_eq!(dataless(), before, "listing downloaded a file");
+}
