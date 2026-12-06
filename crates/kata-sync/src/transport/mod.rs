@@ -70,8 +70,9 @@ pub struct SyncReport {
     /// A write that keeps failing for a moment (a backup's too) is tried
     /// every round, with no limit: trying again is harmless.
     pub waiting: u32,
-    /// Files needed but not usable (damaged, refused, or unreadable), and
-    /// files that couldn't be written for good.
+    /// Files needed but not usable (damaged, refused, or unreadable, or
+    /// still not downloaded after waiting), and files that couldn't be
+    /// written for good.
     pub skipped: u32,
     /// This device's requests for events no usable file holds, still
     /// unanswered. The app shows it is waiting for another device.
@@ -341,10 +342,11 @@ impl<F: Folder> FolderTransport<F> {
     /// Count a round `format.json` couldn't be read for now, and give up on
     /// it once that has lasted as long as any download is waited on.
     fn format_downloading(&self, report: &mut SyncReport, round: &mut Strikes) -> Format {
-        report.waiting += 1;
         if round.strike(&self.memory.strikes, &downloading("format.json")) >= DOWNLOAD_PATIENCE {
+            report.skipped += 1;
             Format::NotDownloaded
         } else {
+            report.waiting += 1;
             Format::NotYet
         }
     }
@@ -405,9 +407,9 @@ impl<F: Folder> FolderTransport<F> {
             let key = if patience == PATIENCE { file.path.clone() } else { downloading(&file.path) };
             let strikes = round.strike(&self.memory.strikes, &key);
             if strikes < patience {
-                report.waiting += u32::from(patience == PATIENCE);
+                report.waiting += 1;
             } else {
-                report.skipped += u32::from(patience == PATIENCE);
+                report.skipped += 1;
                 wants.extend(
                     file.ranges
                         .iter()
@@ -432,7 +434,7 @@ impl<F: Folder> FolderTransport<F> {
         if (file.listed.ready && file.listed.len != file.len) || self.memory.unusable.contains(&seen) {
             return Ok(Taken::Unusable);
         }
-        let bytes = match self.fetch(&file.path, &file.listed, report) {
+        let bytes = match self.fetch(&file.path, &file.listed) {
             Fetched::Bytes(bytes) => bytes,
             Fetched::Waiting => return Ok(Taken::Waiting),
             Fetched::Gone => return Ok(Taken::Gone),

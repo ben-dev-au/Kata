@@ -117,11 +117,15 @@ fn a_planted_file_is_never_held_whole() {
         .create(&format::wanted_path(asker, &wanted), &format::encode_wanted())
         .unwrap();
     clock.set(T0 + 30 * MINUTE_MS);
+    let mut report = None;
     let answered = peak_of(|| {
-        sync.sync(&mut b).unwrap();
+        report = Some(sync.sync(&mut b).unwrap());
     });
-    let archives = fs::read_dir(root.join("archive")).map_or(0, Iterator::count);
-    assert!(archives > 0, "answered");
+    // Every event asked for went out with its cover, so the peak is that
+    // of a whole answer (found by review: an archive without its cover, or
+    // one part only, passed).
+    let report = report.unwrap();
+    assert_eq!(report.published, range.count(), "answered in full: {report:?}");
 
     // Compacting it into an archive, with a segment of the reader's own.
     b.create_deck("Own", None).unwrap();

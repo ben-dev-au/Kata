@@ -249,12 +249,17 @@ impl Sim {
 
     /// Damage a file for good, everywhere at once and with no delivery, as
     /// a provider that loses part of a file does: every device then reads
-    /// `bytes` under its name.
+    /// `bytes` under its name, including one it is still on its way to.
     pub fn damage(&self, path: &str, bytes: &[u8]) {
         let mut s = self.state();
         let bytes = Arc::new(bytes.to_vec());
         let step = s.step;
         s.cloud.insert(path.to_owned(), Arc::clone(&bytes));
+        for d in &mut s.pending {
+            if d.path == path && matches!(d.change, Change::Put(_)) {
+                d.change = Change::Put(Arc::clone(&bytes));
+            }
+        }
         for view in &mut s.devices {
             if let Some(file) = view.get_mut(path) {
                 *file = File { bytes: Arc::clone(&bytes), ready_at: Some(step), whole_at: step, part: 0 };

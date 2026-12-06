@@ -233,6 +233,12 @@ fn a_damaged_file_is_published_again() {
         let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
         let bytes = a.sync.folder().read(&path, u64::MAX).unwrap();
         sim.damage(&path, &bytes[..keep]);
+        // b gets the damaged file, not the one a wrote (found by review:
+        // the write on its way reached b whole, so nothing was repaired).
+        for _ in 0..5 {
+            sim.step();
+        }
+        assert_eq!(b.sync.folder().read(&path, u64::MAX).ok().as_deref(), Some(&bytes[..keep]));
         settle(&sim, &mut [&mut a, &mut b]);
         same(&a, &b);
     }
@@ -322,7 +328,7 @@ fn a_format_that_never_reads_is_reported() {
     }
     let reported = b.sync.sync(&mut b.lib);
     assert!(
-        matches!(&reported, Err(SyncError::NotDownloaded { file, .. }) if file == "format.json"),
+        matches!(&reported, Err(SyncError::NotDownloaded { file, report }) if file == "format.json" && report.skipped > 0 && report.waiting == 0),
         "{reported:?}"
     );
     assert_eq!(b.count(), a.count() + 2, "a's events weren't taken in");
@@ -1094,7 +1100,9 @@ fn a_request_whose_cause_is_gone_is_removed() {
 }
 
 /// A needed file listed but not found counts as waiting (found by review:
-/// the report looked idle).
+/// the report looked idle), for as long as a download is waited on: it may
+/// be on its way. Only then are its events asked for (found by review: the
+/// test passed had it been judged unusable, asked for after 3 rounds).
 #[test]
 fn a_file_listed_but_not_found_counts_as_waiting() {
     let sim = Sim::new(47, Faults::NONE);
@@ -1111,8 +1119,13 @@ fn a_file_listed_but_not_found_counts_as_waiting() {
             busy(&report) || report.asking > 0 || report.skipped > 0,
             "idle in round {round}: {report:?}"
         );
+        if round < 19 {
+            assert!(report.waiting > 0 && report.skipped == 0, "round {round}: {report:?}");
+            assert_eq!(requests(&sim), Vec::<String>::new(), "asked for in round {round}");
+        }
         sim.step();
     }
+    assert!(!requests(&sim).is_empty(), "never asked for");
 }
 
 /// An answer whose archive is lost, its cover left, is written again.
@@ -2073,4 +2086,28 @@ fn an_archive_answered_as_it_ages_out_is_kept() {
     let paths = sim.paths();
     assert!(paths.contains(&cover), "not answered");
     assert!(paths.contains(&archive), "the answer's archive was removed");
+}
+
+/// A file given up on, its events asked for, counts as skipped, not as
+/// waiting for ever: the report says what the round is doing now (found by
+/// review: a file that never downloads still counted as downloading).
+#[test]
+fn a_file_given_up_on_counts_as_skipped() {
+    let sim = Sim::new(95, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    let segment = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    sim.stick(&segment);
+    sim.step();
+    let mut b = Device::new(&sim);
+    for round in 0..25 {
+        let report = b.round();
+        sim.step();
+        if round < 19 {
+            assert!(report.waiting > 0 && report.skipped == 0, "round {round}: {report:?}");
+        } else if round > 20 {
+            assert!(report.skipped > 0 && report.waiting == 0, "round {round}: {report:?}");
+        }
+    }
 }
