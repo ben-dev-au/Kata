@@ -129,6 +129,11 @@
     if (place) {
       event.preventDefault();
       router.go(place);
+    } else if (command && !event.altKey && !event.shiftKey && event.code === "KeyK") {
+      // Search, from anywhere.
+      event.preventDefault();
+      browse.askFocus();
+      router.go("browse");
     } else if ((event.key === "Escape" && !command && !typing(event.target)) || (command && event.key === "[")) {
       if (router.back()) {
         event.preventDefault();

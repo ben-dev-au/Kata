@@ -72,6 +72,9 @@ export const MAX_PAGE = 500;
 /** Longest name for a deck or collection, in characters. */
 export const MAX_NAME = 120;
 
+/** The most characters of search text the core takes. */
+export const MAX_SEARCH = 200;
+
 /** Why a name was refused. */
 export type NameProblem = "empty" | "long" | "control";
 

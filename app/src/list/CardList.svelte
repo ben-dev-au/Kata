@@ -19,9 +19,13 @@
     /** A deck's name for each row, when the list spans decks. */
     deckName?: ((id: string) => string) | null;
     onopen: (row: BrowseRow, from: HTMLElement) => void;
+    /** How many rows match: `null` until the first page answers. */
+    count?: number | null;
+    /** Whether the last read failed. */
+    failed?: boolean;
   }
 
-  const { fetch, changes, label, deckName = null, onopen }: Props = $props();
+  let { fetch, changes, label, deckName = null, onopen, count = $bindable(null), failed = $bindable(false) }: Props = $props();
 
   const ROW_REM = 3.25;
   /** Rows drawn beyond each edge of the screen. */
@@ -44,8 +48,19 @@
     return Array.from({ length: Math.max(0, to - from) }, (_, k) => ({ index: from + k, row: cache.row(from + k) }));
   });
 
+  const read = (reading: Promise<void>) =>
+    reading.then(
+      () => (failed = false),
+      () => (failed = true),
+    );
+
   $effect(() => {
-    void cache.view(from, to);
+    void read(cache.view(from, to));
+  });
+
+  $effect(() => {
+    void version;
+    count = cache.total;
   });
 
   // Each change after the first draw reads the rows on screen again.
@@ -53,7 +68,7 @@
   $effect(() => {
     if (changes !== lastChanges) {
       lastChanges = changes;
-      void untrack(() => cache.refresh(firstSeen));
+      void untrack(() => read(cache.refresh(firstSeen)));
     }
   });
 
@@ -86,11 +101,11 @@
   {#each rows as { index, row } (index)}
     <div class="slot" role="listitem" aria-setsize={total} aria-posinset={index + 1} data-row style:transform="translateY({index * rowPx}px)" style:height="{rowPx}px">
       {#if row}
-        <button class="row" data-card={row.id} onclick={(e) => onopen(row, e.currentTarget)}>
+        <button class="row" data-card={row.id} data-state={row.state} onclick={(e) => onopen(row, e.currentTarget)}>
           <StateMark state={row.state} />
           <span class="text">
             <span class="front" data-front dir="auto">{row.front || "(empty front)"}</span>
-            <span class="detail">{STATE_NAMES[row.state]}{#if deckName}<span dir="auto">, {deckName(row.deck)}</span>{/if}</span>
+            <span class="detail">{STATE_NAMES[row.state]}{#if deckName}, <span data-row-deck dir="auto">{deckName(row.deck)}</span>{/if}</span>
           </span>
         </button>
       {/if}

@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Browse over the made-up library: search as you type, the state and deck
+// chips, answers that come late, and the ways in (Cmd+K, the sidebar).
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const BREAKPOINT = 760;
+
+type Query = { text: string; state: string | null; deck: string | null };
+type Fake = {
+  browse(query: Query, after: string | null, limit: number): Promise<{ total: number | null }>;
+  deckNamed(name: string): string | undefined;
+};
+
+function wide(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
+}
+
+function top(page: Page): Locator {
+  return page.locator("[data-page][data-top]");
+}
+
+function field(page: Page): Locator {
+  return page.locator("[data-page=browse]").getByRole("searchbox", { name: "Search cards" });
+}
+
+function heading(page: Page): Locator {
+  return page.locator("[data-page=browse] [data-count-heading]");
+}
+
+/** How many cards the core itself says match. */
+async function expected(page: Page, query: Partial<Query>): Promise<number> {
+  return page.evaluate(async (q) => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    return (await fake.browse({ text: "", state: null, deck: null, ...q }, null, 1)).total ?? -1;
+  }, query);
+}
+
+function cards(count: number): string {
+  return count === 1 ? "1 card" : `${count.toLocaleString("en-AU")} cards`;
+}
+
+async function openBrowse(page: Page, url = "/"): Promise<void> {
+  await page.goto(url);
+  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+2");
+  await expect(top(page)).toHaveAttribute("data-page", "browse");
+}
+
+test("typing_filters_as_you_go", async ({ page }) => {
+  await openBrowse(page);
+  await expect(heading(page)).toHaveText(cards(await expected(page, {})));
+  // Count the searches the screen starts (first pages), not those this test asks for.
+  await page.evaluate(() => {
+    const w = window as unknown as { kataFake: Fake; searches: string[] };
+    const real = w.kataFake.browse.bind(w.kataFake);
+    w.searches = [];
+    w.kataFake.browse = (query, after, limit) => {
+      if (after === null && limit > 1) {
+        w.searches.push(query.text);
+      }
+      return real(query, after, limit);
+    };
+  });
+  await field(page).pressSequentially("mitochondria", { delay: 20 });
+  const one = await expected(page, { text: "mitochondria" });
+  expect(one).toBeGreaterThan(0);
+  await expect(heading(page)).toHaveText(cards(one));
+  // Keys 20 ms apart are one search, after the typing stops.
+  expect(await page.evaluate(() => (window as unknown as { searches: string[] }).searches)).toEqual(["mitochondria"]);
+  await expect(top(page).locator("[data-collection]")).toHaveCount(0);
+  await field(page).pressSequentially(" anatomy");
+  const two = await expected(page, { text: "mitochondria anatomy" });
+  expect(two).toBeGreaterThan(0);
+  expect(two).toBeLessThan(one);
+  await expect(heading(page)).toHaveText(cards(two));
+  const row = top(page).locator("[data-card-list] [data-card]").first();
+  await expect(row).toBeVisible();
+  await expect(row.locator("[data-front]")).not.toBeEmpty();
+  await expect(row.locator("[data-row-deck]")).not.toBeEmpty();
+  // Cleared, the collections come back.
+  await field(page).fill("");
+  await expect(top(page).locator("[data-collection]").first()).toBeVisible();
+});
+
+test("each_chip_filters_by_state", async ({ page }) => {
+  await openBrowse(page);
+  for (const [chip, state] of [["Due", "due"], ["Learning", "learning"], ["New", "new"], ["Mastered", "mastered"]] as const) {
+    await top(page).getByRole("radio", { name: chip }).check();
+    const count = await expected(page, { state });
+    expect(count, chip).toBeGreaterThan(0);
+    await expect(heading(page)).toHaveText(cards(count));
+    const states = await top(page).locator("[data-card-list] [data-state]").evaluateAll((els) => [...new Set(els.map((el) => el.getAttribute("data-state")))]);
+    expect(states).toEqual([state]);
+  }
+  await top(page).getByRole("radio", { name: "All" }).check();
+  await expect(heading(page)).toHaveText(cards(await expected(page, {})));
+});
+
+test("the_deck_chip_filters_and_clears", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
+  await top(page).getByRole("button", { name: "Search this deck" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "browse");
+  const chip = top(page).locator("[data-deck-chip]");
+  await expect(chip).toContainText("Anatomy");
+  const id = await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.deckNamed("Anatomy"));
+  await expect(heading(page)).toHaveText(cards(await expected(page, { deck: id ?? "" })));
+  const decks = await top(page).locator("[data-card-list] [data-row-deck]").allTextContents();
+  expect(new Set(decks)).toEqual(new Set(["Anatomy"]));
+  await chip.getByRole("button", { name: "Stop filtering by Anatomy" }).click();
+  await expect(chip).toHaveCount(0);
+  await expect(heading(page)).toHaveText(cards(await expected(page, {})));
+});
+
+test("a_stale_answer_never_replaces_a_newer_one", async ({ page }) => {
+  await openBrowse(page);
+  // A search for "verb" answers late; any other at once.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const real = fake.browse.bind(fake);
+    fake.browse = async (query, after, limit) => {
+      const answer = await real(query, after, limit);
+      if (query.text === "verb") {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return answer;
+    };
+  });
+  await field(page).fill("verb");
+  await page.waitForTimeout(250);
+  await field(page).fill("neuron");
+  const neuron = await expected(page, { text: "neuron" });
+  expect(neuron).not.toBe(await expected(page, { text: "verb" }));
+  await expect(heading(page)).toHaveText(cards(neuron));
+  await page.waitForTimeout(700);
+  await expect(heading(page)).toHaveText(cards(neuron));
+});
+
+test("cmd_k_opens_search_with_focus", async ({ page }) => {
+  await openBrowse(page);
+  await field(page).fill("enzyme");
+  await page.keyboard.press("ControlOrMeta+1");
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(top(page)).toHaveAttribute("data-page", "browse");
+  await expect(field(page)).toBeFocused();
+  await expect(field(page)).toHaveValue("enzyme");
+  // Already on Browse, it focuses the field again.
+  await top(page).getByRole("radio", { name: "Due" }).focus();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(field(page)).toBeFocused();
+});
+
+test("the_sidebar_search_carries_its_text", async ({ page }) => {
+  test.skip(!wide(page), "The sidebar shows on wide screens only.");
+  await page.goto("/");
+  const side = page.locator("[data-sidebar]").getByRole("searchbox", { name: "Search cards" });
+  await side.click();
+  await expect(top(page)).toHaveAttribute("data-page", "browse");
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type("neuron");
+  await expect(field(page)).toHaveValue("neuron");
+  await expect(side).toHaveValue("neuron");
+  await expect(heading(page)).toHaveText(cards(await expected(page, { text: "neuron" })));
+  await page.keyboard.press("ControlOrMeta+1");
+  await expect(side).toHaveValue("neuron");
+
+  // From the keyboard: focus alone stays put; typing opens Browse.
+  await side.fill("");
+  await page.keyboard.press("ControlOrMeta+1");
+  await side.focus();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await page.keyboard.type("enzyme");
+  await expect(top(page)).toHaveAttribute("data-page", "browse");
+  await expect(field(page)).toBeFocused();
+  await expect(field(page)).toHaveValue("enzyme");
+});
+
+test("no_matches_says_so", async ({ page }) => {
+  await openBrowse(page);
+  await field(page).fill("zzqqxx");
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try fewer words.");
+  await expect(heading(page)).toHaveText("0 cards");
+  await expect(top(page).locator("[data-card-list] [data-card]")).toHaveCount(0);
+});
+
+test("fts_syntax_typed_in_the_field_is_searched_as_text", async ({ page }) => {
+  await openBrowse(page);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const typed = ['"', "*", "-", "AND", "NEAR(", "^", "&s", "::", "{{c1::", "🧠", "é", "a", "neuron OR", "x".repeat(400)];
+  for (const text of typed) {
+    await field(page).fill(text);
+    const sent = text.slice(0, 200);
+    await expect(heading(page), text).toHaveText(cards(await expected(page, { text: sent })));
+    await expect(top(page).locator("[data-search-failed]")).toHaveCount(0);
+  }
+  expect(errors).toEqual([]);
+});
