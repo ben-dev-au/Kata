@@ -6,7 +6,7 @@ mod common;
 use common::{HOUR_MS, T0, card, device_at, exchange, send};
 use kata_core::CoreError;
 use kata_core::event::{CardField, EntityRef};
-use kata_core::ids::{PromptKey, PromptRef};
+use kata_core::ids::{DeviceId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::{ApplyReport, Library};
 use kata_core::version_vector::VersionVector;
@@ -321,4 +321,60 @@ fn a_copied_file_writes_as_its_own_device() {
         assert_eq!(names, ["before", "copy", "original"]);
     }
     assert_eq!(original.snapshot().unwrap(), copied.snapshot().unwrap());
+}
+
+#[test]
+fn events_between_gives_one_writer_s_held_events_in_a_range() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    for i in 0..5 {
+        a.add_card(deck, card(CardKind::Basic, &format!("Q{i}"))).unwrap();
+    }
+    b.create_deck("Mine", None).unwrap();
+    let events = all_events(&a);
+    // b holds a's events 1, 2, 4, 5 and 6, and one of its own.
+    let held: Vec<_> = events.iter().filter(|e| e.id.seq != 3).cloned().collect();
+    b.apply_remote(&held).unwrap();
+    let seqs = |first, last| -> Vec<u64> {
+        b.events_between(a.device(), first, last, usize::MAX).unwrap().iter().map(|e| e.id.seq).collect()
+    };
+    assert_eq!(seqs(2, 5), [2, 4, 5]);
+    assert_eq!(seqs(3, 3), Vec::<u64>::new());
+    assert_eq!(seqs(6, u64::MAX), [6]);
+    assert_eq!(b.events_between(DeviceId::random(), 1, 10, usize::MAX).unwrap(), []);
+    // At most `limit`, the first ones.
+    let first_two: Vec<u64> =
+        b.events_between(a.device(), 1, u64::MAX, 2).unwrap().iter().map(|e| e.id.seq).collect();
+    assert_eq!(first_two, [1, 2]);
+    // A range past the largest number a log can store holds nothing, even
+    // beside an event at that number (found by review).
+    let mut last = events[0].clone();
+    last.id.seq = i64::MAX as u64;
+    b.apply_remote(&[last]).unwrap();
+    let seqs = |first, last| -> Vec<u64> {
+        b.events_between(a.device(), first, last, usize::MAX).unwrap().iter().map(|e| e.id.seq).collect()
+    };
+    assert_eq!(seqs(i64::MAX as u64 + 1, u64::MAX), Vec::<u64>::new());
+    assert_eq!(seqs(i64::MAX as u64, u64::MAX), [i64::MAX as u64]);
+    let stored = |first| b.stored_between(a.device(), first, u64::MAX, usize::MAX).unwrap().len();
+    assert_eq!((stored(i64::MAX as u64 + 1), stored(i64::MAX as u64)), (0, 1));
+}
+
+/// Another device's event is stored as this device writes it, which can be
+/// longer than the line it came in (a uuid written without hyphens gains
+/// four). One past the line limit once stored is refused, as a file it
+/// came in: kept, every export and backup would hold a line import refuses
+/// (found by review).
+#[test]
+fn a_remote_event_too_long_once_stored_is_refused() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let mut big = all_events(&a).pop().unwrap();
+    let kata_core::event::Op::SetCard { fields, .. } = &mut big.op else { panic!("not a card") };
+    fields.push(CardField::Extra("x".repeat(kata_core::event::MAX_CHANGE_BYTES)));
+    assert!(matches!(b.apply_remote(&[big]), Err(kata_core::CoreError::InvalidInput(_))));
+    assert_eq!(all_events(&b), []);
 }

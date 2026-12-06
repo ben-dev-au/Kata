@@ -23,6 +23,15 @@ pub struct Event {
     pub op: Op,
 }
 
+/// The most bytes a field may hold when made on this device (a list counts
+/// whole), so every event fits a sync file with room to spare. Events from
+/// other devices are taken as they are.
+pub const MAX_FIELD_BYTES: usize = 256 * 1024;
+
+/// The most bytes one change made on this device may take as an event,
+/// fields repeated and escaped, well within the largest sync file (64 MB).
+pub const MAX_CHANGE_BYTES: usize = 16 * 1024 * 1024;
+
 /// What changed. Creating an entity is a `Set*` op carrying all its fields.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -64,7 +73,34 @@ pub enum CardField {
     Choices(Vec<String>),
 }
 
+impl Op {
+    /// The bytes of its largest field.
+    #[must_use]
+    pub fn largest_field(&self) -> usize {
+        match self {
+            Self::SetCollection { fields, .. } => fields.iter().map(CollectionField::bytes).max(),
+            Self::SetDeck { fields, .. } => fields.iter().map(DeckField::bytes).max(),
+            Self::SetCard { fields, .. } => fields.iter().map(CardField::bytes).max(),
+            Self::Delete { .. } | Self::Review(_) => None,
+        }
+        .unwrap_or(0)
+    }
+}
+
+/// The bytes of a list's text, counted whole.
+fn list_bytes(items: &[String]) -> usize {
+    items.iter().map(String::len).sum()
+}
+
 impl CollectionField {
+    /// The bytes of text it holds.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Name(s) => s.len(),
+        }
+    }
+
     /// The last-write-wins key.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -75,6 +111,15 @@ impl CollectionField {
 }
 
 impl DeckField {
+    /// The bytes of text it holds.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Name(s) => s.len(),
+            Self::Collection(_) => 0,
+        }
+    }
+
     /// The last-write-wins key.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -86,6 +131,16 @@ impl DeckField {
 }
 
 impl CardField {
+    /// The bytes of text it holds.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Front(s) | Self::Back(s) | Self::Extra(s) => s.len(),
+            Self::Tags(items) | Self::Choices(items) => list_bytes(items),
+            Self::Deck(_) | Self::Kind(_) | Self::Suspended(_) => 0,
+        }
+    }
+
     /// The last-write-wins key.
     #[must_use]
     pub const fn name(&self) -> &'static str {

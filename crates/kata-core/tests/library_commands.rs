@@ -139,7 +139,8 @@ fn failed_command_writes_nothing() {
 fn odd_content_round_trips() {
     let (mut lib, _) = library();
     let deck = lib.create_deck("", None).unwrap();
-    let long = "é".repeat(500_000);
+    // As long as a field may be, in two-byte letters.
+    let long = "é".repeat(kata_core::event::MAX_FIELD_BYTES / 2);
     let odd = "emoji 🙂, right to left: مرحبا, nul: \0 end".to_string();
     let card = lib
         .add_card(
@@ -169,11 +170,11 @@ fn newer_schema_is_refused() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
-        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
     }
     let before = std::fs::read(&path).unwrap();
     let result = Library::open(&path, Box::new(ManualClock::new(T0)));
-    assert!(matches!(result, Err(CoreError::NewerSchema { found: 3, supported: 2 })));
+    assert!(matches!(result, Err(CoreError::NewerSchema { found: 4, supported: 3 })));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -267,4 +268,64 @@ fn two_handles_on_one_file_can_both_write() {
         let seqs: Vec<u64> = events.iter().filter(|e| e.id.device == writer).map(|e| e.id.seq).collect();
         assert_eq!(seqs, expected);
     }
+}
+
+/// A field too big for any sync file is refused when made, so it never
+/// becomes an event that can't sync. The editor and importers keep fields
+/// well under this; the refusal is only a backstop.
+#[test]
+fn a_field_over_the_limit_is_refused() {
+    use kata_core::event::MAX_FIELD_BYTES;
+    assert_eq!(MAX_FIELD_BYTES, 256 * 1024, "the owner's limit");
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let before = lib.events_since(&VersionVector::default()).unwrap().len();
+    let big = "x".repeat(MAX_FIELD_BYTES + 1);
+    let refused = lib.add_card(deck, basic(&big, "A"));
+    assert!(matches!(refused, Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES })), "{refused:?}");
+    assert!(matches!(lib.create_deck(&big, None), Err(CoreError::FieldTooLarge { .. })));
+    let card = lib.add_card(deck, basic(&"x".repeat(MAX_FIELD_BYTES), "A")).unwrap();
+    // Lists count whole.
+    let tags = vec!["y".repeat(MAX_FIELD_BYTES / 2); 3];
+    assert!(matches!(lib.edit_card(card, vec![CardField::Tags(tags)]), Err(CoreError::FieldTooLarge { .. })));
+    assert_eq!(
+        lib.events_since(&VersionVector::default()).unwrap().len(),
+        before + 1,
+        "only the card at the limit"
+    );
+}
+
+/// A change too big for any sync file is refused, though each field is
+/// within its limit (found by review: 70 copies of one field made a 73 MB
+/// event, and empty tags counted as nothing).
+#[test]
+fn a_change_over_the_limit_is_refused() {
+    use kata_core::event::{MAX_CHANGE_BYTES, MAX_FIELD_BYTES};
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let card = lib.add_card(deck, basic("Q", "A")).unwrap();
+    let before = event_count(&lib);
+    let copies = MAX_CHANGE_BYTES / MAX_FIELD_BYTES + 1;
+    let fields = vec![CardField::Front("x".repeat(MAX_FIELD_BYTES)); copies];
+    assert!(matches!(
+        lib.edit_card(card, fields),
+        Err(CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES })
+    ));
+    let empties = vec![String::new(); MAX_CHANGE_BYTES / 2];
+    assert!(matches!(
+        lib.edit_card(card, vec![CardField::Tags(empties)]),
+        Err(CoreError::ChangeTooLarge { .. })
+    ));
+    // Under the byte limit, yet more values than any reader takes (found by
+    // review: written, then refused by every other device).
+    let many = vec![String::new(); kata_core::untrusted::MAX_VALUES + 1];
+    assert!(matches!(
+        lib.edit_card(card, vec![CardField::Tags(many)]),
+        Err(CoreError::TooManyValues { limit: kata_core::untrusted::MAX_VALUES })
+    ));
+    assert_eq!(event_count(&lib), before, "an event was written");
+    // Nor did the refusals use up a sequence number.
+    lib.edit_card(card, vec![CardField::Front("Q2".into())]).unwrap();
+    let events = lib.events_since(&VersionVector::default()).unwrap();
+    assert_eq!(events.last().unwrap().id.seq, u64::try_from(before).unwrap() + 1);
 }

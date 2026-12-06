@@ -7,12 +7,15 @@
 
 mod apply;
 mod codec;
+mod export;
 mod queries;
 mod render;
 mod schema;
 mod snapshot;
+mod sync_counts;
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Duration;
 
@@ -23,12 +26,15 @@ use self::apply::{DECK_IS_LIVE, Table, apply_event, entity_clock, seq_value, tar
 use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
-use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review};
+use crate::event::{
+    CardField, CollectionField, DeckField, EntityRef, Event, MAX_CHANGE_BYTES, MAX_FIELD_BYTES, Op, Review,
+};
 use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId, PromptRef};
 use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
+pub use self::export::EXPORT_FORMAT;
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
 use self::snapshot::SHARED_TABLES;
@@ -323,22 +329,130 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn events_since(&self, seen: &VersionVector) -> Result<Vec<Event>> {
-        let mut first = self.conn.prepare_cached("SELECT MIN(device) FROM events")?;
-        let mut next = self.conn.prepare_cached("SELECT MIN(device) FROM events WHERE device > ?1")?;
-        let mut after = self
-            .conn
-            .prepare_cached("SELECT body FROM events WHERE device = ?1 AND seq > ?2 ORDER BY seq")?;
+        self.stored_since(seen)?.iter().map(StoredEvent::decode).collect()
+    }
+
+    /// As `events_since`, as stored: nothing is decoded, so they take the
+    /// memory of their text alone (a line of empty tags decodes to about
+    /// 20 times its size). For sending events on.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn stored_since(&self, seen: &VersionVector) -> Result<Vec<StoredEvent>> {
         let mut events = Vec::new();
+        self.each_stored_since(seen, |event| {
+            events.push(event);
+            Ok::<_, CoreError>(ControlFlow::Continue(()))
+        })?;
+        Ok(events)
+    }
+
+    /// As `stored_since`, handing `visit` the events one at a time, so a
+    /// caller that writes them on as it goes holds only what it is writing,
+    /// however long the history. Stops early when `visit` breaks.
+    ///
+    /// # Errors
+    /// Database errors, and any error `visit` returns.
+    pub fn each_stored_since<E: From<CoreError>>(
+        &self,
+        seen: &VersionVector,
+        mut visit: impl FnMut(StoredEvent) -> std::result::Result<ControlFlow<()>, E>,
+    ) -> std::result::Result<(), E> {
+        let mut first =
+            self.conn.prepare_cached("SELECT MIN(device) FROM events").map_err(CoreError::from)?;
+        let mut next = self
+            .conn
+            .prepare_cached("SELECT MIN(device) FROM events WHERE device > ?1")
+            .map_err(CoreError::from)?;
         // One index seek per device, then only the events `seen` lacks.
-        let mut device: Option<uuid::Uuid> = first.query_row([], |r| r.get(0))?;
+        let mut device: Option<uuid::Uuid> = first.query_row([], |r| r.get(0)).map_err(CoreError::from)?;
         while let Some(found) = device {
-            let known = seq_value(seen.get(DeviceId::from_uuid(found)))?;
-            for body in after.query_map(params![found, known], |r| r.get::<_, String>(0))? {
-                events.push(serde_json::from_str(&body?)?);
+            let writer = DeviceId::from_uuid(found);
+            let more =
+                self.each_stored_between(writer, seen.get(writer).saturating_add(1), u64::MAX, &mut visit)?;
+            if more.is_break() {
+                return Ok(());
             }
-            device = next.query_row(params![found], |r| r.get(0))?;
+            device = next.query_row(params![found], |r| r.get(0)).map_err(CoreError::from)?;
+        }
+        Ok(())
+    }
+
+    /// Return the events of `writer` numbered `first` to `last` that are
+    /// stored, in order and at most `limit` of them. Gaps are skipped.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn events_between(
+        &self,
+        writer: DeviceId,
+        first: u64,
+        last: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>> {
+        self.stored_between(writer, first, last, limit)?.iter().map(StoredEvent::decode).collect()
+    }
+
+    /// As `events_between`, as stored: nothing is decoded. For sending
+    /// events on.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn stored_between(
+        &self,
+        writer: DeviceId,
+        first: u64,
+        last: u64,
+        limit: usize,
+    ) -> Result<Vec<StoredEvent>> {
+        let mut events = Vec::new();
+        if limit > 0 {
+            // Stopping at the limit is no different from running out.
+            let _ = self.each_stored_between(writer, first, last, |event| {
+                events.push(event);
+                Ok::<_, CoreError>(if events.len() < limit {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                })
+            })?;
         }
         Ok(events)
+    }
+
+    /// As `stored_between` with no limit, handing `visit` the events one at
+    /// a time and stopping early when it breaks; says whether it did.
+    ///
+    /// # Errors
+    /// Database errors, and any error `visit` returns.
+    pub fn each_stored_between<E: From<CoreError>>(
+        &self,
+        writer: DeviceId,
+        first: u64,
+        last: u64,
+        mut visit: impl FnMut(StoredEvent) -> std::result::Result<ControlFlow<()>, E>,
+    ) -> std::result::Result<ControlFlow<()>, E> {
+        // Stored numbers fit an i64: a range starting past that holds none,
+        // and one ending past it ends at the largest.
+        let Ok(first) = i64::try_from(first) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let last = i64::try_from(last).unwrap_or(i64::MAX);
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT seq, body FROM events WHERE device = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
+            )
+            .map_err(CoreError::from)?;
+        let mut rows = stmt.query(params![writer.as_uuid(), first, last]).map_err(CoreError::from)?;
+        while let Some(row) = rows.next().map_err(CoreError::from)? {
+            let stored =
+                (row.get::<_, i64>(0).map_err(CoreError::from)?, row.get(1).map_err(CoreError::from)?);
+            if visit(StoredEvent::new(writer, stored)?)?.is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     /// For each device, the highest seq such that every event from 1 up to it
@@ -400,7 +514,7 @@ impl Library {
             }
             hlc.observe(event.hlc, now);
             apply_event(&tx, &self.scheduler, event)?;
-            insert_event(&tx, event)?;
+            insert_event(&tx, event, Made::Elsewhere)?;
             report.applied += 1;
             applied.push(event);
         }
@@ -495,6 +609,11 @@ impl Library {
     /// Writes and applies one event per op, all in one transaction. Nothing
     /// changes (not even the clock or sequence) if any step fails.
     fn commit(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
+        for op in &ops {
+            if op.largest_field() > MAX_FIELD_BYTES {
+                return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
+            }
+        }
         let now = self.wall.now_ms();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (mut hlc, mut seq) = position(&tx, self.device)?;
@@ -507,7 +626,7 @@ impl Library {
             };
             let event = Event { id: EventId { device: self.device, seq }, hlc: reading, op };
             apply_event(&tx, &self.scheduler, &event)?;
-            insert_event(&tx, &event)?;
+            insert_event(&tx, &event, Made::Here)?;
             seq += 1;
             events.push(event);
         }
@@ -614,14 +733,75 @@ fn save_hlc(conn: &Connection, hlc: &HlcClock) -> Result<()> {
     Ok(())
 }
 
-fn insert_event(conn: &Connection, event: &Event) -> Result<()> {
-    conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?.execute(
-        params![
-            event.id.device.as_uuid(),
-            seq_value(event.id.seq)?,
-            hlc_key(&event.hlc),
-            serde_json::to_string(event)?,
-        ],
-    )?;
+/// An event as stored: its id, and its JSON undecoded.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StoredEvent {
+    id: EventId,
+    /// The event's JSON, one line, as `serde_json` writes it. Private, so
+    /// only the library makes one, and the text is always its stored line.
+    body: String,
+}
+
+impl StoredEvent {
+    fn new(device: DeviceId, (seq, body): (i64, String)) -> Result<Self> {
+        let seq = u64::try_from(seq)
+            .map_err(|_| CoreError::InvalidInput(format!("stored sequence number {seq}")))?;
+        Ok(Self { id: EventId { device, seq }, body })
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> EventId {
+        self.id
+    }
+
+    /// The event's JSON, one line with no newline, as stored.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
+    /// The event itself.
+    ///
+    /// # Errors
+    /// `Json` if the stored text isn't an event.
+    pub fn decode(&self) -> Result<Event> {
+        Ok(serde_json::from_str(&self.body)?)
+    }
+}
+
+/// Store `event`. With a `limit`, refuse one whose body is over `limit`
+/// bytes, or that any reader would refuse (`untrusted::check_line`), so
+/// nothing is written that can't sync.
+/// Where an event being stored was made, which decides how a stored body
+/// past the line limits is refused.
+#[derive(Clone, Copy)]
+enum Made {
+    /// On this device: the change is too large, and the user is told so.
+    Here,
+    /// On another device: the event is unusable, so the file it came in is
+    /// skipped like any other damaged one.
+    Elsewhere,
+}
+
+/// Store an event's body as this device writes it. A body must fit the
+/// line limits whoever made it: every export, backup and sync file holds it
+/// as one line, and a longer one would be refused there. Another device's
+/// event can grow when stored (a uuid gains its hyphens), so it's checked
+/// as stored, not as it arrived.
+fn insert_event(conn: &Connection, event: &Event, made: Made) -> Result<()> {
+    let body = serde_json::to_string(event)?;
+    let too_long = body.len() > MAX_CHANGE_BYTES;
+    if too_long || crate::untrusted::check_line(&body).is_err() {
+        return Err(match made {
+            Made::Here if too_long => CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES },
+            Made::Here => CoreError::TooManyValues { limit: crate::untrusted::MAX_VALUES },
+            Made::Elsewhere => CoreError::InvalidInput(format!(
+                "event {}:{} is past the line limits once stored",
+                event.id.device, event.id.seq
+            )),
+        });
+    }
+    conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?
+        .execute(params![event.id.device.as_uuid(), seq_value(event.id.seq)?, hlc_key(&event.hlc), body])?;
     Ok(())
 }

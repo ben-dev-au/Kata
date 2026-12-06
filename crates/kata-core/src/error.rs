@@ -14,10 +14,18 @@ pub enum CoreError {
     NotFound(String),
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    #[error("could not read or write a file: {0}")]
+    Io(#[from] std::io::Error),
     #[error(
         "this library was written by a newer Kata (schema {found}; this version reads up to {supported})"
     )]
     NewerSchema { found: u32, supported: u32 },
+    #[error("a field can hold at most {limit} bytes")]
+    FieldTooLarge { limit: usize },
+    #[error("a change can hold at most {limit} bytes")]
+    ChangeTooLarge { limit: usize },
+    #[error("a change can hold at most {limit} values (tags, choices and the like)")]
+    TooManyValues { limit: usize },
 }
 
 /// Result type used throughout the core.

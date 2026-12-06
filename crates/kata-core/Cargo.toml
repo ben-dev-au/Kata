@@ -20,7 +20,13 @@ uuid.workspace = true
 getrandom = { workspace = true, features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }
 
+[features]
+# Entry points for other crates' tests only (`ids::seed_ids`). The app
+# never turns this on.
+testing = []
+
 [dev-dependencies]
+peak_alloc = "=0.3.0"
 proptest.workspace = true
 tempfile.workspace = true
 

@@ -626,6 +626,7 @@ dependencies = [
  "fsrs",
  "getrandom",
  "kata-render",
+ "peak_alloc",
  "proptest",
  "rusqlite",
  "serde",
@@ -646,6 +647,23 @@ dependencies = [
  "rustix",
  "syntect",
  "two-face",
+]
+
+[[package]]
+name = "kata-sync"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "kata-core",
+ "libc",
+ "peak_alloc",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -850,6 +868,12 @@ dependencies = [
  "smallvec",
  "windows-link",
 ]
+
+[[package]]
+name = "peak_alloc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
 
 [[package]]
 name = "percent-encoding"

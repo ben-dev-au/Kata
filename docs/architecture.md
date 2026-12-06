@@ -1,6 +1,6 @@
 # Kata core architecture
 
-How the `kata-core` crate is put together. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
+How the `kata-core` crate is put together, and how `kata-sync` uses it. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
 
 ## Layers
 
@@ -22,6 +22,7 @@ Inside `store/`:
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
 | `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
+| `sync_counts.rs` | Counts sync keeps between sessions. |
 | `codec.rs` | How values are stored in columns, including clocks as sortable bytes. |
 | `snapshot.rs` | A complete, ordered copy of the state, for comparing devices. |
 
@@ -40,7 +41,7 @@ Every command (add a card, review, delete...) runs as **one transaction**:
 
 If any step fails, nothing is kept: not the event, not the table changes, not the clock or sequence number.
 
-**After the commit, a small change's cards are rendered, once each** (up to 32 cards, `RENDER_AT_ONCE`). Rendering runs outside any transaction, so a slow render (a long code block) never holds up another program writing the same file. The HTML is then stored in short write transactions, 64 cards at a time, and only for cards that haven't changed since they were read.
+**After the commit, a small change's cards are rendered, once each** (up to 32 cards, `RENDER_AT_ONCE`). Rendering runs outside any transaction, so a slow render (a long code block) never holds up another program writing the same file. The HTML is then stored in short write transactions, 64 cards at a time, or fewer once a batch holds about 4 MB rendered (a card of many empty choices passes every limit yet renders to megabytes, so such cards are stored one at a time), and only for cards that haven't changed since they were read.
 
 **A bigger change (an import, a large sync batch) returns without rendering.** Its cards render in idle batches: the app calls `rerender` at launch, after an import or sync, and whenever it is idle, until it returns 0. Keep batches small, since the library is busy while one runs: 8 cards of 40-line TypeScript take about 0.1 s, and one card can take up to about 0.11 s (its whole highlighting allowance). Each batch starts where the last one stopped, so a long catch-up doesn't rescan finished cards. `rerender` returns how many cards it looked at. Past the last card it starts a new pass from the first if any card is stale that decodes, which catches any card that went stale behind it (an edit, a rebuild, another program). A card that won't decode (damaged, or from a newer Kata) is skipped; when only such cards remain, `rerender` returns 0. Missing or out-of-date HTML never stops a read: a card that decodes is rendered on the fly. A card that won't decode can't be read either: `card` and `next_prompt` return its decoding error (an unknown kind, say, or choices that aren't a list), as they would with no renderer at all.
 
@@ -73,6 +74,44 @@ The tables (collections, decks, cards, prompts, reviews, field clocks) are a **p
 ## Performance
 
 `cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed. Building the cards leaves them to render in idle batches, as an import does; the bench then times that catch-up and its slowest batch (not budgeted).
+
+## Sync
+
+The `kata-sync` crate keeps libraries in step through a folder the user picks (iCloud Drive, Dropbox, any synced folder). Its files are described in [sync-format.md](sync-format.md). The folder is reached only through the `Folder` trait: `LocalFolder` on a desktop, and a simulated folder in tests that delays, hides, half-writes and copies files.
+
+| File | What it does |
+|---|---|
+| `folder.rs` | The `Folder` trait, and `LocalFolder`: files written whole, read with a length limit, never through links. |
+| `format.rs` | File names, segment and archive encoding, covers, requests, and the ids derived from their contents. |
+| `backup.rs` | The daily backup, an export of the library. |
+| `transport/mod.rs` | `FolderTransport`: one round, and what it remembers between rounds. |
+| `transport/survey.rs` | Listing the folder and reading covers. |
+| `transport/coverage.rs` | Which events the listed files claim. |
+| `transport/requests.rs` | Asking for events no usable file holds, and answering such requests. |
+| `transport/compact.rs` | Packing many small files into one archive, safely. |
+
+`FolderTransport::sync` runs one round:
+
+1. Check `format.json`. A newer format stops the round; one not readable yet lets the round read but not write.
+2. Survey the folder: segments, archives with readable covers, and requests.
+3. Pull: apply each file not taken in before, a chunk of events at a time. A file not downloaded yet is asked for; one that stays unusable makes a want.
+4. Push: publish, as new segments, the events this device holds that no file claims.
+5. Ask for the wants, and answer other devices' requests (see sync-format.md).
+6. Write today's backup if none exists and the library holds every event the folder claims (a partial one if it doesn't, and neither today nor yesterday has a backup), and keep only the 7 backups this device saw appear last and 4 older ones about a week apart, ages counted in backups appearing (a fresh backup beside today's if today's was written early).
+7. Tidy and compact: remove requests whose askers have been gone over 30 days, archives watched a day without their covers, providers' conflict copies of segments and archives beside originals that read whole, request and writer folders seen empty a day, and second-named twins of archives that read back whole; then, past 256 segments or 8 small archives (none holding events a listed request asks for), pack the smallest into one archive and read it back; remove them once the pair has stood a day, read back whole every round.
+
+A round holds the database's write lock only while applying one chunk, so study goes on during sync. Publishing and answering write each file as soon as its events are read, so a round holds about one file's worth (8 MB), however long the history (`tests/publish_memory.rs`). But `Transport::sync` borrows its `Library` for the whole round (a first round can take seconds, and the daily backup reads every event), so the app opens a second `Library` on the same file for sync and studies through the first, telling the transport the study handle's writer id (`FolderTransport::answering_for`) so it answers requests for those events at once, as their writer. What a transport remembers between rounds (files taken in, covers read, requests answered and how far) is kept in memory and rebuilt after a restart, except the rounds spent waiting on files, so short sessions add up, and the order backups appeared in, which the library keeps for the one folder it syncs through (`sync_counts`).
+
+`cargo run --release -p kata-sync --example sync_bench` times rounds on a folder on this disk with 35,000 cards and about 22,500 reviews (57,520 events), and exits 1 if a budget is missed. It holds off compaction, so the second pair of timings is on a folder of over 1,000 segments, one per edit, a folder at its fullest. Measured on an Apple silicon Mac (6 Dec 2026):
+
+| Round | Time | Budget |
+|---|---|---|
+| First sync into an empty folder | 0.28 s | none |
+| A second device's first pull | 2.1 s | none |
+| Nothing new | 4.4 ms (8.2 ms with 1,056 files) | 20 ms |
+| One edit | 17.9 ms (23.5 ms with 1,056 files) | 50 ms |
+
+The folder then holds 28.3 MB in 6 files: the segments, and a backup of 1.1 MB (gzip).
 
 ## Builds
 

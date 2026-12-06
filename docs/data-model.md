@@ -90,6 +90,8 @@ Deleting a deck:
 | Deck | `name`, `collection` (or `null`) |
 | Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options) |
 
+A field made on a device holds at most 256 KB (`tags` and `choices` count whole), and one change at most 16 MB as an event, fields repeated and escaped, so every event fits a sync file; bigger ones are refused with `FieldTooLarge` or `ChangeTooLarge`, and one holding over a million JSON values (2^20: tags, choices and the like, empty ones included) with `TooManyValues`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are refused only past the 16 MB and million-value limits, which no Kata writes; field sizes are taken as they are. The limits count the event as this device stores it, which can be a little longer than the line it came in (a uuid written without hyphens gains them), so every stored event fits an export line.
+
 Grades are `again`, `hard`, `good` and `easy`. Study modes are `flip`, `typed`, `multiple_choice`, `match` and `cram`.
 
 ### Format version
@@ -98,6 +100,21 @@ The format version is **1**. Files that carry events record the version they wer
 
 **Readers refuse what they don't understand.** An event with an unknown field, kind or value is an error, not something to skip. That way an older Kata never silently drops data written by a newer one.
 
+## Export
+
+An export holds a whole library as plain text, and a library can be rebuilt from it alone. Kata's daily backups use the same format, compressed with gzip.
+
+- **JSON lines in UTF-8,** each line ending in a newline, the last one too.
+- **The first line is a header:** `{"kata_export":1,"events":<count>}`.
+- **Then every event,** one per line, exactly as described above, ordered by writer id and then sequence number.
+
+**Importing** makes a new library file and refuses a path that exists. It builds the library under a hidden name beside the path (`.<name>.<id>.importing`) and puts it at the path only once whole. So nothing appears at the path when an import is stopped partway; a stopped import can leave the hidden file, which is safe to delete. It refuses the whole export, leaving nothing at the path, when:
+- the export is cut short, or holds a line that isn't an event;
+- the count differs from the header's, or an event appears twice;
+- the header is from a newer Kata, or has a version no Kata writes (0).
+
+The export format version is **1**, separate from the event format version.
+
 ## Local tables
 
 The `rendered` table holds each card's fields as HTML, with the renderer version that made them. It is **local to each device**:
@@ -105,7 +122,7 @@ The `rendered` table holds each card's fields as HTML, with the renderer version
 - A device on a newer app may hold newer HTML for the same card. That is expected.
 - A stored render from another renderer version is ignored on read (the card renders on the fly) and redone in idle batches.
 
-The database schema version is **2** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table.
+The database schema version is **3** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported).
 
 ## Deleting
 
