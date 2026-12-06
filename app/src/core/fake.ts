@@ -19,7 +19,9 @@ export const SCREENSHOT: FakeOptions = { decks: 12, cards: 1_240 };
 export const LARGE: FakeOptions = { decks: 40, cards: 35_000 };
 
 const COLLECTIONS = ["Languages", "Medicine", "Programming"];
-const NAMES = ["Spanish verbs", "Anatomy", "Rust", "Pharmacology", "Japanese kana", "Algorithms", "Histology", "French", "Physiology", "TypeScript", "Microbiology", "German"];
+// Deck i goes in no collection when i % 4 is 3, and otherwise in collection
+// i % 3; the names are in an order that puts each in one that fits it.
+const NAMES = ["Spanish verbs", "Anatomy", "Rust", "Pharmacology", "Histology", "Algorithms", "Japanese kana", "Microbiology", "TypeScript", "French", "Physiology", "German"];
 
 /** A stable made-up id for `n` in `space`, spelled as the core spells ids. */
 function id(space: number, n: number): string {

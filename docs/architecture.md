@@ -1,6 +1,6 @@
 # Kata core architecture
 
-How the `kata-core` crate is put together, and how `kata-sync` uses it. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
+How the `kata-core` crate is put together, how `kata-sync` uses it, and how the app (`kata-app` and `app/`) sits on top. For the stored format and the merge rules, see [data-model.md](data-model.md). For how card text becomes HTML (the `kata-render` crate), see [rendering.md](rendering.md).
 
 ## Layers
 
@@ -112,6 +112,31 @@ A round holds the database's write lock only while applying one chunk, so study 
 | One edit | 18.3 ms (18.4 ms with 39 files) | 50 ms |
 
 The folder then holds 28.3 MB in 6 files: the segments, and a backup of 1.1 MB (gzip).
+
+## The app
+
+The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`). It holds no product logic: each command calls `kata-core`.
+
+**Rust side (`crates/kata-app/src`):**
+
+| File | What it does |
+|---|---|
+| `lib.rs` | Starts the window, opens the library on a background thread so the window shows at once, and registers the commands. |
+| `state.rs` | The one library, shared by every command. Commands wait for it to open; if it can't be, why (newer, locked, damaged, disk) is kept for the error screen, and the file is left as it was. |
+| `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. |
+| `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. |
+| `navigation.rs` | Keeps the window on Kata's own pages. |
+| `logging.rs`, `launch.rs` | The render log and launch timing. |
+
+**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again.
+
+**Security model.** The webview is treated as untrusted, since cards come from other people:
+
+- It may call only Kata's own commands, listed in `capabilities/default.json`; nothing that reaches files, the shell or the network. A test fails if a permission is added that isn't one of Kata's commands.
+- The CSP allows only the app's own scripts, styles, images and fonts: no inline or remote script, no `eval`, no frames, no forms. A test checks each directive.
+- Navigation is limited to the bundled frontend (and the dev server in dev builds), so a link in a card never loads a site in Kata's window.
+- Card HTML is sanitised by the core when rendered, and again in the webview before it is shown.
+- Commands take only ids from the webview, parsed by the core; a bad one is an error, never a panic.
 
 ## Launch timing
 

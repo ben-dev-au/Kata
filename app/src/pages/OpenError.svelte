@@ -25,3 +25,39 @@
     <p>Your library is in <code data-folder>{folder}</code></p>
   {/if}
 </main>
+
+<style>
+  /* The shell's page margins, since this screen stands in for the shell. */
+  .open-error {
+    min-height: 100dvh;
+    box-sizing: border-box;
+    padding: calc(env(safe-area-inset-top) + 1.25rem) 1.125rem 1.5rem;
+    background: var(--bg);
+    color: var(--ink);
+  }
+
+  h1 {
+    margin: 0 0 1rem;
+    font-size: 1.75rem;
+    line-height: 1.2;
+  }
+
+  p {
+    max-width: 40rem;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+
+  @media (min-width: 760px) {
+    .open-error {
+      padding: 2.125rem 2.75rem 2.75rem;
+    }
+
+    h1 {
+      font-size: 2.125rem;
+    }
+  }
+</style>

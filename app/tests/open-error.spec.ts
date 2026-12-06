@@ -14,3 +14,16 @@ test("an open library shows the shell", async ({ page }) => {
   await expect(page.locator("[data-shell]")).toBeAttached();
   await expect(page.locator("[data-open-error]")).toHaveCount(0);
 });
+
+test("the error screen keeps the pages' margins", async ({ page }) => {
+  await page.goto("/?fail=locked");
+  const width = page.viewportSize()?.width ?? 0;
+  // The shell's page padding: 1.125rem on the phone, 2.75rem on the desktop.
+  const margin = width >= 760 ? 44 : 18;
+  for (const part of ["h1", "[data-cause]", "[data-folder]"]) {
+    const box = await page.locator(`[data-open-error] ${part}`).boundingBox();
+    expect(box?.x ?? 0, part).toBeGreaterThanOrEqual(margin);
+    expect((box?.x ?? 0) + (box?.width ?? 0), part).toBeLessThanOrEqual(width - margin);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
