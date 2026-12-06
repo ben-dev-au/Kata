@@ -3,21 +3,28 @@
 // writing never throws: private browsing or a full disk only means the
 // setting lasts until the app closes.
 
-export function readSetting(key: string, storage: Storage | undefined = globalThis.localStorage): string | null {
+/** The webview's storage, looked up only inside a caller's `try`: where
+ * storage is blocked, even reaching `localStorage` throws. */
+function local(): Storage | undefined {
+  return globalThis.localStorage;
+}
+
+export function readSetting(key: string, storage?: Storage): string | null {
   try {
-    return storage?.getItem(key) ?? null;
+    return (storage ?? local())?.getItem(key) ?? null;
   } catch {
     return null;
   }
 }
 
 /** Keep `value` under `key`, or forget the key when it is `null`. */
-export function writeSetting(key: string, value: string | null, storage: Storage | undefined = globalThis.localStorage): void {
+export function writeSetting(key: string, value: string | null, storage?: Storage): void {
   try {
+    const store = storage ?? local();
     if (value === null) {
-      storage?.removeItem(key);
+      store?.removeItem(key);
     } else {
-      storage?.setItem(key, value);
+      store?.setItem(key, value);
     }
   } catch {
     // Kept until the app closes.

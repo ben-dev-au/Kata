@@ -206,6 +206,22 @@ test("changing_motion_or_scheme_mid_slide_settles", async ({ page }) => {
   }
 });
 
+test("motion switched off while a page slides out still closes it", async ({ page }) => {
+  await page.goto("/");
+  const deck = page.locator("[data-deck]").first();
+  await expect(deck).toBeVisible();
+  await deck.click();
+  const opened = page.locator("[data-page=deck]");
+  await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
+  await opened.getByRole("button", { name: "Back" }).click();
+  await page.evaluate(() => {
+    for (const a of document.getAnimations()) a.pause();
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(opened).toHaveCount(0);
+  await expect(page.locator("[data-page=home]")).toHaveCSS("visibility", "visible");
+});
+
 test("every_animation_is_240_ms_or_less", async ({ page }) => {
   await recordAnimations(page);
   await page.goto("/");

@@ -18,6 +18,10 @@ if [[ "$(uname)" != Darwin ]]; then
 fi
 
 runs="${1:-5}"
+if [[ ! "$runs" =~ ^[1-9][0-9]{0,2}$ ]]; then
+  echo "usage: launch-time.sh [runs], runs from 1 to 999" >&2
+  exit 1
+fi
 app="target/app/bundle/macos/Kata.app"
 binary="$app/Contents/MacOS/kata-app"
 if [[ ! -x "$binary" ]]; then
@@ -48,5 +52,10 @@ for ((run = 1; run <= runs; run++)); do
   fi
   line="$(tail -n 1 "$log")"
   at="${line%% *}"
-  echo "run $run: ${line#* } exec_to_paint_ms=$((${at#at=} - started))"
+  at="${at#at=}"
+  if [[ ! "$at" =~ ^[0-9]+$ ]]; then
+    echo "run $run: the launch line doesn't start with its time: $line" >&2
+    exit 1
+  fi
+  echo "run $run: ${line#* } exec_to_paint_ms=$((at - started))"
 done

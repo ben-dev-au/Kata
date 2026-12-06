@@ -19,3 +19,21 @@ test("settings are kept, forgotten, and never throw", () => {
   expect(readSetting("kata.x", broken)).toBeNull();
   expect(() => writeSetting("kata.x", "on", broken)).not.toThrow();
 });
+
+test("storage the webview won't even hand over doesn't throw either", () => {
+  const own = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get: () => {
+      throw new DOMException("storage is blocked", "SecurityError");
+    },
+  });
+  try {
+    expect(readSetting("kata.x")).toBeNull();
+    expect(() => writeSetting("kata.x", "on")).not.toThrow();
+  } finally {
+    if (own) {
+      Object.defineProperty(globalThis, "localStorage", own);
+    }
+  }
+});

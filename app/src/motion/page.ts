@@ -34,7 +34,10 @@ export function rise(page: HTMLElement): Animation {
 /** The page beneath drifts left as another slides over it; `done` runs when it is out of sight. */
 export function driftBeneath(page: HTMLElement, done: () => void): Animation {
   const animation = page.animate([IN_PLACE, BENEATH], { duration: DURATION, easing: SPRING_EASING, fill: "forwards" });
+  // Cancelling a finished animation fires its cancel event too, so stop
+  // listening for it first: `done` runs once either way.
   const end = () => {
+    animation.removeEventListener("cancel", done);
     animation.cancel();
     done();
   };

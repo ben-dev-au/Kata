@@ -18,18 +18,27 @@ export function isBackSwipe(start: Point, end: Point): boolean {
 
 /** Call `back` on each back swipe over `element`; returns the undo. */
 export function onBackSwipe(element: HTMLElement, back: () => void): () => void {
-  let start: Point | null = null;
+  // Only the first finger down is followed, until it lifts: others touching
+  // meanwhile neither start a swipe nor end it.
+  let start: (Point & { readonly id: number }) | null = null;
   const down = (event: PointerEvent) => {
-    start = event.pointerType === "touch" ? { x: event.clientX, y: event.clientY } : null;
+    if (start === null && event.pointerType === "touch") {
+      start = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    }
   };
   const up = (event: PointerEvent) => {
-    if (start && isBackSwipe(start, { x: event.clientX, y: event.clientY })) {
+    if (start?.id !== event.pointerId) {
+      return;
+    }
+    if (isBackSwipe(start, { x: event.clientX, y: event.clientY })) {
       back();
     }
     start = null;
   };
-  const cancel = () => {
-    start = null;
+  const cancel = (event: PointerEvent) => {
+    if (start?.id === event.pointerId) {
+      start = null;
+    }
   };
   element.addEventListener("pointerdown", down);
   element.addEventListener("pointerup", up);

@@ -31,20 +31,24 @@
 
   onMount(() => {
     void (async () => {
-      const chosen = core ?? (await chooseCore());
-      const loading = new Library(chosen);
+      let chosen: CoreApi | null = null;
       try {
+        chosen = core ?? (await chooseCore());
+        const loading = new Library(chosen);
         await loading.load();
         library = loading;
       } catch (error) {
-        // Every failure reaches a screen: one that opened but can't be read
-        // (a damaged page, say) as well as one that couldn't be opened.
+        // Every failure reaches a screen: a core whose code didn't load, one
+        // that opened but can't be read (a damaged page, say) and one that
+        // couldn't be opened.
         failed =
           error instanceof CoreError && error.detail.kind === "openFailed"
             ? { reason: error.detail.reason, folder: error.detail.folder }
             : { reason: "unknown", folder: "" };
       }
-      await reportPainted(chosen);
+      if (chosen) {
+        await reportPainted(chosen);
+      }
     })();
   });
 </script>
