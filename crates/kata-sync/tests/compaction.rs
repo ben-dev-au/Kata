@@ -80,14 +80,16 @@ fn covers(sim: &Sim) -> usize {
     count(sim, "archive/", ".cover.json")
 }
 
-/// Sync until a round changes nothing on any device.
+/// Sync until a round changes nothing on any device and none is asking:
+/// a request still standing may yet be answered by a device that waits
+/// its turn.
 fn settle(sim: &Sim, devices: &mut [&mut Device]) {
     for _ in 0..300 {
         let quiet = sim.quiet();
         let mut busy = false;
         for d in devices.iter_mut() {
             let r = d.round();
-            busy |= r.applied > 0 || r.published > 0 || r.waiting > 0 || r.compacted > 0;
+            busy |= r.applied > 0 || r.published > 0 || r.waiting > 0 || r.compacted > 0 || r.asking > 0;
         }
         if !busy && quiet {
             return;
