@@ -1549,3 +1549,37 @@ fn days_away_beside_two_slow_clocks_keep_the_newest_three_days() {
         assert!(day < 40 || recent.len() == 3, "day {day}: written on {recent:?}");
     }
 }
+
+/// A backup that doesn't read whole stands for its day only while it may
+/// still be arriving: after 20 rounds a good one is written under a second
+/// name, and the damaged one is left to age out with its date. One that
+/// comes right meanwhile stands (decision 32).
+#[test]
+fn a_damaged_backup_never_stands_for_its_day() {
+    for repaired in [false, true] {
+        let sim = Sim::new(53, Faults::NONE);
+        let writer = sim.device();
+        back_up(&writer, &library(), NOON, true, &mut Seen::default()).unwrap();
+        sim.step();
+        let bytes = writer.read(&name(0), u64::MAX).unwrap();
+        sim.damage(&name(0), &bytes[..bytes.len() / 2]);
+        let device = sim.device();
+        let (lib, mut seen) = (library(), Seen::default());
+        let again = name(0).replace(".jsonl.gz", " again.jsonl.gz");
+        for round in 0..25 {
+            if repaired && round == 5 {
+                sim.damage(&name(0), &bytes);
+            }
+            let done = back_up(&device, &lib, NOON + round * 60_000, true, &mut seen).unwrap();
+            sim.step();
+            if round < 19 {
+                assert!(!done.wrote, "repaired {repaired}, round {round}: written before the wait was over");
+            }
+        }
+        assert_eq!(device.has(&again), !repaired, "repaired {repaired}");
+        assert!(device.has(&name(0)), "the damaged one was removed");
+        if !repaired {
+            assert!(restores(&sim, &again) > 0, "the second backup doesn't restore");
+        }
+    }
+}
