@@ -74,16 +74,17 @@ fn csp_allows_no_remote_or_inline_script() {
     assert_eq!(directive("base-uri"), "'none'");
     assert_eq!(directive("form-action"), "'none'");
     assert_eq!(directive("frame-src"), "'none'");
-    for name in ["style-src", "img-src", "font-src", "connect-src"] {
-        let sources = directive(name);
-        assert!(!sources.is_empty(), "{name} is set");
-        for source in sources.split_whitespace() {
-            // Tauri's own bridge: a custom scheme, or this address where the
-            // system has none (Windows, Android).
-            let bridge = name == "connect-src" && ["ipc:", "http://ipc.localhost"].contains(&source);
-            assert!(bridge || (!source.starts_with("http") && source != "*"), "{name}: {source}");
-        }
+    // Only the app's own files, so a card can't load anything from a site
+    // (a bare host such as `cards.example` is remote too).
+    for name in ["style-src", "img-src", "font-src"] {
+        assert_eq!(directive(name), "'self'", "{name}");
     }
+    // Tauri's own bridge only: a custom scheme, or this address where the
+    // system has none (Windows, Android).
+    let connect_src = directive("connect-src");
+    let mut connect: Vec<&str> = connect_src.split_whitespace().collect();
+    connect.sort_unstable();
+    assert_eq!(connect, ["http://ipc.localhost", "ipc:"], "connect-src");
     assert!(!csp.contains("unsafe"), "no unsafe-inline or unsafe-eval");
     assert_eq!(security["dangerousDisableAssetCspModification"], Value::Null);
     assert_eq!(config["app"]["withGlobalTauri"], Value::Bool(false));

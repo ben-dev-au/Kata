@@ -317,26 +317,47 @@ fn a_kata_link_to_a_real_folder_is_refused() {
 #[test]
 #[ignore = "needs KATA_DATALESS_DIR, a folder holding files iCloud keeps without their data"]
 fn dataless_files_list_not_ready_and_stay_dataless() {
+    use std::collections::BTreeSet;
     use std::os::macos::fs::MetadataExt;
     const DATALESS: u32 = 0x4000_0000;
     let dir = std::path::PathBuf::from(std::env::var("KATA_DATALESS_DIR").expect("set KATA_DATALESS_DIR"));
-    let dataless = || -> usize {
-        std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| e.metadata().ok())
-            .filter(|m| m.is_file() && m.st_flags() & DATALESS != 0)
-            .count()
+    // The names of files kept dataless, and of those old placeholders
+    // (`.name.icloud`) stand in for, which list not ready too.
+    let names = || -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut dataless = BTreeSet::new();
+        let mut placeholders = BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).unwrap().filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(file) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
+                placeholders.insert(file.to_owned());
+            } else if !name.starts_with('.')
+                && entry.metadata().is_ok_and(|m| m.is_file() && m.st_flags() & DATALESS != 0)
+            {
+                dataless.insert(name);
+            }
+        }
+        (dataless, placeholders)
     };
-    let before = dataless();
-    assert!(before > 0, "no dataless files in KATA_DATALESS_DIR");
+    let (before, placeholders) = names();
+    assert!(!before.is_empty(), "no dataless files in KATA_DATALESS_DIR");
     let listed = LocalFolder::new(dir.clone()).list("").unwrap();
-    let not_ready = listed.iter().filter(|l| !l.ready).count();
-    println!("dataless {before}, listed not ready {not_ready}, still dataless {}", dataless());
-    assert_eq!(not_ready, before, "each dataless file lists not ready, and only those");
-    assert!(listed.iter().filter(|l| !l.ready).all(|l| l.len > 0), "a dataless file lost its size");
-    assert_eq!(dataless(), before, "listing downloaded a file");
+    let not_ready: BTreeSet<String> = listed.iter().filter(|l| !l.ready).map(|l| l.name.clone()).collect();
+    println!(
+        "dataless {}, listed not ready {}, still dataless {}",
+        before.len(),
+        not_ready.len(),
+        names().0.len()
+    );
+    assert!(before.is_subset(&not_ready), "a dataless file listed ready");
+    assert!(
+        not_ready.iter().all(|n| before.contains(n) || placeholders.contains(n)),
+        "a file with its data listed not ready"
+    );
+    assert!(
+        listed.iter().filter(|l| before.contains(&l.name)).all(|l| l.len > 0),
+        "a dataless file lost its size"
+    );
+    assert_eq!(names().0, before, "listing downloaded a file");
 }
 
 /// A link to a folder is still refused however the root is spelled: a

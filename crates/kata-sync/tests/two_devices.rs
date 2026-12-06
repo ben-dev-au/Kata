@@ -626,6 +626,30 @@ fn a_file_downloading_for_ever_is_asked_for_in_the_end() {
     same(&a, &b);
 }
 
+/// A file shown downloading for long spells, with a round between them
+/// when it isn't, keeps its downloading count across those rounds: the
+/// other count never runs out, so only that one ends the wait.
+#[test]
+fn a_file_downloading_in_long_spells_is_asked_for_in_the_end() {
+    // Spells of 19 rounds downloading and 1 not, until the downloading
+    // rounds pass their patience while the others stay short of theirs.
+    const SPELL: u32 = 20;
+    let spells = DOWNLOADING_PATIENCE.div_ceil(SPELL - 1) + 1;
+    assert!(spells < DOWNLOAD_PATIENCE, "the other count would run out too");
+    let (sim, mut a, mut b, logs) = downloading_slowly(95);
+    for round in 0..spells * SPELL {
+        for path in &logs {
+            sim.downloading(path, round % SPELL != SPELL - 1);
+        }
+        rounds(&sim, &mut a, &mut b, 1);
+    }
+    for path in &logs {
+        sim.downloading(path, true);
+    }
+    rounds(&sim, &mut a, &mut b, 40);
+    same(&a, &b);
+}
+
 /// A file that flips in and out of downloading keeps both its counts, so
 /// its patience still runs out and its events arrive another way.
 #[test]

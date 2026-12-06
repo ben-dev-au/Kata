@@ -1721,3 +1721,28 @@ fn a_backup_being_fetched_is_waited_on_longer() {
     }
     assert!(!device.has(&again), "written again while still being fetched");
 }
+
+/// A backup that took longer to fetch than an ordinary wait is read once
+/// it arrives, not taken for damaged unread because the rounds spent
+/// fetching it ran past the ordinary count.
+#[test]
+fn a_backup_fetched_slowly_is_read_once_it_arrives() {
+    let sim = Sim::new(55, Faults::NONE);
+    let writer = sim.device();
+    back_up(&writer, &library(), NOON, true, &mut Seen::default()).unwrap();
+    sim.stick(&name(0));
+    sim.downloading(&name(0), true);
+    sim.step();
+    let device = sim.device();
+    let (lib, mut seen) = (library(), Seen::default());
+    let again = name(0).replace(".jsonl.gz", " again.jsonl.gz");
+    for round in 0..40 {
+        if round == 30 {
+            sim.downloading(&name(0), false);
+            sim.unstick(&name(0));
+        }
+        back_up(&device, &lib, NOON + round * 60_000, true, &mut seen).unwrap();
+        sim.step();
+    }
+    assert!(!device.has(&again), "a whole backup written again");
+}

@@ -102,12 +102,15 @@ struct Entry {
 pub struct Seen(HashMap<Entry, Sighting>, Checks, Option<i64>);
 
 /// Backups read this session to see whether they read whole: those that
-/// did, and the rounds spent on each that didn't yet. Not kept between
-/// sessions; a restart reads them again.
+/// did, and the rounds spent on each that didn't yet, counted apart while
+/// the provider says it is fetching the file, so a slow download doesn't
+/// use up the ordinary wait. Not kept between sessions; a restart reads
+/// them again.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 struct Checks {
     whole: HashSet<String>,
     failing: HashMap<String, u32>,
+    fetching: HashMap<String, u32>,
 }
 
 /// What reading a backup gave.
@@ -198,8 +201,12 @@ impl Seen {
         if checks.whole.contains(&path) {
             return Judged::Whole;
         }
-        let patience = if listed.downloading { DOWNLOADING_PATIENCE } else { BACKUP_PATIENCE };
-        if checks.failing.get(&path).is_some_and(|&n| n >= patience) {
+        let (counts, patience) = if listed.downloading {
+            (&mut checks.fetching, DOWNLOADING_PATIENCE)
+        } else {
+            (&mut checks.failing, BACKUP_PATIENCE)
+        };
+        if counts.get(&path).is_some_and(|&n| n >= patience) {
             return Judged::Damaged;
         }
         if !listed.ready {
@@ -208,7 +215,7 @@ impl Seen {
             checks.whole.insert(path);
             return Judged::Whole;
         }
-        let rounds = checks.failing.entry(path).or_insert(0);
+        let rounds = counts.entry(path).or_insert(0);
         *rounds += 1;
         if *rounds < patience { Judged::Waiting } else { Judged::Damaged }
     }
