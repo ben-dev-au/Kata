@@ -2,7 +2,7 @@
 // The library as the screens see it: decks and collections from the core,
 // looked up by id, read again after each change and when the day turns.
 import type { CollectionSummary, CoreApi, DeckSummary } from "../core/api";
-import { byId } from "./by-id";
+import { byId, groupedBy } from "./by-id";
 import { today, untilMidnight } from "./day";
 
 const MINUTE_MS = 60_000;
@@ -17,6 +17,8 @@ export class Library {
   changes = $state(0);
   #decksById = $derived(byId(this.decks));
   #collectionsById = $derived(byId(this.collections));
+  /** The decks in each collection (`null` for none), grouped once per read. */
+  #decksByCollection = $derived(groupedBy(this.decks, (d) => d.collection));
 
   constructor(core: CoreApi) {
     this.core = core;
@@ -87,8 +89,8 @@ export class Library {
     return this.#collectionsById.get(id);
   }
 
-  /** The decks in `collection`, or in none when it is `null`. */
-  decksIn(collection: string | null): DeckSummary[] {
-    return this.decks.filter((d) => d.collection === collection);
+  /** The decks in `collection`, or in none when it is `null`, in deck order. */
+  decksIn(collection: string | null): readonly DeckSummary[] {
+    return this.#decksByCollection.get(collection) ?? [];
   }
 }

@@ -116,3 +116,19 @@ test("coming_back_into_view_reads_again", async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(library.changes).toBe(1);
 });
+
+test("decks_are_grouped_by_collection_in_order", async () => {
+  const library = new Library(new FakeCore(SCREENSHOT));
+  await library.load();
+  const groups = [...library.collections.map((c) => c.id), null];
+  for (const id of groups) {
+    expect(library.decksIn(id)).toEqual(library.decks.filter((d) => d.collection === id));
+  }
+  expect(groups.flatMap((id) => library.decksIn(id))).toHaveLength(library.decks.length);
+  expect(library.decksIn("no-such-collection")).toEqual([]);
+  // A read groups again.
+  const first = library.collections[0]?.id ?? null;
+  await library.core.createDeck("Another", first);
+  await library.reload();
+  expect(library.decksIn(first).map((d) => d.name)).toContain("Another");
+});
