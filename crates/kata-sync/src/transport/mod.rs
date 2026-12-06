@@ -131,6 +131,9 @@ struct Memory {
     /// the rounds left before reading each again, so they aren't read every
     /// round.
     unusable: HashMap<(String, u64), u32>,
+    /// Originals of conflict copies read and checked whole, by path, so
+    /// each is read once.
+    verified: HashSet<String>,
     /// Covers read, by path: the length read, and what it gave.
     covers: HashMap<String, (u64, CoverState)>,
     /// Other devices' requests answered, by path, with their answers'
@@ -191,6 +194,7 @@ impl Memory {
         self.taken.retain(|path| listed(path));
         self.covers.retain(|path, _| listed(path));
         self.unusable.retain(|(path, _), _| listed(path));
+        self.verified.retain(|path| listed(path));
     }
 
     /// Memory as the library's counts for the folder at `place` leave it,

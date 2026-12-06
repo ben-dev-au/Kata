@@ -15,7 +15,7 @@ use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
 
 use super::requests::is_gone;
-use super::survey::{Found, Survey};
+use super::survey::{CoverState, Fetched, Found, Survey};
 use super::{Already, FolderTransport, SyncError, SyncReport, failed};
 use crate::folder::Folder;
 use crate::format::{self, Cover, MAX_FILE, Range};
@@ -47,6 +47,10 @@ impl Default for Thresholds {
 /// About the most a compaction puts in one archive, so archives stay well
 /// within the largest file read and a round's compaction costs little.
 const ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The most originals of conflict copies read in a round to check they
+/// are whole before their copies go.
+const MAX_ORIGINAL_READS: usize = 4;
 
 /// How long an archive stands without its cover, by this device's watch,
 /// before it is taken for one whose writing or removal stopped between the
@@ -101,14 +105,50 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Remove providers' conflict copies listed beside their originals,
-    /// and what this device has watched a day: requests whose askers look
-    /// gone, archives standing without their covers, and request and writer
-    /// folders standing empty.
+    /// Whether the file at `path` checks whole: taken in, read and checked
+    /// before, or read and checked now, `MAX_ORIGINAL_READS` a round at most.
+    fn whole_original(&mut self, path: &str, found: &HashMap<&str, &Found>, reads: &mut usize) -> bool {
+        if self.memory.taken.contains(path) || self.memory.verified.contains(path) {
+            return true;
+        }
+        let whole = match found.get(path) {
+            Some(file) if *reads < MAX_ORIGINAL_READS => {
+                *reads += 1;
+                match self.fetch(path, &file.listed) {
+                    Fetched::Bytes(bytes) => match &file.cover {
+                        Some(cover) => format::check_archive(cover, &bytes).is_ok(),
+                        None => {
+                            bytes.len() as u64 == file.len
+                                && format::check_segment(&file.ranges[0], &bytes).is_ok()
+                        }
+                    },
+                    _ => false,
+                }
+            }
+            // A cover is whole once read.
+            None => matches!(self.memory.covers.get(path), Some((_, CoverState::Read(_)))),
+            Some(_) => false,
+        };
+        if whole {
+            self.memory.verified.insert(path.to_owned());
+        }
+        whole
+    }
+
+    /// Remove providers' conflict copies listed beside originals that check
+    /// whole, and what this device has watched a day: requests whose askers
+    /// look gone, archives standing without their covers, and request and
+    /// writer folders standing empty.
     fn tidy(&mut self, survey: &Survey, report: &mut SyncReport) -> Result<(), SyncError> {
         let now = self.wall.now_ms();
-        for path in &survey.copies {
-            if let Err(e) = self.folder.remove(path) {
+        let found: HashMap<&str, &Found> = survey.found.iter().map(|f| (f.path.as_str(), f)).collect();
+        let mut reads = 0;
+        for copy in &survey.copies {
+            // A copy may be the only good one of its file: it stays until
+            // its original checks whole.
+            if self.whole_original(&copy.original, &found, &mut reads)
+                && let Err(e) = self.folder.remove(&copy.path)
+            {
                 failed(e, report)?;
             }
         }

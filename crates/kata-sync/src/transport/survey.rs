@@ -58,7 +58,13 @@ pub(super) struct Survey {
     pub(super) empty: Vec<String>,
     /// Providers' conflict copies of segments and archives listed beside
     /// their originals. They never count as holding events.
-    pub(super) copies: Vec<String>,
+    pub(super) copies: Vec<Copied>,
+}
+
+/// A provider's conflict copy and the original it copies, by path.
+pub(super) struct Copied {
+    pub(super) path: String,
+    pub(super) original: String,
 }
 
 /// What reading a cover gave.
@@ -117,7 +123,7 @@ impl<F: Folder> FolderTransport<F> {
         report: &mut SyncReport,
         whole: &mut bool,
         empty: &mut Vec<String>,
-        copies: &mut Vec<String>,
+        copies: &mut Vec<Copied>,
     ) -> Vec<Found> {
         let mut found = Vec::new();
         for dir in self.list("log", report, whole) {
@@ -135,18 +141,21 @@ impl<F: Folder> FolderTransport<F> {
                 continue;
             }
             let names: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
-            let is_copy = |name: &str| {
-                format::copied_from(name).is_some_and(|original| {
+            let original_of = |name: &str| {
+                format::copied_from(name).filter(|original| {
                     names.contains(original.as_str())
-                        && format::parse_segment_name(&dir.name, &original).is_some()
+                        && format::parse_segment_name(&dir.name, original).is_some()
                 })
             };
             for file in &files {
                 if let Some((range, len)) = format::parse_segment_name(&dir.name, &file.name) {
                     let path = format!("log/{}/{}", dir.name, file.name);
                     found.push(Found { path, listed: file.clone(), len, cover: None, ranges: vec![range] });
-                } else if is_copy(&file.name) {
-                    copies.push(format!("log/{}/{}", dir.name, file.name));
+                } else if let Some(original) = original_of(&file.name) {
+                    copies.push(Copied {
+                        path: format!("log/{}/{}", dir.name, file.name),
+                        original: format!("log/{}/{original}", dir.name),
+                    });
                 }
             }
         }
@@ -163,7 +172,7 @@ impl<F: Folder> FolderTransport<F> {
         report: &mut SyncReport,
         round: &mut Strikes,
         whole: &mut bool,
-        copies: &mut Vec<String>,
+        copies: &mut Vec<Copied>,
     ) -> (bool, HashSet<uuid::Uuid>, Vec<String>, HashSet<uuid::Uuid>) {
         let mut pairs: BTreeMap<uuid::Uuid, (Option<Listed>, Option<Listed>)> = BTreeMap::new();
         // Ids under names that differ only in case, which hold a name on a
@@ -171,17 +180,19 @@ impl<F: Folder> FolderTransport<F> {
         let mut look_alikes = HashSet::new();
         let files = self.list("archive", report, whole);
         let names: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
-        let mut archive_copies = Vec::new();
         for file in &files {
-            let original = format::copied_from(&file.name);
-            if format::parse_archive_name(&file.name).is_none()
-                && original
-                    .is_some_and(|o| names.contains(o.as_str()) && format::parse_archive_name(&o).is_some())
-            {
-                archive_copies.push(format!("archive/{}", file.name));
+            if format::parse_archive_name(&file.name).is_some() {
+                continue;
+            }
+            let original = format::copied_from(&file.name)
+                .filter(|o| names.contains(o.as_str()) && format::parse_archive_name(o).is_some());
+            if let Some(original) = original {
+                copies.push(Copied {
+                    path: format!("archive/{}", file.name),
+                    original: format!("archive/{original}"),
+                });
             }
         }
-        copies.extend(archive_copies);
         for file in files {
             if let Some((id, is_cover)) = format::parse_archive_name(&file.name) {
                 let entry = pairs.entry(id).or_default();
