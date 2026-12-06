@@ -87,6 +87,7 @@ A card is in one of four states, as lists show it:
 - The first three (its **progress**) depend only on its prompts, so they are kept on the card (`cards.progress`, schema version 4) by triggers on `prompts`. A rebuild sets them too.
 - Due depends on the time, so it is worked out when read.
 - Deck counts (`mastered`, `learning`, `unreviewed`, `reviewedToday`) come from the same columns.
+- A deck gives two due counts: `due` counts prompts (the reviews waiting, which set the time estimate) and `dueCards` counts cards (the number the screens show, so Home, a deck and Browse's Due filter agree when a card is asked both ways).
 
 ## Search
 

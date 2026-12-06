@@ -51,7 +51,15 @@ test("the_deck_shows_its_modes_cards_and_progress", async ({ page }) => {
 
   const study = deck.locator("[data-study]");
   await expect(study.locator("[data-mode] b")).toHaveText(MODES.map(([label]) => label));
-  await expect(study.locator("[data-mode=review]")).toContainText(`${String(due)} cards, about ${String(Math.max(1, Math.round(due / 3)))} min`);
+  // The time is for the deck's prompts: a reversed card is asked both ways.
+  const prompts = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ name: string; due: number }[]> } }).kataFake;
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return (await fake.decks(start.getTime())).find((d) => d.name === "Anatomy")?.due ?? -1;
+  });
+  expect(prompts).toBeGreaterThan(due);
+  await expect(study.locator("[data-mode=review]")).toContainText(`${String(due)} cards, about ${String(Math.max(1, Math.round(prompts / 3)))} min`);
 
   const rows = deck.locator("[data-card-list] [data-card]");
   await expect(rows.first()).toBeVisible();

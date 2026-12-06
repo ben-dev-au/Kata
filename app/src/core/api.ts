@@ -15,6 +15,8 @@ export interface DeckSummary {
   collection: string | null;
   /** Prompts due now, and new prompts, that can be studied. */
   due: number;
+  /** Cards with a prompt due now, as Browse's due filter counts them. */
+  dueCards: number;
   new: number;
   /** Cards, suspended ones included. */
   total: number;

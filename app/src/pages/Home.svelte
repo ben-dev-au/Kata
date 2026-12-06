@@ -27,7 +27,7 @@
   let opener: HTMLElement | null = null;
 
   function status(decks: readonly DeckSummary[]): string {
-    const due = decks.reduce((sum, d) => sum + d.due, 0);
+    const due = decks.reduce((sum, d) => sum + d.dueCards, 0);
     return due > 0 ? `${due.toLocaleString("en-AU")} due` : decks.length > 0 ? "Nothing due" : "Empty";
   }
 

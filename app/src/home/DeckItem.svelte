@@ -13,11 +13,11 @@
 
   const { deck, onopen }: Props = $props();
   const n = (count: number) => count.toLocaleString("en-AU");
-  const stack = $derived(stackOf(deck.id, deck));
+  const stack = $derived(stackOf(deck.id, { due: deck.dueCards, mastered: deck.mastered, total: deck.total }));
   const sub = $derived(
     deck.total === 0
       ? "No cards yet"
-      : `${n(deck.mastered)} of ${n(deck.total)} mastered${deck.due > 0 ? "" : ". Resting."}`,
+      : `${n(deck.mastered)} of ${n(deck.total)} mastered${deck.dueCards > 0 ? "" : ". Resting."}`,
   );
 </script>
 
@@ -27,15 +27,15 @@
   <button
     class="row"
     data-deck={deck.id}
-    data-due={deck.due}
+    data-due={deck.dueCards}
     data-mastered={deck.mastered}
     style:transform={stack.tilt === 0 ? undefined : `rotate(${stack.tilt.toFixed(2)}deg)`}
     onclick={(e) => onopen(e.currentTarget)}
   >
     <span class="name" data-name dir="auto">{deck.name}</span>
     <span class="sub">{sub}</span>
-    {#if deck.due > 0}
-      <span class="end"><b>{n(deck.due)}</b><small>due</small></span>
+    {#if deck.dueCards > 0}
+      <span class="end"><b>{n(deck.dueCards)}</b><small>due</small></span>
     {:else if deck.reviewedToday > 0}
       <span class="end">
         <svg class="tick" data-tick viewBox="0 0 24 20" aria-hidden="true">

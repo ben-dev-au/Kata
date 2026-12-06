@@ -68,7 +68,7 @@
   <p class="collection" data-deck-collection dir="auto">{collection}</p>
   <div class="layout">
     <div class="figures">
-      <div data-figure="due"><b>{n(deck.due)}</b><span>due today</span></div>
+      <div data-figure="due"><b>{n(deck.dueCards)}</b><span>due today</span></div>
       <div data-figure="mastered"><b>{n(deck.mastered)}</b><span>mastered</span></div>
       <div data-figure="cards"><b>{n(deck.total)}</b><span>cards</span></div>
     </div>
@@ -76,9 +76,9 @@
     <section class="study" data-study aria-labelledby="study-{id}">
       <h2 class="head" id="study-{id}">Study</h2>
       <div class="modes">
-        {#if deck.due > 0}
+        {#if deck.dueCards > 0}
           <button class="mode" data-mode="review" onclick={(e) => study("Review", e.currentTarget)}>
-            <span><b>Review due</b><span>Spaced repetition. {n(deck.due)} {deck.due === 1 ? "card" : "cards"}, about {Math.max(1, Math.round(deck.due / PER_MINUTE))} min.</span></span>
+            <span><b>Review due</b><span>Spaced repetition. {n(deck.dueCards)} {deck.dueCards === 1 ? "card" : "cards"}, about {Math.max(1, Math.round(deck.due / PER_MINUTE))} min.</span></span>
             <span class="start">Start</span>
           </button>
         {:else}

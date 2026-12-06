@@ -197,3 +197,18 @@ test("fts_syntax_typed_in_the_field_is_searched_as_text", async ({ page }) => {
   }
   expect(errors).toEqual([]);
 });
+
+test("home_and_browse_agree_on_what_is_due", async ({ page }) => {
+  await page.goto("/");
+  const items = page.locator("[data-page=home] [data-deck]");
+  await expect(items.first()).toBeVisible();
+  const due = (await items.evaluateAll((els) => els.map((el) => Number(el.getAttribute("data-due"))))).reduce((a, b) => a + b, 0);
+  const listed = await expected(page, { state: "due" });
+  expect(due).toBe(listed);
+  await expect(page.locator("[data-ready]")).toContainText(cards(listed));
+  // A deck's own figure, and Browse filtered to it.
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
+  const id = await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.deckNamed("Anatomy"));
+  const inDeck = await expected(page, { state: "due", deck: id ?? "" });
+  await expect(top(page).locator("[data-figure=due] b")).toHaveText(String(inDeck));
+});

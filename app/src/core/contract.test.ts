@@ -105,7 +105,10 @@ describe.each(implementations)("%s", (_, make) => {
     expect(decks).toHaveLength(12);
     for (const deck of decks) {
       expect(deck.id).toMatch(ID);
-      expect(deck.due).toBeLessThanOrEqual(deck.total);
+      // A card can ask more than one prompt, so prompts due can pass the cards.
+      expect(deck.dueCards).toBeLessThanOrEqual(deck.total);
+      expect(deck.dueCards).toBeLessThanOrEqual(deck.due);
+      expect(deck.dueCards > 0).toBe(deck.due > 0);
       expect(deck.new).toBeLessThanOrEqual(deck.total);
       expect(deck.mastered + deck.learning + deck.unreviewed).toBe(deck.total);
       expect(deck.reviewedToday).toBeGreaterThanOrEqual(0);
@@ -143,7 +146,7 @@ describe.each(implementations)("%s", (_, make) => {
     const first = decks[0];
     if (!first) throw new Error("no decks");
     const inDeck = rows.filter((r) => r.deck === first.id);
-    expect(inDeck.filter((r) => r.state === "due")).toHaveLength(first.due);
+    expect(inDeck.filter((r) => r.state === "due")).toHaveLength(first.dueCards);
     expect(inDeck.filter((r) => r.state === "mastered").length).toBeLessThanOrEqual(first.mastered);
     const page = await core.browse({ ...ALL, deck: first.id }, null, 10);
     expect(page.total).toBe(first.total);

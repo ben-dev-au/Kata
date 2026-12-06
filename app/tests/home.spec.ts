@@ -56,10 +56,17 @@ test("the_ready_bar_counts_what_is_due", async ({ page }) => {
     const total = due.reduce((a, b) => a + b, 0);
     const from = due.filter((n) => n > 0).length;
     expect(total).toBeGreaterThan(0);
+    // The time is for every prompt waiting: a reversed card is asked both ways.
+    const prompts = await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number }[]> } }).kataFake;
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      return (await fake.decks(start.getTime())).reduce((sum, d) => sum + d.due, 0);
+    });
     const bar = home(page).locator("[data-ready]");
     await expect(bar).toContainText("Ready to review");
     await expect(bar).toContainText(`${total.toLocaleString("en-AU")} cards`);
-    await expect(bar).toContainText(`About ${String(Math.max(1, Math.round(total / 3)))} min, from ${String(from)} decks`);
+    await expect(bar).toContainText(`About ${String(Math.max(1, Math.round(prompts / 3)))} min, from ${String(from)} decks`);
     await expect(bar.locator("[data-review-open]")).toHaveText("Review all");
   }
 });

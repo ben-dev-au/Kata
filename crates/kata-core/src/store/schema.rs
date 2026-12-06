@@ -154,8 +154,10 @@ fn use_wal(conn: &Connection) -> Result<()> {
 /// reviews indexed by time, for the day's count; and an index of live cards'
 /// text, built of three-character pieces so any part of a word (or of code)
 /// is found, kept by triggers on `cards`. It holds `cards` rowids, which
-/// `VACUUM` keeps for a table like this. All are projection only, rebuilt
-/// with it.
+/// `VACUUM` keeps for a table like this. The text index is rewritten only
+/// when a card's text or liveness really changes: a review or a suspend
+/// writes `live` back unchanged, and must not re-index the whole card. All
+/// are projection only, rebuilt with it.
 fn v4() -> String {
     let of = |card: &str| super::state::progress_of(card);
     format!(
@@ -184,7 +186,9 @@ fn v4() -> String {
          CREATE TRIGGER card_text_on_insert AFTER INSERT ON cards WHEN NEW.live = 1 BEGIN
            INSERT INTO card_text (rowid, front, back, extra) VALUES (NEW.rowid, NEW.front, NEW.back, NEW.extra);
          END;
-         CREATE TRIGGER card_text_on_update AFTER UPDATE OF front, back, extra, live ON cards BEGIN
+         CREATE TRIGGER card_text_on_update AFTER UPDATE OF front, back, extra, live ON cards
+           WHEN OLD.live IS NOT NEW.live OR OLD.front IS NOT NEW.front
+             OR OLD.back IS NOT NEW.back OR OLD.extra IS NOT NEW.extra BEGIN
            INSERT INTO card_text (card_text, rowid, front, back, extra)
              SELECT 'delete', OLD.rowid, OLD.front, OLD.back, OLD.extra WHERE OLD.live = 1;
            INSERT INTO card_text (rowid, front, back, extra)

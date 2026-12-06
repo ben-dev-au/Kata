@@ -67,7 +67,7 @@
     {#each group.decks as d (d.id)}
       <button class="deck" class:on={openDeck === d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
         <span class="name">{d.name}</span>
-        {#if d.due > 0}<span class="due">{d.due.toLocaleString("en-AU")}</span>{/if}
+        {#if d.dueCards > 0}<span class="due">{d.dueCards.toLocaleString("en-AU")}</span>{/if}
       </button>
     {/each}
   {/each}

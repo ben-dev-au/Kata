@@ -17,10 +17,13 @@
   const { decks, children }: Props = $props();
   const { review } = useApp();
   const n = (count: number) => count.toLocaleString("en-AU");
-  const due = $derived(decks.reduce((sum, d) => sum + d.due, 0));
-  const from = $derived(decks.filter((d) => d.due > 0).length);
+  // Cards, as Browse's due filter counts them; the time is for every prompt
+  // they ask, since a reversed card is asked both ways.
+  const due = $derived(decks.reduce((sum, d) => sum + d.dueCards, 0));
+  const prompts = $derived(decks.reduce((sum, d) => sum + d.due, 0));
+  const from = $derived(decks.filter((d) => d.dueCards > 0).length);
   const mastered = $derived(decks.reduce((sum, d) => sum + d.mastered, 0));
-  const minutes = $derived(Math.max(1, Math.round(due / PER_MINUTE)));
+  const minutes = $derived(Math.max(1, Math.round(prompts / PER_MINUTE)));
 </script>
 
 <div class="bar" data-ready>

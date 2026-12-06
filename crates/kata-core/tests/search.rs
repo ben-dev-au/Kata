@@ -473,3 +473,63 @@ fn decks_are_listed_in_the_order_their_cards_are() {
     let page = lib.browse(&BrowseQuery::default(), None, 10).unwrap();
     assert_eq!(page.rows.iter().map(|r| r.deck).collect::<Vec<_>>(), decks);
 }
+
+/// Rows in the index's own storage: any write to the index adds some.
+fn index_rows(path: &Path) -> i64 {
+    Connection::open(path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM card_text_data", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_review_leaves_the_search_index_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let clock = ManualClock::new(T0);
+    let id = {
+        let mut lib = open(&path, &clock);
+        let deck = lib.create_deck("D", None).unwrap();
+        lib.add_cards(deck, vec![note(&"long text ".repeat(2_000), "answer", "")]).unwrap()[0]
+    };
+    let before = index_rows(&path);
+    {
+        let mut lib = open(&path, &clock);
+        let p = PromptRef { card: id, key: PromptKey::Front };
+        for _ in 0..5 {
+            let s = lib.review(p, Grade::Good, StudyMode::Flip, 2_000).unwrap();
+            clock.set(s.due_ms.unwrap());
+        }
+        lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
+        lib.edit_card(id, vec![CardField::Suspended(false)]).unwrap();
+    }
+    assert_eq!(index_rows(&path), before, "reviews or suspending rewrote the index");
+    // An edit to the text still reaches it.
+    {
+        let mut lib = open(&path, &clock);
+        lib.edit_card(id, vec![CardField::Back("renamed".into())]).unwrap();
+        assert_eq!(found(&lib, "renamed"), set(&[id]));
+    }
+}
+
+#[test]
+fn a_decks_due_cards_are_those_the_due_filter_lists() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let reversed = |front: &str| NewCard { kind: CardKind::Reversed, ..note(front, "back", "") };
+    let ids = lib.add_cards(deck, (0..4).map(|n| reversed(&format!("card {n}"))).collect()).unwrap();
+    // Both prompts of three cards due again; one prompt of the fourth.
+    for (n, id) in ids.iter().enumerate() {
+        let keys: &[PromptKey] =
+            if n < 3 { &[PromptKey::Front, PromptKey::Back] } else { &[PromptKey::Front] };
+        for key in keys {
+            lib.review(PromptRef { card: *id, key: *key }, Grade::Again, StudyMode::Flip, 2_000).unwrap();
+        }
+    }
+    clock.set(T0 + 86_400_000);
+    let summary = lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap();
+    assert_eq!(summary.due, 7, "prompts due");
+    assert_eq!(summary.due_cards, 4, "cards due");
+    let filtered = BrowseQuery { text: String::new(), state: Some(CardState::Due), deck: Some(deck) };
+    assert_eq!(lib.browse(&filtered, None, MAX_PAGE).unwrap().total, Some(4));
+}

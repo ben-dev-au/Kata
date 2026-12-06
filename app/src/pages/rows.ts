@@ -8,7 +8,7 @@ export function deckRows(decks: readonly DeckSummary[], router: Router): Row[] {
   return decks.map((deck) => ({
     key: deck.id,
     label: deck.name,
-    detail: deck.due > 0 ? `${deck.due.toLocaleString("en-AU")} due` : "Nothing due",
+    detail: deck.dueCards > 0 ? `${deck.dueCards.toLocaleString("en-AU")} due` : "Nothing due",
     open: (from) => router.push("deck", { id: deck.id }, from),
   }));
 }

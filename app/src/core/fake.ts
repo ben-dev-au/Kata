@@ -77,6 +77,8 @@ export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   stacks: {
     specs: [spec("None due", 0, 50, 0, 5), spec("One due", 0, 50, 1, 5), spec("Five due", 1, 50, 5, 5), spec("Nine due", 2, 50, 9, 5), spec("Forty due", null, 50, 40, 5)],
   },
+  /** 500 decks in 100 collections, a library at its widest. */
+  wide: { decks: 500, cards: 5_000, collections: Array.from({ length: 100 }, (_, i) => `Subject ${String(i + 1)}`) },
   /** One deck of 35,000 cards, the size of a large medical deck. */
   huge: { specs: [spec("Everything", 1, 35_000, 2_900, 9_000)] },
   /** Names at the edges: the longest the app writes, one far longer from elsewhere, right to left. */
@@ -97,7 +99,7 @@ const COLLECTIONS = ["Languages", "Medicine", "Programming"];
 const NAMES = ["Spanish verbs", "Anatomy", "Rust", "Pharmacology", "Histology", "Algorithms", "Japanese kana", "Microbiology", "TypeScript", "French", "Physiology", "German"];
 // Words for made-up fronts and backs; some accented, so search's folding shows.
 const WORDS = ["mitochondria", "café", "résumé", "naïve", "verb", "kanji", "borrow", "lifetime", "enzyme", "neuron", "closure", "trait", "ownership", "plural", "accent", "synapse", "vector", "matrix", "tense", "particle", "façade", "über", "protein", "iterator"];
-const KINDS: CardKind[] = ["basic", "basic", "reversed", "cloze", "typed", "multiple_choice"];
+const KINDS: CardKind[] = ["basic", "basic", "cloze", "reversed", "typed", "multiple_choice"];
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const DAY_WINDOW_MS = 36 * 3_600_000;
 const MAX_SEARCH_CHARS = 200;
@@ -261,7 +263,7 @@ export class FakeCore implements CoreApi {
       const deck: FakeDeck = {
         id: id(2, i),
         name: i < NAMES.length ? name : `${name} ${String(Math.floor(i / NAMES.length) + 1)}`,
-        collection: i % 4 === 3 ? null : (this.#collections[i % COLLECTIONS.length]?.id ?? null),
+        collection: i % 4 === 3 ? null : (this.#collections[i % this.#collections.length]?.id ?? null),
         reviewedToday: Math.floor(total / 9),
       };
       const list: FakeCard[] = [];
@@ -457,12 +459,15 @@ export class FakeCore implements CoreApi {
   #summary(deck: FakeDeck): DeckSummary {
     const cards = this.#cards.get(deck.id) ?? [];
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
+    // A reversed card asks two prompts, front and back; the rest ask one.
+    const prompts = (keep: (c: FakeCard) => boolean) => cards.reduce((sum, c) => sum + (keep(c) ? (c.kind === "reversed" ? 2 : 1) : 0), 0);
     return {
       id: deck.id,
       name: deck.name,
       collection: deck.collection,
-      due: count((c) => c.due),
-      new: count((c) => c.progress === "new"),
+      due: prompts((c) => c.due),
+      dueCards: count((c) => c.due),
+      new: prompts((c) => c.progress === "new"),
       total: cards.length,
       mastered: count((c) => c.progress === "mastered"),
       learning: count((c) => c.progress === "learning"),

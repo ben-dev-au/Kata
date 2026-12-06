@@ -51,8 +51,10 @@ pub struct DeckSummary {
     pub name: String,
     /// `None` when the deck has no collection, or its collection is deleted.
     pub collection: Option<CollectionId>,
-    /// Active prompts due now.
+    /// Active prompts due now: the reviews waiting.
     pub due: u32,
+    /// Cards with a prompt due now, as Browse's due filter counts them.
+    pub due_cards: u32,
     /// Active prompts never reviewed.
     pub new: u32,
     /// Cards in the deck, suspended ones included.
@@ -229,6 +231,7 @@ impl Library {
              )
              SELECT d.id, d.name, c.id,
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
+               (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
                COALESCE(t.reviews, 0)
@@ -245,12 +248,13 @@ impl Library {
                 name: r.get(1)?,
                 collection: r.get::<_, Option<Uuid>>(2)?.map(CollectionId::from_uuid),
                 due: r.get(3)?,
-                new: r.get(4)?,
-                total: r.get(5)?,
-                mastered: r.get(6)?,
-                learning: r.get(7)?,
-                unreviewed: r.get(8)?,
-                reviewed_today: r.get(9)?,
+                due_cards: r.get(4)?,
+                new: r.get(5)?,
+                total: r.get(6)?,
+                mastered: r.get(7)?,
+                learning: r.get(8)?,
+                unreviewed: r.get(9)?,
+                reviewed_today: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
