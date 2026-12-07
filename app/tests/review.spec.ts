@@ -1033,6 +1033,8 @@ test("edit_this_card_changes_the_card_on_screen", async ({ page }) => {
   await top(page).locator("[data-mode=review]").click();
   const front = card(page).locator("[data-front]");
   await expect(front).toHaveText("Capital of Australia?");
+  // Review slides in: a click while it moves can land beside its target.
+  await still(page);
   await layer(page).getByRole("button", { name: "Session menu" }).click();
   await page.getByRole("menuitem", { name: "Edit this card" }).click();
   const editor = layer(page).locator("[data-review-editor]");
