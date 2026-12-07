@@ -31,7 +31,7 @@
   let bytes = $state(0);
 
   $effect(() => {
-    // Made once, from the text and label it starts with.
+    // Made once, from the text and label it starts with; the label follows the card type after.
     const made = untrack(() => createField({
       parent: host,
       doc: value,
@@ -58,6 +58,10 @@
 
   $effect(() => {
     field?.setLive(live);
+  });
+
+  $effect(() => {
+    field?.setLabel(label);
   });
 
   $effect(() => {

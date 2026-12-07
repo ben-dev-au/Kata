@@ -596,3 +596,21 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   await expect(top(page)).toHaveAttribute("data-page", "card");
   expect(await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere" });
 });
+
+test("undo_survives_preview_and_a_type_change", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Typed before Preview");
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  await expect(top(page).locator("[data-preview]")).toBeVisible();
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  await field(page, "front").click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(field(page, "front")).toHaveText("");
+  await write(page, "front", "Typed before the type");
+  await top(page).getByRole("combobox", { name: "Card type" }).selectOption("cloze");
+  // The field is the same one, named for the new type.
+  await expect(field(page, "front")).toHaveAttribute("aria-label", "Text");
+  await field(page, "front").click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(field(page, "front")).toHaveText("");
+});

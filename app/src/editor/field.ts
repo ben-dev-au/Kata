@@ -38,6 +38,8 @@ export interface FieldHandle {
   /** The text's size in UTF-8 bytes. */
   readonly bytes: number;
   setLive(on: boolean): void;
+  /** What a screen reader calls the field, as the card's type changes. */
+  setLabel(label: string): void;
   setEditable(on: boolean): void;
   setHooks(hooks: FieldHooks): void;
   focus(): void;
@@ -69,12 +71,16 @@ const theme = EditorView.theme({
 });
 
 export function createField(options: FieldOptions): FieldHandle {
-  const { parent, label, limitBytes } = options;
+  const { parent, limitBytes } = options;
+  let label = options.label;
+  let tabindexNow: "0" | "-1" = "0";
   const editable = new Compartment();
   const hooks = new Compartment();
   const attributes = new Compartment();
-  const contentAttributes = (tabindex: "0" | "-1") =>
-    EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": options.single ? "false" : "true", tabindex });
+  const contentAttributes = (tabindex: "0" | "-1") => {
+    tabindexNow = tabindex;
+    return EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": options.single ? "false" : "true", tabindex });
+  };
 
   // Leaving to the outline takes the field out of the tab order until focus moves on.
   parent.classList.add("kata-editor-field");
@@ -201,6 +207,12 @@ export function createField(options: FieldOptions): FieldHandle {
     },
     setLive: (on) => {
       view.dispatch({ effects: setLive.of(on) });
+    },
+    setLabel: (next) => {
+      if (next !== label) {
+        label = next;
+        view.dispatch({ effects: attributes.reconfigure(contentAttributes(tabindexNow)) });
+      }
     },
     setEditable: (on) => {
       view.dispatch({ effects: editable.reconfigure(EditorView.editable.of(on)) });

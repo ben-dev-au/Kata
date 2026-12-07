@@ -236,10 +236,7 @@
 
   async function togglePreview() {
     previewing = !previewing;
-    if (!previewing) {
-      drawn += 1;
-      await tick();
-    }
+    await tick();
   }
 
   /** Leaving was refused for work not saved; `retry` leaves anyway. */
@@ -323,14 +320,17 @@
     </p>
   {/if}
 
+  <!-- Preview hides the fields rather than closing them, so their Undo stays. -->
   {#if previewing}
     <div class="card"><Preview card={inputOf(draft)} /></div>
-  {:else}
+  {/if}
+  <div class="writing" hidden={previewing}>
     <div class="top-tools">
       <Toolbar target={() => active} onimage={() => fileInput.click()} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
     </div>
     <div class="card" data-kind={draft.kind}>
-      {#key `${String(drawn)}/${draft.kind}`}
+      <!-- Redrawn only when the text is replaced whole (a card added, theirs kept), not by a type change. -->
+      {#key drawn}
         <FieldEditor
           name="front"
           label={labels.front}
@@ -385,7 +385,7 @@
       {/key}
       {#if labels.note}<p class="kind-note">{labels.note}</p>{/if}
     </div>
-  {/if}
+  </div>
 
   <FormatQuestion {question} />
   <p class="note" data-editor-note aria-live="polite">{note}</p>
@@ -464,6 +464,11 @@
 
   :global(.app:not(.wide)) kbd {
     display: none;
+  }
+
+  /* Part of the editor's own layout; hidden while previewing. */
+  .writing:not([hidden]) {
+    display: contents;
   }
 
   .card {
