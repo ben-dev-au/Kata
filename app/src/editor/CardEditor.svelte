@@ -16,7 +16,7 @@
   import { clangDownload } from "./formatters/download";
   import type { Tools } from "./formatters/index";
   import { Question } from "./formatters/question.svelte";
-  import { EMPTY, MAX_CHOICES, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
+  import { EMPTY, MAX_CHOICES, afterAdding, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
   import type { FieldHandle } from "./field";
   import FieldEditor from "./FieldEditor.svelte";
   import type { FieldHooks } from "./hooks";
@@ -161,10 +161,11 @@
       return;
     }
     adding = true;
+    const sent = draft;
     try {
-      await core.addCards(deck, [inputOf(draft)]);
+      await core.addCards(deck, [inputOf(sent)]);
       note = `Added to ${deckName}.`;
-      draft = { ...EMPTY, kind: draft.kind };
+      draft = afterAdding(sent, draft);
       more = false;
       focusFront = true;
       drawn += 1;

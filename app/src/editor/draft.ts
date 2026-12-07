@@ -92,3 +92,19 @@ export function readyToAdd(draft: Draft): boolean {
   }
   return draft.kind !== "cloze" || clozeNumbers(draft.front).length > 0;
 }
+
+const TEXTS = ["front", "back", "extra", "choices"] as const;
+
+/**
+ * The fields once `sent` is added, while `now` is what they hold: what was
+ * typed after Add is the start of the next card, and the rest clears.
+ */
+export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>): Draft {
+  const next: Draft = { ...EMPTY, kind: now.kind };
+  for (const key of TEXTS) {
+    const was = sent[key];
+    const is = now[key];
+    next[key] = is === was ? "" : is.startsWith(was) ? is.slice(was.length) : is;
+  }
+  return next;
+}

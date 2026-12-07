@@ -48,6 +48,8 @@
     const focusin = () => onfocus(made);
     host.addEventListener("focusin", focusin);
     if (untrack(() => startFocused)) {
+      // At the end of what it starts with, to carry on writing.
+      made.view.dispatch({ selection: { anchor: made.view.state.doc.length } });
       made.focus();
     }
     return () => {

@@ -12,6 +12,7 @@ interface Fake {
   addCard(deck: string, kind: string, front: string, back: string): string;
   editBack(card: string, back: string): void;
   deleteCard(card: string): void;
+  slowWrites(ms: number): void;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; extra: string; choices: string[] } | null>;
   browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
 }
@@ -660,4 +661,28 @@ test("an_edit_is_saved_at_once_when_the_app_goes_to_the_background", async ({ pa
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect.poll(async () => (await stored(page, id))?.front, { timeout: 250, intervals: [25] }).toBe("France!");
+});
+
+test("typing_while_a_card_is_added_starts_the_next", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Perro");
+  await write(page, "back", "Dog");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(600));
+  await field(page, "front").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  // Typed before the add is written: the start of the next card.
+  await page.keyboard.type("Gato");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  await expect(field(page, "front")).toHaveText("Gato");
+  await expect(field(page, "back")).toHaveText("");
+  // And the cursor is after it, to carry on.
+  await page.keyboard.type("s");
+  await expect(field(page, "front")).toHaveText("Gatos");
+  const fronts = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
+  });
+  expect(fronts).toEqual(["Perro"]);
 });

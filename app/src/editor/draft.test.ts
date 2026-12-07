@@ -3,7 +3,7 @@
 // wrong options one per line, and only what changed going to the core.
 import { expect, test } from "vitest";
 import type { EditableCard } from "../core/api";
-import { MAX_CHOICES, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd } from "./draft";
+import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd } from "./draft";
 
 test("each_type_has_its_names", () => {
   expect(KINDS.map((k) => k.name)).toEqual(["Basic", "Reversed", "Cloze", "Typed", "Multiple choice"]);
@@ -47,4 +47,12 @@ test("a_card_can_be_added_once_it_asks_something", () => {
   expect(readyToAdd({ ...EMPTY, front: "Q" })).toBe(true);
   expect(readyToAdd({ ...EMPTY, kind: "cloze", front: "No cloze here" })).toBe(false);
   expect(readyToAdd({ ...EMPTY, kind: "cloze", front: "{{c1::Yes}}" })).toBe(true);
+});
+
+test("typed after Add is kept as the next card's start; the rest clears", () => {
+  const sent = { ...EMPTY, kind: "reversed" as const, front: "Perro", back: "Dog" };
+  expect(afterAdding(sent, sent)).toEqual({ ...EMPTY, kind: "reversed" });
+  expect(afterAdding(sent, { ...sent, front: "PerroGa" })).toEqual({ ...EMPTY, kind: "reversed", front: "Ga" });
+  // Changed some other way (a selection typed over): kept whole.
+  expect(afterAdding(sent, { ...sent, back: "Cat" })).toEqual({ ...EMPTY, kind: "reversed", back: "Cat" });
 });

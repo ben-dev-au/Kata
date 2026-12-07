@@ -708,6 +708,14 @@ export class FakeCore implements CoreApi {
   }
 
   addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#addCards(deckId, cards));
+    }
+    return this.#addCards(deckId, cards);
+  }
+
+  #addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
     return this.#answer(() => {
       this.#writable();
       const deck = this.#liveDeck(deckId);
@@ -856,7 +864,7 @@ export class FakeCore implements CoreApi {
     this.#writesFail = fail;
   }
 
-  /** For tests: make each answer take `ms` to save (or fail to). */
+  /** For tests: make each answer, and each Add, take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
   }
