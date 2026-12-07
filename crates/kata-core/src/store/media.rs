@@ -69,6 +69,14 @@ pub fn is_media_name(name: &str) -> bool {
         && matches!(extension, "png" | "jpg" | "gif" | "webp")
 }
 
+/// The file name `bytes` are kept under, `<sha-256>.<ext>`, if they are an
+/// image of a kept type. Sync checks a copy against its name with this.
+#[must_use]
+pub fn name_for(bytes: &[u8]) -> Option<String> {
+    let kind = ImageKind::of(bytes)?;
+    Some(format!("{}.{}", to_hex(Sha256::digest(bytes)), kind.extension()))
+}
+
 /// Whether `name` is a temporary file a write left behind.
 fn is_temporary(name: &str) -> bool {
     // Written by `add_media` only, always in lower case.
@@ -102,13 +110,11 @@ impl Library {
         if bytes.len() > MEDIA_BYTES {
             return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
         }
-        let kind = ImageKind::of(bytes)
+        let name = name_for(bytes)
             .ok_or_else(|| CoreError::InvalidInput("only PNG, JPEG, GIF and WebP images are kept".into()))?;
         let Some(dir) = &self.media_dir else {
             return Err(CoreError::InvalidInput("this library keeps no images".into()));
         };
-        let hex = to_hex(Sha256::digest(bytes));
-        let name = format!("{hex}.{}", kind.extension());
         let path = dir.join(&name);
         if !path.exists() {
             fs::create_dir_all(dir)?;
