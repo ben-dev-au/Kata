@@ -343,6 +343,8 @@ export class FakeCore implements CoreApi {
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
+  /** How long each answer takes to save, in ms, as on a busy library. */
+  #writeDelay = 0;
   #readsFail = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
@@ -571,6 +573,14 @@ export class FakeCore implements CoreApi {
   }
 
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#review(prompt, grade, mode, durationMs));
+    }
+    return this.#review(prompt, grade, mode, durationMs);
+  }
+
+  #review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
     return this.#answer(() => {
       if (this.#writesFail) {
         throw new CoreError({ kind: "failed", message: "database is locked" });
@@ -687,6 +697,11 @@ export class FakeCore implements CoreApi {
   /** For tests: make answers fail to save (as a locked library would), or save again. */
   failWrites(fail: boolean): void {
     this.#writesFail = fail;
+  }
+
+  /** For tests: make each answer take `ms` to save (or fail to). */
+  slowWrites(ms: number): void {
+    this.#writeDelay = ms;
   }
 
   /** For tests: make a session's later pages fail to read, or read again. */

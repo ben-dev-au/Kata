@@ -522,3 +522,29 @@ test("a_flick_off_the_card_never_leaves_it_held", async ({ page }) => {
   await page.mouse.move(x + 200, y);
   await expect(card(page)).not.toHaveAttribute("data-side", /./);
 });
+
+test("closing_while_an_answer_saves_waits_for_it", async ({ page }) => {
+  const writes = (ms: number, fail: boolean) =>
+    page.evaluate(
+      ([wait, failing]) => {
+        const fake = (window as unknown as { kataFake: { failWrites(fail: boolean): void; slowWrites(ms: number): void } }).kataFake;
+        fake.slowWrites(wait);
+        fake.failWrites(failing);
+      },
+      [ms, fail] as const,
+    );
+  const first = await review(page);
+  // An answer still being written when Escape comes, which then fails.
+  await writes(1_500, true);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await page.keyboard.press("Escape");
+  await expect(layer(page).locator("[data-unsaved]")).toBeVisible();
+  await expect(layer(page)).toBeVisible();
+  // One that saves in the end: review closes once it is written.
+  await writes(1_500, false);
+  await layer(page).locator("[data-unsaved]").getByRole("button", { name: "Try again" }).click();
+  await expect(layer(page)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { kataFake: { answers(): unknown[] } }).kataFake.answers().length)).toBe(1);
+});

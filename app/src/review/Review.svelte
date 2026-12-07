@@ -184,6 +184,10 @@
     if (closing) {
       return;
     }
+    // An answer still being written may yet fail: wait for it, then decide.
+    if (!anyway && session.saving === "saving") {
+      await session.settled();
+    }
     if (session.saving === "failed" && !anyway) {
       unsaved = true;
       await tick();
