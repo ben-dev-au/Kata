@@ -81,3 +81,13 @@ test("a_failed_download_says_so_and_asks_again_next_time", async () => {
   const missingPage = { ...offline.d, ask: () => Promise.resolve(true), fetch: () => Promise.resolve(new Response("Not found", { status: 404 })) };
   await expect(new ClangDownload().bytes(missingPage)).rejects.toEqual(new Unavailable("The C, C++ and Java formatter couldn't be downloaded."));
 });
+
+test("the app's content policy lets it fetch exactly this download", async () => {
+  const conf = JSON.parse(await readFile(fileURLToPath(import.meta.resolve("../../../../crates/kata-app/tauri.conf.json")), "utf8")) as {
+    app: { security: { csp: string; devCsp: string } };
+  };
+  for (const policy of [conf.app.security.csp, conf.app.security.devCsp]) {
+    const connect = policy.split(";").find((d) => d.trim().startsWith("connect-src")) ?? "";
+    expect(connect.trim().split(/\s+/)).toContain(CLANG_URL);
+  }
+});
