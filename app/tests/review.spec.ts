@@ -451,3 +451,27 @@ test("close_anyway_leaves_the_unsaved_answer", async ({ page }) => {
   await expect(layer(page)).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { kataFake: { answers(): unknown[] } }).kataFake.answers().length)).toBe(0);
 });
+
+test("a_next_page_that_cant_be_read_offers_try_again", async ({ page }) => {
+  await chooseInYou(page, "Review due", "All");
+  await review(page, "/?library=stacks", "Forty due");
+  const before = await left(page);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failReads(fail: boolean): void } }).kataFake.failReads(true);
+  });
+  // Answer the first page (twenty), past where the next is read.
+  for (let i = 0; i < 25 && (await card(page).count()) > 0; i += 1) {
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  const note = layer(page).locator("[data-read-failed]");
+  await expect(note).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failReads(fail: boolean): void } }).kataFake.failReads(false);
+  });
+  await note.getByRole("button", { name: "Try again" }).click();
+  await expect(card(page)).toBeVisible();
+  expect(await left(page)).toBe(before - 20);
+});

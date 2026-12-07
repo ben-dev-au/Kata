@@ -72,8 +72,10 @@ export class Session {
   #queue = $state.raw<StudyPrompt[]>([]);
   /** Prompts the session asks that no page has given yet. */
   #unread = $state(0);
-  #next: string | null = null;
-  #reading: Promise<void> | null = null;
+  // Reactive, so `done` and `readFailed` change on screen when a page comes back.
+  #next = $state.raw<string | null>(null);
+  #reading = $state.raw<Promise<void> | null>(null);
+  #readFailed = $state(false);
   /** Bumped by `start`, so a page read for an earlier session is dropped. */
   #generation = 0;
   #ops: Op[] = [];
@@ -117,6 +119,11 @@ export class Session {
     return this.#query !== null && this.#queue.length === 0 && this.#next === null && this.#reading === null;
   }
 
+  /** The next page couldn't be read; "Try again" reads it again. */
+  get readFailed(): boolean {
+    return this.#readFailed;
+  }
+
   get saving(): Saving {
     return this.#saving;
   }
@@ -140,6 +147,7 @@ export class Session {
     this.#unread = 0;
     this.#next = null;
     this.#reading = null;
+    this.#readFailed = false;
     this.#last = null;
     this.#seen.clear();
     const [page, decks] = await Promise.all([this.#core.study(query, null, PAGE), this.#core.decks(query.dayStart)]);
@@ -318,6 +326,7 @@ export class Session {
       return;
     }
     const generation = this.#generation;
+    this.#readFailed = false;
     this.#reading = this.#core
       .study({ ...query, dayStart: this.#day() }, after, PAGE)
       .then((page) => {
@@ -330,6 +339,9 @@ export class Session {
       })
       .catch(() => {
         // Read again on the next answer, or on "Try again".
+        if (generation === this.#generation) {
+          this.#readFailed = true;
+        }
       })
       .finally(() => {
         if (generation === this.#generation) {

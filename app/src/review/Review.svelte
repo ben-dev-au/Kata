@@ -326,6 +326,11 @@
         {/key}
       {:else if opened === "open" && current && mode !== "match"}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} {onfeel} ongrade={grade} bind:card />
+      {:else if opened === "open" && !current && session.readFailed}
+        <div class="note" role="alert" data-read-failed>
+          <p class="done">Your next cards couldn't be read.</p>
+          <button class="btn" onclick={() => session.retry()}>Try again</button>
+        </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
         <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} reduced={motion.reduced} />
       {:else if opened === "open" && session.done}

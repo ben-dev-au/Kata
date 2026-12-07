@@ -343,6 +343,7 @@ export class FakeCore implements CoreApi {
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
+  #readsFail = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
   /** Each prompt's live reviews, oldest first, by `card/key`. */
@@ -551,6 +552,9 @@ export class FakeCore implements CoreApi {
 
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
     return this.#answer(() => {
+      if (after !== null && this.#readsFail) {
+        throw new CoreError({ kind: "failed", message: "database is locked" });
+      }
       checkDay(query.dayStart);
       const source = {
         cards: this.#inScope(query.scope),
@@ -683,6 +687,11 @@ export class FakeCore implements CoreApi {
   /** For tests: make answers fail to save (as a locked library would), or save again. */
   failWrites(fail: boolean): void {
     this.#writesFail = fail;
+  }
+
+  /** For tests: make a session's later pages fail to read, or read again. */
+  failReads(fail: boolean): void {
+    this.#readsFail = fail;
   }
 
   /** For tests: delete a card, as another device would. */
