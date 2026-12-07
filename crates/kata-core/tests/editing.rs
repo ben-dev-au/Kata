@@ -7,7 +7,7 @@ use common::{HOUR_MS, T0, UNDO_V6, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
 use kata_core::model::{CardKind, NewCard};
-use kata_core::store::{EditOutcome, Library};
+use kata_core::store::{EditOutcome, EditStamp, Library};
 use kata_core::version_vector::VersionVector;
 
 fn add(lib: &mut Library) -> kata_core::ids::CardId {
@@ -39,19 +39,19 @@ fn a_card_added_reads_back_for_editing() {
     assert_eq!(lib.card(id).unwrap().unwrap().deck, card.deck);
     // Saved from that read: kept, with a newer stamp to save from next.
     let outcome =
-        lib.edit_card_if(id, card.changed_at, vec![CardField::Back("Propagates the error".into())]).unwrap();
-    let EditOutcome::Saved { changed_at } = outcome else { panic!("{outcome:?}") };
-    assert!(changed_at > card.changed_at);
+        lib.edit_card_if(id, &card.seen, vec![CardField::Back("Propagates the error".into())]).unwrap();
+    let EditOutcome::Saved { seen } = outcome else { panic!("{outcome:?}") };
+    assert_ne!(seen, card.seen);
     let again = lib.card_for_edit(id).unwrap().unwrap();
     assert_eq!(again.back, "Propagates the error");
-    assert_eq!(again.changed_at, changed_at);
+    assert_eq!(again.seen, seen);
     // Saving again from the new stamp, as the editor does as you type.
-    let outcome = lib.edit_card_if(id, changed_at, vec![CardField::Back("Propagates it".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &seen, vec![CardField::Back("Propagates it".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
     // Nothing changed: saved, with the stamp as it was.
-    let stamp = lib.card_for_edit(id).unwrap().unwrap().changed_at;
-    let outcome = lib.edit_card_if(id, stamp, vec![CardField::Back("Propagates it".into())]).unwrap();
-    assert_eq!(outcome, EditOutcome::Saved { changed_at: stamp });
+    let stamp = lib.card_for_edit(id).unwrap().unwrap().seen;
+    let outcome = lib.edit_card_if(id, &stamp, vec![CardField::Back("Propagates it".into())]).unwrap();
+    assert_eq!(outcome, EditOutcome::Saved { seen: stamp });
 }
 
 #[test]
@@ -62,18 +62,18 @@ fn an_edit_from_an_older_read_is_not_saved() {
     clock.advance(1_000);
     // Another window changes the front meanwhile.
     lib.edit_card(id, vec![CardField::Front("What does the `?` operator do?".into())]).unwrap();
-    let outcome = lib.edit_card_if(id, mine.changed_at, vec![CardField::Back("Mine".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Back("Mine".into())]).unwrap();
     let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
     assert_eq!(newer.front, "What does the `?` operator do?");
     assert_eq!(newer.back, "Returns early on an error", "nothing of mine was written");
     assert_eq!(lib.card_for_edit(id).unwrap().unwrap(), newer);
     // Keeping mine: saved from the newer read.
-    let outcome = lib.edit_card_if(id, newer.changed_at, vec![CardField::Back("Mine".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &newer.seen, vec![CardField::Back("Mine".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
     // Suspending isn't editing the card's text: it doesn't count.
     let now = lib.card_for_edit(id).unwrap().unwrap();
     lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
-    let outcome = lib.edit_card_if(id, now.changed_at, vec![CardField::Extra("More".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &now.seen, vec![CardField::Extra("More".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
 }
 
@@ -86,7 +86,7 @@ fn a_change_from_another_device_counts_too() {
     let mine = a.card_for_edit(id).unwrap().unwrap();
     b.edit_card(id, vec![CardField::Kind(CardKind::Reversed)]).unwrap();
     exchange(&mut a, &mut b);
-    let outcome = a.edit_card_if(id, mine.changed_at, vec![CardField::Front("Mine".into())]).unwrap();
+    let outcome = a.edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into())]).unwrap();
     let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
     assert_eq!(newer.kind, CardKind::Reversed);
 }
@@ -99,7 +99,7 @@ fn a_deleted_card_is_gone() {
     lib.delete(EntityRef::Card(id)).unwrap();
     assert_eq!(lib.card_for_edit(id).unwrap(), None);
     let before = lib.events_since(&VersionVector::default()).unwrap().len();
-    let outcome = lib.edit_card_if(id, mine.changed_at, vec![CardField::Back("Mine".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Back("Mine".into())]).unwrap();
     assert_eq!(outcome, EditOutcome::Gone);
     assert_eq!(lib.events_since(&VersionVector::default()).unwrap().len(), before, "nothing written");
     assert_eq!(lib.card_for_edit(kata_core::ids::CardId::new()).unwrap(), None, "never was");
@@ -109,25 +109,27 @@ fn a_deleted_card_is_gone() {
 fn a_field_past_256_kb_is_too_large() {
     let (mut lib, _) = device_at(T0);
     let id = add(&mut lib);
-    let seen = lib.card_for_edit(id).unwrap().unwrap().changed_at;
+    let seen = lib.card_for_edit(id).unwrap().unwrap().seen;
     let full = "x".repeat(MAX_FIELD_BYTES);
-    let outcome = lib.edit_card_if(id, seen, vec![CardField::Back(full.clone())]).unwrap();
-    let EditOutcome::Saved { changed_at } = outcome else { panic!("{outcome:?}") };
+    let outcome = lib.edit_card_if(id, &seen, vec![CardField::Back(full.clone())]).unwrap();
+    let EditOutcome::Saved { seen } = outcome else { panic!("{outcome:?}") };
     let over = format!("{full}y");
-    let refused = lib.edit_card_if(id, changed_at, vec![CardField::Front(over)]);
+    let refused = lib.edit_card_if(id, &seen, vec![CardField::Front(over)]);
     assert!(matches!(refused, Err(CoreError::FieldTooLarge { limit }) if limit == MAX_FIELD_BYTES));
-    assert_eq!(lib.card_for_edit(id).unwrap().unwrap().changed_at, changed_at, "nothing written");
+    assert_eq!(lib.card_for_edit(id).unwrap().unwrap().seen, seen, "nothing written");
 }
 
 #[test]
 fn a_seen_stamp_round_trips_as_text() {
     let (mut lib, _) = device_at(T0);
     let id = add(&mut lib);
-    let stamp = lib.card_for_edit(id).unwrap().unwrap().changed_at;
+    let stamp = lib.card_for_edit(id).unwrap().unwrap().seen;
     let token = stamp.token();
-    assert_eq!(kata_core::clock::Hlc::from_token(&token).unwrap(), stamp);
-    for bad in ["", "zz", &token[1..], &format!("{token}00"), &token.to_uppercase()] {
-        assert!(kata_core::clock::Hlc::from_token(bad).is_err(), "{bad}");
+    assert_eq!(EditStamp::from_token(&token).unwrap(), stamp);
+    let unset = "0".repeat(2 * 29);
+    let other = format!("{}{}", &token[..token.len() - 2 * 29], "02".repeat(29));
+    for bad in ["", "zz", &token[1..], &format!("{token}00"), &token.to_uppercase(), &unset, &other] {
+        assert!(EditStamp::from_token(bad).is_err(), "{bad}");
     }
 }
 
@@ -267,4 +269,25 @@ fn a_preview_renders_as_the_stored_card_and_writes_nothing() {
     let basic = lib.preview_card(CardKind::Basic, front, "", "", &[]);
     assert!(!basic.front.contains("kata-cloze"), "{}", basic.front);
     assert_eq!(lib.events_since(&VersionVector::default()).unwrap().len(), before);
+}
+
+#[test]
+fn an_older_change_that_arrives_late_still_counts() {
+    // The phone changes Front offline; the Mac then changes Back and opens
+    // the card. When the phone's Front arrives, it is older than anything the
+    // Mac read, yet the Mac never saw it: saving Front must ask first.
+    let (mut mac, mac_clock) = device_at(T0);
+    let (mut phone, phone_clock) = device_at(T0);
+    let id = add(&mut mac);
+    exchange(&mut mac, &mut phone);
+    phone_clock.set(T0 + HOUR_MS);
+    phone.edit_card(id, vec![CardField::Front("The phone's".into())]).unwrap();
+    mac_clock.set(T0 + 2 * HOUR_MS);
+    mac.edit_card(id, vec![CardField::Back("The Mac's".into())]).unwrap();
+    let mine = mac.card_for_edit(id).unwrap().unwrap();
+    exchange(&mut mac, &mut phone);
+    assert_eq!(mac.card_for_edit(id).unwrap().unwrap().front, "The phone's", "the phone's Front won");
+    let outcome = mac.edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into())]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
+    assert_eq!(newer.front, "The phone's");
 }

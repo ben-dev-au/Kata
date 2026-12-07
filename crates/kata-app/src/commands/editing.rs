@@ -4,11 +4,10 @@
 //! code language.
 
 use kata_core::CoreError;
-use kata_core::clock::Hlc;
 use kata_core::event::{CardField, DeckField, MAX_FIELD_BYTES};
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::{CardKind, NewCard, StudyMode};
-use kata_core::store::{EditOutcome, EditableCard, Library, StudyPrompt};
+use kata_core::store::{EditOutcome, EditStamp, EditableCard, Library, StudyPrompt};
 use serde::{Deserialize, Serialize};
 
 use super::{CommandError, card_id, deck_id};
@@ -75,7 +74,7 @@ impl From<EditableCard> for EditableCardView {
             back: card.back,
             extra: card.extra,
             choices: card.choices,
-            seen: card.changed_at.token(),
+            seen: card.seen.token(),
         }
     }
 }
@@ -176,7 +175,7 @@ pub fn edit_card(
     edit: CardEdit,
 ) -> Result<EditOutcomeView, CommandError> {
     let id = card_id(id)?;
-    let seen = Hlc::from_token(seen)?;
+    let seen = EditStamp::from_token(seen)?;
     let mut fields = Vec::new();
     if let Some(deck) = edit.deck {
         fields.push(CardField::Deck(deck_id(&deck)?));
@@ -198,8 +197,8 @@ pub fn edit_card(
         fits(FieldName::Choices, list_bytes(&choices))?;
         fields.push(CardField::Choices(choices));
     }
-    Ok(match lib.edit_card_if(id, seen, fields)? {
-        EditOutcome::Saved { changed_at } => EditOutcomeView::Saved { seen: changed_at.token() },
+    Ok(match lib.edit_card_if(id, &seen, fields)? {
+        EditOutcome::Saved { seen } => EditOutcomeView::Saved { seen: seen.token() },
         EditOutcome::ChangedElsewhere(card) => EditOutcomeView::ChangedElsewhere { card: card.into() },
         EditOutcome::Gone => EditOutcomeView::Gone,
     })

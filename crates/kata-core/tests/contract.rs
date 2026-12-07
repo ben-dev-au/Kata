@@ -110,8 +110,8 @@ impl Story {
                 if let Some(back) = arg.get("back") {
                     fields.push(CardField::Back(back.as_str().unwrap().to_owned()));
                 }
-                let seen = self.lib.card_for_edit(card).unwrap().unwrap().changed_at;
-                let saved = self.lib.edit_card_if(card, seen, fields).unwrap();
+                let seen = self.lib.card_for_edit(card).unwrap().unwrap().seen;
+                let saved = self.lib.edit_card_if(card, &seen, fields).unwrap();
                 assert!(matches!(saved, EditOutcome::Saved { .. }), "{at}: not saved");
             }
             "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
