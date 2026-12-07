@@ -1,0 +1,16 @@
+{
+  "about": "Typed answer and match ask only cards with a short answer; multiple choice needs four different ones.",
+  "steps": [
+    { "deck": "Mixed" },
+    { "add": { "deck": "Mixed", "kind": "basic", "count": 5 } },
+    { "add": { "deck": "Mixed", "kind": "basic", "count": 2, "back": "An answer far too long for anyone to type into a field, well past sixty characters." } },
+    { "study": { "deck": "Mixed", "mode": "typed", "cards": null, "asks": 5 } },
+    { "study": { "deck": "Mixed", "mode": "match", "cards": null, "asks": 5 } },
+    { "study": { "deck": "Mixed", "mode": "multiple_choice", "cards": null, "asks": 5 } },
+    { "study": { "deck": "Mixed", "mode": "cram", "cards": null, "asks": 7 } },
+    { "deck": "Few" },
+    { "add": { "deck": "Few", "kind": "basic", "count": 3 } },
+    { "study": { "deck": "Few", "mode": "multiple_choice", "cards": null, "asks": 0 } },
+    { "study": { "deck": "Few", "mode": "typed", "cards": null, "asks": 3 } }
+  ]
+}

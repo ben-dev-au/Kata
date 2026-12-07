@@ -1,0 +1,13 @@
+{
+  "about": "Suspended cards stay in the deck's total only; deleted ones go altogether. Neither is asked.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 6 } },
+    { "suspend": 1 },
+    { "delete": 3 },
+    { "decks": { "Words": { "total": 5, "unreviewed": 4, "new": 4, "newCards": 4 } } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 4 } },
+    { "study": { "deck": "Words", "mode": "typed", "cards": null, "asks": 4 } },
+    { "study": { "deck": "Words", "mode": "cram", "cards": 3, "asks": 3 } }
+  ]
+}

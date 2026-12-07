@@ -1,0 +1,12 @@
+{
+  "about": "A reversed card begun today took its slot: its new side comes without another.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "reversed", "count": 1 } },
+    { "add": { "deck": "Words", "kind": "basic", "count": 30 } },
+    { "answer": { "card": 0, "key": "front", "grade": "good" } },
+    { "wait": 3600000 },
+    { "decks": { "Words": { "total": 31, "newLeft": 19, "startedCards": 1, "newCards": 19, "newTaken": 19, "dueCards": 0 } } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 20 } }
+  ]
+}

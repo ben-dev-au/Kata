@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The contract scenarios in `contract/`, told to the core. The app's tests
+//! tell the same stories to its made-up library, so the two count alike.
+
+mod common;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use common::{HOUR_MS, T0, device_at};
+use kata_core::event::{CardField, EntityRef};
+use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
+use kata_core::store::{Library, Scope, StudyQuery};
+use serde_json::Value;
+
+/// A page holds this many prompts, so every story reads several.
+const PAGE: u32 = 4;
+
+/// Every scenario file, by name.
+fn scenarios() -> Vec<(String, Value)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract");
+    let mut found: Vec<(String, Value)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .map(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            (name, serde_json::from_str(&text).unwrap())
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// A story under way: the library, its clock, and what it has made by name and number.
+struct Story {
+    lib: Library,
+    clock: kata_core::clock::ManualClock,
+    decks: HashMap<String, DeckId>,
+    cards: Vec<CardId>,
+}
+
+impl Story {
+    fn day_start(&self) -> i64 {
+        use kata_core::clock::WallClock as _;
+        self.clock.now_ms() - HOUR_MS
+    }
+
+    fn deck(&self, name: &str) -> DeckId {
+        self.decks[name]
+    }
+
+    fn card(&self, step: &Value) -> CardId {
+        self.cards[usize::try_from(step.as_u64().unwrap()).unwrap()]
+    }
+
+    fn step(&mut self, step: &Value, at: &str) {
+        let (verb, arg) = step.as_object().unwrap().iter().next().unwrap();
+        match verb.as_str() {
+            "deck" => {
+                let name = arg.as_str().unwrap();
+                let id = self.lib.create_deck(name, None).unwrap();
+                self.decks.insert(name.to_owned(), id);
+            }
+            "add" => {
+                let deck = self.deck(arg["deck"].as_str().unwrap());
+                let kind: CardKind = serde_json::from_value(arg["kind"].clone()).unwrap();
+                let first = self.cards.len();
+                let count = usize::try_from(arg["count"].as_u64().unwrap()).unwrap();
+                let cards = (first..first + count)
+                    .map(|n| NewCard {
+                        kind,
+                        front: format!("Q{n}"),
+                        back: arg["back"].as_str().map_or_else(|| format!("a{n}"), str::to_owned),
+                        extra: String::new(),
+                        tags: vec![],
+                    })
+                    .collect();
+                self.cards.extend(self.lib.add_cards(deck, cards).unwrap());
+            }
+            "answer" => {
+                let key = match arg["key"].as_str().unwrap() {
+                    "front" => PromptKey::Front,
+                    "back" => PromptKey::Back,
+                    other => panic!("{at}: no key {other}"),
+                };
+                let grade: Grade = serde_json::from_value(arg["grade"].clone()).unwrap();
+                let prompt = PromptRef { card: self.card(&arg["card"]), key };
+                self.lib.review(prompt, grade, StudyMode::Flip, 1_000).unwrap();
+            }
+            "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
+            "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),
+            "wait" => self.clock.advance(arg.as_i64().unwrap()),
+            "decks" => {
+                let rows = self.lib.decks(self.day_start()).unwrap();
+                for (name, expected) in arg.as_object().unwrap() {
+                    let row = rows
+                        .iter()
+                        .find(|r| r.name == *name)
+                        .unwrap_or_else(|| panic!("{at}: no deck {name}"));
+                    let row = serde_json::to_value(row).unwrap();
+                    for (field, value) in expected.as_object().unwrap() {
+                        assert_eq!(&row[field], value, "{at}: {name}.{field}");
+                    }
+                }
+            }
+            "study" => self.study(arg, at),
+            other => panic!("{at}: no step {other}"),
+        }
+    }
+
+    fn study(&self, arg: &Value, at: &str) {
+        let scope = arg["deck"].as_str().map_or(Scope::All, |name| Scope::Deck(self.deck(name)));
+        let mode: StudyMode = serde_json::from_value(arg["mode"].clone()).unwrap();
+        let cards = arg["cards"].as_u64().map(|n| u32::try_from(n).unwrap());
+        let query = StudyQuery { scope, mode, day_start_ms: self.day_start(), cards };
+        let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
+        let mut page = self.lib.study(&query, None, PAGE).unwrap();
+        assert_eq!(page.total, Some(asks), "{at}: the first page's count");
+        let mut seen = u32::try_from(page.prompts.len()).unwrap();
+        let counted = matches!(mode, StudyMode::Flip | StudyMode::Cram) || cards.is_some();
+        for _ in 0..1_000 {
+            let Some(next) = page.next.clone() else { break };
+            page = self.lib.study(&query, Some(&next), PAGE).unwrap();
+            let left = counted.then_some(asks - seen);
+            assert_eq!(page.total, left, "{at}: a later page's count, {seen} in");
+            seen += u32::try_from(page.prompts.len()).unwrap();
+        }
+        assert_eq!(page.next, None, "{at}: the pages end");
+        assert_eq!(seen, asks, "{at}: prompts asked");
+    }
+}
+
+#[test]
+fn the_core_keeps_every_contract_scenario() {
+    let all = scenarios();
+    assert!(all.len() >= 5, "the scenarios are found");
+    for (name, scenario) in all {
+        let (lib, clock) = device_at(T0);
+        let mut story = Story { lib, clock, decks: HashMap::new(), cards: Vec::new() };
+        for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
+            story.step(step, &format!("{name} step {i}"));
+        }
+    }
+}

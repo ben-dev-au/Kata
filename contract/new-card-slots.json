@@ -1,0 +1,17 @@
+{
+  "about": "The day's 20 new-card slots go to the oldest cards first, across the library.",
+  "steps": [
+    { "deck": "First" },
+    { "add": { "deck": "First", "kind": "basic", "count": 15 } },
+    { "deck": "Second" },
+    { "add": { "deck": "Second", "kind": "basic", "count": 10 } },
+    { "decks": {
+      "First": { "total": 15, "new": 15, "newCards": 15, "newTaken": 15, "startedCards": 0, "newLeft": 20, "dueCards": 0 },
+      "Second": { "total": 10, "new": 10, "newCards": 10, "newTaken": 5, "startedCards": 0, "newLeft": 20 }
+    } },
+    { "study": { "deck": null, "mode": "flip", "cards": null, "asks": 20 } },
+    { "study": { "deck": "Second", "mode": "flip", "cards": null, "asks": 10 } },
+    { "study": { "deck": "First", "mode": "flip", "cards": 4, "asks": 4 } },
+    { "study": { "deck": null, "mode": "cram", "cards": null, "asks": 25 } }
+  ]
+}

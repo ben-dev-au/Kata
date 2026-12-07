@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The contract scenarios in `contract/`, told to the made-up library. The
+// core's tests tell the same stories to the Rust core, so the two count alike.
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { CardKind, Grade, Scope, StudyMode } from "./api";
+import { FakeCore } from "./fake";
+
+/** The time each story starts, as the core's tests start it. */
+const T0 = 1_764_800_000_000;
+const HOUR_MS = 3_600_000;
+/** A page holds this many prompts, so every story reads several. */
+const PAGE = 4;
+
+type Step = Record<string, unknown>;
+interface Scenario {
+  about: string;
+  steps: Step[];
+}
+
+const files = import.meta.glob<Scenario>("../../../contract/*.json", { eager: true, import: "default" });
+const scenarios: [string, Scenario][] = Object.entries(files)
+  .map(([path, scenario]): [string, Scenario] => [path.slice(path.lastIndexOf("/") + 1), scenario])
+  .sort((a, b) => a[0].localeCompare(b[0]));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(T0);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("the scenarios are found", () => {
+  expect(scenarios.length).toBeGreaterThanOrEqual(5);
+});
+
+test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
+  const core = new FakeCore({ specs: [] });
+  const decks = new Map<string, string>();
+  const cards: string[] = [];
+  const dayStart = () => Date.now() - HOUR_MS;
+  const deckId = (deck: unknown) => decks.get(String(deck)) ?? "";
+  const cardId = (n: unknown) => cards[Number(n)] ?? "";
+
+  for (const [i, step] of scenario.steps.entries()) {
+    const at = `${name} step ${String(i)}`;
+    const [[verb, arg]] = Object.entries(step) as [[string, Record<string, unknown>]];
+    switch (verb) {
+      case "deck": {
+        decks.set(String(arg), await core.createDeck(String(arg), null));
+        break;
+      }
+      case "add": {
+        for (let n = 0; n < Number(arg["count"]); n += 1) {
+          const number = cards.length;
+          const back = typeof arg["back"] === "string" ? arg["back"] : `a${String(number)}`;
+          cards.push(core.addCard(deckId(arg["deck"]), arg["kind"] as CardKind, `Q${String(number)}`, back));
+        }
+        break;
+      }
+      case "answer": {
+        await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", 1_000);
+        break;
+      }
+      case "suspend": {
+        core.suspendCard(cardId(arg));
+        break;
+      }
+      case "delete": {
+        core.deleteCard(cardId(arg));
+        break;
+      }
+      case "wait": {
+        vi.setSystemTime(Date.now() + Number(arg));
+        break;
+      }
+      case "decks": {
+        const rows = await core.decks(dayStart());
+        for (const [deck, expected] of Object.entries(arg)) {
+          expect(rows.find((r) => r.name === deck), `${at}: ${deck}`).toMatchObject(expected as object);
+        }
+        break;
+      }
+      case "study": {
+        const deck = arg["deck"];
+        const scope: Scope = typeof deck === "string" ? { kind: "deck", deck: deckId(deck) } : { kind: "all" };
+        const mode = arg["mode"] as StudyMode;
+        const limit = typeof arg["cards"] === "number" ? arg["cards"] : null;
+        const query = { scope, mode, dayStart: dayStart(), cards: limit };
+        const asks = Number(arg["asks"]);
+        let page = await core.study(query, null, PAGE);
+        expect(page.total, `${at}: the first page's count`).toBe(asks);
+        let seen = page.prompts.length;
+        const counted = mode === "flip" || mode === "cram" || limit !== null;
+        for (let pages = 0; page.next !== null && pages < 1_000; pages += 1) {
+          page = await core.study(query, page.next, PAGE);
+          expect(page.total, `${at}: a later page's count, ${String(seen)} in`).toBe(counted ? asks - seen : null);
+          seen += page.prompts.length;
+        }
+        expect(page.next, `${at}: the pages end`).toBeNull();
+        expect(seen, `${at}: prompts asked`).toBe(asks);
+        break;
+      }
+      default:
+        throw new Error(`${at}: no step ${verb}`);
+    }
+  }
+});
