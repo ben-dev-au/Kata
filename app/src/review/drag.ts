@@ -5,7 +5,7 @@
 /** Past this many pixels, letting go grades. */
 export const FAR = 70;
 /** Below this, a drag shows no side yet: a hand is never perfectly still. */
-const DEAD = 6;
+export const DEAD = 6;
 /** The most a card sways with the hand's speed, degrees. */
 export const MAX_SWAY = 6;
 /** Degrees of lean per pixel moved. */

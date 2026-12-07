@@ -9,7 +9,7 @@
   import { hash, seeded } from "../home/seeded";
   import { STATE_NAMES } from "../list/states";
   import { DURATION } from "../motion/spring";
-  import { feel, release, speed, tilt, type Feel } from "./drag";
+  import { DEAD, feel, release, speed, tilt, type Feel } from "./drag";
 
   interface Props {
     prompt: StudyPrompt;
@@ -52,6 +52,8 @@
   /** Pick the card up; letting go past the line grades it, anywhere else it springs home. */
   function grab(el: HTMLElement) {
     let start: { x: number; y: number } | null = null;
+    /** Taken once the pointer moves past the dead zone, so a plain click reaches what's under it. */
+    let captured = false;
     let dx = 0;
     let last = 0;
     let velocity = 0;
@@ -85,7 +87,7 @@
       last = event.clientX;
       velocity = 0;
       far = false;
-      el.setPointerCapture(event.pointerId);
+      captured = false;
       el.classList.add("lifted");
       el.style.transition = "box-shadow 180ms";
       if (!reduced) {
@@ -99,6 +101,10 @@
       }
       dx = event.clientX - start.x;
       const dy = event.clientY - start.y;
+      if (!captured && Math.hypot(dx, dy) >= DEAD) {
+        el.setPointerCapture(event.pointerId);
+        captured = true;
+      }
       velocity = speed(velocity, event.clientX - last);
       last = event.clientX;
       if (!reduced) {

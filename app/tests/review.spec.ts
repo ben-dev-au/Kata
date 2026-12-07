@@ -485,3 +485,21 @@ test("the_card_is_named_by_what_it_says", async ({ page }) => {
   const answer = ((await card(page).locator("[data-answer]").innerText()) ?? "").replace(/\s+/g, " ").trim();
   await expect(card(page)).toHaveAccessibleName(`${front} ${answer}`);
 });
+
+test("a_click_inside_the_card_still_works", async ({ page }) => {
+  await review(page);
+  await reveal(page);
+  await still(page);
+  // A toggle in the card's own content, as a card's Markdown can hold.
+  await card(page)
+    .locator("[data-answer]")
+    .evaluate((answer) => {
+      const more = document.createElement("details");
+      more.innerHTML = "<summary>More</summary><p>Hidden detail</p>";
+      answer.append(more);
+    });
+  const before = await left(page);
+  await card(page).locator("summary").click();
+  await expect(card(page).locator("details")).toHaveAttribute("open", "");
+  expect(await left(page)).toBe(before);
+});
