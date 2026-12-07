@@ -29,6 +29,7 @@ The `device` in an event's `id` names a **writer**: one opening of the library o
 | `set_collection`, `set_deck`, `set_card` | Sets one or more fields. Creating something is a `set_*` with all its fields. |
 | `delete` | Deletes a collection, deck or card. |
 | `review` | One answer to one prompt. Reviews are only ever added. |
+| `retract` | Undoes one review, named by its event id. The review stays stored; no schedule counts it. |
 
 A **prompt** is one thing a card asks. A basic card has one prompt (`front`). A reversed card has two (`front` and `back`). A cloze card has one per cloze number (`c1`, `c2` and so on).
 
@@ -69,6 +70,16 @@ A review:
     "reviewed_at_ms": 1764800060000,
     "duration_ms": 4200
   }
+}
+```
+
+Undoing that review:
+
+```json
+{
+  "id": { "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "seq": 10 },
+  "hlc": { "wall_ms": 1764800065000, "counter": 0, "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b" },
+  "op": { "type": "retract", "review": { "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "seq": 8 } }
 }
 ```
 
@@ -126,7 +137,7 @@ Two more are worked out from the cards and their prompts, and kept by SQLite tri
 - **Each card's progress** (`cards.progress`): `new` until one of its prompts is reviewed, `mastered` once every prompt it asks has a stability of 21 days or more, `learning` between. Whether a card is due is not stored, as it changes with the clock: a list works it out on read, and shows a due card as due whatever its progress.
 - **The search index** (`card_text`, an SQLite FTS5 table): the front, back and extra of every live card, cut into three-character pieces (case and accents ignored), so any part of a word, or of code, finds its card. Each word searched for must appear in one of a card's fields; FTS5's own syntax is never read from what the user types. A word under three characters (counted with accents removed) is looked for by scanning the cards, with case and accents ignored the same way. The index points at `cards` rows by rowid, which `VACUUM` keeps for that table.
 
-The database schema version is **4** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once).
+The database schema version is **5** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest.
 
 ## Deleting
 
@@ -161,6 +172,8 @@ Each device applies the events it gets from other devices. Every device that has
 - To stop one badly wrong clock spreading, a device's own clock follows other devices' readings only up to an hour ahead of its wall clock. A change to something last changed by a device far ahead is still ordered just after that change, but the device's other changes keep their own time.
 
 **Reviews are only added.** Every review from every device is kept. A prompt's schedule is worked out from all of its reviews, in the order they happened.
+
+**Undoing a review always wins.** A `retract` adds its review to a set of undone reviews that only grows; a prompt's schedule leaves out every review in it. So devices agree whatever order a review and its undoing arrive in: one that arrives first is kept, and takes effect when its review comes. An undone review stays stored and can't be redone (a new answer is a new review). Undoing changes no card, so it never brings back a deleted one. A prompt the card no longer asks, with every review of it undone, is left with no schedule, as if never asked.
 
 **Getting an event twice changes nothing.** An event already stored is skipped. This includes a device's own events coming back to it.
 

@@ -36,11 +36,28 @@ pub const MAX_CHANGE_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
-    SetCollection { id: CollectionId, fields: Vec<CollectionField> },
-    SetDeck { id: DeckId, fields: Vec<DeckField> },
-    SetCard { id: CardId, fields: Vec<CardField> },
-    Delete { target: EntityRef },
+    SetCollection {
+        id: CollectionId,
+        fields: Vec<CollectionField>,
+    },
+    SetDeck {
+        id: DeckId,
+        fields: Vec<DeckField>,
+    },
+    SetCard {
+        id: CardId,
+        fields: Vec<CardField>,
+    },
+    Delete {
+        target: EntityRef,
+    },
     Review(Review),
+    /// Undoes one review: it stays stored, and no schedule counts it. Every
+    /// device applies it, in whatever order it and its review arrive. A
+    /// retraction is never undone.
+    Retract {
+        review: EventId,
+    },
 }
 
 /// A field of a collection. Each field is its own last-write-wins value.
@@ -81,7 +98,7 @@ impl Op {
             Self::SetCollection { fields, .. } => fields.iter().map(CollectionField::bytes).max(),
             Self::SetDeck { fields, .. } => fields.iter().map(DeckField::bytes).max(),
             Self::SetCard { fields, .. } => fields.iter().map(CardField::bytes).max(),
-            Self::Delete { .. } | Self::Review(_) => None,
+            Self::Delete { .. } | Self::Review(_) | Self::Retract { .. } => None,
         }
         .unwrap_or(0)
     }
@@ -248,6 +265,14 @@ mod tests {
         assert_eq!(serde_json::to_string(&e).unwrap(), expected);
     }
 
+    #[test]
+    fn retract_json_is_stable() {
+        let review = EventId { device: device(), seq: 8 };
+        let e = event(10, Op::Retract { review });
+        let expected = r#"{"id":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":10},"hlc":{"wall_ms":1764800000000,"counter":0,"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"},"op":{"type":"retract","review":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":8}}}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), expected);
+    }
+
     fn every_op() -> Vec<Op> {
         let collection = CollectionId::new();
         vec![
@@ -279,6 +304,7 @@ mod tests {
                 reviewed_at_ms: -5,
                 duration_ms: 0,
             }),
+            Op::Retract { review: EventId { device: device(), seq: 3 } },
         ]
     }
 

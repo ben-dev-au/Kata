@@ -52,15 +52,17 @@ impl Table {
     }
 }
 
-/// The entity an op changes. A review changes its card.
-pub(crate) fn target(op: &Op) -> (Table, Uuid) {
-    match op {
+/// The entity an op changes. A review changes its card; a retraction
+/// changes none (it only takes a review out of folding, whenever it comes).
+pub(crate) fn target(op: &Op) -> Option<(Table, Uuid)> {
+    Some(match op {
         Op::SetCollection { id, .. } => (Table::Collections, id.as_uuid()),
         Op::SetDeck { id, .. } => (Table::Decks, id.as_uuid()),
         Op::SetCard { id, .. } => (Table::Cards, id.as_uuid()),
         Op::Delete { target } => Table::of(*target),
         Op::Review(review) => (Table::Cards, review.prompt.card.as_uuid()),
-    }
+        Op::Retract { .. } => return None,
+    })
 }
 
 /// The latest clock reading of any change or delete to an entity.
@@ -114,6 +116,23 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             touch(conn, Table::Cards, card, &hlc)?;
             refresh_live(conn, Table::Cards, card)?;
             refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
+            copy_card_to_prompts(conn, card)
+        }
+        Op::Retract { review } => {
+            conn.prepare_cached("INSERT OR IGNORE INTO retracted (device, seq) VALUES (?1, ?2)")?
+                .execute(params![review.device.as_uuid(), seq_value(review.seq)?])?;
+            // Its review may not have arrived yet; folding leaves it out
+            // whenever it does.
+            let reviewed: Option<(Uuid, String)> = conn
+                .prepare_cached("SELECT card, key FROM reviews WHERE device = ?1 AND seq = ?2")?
+                .query_row(params![review.device.as_uuid(), seq_value(review.seq)?], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            let Some((card, key)) = reviewed else { return Ok(()) };
+            let key =
+                key.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {key:?}")))?;
+            refold(conn, scheduler, CardId::from_uuid(card), key)?;
             copy_card_to_prompts(conn, card)
         }
     }
@@ -243,6 +262,10 @@ fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     Ok(())
 }
 
+/// SQL for "the review `r` is not retracted".
+pub(super) const NOT_RETRACTED: &str =
+    "NOT EXISTS (SELECT 1 FROM retracted x WHERE x.device = r.device AND x.seq = r.seq)";
+
 /// Reviews are only ever added; a review already stored is ignored.
 fn insert_review(conn: &Connection, id: EventId, review: &Review) -> Result<()> {
     conn.prepare_cached(
@@ -262,12 +285,14 @@ fn insert_review(conn: &Connection, id: EventId, review: &Review) -> Result<()> 
     Ok(())
 }
 
-/// Recomputes one prompt's schedule from all of its reviews. The fold sorts the
-/// reviews itself, so the result doesn't depend on the order they arrived in.
+/// Recomputes one prompt's schedule from all of its reviews not retracted.
+/// The fold sorts the reviews itself, so the result doesn't depend on the
+/// order they arrived in.
 fn refold(conn: &Connection, scheduler: &Scheduler, card: CardId, key: PromptKey) -> Result<()> {
     let key_text = key.to_string();
-    let mut stmt =
-        conn.prepare_cached("SELECT device, seq, grade, at FROM reviews WHERE card = ?1 AND key = ?2")?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT r.device, r.seq, r.grade, r.at FROM reviews r WHERE r.card = ?1 AND r.key = ?2 AND {NOT_RETRACTED}"
+    ))?;
     let rows = stmt.query_map(params![card.as_uuid(), key_text], |r| {
         Ok((r.get::<_, Uuid>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
     })?;
@@ -285,7 +310,12 @@ fn refold(conn: &Connection, scheduler: &Scheduler, card: CardId, key: PromptKey
         });
     }
     let schedule = scheduler.fold(&entries)?;
-    write_schedule(conn, card.as_uuid(), key, &schedule)
+    write_schedule(conn, card.as_uuid(), key, &schedule)?;
+    // With every review undone, a prompt the card doesn't ask keeps no row,
+    // as one never reviewed doesn't (`refresh_prompts`).
+    conn.prepare_cached("DELETE FROM prompts WHERE card = ?1 AND key = ?2 AND active = 0 AND reps = 0")?
+        .execute(params![card.as_uuid(), key_text])?;
+    Ok(())
 }
 
 /// Writes a prompt's schedule without changing whether it is active. A prompt

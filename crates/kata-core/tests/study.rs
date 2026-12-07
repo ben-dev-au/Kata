@@ -47,7 +47,7 @@ fn good_review_moves_due_into_future_and_off_next() {
     let (mut lib, clock) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
-    let schedule = lib.review(front(id), Grade::Good, StudyMode::Flip, 3_000).unwrap();
+    let schedule = lib.review(front(id), Grade::Good, StudyMode::Flip, 3_000).unwrap().schedule;
     assert!(schedule.due_ms.unwrap() > T0);
     assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
     clock.set(schedule.due_ms.unwrap());
@@ -62,7 +62,7 @@ fn again_comes_back_before_good() {
     let deck = lib.create_deck("D", None).unwrap();
     let ids = lib.add_cards(deck, vec![card(CardKind::Basic, "1"), card(CardKind::Basic, "2")]).unwrap();
     lib.review(front(ids[0]), Grade::Good, StudyMode::Flip, 0).unwrap();
-    let again = lib.review(front(ids[1]), Grade::Again, StudyMode::Flip, 0).unwrap();
+    let again = lib.review(front(ids[1]), Grade::Again, StudyMode::Flip, 0).unwrap().schedule;
     clock.set(again.due_ms.unwrap());
     assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(ids[1]));
 }
@@ -72,7 +72,7 @@ fn due_prompts_come_before_new_ones() {
     let (mut lib, clock) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let old = lib.add_card(deck, card(CardKind::Basic, "old")).unwrap();
-    let due = lib.review(front(old), Grade::Again, StudyMode::Flip, 0).unwrap().due_ms.unwrap();
+    let due = lib.review(front(old), Grade::Again, StudyMode::Flip, 0).unwrap().schedule.due_ms.unwrap();
     lib.add_card(deck, card(CardKind::Basic, "new")).unwrap();
     clock.set(due + 1);
     assert_eq!(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, front(old));
@@ -90,7 +90,7 @@ fn deck_counts_due_new_total() {
         .unwrap();
     let s = summary(&lib, "D");
     assert_eq!((s.due, s.new, s.total), (0, 4, 3));
-    let due = lib.review(front(ids[0]), Grade::Again, StudyMode::Flip, 0).unwrap().due_ms.unwrap();
+    let due = lib.review(front(ids[0]), Grade::Again, StudyMode::Flip, 0).unwrap().schedule.due_ms.unwrap();
     clock.set(due);
     let s = summary(&lib, "D");
     assert_eq!((s.due, s.new, s.total), (1, 3, 3));
@@ -113,7 +113,7 @@ fn removing_a_cloze_deactivates_its_prompt_but_keeps_history() {
     let deck = lib.create_deck("D", None).unwrap();
     let id = lib.add_card(deck, card(CardKind::Cloze, "{{c1::a}} {{c2::b}}")).unwrap();
     let c2 = PromptRef { card: id, key: PromptKey::cloze(2).unwrap() };
-    let reviewed = lib.review(c2, Grade::Good, StudyMode::Flip, 0).unwrap();
+    let reviewed = lib.review(c2, Grade::Good, StudyMode::Flip, 0).unwrap().schedule;
     clock.advance(1_000);
     lib.edit_card(id, vec![CardField::Front("{{c1::a}} b".into())]).unwrap();
     let keys: Vec<_> = lib.card(id).unwrap().unwrap().prompts.into_iter().map(|(k, _)| k).collect();
@@ -210,9 +210,9 @@ fn reviewing_later_uses_elapsed_time() {
     let (mut lib, clock) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
-    let first = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
+    let first = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap().schedule;
     clock.advance(30 * DAY_MS);
-    let second = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
+    let second = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap().schedule;
     assert!(second.due_ms.unwrap() - (T0 + 30 * DAY_MS) > first.due_ms.unwrap() - T0);
 }
 
@@ -244,7 +244,7 @@ fn again_after_clock_steps_back_brings_prompt_back() {
     let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
     lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap();
     clock.set(T0);
-    let again = lib.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap();
+    let again = lib.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap().schedule;
     assert!(again.due_ms.unwrap() < T0 + DAY_MS + 3_600_000, "due {:?}", again.due_ms);
     assert_eq!(again.reps, 2);
 }
@@ -264,7 +264,7 @@ fn again_after_a_synced_review_from_ahead_counts_as_later() {
     // A local writer whose id sorts before the remote one: the order that lost.
     let (mut local, _) = std::iter::repeat_with(library).find(|(l, _)| l.device() < remote.device()).unwrap();
     local.apply_remote(&events).unwrap();
-    let again = local.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap();
+    let again = local.review(front(id), Grade::Again, StudyMode::Flip, 0).unwrap().schedule;
     assert_eq!(again.lapses, 1, "the Again must be the latest answer: {again:?}");
     assert!(again.due_ms.unwrap() < T0 + 2 * DAY_MS, "due {:?}", again.due_ms);
 }

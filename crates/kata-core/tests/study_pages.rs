@@ -145,7 +145,7 @@ fn practice_takes_due_then_oldest_then_new() {
     clock.set(T0 + HOUR_MS);
     lib.review(front(late), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 2 * HOUR_MS);
-    let again = lib.review(front(due), Grade::Again, StudyMode::Flip, 1_000).unwrap();
+    let again = lib.review(front(due), Grade::Again, StudyMode::Flip, 1_000).unwrap().schedule;
     clock.set(again.due_ms.unwrap());
     for mode in [StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match, StudyMode::Cram] {
         let asked = walk(&lib, &query(Scope::Deck(deck), mode), 2);
@@ -372,9 +372,12 @@ fn next_due_is_the_earliest_after_now() {
     let ids = lib.add_cards(deck, basic(3)).unwrap();
     let elsewhere = lib.add_card(other, qa(CardKind::Basic, "Q", "A")).unwrap();
     assert_eq!(lib.next_due(Scope::All).unwrap(), None, "new cards have no due time");
-    let soon = lib.review(front(elsewhere), Grade::Again, StudyMode::Flip, 1_000).unwrap().due_ms.unwrap();
-    let later = lib.review(front(ids[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap().due_ms.unwrap();
-    let again = lib.review(front(ids[1]), Grade::Again, StudyMode::Flip, 1_000).unwrap().due_ms.unwrap();
+    let soon =
+        lib.review(front(elsewhere), Grade::Again, StudyMode::Flip, 1_000).unwrap().schedule.due_ms.unwrap();
+    let later =
+        lib.review(front(ids[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap().schedule.due_ms.unwrap();
+    let again =
+        lib.review(front(ids[1]), Grade::Again, StudyMode::Flip, 1_000).unwrap().schedule.due_ms.unwrap();
     assert!(soon < later);
     assert_eq!(lib.next_due(Scope::All).unwrap(), Some(soon.min(again)));
     assert_eq!(lib.next_due(Scope::Deck(deck)).unwrap(), Some(again));

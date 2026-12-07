@@ -242,7 +242,8 @@ fn main() -> ExitCode {
     std::fs::copy(&path, &bare).unwrap();
     {
         let conn = Connection::open(&bare).unwrap();
-        conn.execute_batch(&format!("{UNDO_V4} PRAGMA user_version = 3; VACUUM;")).unwrap();
+        conn.execute_batch(&format!("DROP TABLE retracted; {UNDO_V4} PRAGMA user_version = 3; VACUUM;"))
+            .unwrap();
     }
     let without = size(&bare);
     let mb = |b: u64| b as f64 / 1_048_576.0;

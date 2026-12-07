@@ -14,6 +14,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::Library;
+use super::apply::NOT_RETRACTED;
 use super::codec::{kind_from_text, list_from_json};
 use super::queries::{ASKABLE, PromptView, STORED_CARD, Scope, StoredCard, parse_key};
 use super::search::{MAX_PAGE, from_hex};
@@ -650,13 +651,15 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
 }
 
 /// How many cards had their first review since `day_start_ms`, on any
-/// device, across the library.
+/// device, across the library. Undone reviews don't count.
 fn new_cards_begun(snapshot: &Transaction<'_>, day_start_ms: i64) -> Result<u32> {
     Ok(snapshot
         .prepare_cached(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT r.card AS card FROM reviews r INDEXED BY reviews_by_time
-               WHERE r.at >= ?1) t
-             WHERE NOT EXISTS (SELECT 1 FROM reviews o WHERE o.card = t.card AND o.at < ?1)",
+            &format!(
+                "SELECT COUNT(*) FROM (SELECT DISTINCT r.card AS card FROM reviews r INDEXED BY reviews_by_time
+                   WHERE r.at >= ?1 AND {NOT_RETRACTED}) t
+                 WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.card = t.card AND r.at < ?1 AND {NOT_RETRACTED})"
+            ),
         )?
         .query_row(params![day_start_ms], |r| r.get(0))?)
 }

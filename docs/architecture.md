@@ -67,7 +67,7 @@ Because both paths share one apply step, there is one set of merge rules to get 
 
 ## The log is the truth
 
-The tables (collections, decks, cards, prompts, reviews, field clocks) are a **projection**: a view worked out from the event log.
+The tables (collections, decks, cards, prompts, reviews, the reviews undone, field clocks) are a **projection**: a view worked out from the event log.
 
 - `rebuild_projection` clears every table and re-applies the whole log. The result equals the tables built event by event; a property test checks that too.
 - So a bug in the projection can be fixed by rebuilding, and a rewind (planned) is a rebuild from part of the log.
@@ -108,7 +108,7 @@ A card is in one of four states, as lists show it:
 `Library::study(query, after, limit)` gives a session's prompts in order, a page at a time, in the shape of Browse's pages (`next`, and `total` on the first page). Each prompt comes with its card's state, its plain answer (`answer.rs`: Markdown removed, one line of 60 characters at most) and, for multiple choice, its options.
 
 - **What each mode asks:** Flip asks what is due, most overdue first, then new cards. The other modes ask what is due, then what was reviewed longest ago, then new cards. Typed answer, multiple choice and match ask only prompts with a short answer; multiple choice also needs three wrong options. Cram asks everything.
-- **New cards in Flip:** up to 20 a day across the library (decision 47), counted from the reviews themselves: cards whose first review, on any device, came after the day began. The count reads only the day's reviews, and only when a page reaches the new cards.
+- **New cards in Flip:** up to 20 a day across the library (decision 47), counted from the reviews themselves: cards whose first review not undone, on any device, came after the day began. The count reads only the day's reviews, and only when a page reaches the new cards.
 - **One session, one moment:** the cursor carries the time the session began, and every part is fixed by it (due by then; reviewed before then; never reviewed). A card answered during the session moves out of all three, so later pages never ask it again.
 - **Cards per session:** `cards` stops a session at that many prompts (decision 49), one for each card in the pile.
 - **Options:** a multiple-choice card's own options come first, then other answers from its deck, read from a point fixed by a hash of the prompt, so every device shows the same options in the same order. Two options that would read as the same answer are never both shown. A prompt with fewer than three wrong options is skipped. One read that looks up options for many prompts (counting a whole session) reads each deck's answers once instead; a test holds the two ways to the same options.

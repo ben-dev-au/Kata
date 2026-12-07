@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashSet;
 use std::path::Path;
 
-use common::UNDO_V4;
+use common::{UNDO_V4, UNDO_V5};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, EntityRef};
@@ -225,7 +225,10 @@ fn rebuild_and_upgrade_fill_the_index() {
         (set(&ids[1..]), ids[0], ids[49])
     };
     // What a Phase 4 build left: no search index, schema version 3.
-    Connection::open(&path).unwrap().execute_batch(&format!("{UNDO_V4} PRAGMA user_version = 3;")).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"))
+        .unwrap();
     let mut lib = open(&path, &clock);
     assert_eq!(found(&lib, "shared"), live);
     assert_eq!(found(&lib, "word0"), set(&[]));
@@ -263,7 +266,7 @@ fn master(lib: &mut Library, clock: &ManualClock, id: CardId) {
     let now = T0;
     let p = PromptRef { card: id, key: PromptKey::Front };
     for _ in 0..30 {
-        let s = lib.review(p, Grade::Easy, StudyMode::Flip, 2_000).unwrap();
+        let s = lib.review(p, Grade::Easy, StudyMode::Flip, 2_000).unwrap().schedule;
         if s.memory.unwrap().stability >= 30.0 {
             clock.set(now);
             return;
@@ -343,7 +346,7 @@ fn a_due_card_is_listed_as_due_only() {
     let by =
         |state| set(&all(&lib, &BrowseQuery { text: String::new(), state: Some(state), deck: None }, 10));
     assert_eq!((by(CardState::Learning), by(CardState::Due)), (set(&ids[..1]), set(&[])));
-    clock.set(due.due_ms.unwrap());
+    clock.set(due.schedule.due_ms.unwrap());
     assert_eq!((by(CardState::Learning), by(CardState::Due)), (set(&[]), set(&ids[..1])));
     assert_eq!(by(CardState::New), set(&ids[1..]));
     let page = lib.browse(&text("one"), None, 10).unwrap();
@@ -497,7 +500,7 @@ fn a_review_leaves_the_search_index_alone() {
         let mut lib = open(&path, &clock);
         let p = PromptRef { card: id, key: PromptKey::Front };
         for _ in 0..5 {
-            let s = lib.review(p, Grade::Good, StudyMode::Flip, 2_000).unwrap();
+            let s = lib.review(p, Grade::Good, StudyMode::Flip, 2_000).unwrap().schedule;
             clock.set(s.due_ms.unwrap());
         }
         lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();

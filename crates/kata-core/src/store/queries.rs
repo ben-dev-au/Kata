@@ -10,7 +10,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::Library;
-use super::apply::DECK_IS_LIVE;
+use super::apply::{DECK_IS_LIVE, NOT_RETRACTED};
 use super::codec::{kind_from_text, list_from_json};
 use super::render::{self, CardHtml, CardText};
 use crate::error::{CoreError, Result};
@@ -64,7 +64,7 @@ pub struct DeckSummary {
     pub mastered: u32,
     pub learning: u32,
     pub unreviewed: u32,
-    /// Reviews of the deck's cards since the day began.
+    /// Reviews of the deck's cards since the day began, less any undone.
     pub reviewed_today: u32,
 }
 
@@ -255,7 +255,7 @@ impl Library {
              today AS (
                SELECT k.deck AS deck, COUNT(*) AS reviews
                FROM reviews r JOIN cards k ON k.id = r.card
-               WHERE r.at >= ?2 GROUP BY k.deck
+               WHERE r.at >= ?2 AND {NOT_RETRACTED} GROUP BY k.deck
              )
              SELECT d.id, d.name, c.id,
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),

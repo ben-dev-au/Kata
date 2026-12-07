@@ -34,13 +34,14 @@ pub enum Cell {
 }
 
 /// The shared tables and the key each is sorted by.
-pub(crate) const SHARED_TABLES: [(&str, &str); 7] = [
+pub(crate) const SHARED_TABLES: [(&str, &str); 8] = [
     ("events", "device, seq"),
     ("collections", "id"),
     ("decks", "id"),
     ("cards", "id"),
     ("field_clocks", "entity, field"),
     ("reviews", "device, seq"),
+    ("retracted", "device, seq"),
     ("prompts", "card, key"),
 ];
 
