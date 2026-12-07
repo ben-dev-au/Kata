@@ -2,7 +2,7 @@
 // Many cards: rows pasted from a spreadsheet, as cards, and what each row
 // still needs before it can be added.
 
-import type { CardKind } from "../core/api";
+import { MAX_FIELD_BYTES, type CardKind } from "../core/api";
 import { clozeNumbers } from "./cloze";
 import { EMPTY, kindOf, type Draft } from "./draft";
 
@@ -65,6 +65,8 @@ export function rowsFrom(rows: readonly (readonly string[])[], kind: CardKind): 
   });
 }
 
+const encoder = new TextEncoder();
+
 /** What `row` needs before it can be added, by its fields' names; none when ready. */
 export function missing(row: Draft): string[] {
   const labels = kindOf(row.kind);
@@ -76,6 +78,18 @@ export function missing(row: Draft): string[] {
   }
   if (row.kind !== "cloze" && row.back.trim() === "") {
     needs.push(labels.back);
+  }
+  // A cell past the field limit would fail the whole Add.
+  const parts = [
+    [labels.front, row.front],
+    [labels.back, row.back],
+    ["Extra", row.extra],
+    ["Wrong options", row.choices],
+  ] as const;
+  for (const [label, text] of parts) {
+    if (encoder.encode(text).length > MAX_FIELD_BYTES) {
+      needs.push(`${label} under 256 KB`);
+    }
   }
   return needs;
 }
