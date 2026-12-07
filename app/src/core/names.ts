@@ -8,13 +8,26 @@ import { MAX_NAME, type NameProblem } from "./api";
 // U+FEFF.
 const REFUSED = /[\p{Cc}\u202A-\u202E\u2066-\u2069\uFEFF]/u;
 
-// Unicode whitespace at either end, the set the core's `trim` removes.
+// Unicode whitespace, the set the core's `trim` removes from each end.
 // JavaScript's own `trim` differs: it removes U+FEFF and keeps U+0085.
-const ENDS = /^\p{White_Space}+|\p{White_Space}+$/gu;
+const SPACE = /\p{White_Space}/u;
 
-/** `text` with whitespace trimmed from both ends, as the core trims it. */
+/**
+ * `text` with whitespace trimmed from both ends, as the core trims it.
+ * Walked in from each end: a pattern anchored at the end tries every
+ * place in a long gap, in time that grows with its square. Every
+ * whitespace character is one UTF-16 unit, so the cut never splits one.
+ */
 export function trimmedName(text: string): string {
-  return text.replace(ENDS, "");
+  let start = 0;
+  let end = text.length;
+  while (start < end && SPACE.test(text.charAt(start))) {
+    start += 1;
+  }
+  while (end > start && SPACE.test(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return text.slice(start, end);
 }
 
 /** What is wrong with `text` as a name, once trimmed; `null` if nothing. */
