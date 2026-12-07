@@ -22,6 +22,7 @@ Inside `store/`:
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
 | `state.rs` | Where each card stands: new, learning, mastered or due (see "Card state"). |
 | `search.rs` | `browse` and `browse_at`: every card's text searched, filtered by state and deck, a page at a time (see "Search"). |
+| `study.rs` | `study` and `next_due`: what each study mode asks, a page at a time, with each prompt's plain answer and multiple-choice options (see "Study"). |
 | `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
 | `sync_counts.rs` | Counts sync keeps between sessions. |
@@ -101,6 +102,17 @@ A card is in one of four states, as lists show it:
 - **Paging:** a page ends with `next`, the position to read on from. Only the first page counts the matches (`total`); later pages skip the count, so scrolling stays quick.
 - **A page by row number:** `Library::browse_at(query, index, limit)` reads the page starting at row `index`, with the count. It skips the rows before by their keys only, so it costs about as much as counting them (within 21 ms on 35,000 cards). Lists use it for a jump, and after the library changes, when an old `next` may no longer start the page it did.
 - **Limits:** a page holds 1 to 500 rows, and search text is at most 200 characters. Anything else is `InvalidInput`; a bad position is `BadCursor`.
+
+## Study
+
+`Library::study(query, after, limit)` gives a session's prompts in order, a page at a time, in the shape of Browse's pages (`next`, and `total` on the first page). Each prompt comes with its card's state, its plain answer (`answer.rs`: Markdown removed, one line of 60 characters at most) and, for multiple choice, its options.
+
+- **What each mode asks:** Flip asks what is due, most overdue first, then new cards. The other modes ask what is due, then what was reviewed longest ago, then new cards. Typed answer, multiple choice and match ask only prompts with a short answer; multiple choice also needs three wrong options. Cram asks everything.
+- **New cards in Flip:** up to 20 a day across the library (decision 47), counted from the reviews themselves: cards whose first review, on any device, came after the day began. The count reads only the day's reviews, and only when a page reaches the new cards.
+- **One session, one moment:** the cursor carries the time the session began, and every part is fixed by it (due by then; reviewed before then; never reviewed). A card answered during the session moves out of all three, so later pages never ask it again.
+- **Cards per session:** `cards` stops a session at that many prompts (decision 49), one for each card in the pile.
+- **Options:** a multiple-choice card's own options come first, then other answers from its deck, read from a point fixed by a hash of the prompt, so every device shows the same options in the same order. Two options that would read as the same answer are never both shown. A prompt with fewer than three wrong options is skipped. One read that looks up options for many prompts (counting a whole session) reads each deck's answers once instead; a test holds the two ways to the same options.
+- **Speed (the bench, 35,000 cards):** a session's first page with 5,000 due in about 1 ms; a page 2,000 in, 0.2 ms; a practice page, 0.1 to 0.6 ms; `next_due`, 0.01 ms. Multiple choice with every card of the library (46,000 prompts counted) starts in about 150 ms.
 
 ## Performance
 

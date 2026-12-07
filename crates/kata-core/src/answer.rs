@@ -50,16 +50,26 @@ pub fn answer_of(kind: CardKind, key: PromptKey, front: &str, back: &str) -> Opt
         (CardKind::Cloze, PromptKey::Cloze(n)) => cloze_answers(front, n),
         _ => return None,
     };
+    short_answer(&fields)
+}
+
+/// The plain answer `fields` make (several are a cloze's places, joined
+/// with " … "), if it is short enough to ask and can be typed.
+pub(crate) fn short_answer(fields: &[&str]) -> Option<Answer> {
     if fields.is_empty() || fields.iter().any(|f| f.len() > MAX_FIELD_BYTES) {
         return None;
     }
-    let parts: Vec<_> = fields.into_iter().map(plain_text).collect();
+    let parts: Vec<_> = fields.iter().map(|f| plain_text(f)).collect();
     if parts.iter().any(|p| p.text.is_empty()) {
         return None;
     }
     let code = parts.len() == 1 && parts[0].code;
     let text = parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" \u{2026} ");
-    (!text.contains('\n') && text.chars().count() <= ANSWER_CHARS).then_some(Answer { text, code })
+    let answer = Answer { text, code };
+    // A short line that leaves something to type once a final full stop is
+    // let off.
+    let fits = !answer.text.contains('\n') && answer.text.chars().count() <= ANSWER_CHARS;
+    (fits && !answer_key(&answer).is_empty()).then_some(answer)
 }
 
 /// Whether `given` is the answer `expected`. Capitals, spaces between and
@@ -76,6 +86,12 @@ pub fn typed_matches(expected: &Answer, given: &str, accents: Accents) -> bool {
     }
     let expected = normalised(&expected.text, accents);
     !expected.is_empty() && expected == normalised(given, accents)
+}
+
+/// What two answers are compared by when telling options apart: answers
+/// with the same key would read as the same answer.
+pub(crate) fn answer_key(answer: &Answer) -> String {
+    if answer.code { answer.text.clone() } else { normalised(&answer.text, Accents::Count) }
 }
 
 /// `text` as typed answers are compared.

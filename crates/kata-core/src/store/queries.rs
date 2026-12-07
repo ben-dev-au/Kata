@@ -107,9 +107,37 @@ pub struct CardRow {
     pub suspended: bool,
 }
 
+/// The columns of the card `k` a prompt's view is built from, in
+/// [`StoredCard`]'s order.
+pub(super) const STORED_CARD: &str = "k.deck, k.kind, k.front, k.back, k.extra, k.choices";
+
+/// A card's columns as stored, before decoding.
+pub(super) struct StoredCard {
+    pub deck: Uuid,
+    pub kind: String,
+    pub front: String,
+    pub back: String,
+    pub extra: String,
+    pub choices: String,
+}
+
+impl StoredCard {
+    /// Read from [`STORED_CARD`]'s columns, starting at column `at`.
+    pub(super) fn from_row(r: &Row<'_>, at: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            deck: r.get(at)?,
+            kind: r.get(at + 1)?,
+            front: r.get(at + 2)?,
+            back: r.get(at + 3)?,
+            extra: r.get(at + 4)?,
+            choices: r.get(at + 5)?,
+        })
+    }
+}
+
 /// SQL for "prompt `p` can be asked": the card asks it now, and the card is
 /// live and not suspended (copied onto the prompt by apply).
-const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
+pub(super) const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
 
 impl Library {
     /// Begin a read that sees one moment of the file: until the snapshot is
@@ -306,23 +334,26 @@ impl Library {
             None => pick(false)?,
         };
         let Some((card, key)) = found else { return Ok(None) };
-        let row = snapshot
-            .prepare_cached("SELECT deck, kind, front, back, extra, choices FROM cards WHERE id = ?1")?
-            .query_row(params![card], |r| {
-                Ok((
-                    r.get::<_, Uuid>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })?;
-        let (deck, kind, front, back, extra, choices) = row;
+        let stored = snapshot
+            .prepare_cached(&format!("SELECT {STORED_CARD} FROM cards k WHERE k.id = ?1"))?
+            .query_row(params![card], |r| StoredCard::from_row(r, 0))?;
+        Ok(Some(self.prompt_view(&snapshot, card, parse_key(&key)?, stored)?))
+    }
+
+    /// The view of prompt `key` of `card`, whose columns are `stored`, read
+    /// through `snapshot` (as its HTML is).
+    pub(super) fn prompt_view(
+        &self,
+        snapshot: &Transaction<'_>,
+        card: Uuid,
+        key: PromptKey,
+        stored: StoredCard,
+    ) -> Result<PromptView> {
+        let StoredCard { deck, kind, front, back, extra, choices } = stored;
         let (kind, choices, html) =
-            self.decode_with_html(&snapshot, card, &kind, &choices, [&front, &back, &extra])?;
-        Ok(Some(PromptView {
-            prompt: PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? },
+            self.decode_with_html(snapshot, card, &kind, &choices, [&front, &back, &extra])?;
+        Ok(PromptView {
+            prompt: PromptRef { card: CardId::from_uuid(card), key },
             deck: DeckId::from_uuid(deck),
             kind,
             front,
@@ -333,7 +364,7 @@ impl Library {
             back_html: html.back,
             extra_html: html.extra,
             choices_html: html.choices,
-        }))
+        })
     }
 
     /// Up to `limit` of a deck's live cards, by id, starting after `after`.
@@ -404,7 +435,7 @@ fn schedule_from_row(r: &Row<'_>, at: usize) -> rusqlite::Result<PromptSchedule>
     })
 }
 
-fn parse_key(text: &str) -> Result<PromptKey> {
+pub(super) fn parse_key(text: &str) -> Result<PromptKey> {
     text.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {text:?} is malformed")))
 }
 

@@ -55,6 +55,10 @@ fn long_or_many_lined_answers_have_none() {
     assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "one\ntwo"), None);
     assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "![a heart](heart.png)"), None);
     assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "   "), None);
+    // Nothing left to type once a full stop is let off.
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "."), None);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", " **.** "), None);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "`.`"), Some(code(".")));
     // Markup doesn't count towards the length.
     let linked = format!("[{sixty}](https://example.com/a/long/address)");
     assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", &linked), Some(text(&sixty)));

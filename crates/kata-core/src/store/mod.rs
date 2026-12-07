@@ -15,6 +15,7 @@ mod schema;
 mod search;
 mod snapshot;
 mod state;
+mod study;
 mod sync_counts;
 
 use std::collections::{BTreeSet, HashSet};
@@ -45,6 +46,7 @@ pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
+pub use self::study::{NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
 
 /// Prepared statements kept per connection.
 const STATEMENT_CACHE: usize = 128;
