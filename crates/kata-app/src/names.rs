@@ -9,15 +9,17 @@ pub const MAX_NAME_CHARS: usize = 120;
 
 /// Why a name was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum NameProblem {
     /// Nothing left once trimmed.
     Empty,
     /// Over [`MAX_NAME_CHARS`] characters once trimmed.
     Long,
-    /// A control character (a tab, a new line), or one that reorders the
-    /// text around it (a bidirectional override or isolate), which can
-    /// make a name show as something other than what it holds.
+    /// A control character (a tab, a new line), one that reorders the
+    /// text around it (a bidirectional override or isolate), or an
+    /// invisible one (U+FEFF), which can make a name show as something
+    /// other than what it holds.
     Control,
 }
 
@@ -30,7 +32,7 @@ pub fn checked_name(text: &str) -> Result<String, NameProblem> {
     if name.is_empty() {
         return Err(NameProblem::Empty);
     }
-    if name.chars().any(|c| c.is_control() || reorders(c)) {
+    if name.chars().any(|c| c.is_control() || hides(c)) {
         return Err(NameProblem::Control);
     }
     if name.chars().count() > MAX_NAME_CHARS {
@@ -39,10 +41,11 @@ pub fn checked_name(text: &str) -> Result<String, NameProblem> {
     Ok(name.to_owned())
 }
 
-/// The bidirectional embeddings, overrides and isolates. Right-to-left
-/// letters, and the plain direction marks, are fine.
-const fn reorders(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// The bidirectional embeddings, overrides and isolates, and the
+/// invisible U+FEFF (which `trim` keeps, as it isn't whitespace).
+/// Right-to-left letters, and the plain direction marks, are fine.
+const fn hides(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 #[cfg(test)]
@@ -55,5 +58,23 @@ mod tests {
             assert_eq!(checked_name(&format!("a{c}b")), Err(NameProblem::Control), "{c:?}");
         }
         assert_eq!(checked_name("a\u{200F}b"), Ok("a\u{200F}b".to_owned()));
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        text: String,
+        name: Option<String>,
+        problem: Option<NameProblem>,
+    }
+
+    /// The cases the form's own check is tested on too, so the two agree.
+    #[test]
+    fn the_shared_cases_agree_with_the_form() {
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../app/src/core/name-cases.json")).unwrap();
+        for case in cases {
+            let expected = case.name.ok_or_else(|| case.problem.unwrap());
+            assert_eq!(checked_name(&case.text), expected, "{:?}", case.text);
+        }
     }
 }

@@ -173,7 +173,7 @@ test("a_bad_rename_is_refused_and_escape_stays_on_the_page", async ({ page }) =>
   const dialog = page.getByRole("dialog", { name: "Rename deck" });
   await dialog.getByLabel("Name").fill("a\tb");
   await dialog.getByRole("button", { name: "Rename" }).click();
-  await expect(dialog.getByRole("alert")).toHaveText("Names can't hold tabs, line breaks or hidden direction marks.");
+  await expect(dialog.getByRole("alert")).toHaveText("Names can't hold tabs, line breaks or hidden marks.");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(top(page)).toHaveAttribute("data-page", "deck-settings");

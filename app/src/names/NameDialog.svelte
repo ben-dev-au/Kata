@@ -24,7 +24,7 @@
   const SAYS: Record<NameProblem, string> = {
     empty: "Give it a name.",
     long: `Keep the name to ${String(MAX_NAME)} characters or fewer.`,
-    control: "Names can't hold tabs, line breaks or hidden direction marks.",
+    control: "Names can't hold tabs, line breaks or hidden marks.",
   };
 
   let dialog: HTMLDialogElement;

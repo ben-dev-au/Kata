@@ -17,7 +17,7 @@ import {
   type DeckSummary,
   type OpenFailure,
 } from "./api";
-import { nameProblem } from "./names";
+import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
 export interface DeckSpec {
@@ -233,7 +233,7 @@ function checkedName(text: string): string {
   if (problem) {
     throw new CoreError({ kind: "badName", reason: problem });
   }
-  return text.trim();
+  return trimmedName(text);
 }
 
 export class FakeCore implements CoreApi {

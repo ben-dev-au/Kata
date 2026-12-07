@@ -13,7 +13,7 @@ export interface DeckSummary {
   name: string;
   /** `null` when the deck is in no collection. */
   collection: string | null;
-  /** Prompts due now, and new prompts, that can be studied. */
+  /** Prompts due now that can be studied; new prompts count in `new`, not here. */
   due: number;
   /** Cards with a prompt due now, as Browse's due filter counts them. */
   dueCards: number;
