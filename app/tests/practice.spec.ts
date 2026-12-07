@@ -564,3 +564,25 @@ test("a_second_wrong_try_is_said_again", async ({ page }) => {
   await expect(status).toHaveText("Not a pair. Both come back later.");
   await expect.poll(() => page.evaluate(() => (window as unknown as { changes: number }).changes)).toBeGreaterThan(0);
 });
+
+test("a_late_typed_refusal_leaves_the_card_now_shown_alone", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: Fake }).kataFake.slowChecks(1_000);
+  });
+  const prompt = (await layer(page).locator("[data-review-card]").getAttribute("data-prompt")) ?? "";
+  await page.evaluate((card) => {
+    (window as unknown as { kataFake: Fake }).kataFake.deleteCard(card);
+  }, prompt.split("/")[0] ?? "");
+  await type(page, "anything");
+  // Skipped while its refusal is still on the way.
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Skip for now" }).click();
+  const shown = await front(page);
+  const left = await layer(page).locator("[data-left]").textContent();
+  await page.waitForTimeout(1_500);
+  expect(await front(page)).toBe(shown);
+  await expect(layer(page).locator("[data-left]")).toHaveText(left ?? "");
+  await expect(layer(page).locator("[data-review-card] [data-back]")).toBeHidden();
+});

@@ -174,12 +174,12 @@
     grade(practiceGrade(rightFirstTry));
   }
 
-  /** Set the card on screen aside ungraded: it was deleted, or changed so it can't be typed. */
-  function drop() {
-    if (!current || waiting) {
+  /** Set `shown` aside ungraded: it was deleted, or changed so it can't be typed. Only while it is still the card on screen. */
+  function drop(shown: StudyPrompt) {
+    if (shown !== current || waiting) {
       return;
     }
-    session.drop();
+    session.drop(shown);
     revealed = false;
     void tick().then(focusAct);
   }
@@ -222,6 +222,7 @@
   $effect(() => {
     if (session.saving === "idle") {
       unsaved = false;
+      still = "";
     }
   });
 
@@ -261,12 +262,19 @@
     review.closed();
   }
 
-  /** Read the page that failed again, then put focus on the next card. */
+  /** Read the page that failed again, then put focus on the next card, or back on Try again if it fails again. */
   async function readAgain() {
     await session.retry();
     await tick();
-    focusAct();
+    if (session.readFailed) {
+      layer.querySelector<HTMLElement>("[data-read-failed] button")?.focus();
+    } else {
+      focusAct();
+    }
   }
+
+  /** Said in the closing question once Try again fails again; emptied first, so each failure is heard. */
+  let still = $state("");
 
   /** Try the unsaved answers again; close once they are written. */
   async function saveThenClose() {
@@ -274,7 +282,11 @@
     await session.settled();
     if (session.saving !== "failed") {
       await close();
+      return;
     }
+    still = "";
+    await tick();
+    still = "Still not saved.";
   }
 
   function typing(target: EventTarget | null): boolean {
@@ -396,6 +408,8 @@
         {/key}
       {:else if opened === "open" && current && mode !== "match"}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} frozen={waiting} {onfeel} ongrade={grade} bind:card />
+      {:else if opened === "open" && !current && !session.readFailed && !session.done}
+        <p class="note muted" role="status" data-reading>Reading your next cards.</p>
       {:else if opened === "open" && !current && session.readFailed}
         <div class="note" role="alert" data-read-failed>
           <p class="done">Your next cards couldn't be read.</p>
@@ -431,7 +445,7 @@
       <!-- Kept while Try again is under way, so focus stays on it if it fails again. -->
       {#if !waiting && unsaved && session.saving !== "idle"}
         <p class="saving" role="alert" data-unsaved>
-          Your last answer isn't saved, so closing now loses it.
+          Your last answer isn't saved, so closing now loses it. {still}
           <button class="link" onclick={saveThenClose}>Try again</button>
           <button class="link" onclick={() => void close(true)}>Close anyway</button>
         </p>
@@ -440,12 +454,22 @@
       <div class="controls" inert={waiting}>
       {#if opened === "open" && current && mode === "typed"}
         {#key current}
+          <!-- Bound to the card it was made for: a check that comes back after the card changed does nothing. -->
+          {@const shown = current}
           <TypedActs
             retry={study.retry}
-            check={(given) => library.core.checkTyped(current.view.prompt, given, study.accents)}
-            onreveal={show}
-            oncontinue={practised}
-            ondrop={drop}
+            check={(given) => library.core.checkTyped(shown.view.prompt, given, study.accents)}
+            onreveal={() => {
+              if (shown === current) {
+                show();
+              }
+            }}
+            oncontinue={(right) => {
+              if (shown === current) {
+                practised(right);
+              }
+            }}
+            ondrop={() => drop(shown)}
           />
         {/key}
       {:else if opened === "open" && current && mode === "multiple_choice"}

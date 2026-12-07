@@ -797,7 +797,8 @@ export class FakeCore implements CoreApi {
   /** Due wins; then new until a prompt is reviewed; then how far along. */
   #state(card: FakeCard): CardState {
     const now = Date.now();
-    if ([...card.prompts.values()].some((s) => s.due !== null && s.due <= now)) {
+    // A suspended card is never due: it is where its progress says, as in the core.
+    if (!card.suspended && [...card.prompts.values()].some((s) => s.due !== null && s.due <= now)) {
       return "due";
     }
     return progressOf(card);

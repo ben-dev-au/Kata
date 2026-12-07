@@ -146,3 +146,19 @@ test("undo takes back a copy that skip set aside", async () => {
   }
   expect(shown).not.toContain(`${forgotten?.view.prompt.card ?? ""}/${forgotten?.view.prompt.key ?? ""}`);
 });
+
+test("skipped cards are asked while the next page can't be read", async () => {
+  const core = new LateCore({ specs: SPECS });
+  const session = new Session(core);
+  await session.start({ scope: { kind: "all" }, mode: "flip", dayStart: today(), cards: null });
+  for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
+    session.answer("good");
+  }
+  const skipped = session.current;
+  session.skip();
+  expect(session.current).toBeNull();
+  core.answer(new Error("locked"));
+  await vi.waitFor(() => {
+    expect(session.current).toBe(skipped);
+  });
+});

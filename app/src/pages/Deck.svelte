@@ -105,11 +105,21 @@
     }
   }
 
+  /** Whether this page is still shown: a mode waiting on its check opens nothing once it isn't. */
+  let shown = true;
+  $effect(() => () => {
+    shown = false;
+  });
+
   /** Open a practice mode, once a check under way says it has something to ask. */
   async function practise(mode: StudyMode, from: HTMLElement) {
     if (checking) {
       const found = await checking.catch(() => ({}) as Reasons);
-      if (found[mode] !== undefined) {
+      // Left meanwhile, or another mode opened: this press is over.
+      if (!shown || review.isOpen || !from.isConnected) {
+        return;
+      }
+      if (found[mode] !== undefined || why(mode) !== undefined) {
         shrug(from);
         return;
       }

@@ -885,3 +885,65 @@ test("the_typed_toggles_wait_while_closing_waits", async ({ page }) => {
   await expect(page.getByRole("menuitemcheckbox", { name: "Accents count" })).toBeDisabled();
   await expect(page.getByRole("menuitemcheckbox", { name: "Retry a wrong typed answer" })).toBeDisabled();
 });
+
+test("try_again_that_fails_again_says_so", async ({ page }) => {
+  await review(page);
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  await page.keyboard.press("Escape");
+  const ask = layer(page).locator("[data-unsaved]");
+  await expect(ask).toBeVisible();
+  // Count what a screen reader hears change in the alert.
+  await ask.evaluate((el) => {
+    const counted = window as unknown as { changes: number };
+    counted.changes = 0;
+    new MutationObserver((records) => {
+      counted.changes += records.length;
+    }).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  for (let i = 0; i < 2; i += 1) {
+    const before = await page.evaluate(() => (window as unknown as { changes: number }).changes);
+    await ask.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { changes: number }).changes)).toBeGreaterThan(before);
+    await expect(ask).toContainText("Still not saved.");
+  }
+});
+
+test("try_again_on_a_read_that_fails_again_keeps_focus_on_it", async ({ page }) => {
+  await chooseInYou(page, "Review due", "All");
+  await review(page, "/?library=stacks", "Forty due");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failReads(fail: boolean): void } }).kataFake.failReads(true);
+  });
+  for (let i = 0; i < 25 && (await card(page).count()) > 0; i += 1) {
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  const retry = layer(page).locator("[data-read-failed]").getByRole("button", { name: "Try again" });
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(retry).toBeVisible();
+  await expect(retry).toBeFocused();
+});
+
+test("waiting_for_the_next_page_says_so", async ({ page }) => {
+  await chooseInYou(page, "Review due", "All");
+  await review(page, "/?library=stacks", "Forty due");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { slowStudies(ms: number): void } }).kataFake.slowStudies(3_000);
+  });
+  // Answer faster than the next page comes (as Skip on the last card read does too).
+  for (let i = 0; i < 25 && (await card(page).count()) > 0; i += 1) {
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  const note = layer(page).locator("[data-reading]");
+  await expect(note).toBeVisible();
+  await expect(note).toHaveAttribute("role", "status");
+  await expect(card(page)).toBeVisible({ timeout: 10_000 });
+  await expect(note).toHaveCount(0);
+});

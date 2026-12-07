@@ -695,6 +695,17 @@ describe.each(studyCores)("%s study", (_, over) => {
     expect(again.prompts.some((p) => p.view.prompt.card === card)).toBe(false);
   });
 
+  test("a suspended card is never called due", async () => {
+    const fake = new FakeCore({ specs: STUDY });
+    const core = over(fake);
+    const [due] = (await core.study(flip(), null, 1)).prompts;
+    if (!due) throw new Error("nothing due");
+    expect(due.state).toBe("due");
+    fake.suspendCard(due.view.prompt.card);
+    const shown = await core.card(due.view.prompt.card);
+    expect(shown?.state).not.toBe("due");
+  });
+
   test("a bad study query is refused", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
     expect((await failure(core.study({ ...flip(), dayStart: Date.now() - 37 * HOUR_MS }, null, 10))).kind).toBe("badInput");

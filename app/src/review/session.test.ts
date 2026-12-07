@@ -412,3 +412,13 @@ test("a deleted card's copy set aside by skip doesn't come back", async () => {
   const later = await answerAll(session, "good");
   expect(later).not.toContain(forgotten);
 });
+
+test("undo doesn't bring back a card set aside", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core);
+  session.answer("again");
+  const copy = session.upcoming(4)[3];
+  session.drop(copy);
+  // Undo now would ask the card set aside again: it has nothing to undo instead.
+  expect(session.canUndo).toBe(false);
+});

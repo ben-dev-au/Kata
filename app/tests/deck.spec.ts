@@ -460,3 +460,40 @@ test("a_mode_waits_for_its_check_before_it_opens", async ({ page }) => {
   await expect(typed).toBeDisabled();
   await expect(page.locator("[data-review]")).toHaveCount(0);
 });
+
+/** Make a check under way slow, and start one, on the deck page of "Words". */
+async function slowCheck(page: Page, ids: string[]): Promise<void> {
+  await page.evaluate((all) => {
+    const made = (window as unknown as { kataFake: Made }).kataFake;
+    made.slowStudies(1_500);
+    made.editBack(all[0] ?? "", "otro");
+    window.dispatchEvent(new Event("focus"));
+  }, ids);
+}
+
+test("a_mode_waiting_on_its_check_never_opens_over_another", async ({ page }) => {
+  const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await homeDeck(page, "Words").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).locator("[data-mode=typed]")).toBeEnabled();
+  await slowCheck(page, ids);
+  await top(page).locator("[data-mode=typed]").click();
+  await top(page).locator("[data-mode=review]").click();
+  const layer = page.locator("[data-review]");
+  await expect(layer.getByRole("heading", { level: 1 })).toHaveText("Review");
+  await page.waitForTimeout(2_000);
+  await expect(layer.getByRole("heading", { level: 1 })).toHaveText("Review");
+});
+
+test("a_mode_waiting_on_its_check_never_opens_once_the_deck_is_left", async ({ page }) => {
+  const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await homeDeck(page, "Words").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).locator("[data-mode=typed]")).toBeEnabled();
+  await slowCheck(page, ids);
+  await top(page).locator("[data-mode=typed]").click();
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await page.waitForTimeout(2_000);
+  await expect(page.locator("[data-review]")).toHaveCount(0);
+});

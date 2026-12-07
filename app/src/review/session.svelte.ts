@@ -252,9 +252,13 @@ export class Session {
     this.#bringBackSkipped();
   }
 
-  /** Once nothing else is left to read or ask, the skipped cards come back, in the order skipped. */
+  /**
+   * Once nothing else is left to ask, the skipped cards come back, in the
+   * order skipped: when every page is read, or when the next can't be.
+   */
   #bringBackSkipped(): void {
-    if (this.#queue.length === 0 && this.#skipped.length > 0 && this.#next === null && this.#reading === null) {
+    const unreadable = this.#next === null || this.#readFailed;
+    if (this.#queue.length === 0 && this.#skipped.length > 0 && unreadable && this.#reading === null) {
       this.#queue = this.#skipped;
       this.#skipped = [];
     }
@@ -271,6 +275,10 @@ export class Session {
     const id = idOf(shown.view.prompt);
     this.#queue = this.#queue.filter((p) => idOf(p.view.prompt) !== id);
     this.#skipped = this.#skipped.filter((p) => idOf(p.view.prompt) !== id);
+    // Undoing its last answer would ask it again: set aside means set aside.
+    if (this.#last && idOf(this.#last.shown.view.prompt) === id) {
+      this.#last = null;
+    }
     this.#shownAt = performance.now();
     this.#readAhead();
     this.#bringBackSkipped();
