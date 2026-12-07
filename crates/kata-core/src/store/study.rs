@@ -21,7 +21,7 @@ use super::search::{MAX_PAGE, from_hex, to_hex};
 use super::state::{CardState, STATE_OF_K};
 use crate::answer::{Answer, answer_key, answer_of, short_answer};
 use crate::error::{CoreError, Result};
-use crate::ids::PromptKey;
+use crate::ids::{CardId, DeckId, PromptKey};
 use crate::model::{CardKind, StudyMode};
 
 /// New cards Review due adds a day, across the library (decision 47): a
@@ -353,6 +353,55 @@ impl Library {
             });
         }
         Ok(StudyPage { prompts, next, total })
+    }
+
+    /// What `mode` asks of card `id` now: each of its active prompts, in
+    /// card order, that the mode can ask, as a session shows it (the same
+    /// answer and options). Empty for a card suspended or gone. The review
+    /// screen reads a card on screen again with this after it is edited.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn study_card(&self, id: CardId, mode: StudyMode) -> Result<Vec<StudyPrompt>> {
+        let snapshot = self.read_snapshot()?;
+        let rows: Vec<(i64, String, StoredCard)> = snapshot
+            .prepare_cached(&format!(
+                "SELECT p.ord, p.key, {STORED_CARD} FROM prompts p JOIN cards k ON k.id = p.card
+                 WHERE p.card = ?1 AND k.live = 1 AND k.kind IS NOT NULL AND {ASKABLE} ORDER BY p.ord"
+            ))?
+            .query_map(params![id.as_uuid()], |r| Ok((r.get(0)?, r.get(1)?, StoredCard::from_row(r, 2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(deck) = rows.first().map(|(_, _, stored)| stored.deck) else {
+            return Ok(Vec::new());
+        };
+        let now = self.wall.now_ms();
+        let query =
+            StudyQuery { scope: Scope::Deck(DeckId::from_uuid(deck)), mode, day_start_ms: now, cards: None };
+        let session = Session {
+            snapshot: &snapshot,
+            query: &query,
+            start_ms: now,
+            searches: Cell::new(0),
+            pools: RefCell::new(HashMap::new()),
+        };
+        let state = card_state(&snapshot, now, id.as_uuid())?;
+        let mut prompts = Vec::with_capacity(rows.len());
+        for (ord, key, stored) in rows {
+            let row = Row {
+                at: Place { part: Part::Due, sort: 0, card: id.as_uuid(), ord },
+                key: parse_key(&key)?,
+                kind: kind_from_text(&stored.kind)?,
+                stored,
+            };
+            let Some(asked) = session.ask(&row)? else { continue };
+            prompts.push(StudyPrompt {
+                view: self.prompt_view(&snapshot, row.at.card, row.key, row.stored)?,
+                state,
+                answer: asked.answer.map(|a| a.text),
+                options: asked.options,
+            });
+        }
+        Ok(prompts)
     }
 
     /// The earliest time after now that a prompt in `scope` falls due: when

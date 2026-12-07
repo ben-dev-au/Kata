@@ -20,4 +20,10 @@ pub const COMMANDS: &[&str] = &[
     "check_typed",
     "next_due",
     "launched",
+    "add_cards",
+    "card_for_edit",
+    "edit_card",
+    "add_media",
+    "set_deck_language",
+    "study_card",
 ];

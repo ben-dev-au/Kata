@@ -43,7 +43,7 @@ function plain(field: string): Answer {
 }
 
 /** The answer `fields` make (a cloze's places joined with " … "), if short enough to ask. */
-function shortAnswer(fields: string[]): Answer | null {
+export function shortAnswer(fields: string[]): Answer | null {
   const parts = fields.map(plain);
   if (parts.length === 0 || parts.some((p) => p.text === "")) {
     return null;

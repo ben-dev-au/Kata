@@ -12,12 +12,16 @@ import {
   type BrowsePage,
   type BrowseQuery,
   type BrowseRow,
+  type CardEdit,
+  type CardInput,
   type CardKind,
   type CardState,
   type CardView,
   type CollectionSummary,
   type CoreApi,
   type DeckSummary,
+  type EditableCard,
+  type EditOutcome,
   type Grade,
   type OpenFailure,
   type PromptRef,
@@ -25,11 +29,13 @@ import {
   type Scope,
   type StudyMode,
   type StudyPage,
+  type StudyPrompt,
   type StudyQuery,
   type TypedVerdict,
 } from "./api";
 import { answerOf, clozeNumbers, typedMatches } from "./fake-answers";
-import { NEW_PER_DAY, studyPage, type Schedule } from "./fake-study";
+import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
+import { NEW_PER_DAY, cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -150,6 +156,10 @@ interface FakeCard {
   front: string;
   back: string;
   extra: string;
+  /** A multiple-choice card's own wrong options. */
+  choices: string[];
+  /** The change that last set its deck, kind or text: edits read before it aren't saved. */
+  changed: number;
   /** How far along once reviewed; a card with no prompt reviewed is new whatever this says. */
   progress: Progress;
   /** Each prompt the card asks, in card order. */
@@ -179,6 +189,7 @@ interface FakeDeck {
   name: string;
   collection: string | null;
   reviewedToday: number;
+  codeLanguage: string;
 }
 
 /** A stable made-up id for `n` in `space`, spelled as the core spells ids. */
@@ -267,6 +278,8 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     front,
     back,
     extra,
+    choices: [],
+    changed: 0,
     progress,
     prompts: schedules(kind, front, progress, due, n, born),
     folded: fold(`${front}\n${back}\n${extra}`),
@@ -344,6 +357,12 @@ function checkedName(text: string): string {
   return trimmedName(text);
 }
 
+/** A card as the editor shows it. */
+function editable(card: FakeCard): EditableCard {
+  const { id: cardId, deck, kind, front, back, extra, choices } = card;
+  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], seen: seenOf(card.changed) };
+}
+
 export class FakeCore implements CoreApi {
   readonly #decks: FakeDeck[] = [];
   readonly #collections: CollectionSummary[];
@@ -364,6 +383,8 @@ export class FakeCore implements CoreApi {
   readonly #history = new Map<string, string[]>();
   #made = 0;
   #seq = 0;
+  /** Counts changes to cards' decks, kinds and text, for seen stamps. */
+  #changes = 0;
 
   constructor(options: FakeOptions = SCREENSHOT) {
     const decks = options.decks ?? 0;
@@ -385,6 +406,7 @@ export class FakeCore implements CoreApi {
         name: i < NAMES.length ? name : `${name} ${String(Math.floor(i / NAMES.length) + 1)}`,
         collection: i % 4 === 3 ? null : (this.#collections[i % this.#collections.length]?.id ?? null),
         reviewedToday: Math.floor(total / 9),
+        codeLanguage: "",
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < total; k += 1, n += 1) {
@@ -408,6 +430,7 @@ export class FakeCore implements CoreApi {
         name: s.name,
         collection: s.collection === null ? null : (this.#collections[s.collection]?.id ?? null),
         reviewedToday: s.reviewedToday,
+        codeLanguage: "",
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < s.cards; k += 1, n += 1) {
@@ -423,7 +446,7 @@ export class FakeCore implements CoreApi {
   }
 
   appInfo(): Promise<AppInfo> {
-    return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 5 });
+    return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 6 });
   }
 
   decks(dayStart: number): Promise<DeckSummary[]> {
@@ -538,7 +561,7 @@ export class FakeCore implements CoreApi {
       const checked = checkedName(name);
       const into = collection === null ? null : this.#liveCollection(collection);
       this.#made += 1;
-      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0 };
+      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "" };
       this.#decks.push(deck);
       this.#cards.set(deck.id, []);
       this.#sortDecks();
@@ -586,17 +609,7 @@ export class FakeCore implements CoreApi {
         throw new CoreError({ kind: "failed", message: "database is locked" });
       }
       checkDay(query.dayStart);
-      const source = {
-        cards: this.#inScope(query.scope),
-        begun: this.#begun(query.dayStart),
-        now: Date.now(),
-        state: (card: { id: string }) => {
-          const found = this.#cardsById.get(card.id);
-          return found ? this.#state(found) : "new";
-        },
-        html: (card: { front: string; back: string; extra: string }) => ({ frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra) }),
-      };
-      return studyPage(source, query, after, limit);
+      return studyPage(this.#source(this.#inScope(query.scope), query.dayStart), query, after, limit);
     });
   }
 
@@ -693,6 +706,86 @@ export class FakeCore implements CoreApi {
     return Promise.resolve();
   }
 
+  addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
+    return this.#answer(() => {
+      const deck = this.#liveDeck(deckId);
+      cards.forEach(checkCard);
+      const list = this.#cards.get(deck.id) ?? [];
+      this.#changes += 1;
+      return cards.map((input) => {
+        this.#made += 1;
+        const card: FakeCard = {
+          id: id(7, this.#made),
+          deck: deck.id,
+          kind: input.kind,
+          front: input.front,
+          back: input.back,
+          extra: input.extra,
+          choices: [...input.choices],
+          changed: this.#changes,
+          progress: "new",
+          prompts: schedules(input.kind, input.front, "new", false, 0, Date.now()),
+          folded: fold(`${input.front}\n${input.back}\n${input.extra}`),
+        };
+        list.push(card);
+        this.#cardsById.set(card.id, card);
+        return card.id;
+      });
+    });
+  }
+
+  cardForEdit(cardId: string): Promise<EditableCard | null> {
+    return this.#answer(() => {
+      const card = this.#cardsById.get(parsedId(cardId));
+      return card ? editable(card) : null;
+    });
+  }
+
+  editCard(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
+    return this.#answer(() => {
+      const wanted = parsedId(cardId);
+      const read = parsedSeen(seen);
+      const deck = edit.deck === undefined ? undefined : parsedId(edit.deck);
+      checkEdit(edit);
+      const card = this.#cardsById.get(wanted);
+      if (!card) {
+        return { kind: "gone" };
+      }
+      if (card.changed > read) {
+        return { kind: "changedElsewhere", card: editable(card) };
+      }
+      if (deck !== undefined) {
+        this.#liveDeck(deck);
+      }
+      this.#set(card, deck === undefined ? edit : { ...edit, deck });
+      return { kind: "saved", seen: seenOf(card.changed) };
+    });
+  }
+
+  addMedia(bytes: Uint8Array): Promise<string> {
+    return this.#answer(() => null).then(() => mediaPath(bytes));
+  }
+
+  setDeckLanguage(deckId: string, language: string): Promise<void> {
+    return this.#answer(() => {
+      const deck = this.#liveDeck(deckId);
+      checkLanguage(language);
+      deck.codeLanguage = language;
+    });
+  }
+
+  studyCard(cardId: string, mode: StudyMode): Promise<StudyPrompt[]> {
+    return this.#answer(() => {
+      const card = this.#cardsById.get(parsedId(cardId));
+      if (!card || card.suspended) {
+        return [];
+      }
+      const deckCards = (this.#cards.get(card.deck) ?? []).filter((c) => !c.suspended);
+      const now = Date.now();
+      return cardPrompts(this.#source(deckCards, now), card, mode, deckCards);
+    });
+  }
+
   /** For tests: add a new card to a deck, as another device would; its id. */
   addCard(deckId: string, kind: CardKind, front: string, back: string): string {
     const list = this.#cards.get(deckId);
@@ -707,6 +800,8 @@ export class FakeCore implements CoreApi {
       front,
       back,
       extra: "",
+      choices: [],
+      changed: 0,
       progress: "new",
       prompts: schedules(kind, front, "new", false, 0, Date.now()),
       folded: fold(`${front}\n${back}`),
@@ -725,7 +820,7 @@ export class FakeCore implements CoreApi {
   editBack(cardId: string, back: string): void {
     const card = this.#cardsById.get(cardId);
     if (card) {
-      card.back = back;
+      this.#set(card, { back });
     }
   }
 
@@ -791,6 +886,56 @@ export class FakeCore implements CoreApi {
     this.#cards.delete(deckId);
   }
 
+  /** Change a card's deck, kind or text as an edit does: only what differs, as one change. */
+  #set(card: FakeCard, edit: CardEdit): void {
+    const next = {
+      deck: edit.deck ?? card.deck,
+      kind: edit.kind ?? card.kind,
+      front: edit.front ?? card.front,
+      back: edit.back ?? card.back,
+      extra: edit.extra ?? card.extra,
+      choices: edit.choices ?? card.choices,
+    };
+    const same =
+      next.deck === card.deck &&
+      next.kind === card.kind &&
+      next.front === card.front &&
+      next.back === card.back &&
+      next.extra === card.extra &&
+      next.choices.length === card.choices.length &&
+      next.choices.every((c, i) => c === card.choices[i]);
+    if (same) {
+      return;
+    }
+    if (next.deck !== card.deck) {
+      const from = this.#cards.get(card.deck) ?? [];
+      from.splice(from.indexOf(card), 1);
+      const to = this.#cards.get(next.deck) ?? [];
+      to.splice(firstAfter(to, card.id), 0, card);
+    }
+    // A prompt still asked keeps its schedule; a new one starts new.
+    const prompts = new Map<string, PromptSchedule>();
+    for (const key of keysOf(next.kind, next.front)) {
+      prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0 });
+    }
+    this.#changes += 1;
+    Object.assign(card, next, { choices: [...next.choices], prompts, changed: this.#changes, folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+  }
+
+  /** What a session reads, over `cards`. */
+  #source(cards: readonly FakeCard[], dayStart: number): StudySource {
+    return {
+      cards,
+      begun: this.#begun(dayStart),
+      now: Date.now(),
+      state: (card: { id: string }) => {
+        const found = this.#cardsById.get(card.id);
+        return found ? this.#state(found) : "new";
+      },
+      html: (card) => ({ frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra), choicesHtml: card.choices.map(html) }),
+    };
+  }
+
   /** Due wins; then new until a prompt is reviewed; then how far along. */
   #state(card: FakeCard): CardState {
     const now = Date.now();
@@ -835,6 +980,7 @@ export class FakeCore implements CoreApi {
       startedCards: count((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due"),
       newTaken: day.taken.get(deck.id) ?? 0,
       newLeft: day.slots,
+      codeLanguage: deck.codeLanguage,
     };
   }
 

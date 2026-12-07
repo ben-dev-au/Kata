@@ -7,6 +7,7 @@
 
 mod apply;
 mod codec;
+mod edit;
 mod export;
 pub(crate) mod fold;
 pub mod media;
@@ -39,6 +40,7 @@ use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
+pub use self::edit::{EditOutcome, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
@@ -239,11 +241,24 @@ impl Library {
     /// # Errors
     /// `NotFound` if the deck isn't live.
     pub fn add_cards(&mut self, deck: DeckId, cards: Vec<NewCard>) -> Result<Vec<CardId>> {
+        self.add_cards_with_choices(deck, cards.into_iter().map(|card| (card, Vec::new())).collect())
+    }
+
+    /// As `add_cards`, each card with its multiple-choice options (empty
+    /// for none), written in the card's one event. The editor's path.
+    ///
+    /// # Errors
+    /// `NotFound` if the deck isn't live; `FieldTooLarge` past 256 KB.
+    pub fn add_cards_with_choices(
+        &mut self,
+        deck: DeckId,
+        cards: Vec<(NewCard, Vec<String>)>,
+    ) -> Result<Vec<CardId>> {
         self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
         let mut ids = Vec::with_capacity(cards.len());
         let ops = cards
             .into_iter()
-            .map(|card| {
+            .map(|(card, choices)| {
                 let id = CardId::new();
                 ids.push(id);
                 Op::SetCard {
@@ -256,7 +271,7 @@ impl Library {
                         CardField::Extra(card.extra),
                         CardField::Tags(card.tags),
                         CardField::Suspended(false),
-                        CardField::Choices(vec![]),
+                        CardField::Choices(choices),
                     ],
                 }
             })

@@ -79,6 +79,8 @@ pub struct DeckSummary {
     /// New cards Review due may still begin today, across the library
     /// (the same for every deck): `NEW_PER_DAY` less those begun today.
     pub new_left: u32,
+    /// The language new code blocks start in, or empty for none.
+    pub code_language: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -305,7 +307,7 @@ impl Library {
                   ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
                COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0), (SELECT n FROM slots)
+               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
@@ -332,6 +334,7 @@ impl Library {
                 unreviewed: r.get(12)?,
                 reviewed_today: r.get(13)?,
                 new_left: r.get(14)?,
+                code_language: r.get(15)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

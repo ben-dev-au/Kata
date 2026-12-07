@@ -168,7 +168,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 |---|---|
 | `lib.rs` | Starts the window, opens the library on a background thread so the window shows at once, and registers the commands. |
 | `state.rs` | The one library, shared by every command. Commands wait for it to open; if it can't be, why (newer, locked, damaged, disk) is kept for the error screen, and the file is left as it was. |
-| `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. |
+| `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. The editor's are in `commands/editing.rs`, and their Tauri wrappers in `editor_commands.rs`. |
 | `names.rs` | Checks a deck or collection name: trimmed, not empty, at most 120 characters, and no control or direction-changing characters. |
 | `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. |
 | `navigation.rs` | Keeps the window on Kata's own pages. |
@@ -191,8 +191,14 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `check_typed` | Check a typed answer (at most 1,000 characters) against the prompt's own, with accents counting or not. |
 | `next_due` | When something is next due, in every deck or one. |
 | `launched` | The webview's first paint (see "Launch timing"). |
+| `add_cards` | Add cards to a deck in one change, a multiple-choice card with its own options. |
+| `card_for_edit` | A card as the editor shows it, with `seen`: a stamp of its last change. |
+| `edit_card` | Save an edit made from the read that gave `seen`. If the card's deck, type, text or options changed since (here or on another device), nothing is written and the card as it is now comes back (`changedElsewhere`); if it was deleted, `gone`. An edit that changes nothing writes nothing. |
+| `add_media` | Keep an image (PNG, JPEG, GIF or WebP, at most 20 MB, sent as raw bytes, not JSON); gives `media/<name>` for the card's Markdown. |
+| `set_deck_language` | Set the language new code blocks in a deck start in. |
+| `study_card` | What a mode asks of one card now, each prompt as a session shows it: the editor's preview. |
 
-Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search, day or answer), `gone` (from `review`, `retract` and `check_typed` only: the card or review was deleted, or the card no longer asks that prompt, since it was shown) or `failed` (anything else, such as a deck that no longer exists).
+Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search, day or answer), `gone` (from `review`, `retract` and `check_typed` only: the card or review was deleted, or the card no longer asks that prompt, since it was shown), `tooLarge` (with the field: `front`, `back`, `extra` or `choices` past 256 KB, or an `image` past 20 MB), `notAnImage` or `failed` (anything else, such as a deck that no longer exists).
 
 A review id is written `device:seq` (the event's writer and number), read back only in that form.
 

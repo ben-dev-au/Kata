@@ -5,6 +5,12 @@
 
 use std::str::FromStr;
 
+mod editing;
+pub use editing::{
+    CardEdit, CardInput, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE, add_cards, add_media,
+    card_for_edit, edit_card, set_deck_language, study_card,
+};
+
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
 use kata_core::event::DeckField;
@@ -44,6 +50,10 @@ pub enum CommandError {
     /// The card or review asked about is gone (deleted, or no longer asks
     /// that prompt) since it was shown. Only the study commands say this.
     Gone,
+    /// A field past 256 KB, or an image past 20 MB, by name.
+    TooLarge { field: FieldName },
+    /// Bytes that aren't a PNG, JPEG, GIF or WebP image.
+    NotAnImage,
     /// Anything else, in words for the log; the screen shows its own.
     Failed { message: String },
 }

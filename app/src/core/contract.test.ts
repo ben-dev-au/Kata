@@ -5,10 +5,14 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   CoreError,
+  MAX_FIELD_BYTES,
+  MAX_MEDIA_BYTES,
   MAX_PAGE,
   type Accents,
   type BrowseQuery,
   type BrowseRow,
+  type CardEdit,
+  type CardInput,
   type CardState,
   type CoreApi,
   type CoreErrorDetail,
@@ -74,6 +78,19 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.nextDue(a["scope"] as Scope);
         case "launched":
           return await fake.launched();
+        case "add_cards":
+          return await fake.addCards(text("deck"), a["cards"] as CardInput[]);
+        case "card_for_edit":
+          return await fake.cardForEdit(text("id"));
+        case "edit_card":
+          return await fake.editCard(text("id"), text("seen"), a["edit"] as CardEdit);
+        case "add_media":
+          // The image comes as the raw body, not as named arguments.
+          return await fake.addMedia(args as Uint8Array);
+        case "set_deck_language":
+          return await fake.setDeckLanguage(text("deck"), text("language"));
+        case "study_card":
+          return await fake.studyCard(text("id"), a["mode"] as StudyMode);
         default:
           throw new Error(`no command ${command}`);
       }
@@ -291,6 +308,90 @@ describe.each(implementations)("%s", (_, make) => {
     expect((await core.decks(today())).find((d) => d.id === made)?.name).toBe(long);
   });
 
+  test("cards added read back for editing, and an edit from an older read is not saved", async () => {
+    const core = make();
+    const deck = await core.createDeck("Capitals", null);
+    const [plain, choice] = await core.addCards(deck, [
+      { kind: "basic", front: "France", back: "Paris", extra: "", choices: [] },
+      { kind: "multiple_choice", front: "Capital of Peru?", back: "Lima", extra: "Andes", choices: ["Quito", "La Paz"] },
+    ]);
+    expect(plain).toMatch(ID);
+    expect(choice).toMatch(ID);
+    const read = await core.cardForEdit(choice ?? "");
+    expect(read).toMatchObject({ id: choice, deck, kind: "multiple_choice", front: "Capital of Peru?", back: "Lima", extra: "Andes", choices: ["Quito", "La Paz"] });
+    expect((await core.decks(today())).find((d) => d.id === deck)?.total).toBe(2);
+    const saved = await core.editCard(choice ?? "", read?.seen ?? "", { back: "Lima, by the sea" });
+    expect(saved.kind).toBe("saved");
+    const seen = saved.kind === "saved" ? saved.seen : "";
+    expect(seen).not.toBe(read?.seen);
+    // Another change since that read: an edit from it is not saved.
+    expect((await core.editCard(choice ?? "", seen, { kind: "basic" })).kind).toBe("saved");
+    const stale = await core.editCard(choice ?? "", seen, { front: "Mine" });
+    expect(stale).toMatchObject({ kind: "changedElsewhere", card: { kind: "basic", front: "Capital of Peru?", back: "Lima, by the sea" } });
+    // Nothing to change is still saved, from the same read.
+    const now = await core.cardForEdit(choice ?? "");
+    expect(await core.editCard(choice ?? "", now?.seen ?? "", { back: "Lima, by the sea" })).toEqual({ kind: "saved", seen: now?.seen });
+    expect(await core.cardForEdit("00000000-0000-7000-8000-000000000000")).toBeNull();
+    expect(await core.editCard("00000000-0000-7000-8000-000000000000", now?.seen ?? "", {})).toEqual({ kind: "gone" });
+    expect((await failure(core.cardForEdit("x"))).kind).toBe("badId");
+    expect((await failure(core.editCard(choice ?? "", "not a stamp", {}))).kind).toBe("badInput");
+    expect((await failure(core.addCards("x", []))).kind).toBe("badId");
+  });
+
+  test("a field past 256 KB is too large, by name", async () => {
+    const core = make();
+    const deck = await core.createDeck("Big", null);
+    const full = "x".repeat(MAX_FIELD_BYTES);
+    const card = { kind: "basic" as const, front: full, back: "b", extra: "", choices: [] };
+    expect(await core.addCards(deck, [card])).toHaveLength(1);
+    expect(await failure(core.addCards(deck, [{ ...card, extra: `${full}y` }]))).toEqual({ kind: "tooLarge", field: "extra" });
+    // Options count whole.
+    expect(await failure(core.addCards(deck, [{ ...card, choices: [full, "y"] }]))).toEqual({ kind: "tooLarge", field: "choices" });
+    // Bytes, not characters: 2 bytes each.
+    expect(await failure(core.addCards(deck, [{ ...card, front: "é".repeat(MAX_FIELD_BYTES / 2 + 1) }]))).toEqual({ kind: "tooLarge", field: "front" });
+    const [id] = await core.addCards(deck, [{ ...card, front: "q" }]);
+    const seen = (await core.cardForEdit(id ?? ""))?.seen ?? "";
+    expect(await failure(core.editCard(id ?? "", seen, { back: `${full}y` }))).toEqual({ kind: "tooLarge", field: "back" });
+    expect(await failure(core.editCard(id ?? "", seen, { choices: [full, "y"] }))).toEqual({ kind: "tooLarge", field: "choices" });
+  });
+
+  test("a multiple-choice card asks its own options before the deck's", async () => {
+    const core = make();
+    const deck = await core.createDeck("Capitals", null);
+    const others = ["Paris", "Rome", "Oslo", "Bern"].map((back, i) => ({ kind: "basic" as const, front: `Country ${String(i)}`, back, extra: "", choices: [] }));
+    const [choice] = await core.addCards(deck, [
+      { kind: "multiple_choice", front: "Capital of Peru?", back: "Lima", extra: "", choices: ["Quito", "La Paz", "Bogotá"] },
+      ...others,
+    ]);
+    const [prompt] = await core.studyCard(choice ?? "", "multiple_choice");
+    expect(prompt?.view.choices).toEqual(["Quito", "La Paz", "Bogotá"]);
+    expect([...(prompt?.options ?? [])].sort()).toEqual(["Bogotá", "La Paz", "Lima", "Quito"]);
+  });
+
+  test("an image is named by its content, and nothing else is kept", async () => {
+    const core = make();
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const stored = await core.addMedia(png);
+    expect(stored).toMatch(/^media\/[0-9a-f]{64}\.png$/);
+    expect(await core.addMedia(png)).toBe(stored);
+    expect(await failure(core.addMedia(new TextEncoder().encode("<svg/>")))).toEqual({ kind: "notAnImage" });
+    const big = new Uint8Array(MAX_MEDIA_BYTES + 1);
+    big.set(png);
+    expect(await failure(core.addMedia(big))).toEqual({ kind: "tooLarge", field: "image" });
+  });
+
+  test("the deck's code language is set and listed", async () => {
+    const core = make();
+    const deck = await core.createDeck("Code", null);
+    expect((await core.decks(today())).find((d) => d.id === deck)?.codeLanguage).toBe("");
+    await core.setDeckLanguage(deck, "rust");
+    expect((await core.decks(today())).find((d) => d.id === deck)?.codeLanguage).toBe("rust");
+    for (const bad of ["Rust", "c++ ", "x".repeat(33), "a/b"]) {
+      expect((await failure(core.setDeckLanguage(deck, bad))).kind, bad).toBe("badInput");
+    }
+    expect((await failure(core.setDeckLanguage("x", "rust"))).kind).toBe("badId");
+  });
+
   test("app info names the versions", async () => {
     const info = await make().appInfo();
     expect(info.version).toMatch(/^\d+\.\d+\.\d+/);
@@ -353,6 +454,14 @@ test("each argument reaches its command by name", async () => {
   await core.retract("r");
   await core.checkTyped(prompt, "g", "ignore");
   await core.nextDue({ kind: "deck", deck: "d" });
+  const card: CardInput = { kind: "basic", front: "f", back: "b", extra: "", choices: [] };
+  await core.addCards("d", [card]);
+  await core.cardForEdit("i");
+  await core.editCard("i", "s", { back: "b" });
+  const bytes = new Uint8Array([1, 2, 3]);
+  await core.addMedia(bytes);
+  await core.setDeckLanguage("d", "rust");
+  await core.studyCard("i", "typed");
   expect(calls).toEqual([
     ["decks", { dayStart: 5 }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
@@ -366,6 +475,13 @@ test("each argument reaches its command by name", async () => {
     ["retract", { review: "r" }],
     ["check_typed", { prompt, given: "g", accents: "ignore" }],
     ["next_due", { scope: { kind: "deck", deck: "d" } }],
+    ["add_cards", { deck: "d", cards: [card] }],
+    ["card_for_edit", { id: "i" }],
+    ["edit_card", { id: "i", seen: "s", edit: { back: "b" } }],
+    // Raw, as the bridge sends bytes, never a list of numbers.
+    ["add_media", bytes],
+    ["set_deck_language", { deck: "d", language: "rust" }],
+    ["study_card", { id: "i", mode: "typed" }],
   ]);
 });
 
@@ -704,6 +820,23 @@ describe.each(studyCores)("%s study", (_, over) => {
     fake.suspendCard(due.view.prompt.card);
     const shown = await core.card(due.view.prompt.card);
     expect(shown?.state).not.toBe("due");
+  });
+
+  test.each(["flip", "typed", "multiple_choice", "match", "cram"] as const)("one card reads as a %s session shows it", async (mode) => {
+    const fake = new FakeCore({ specs: STUDY });
+    const core = over(fake);
+    const [deck] = await core.decks(today());
+    const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, dayStart: today(), cards: null };
+    const { prompts } = await session(core, query, MAX_PAGE);
+    const cards = [...new Set(prompts.map((p) => p.view.prompt.card))];
+    expect(cards.length).toBeGreaterThan(0);
+    for (const card of cards) {
+      expect(await core.studyCard(card, mode)).toEqual(prompts.filter((p) => p.view.prompt.card === card));
+    }
+    fake.suspendCard(cards[0] ?? "");
+    expect(await core.studyCard(cards[0] ?? "", mode)).toEqual([]);
+    expect(await core.studyCard("00000000-0000-7000-8000-000000000000", mode)).toEqual([]);
+    expect((await failure(core.studyCard("x", mode))).kind).toBe("badId");
   });
 
   test("a bad study query is refused", async () => {

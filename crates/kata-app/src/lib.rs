@@ -3,6 +3,7 @@
 //! each command calls `kata-core`.
 
 pub mod commands;
+mod editor_commands;
 pub mod launch;
 pub mod logging;
 pub mod media_scheme;
@@ -259,7 +260,13 @@ pub fn run() {
             retract,
             check_typed,
             next_due,
-            launched
+            launched,
+            editor_commands::add_cards,
+            editor_commands::card_for_edit,
+            editor_commands::edit_card,
+            editor_commands::add_media,
+            editor_commands::set_deck_language,
+            editor_commands::study_card
         ])
         .run(tauri::generate_context!())
         .expect("the app runs");

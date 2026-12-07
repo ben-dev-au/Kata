@@ -1,0 +1,239 @@
+//! Reading a card to edit it, and saving it without losing a change made
+//! elsewhere meanwhile.
+
+mod common;
+
+use common::{HOUR_MS, T0, UNDO_V6, device_at, exchange};
+use kata_core::CoreError;
+use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
+use kata_core::model::{CardKind, NewCard};
+use kata_core::store::{EditOutcome, Library};
+use kata_core::version_vector::VersionVector;
+
+fn add(lib: &mut Library) -> kata_core::ids::CardId {
+    let deck = lib.create_deck("Rust", None).unwrap();
+    lib.add_card(
+        deck,
+        NewCard {
+            kind: CardKind::Basic,
+            front: "What does `?` do?".into(),
+            back: "Returns early on an error".into(),
+            extra: "See the book".into(),
+            tags: vec!["errors".into()],
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_card_added_reads_back_for_editing() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let card = lib.card_for_edit(id).unwrap().unwrap();
+    assert_eq!(card.id, id);
+    assert_eq!(card.kind, CardKind::Basic);
+    assert_eq!(card.front, "What does `?` do?");
+    assert_eq!(card.back, "Returns early on an error");
+    assert_eq!(card.extra, "See the book");
+    assert_eq!(card.choices, Vec::<String>::new());
+    assert_eq!(lib.card(id).unwrap().unwrap().deck, card.deck);
+    // Saved from that read: kept, with a newer stamp to save from next.
+    let outcome =
+        lib.edit_card_if(id, card.changed_at, vec![CardField::Back("Propagates the error".into())]).unwrap();
+    let EditOutcome::Saved { changed_at } = outcome else { panic!("{outcome:?}") };
+    assert!(changed_at > card.changed_at);
+    let again = lib.card_for_edit(id).unwrap().unwrap();
+    assert_eq!(again.back, "Propagates the error");
+    assert_eq!(again.changed_at, changed_at);
+    // Saving again from the new stamp, as the editor does as you type.
+    let outcome = lib.edit_card_if(id, changed_at, vec![CardField::Back("Propagates it".into())]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+    // Nothing changed: saved, with the stamp as it was.
+    let stamp = lib.card_for_edit(id).unwrap().unwrap().changed_at;
+    let outcome = lib.edit_card_if(id, stamp, vec![CardField::Back("Propagates it".into())]).unwrap();
+    assert_eq!(outcome, EditOutcome::Saved { changed_at: stamp });
+}
+
+#[test]
+fn an_edit_from_an_older_read_is_not_saved() {
+    let (mut lib, clock) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    clock.advance(1_000);
+    // Another window changes the front meanwhile.
+    lib.edit_card(id, vec![CardField::Front("What does the `?` operator do?".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, mine.changed_at, vec![CardField::Back("Mine".into())]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
+    assert_eq!(newer.front, "What does the `?` operator do?");
+    assert_eq!(newer.back, "Returns early on an error", "nothing of mine was written");
+    assert_eq!(lib.card_for_edit(id).unwrap().unwrap(), newer);
+    // Keeping mine: saved from the newer read.
+    let outcome = lib.edit_card_if(id, newer.changed_at, vec![CardField::Back("Mine".into())]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+    // Suspending isn't editing the card's text: it doesn't count.
+    let now = lib.card_for_edit(id).unwrap().unwrap();
+    lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
+    let outcome = lib.edit_card_if(id, now.changed_at, vec![CardField::Extra("More".into())]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+}
+
+#[test]
+fn a_change_from_another_device_counts_too() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0 + HOUR_MS);
+    let id = add(&mut a);
+    exchange(&mut a, &mut b);
+    let mine = a.card_for_edit(id).unwrap().unwrap();
+    b.edit_card(id, vec![CardField::Kind(CardKind::Reversed)]).unwrap();
+    exchange(&mut a, &mut b);
+    let outcome = a.edit_card_if(id, mine.changed_at, vec![CardField::Front("Mine".into())]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
+    assert_eq!(newer.kind, CardKind::Reversed);
+}
+
+#[test]
+fn a_deleted_card_is_gone() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    lib.delete(EntityRef::Card(id)).unwrap();
+    assert_eq!(lib.card_for_edit(id).unwrap(), None);
+    let before = lib.events_since(&VersionVector::default()).unwrap().len();
+    let outcome = lib.edit_card_if(id, mine.changed_at, vec![CardField::Back("Mine".into())]).unwrap();
+    assert_eq!(outcome, EditOutcome::Gone);
+    assert_eq!(lib.events_since(&VersionVector::default()).unwrap().len(), before, "nothing written");
+    assert_eq!(lib.card_for_edit(kata_core::ids::CardId::new()).unwrap(), None, "never was");
+}
+
+#[test]
+fn a_field_past_256_kb_is_too_large() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let seen = lib.card_for_edit(id).unwrap().unwrap().changed_at;
+    let full = "x".repeat(MAX_FIELD_BYTES);
+    let outcome = lib.edit_card_if(id, seen, vec![CardField::Back(full.clone())]).unwrap();
+    let EditOutcome::Saved { changed_at } = outcome else { panic!("{outcome:?}") };
+    let over = format!("{full}y");
+    let refused = lib.edit_card_if(id, changed_at, vec![CardField::Front(over)]);
+    assert!(matches!(refused, Err(CoreError::FieldTooLarge { limit }) if limit == MAX_FIELD_BYTES));
+    assert_eq!(lib.card_for_edit(id).unwrap().unwrap().changed_at, changed_at, "nothing written");
+}
+
+#[test]
+fn a_seen_stamp_round_trips_as_text() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let stamp = lib.card_for_edit(id).unwrap().unwrap().changed_at;
+    let token = stamp.token();
+    assert_eq!(kata_core::clock::Hlc::from_token(&token).unwrap(), stamp);
+    for bad in ["", "zz", &token[1..], &format!("{token}00"), &token.to_uppercase()] {
+        assert!(kata_core::clock::Hlc::from_token(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_decks_language_round_trips_and_syncs() {
+    let (mut a, clock_a) = device_at(T0);
+    let (mut b, clock_b) = device_at(T0);
+    let deck = a.create_deck("Code", None).unwrap();
+    let language =
+        |lib: &Library| lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().code_language;
+    assert_eq!(language(&a), "", "none to begin with");
+    a.set_deck(deck, vec![DeckField::CodeLanguage("rust".into())]).unwrap();
+    assert_eq!(language(&a), "rust");
+    exchange(&mut a, &mut b);
+    assert_eq!(language(&b), "rust");
+    // Both change it before they next sync: the later change wins on both.
+    clock_a.advance(1_000);
+    a.set_deck(deck, vec![DeckField::CodeLanguage("python".into())]).unwrap();
+    clock_b.advance(2_000);
+    b.set_deck(deck, vec![DeckField::CodeLanguage("go".into())]).unwrap();
+    exchange(&mut a, &mut b);
+    assert_eq!(language(&a), "go");
+    assert_eq!(language(&b), "go");
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+    // Back to none.
+    a.set_deck(deck, vec![DeckField::CodeLanguage(String::new())]).unwrap();
+    assert_eq!(language(&a), "");
+}
+
+#[test]
+fn a_version_5_file_gains_an_empty_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let deck = {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        lib.create_deck("Old", None).unwrap()
+    };
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V6} PRAGMA user_version = 5;"))
+        .unwrap();
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let decks = lib.decks(T0).unwrap();
+    assert_eq!((decks[0].name.as_str(), decks[0].code_language.as_str()), ("Old", ""));
+    lib.set_deck(deck, vec![DeckField::CodeLanguage("sql".into())]).unwrap();
+    assert_eq!(lib.decks(T0).unwrap()[0].code_language, "sql");
+}
+
+/// One card reads as a session would show it, in every mode: the editor
+/// refreshes the card on screen with it after an edit.
+#[test]
+fn one_card_reads_as_a_session_shows_it() {
+    use kata_core::model::StudyMode;
+    use kata_core::store::{Scope, StudyQuery};
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    let new = |kind, front: &str, back: &str| NewCard {
+        kind,
+        front: front.into(),
+        back: back.into(),
+        extra: String::new(),
+        tags: vec![],
+    };
+    let cards = lib
+        .add_cards(
+            deck,
+            vec![
+                new(CardKind::Reversed, "France", "Paris"),
+                new(CardKind::Basic, "Spain", "Madrid"),
+                new(CardKind::Basic, "Italy", "Rome"),
+                new(CardKind::Basic, "Japan", "Tokyo"),
+                new(CardKind::Cloze, "{{c1::Ottawa}} is in {{c2::Canada}}", ""),
+            ],
+        )
+        .unwrap();
+    for mode in
+        [StudyMode::Flip, StudyMode::Cram, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match]
+    {
+        let query = StudyQuery { scope: Scope::Deck(deck), mode, day_start_ms: T0, cards: None };
+        let page = lib.study(&query, None, 100).unwrap();
+        for &card in &cards {
+            let session: Vec<_> =
+                page.prompts.iter().filter(|p| p.view.prompt.card == card).cloned().collect();
+            assert_eq!(lib.study_card(card, mode).unwrap(), session, "{mode:?} {card}");
+        }
+    }
+    lib.edit_card(cards[1], vec![CardField::Suspended(true)]).unwrap();
+    assert_eq!(lib.study_card(cards[1], StudyMode::Flip).unwrap(), vec![], "suspended");
+    lib.delete(EntityRef::Card(cards[2])).unwrap();
+    assert_eq!(lib.study_card(cards[2], StudyMode::Flip).unwrap(), vec![], "deleted");
+}
+
+#[test]
+fn a_card_added_with_its_options_reads_back_in_one_change() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    let before = lib.events_since(&VersionVector::default()).unwrap().len();
+    let card = NewCard {
+        kind: CardKind::MultipleChoice,
+        front: "Capital of Peru?".into(),
+        back: "Lima".into(),
+        extra: String::new(),
+        tags: vec![],
+    };
+    let options = vec!["Quito".to_owned(), "Bogotá".to_owned(), "La Paz".to_owned()];
+    let ids = lib.add_cards_with_choices(deck, vec![(card, options.clone())]).unwrap();
+    assert_eq!(lib.events_since(&VersionVector::default()).unwrap().len(), before + 1, "one event");
+    assert_eq!(lib.card_for_edit(ids[0]).unwrap().unwrap().choices, options);
+}
