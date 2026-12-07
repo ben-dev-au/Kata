@@ -1017,3 +1017,43 @@ test("a_second_try_again_says_nothing_until_it_fails", async ({ page }) => {
   await expect(ask).not.toContainText("Still not saved.");
   await expect(ask).toContainText("Still not saved.", { timeout: 6_000 });
 });
+
+test("edit_this_card_changes_the_card_on_screen", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Capitals", null);
+    fake.addCard(id, "basic", "Capital of Australia?", "Canberra");
+    fake.addCard(id, "basic", "Capital of Peru?", "Lima");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  const front = card(page).locator("[data-front]");
+  await expect(front).toHaveText("Capital of Australia?");
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  const editor = layer(page).locator("[data-review-editor]");
+  await expect(editor.getByRole("heading", { name: "Edit card" })).toBeVisible();
+  const field = editor.locator("[data-field=front] .cm-content");
+  await field.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type(" (the city)?");
+  // Keys typed in the editor grade nothing.
+  await page.keyboard.type(" 1 2");
+  await editor.getByRole("button", { name: "Done" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(front).toHaveText("Capital of Australia (the city)? 1 2");
+  expect(await left(page)).toBe(2);
+  // Escape closes the editor, not review.
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  await expect(editor).toBeVisible();
+  await editor.locator("[data-field=front] .cm-content").click();
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(card(page)).toBeVisible();
+});

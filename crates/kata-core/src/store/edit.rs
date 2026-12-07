@@ -4,11 +4,14 @@
 //! may have changed it meanwhile, and an edit must never overwrite that
 //! unseen.
 
+use std::num::NonZeroU16;
+
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Library;
 use super::codec::{hlc_from_key, hlc_key, kind_from_text, list_from_json};
+use super::render::{self, CardText};
 use super::search::{from_hex, to_hex};
 use crate::clock::Hlc;
 use crate::event::CardField;
@@ -46,6 +49,40 @@ pub enum EditOutcome {
     ChangedElsewhere(EditableCard),
     /// The card was deleted since it was read; nothing was written.
     Gone,
+}
+
+/// A card's fields as HTML, rendered as they would be stored.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CardPreview {
+    pub front: String,
+    pub back: String,
+    pub extra: String,
+    pub choices: Vec<String>,
+    /// Cloze numbers on the front that sit where they can't be hidden.
+    pub unhideable_clozes: Vec<NonZeroU16>,
+}
+
+impl Library {
+    /// Render a card that need not be stored, such as one being written,
+    /// exactly as a stored one renders. Nothing is written.
+    #[must_use]
+    pub fn preview_card(
+        &self,
+        kind: CardKind,
+        front: &str,
+        back: &str,
+        extra: &str,
+        choices: &[String],
+    ) -> CardPreview {
+        let (html, _) = render::render(&self.renderer, &CardText { kind, front, back, extra, choices });
+        CardPreview {
+            front: html.front,
+            back: html.back,
+            extra: html.extra,
+            choices: html.choices,
+            unhideable_clozes: html.unhideable,
+        }
+    }
 }
 
 impl Hlc {

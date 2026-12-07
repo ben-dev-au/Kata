@@ -8,7 +8,9 @@ use kata_core::model::StudyMode;
 use kata_core::store::StudyPrompt;
 use tauri::ipc::{InvokeBody, Request};
 
-use crate::commands::{self, CardEdit, CardInput, CommandError, EditOutcomeView, EditableCardView};
+use crate::commands::{
+    self, CardEdit, CardInput, CardPreviewView, CommandError, EditOutcomeView, EditableCardView,
+};
 use crate::state::Shared;
 use crate::{Timing, on_library};
 
@@ -68,6 +70,15 @@ pub async fn set_deck_language(
 }
 
 #[tauri::command]
+pub async fn preview_card(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    card: CardInput,
+) -> Result<CardPreviewView, CommandError> {
+    on_library(shared, timing, move |lib| commands::preview_card(lib, &card)).await
+}
+
+#[tauri::command]
 pub async fn study_card(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
@@ -75,4 +86,96 @@ pub async fn study_card(
     mode: StudyMode,
 ) -> Result<Vec<StudyPrompt>, CommandError> {
     on_library(shared, timing, move |lib| commands::study_card(lib, &id, mode)).await
+}
+
+#[cfg(test)]
+mod tests {
+    //! `add_media` through Tauri's own dispatch, as the webview sends it: the
+    //! image as the request's raw body, never a JSON list of numbers.
+
+    use std::sync::Arc;
+
+    use tauri::http::HeaderMap;
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
+    use tauri::webview::InvokeRequest;
+    use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+    use crate::state::{Shared, open_library};
+    use crate::{Timing, context};
+
+    /// The smallest valid PNG.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
+        0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+        0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    /// Where the app's pages are served from on this platform.
+    const APP_ORIGIN: &str = if cfg!(any(windows, target_os = "android")) {
+        "http://tauri.localhost/"
+    } else {
+        "tauri://localhost/"
+    };
+
+    /// A window on a library in `dir`, which keeps its images beside it.
+    fn window(dir: &tempfile::TempDir) -> WebviewWindow<MockRuntime> {
+        let shared = Arc::new(Shared::default());
+        shared.opener().finish(open_library(&dir.path().join("library.kata")));
+        let app = mock_builder()
+            .manage(shared)
+            .manage(Timing::default())
+            .invoke_handler(tauri::generate_handler![super::add_media])
+            // The app's own context, so its capabilities decide what may be called.
+            .build(context())
+            .expect("the app builds");
+        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .expect("the window builds");
+        // On the app's own origin, as the real window is; it is what the capability allows.
+        window.navigate(APP_ORIGIN.parse().expect("a URL")).expect("the window navigates");
+        window
+    }
+
+    fn send(window: &WebviewWindow<MockRuntime>, body: InvokeBody) -> Result<String, serde_json::Value> {
+        let request = InvokeRequest {
+            cmd: "add_media".into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: APP_ORIGIN.parse().expect("a URL"),
+            body,
+            headers: HeaderMap::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        };
+        get_ipc_response(window, request).map(|b| b.deserialize::<String>().expect("a string"))
+    }
+
+    #[test]
+    fn an_image_arrives_as_the_raw_body_and_is_kept() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let window = window(&dir);
+        let path = send(&window, InvokeBody::Raw(PNG.to_vec())).expect("the image is kept");
+        let png = std::path::Path::new(&path).extension().is_some_and(|e| e == "png");
+        assert!(path.starts_with("media/") && png, "{path}");
+        // The same bytes are the same file.
+        assert_eq!(send(&window, InvokeBody::Raw(PNG.to_vec())), Ok(path));
+    }
+
+    #[test]
+    fn an_image_sent_as_json_is_refused() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let window = window(&dir);
+        let numbers = serde_json::json!(PNG);
+        let refused = send(&window, InvokeBody::Json(numbers)).expect_err("JSON is refused");
+        assert_eq!(refused["kind"], "badInput", "{refused}");
+    }
+
+    #[test]
+    fn bytes_that_are_not_an_image_are_refused() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let window = window(&dir);
+        let refused = send(&window, InvokeBody::Raw(b"<svg onload=alert(1)>".to_vec())).expect_err("refused");
+        assert_eq!(refused["kind"], "notAnImage", "{refused}");
+    }
 }

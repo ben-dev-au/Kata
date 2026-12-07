@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A card as the editor holds it while it's written. Wrong options are
+// edited one per line, as text; the core gets them as a list, and only for
+// a multiple-choice card.
+import type { CardEdit, CardInput, CardKind, EditableCard } from "../core/api";
+import { clozeNumbers } from "./cloze";
+
+/** The most wrong options a card keeps. */
+export const MAX_CHOICES = 8;
+
+export interface Draft {
+  kind: CardKind;
+  front: string;
+  back: string;
+  extra: string;
+  /** Wrong options, one per line. */
+  choices: string;
+}
+
+export const EMPTY: Readonly<Draft> = { kind: "basic", front: "", back: "", extra: "", choices: "" };
+
+export interface KindLabels {
+  kind: CardKind;
+  name: string;
+  front: string;
+  back: string;
+  /** What the type does that its name doesn't say. */
+  note: string;
+}
+
+export const KINDS: readonly KindLabels[] = [
+  { kind: "basic", name: "Basic", front: "Front", back: "Back", note: "" },
+  { kind: "reversed", name: "Reversed", front: "Front", back: "Back", note: "Also asks from Back to Front." },
+  { kind: "cloze", name: "Cloze", front: "Text", back: "Back", note: "Select words, then press Cloze. Back is shown with the answer." },
+  { kind: "typed", name: "Typed", front: "Question", back: "Answer", note: "Only right on the first try counts as right." },
+  { kind: "multiple_choice", name: "Multiple choice", front: "Question", back: "Right answer", note: "Wrong options are kept on the card." },
+];
+
+export function kindOf(kind: CardKind): KindLabels {
+  return KINDS.find((k) => k.kind === kind) ?? (KINDS[0] as KindLabels);
+}
+
+function lines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+}
+
+/** The wrong options in `text`, one per line, blank lines skipped, the first `MAX_CHOICES`. */
+export function choicesOf(text: string): string[] {
+  return lines(text).slice(0, MAX_CHOICES);
+}
+
+/** Whether `text` holds more options than a card keeps. */
+export function overChoices(text: string): boolean {
+  return lines(text).length > MAX_CHOICES;
+}
+
+export function inputOf(draft: Draft): CardInput {
+  const { kind, front, back, extra } = draft;
+  return { kind, front, back, extra, choices: kind === "multiple_choice" ? choicesOf(draft.choices) : [] };
+}
+
+export function draftOf(card: EditableCard): Draft {
+  return { kind: card.kind, front: card.front, back: card.back, extra: card.extra, choices: card.choices.join("\n") };
+}
+
+/** What changed from `before` to `now`, as an edit: a field left out is left as it is. */
+export function changesFrom(before: Draft, now: Draft): CardEdit {
+  const edit: CardEdit = {};
+  const was = inputOf(before);
+  const is = inputOf(now);
+  if (is.kind !== was.kind) {
+    edit.kind = is.kind;
+  }
+  for (const field of ["front", "back", "extra"] as const) {
+    if (is[field] !== was[field]) {
+      edit[field] = is[field];
+    }
+  }
+  if (is.choices.join("\n") !== was.choices.join("\n")) {
+    edit.choices = is.choices;
+  }
+  return edit;
+}
+
+/** Whether the card asks anything yet: a front, and a cloze on a cloze card. */
+export function readyToAdd(draft: Draft): boolean {
+  if (draft.front.trim() === "") {
+    return false;
+  }
+  return draft.kind !== "cloze" || clozeNumbers(draft.front).length > 0;
+}

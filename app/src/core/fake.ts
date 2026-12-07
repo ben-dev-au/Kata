@@ -14,6 +14,7 @@ import {
   type BrowseRow,
   type CardEdit,
   type CardInput,
+  type CardPreview,
   type CardKind,
   type CardState,
   type CardView,
@@ -624,9 +625,7 @@ export class FakeCore implements CoreApi {
 
   #review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
     return this.#answer(() => {
-      if (this.#writesFail) {
-        throw new CoreError({ kind: "failed", message: "database is locked" });
-      }
+      this.#writable();
       const { card, key, schedule } = this.#asked(prompt);
       const now = Date.now();
       const at = schedule.last === null ? now : Math.max(now, schedule.last + 1);
@@ -709,6 +708,7 @@ export class FakeCore implements CoreApi {
 
   addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
     return this.#answer(() => {
+      this.#writable();
       const deck = this.#liveDeck(deckId);
       cards.forEach(checkCard);
       const list = this.#cards.get(deck.id) ?? [];
@@ -748,6 +748,7 @@ export class FakeCore implements CoreApi {
       const read = parsedSeen(seen);
       const deck = edit.deck === undefined ? undefined : parsedId(edit.deck);
       checkEdit(edit);
+      this.#writable();
       const card = this.#cardsById.get(wanted);
       if (!card) {
         return { kind: "gone" };
@@ -784,6 +785,13 @@ export class FakeCore implements CoreApi {
       const deckCards = (this.#cards.get(card.deck) ?? []).filter((c) => !c.suspended);
       const now = Date.now();
       return cardPrompts(this.#source(deckCards, now), card, mode, deckCards);
+    });
+  }
+
+  previewCard(card: CardInput): Promise<CardPreview> {
+    return this.#answer(() => {
+      checkCard(card);
+      return { frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra), choicesHtml: card.choices.map(html) };
     });
   }
 
@@ -825,7 +833,7 @@ export class FakeCore implements CoreApi {
     }
   }
 
-  /** For tests: make answers fail to save (as a locked library would), or save again. */
+  /** For tests: make answers and card changes fail to save (as a locked library would), or save again. */
   failWrites(fail: boolean): void {
     this.#writesFail = fail;
   }
@@ -1053,6 +1061,12 @@ export class FakeCore implements CoreApi {
   }
 
   /** Answer as the core would: failing as opening failed, or with `make`'s value or error. */
+  #writable(): void {
+    if (this.#writesFail) {
+      throw new CoreError({ kind: "failed", message: "database is locked" });
+    }
+  }
+
   #answer<T>(make: () => T): Promise<T> {
     if (this.#failure) {
       return Promise.reject(new CoreError({ kind: "openFailed", reason: this.#failure, folder: "/Users/someone/Library/Application Support/au.ben-dev.kata" }));

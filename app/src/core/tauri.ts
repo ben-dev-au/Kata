@@ -8,6 +8,7 @@ import {
   type BrowseQuery,
   type CardEdit,
   type CardInput,
+  type CardPreview,
   type CardView,
   type CollectionSummary,
   type CoreApi,
@@ -129,5 +130,9 @@ export class TauriCore implements CoreApi {
 
   studyCard(id: string, mode: StudyMode): Promise<StudyPrompt[]> {
     return call("study_card", { id, mode });
+  }
+
+  previewCard(card: CardInput): Promise<CardPreview> {
+    return call("preview_card", { card });
   }
 }

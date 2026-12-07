@@ -82,3 +82,32 @@ test("a_2000_line_block_types_within_a_frame", async () => {
   const median = times[25] ?? Infinity;
   expect(median).toBeLessThan(16.7);
 });
+
+function carrying(type: "paste" | "drop", files: File[], text: string): Event {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const data = { files, types: files.length > 0 ? ["Files"] : ["text/plain"], getData: (kind: string) => (kind === "text/plain" ? text : "") };
+  Object.defineProperty(event, type === "paste" ? "clipboardData" : "dataTransfer", { value: data });
+  return event;
+}
+
+test("an_image_pasted_or_dropped_goes_to_the_files_hook_never_in_as_text", async () => {
+  const files = vi.fn(() => true);
+  const handle = await field("", { hooks: { files } });
+  const png = new File([new Uint8Array([1])], "chart.png", { type: "image/png" });
+  const paste = carrying("paste", [png], "chart.png");
+  handle.view.contentDOM.dispatchEvent(paste);
+  expect(files).toHaveBeenLastCalledWith(handle.view, [png]);
+  expect(paste.defaultPrevented).toBe(true);
+  const drop = carrying("drop", [png], "");
+  handle.view.contentDOM.dispatchEvent(drop);
+  expect(files).toHaveBeenCalledTimes(2);
+  expect(drop.defaultPrevented).toBe(true);
+  expect(handle.text).toBe("");
+});
+
+test("text_pastes_as_text_when_no_file_comes_with_it", async () => {
+  const files = vi.fn(() => true);
+  const handle = await field("", { hooks: { files } });
+  handle.view.contentDOM.dispatchEvent(carrying("paste", [], "plain words"));
+  expect(files).not.toHaveBeenCalled();
+});

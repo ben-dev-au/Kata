@@ -40,7 +40,7 @@ use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
-pub use self::edit::{EditOutcome, EditableCard};
+pub use self::edit::{CardPreview, EditOutcome, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};

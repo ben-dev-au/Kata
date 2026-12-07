@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
-import { blockAt, languageFor } from "./code-blocks";
+import { blockAt, chosenLanguage, LANGUAGE_CHOICES, languageFor, setBlockLanguage } from "./code-blocks";
 import { field, press, type } from "./test-field";
 
 test("a block's language is read from its fence", async () => {
@@ -71,4 +71,28 @@ test("a new code block starts in the deck's language", async () => {
   press(handle.view, "Mod-Shift-k");
   expect(handle.text).toBe("```rust\n\n```");
   expect(blockAt(handle.view.state)).toMatchObject({ info: "rust", inCode: true });
+});
+
+test("a_blocks_language_can_be_set_or_cleared", async () => {
+  const handle = await field("Intro\n```\nlet x = 1;\n```\n", {}, 12);
+  const block = blockAt(handle.view.state);
+  expect(block?.info).toBe("");
+  setBlockLanguage(handle.view, block?.from ?? -1, "rust");
+  expect(handle.text).toBe("Intro\n```rust\nlet x = 1;\n```\n");
+  setBlockLanguage(handle.view, block?.from ?? -1, "python");
+  expect(handle.text).toBe("Intro\n```python\nlet x = 1;\n```\n");
+  setBlockLanguage(handle.view, block?.from ?? -1, "");
+  expect(handle.text).toBe("Intro\n```\nlet x = 1;\n```\n");
+  // Not a block: nothing changes.
+  expect(setBlockLanguage(handle.view, 0, "go")).toBe(false);
+  expect(handle.text).toBe("Intro\n```\nlet x = 1;\n```\n");
+});
+
+test("plain_text_is_one_choice_and_writes_no_language", () => {
+  expect(LANGUAGE_CHOICES.filter((c) => c.name === "Plain text")).toEqual([{ id: "", name: "Plain text" }]);
+  expect(LANGUAGE_CHOICES.map((c) => c.id)).toContain("rust");
+  expect(chosenLanguage("text")).toBe("");
+  expect(chosenLanguage("")).toBe("");
+  expect(chosenLanguage("unknown")).toBe("");
+  expect(chosenLanguage("py")).toBe("python");
 });

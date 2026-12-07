@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- The desktop sidebar: search, the places, and the collections with their decks. -->
+<!-- The desktop sidebar: search, the places, Add card, and the collections with their decks. -->
 <script lang="ts">
   import { MAX_SEARCH } from "../core/api";
   import { useApp } from "./context";
@@ -31,6 +31,15 @@
 
   const openDeck = $derived(router.current.page === "deck" ? router.current.params["id"] : undefined);
 
+  /** New cards go in the deck on screen, else the first by name. */
+  function addCard(from: HTMLElement) {
+    const here = router.current.page === "deck" || router.current.page === "editor" ? (router.current.params["id"] ?? router.current.params["deck"]) : undefined;
+    const into = here !== undefined && library.deck(here) ? here : [...library.decks].sort((a, b) => a.name.localeCompare(b.name))[0]?.id;
+    if (into !== undefined) {
+      router.push("editor", { deck: into }, from);
+    }
+  }
+
   function deck(id: string, from: HTMLElement) {
     router.go("home");
     router.push("deck", { id }, from);
@@ -61,6 +70,9 @@
       >
     {/each}
   </nav>
+  {#if library.decks.length > 0}
+    <button class="item" data-add-card onclick={(e) => addCard(e.currentTarget)}><Icon name="plus" />Add card</button>
+  {/if}
   <h2 class="head">Collections</h2>
   {#each groups as group (group.key)}
     <p class="collection">{group.name}</p>

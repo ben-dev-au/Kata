@@ -222,8 +222,13 @@
 
     <section class="cards" aria-labelledby="cards-{id}">
       <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
+      <div class="tools">
+        <button class="add" onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
+        {#if deck.total > 0}
+          <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
+        {/if}
+      </div>
       {#if deck.total > 0}
-        <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
         {#if failed}
           <div class="failed">
             <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
@@ -473,13 +478,36 @@
     cursor: pointer;
   }
 
+  .tools {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .add {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 2.75rem;
+    padding: 0 1rem 0 0.75rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--action);
+    color: var(--action-ink);
+    font: inherit;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
   .search {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     min-height: 2.75rem;
-    margin-bottom: 0.75rem;
     padding: 0 0.875rem;
     border: 0;
     border-radius: 999px;

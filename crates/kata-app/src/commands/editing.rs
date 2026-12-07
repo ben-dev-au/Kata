@@ -102,6 +102,39 @@ fn list_bytes(items: &[String]) -> usize {
     items.iter().map(String::len).sum()
 }
 
+/// Refuse a card with a field past 256 KB, by the field's name.
+fn check(card: &CardInput) -> Result<(), CommandError> {
+    fits(FieldName::Front, card.front.len())?;
+    fits(FieldName::Back, card.back.len())?;
+    fits(FieldName::Extra, card.extra.len())?;
+    fits(FieldName::Choices, list_bytes(&card.choices))
+}
+
+/// A card's fields as HTML, for the editor's preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardPreviewView {
+    pub front_html: String,
+    pub back_html: String,
+    pub extra_html: String,
+    pub choices_html: Vec<String>,
+}
+
+/// Render `card` as it will be studied, without storing it.
+///
+/// # Errors
+/// `TooLarge` naming a field past 256 KB.
+pub fn preview_card(lib: &Library, card: &CardInput) -> Result<CardPreviewView, CommandError> {
+    check(card)?;
+    let html = lib.preview_card(card.kind, &card.front, &card.back, &card.extra, &card.choices);
+    Ok(CardPreviewView {
+        front_html: html.front,
+        back_html: html.back,
+        extra_html: html.extra,
+        choices_html: html.choices,
+    })
+}
+
 /// Add `cards` to the deck in one change; their ids.
 ///
 /// # Errors
@@ -110,10 +143,7 @@ fn list_bytes(items: &[String]) -> usize {
 pub fn add_cards(lib: &mut Library, deck: &str, cards: Vec<CardInput>) -> Result<Vec<String>, CommandError> {
     let deck = deck_id(deck)?;
     for card in &cards {
-        fits(FieldName::Front, card.front.len())?;
-        fits(FieldName::Back, card.back.len())?;
-        fits(FieldName::Extra, card.extra.len())?;
-        fits(FieldName::Choices, list_bytes(&card.choices))?;
+        check(card)?;
     }
     let cards = cards
         .into_iter()

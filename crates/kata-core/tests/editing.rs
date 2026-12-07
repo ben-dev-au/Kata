@@ -237,3 +237,34 @@ fn a_card_added_with_its_options_reads_back_in_one_change() {
     assert_eq!(lib.events_since(&VersionVector::default()).unwrap().len(), before + 1, "one event");
     assert_eq!(lib.card_for_edit(ids[0]).unwrap().unwrap().choices, options);
 }
+
+#[test]
+fn a_preview_renders_as_the_stored_card_and_writes_nothing() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    let front = "{{c1::Canberra::city}} sits on the **{{c2::Molonglo}}**";
+    let id = lib
+        .add_card(
+            deck,
+            NewCard {
+                kind: CardKind::Cloze,
+                front: front.into(),
+                back: "`ACT`".into(),
+                extra: "$x^2$".into(),
+                tags: vec![],
+            },
+        )
+        .unwrap();
+    let stored = lib.card(id).unwrap().unwrap();
+    let before = lib.events_since(&VersionVector::default()).unwrap().len();
+    let preview = lib.preview_card(CardKind::Cloze, front, "`ACT`", "$x^2$", &["**no**".into()]);
+    assert_eq!(preview.front, stored.front_html);
+    assert_eq!(preview.back, stored.back_html);
+    assert_eq!(preview.extra, stored.extra_html);
+    assert_eq!(preview.choices, ["<p><strong>no</strong></p>\n"]);
+    assert!(preview.front.contains(r#"data-cloze="2""#), "{}", preview.front);
+    // Clozes are marked only on a cloze card's front.
+    let basic = lib.preview_card(CardKind::Basic, front, "", "", &[]);
+    assert!(!basic.front.contains("kata-cloze"), "{}", basic.front);
+    assert_eq!(lib.events_since(&VersionVector::default()).unwrap().len(), before);
+}

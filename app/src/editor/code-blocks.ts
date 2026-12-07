@@ -44,6 +44,18 @@ export const LANGUAGES: readonly CodeLanguage[] = [
 const byAlias = new Map(LANGUAGES.flatMap((l) => l.aliases.map((a) => [a, l] as const)));
 
 /** The language a fence's info names (its first word, any case), or `null`. */
+/** What a block or a deck can be set to: plain text first, as no language at all. */
+export const LANGUAGE_CHOICES: readonly { id: string; name: string }[] = [
+  { id: "", name: "Plain text" },
+  ...LANGUAGES.filter((l) => l.description !== null).map(({ id, name }) => ({ id, name })),
+];
+
+/** The choice `info` names: `""` for plain text, or a language not known. */
+export function chosenLanguage(info: string): string {
+  const found = languageFor(info);
+  return found?.description ? found.id : "";
+}
+
 export function languageFor(info: string): CodeLanguage | null {
   return byAlias.get(info.trim().toLowerCase().split(/\s+/)[0] ?? "") ?? null;
 }
@@ -90,6 +102,16 @@ export function blockAt(state: EditorState, pos = state.selection.main.head): Co
     };
   }
   return null;
+}
+
+/** Set the language of the block starting at `blockFrom` (empty for none); whether there was one. */
+export function setBlockLanguage(view: EditorView, blockFrom: number, id: string): boolean {
+  const block = blockAt(view.state, blockFrom + 1);
+  if (block?.from !== blockFrom) {
+    return false;
+  }
+  view.dispatch({ changes: { from: block.infoFrom, to: block.infoTo, insert: id }, userEvent: "input" });
+  return true;
 }
 
 /** One level of indent where the cursor is: the code's language's, or two spaces in prose. */

@@ -2,6 +2,7 @@
 <!-- The app's frame: tabs on the phone or a sidebar on the desktop, around the page stack. -->
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
+  import { EditorSettings } from "../editor/settings.svelte";
   import { Motion, settleAll } from "../motion/motion.svelte";
   import { driftBeneath, returnFromBeneath, rise, slideIn, slideOut } from "../motion/page";
   import Review from "../review/Review.svelte";
@@ -25,9 +26,10 @@
   const review = new ReviewLayer();
   const browse = new BrowseFilter();
   const study = new StudySettings();
+  const editor = new EditorSettings();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library, motion, review, browse, study });
+  provideApp({ router, library, motion, review, browse, study, editor });
 
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);

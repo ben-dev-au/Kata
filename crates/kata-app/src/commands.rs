@@ -7,8 +7,8 @@ use std::str::FromStr;
 
 mod editing;
 pub use editing::{
-    CardEdit, CardInput, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE, add_cards, add_media,
-    card_for_edit, edit_card, set_deck_language, study_card,
+    CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
+    add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
 };
 
 use kata_core::CoreError;

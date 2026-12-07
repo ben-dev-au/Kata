@@ -212,6 +212,14 @@ export interface CardEdit {
   choices?: string[];
 }
 
+/** A card being written, as it will be studied: each field as the core renders it. */
+export interface CardPreview {
+  frontHtml: string;
+  backHtml: string;
+  extraHtml: string;
+  choicesHtml: string[];
+}
+
 /** What saving an edit did. Nothing is written unless it is `saved`. */
 export type EditOutcome =
   | { kind: "saved"; seen: string }
@@ -303,4 +311,6 @@ export interface CoreApi {
   setDeckLanguage(deck: string, language: string): Promise<void>;
   /** What `mode` asks of one card now, as a session shows it; none when it is suspended, missing or deleted. */
   studyCard(id: string, mode: StudyMode): Promise<StudyPrompt[]>;
+  /** Render a card as it will be studied, storing nothing; `tooLarge` as on saving. */
+  previewCard(card: CardInput): Promise<CardPreview>;
 }

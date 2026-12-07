@@ -266,8 +266,15 @@ pub fn run() {
             editor_commands::edit_card,
             editor_commands::add_media,
             editor_commands::set_deck_language,
-            editor_commands::study_card
+            editor_commands::study_card,
+            editor_commands::preview_card
         ])
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("the app runs");
+}
+
+/// The app's config, icons and capabilities, built in. Made in one place:
+/// on macOS it embeds the bundle's Info.plist, which a crate may do once.
+fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
 }

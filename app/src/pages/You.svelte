@@ -12,7 +12,14 @@
     ["dark", "Dark"],
   ];
 
-  const { motion, study } = useApp();
+  const { motion, study, editor } = useApp();
+
+  /** The Markdown markers each button and shortcut can insert; every one renders the same. */
+  const STYLES = [
+    ["bold", "Bold", ["**", "__"]],
+    ["italic", "Italic", ["*", "_"]],
+    ["bullet", "List bullet", ["-", "*", "+"]],
+  ] as const;
 
   /** Each mode as "Cards per session" names it. */
   const MODES: readonly [StudyMode, string][] = [
@@ -66,6 +73,24 @@
   <div class="toggles">
     <button class="toggle" aria-pressed={study.accents === "count"} data-accents onclick={() => (study.accents = study.accents === "count" ? "ignore" : "count")}>Accents count</button>
     <button class="toggle" aria-pressed={study.retry} data-retry onclick={() => (study.retry = !study.retry)}>Retry a wrong typed answer</button>
+  </div>
+</section>
+<section aria-labelledby="editor">
+  <h2 id="editor" class="section">Editor</h2>
+  <button class="toggle" aria-pressed={editor.source} data-source-mode onclick={() => (editor.source = !editor.source)}>Source mode</button>
+  <p class="note">Shows every Markdown mark as typed, instead of hiding them away from the cursor.</p>
+  <p class="label" id="markers">Markdown the buttons write</p>
+  <div class="modes" aria-labelledby="markers" role="group">
+    {#each STYLES as [part, name, markers] (part)}
+      <div class="mode">
+        <span>{name}</span>
+        <div class="choices" role="group" aria-label={name}>
+          {#each markers as marker (marker)}
+            <button class="marker" aria-pressed={editor.style[part] === marker} onclick={() => editor.setStyle(part, marker)}>{marker}</button>
+          {/each}
+        </div>
+      </div>
+    {/each}
   </div>
 </section>
 <section aria-labelledby="motion">
@@ -125,6 +150,11 @@
 
   .toggle {
     background: var(--sunk);
+  }
+
+  .marker {
+    min-width: 2.75rem;
+    font-family: var(--font-mono);
   }
 
   .choices {

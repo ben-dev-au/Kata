@@ -27,6 +27,7 @@
     "allow-edit-card",
     "allow-add-media",
     "allow-set-deck-language",
-    "allow-study-card"
+    "allow-study-card",
+    "allow-preview-card"
   ]
 }

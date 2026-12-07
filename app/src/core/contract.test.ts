@@ -91,6 +91,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.setDeckLanguage(text("deck"), text("language"));
         case "study_card":
           return await fake.studyCard(text("id"), a["mode"] as StudyMode);
+        case "preview_card":
+          return await fake.previewCard(a["card"] as CardInput);
         default:
           throw new Error(`no command ${command}`);
       }
@@ -338,6 +340,19 @@ describe.each(implementations)("%s", (_, make) => {
     expect((await failure(core.addCards("x", []))).kind).toBe("badId");
   });
 
+  test("a card being written previews as it will be studied, and is checked as on saving", async () => {
+    const core = make();
+    const card = { kind: "cloze" as const, front: "{{c1::Canberra::city}} is a capital", back: "ACT", extra: "", choices: ["Sydney"] };
+    const preview = await core.previewCard(card);
+    expect(preview.frontHtml).toContain('class="kata-cloze"');
+    expect(preview.frontHtml).toContain('data-hint="city"');
+    expect(preview.backHtml).toContain("ACT");
+    expect(preview.extraHtml).toBe("");
+    expect(preview.choicesHtml).toHaveLength(1);
+    expect(preview.choicesHtml[0]).toContain("Sydney");
+    expect(await failure(core.previewCard({ ...card, back: "x".repeat(MAX_FIELD_BYTES + 1) }))).toEqual({ kind: "tooLarge", field: "back" });
+  });
+
   test("a field past 256 KB is too large, by name", async () => {
     const core = make();
     const deck = await core.createDeck("Big", null);
@@ -462,6 +477,7 @@ test("each argument reaches its command by name", async () => {
   await core.addMedia(bytes);
   await core.setDeckLanguage("d", "rust");
   await core.studyCard("i", "typed");
+  await core.previewCard(card);
   expect(calls).toEqual([
     ["decks", { dayStart: 5 }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
@@ -482,6 +498,7 @@ test("each argument reaches its command by name", async () => {
     ["add_media", bytes],
     ["set_deck_language", { deck: "d", language: "rust" }],
     ["study_card", { id: "i", mode: "typed" }],
+    ["preview_card", { card }],
   ]);
 });
 

@@ -26,4 +26,5 @@ pub const COMMANDS: &[&str] = &[
     "add_media",
     "set_deck_language",
     "study_card",
+    "preview_card",
 ];

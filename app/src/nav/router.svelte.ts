@@ -8,7 +8,7 @@ export const PLACES = ["home", "browse", "stats", "you"] as const;
 export type Place = (typeof PLACES)[number];
 
 /** Every page the stack can hold: the four places, and what they open. */
-export type PageName = Place | "deck" | "collection" | "deck-settings" | "card";
+export type PageName = Place | "deck" | "collection" | "deck-settings" | "card" | "editor";
 
 export type Params = Readonly<Record<string, string>>;
 

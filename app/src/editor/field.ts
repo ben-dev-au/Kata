@@ -140,12 +140,34 @@ export function createField(options: FieldOptions): FieldHandle {
         fieldKeys(leave),
         EditorView.domEventHandlers({
           paste: (event, target) => {
+            const files = [...(event.clipboardData?.files ?? [])];
+            if (files.length > 0 && target.state.facet(fieldHooks).files?.(target, files)) {
+              event.preventDefault();
+              return true;
+            }
             const text = event.clipboardData?.getData("text/plain");
             if (text && target.state.facet(fieldHooks).paste?.(target, text)) {
               event.preventDefault();
               return true;
             }
             return false;
+          },
+          drop: (event, target) => {
+            const files = [...(event.dataTransfer?.files ?? [])];
+            const take = target.state.facet(fieldHooks).files;
+            if (files.length === 0 || !take) {
+              return false;
+            }
+            // In where it was dropped.
+            const at = target.posAtCoords({ x: event.clientX, y: event.clientY });
+            if (at !== null) {
+              target.dispatch({ selection: { anchor: at } });
+            }
+            if (!take(target, files)) {
+              return false;
+            }
+            event.preventDefault();
+            return true;
           },
         }),
         EditorView.updateListener.of((update) => {

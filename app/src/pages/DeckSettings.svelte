@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- A deck's settings: its name and its collection (decision 43). -->
+<!-- A deck's settings: its name, its collection (decision 43), and the
+     language its new code blocks start in. -->
 <script lang="ts">
+  import { LANGUAGE_CHOICES } from "../editor/code-blocks";
   import NameDialog from "../names/NameDialog.svelte";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
@@ -17,6 +19,20 @@
   let attempt = $state(0);
   /** The moves asked for, saved one after another so the last one chosen lands last. */
   let moves = Promise.resolve();
+
+  let languageProblem = $state("");
+
+  async function setLanguage(language: string) {
+    languageProblem = "";
+    try {
+      await library.core.setDeckLanguage(id, language);
+    } catch {
+      languageProblem = "Kata couldn't change the language. Try again.";
+      attempt += 1;
+      return;
+    }
+    await library.settle();
+  }
 
   async function rename(name: string) {
     await library.core.renameDeck(id, name);
@@ -59,6 +75,16 @@
     </div>{/key}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   </fieldset>
+  <section aria-labelledby="code-{id}">
+    <h2 class="head" id="code-{id}">Code</h2>
+    {#key attempt}<label class="panel name language"
+        ><span>New code blocks</span>
+        <select value={deck.codeLanguage} onchange={(e) => void setLanguage(e.currentTarget.value)}>
+          {#each LANGUAGE_CHOICES as choice (choice.id)}<option value={choice.id}>{choice.name}</option>{/each}
+        </select></label
+      >{/key}
+    {#if languageProblem}<p class="problem" role="alert">{languageProblem}</p>{/if}
+  </section>
   {#if renaming}
     <NameDialog
       title="Rename deck"
@@ -92,6 +118,16 @@
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow);
+  }
+
+  .language select {
+    min-height: 2.25rem;
+    padding: 0 0.625rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    color: var(--ink);
+    font: inherit;
   }
 
   .name {

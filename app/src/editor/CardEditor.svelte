@@ -1,0 +1,442 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- One card, written as it's studied: its type and deck, Front above the
+     red rule and Back below, Extra under More. A new card is added with
+     Add (Cmd+Enter) and the fields clear for the next, keeping the type; an
+     open card saves as you go. -->
+<script lang="ts">
+  import { tick } from "svelte";
+  import type { EditableCard } from "../core/api";
+  import { useApp } from "../nav/context";
+  import { clozeNumbers, nextClozeNumber } from "./cloze";
+  import { blockAt, setBlockLanguage } from "./code-blocks";
+  import { commands } from "./commands";
+  import { EMPTY, KINDS, MAX_CHOICES, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
+  import type { FieldHandle } from "./field";
+  import FieldEditor from "./FieldEditor.svelte";
+  import type { FieldHooks } from "./hooks";
+  import { keepImage } from "./images";
+  import LanguageMenu from "./LanguageMenu.svelte";
+  import Preview from "./Preview.svelte";
+  import SaveStatus from "./SaveStatus.svelte";
+  import { CardSaver } from "./saver.svelte";
+  import Toolbar from "./Toolbar.svelte";
+
+  interface Props {
+    /** The deck a new card goes in. */
+    deck: string;
+    /** The card to change, or `null` to write new ones. */
+    card: EditableCard | null;
+    /** The open card was added again after it was deleted elsewhere. */
+    onreadded?: () => void;
+  }
+
+  const { deck: startDeck, card, onreadded }: Props = $props();
+  const { library, editor } = useApp();
+  const core = library.core;
+  const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
+  const PAST_LIMIT = "That would take this field past 256 KB, so it wasn't added.";
+
+  // The props are where it starts: the editor owns the draft from then on.
+  const first = (() => ({ card, deck: startDeck }))();
+  const saver = first.card ? new CardSaver(core, first.card) : null;
+  let draft = $state<Draft>(first.card ? draftOf(first.card) : { ...EMPTY });
+  let deck = $state(first.card?.deck ?? first.deck);
+  /** Bumped to draw the fields again from the draft. */
+  let drawn = $state(0);
+  let focusFront = $state(false);
+  let previewing = $state(false);
+  let adding = $state(false);
+  let note = $state("");
+  let more = $state(first.card ? first.card.extra !== "" : false);
+  let menu = $state.raw<{ anchor: HTMLElement; field: FieldHandle; from: number; info: string } | null>(null);
+  let active: FieldHandle | null = null;
+  let fileInput: HTMLInputElement;
+
+  const labels = $derived(kindOf(draft.kind));
+  const deckName = $derived(library.deck(deck)?.name ?? "");
+  const decks = $derived([...library.decks].sort((a, b) => a.name.localeCompare(b.name)));
+  const stray = $derived(draft.kind !== "cloze" && clozeNumbers(draft.front).length > 0);
+
+  const hooks: FieldHooks = {
+    save: () => {
+      void commit();
+      return true;
+    },
+    nextCloze: (same) => nextClozeNumber(draft.front, same),
+    defaultLanguage: () => library.deck(deck)?.codeLanguage ?? "",
+    languageMenu: (view, from, anchor) => {
+      if (active?.view === view) {
+        openMenu(active, from, anchor);
+      }
+    },
+    files: (view, files) => {
+      void addImages(view, files);
+      return true;
+    },
+  };
+
+  function set(part: "front" | "back" | "extra" | "choices", text: string) {
+    draft = { ...draft, [part]: text };
+    saver?.change(draft, deck);
+  }
+
+  function setKind(kind: Draft["kind"]) {
+    draft = { ...draft, kind };
+    saver?.change(draft, deck);
+  }
+
+  function setDeck(id: string) {
+    deck = id;
+    saver?.change(draft, deck);
+  }
+
+  /** Cmd+Enter: add a new card, or save an open one now. */
+  async function commit() {
+    if (saver) {
+      await saver.flush();
+    } else {
+      await add();
+    }
+  }
+
+  async function add() {
+    if (adding) {
+      return;
+    }
+    if (!readyToAdd(draft)) {
+      note = draft.front.trim() === "" ? `Write the ${labels.front.toLowerCase()} first.` : "Add a cloze first: select words, then press Cloze.";
+      return;
+    }
+    adding = true;
+    try {
+      await core.addCards(deck, [inputOf(draft)]);
+      note = `Added to ${deckName}.`;
+      draft = { ...EMPTY, kind: draft.kind };
+      more = false;
+      focusFront = true;
+      drawn += 1;
+      void library.reload().catch(() => undefined);
+    } catch {
+      note = "Kata couldn't add this card. Try again.";
+    } finally {
+      adding = false;
+    }
+  }
+
+  async function addAgain() {
+    try {
+      await core.addCards(deck, [inputOf(draft)]);
+      void library.reload().catch(() => undefined);
+      onreadded?.();
+    } catch {
+      note = "Kata couldn't add this card. Try again.";
+    }
+  }
+
+  function useTheirs() {
+    if (saver) {
+      draft = saver.useTheirs();
+      deck = saver.deck;
+      drawn += 1;
+    }
+  }
+
+  async function addImages(view: FieldHandle["view"], files: File[]) {
+    for (const file of files) {
+      const kept = await keepImage(core, file);
+      if (kept.ok) {
+        commands.insert(view, kept.markdown);
+      } else {
+        note = kept.why;
+      }
+    }
+  }
+
+  async function picked() {
+    const files = [...(fileInput.files ?? [])];
+    fileInput.value = "";
+    const field = active;
+    if (field && files.length > 0) {
+      await addImages(field.view, files);
+      field.focus();
+    }
+  }
+
+  function openMenu(field: FieldHandle, from: number, anchor: HTMLElement) {
+    menu = { anchor, field, from, info: blockAt(field.view.state, from + 1)?.info ?? "" };
+  }
+
+  function languageFromToolbar(button: HTMLButtonElement) {
+    const block = active ? blockAt(active.view.state) : null;
+    if (!active || !block) {
+      note = "Put the cursor in a code block first.";
+      return;
+    }
+    openMenu(active, block.from, button);
+  }
+
+  function closeMenu(choice?: string) {
+    if (!menu) {
+      return;
+    }
+    if (choice !== undefined) {
+      setBlockLanguage(menu.field.view, menu.from, choice);
+    }
+    menu.field.focus();
+    menu = null;
+  }
+
+  async function togglePreview() {
+    previewing = !previewing;
+    if (!previewing) {
+      drawn += 1;
+      await tick();
+    }
+  }
+
+  /** Save what's waiting now: resolves once it's written (or can't be). */
+  export function finish(): Promise<void> {
+    return saver ? saver.flush() : Promise.resolve();
+  }
+
+  // Leaving saves what's waiting, and the pages beneath read it again.
+  $effect(() => () => {
+    if (saver) {
+      saver.dispose();
+      void saver.flush().then(() => library.reload().catch(() => undefined));
+    }
+  });
+</script>
+
+<div class="editor" data-editor>
+  <div class="choose">
+    <label class="pick"
+      ><span>Card type</span>
+      <select value={draft.kind} onchange={(e) => setKind(e.currentTarget.value as Draft["kind"])}>
+        {#each KINDS as k (k.kind)}<option value={k.kind}>{k.name}</option>{/each}
+      </select></label
+    >
+    <label class="pick"
+      ><span>Deck</span>
+      <select value={deck} onchange={(e) => setDeck(e.currentTarget.value)}>
+        {#each decks as d (d.id)}<option value={d.id}>{d.name}</option>{/each}
+      </select></label
+    >
+    <button class="preview-toggle" aria-pressed={previewing} onclick={togglePreview}>Preview</button>
+    {#if !saver}
+      <button class="add" disabled={adding} onclick={add}>Add card<kbd aria-hidden="true">Cmd+Enter</kbd></button>
+    {/if}
+  </div>
+
+  {#if saver}
+    <SaveStatus {saver} onkeep={() => void saver.keepMine()} onuse={useTheirs} onaddagain={() => void addAgain()} />
+  {/if}
+
+  {#if previewing}
+    <div class="card"><Preview card={inputOf(draft)} /></div>
+  {:else}
+    <Toolbar target={() => active} onimage={() => fileInput.click()} onlanguage={languageFromToolbar} />
+    <div class="card" data-kind={draft.kind}>
+      {#key `${String(drawn)}/${draft.kind}`}
+        <FieldEditor
+          name="front"
+          label={labels.front}
+          value={draft.front}
+          live={!editor.source}
+          {hooks}
+          startFocused={focusFront}
+          onchange={(t) => set("front", t)}
+          onfocus={(f) => (active = f)}
+          onrefused={() => (note = PAST_LIMIT)}
+        />
+        <div class="rule" class:red={draft.kind !== "cloze"}></div>
+        <FieldEditor
+          name="back"
+          label={labels.back}
+          aside={draft.kind === "cloze" ? "optional" : undefined}
+          value={draft.back}
+          live={!editor.source}
+          {hooks}
+          onchange={(t) => set("back", t)}
+          onfocus={(f) => (active = f)}
+          onrefused={() => (note = PAST_LIMIT)}
+        />
+        {#if draft.kind === "multiple_choice"}
+          <div class="rule"></div>
+          <FieldEditor
+            name="choices"
+            label="Wrong options"
+            aside="one per line, up to {MAX_CHOICES}"
+            value={draft.choices}
+            live={false}
+            {hooks}
+            onchange={(t) => set("choices", t)}
+            onfocus={(f) => (active = f)}
+            onrefused={() => (note = PAST_LIMIT)}
+          />
+        {/if}
+        <details class="more" bind:open={more}>
+          <summary>More</summary>
+          <FieldEditor
+            name="extra"
+            label="Extra"
+            aside="shown with the answer"
+            value={draft.extra}
+            live={!editor.source}
+            {hooks}
+            onchange={(t) => set("extra", t)}
+            onfocus={(f) => (active = f)}
+            onrefused={() => (note = PAST_LIMIT)}
+          />
+        </details>
+      {/key}
+      {#if labels.note}<p class="kind-note">{labels.note}</p>{/if}
+    </div>
+  {/if}
+
+  <p class="note" data-editor-note aria-live="polite">{note}</p>
+  {#if draft.kind === "multiple_choice" && overChoices(draft.choices)}
+    <p class="note" data-choices-over>A card keeps {MAX_CHOICES} wrong options: the ones after the {MAX_CHOICES}th aren't kept.</p>
+  {/if}
+  {#if stray}
+    <p class="note" data-stray-clozes>Clozes only work on Cloze cards. <button class="link" onclick={() => setKind("cloze")}>Make this a Cloze card</button></p>
+  {/if}
+  <input class="files" type="file" accept={IMAGE_TYPES} multiple tabindex="-1" aria-hidden="true" bind:this={fileInput} onchange={picked} />
+  {#if menu}
+    <LanguageMenu anchor={menu.anchor} info={menu.info} onchoose={(id) => closeMenu(id)} onclose={() => closeMenu()} />
+  {/if}
+</div>
+
+<style>
+  .editor {
+    display: grid;
+    gap: 0.75rem;
+    max-width: 44rem;
+  }
+
+  .choose {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .pick {
+    display: grid;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+
+  select {
+    min-height: 2.25rem;
+    padding: 0 0.625rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+
+  .preview-toggle,
+  .add {
+    min-height: 2.25rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .preview-toggle[aria-pressed="true"],
+  .add {
+    background: var(--action);
+    color: var(--action-ink);
+    box-shadow: none;
+  }
+
+  .add {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-inline-start: auto;
+  }
+
+  kbd {
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+    opacity: 0.7;
+  }
+
+  :global(.phone) kbd {
+    display: none;
+  }
+
+  .card {
+    padding: 0.875rem 1.125rem 1rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .rule {
+    height: 1px;
+    margin: 0.75rem 0;
+    background: var(--ruled);
+  }
+
+  .rule.red {
+    height: 1.5px;
+    background: var(--danger);
+  }
+
+  .more {
+    margin-top: 0.75rem;
+  }
+
+  .more summary {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .more[open] summary {
+    margin-bottom: 0.5rem;
+  }
+
+  .kind-note,
+  .note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+  }
+
+  .kind-note {
+    margin-top: 0.75rem;
+    font-size: 0.8125rem;
+  }
+
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .files {
+    display: none;
+  }
+</style>

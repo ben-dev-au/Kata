@@ -169,3 +169,20 @@ fn one_card_is_read_as_a_session_asks_it() {
     assert_eq!(keys, ["front", "back"]);
     assert!(matches!(commands::study_card(&lib, "nope", StudyMode::Flip), Err(CommandError::BadId { .. })));
 }
+
+#[test]
+fn a_card_being_written_previews_as_it_will_be_studied() {
+    let (lib, _) = library();
+    let mut card = input(CardKind::Cloze, "{{c1::Canberra::city}} is a capital", "**ACT**");
+    card.choices = vec!["`x`".into()];
+    let view = commands::preview_card(&lib, &card).unwrap();
+    assert!(view.front_html.contains(r#"class="kata-cloze""#), "{}", view.front_html);
+    assert_eq!(view.back_html, "<p><strong>ACT</strong></p>\n");
+    assert_eq!(view.choices_html, ["<p><code>x</code></p>\n"]);
+    let json = serde_json::to_value(&view).unwrap();
+    assert!(json.get("frontHtml").is_some() && json.get("choicesHtml").is_some(), "{json}");
+    // Too large is refused by the field's name, as on saving.
+    card.extra = "x".repeat(MAX_FIELD_BYTES + 1);
+    let refused = commands::preview_card(&lib, &card).unwrap_err();
+    assert!(matches!(refused, CommandError::TooLarge { field: FieldName::Extra }), "{refused:?}");
+}

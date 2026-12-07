@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Writing one card over the made-up library: added from its deck, changed
+// and saved as you go, a change from another window never overwritten,
+// images and pastes, the size meter, and the card previewed as studied.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+interface Fake {
+  createDeck(name: string, collection: null): Promise<string>;
+  addCard(deck: string, kind: string, front: string, back: string): string;
+  editBack(card: string, back: string): void;
+  cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; extra: string; choices: string[] } | null>;
+  browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
+}
+
+function top(page: Page): Locator {
+  return page.locator("[data-page][data-top]");
+}
+
+function exactly(name: string): RegExp {
+  return new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+}
+
+function field(page: Page, name: string): Locator {
+  return top(page).locator(`[data-field=${name}] .cm-content`);
+}
+
+/** Wait until no page is sliding, so a click lands where it aims. */
+async function still(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.getAnimations().filter((a) => {
+            const target = a.effect instanceof KeyframeEffect ? a.effect.target : null;
+            return a.playState === "running" && target instanceof Element && target.matches("[data-page]");
+          }).length,
+      ),
+    )
+    .toBe(0);
+}
+
+/** An empty library with one deck, and `cards` in it (front, back); the deck's id and the cards'. */
+async function library(page: Page, cards: [string, string][] = []): Promise<{ deck: string; ids: string[] }> {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  return page.evaluate(async (cards) => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const deck = await fake.createDeck("Capitals", null);
+    const ids = cards.map(([front, back]) => fake.addCard(deck, "basic", front, back));
+    window.dispatchEvent(new Event("focus"));
+    return { deck, ids };
+  }, cards);
+}
+
+async function openDeck(page: Page): Promise<void> {
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Capitals");
+  await still(page);
+}
+
+async function newCard(page: Page): Promise<void> {
+  await library(page);
+  await newCardHere(page);
+}
+
+/** From Home, open the deck and its editor. */
+async function newCardHere(page: Page): Promise<void> {
+  await openDeck(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("New card");
+  await still(page);
+}
+
+/** Open card `id` to edit, through its deck and its page. */
+async function editCard(page: Page, id: string): Promise<void> {
+  await openDeck(page);
+  await top(page).locator(`[data-card="${id}"]`).click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  await still(page);
+  await top(page).getByRole("button", { name: "Edit" }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
+  await still(page);
+}
+
+/** Until field `name` knows it lost focus: CodeMirror hears of it a moment later. */
+async function left(page: Page, name: string): Promise<void> {
+  await expect(top(page).locator(`[data-field=${name}] .cm-editor`)).not.toHaveClass(/cm-focused/);
+}
+
+async function write(page: Page, name: string, text: string): Promise<void> {
+  await field(page, name).click();
+  await page.keyboard.type(text);
+}
+
+async function stored(page: Page, id: string): Promise<{ kind: string; front: string; back: string; extra: string; choices: string[] } | null> {
+  return page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.cardForEdit(id), id);
+}
+
+/** Paste into field `name`, as the clipboard would: files, or text with its HTML. */
+async function paste(page: Page, name: string, what: { files?: { name: string; type: string; bytes: number[] }[]; text?: string; html?: string }): Promise<void> {
+  await field(page, name).click();
+  await field(page, name).evaluate((content, what) => {
+    const files = (what.files ?? []).map((f) => new File([new Uint8Array(f.bytes)], f.name, { type: f.type }));
+    const data = {
+      files,
+      types: [...(files.length > 0 ? ["Files"] : []), ...(what.html ? ["text/html"] : []), ...(what.text ? ["text/plain"] : [])],
+      getData: (type: string) => (type === "text/plain" ? (what.text ?? "") : type === "text/html" ? (what.html ?? "") : ""),
+    };
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: data });
+    content.dispatchEvent(event);
+  }, what);
+}
+
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+
+test("add_a_basic_card_from_the_deck", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Capital of Peru?");
+  await write(page, "back", "Lima");
+  await top(page).getByRole("button", { name: /^Add card/ }).click();
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  await expect(field(page, "front")).toHaveText("");
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).locator("[data-figure=cards] b")).toHaveText("1");
+  await expect(top(page).locator("[data-card]")).toContainText("Capital of Peru?");
+});
+
+test("cmd_enter_adds_and_keeps_the_type", async ({ page }) => {
+  await newCard(page);
+  await top(page).getByLabel("Card type").selectOption("reversed");
+  await write(page, "front", "Perro");
+  await write(page, "back", "Dog");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  await expect(top(page).getByLabel("Card type")).toHaveValue("reversed");
+  await expect(field(page, "front")).toHaveText("");
+  await expect(field(page, "back")).toHaveText("");
+  // Focus is back in the first field, ready for the next card.
+  await page.keyboard.type("Gato");
+  await expect(field(page, "front")).toHaveText("Gato");
+  const ids = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+  });
+  expect(ids).toHaveLength(1);
+  expect(await stored(page, ids[0] ?? "")).toMatchObject({ kind: "reversed", front: "Perro", back: "Dog" });
+});
+
+test("an_edit_saves_after_typing_stops", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await field(page, "back").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(", on the Seine");
+  await expect(top(page).locator("[data-save-state]")).toHaveText("Saving\u2026");
+  // Still on the page: no leaving, no key, just the pause.
+  await expect.poll(async () => (await stored(page, id))?.back).toBe("Paris, on the Seine");
+  await expect(top(page).locator("[data-save-state]")).toHaveText("Saved");
+});
+
+test("leaving_saves", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  // Straight away, before the pause that saves.
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect.poll(async () => (await stored(page, id))?.front).toBe("France!");
+  // The card page beneath shows it.
+  await expect(top(page).locator("[data-side=front]")).toContainText("France!");
+});
+
+test("a_change_elsewhere_asks_which_to_keep", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (mine)");
+  const asked = top(page).locator("[data-changed-elsewhere]");
+  await expect(asked).toContainText("This card changed in another window");
+  // Theirs is kept while it asks.
+  expect(await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere" });
+  await asked.getByRole("button", { name: "Use theirs" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(field(page, "front")).toHaveText("France");
+  await expect(field(page, "back")).toHaveText("Paris, said elsewhere");
+  // Again, keeping mine this time.
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said again"), id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("?");
+  await asked.getByRole("button", { name: "Keep mine" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect.poll(async () => await stored(page, id)).toMatchObject({ front: "France?", back: "Paris, said elsewhere" });
+});
+
+test("pasting_an_image_makes_a_media_file", async ({ page }) => {
+  await newCard(page);
+  await paste(page, "front", { files: [{ name: "chart.png", type: "image/png", bytes: PNG }] });
+  await expect(field(page, "front")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+});
+
+test("an_svg_is_refused_with_a_reason", async ({ page }) => {
+  await newCard(page);
+  const svg = [...new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>')];
+  await paste(page, "front", { files: [{ name: "logo.svg", type: "image/svg+xml", bytes: svg }] });
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("SVG images can't go in cards yet: they can carry scripts. Use PNG, JPEG, GIF or WebP.");
+  await expect(field(page, "front")).toHaveText("");
+});
+
+test("rich_text_pastes_as_plain_text", async ({ page }) => {
+  await newCard(page);
+  await paste(page, "front", { html: '<p style="color:red"><b>Bold</b> <a href="https://example.com/">link</a></p>', text: "Bold link" });
+  await expect(field(page, "front")).toHaveText("Bold link");
+  await expect(top(page).locator("[data-field=front] b, [data-field=front] a")).toHaveCount(0);
+});
+
+test("the_meter_shows_near_the_limit", async ({ page }) => {
+  await newCard(page);
+  const meter = top(page).locator("[data-field=back] [data-size-meter]");
+  await paste(page, "back", { text: "x".repeat(199 * 1024) });
+  await expect(meter).toHaveCount(0);
+  await paste(page, "back", { text: "x".repeat(13 * 1024) });
+  await expect(meter).toHaveText("212 KB of 256 KB");
+  // Past the limit, a paste is refused whole, and says so.
+  await paste(page, "back", { text: "y".repeat(50 * 1024) });
+  await expect(meter).toHaveText("212 KB of 256 KB");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("That would take this field past 256 KB, so it wasn't added.");
+});
+
+test("preview_shows_the_card_as_studied", async ({ page }) => {
+  await newCard(page);
+  await top(page).getByLabel("Card type").selectOption("cloze");
+  await write(page, "front", "{{c1::Canberra::city}} is on the {{c2::Molonglo}}");
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  const preview = top(page).locator("[data-preview]");
+  await expect(preview.locator("[data-preview-front]")).toHaveText("[city] is on the Molonglo");
+  await preview.getByRole("button", { name: "Show answer" }).click();
+  await expect(preview.locator(".kata-cloze-shown")).toHaveText("Canberra");
+  await preview.getByRole("button", { name: "Card 2" }).click();
+  await expect(preview.locator("[data-preview-front]")).toHaveText("Canberra is on the […]");
+  // Back to writing, the text as it was (its marks show on the line being edited).
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  await field(page, "front").click();
+  await expect(field(page, "front")).toHaveText("{{c1::Canberra::city}} is on the {{c2::Molonglo}}");
+});
+
+test("multiple_choice_options_edit_one_per_line", async ({ page }) => {
+  await newCard(page);
+  await top(page).getByLabel("Card type").selectOption("multiple_choice");
+  await expect(top(page).locator("[data-field=back]")).toContainText("Right answer");
+  await write(page, "front", "Capital of Peru?");
+  await write(page, "back", "Lima");
+  await write(page, "choices", "Quito");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("La Paz");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Bogota");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  const [id] = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+  });
+  expect(await stored(page, id ?? "")).toMatchObject({ kind: "multiple_choice", back: "Lima", choices: ["Quito", "La Paz", "Bogota"] });
+});
+
+test("source_mode_and_the_markdown_style_are_settings", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Plain ");
+  await page.keyboard.press("ControlOrMeta+b");
+  await page.keyboard.type("strong");
+  await field(page, "back").click();
+  await left(page, "front");
+  // Live preview: the marks hide once the cursor leaves the line.
+  await expect(field(page, "front")).toHaveText("Plain strong");
+  await page.locator("[data-place=you]").first().click();
+  const editor = page.locator("[data-page=you] section[aria-labelledby=editor]");
+  await editor.getByRole("button", { name: "Source mode" }).click();
+  await expect(editor.getByRole("button", { name: "Source mode" })).toHaveAttribute("aria-pressed", "true");
+  await editor.getByRole("group", { name: "Bold" }).getByRole("button", { name: "__" }).click();
+  await page.locator("[data-place=home]").first().click();
+  await newCardHere(page);
+  await write(page, "front", "Plain ");
+  await page.keyboard.press("ControlOrMeta+b");
+  await page.keyboard.type("strong");
+  await field(page, "back").click();
+  await left(page, "front");
+  // Source mode: every mark shows, and bold is written as chosen.
+  await expect(field(page, "front")).toHaveText("Plain __strong__");
+});
+
+test("the_decks_code_language_starts_new_code_blocks", async ({ page }) => {
+  const { deck } = await library(page);
+  await openDeck(page);
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+  await top(page).getByLabel("New code blocks").selectOption("rust");
+  await expect.poll(() => page.evaluate(async (deck) => {
+    const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ id: string; codeLanguage: string }[]> } }).kataFake;
+    return (await fake.decks(Date.now())).find((d) => d.id === deck)?.codeLanguage;
+  }, deck)).toBe("rust");
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await still(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await still(page);
+  await field(page, "front").click();
+  await top(page).getByRole("button", { name: "Code block" }).click();
+  await page.keyboard.type("let x = 1;");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  const [id] = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+  });
+  expect((await stored(page, id ?? ""))?.front).toBe("```rust\nlet x = 1;\n```");
+});
+
+test("the_toolbar_changes_a_blocks_language_from_the_keyboard", async ({ page }) => {
+  await newCard(page);
+  await field(page, "front").click();
+  await page.keyboard.press("ControlOrMeta+Shift+K");
+  await page.keyboard.type("x = 1");
+  const tools = top(page).getByRole("toolbar", { name: "Formatting" });
+  await tools.getByRole("button", { name: "Code language" }).click();
+  const menu = page.getByRole("menu", { name: "Code language" });
+  await expect(menu.getByRole("menuitemradio", { name: "Plain text" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitemradio", { name: "Python" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  // Back in the field, where it was.
+  await page.keyboard.type("0");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const [id] = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+  });
+  expect((await stored(page, id ?? ""))?.front).toBe("```python\nx = 10\n```");
+});
+
+test("add_card_from_the_sidebar_goes_to_the_open_deck", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "the sidebar is on wide screens");
+  await library(page);
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: Fake }).kataFake.createDeck("Rivers", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await openDeck(page);
+  await page.locator("[data-sidebar]").getByRole("button", { name: "Add card" }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("New card");
+  await expect(top(page).getByLabel("Deck")).toHaveValue(await page.evaluate(() => (window as unknown as { kataFake: { deckNamed(n: string): string } }).kataFake.deckNamed("Capitals")));
+});
+
+test("a_keystroke_in_a_big_card_shows_within_a_frame", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "timed on Chromium only");
+  // Review focus 5: a 2,000-line code block with 200 clozes, and 50 maths spans.
+  const maths = Array.from({ length: 50 }, (_, i) => `$x_{${String(i)}}^2$`).join(" ");
+  const code = Array.from({ length: 2000 }, (_, i) => (i % 10 === 0 ? `value_${String(i)} = {{c${String((i / 10) % 9 + 1)}::compute(${String(i)})}}` : `value_${String(i)} = value_${String(i - 1)} + ${String(i)}`));
+  const front = `Maths: ${maths}\n\n\`\`\`python\n${code.join("\n")}\n\`\`\``;
+  const { ids } = await library(page, [[front, "Back"]]);
+  await editCard(page, ids[0] ?? "");
+  await field(page, "front").click();
+  // Into the code, near its end.
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("End");
+  await page.evaluate(() => {
+    const content = document.querySelector("[data-page][data-top] [data-field=front] .cm-content");
+    const times: number[] = [];
+    let start = 0;
+    document.addEventListener("keydown", () => (start = performance.now()), { capture: true });
+    new MutationObserver(() => {
+      if (start > 0) {
+        // Layout as well as the change itself.
+        content?.getBoundingClientRect();
+        times.push(performance.now() - start);
+        start = 0;
+      }
+    }).observe(content ?? document.body, { subtree: true, childList: true, characterData: true });
+    (window as unknown as { keyTimes: number[] }).keyTimes = times;
+  });
+  for (const char of "  # a comment typed here") {
+    await page.keyboard.press(char === " " ? "Space" : char);
+  }
+  const times = await page.evaluate(() => (window as unknown as { keyTimes: number[] }).keyTimes);
+  expect(times.length).toBeGreaterThanOrEqual(20);
+  const sorted = [...times].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)] ?? Infinity;
+  console.log(`keystroke ms: median ${median.toFixed(2)}, slowest ${(sorted.at(-1) ?? 0).toFixed(2)}`);
+  expect(median).toBeLessThan(16.7);
+});
+
+test("a_big_card_opens_to_edit_within_100ms", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "timed on Chromium only");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const code = Array.from({ length: 2000 }, (_, i) => `value_${String(i)} = {{c${String((i % 9) + 1)}::${String(i)}}}`);
+  const { ids } = await library(page, [[`\`\`\`python\n${code.join("\n")}\n\`\`\``, "Back"]]);
+  const id = ids[0] ?? "";
+  await openDeck(page);
+  await top(page).locator(`[data-card="${id}"]`).click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  const took = await page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        const edit = [...document.querySelectorAll<HTMLButtonElement>("[data-page][data-top] button")].find((b) => b.textContent === "Edit");
+        const begun = performance.now();
+        const watch = new MutationObserver(() => {
+          const content = document.querySelector("[data-page][data-top] [data-field=front] .cm-line");
+          if (content) {
+            watch.disconnect();
+            content.getBoundingClientRect();
+            resolve(performance.now() - begun);
+          }
+        });
+        watch.observe(document.body, { subtree: true, childList: true });
+        edit?.click();
+      }),
+  );
+  console.log(`open to edit ms: ${took.toFixed(1)}`);
+  expect(took).toBeLessThan(100);
+});

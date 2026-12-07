@@ -21,6 +21,8 @@ export interface FieldHooks {
   enter?(view: EditorView): boolean;
   /** Text about to be pasted: whether it was taken. */
   paste?(view: EditorView, text: string): boolean;
+  /** Files pasted or dropped in (images); whether it took them. Text never comes this way. */
+  files?(view: EditorView, files: File[]): boolean;
 }
 
 export const fieldHooks = Facet.define<FieldHooks, FieldHooks>({ combine: (values) => values[0] ?? {} });
