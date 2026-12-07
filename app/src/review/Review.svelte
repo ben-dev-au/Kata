@@ -176,8 +176,18 @@
     void tick().then(focusAct);
   }
 
-  async function close() {
+  /** Asked to close while an answer isn't saved: say so, and offer to try again. */
+  let unsaved = $state(false);
+
+  /** Close, unless an answer isn't saved: then ask first, unless `anyway`. */
+  async function close(anyway = false) {
     if (closing) {
+      return;
+    }
+    if (session.saving === "failed" && !anyway) {
+      unsaved = true;
+      await tick();
+      layer.querySelector<HTMLElement>("[data-unsaved] button")?.focus({ preventScroll: true });
       return;
     }
     closing = true;
@@ -192,6 +202,15 @@
       await shrinkInto(layer, content, from?.isConnected ? from.getBoundingClientRect() : null);
     }
     review.closed();
+  }
+
+  /** Try the unsaved answers again; close once they are written. */
+  async function saveThenClose() {
+    session.retry();
+    await session.settled();
+    if (session.saving !== "failed") {
+      await close();
+    }
   }
 
   function typing(target: EventTarget | null): boolean {
@@ -249,7 +268,7 @@
   <Peeks decks={library.decks.filter((d) => scope.kind === "all" || d.id !== scope.deck)} />
   <div class="content" bind:this={content}>
     <header class="top">
-      <button class="round" data-review-close aria-label="Close" bind:this={closer} onclick={close}><Icon name="close" /></button>
+      <button class="round" data-review-close aria-label="Close" bind:this={closer} onclick={() => void close()}><Icon name="close" /></button>
       <div class="title">
         <p class="what" data-review-what dir="auto">{what}</p>
         <h1 id="review-title">{review.title}</h1>
@@ -318,7 +337,13 @@
     </div>
 
     <div class="acts">
-      {#if session.saving === "failed"}
+      {#if unsaved && session.saving === "failed"}
+        <p class="saving" role="alert" data-unsaved>
+          Your last answer isn't saved, so closing now loses it.
+          <button class="link" onclick={saveThenClose}>Try again</button>
+          <button class="link" onclick={() => void close(true)}>Close anyway</button>
+        </p>
+      {:else if session.saving === "failed"}
         <p class="saving" role="status" data-saving-failed>
           Your last answer isn't saved yet. <button class="link" onclick={() => session.retry()}>Try again</button>
         </p>
@@ -339,7 +364,7 @@
       {:else if opened === "open" && current && flips}
         <FlipActs {revealed} buttons={study.buttons} {lit} {hint} onshow={show} ongrade={grade} />
       {:else if opened === "open" && session.done}
-        <button class="btn primary full" onclick={close}>Back to {scope.kind === "all" ? "Today" : "the deck"}</button>
+        <button class="btn primary full" onclick={() => void close()}>Back to {scope.kind === "all" ? "Today" : "the deck"}</button>
       {/if}
     </div>
   </div>

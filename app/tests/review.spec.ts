@@ -412,3 +412,42 @@ test("a_deck_of_new_cards_can_be_reviewed", async ({ page }) => {
   await expect(card(page)).toBeVisible();
   expect(await left(page)).toBe(20);
 });
+
+test("closing_with_unsaved_answers_asks_first", async ({ page }) => {
+  const first = await review(page);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failWrites(fail: boolean): void } }).kataFake.failWrites(true);
+  });
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await expect(layer(page).locator("[data-saving-failed]")).toBeVisible();
+  // Escape doesn't throw the answer away: it asks.
+  await page.keyboard.press("Escape");
+  const ask = layer(page).locator("[data-unsaved]");
+  await expect(ask).toBeVisible();
+  await expect(ask).toContainText("isn't saved");
+  await expect(layer(page)).toBeVisible();
+  // Try again saves it, then closes.
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failWrites(fail: boolean): void } }).kataFake.failWrites(false);
+  });
+  await ask.getByRole("button", { name: "Try again" }).click();
+  await expect(layer(page)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { kataFake: { answers(): unknown[] } }).kataFake.answers().length)).toBe(1);
+});
+
+test("close_anyway_leaves_the_unsaved_answer", async ({ page }) => {
+  const first = await review(page);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failWrites(fail: boolean): void } }).kataFake.failWrites(true);
+  });
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  // The Close button asks too.
+  await layer(page).locator("[data-review-close]").click();
+  await layer(page).locator("[data-unsaved]").getByRole("button", { name: "Close anyway" }).click();
+  await expect(layer(page)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { kataFake: { answers(): unknown[] } }).kataFake.answers().length)).toBe(0);
+});

@@ -342,6 +342,7 @@ export class FakeCore implements CoreApi {
   readonly #cardsById = new Map<string, FakeCard>();
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
+  #writesFail = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
   /** Each prompt's live reviews, oldest first, by `card/key`. */
@@ -567,6 +568,9 @@ export class FakeCore implements CoreApi {
 
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
     return this.#answer(() => {
+      if (this.#writesFail) {
+        throw new CoreError({ kind: "failed", message: "database is locked" });
+      }
       const { card, key, schedule } = this.#asked(prompt);
       const now = Date.now();
       const at = schedule.last === null ? now : Math.max(now, schedule.last + 1);
@@ -674,6 +678,11 @@ export class FakeCore implements CoreApi {
     if (card) {
       card.back = back;
     }
+  }
+
+  /** For tests: make answers fail to save (as a locked library would), or save again. */
+  failWrites(fail: boolean): void {
+    this.#writesFail = fail;
   }
 
   /** For tests: delete a card, as another device would. */
