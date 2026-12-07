@@ -211,3 +211,18 @@ test("an_image_pasted_into_a_cell_goes_in_it", async ({ page }) => {
   });
   await expect(top(page).locator("[data-many-note]")).toContainText("SVG images can't go in cards yet");
 });
+
+test("one_copied_row_is_offered_as_a_row", async ({ page }) => {
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  await pasteText(page, "Canberra\tAustralia\n");
+  const offer = top(page).locator("[data-paste-offer]");
+  await expect(offer).toContainText("1 row from a spreadsheet.");
+  await offer.getByRole("button", { name: "Add as 1 row" }).click();
+  await expect(cell(page, 0, "front")).toHaveText("Canberra");
+  await expect(cell(page, 0, "back")).toHaveText("Australia");
+  // A line with no tab is just text.
+  await cell(page, 1, "front").click();
+  await pasteText(page, "Lima\n");
+  await expect(offer).toHaveCount(0);
+});

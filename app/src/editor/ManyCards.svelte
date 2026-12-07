@@ -75,13 +75,18 @@
     },
     paste: (_view, text) => {
       const rows = parseRows(text);
-      if (!field || rows.length < 2 || !rows.some((cells) => cells.length > 1)) {
+      // A row is cells a tab apart: one copied row counts, a plain line doesn't.
+      if (!field || rows.length === 0 || !rows.some((cells) => cells.length > 1)) {
         return false;
       }
       offer = { rows, text, field };
       return true;
     },
   };
+
+  function rowsCount(count: number): string {
+    return `${String(count)} ${count === 1 ? "row" : "rows"}`;
+  }
 
   function pasteRows() {
     if (!offer) {
@@ -91,7 +96,7 @@
     many.paste(offer.rows);
     offer = null;
     at = null;
-    note = `${String(count)} rows added. Check them, then add the cards.`;
+    note = `${rowsCount(count)} added. Check ${count === 1 ? "it, then add the card" : "them, then add the cards"}.`;
   }
 
   function pasteIntoCell() {
@@ -148,8 +153,8 @@
 
   {#if offer}
     <div class="offer" role="group" aria-label="Rows from a spreadsheet" data-paste-offer>
-      <p>{offer.rows.length} rows from a spreadsheet.</p>
-      <button onclick={pasteRows}>Add as {offer.rows.length} rows</button>
+      <p>{rowsCount(offer.rows.length)} from a spreadsheet.</p>
+      <button onclick={pasteRows}>Add as {rowsCount(offer.rows.length)}</button>
       <button onclick={pasteIntoCell}>Paste into this cell</button>
     </div>
   {/if}
