@@ -15,6 +15,7 @@
   const { options, answer, onreveal, oncontinue }: Props = $props();
   let picked = $state<number | null>(null);
   let next: HTMLButtonElement | undefined = $state();
+  let list: HTMLDivElement | undefined = $state();
 
   function pick(at: number) {
     if (picked !== null || at < 0 || at >= options.length) {
@@ -35,6 +36,10 @@
     if (event.repeat || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
+    // Made inert (review is closing): the keys pick nothing, as clicks don't.
+    if (list?.closest("[inert]")) {
+      return;
+    }
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest("[role=menu], input, textarea")) {
       return;
@@ -51,7 +56,7 @@
 
 <svelte:window {onkeydown} />
 
-<div class="options">
+<div class="options" bind:this={list}>
   {#each options as option, i (i)}
     {@const right = picked !== null && option === answer}
     {@const wrong = picked === i && option !== answer}

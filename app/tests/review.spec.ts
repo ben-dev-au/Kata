@@ -620,3 +620,22 @@ test("closing_while_saving_says_so_and_can_close_anyway", async ({ page }) => {
   await note.getByRole("button", { name: "Close anyway" }).click();
   await expect(layer(page)).toHaveCount(0);
 });
+
+test("close_anyway_works_from_the_keyboard", async ({ page }) => {
+  const first = await review(page);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(600_000);
+  });
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await page.keyboard.press("Escape");
+  const anyway = layer(page).locator("[data-closing]").getByRole("button", { name: "Close anyway" });
+  await expect(anyway).toBeVisible();
+  for (let i = 0; i < 12 && !(await anyway.evaluate((el) => el === document.activeElement)); i += 1) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(anyway).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(layer(page)).toHaveCount(0);
+});

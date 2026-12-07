@@ -237,12 +237,8 @@
       void close();
       return;
     }
-    // Nothing is answered, undone or skipped while closing waits for a save:
-    // marked as handled, so the answer controls ignore it too. Tab still moves.
+    // Nothing is answered, undone or skipped while closing waits for a save.
     if (waiting) {
-      if (event.key !== "Tab") {
-        event.preventDefault();
-      }
       return;
     }
     if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
