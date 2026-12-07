@@ -1,5 +1,8 @@
 [
   { "answer": "Paris", "given": "Paris", "count": true, "ignore": true },
+  { "answer": "I ❤ Paris", "given": "I ❤️ Paris", "count": true, "ignore": true },
+  { "answer": "❤️", "given": "❤", "count": true, "ignore": true },
+  { "answer": "❤", "given": "❤︎", "count": true, "ignore": true },
   { "answer": "Paris", "given": "  pARIS  ", "count": true, "ignore": true },
   { "answer": "Paris", "given": "Paris.", "count": true, "ignore": true },
   { "answer": "Paris.", "given": "paris", "count": true, "ignore": true },

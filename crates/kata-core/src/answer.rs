@@ -103,6 +103,8 @@ fn normalised(text: &str, accents: Accents) -> String {
             '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' => out.push('\''),
             '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => out.push('"'),
             '\u{2026}' => out.push_str("..."),
+            // An emoji's text or picture form is the same answer.
+            '\u{FE0E}' | '\u{FE0F}' => {}
             c => out.extend(c.to_lowercase()),
         }
     }

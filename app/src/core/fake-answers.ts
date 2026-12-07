@@ -86,6 +86,8 @@ function normalised(text: string, accents: Accents): string {
       out += '"';
     } else if (c === "…") {
       out += "...";
+    } else if (c === "\uFE0E" || c === "\uFE0F") {
+      // An emoji's text or picture form is the same answer.
     } else {
       out += c.toLowerCase();
     }
