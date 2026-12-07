@@ -50,6 +50,16 @@ fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
         "cat >/dev/null; echo \"error: 'rustfmt' is not installed for the toolchain 'stable'.\" >&2; exit 1",
     );
     assert_eq!(rustfmt::run(&proxy, "fn main() {}", 60, LIMIT), Rustfmt::Missing);
+    // A crash on the code is not rustfmt missing: its message is kept.
+    let crash = program(
+        dir.path(),
+        "crash",
+        "cat >/dev/null; echo \"thread 'main' panicked at src/x.rs:1:1\" >&2; exit 101",
+    );
+    assert_eq!(
+        rustfmt::run(&crash, "fn main() {}", 60, LIMIT),
+        Rustfmt::Unreadable { line: None, message: "thread 'main' panicked at src/x.rs:1:1\n".into() }
+    );
     // A fault in the code names where it is.
     let picky = program(
         dir.path(),

@@ -93,10 +93,9 @@ pub fn run(program: &Path, code: &str, width: u16, limit: Duration) -> Rustfmt {
     let err = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
     match String::from_utf8(out) {
         Ok(code) if status.success() => Rustfmt::Formatted { code },
-        // A fault in the code always names where in it; a failure that names
-        // nowhere, with nothing written, is rustfmt itself not running (as
-        // rustup's stand-in does when the component isn't installed).
-        Ok(code) if code.is_empty() && !err.contains("<stdin>") => Rustfmt::Missing,
+        // rustup's stand-in, when the rustfmt component isn't installed. Any
+        // other failure (a fault in the code, a crash) keeps its message.
+        Ok(code) if code.is_empty() && err.contains("is not installed") => Rustfmt::Missing,
         _ => Rustfmt::Unreadable { line: line_in(&err), message: err },
     }
 }
