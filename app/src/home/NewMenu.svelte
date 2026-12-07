@@ -17,6 +17,7 @@
   let open = $state(false);
   let button: HTMLButtonElement;
   let menu: HTMLDivElement | undefined = $state();
+  let wrapper: HTMLDivElement;
   const id = $props.id();
 
   async function show() {
@@ -50,14 +51,15 @@
     }
   }
 
+  /** Close once focus leaves both the menu and its button. */
   function onfocusout(event: FocusEvent) {
-    if (!menu?.contains(event.relatedTarget as Node | null) && event.relatedTarget !== button) {
+    if (open && !wrapper.contains(event.relatedTarget as Node | null)) {
       hide(false);
     }
   }
 </script>
 
-<div class="new">
+<div class="new" bind:this={wrapper} {onfocusout}>
   <button
     bind:this={button}
     class="open"
@@ -70,7 +72,7 @@
     <Icon name="plus" /><span class="word">New</span>
   </button>
   {#if open}
-    <div class="menu" id="{id}-menu" role="menu" tabindex="-1" bind:this={menu} {onkeydown} {onfocusout}>
+    <div class="menu" id="{id}-menu" role="menu" tabindex="-1" bind:this={menu} {onkeydown}>
       <button role="menuitem" onclick={() => choose("deck")}>New deck</button>
       <button role="menuitem" onclick={() => choose("collection")}>New collection</button>
     </div>

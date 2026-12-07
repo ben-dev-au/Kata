@@ -219,3 +219,15 @@ test("a_create_saved_but_not_yet_shown_is_never_made_twice", async ({ page }) =>
   });
   await expect(deck(page, "Saved once")).toHaveCount(1);
 });
+
+test("the_new_menu_closes_when_focus_leaves_it_and_its_button", async ({ page }) => {
+  await page.goto("/");
+  await home(page).getByRole("button", { name: "New", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "New deck" })).toBeFocused();
+  // Back to the button keeps it open; on past the button closes it.
+  await page.keyboard.press("Shift+Tab");
+  await expect(home(page).getByRole("button", { name: "New", exact: true })).toBeFocused();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("menu")).toBeHidden();
+});
