@@ -13,6 +13,7 @@ import { fieldHooks, type FieldHooks } from "./hooks";
 import { fieldKeys } from "./keys";
 import { livePreview, setLive } from "./live-preview";
 import { mathExtension } from "./maths";
+import { codeInput, roomForToolRow } from "./phone-input";
 import { tokenColours } from "./tokens";
 
 export interface FieldOptions {
@@ -72,7 +73,7 @@ export function createField(options: FieldOptions): FieldHandle {
   const hooks = new Compartment();
   const attributes = new Compartment();
   const contentAttributes = (tabindex: "0" | "-1") =>
-    EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": options.single ? "false" : "true", tabindex, autocapitalize: "sentences", spellcheck: "true" });
+    EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": options.single ? "false" : "true", tabindex });
 
   // Leaving to the outline takes the field out of the tab order until focus moves on.
   parent.classList.add("kata-editor-field");
@@ -123,6 +124,8 @@ export function createField(options: FieldOptions): FieldHandle {
         editable.of(EditorView.editable.of(true)),
         hooks.of(fieldHooks.of(options.hooks ?? {})),
         attributes.of(contentAttributes("0")),
+        codeInput,
+        roomForToolRow,
         sizeField,
         limit,
         history(),
@@ -174,6 +177,9 @@ export function createField(options: FieldOptions): FieldHandle {
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             options.onChange(update.state.doc.toString());
+          }
+          if (update.docChanged || update.selectionSet || update.focusChanged) {
+            update.state.facet(fieldHooks).cursor?.(update.view);
           }
         }),
         theme,

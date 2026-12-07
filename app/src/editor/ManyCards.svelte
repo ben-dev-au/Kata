@@ -12,6 +12,7 @@
   import { inputOf, kindOf } from "./draft";
   import type { FieldHandle } from "./field";
   import CellEditor from "./CellEditor.svelte";
+  import ToolRow from "./ToolRow.svelte";
   import type { FieldHooks } from "./hooks";
   import { ManyRows, type CellKey } from "./many.svelte";
   import { parseRows } from "./rows";
@@ -24,6 +25,9 @@
   let deck = $state((() => startDeck)());
   let at = $state<{ row: number; key: CellKey } | null>(null);
   let field: FieldHandle | null = null;
+  // The cell in use, for the phone's tool row; `moved` counts its cursor's moves.
+  let place = $state.raw<FieldHandle["view"] | null>(null);
+  let moved = $state(0);
   let offer = $state.raw<{ rows: string[][]; text: string; field: FieldHandle } | null>(null);
   let note = $state("");
   let adding = $state(false);
@@ -54,6 +58,10 @@
 
   const hooks: FieldHooks = {
     enter: () => down(),
+    cursor: (view) => {
+      place = view.hasFocus ? view : place === view ? null : place;
+      moved += 1;
+    },
     save: () => {
       void add();
       return true;
@@ -176,6 +184,7 @@
       </div>
     {/each}
   </div>
+  <ToolRow view={at ? place : null} {moved} onnext={() => void down()} table />
 </div>
 
 <style>

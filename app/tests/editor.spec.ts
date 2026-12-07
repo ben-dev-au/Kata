@@ -459,7 +459,8 @@ test("typed_spaces_stay_plain_spaces_under_the_apps_content_policy", async ({ pa
 /** Click into `text` in field `name`, then press the toolbar's Format. */
 async function formatAt(page: Page, name: string, text: string): Promise<void> {
   await field(page, name).locator(".cm-line", { hasText: text }).first().click();
-  await top(page).locator("[data-tool=format]").click();
+  // The toolbar's Format, or on a phone the tool row's.
+  await top(page).locator("[data-tool=format]").filter({ visible: true }).click();
 }
 
 test("python_go_and_javascript_format_on_the_device", async ({ page }) => {

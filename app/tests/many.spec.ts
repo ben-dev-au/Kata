@@ -34,6 +34,8 @@ async function manyCards(page: Page): Promise<void> {
   await still(page);
   await top(page).getByRole("button", { name: "Add card", exact: true }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("New card");
+  // The page slides in: a click while it moves can land beside its target.
+  await still(page);
   await top(page).getByRole("button", { name: "Many cards" }).click();
   await expect(cell(page, 0, "front")).toBeVisible();
   await still(page);

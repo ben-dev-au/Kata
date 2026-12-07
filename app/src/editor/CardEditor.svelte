@@ -26,6 +26,7 @@
   import SaveStatus from "./SaveStatus.svelte";
   import { CardSaver } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
+  import ToolRow from "./ToolRow.svelte";
 
   interface Props {
     /** The deck a new card goes in. */
@@ -56,6 +57,10 @@
   let more = $state(first.card ? first.card.extra !== "" : false);
   let menu = $state.raw<{ anchor: HTMLElement; field: FieldHandle; from: number; info: string } | null>(null);
   let active: FieldHandle | null = null;
+  // The field in use, for the phone's tool row; `moved` counts its cursor's moves.
+  let place = $state.raw<FieldHandle["view"] | null>(null);
+  let moved = $state(0);
+  let root: HTMLDivElement;
   let fileInput: HTMLInputElement;
 
   const labels = $derived(kindOf(draft.kind));
@@ -79,7 +84,18 @@
       return true;
     },
     format: (view, from) => void format(view, from),
+    cursor: (view) => {
+      place = view.hasFocus ? view : place === view ? null : place;
+      moved += 1;
+    },
   };
+
+  /** Next on the phone's tool row: the next field down. */
+  function nextField() {
+    const fields = [...root.querySelectorAll<HTMLElement>(".cm-content")];
+    const at = fields.findIndex((content) => content.contains(document.activeElement));
+    fields[at + 1]?.focus();
+  }
 
   const question = new Question();
   const tools: Tools = {
@@ -241,7 +257,7 @@
   });
 </script>
 
-<div class="editor" data-editor>
+<div class="editor" data-editor bind:this={root}>
   <div class="choose">
     <ChooseCard kind={draft.kind} {deck} onkind={setKind} ondeck={setDeck} />
     <button class="preview-toggle" aria-pressed={previewing} onclick={togglePreview}>Preview</button>
@@ -257,7 +273,9 @@
   {#if previewing}
     <div class="card"><Preview card={inputOf(draft)} /></div>
   {:else}
-    <Toolbar target={() => active} onimage={() => fileInput.click()} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
+    <div class="top-tools">
+      <Toolbar target={() => active} onimage={() => fileInput.click()} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
+    </div>
     <div class="card" data-kind={draft.kind}>
       {#key `${String(drawn)}/${draft.kind}`}
         <FieldEditor
@@ -324,6 +342,14 @@
   {#if stray}
     <p class="note" data-stray-clozes>Clozes only work on Cloze cards. <button class="link" onclick={() => setKind("cloze")}>Make this a Cloze card</button></p>
   {/if}
+  <ToolRow
+    view={previewing ? null : (place ?? menu?.field.view ?? null)}
+    {moved}
+    onimage={() => fileInput.click()}
+    onlanguage={languageFromToolbar}
+    onformat={formatFromToolbar}
+    onnext={nextField}
+  />
   <input class="files" type="file" accept={IMAGE_TYPES} multiple tabindex="-1" aria-hidden="true" bind:this={fileInput} onchange={picked} />
   {#if menu}
     <LanguageMenu anchor={menu.anchor} info={menu.info} onchoose={(id) => closeMenu(id)} onclose={() => closeMenu()} />
@@ -376,6 +402,11 @@
     font-size: 0.75rem;
     font-weight: 500;
     opacity: 0.7;
+  }
+
+  /* On a phone the tool row above the keyboard takes the toolbar's place. */
+  :global(.app:not(.wide)) .top-tools {
+    display: none;
   }
 
   :global(.app:not(.wide)) kbd {
