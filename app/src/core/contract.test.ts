@@ -471,17 +471,20 @@ describe.each(studyCores)("%s study", (_, over) => {
   });
 
   test("a new card begun counts against the cards left today", async () => {
-    const core = over(new FakeCore({ specs: STUDY }));
+    // More new cards than may be begun in a day.
+    const core = over(new FakeCore({ specs: [{ name: "Many", collection: null, cards: 40, due: 2, mastered: 2, reviewedToday: 0 }] }));
     const before = (await core.decks(today()))[0];
     const page = await core.study(flip(), null, 50);
     const fresh = page.prompts.find((p) => p.state === "new");
     if (!before || !fresh) throw new Error("no new card");
     expect(before.newLeft).toBe(20);
-    expect(before.newCards).toBe(before.unreviewed);
+    // New cards are counted up to the daily limit.
+    expect(before.unreviewed).toBeGreaterThan(20);
+    expect(before.newCards).toBe(20);
     await core.review(fresh.view.prompt, "good", "flip", 3_000);
     const after = (await core.decks(today()))[0];
     expect(after?.newLeft).toBe(19);
-    expect(after?.newCards).toBe(before.newCards - 1);
+    expect(after?.newCards).toBe(20);
   });
 
   test.each(["flip", "cram"] as const)("a %s session never asks a card answered since it began", async (mode) => {

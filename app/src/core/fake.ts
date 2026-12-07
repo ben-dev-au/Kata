@@ -753,7 +753,11 @@ export class FakeCore implements CoreApi {
       learning: count((c) => progressOf(c) === "learning"),
       unreviewed: count((c) => progressOf(c) === "new"),
       reviewedToday,
-      newCards: count((c) => [...c.prompts.values()].some((s) => s.due === null)),
+      // Counted up to the daily limit, as the core does.
+      newCards: Math.min(
+        NEW_PER_DAY,
+        count((c) => [...c.prompts.values()].some((s) => s.due === null)),
+      ),
       newLeft: Math.max(0, NEW_PER_DAY - this.#begunSince(dayStart)),
     };
   }

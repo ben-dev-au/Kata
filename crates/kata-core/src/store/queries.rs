@@ -66,7 +66,8 @@ pub struct DeckSummary {
     pub unreviewed: u32,
     /// Reviews of the deck's cards since the day began, less any undone.
     pub reviewed_today: u32,
-    /// Cards with a prompt never reviewed that Review due could ask.
+    /// Cards with a prompt never reviewed that Review due could ask, counted
+    /// up to the daily limit (`NEW_PER_DAY`): Review due never takes more.
     pub new_cards: u32,
     /// New cards Review due may still begin today, across the library
     /// (the same for every deck): `NEW_PER_DAY` less those begun today.
@@ -267,7 +268,8 @@ impl Library {
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
-               (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
+               (SELECT COUNT(*) FROM (SELECT DISTINCT p.card FROM prompts p INDEXED BY prompts_to_study_by_deck
+                  WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL LIMIT ?3)),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
                COALESCE(t.reviews, 0)
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
@@ -279,7 +281,7 @@ impl Library {
         let new_left =
             super::NEW_PER_DAY.saturating_sub(super::study::new_cards_begun(&self.conn, day_start_ms)?);
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![now, day_start_ms], |r| {
+        let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,

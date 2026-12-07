@@ -26,7 +26,7 @@ export interface DeckSummary {
   unreviewed: number;
   /** Reviews since the day began. */
   reviewedToday: number;
-  /** Cards with a prompt never reviewed, that Review due could ask. */
+  /** Cards with a prompt never reviewed, that Review due could ask, counted up to the daily limit. */
   newCards: number;
   /** New cards Review due may still begin today, across the library (the same for every deck). */
   newLeft: number;
