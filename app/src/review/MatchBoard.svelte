@@ -4,7 +4,7 @@
      and both prompts will count Again. Tab between tiles; Space or Enter
      picks. -->
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import CardHtml from "../card/CardHtml.svelte";
   import type { StudyPrompt } from "../core/api";
   import { hash, seeded } from "../home/seeded";
@@ -36,6 +36,11 @@
   let answer = $state<number | null>(null);
   const doneQuestions = $state(pairs.map(() => false));
   const doneAnswers = $state(pairs.map(() => false));
+  /** What the last pick did, for everyone: motion is never the only sign. */
+  let said = $state("");
+  /** The tiles of the last wrong pair, marked until the next pick. */
+  let wrongQuestion = $state<number | null>(null);
+  let wrongAnswer = $state<number | null>(null);
   /** Prompts that were part of a wrong pair. */
   const missed = pairs.map(() => false);
   const questionTiles: HTMLButtonElement[] = [];
@@ -69,11 +74,15 @@
     if (answerOf(q) !== answerOf(owner)) {
       missed[q] = true;
       missed[owner] = true;
+      wrongQuestion = q;
+      wrongAnswer = a;
+      said = "Not a pair. Both come back later.";
       shake([questionTiles[q], answerTiles[a]]);
       return;
     }
     doneQuestions[q] = true;
     doneAnswers[a] = true;
+    said = `A pair. ${String(doneQuestions.filter((done) => !done).length)} left on this board.`;
     onmatch(prompt, !missed[q]);
     if (doneQuestions.every(Boolean)) {
       ondone();
@@ -87,12 +96,21 @@
     }
   }
 
+  // Each board starts with its first prompt ready for the keyboard.
+  onMount(() => {
+    questionTiles[0]?.focus({ preventScroll: true });
+  });
+
   function pickQuestion(i: number) {
+    wrongQuestion = null;
+    wrongAnswer = null;
     question = question === i ? null : i;
     void settle();
   }
 
   function pickAnswer(i: number) {
+    wrongQuestion = null;
+    wrongAnswer = null;
     answer = answer === i ? null : i;
     void settle();
   }
@@ -105,6 +123,7 @@
         class="tile"
         data-tile="question"
         data-matched={doneQuestions[i] ? "" : undefined}
+        data-wrong={wrongQuestion === i ? "" : undefined}
         aria-pressed={question === i}
         disabled={doneQuestions[i]}
         bind:this={questionTiles[i]}
@@ -120,6 +139,7 @@
         class="tile"
         data-tile="answer"
         data-matched={doneAnswers[i] ? "" : undefined}
+        data-wrong={wrongAnswer === i ? "" : undefined}
         aria-pressed={answer === i}
         disabled={doneAnswers[i]}
         bind:this={answerTiles[i]}
@@ -128,6 +148,7 @@
       >
     {/each}
   </div>
+  <p class="status" role="status" data-match-status>{said}</p>
 </div>
 
 <style>
@@ -179,6 +200,18 @@
 
   .tile[aria-pressed="true"] {
     box-shadow: inset 0 0 0 2px var(--ink);
+  }
+
+  .tile[data-wrong] {
+    box-shadow: inset 0 0 0 2px var(--danger);
+  }
+
+  .status {
+    grid-column: 1 / -1;
+    min-height: 1.4em;
+    margin: 0.25rem 0 0;
+    color: var(--muted);
+    font-size: 0.875rem;
   }
 
   .tile[data-matched] {

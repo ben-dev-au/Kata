@@ -366,3 +366,38 @@ test("a_typed_card_edited_to_a_long_answer_shows_it", async ({ page }) => {
   await layer(page).locator("[data-continue]").click();
   await expect.poll(async () => (await answers(page)).map((a) => a.grade)).toEqual(["again"]);
 });
+
+test("match_says_what_happened_without_motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "match");
+  const status = layer(page).locator("[data-match-status]");
+  await expect(status).toHaveAttribute("role", "status");
+  const [a, b] = await questions(page);
+  await tile(page, "question", a ?? "").click();
+  await tile(page, "answer", ANSWERS.get(b ?? "") ?? "").click();
+  await expect(status).toHaveText("Not a pair. Both come back later.");
+  // The wrong tiles show it without moving.
+  await expect(layer(page).locator("[data-tile][data-wrong]")).toHaveCount(2);
+  await tile(page, "question", a ?? "").click();
+  await expect(layer(page).locator("[data-tile][data-wrong]")).toHaveCount(0);
+  await tile(page, "answer", ANSWERS.get(a ?? "") ?? "").click();
+  const total = (await questions(page)).length + 1;
+  await expect(status).toHaveText(`A pair. ${String(total - 1)} left on this board.`);
+});
+
+test("each_new_board_takes_focus", async ({ page }) => {
+  const many: [string, string][] = Array.from({ length: 9 }, (_, i) => [`Question ${String(i + 1)}`, `answer ${String(i + 1)}`]);
+  const deck = await decks(page, { Many: many });
+  await practise(page, deck, "match");
+  const known = new Map(many);
+  const focusedTile = () => page.evaluate(() => document.activeElement?.getAttribute("data-tile") ?? "");
+  await expect.poll(focusedTile).toBe("question");
+  for (const question of await questions(page)) {
+    await tile(page, "question", question).click();
+    await tile(page, "answer", known.get(question) ?? "").click();
+  }
+  // The next board's first prompt, ready for the keyboard.
+  await expect.poll(() => questions(page)).not.toEqual([]);
+  await expect.poll(focusedTile).toBe("question");
+});
