@@ -91,6 +91,19 @@ test("next_moves_down_the_table", async ({ page }) => {
   await expect(cell(1, "front").locator("[data-value]")).toHaveText("Capital of Chile?\nin South America");
 });
 
+test("next_goes_from_front_to_back_to_extra", async ({ page }) => {
+  await newCard(page);
+  const field = (name: string) => top(page).locator(`[data-field=${name}] .cm-editor`);
+  await field("front").locator(".cm-content").click();
+  await row(page).getByRole("button", { name: "Next" }).click();
+  await expect(field("back")).toHaveClass(/cm-focused/);
+  // Extra is under More, closed: Next opens it.
+  await row(page).getByRole("button", { name: "Next" }).click();
+  await expect(field("extra")).toHaveClass(/cm-focused/);
+  await page.keyboard.type("Seen with the answer");
+  await expect(field("extra")).toContainText("Seen with the answer");
+});
+
 test("the_cursor_stays_above_the_tool_row", async ({ page }) => {
   // A keyboard 340 px tall: the visible viewport is that much shorter than the layout.
   await page.addInitScript(() => {

@@ -90,11 +90,16 @@
     },
   };
 
-  /** Next on the phone's tool row: the next field down. */
-  function nextField() {
+  /** Next on the phone's tool row: the next field down, opening More if it's there. */
+  async function nextField() {
     const fields = [...root.querySelectorAll<HTMLElement>(".cm-content")];
     const at = fields.findIndex((content) => content.contains(document.activeElement));
-    fields[at + 1]?.focus();
+    const next = fields[at + 1];
+    if (next?.closest("details:not([open])")) {
+      more = true;
+      await tick();
+    }
+    next?.focus();
   }
 
   const question = new Question();
