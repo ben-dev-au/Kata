@@ -1,0 +1,25 @@
+/* Code's ten colours (kata-render's TokenClass), the same in a card and
+   in the editor, so code reads alike in both. */
+:is(.card-html, .kata-editor-field) .tok-keyword,
+:is(.card-html, .kata-editor-field) .tok-tag {
+  color: var(--code-keyword);
+}
+
+:is(.card-html, .kata-editor-field) .tok-string {
+  color: var(--code-string);
+}
+
+:is(.card-html, .kata-editor-field) .tok-function,
+:is(.card-html, .kata-editor-field) .tok-property {
+  color: var(--code-function);
+}
+
+:is(.card-html, .kata-editor-field) .tok-type,
+:is(.card-html, .kata-editor-field) .tok-number {
+  color: var(--code-type);
+}
+
+:is(.card-html, .kata-editor-field) .tok-comment,
+:is(.card-html, .kata-editor-field) .tok-punctuation {
+  color: var(--muted);
+}

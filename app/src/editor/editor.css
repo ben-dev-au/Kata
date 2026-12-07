@@ -1,0 +1,171 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* How a field's text looks as it's written, as the prototype draws it:
+   prose in the text font, code blocks as panels in the code font, the
+   Markdown marks quiet, clozes highlighted. CodeMirror's own rules arrive
+   later in the cascade (adopt-styles.ts), so each rule here starts one
+   class deeper than CodeMirror's to win. Code's colours are shared with
+   cards (styles/code-tokens.css). */
+
+.kata-editor-field .cm-editor .cm-scroller {
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.kata-editor-field .cm-editor .cm-selectionBackground,
+.kata-editor-field .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: var(--select);
+}
+
+.kata-editor-field .kata-editor-heading-text {
+  font-weight: 700;
+}
+
+.kata-editor-field .kata-editor-strong {
+  font-weight: 650;
+}
+
+.kata-editor-field .kata-editor-em {
+  font-style: italic;
+}
+
+.kata-editor-field .kata-editor-strike {
+  text-decoration: line-through;
+}
+
+.kata-editor-field :is(.kata-editor-url, .kata-editor-link) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.kata-editor-field :is(.kata-editor-mark, .kata-editor-list-mark, .kata-editor-bullet) {
+  color: var(--muted);
+}
+
+.kata-editor-field .kata-editor-bullet {
+  display: inline-block;
+  width: 0.7em;
+}
+
+.kata-editor-field .kata-editor-inline-code {
+  padding: 1px 2px;
+  border-radius: 4px;
+  background: var(--code);
+  box-shadow: inset 0 0 0 1px var(--code-edge);
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+}
+
+/* A code block: one panel, its lines in the code font. */
+.kata-editor-field .cm-editor .cm-line.kata-editor-code {
+  padding: 0 12px;
+  background: var(--code);
+  box-shadow:
+    inset 1px 0 0 var(--code-edge),
+    inset -1px 0 0 var(--code-edge),
+    0 1px 0 var(--code);
+  font-family: var(--font-mono);
+  font-size: 0.84375rem;
+  font-variant-ligatures: none;
+  line-height: 1.65;
+  tab-size: 4;
+}
+
+.kata-editor-field .cm-editor .cm-line.kata-editor-code-top {
+  position: relative;
+  min-height: 2.125rem;
+  padding-top: 6px;
+  border-radius: 8px 8px 0 0;
+  box-shadow:
+    inset 1px 0 0 var(--code-edge),
+    inset -1px 0 0 var(--code-edge),
+    inset 0 1px 0 var(--code-edge),
+    0 1px 0 var(--code);
+}
+
+.kata-editor-field .cm-editor .cm-line.kata-editor-code-end {
+  padding-bottom: 6px;
+  border-radius: 0 0 8px 8px;
+  box-shadow:
+    inset 1px 0 0 var(--code-edge),
+    inset -1px 0 0 var(--code-edge),
+    inset 0 -1px 0 var(--code-edge);
+}
+
+.kata-editor-field .cm-editor .cm-line.kata-editor-code-top.kata-editor-code-end {
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--code-edge);
+}
+
+.kata-editor-field .kata-editor-fence {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+/* The block's language and Format, at its top right. */
+.kata-editor-field .kata-editor-codebar {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+  font-family: var(--font-sans);
+  line-height: 1;
+}
+
+.kata-editor-field :is(.kata-editor-language, .kata-editor-format) {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.kata-editor-field .kata-editor-language {
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--code-edge);
+  color: var(--muted);
+}
+
+.kata-editor-field .kata-editor-format {
+  background: var(--action);
+  color: var(--action-ink);
+  font-weight: 600;
+}
+
+.kata-editor-field .kata-editor-cloze {
+  border-radius: 2px;
+  background: var(--highlight);
+  box-shadow: 0 1px 0 var(--highlight-edge);
+  color: var(--highlight-ink);
+}
+
+.kata-editor-field .kata-editor-cloze-mark {
+  color: var(--highlight-edge);
+}
+
+.kata-editor-field .kata-editor-cloze-number {
+  margin-left: 2px;
+  color: var(--muted);
+  font: 600 0.625rem/1 var(--font-mono);
+  vertical-align: 6px;
+}
+
+.kata-editor-field .kata-editor-maths-source {
+  color: var(--code-function);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.kata-editor-field .cm-editor .cm-line.kata-editor-quote {
+  padding-left: 12px;
+  box-shadow: inset 3px 0 0 var(--line);
+  color: var(--muted);
+}
+
+.kata-editor-field .cm-editor .cm-line.kata-editor-rule {
+  background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat;
+}

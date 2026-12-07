@@ -545,3 +545,20 @@ test("a_wrong_download_is_refused_and_not_now_re_indents", async ({ page }) => {
   await expect(note).toHaveText("The C, C++ and Java formatter isn't downloaded. Re-indented instead.");
   await expect(question).toHaveCount(0);
 });
+
+test("prose_is_in_the_text_font_and_code_in_the_code_font", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Plain words and **strong**");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ControlOrMeta+Shift+K");
+  await page.keyboard.type("let x = 1;");
+  const font = (text: string) => field(page, "front").locator(".cm-line", { hasText: text }).evaluate((line) => getComputedStyle(line).fontFamily);
+  expect(await font("Plain words")).not.toMatch(/mono/i);
+  // The Markdown shows as it reads: bold is bold, and a code block is a panel.
+  const strong = field(page, "front").locator(".kata-editor-strong").first();
+  expect(Number(await strong.evaluate((el) => getComputedStyle(el).fontWeight))).toBeGreaterThanOrEqual(600);
+  const panel = await field(page, "front").locator(".cm-line", { hasText: "let x = 1;" }).evaluate((line) => getComputedStyle(line).backgroundColor);
+  const prose = await field(page, "front").locator(".cm-line", { hasText: "Plain words" }).evaluate((line) => getComputedStyle(line).backgroundColor);
+  expect(panel).not.toBe(prose);
+  expect(await font("let x = 1;")).toMatch(/mono/i);
+});

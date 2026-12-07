@@ -8,6 +8,7 @@ import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from "
 import { Compartment, EditorState, StateField, type Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightSpecialChars } from "@codemirror/view";
 import { followEditorStyles } from "./adopt-styles";
+import "./editor.css";
 import { codeLanguages, indentUnitAt } from "./code-blocks";
 import { fieldHooks, type FieldHooks } from "./hooks";
 import { fieldKeys } from "./keys";
