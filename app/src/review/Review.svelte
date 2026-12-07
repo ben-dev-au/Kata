@@ -1,0 +1,419 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Review: a full page that grows out of the button pressed. A card at a
+     time on its pile; grading shows the next at once while the answer is
+     written behind. Escape shrinks it back into the button. -->
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import type { Grade } from "../core/api";
+  import { growFrom, shrinkInto } from "../motion/grow";
+  import { useApp } from "../nav/context";
+  import { today } from "../nav/day";
+  import Icon from "../nav/Icon.svelte";
+  import Menu from "../nav/Menu.svelte";
+  import type { Feel } from "./drag";
+  import FlipActs from "./FlipActs.svelte";
+  import { flyAway } from "./fly";
+  import Pile from "./Pile.svelte";
+  import { Session } from "./session.svelte";
+
+  const { review, motion, library, study } = useApp();
+  const session = new Session(library.core);
+  const scope = review.scope;
+  const mode = review.mode;
+
+  const HINT = "or drag the card left or right";
+  /** The keys that grade, by how many grading buttons there are. */
+  const KEYS: Readonly<Record<2 | 4, Readonly<Record<string, Grade>>>> = {
+    2: { "1": "again", "2": "good", ArrowLeft: "again", ArrowRight: "good" },
+    4: { "1": "again", "2": "hard", "3": "good", "4": "easy", ArrowLeft: "again", ArrowRight: "good" },
+  };
+
+  let layer: HTMLElement;
+  let content: HTMLElement;
+  let stage: HTMLElement;
+  let card: HTMLElement | undefined = $state();
+  let closer: HTMLButtonElement;
+  let closing = false;
+  let opened = $state<"opening" | "open" | "failed">("opening");
+  let revealed = $state(false);
+  let lit = $state<Grade | null>(null);
+  let hint = $state(HINT);
+
+  const what = $derived(scope.kind === "all" ? "Today" : (library.deck(scope.deck)?.name ?? ""));
+  const current = $derived(session.current);
+  const deckName = $derived(scope.kind === "all" && current ? (library.deck(current.view.deck)?.name ?? "") : null);
+
+  async function begin() {
+    opened = "opening";
+    try {
+      await session.start({ scope, mode, dayStart: today().getTime(), cards: study.cards[mode] });
+      opened = "open";
+      await tick();
+      focusAct();
+    } catch {
+      opened = "failed";
+    }
+  }
+
+  onMount(() => {
+    const from = review.from;
+    if (from && !motion.reduced) {
+      growFrom(layer, content, from.getBoundingClientRect());
+    }
+    closer.focus();
+    void begin();
+  });
+
+  /** Put focus on what comes next, if it was in review (or nowhere). */
+  function focusAct() {
+    const active = document.activeElement;
+    if (active && active !== document.body && !layer.contains(active)) {
+      return;
+    }
+    const next = layer.querySelector<HTMLElement>("[data-show]") ?? card ?? null;
+    next?.focus({ preventScroll: true });
+  }
+
+  function show() {
+    if (revealed || !current) {
+      return;
+    }
+    revealed = true;
+    void tick().then(() => {
+      if (document.activeElement === document.body || !document.activeElement) {
+        card?.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function onfeel(feel: Feel) {
+    lit = feel.far ? (feel.side > 0 ? "good" : "again") : null;
+    hint = !feel.far ? HINT : feel.side > 0 ? "Let go for Good" : "Let go for Again";
+  }
+
+  function grade(given: Grade) {
+    if (!revealed || !current) {
+      return;
+    }
+    if (card && !motion.reduced) {
+      flyAway(card, stage, given);
+    }
+    session.answer(given);
+    revealed = false;
+    lit = null;
+    hint = HINT;
+    void tick().then(focusAct);
+  }
+
+  function undo() {
+    if (!session.canUndo) {
+      return;
+    }
+    session.undo();
+    revealed = false;
+    void tick().then(focusAct);
+  }
+
+  function skip() {
+    session.skip();
+    revealed = false;
+    void tick().then(focusAct);
+  }
+
+  async function close() {
+    if (closing) {
+      return;
+    }
+    closing = true;
+    // Closed while still growing: shrink from where it is now, not from full size.
+    for (const animation of layer.getAnimations({ subtree: true })) {
+      animation.finish();
+    }
+    // Read the library again once the answers are written, so every count is true.
+    void session.settled().then(() => library.settle());
+    const from = review.from;
+    if (!motion.reduced) {
+      await shrinkInto(layer, content, from?.isConnected ? from.getBoundingClientRect() : null);
+    }
+    review.closed();
+  }
+
+  function typing(target: EventTarget | null): boolean {
+    return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    const command = event.metaKey || event.ctrlKey;
+    if (event.key === "Escape" && !command) {
+      event.preventDefault();
+      void close();
+      return;
+    }
+    if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
+      // In a field, it undoes typing, as in any field.
+      if (!typing(event.target)) {
+        event.preventDefault();
+        undo();
+      }
+      return;
+    }
+    // A key held down answers one card, not every card behind it: nor
+    // does it press the next card's button when it is let go.
+    if (event.repeat && (event.key === " " || event.key === "Enter") && !typing(event.target)) {
+      event.preventDefault();
+      return;
+    }
+    if (command || event.altKey || event.repeat || opened !== "open" || !current) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("[role=menu]")) {
+      return;
+    }
+    const onButton = target?.closest("button");
+    if (event.key === " " || event.key === "Enter") {
+      // Grade buttons answer to their own Space and Enter; "Show answer" is shown here.
+      if (!revealed && (!onButton || onButton.hasAttribute("data-show"))) {
+        event.preventDefault();
+        show();
+      }
+      return;
+    }
+    const given = KEYS[study.buttons][event.key];
+    if (given && revealed) {
+      event.preventDefault();
+      grade(given);
+    }
+  }
+</script>
+
+<svelte:window {onkeydown} />
+
+<div class="review" data-review role="dialog" aria-modal="true" aria-labelledby="review-title" bind:this={layer}>
+  <div class="content" bind:this={content}>
+    <header class="top">
+      <button class="round" data-review-close aria-label="Close" bind:this={closer} onclick={close}><Icon name="close" /></button>
+      <div class="title">
+        <p class="what" data-review-what dir="auto">{what}</p>
+        <h1 id="review-title">{review.title}</h1>
+      </div>
+      <span class="left" data-left aria-live="polite">{opened === "open" && !session.done ? `${String(session.left)} left` : ""}</span>
+      <Menu label="Session menu" icon="more">
+        {#snippet items(hide)}
+          <button
+            role="menuitem"
+            disabled={session.left < 2}
+            onclick={() => {
+              hide(false);
+              skip();
+            }}>Skip for now</button
+          >
+          <button
+            role="menuitem"
+            disabled={!session.canUndo}
+            onclick={() => {
+              hide(false);
+              undo();
+            }}>Undo</button
+          >
+        {/snippet}
+      </Menu>
+    </header>
+
+    <div class="stage" bind:this={stage}>
+      {#if opened === "failed"}
+        <div class="note" role="alert">
+          <p>Your cards couldn't be read.</p>
+          <button class="btn" onclick={begin}>Try again</button>
+        </div>
+      {:else if opened === "open" && current}
+        <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} {onfeel} ongrade={grade} bind:card />
+      {:else if opened === "open" && session.done}
+        <div class="note" data-review-done>
+          <p class="done">{session.summary.answered > 0 ? "Done for now" : "Nothing to study here"}</p>
+          <p class="muted">
+            {session.summary.answered > 0 ? `${String(session.summary.answered)} ${session.summary.answered === 1 ? "card" : "cards"}.` : "No cards are due."}
+          </p>
+        </div>
+      {/if}
+    </div>
+
+    <div class="acts">
+      {#if session.saving === "failed"}
+        <p class="saving" role="status" data-saving-failed>
+          Your last answer isn't saved yet. <button class="link" onclick={() => session.retry()}>Try again</button>
+        </p>
+      {/if}
+      {#if opened === "open" && current}
+        <FlipActs {revealed} buttons={study.buttons} {lit} {hint} onshow={show} ongrade={grade} />
+      {:else if opened === "open" && session.done}
+        <button class="btn primary" onclick={close}>Back to {scope.kind === "all" ? "Today" : "the deck"}</button>
+      {/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .review {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    transform-origin: 0 0;
+    background: var(--bg);
+  }
+
+  .content {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .top {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 3rem;
+    padding: 0.5rem 0.75rem 0 0.5rem;
+  }
+
+  .round {
+    display: inline-grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border: 0;
+    border-radius: 999px;
+    background: none;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .title {
+    display: grid;
+    text-align: center;
+    line-height: 1.25;
+    min-width: 0;
+  }
+
+  .what {
+    margin: 0;
+    overflow: hidden;
+    font-weight: 600;
+    font-size: 0.9375rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  h1 {
+    margin: 0;
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 0.78125rem;
+  }
+
+  .left {
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    padding: 0.625rem 1rem 0;
+  }
+
+  .acts {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.625rem 1rem 1.375rem;
+  }
+
+  .note {
+    display: grid;
+    gap: 0.5rem;
+    justify-items: start;
+    padding: 1.5rem 0.5rem;
+  }
+
+  .note p {
+    margin: 0;
+  }
+
+  .done {
+    font-weight: 700;
+    font-size: 1.6875rem;
+    line-height: 1.15;
+  }
+
+  .muted {
+    color: var(--muted);
+  }
+
+  .saving {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+    text-align: center;
+  }
+
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .btn {
+    min-height: 3rem;
+    padding: 0 1.25rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .primary {
+    width: 100%;
+    min-height: 3.375rem;
+    background: var(--action);
+    color: var(--action-ink);
+    box-shadow: none;
+  }
+
+  .stage :global(.fly) {
+    z-index: 4;
+  }
+
+  @media (min-width: 760px) {
+    .top {
+      min-height: 4.125rem;
+      padding: 0 1.5rem;
+    }
+
+    .stage {
+      flex: 0 0 auto;
+      width: min(42.5rem, 100% - 3rem);
+      min-height: 18.75rem;
+      margin: 0 auto;
+      padding: 1rem 0 0;
+    }
+
+    .acts {
+      width: min(42.5rem, 100% - 3rem);
+      margin: 0 auto;
+      padding: 1.25rem 0;
+    }
+  }
+</style>

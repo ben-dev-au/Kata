@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Review over the made-up library: a card at a time, shown by Space or
+// its button, graded by button, key or drag, undone, and closed back into
+// the button it grew from.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const BREAKPOINT = 760;
+
+function wide(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
+}
+
+function top(page: Page): Locator {
+  return page.locator("[data-page][data-top]");
+}
+
+function exactly(name: string): RegExp {
+  return new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+}
+
+function place(page: Page, where: string): Locator {
+  return page.locator(wide(page) ? "[data-sidebar]" : "[data-tabs]").locator(`[data-place=${where}]`);
+}
+
+const layer = (page: Page) => page.locator("[data-review]");
+const card = (page: Page) => layer(page).locator("[data-review-card]");
+
+/** Wait until nothing on screen is moving, so a click lands where it aims. */
+async function still(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
+}
+
+async function openDeck(page: Page, url: string, name: string): Promise<Locator> {
+  await page.goto(url);
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly(name) }) }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(name);
+  await still(page);
+  return top(page);
+}
+
+/** Open Review due on `name`'s page; the prompt on screen. */
+async function review(page: Page, url = "/", name = "Anatomy"): Promise<string> {
+  const deck = await openDeck(page, url, name);
+  await deck.locator("[data-mode=review]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+  return shown(page);
+}
+
+async function shown(page: Page): Promise<string> {
+  return (await card(page).getAttribute("data-prompt")) ?? "";
+}
+
+async function left(page: Page): Promise<number> {
+  const text = (await layer(page).locator("[data-left]").textContent()) ?? "";
+  const match = /^(\d+) left$/.exec(text.trim());
+  if (!match) throw new Error(`not a count: ${text}`);
+  return Number(match[1]);
+}
+
+async function reveal(page: Page): Promise<void> {
+  await page.keyboard.press("Space");
+  await expect(card(page)).toHaveAttribute("data-shown", "");
+}
+
+async function chooseInYou(page: Page, group: string, choice: string): Promise<void> {
+  await page.goto("/");
+  await place(page, "you").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("You");
+  const buttons = top(page).getByRole("group", { name: group });
+  await buttons.getByRole("button", { name: choice, exact: true }).click();
+  await expect(buttons.getByRole("button", { name: choice, exact: true })).toHaveAttribute("aria-pressed", "true");
+}
+
+test("cards_per_session_limits_the_pile", async ({ page }) => {
+  await chooseInYou(page, "Review due", "10");
+  await page.reload();
+  await review(page, "/?library=stacks", "Forty due");
+  expect(await left(page)).toBe(10);
+});
+
+test("review_opens_from_the_deck_with_the_first_card", async ({ page }) => {
+  await review(page);
+  await expect(layer(page).getByRole("heading", { level: 1 })).toHaveText("Review");
+  await expect(layer(page).locator("[data-review-what]")).toHaveText("Anatomy");
+  expect(await left(page)).toBeGreaterThan(0);
+  await expect(card(page).locator("[data-front]")).not.toBeEmpty();
+  await expect(card(page)).not.toHaveAttribute("data-shown");
+  await expect(card(page).locator("[data-answer]")).toBeHidden();
+  await expect(layer(page).getByRole("button", { name: /^Show answer/ })).toBeVisible();
+  // One deck: the card needn't say which.
+  await expect(card(page).locator("[data-card-deck]")).toHaveCount(0);
+});
+
+test("space_shows_and_two_grades_good", async ({ page }) => {
+  const first = await review(page);
+  const before = await left(page);
+  await reveal(page);
+  await expect(card(page).locator("[data-answer]")).toBeVisible();
+  await expect(layer(page).locator("[data-grade]")).toHaveText([/^Again/, /^Good/]);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  expect(await left(page)).toBe(before - 1);
+  await expect(card(page)).not.toHaveAttribute("data-shown");
+});
+
+test("four_buttons_when_chosen", async ({ page }) => {
+  await chooseInYou(page, "Grading buttons", "Four");
+  const first = await review(page);
+  const before = await left(page);
+  await reveal(page);
+  await expect(layer(page).locator("[data-grade]")).toHaveText([/^Again\s*1$/, /^Hard\s*2$/, /^Good\s*3$/, /^Easy\s*4$/]);
+  await page.keyboard.press("3");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  expect(await left(page)).toBe(before - 1);
+  // Again keeps the card in the pile.
+  await reveal(page);
+  await page.keyboard.press("1");
+  await expect(card(page)).not.toHaveAttribute("data-shown");
+  expect(await left(page)).toBe(before - 1);
+});
+
+/** Drag the card `dx` pixels, in steps; `release` lets go. */
+async function drag(page: Page, dx: number, release = true): Promise<void> {
+  const box = await card(page).boundingBox();
+  if (!box) throw new Error("no card");
+  const x = box.x + box.width / 2;
+  const y = box.y + Math.min(40, box.height / 2);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i += 1) {
+    await page.mouse.move(x + (dx * i) / 6, y + 2);
+  }
+  if (release) {
+    await page.mouse.up();
+  }
+}
+
+test("a_drag_past_the_line_grades_and_lights_the_button", async ({ page }) => {
+  const first = await review(page);
+  const before = await left(page);
+  await reveal(page);
+  const good = layer(page).locator("[data-grade=good]");
+  const hint = layer(page).locator("[data-hint]");
+  await drag(page, 40, false);
+  await expect(good).not.toHaveAttribute("data-lit");
+  await expect(hint).toHaveText("or drag the card left or right");
+  const box = await card(page).boundingBox();
+  if (!box) throw new Error("no card");
+  await page.mouse.move(box.x + box.width / 2 + 90, box.y + 40);
+  await expect(good).toHaveAttribute("data-lit", "");
+  await expect(hint).toHaveText("Let go for Good");
+  await page.mouse.up();
+  await expect.poll(() => shown(page)).not.toBe(first);
+  expect(await left(page)).toBe(before - 1);
+});
+
+test("a_short_drag_springs_back", async ({ page }) => {
+  const first = await review(page);
+  const before = await left(page);
+  // Before the answer shows, no drag grades.
+  await drag(page, 160);
+  await expect(card(page)).not.toHaveAttribute("data-shown");
+  await reveal(page);
+  await drag(page, -40);
+  await still(page);
+  expect(await shown(page)).toBe(first);
+  expect(await left(page)).toBe(before);
+  await expect(layer(page).locator("[data-grade=again]")).not.toHaveAttribute("data-lit");
+});
+
+test("holding_a_key_grades_one_card_each", async ({ page }) => {
+  const first = await review(page);
+  const before = await left(page);
+  await reveal(page);
+  for (let i = 0; i < 6; i += 1) {
+    await page.keyboard.down("2");
+  }
+  await page.keyboard.up("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  expect(await left(page)).toBe(before - 1);
+  await expect(card(page)).not.toHaveAttribute("data-shown");
+  // A key held over the next card doesn't show it either.
+  for (let i = 0; i < 4; i += 1) {
+    await page.keyboard.down("Space");
+  }
+  await expect(card(page)).toHaveAttribute("data-shown", "");
+  // Still held while a click grades: the next card stays as it is.
+  const second = await shown(page);
+  await layer(page).locator("[data-grade=good]").click();
+  await expect.poll(() => shown(page)).not.toBe(second);
+  await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(card(page)).not.toHaveAttribute("data-shown");
+  expect(await left(page)).toBe(before - 2);
+  await page.keyboard.up("Space");
+  await expect(card(page)).not.toHaveAttribute("data-shown");
+  // A "2" held while a click shows the answer doesn't grade it.
+  await page.keyboard.down("2");
+  await layer(page).locator("[data-show]").click();
+  await expect(card(page)).toHaveAttribute("data-shown", "");
+  await page.keyboard.down("2");
+  await page.keyboard.up("2");
+  expect(await left(page)).toBe(before - 2);
+  await expect(card(page)).toHaveAttribute("data-shown", "");
+});
+
+test("undo_brings_the_card_back", async ({ page }) => {
+  const first = await review(page);
+  const before = await left(page);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => shown(page)).toBe(first);
+  expect(await left(page)).toBe(before);
+  // And from the session menu.
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await layer(page).getByRole("menuitem", { name: "Undo" }).click();
+  await expect.poll(() => shown(page)).toBe(first);
+  expect(await left(page)).toBe(before);
+});
+
+test("escape_closes_into_the_button", async ({ page }) => {
+  await review(page);
+  await page.keyboard.press("Escape");
+  await expect(layer(page)).toHaveCount(0);
+  await expect(top(page).locator("[data-mode=review]")).toBeFocused();
+});
+
+test("review_all_from_home_mixes_decks", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("[data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  await expect(layer(page).locator("[data-review-what]")).toHaveText("Today");
+  const decks = new Set<string>();
+  for (let i = 0; i < 12 && decks.size < 2; i += 1) {
+    const name = (await card(page).locator("[data-card-deck]").textContent()) ?? "";
+    expect(name).not.toBe("");
+    decks.add(name);
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(() => shown(page)).not.toBe(now);
+  }
+  expect(decks.size).toBe(2);
+});
+
+test("grade_to_next_card_within_20ms", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "timed on Chromium only");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await review(page);
+  const times = await page.evaluate(async () => {
+    const now = () => document.querySelector("[data-review-card]")?.getAttribute("data-prompt") ?? null;
+    const key = (k: string) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    const changed = (from: string | null) =>
+      new Promise<void>((resolve) => {
+        const watch = new MutationObserver(() => {
+          if (now() !== from) {
+            watch.disconnect();
+            resolve();
+          }
+        });
+        watch.observe(document.querySelector("[data-review]") ?? document.body, { subtree: true, attributes: true, childList: true });
+      });
+    const out: number[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      key(" ");
+      await new Promise((r) => requestAnimationFrame(r));
+      const from = now();
+      const begun = performance.now();
+      const next = changed(from);
+      key("2");
+      await next;
+      out.push(performance.now() - begun);
+    }
+    return out;
+  });
+  const sorted = [...times].sort((a, b) => a - b);
+  const median = sorted[10] ?? Infinity;
+  expect(median).toBeLessThan(20);
+});

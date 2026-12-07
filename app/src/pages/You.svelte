@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   import { applyScheme, saveScheme, savedScheme, type Scheme } from "../styles/scheme";
+  import type { StudyMode } from "../core/api";
   import { useApp } from "../nav/context";
+  import { CARD_CHOICES } from "../review/settings.svelte";
   import PageHead from "./PageHead.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
@@ -10,7 +12,16 @@
     ["dark", "Dark"],
   ];
 
-  const { motion } = useApp();
+  const { motion, study } = useApp();
+
+  /** Each mode as "Cards per session" names it. */
+  const MODES: readonly [StudyMode, string][] = [
+    ["flip", "Review due"],
+    ["typed", "Typed answer"],
+    ["multiple_choice", "Multiple choice"],
+    ["match", "Match"],
+    ["cram", "Cram"],
+  ];
   let scheme = $state<Scheme>(savedScheme());
 
   function choose(next: Scheme) {
@@ -29,6 +40,34 @@
     {/each}
   </div>
 </section>
+<section aria-labelledby="study">
+  <h2 id="study" class="section">Study</h2>
+  <p class="label" id="grading">Grading buttons</p>
+  <div class="choices" role="group" aria-labelledby="grading">
+    {#each [[2, "Two"], [4, "Four"]] as const as [count, label] (count)}
+      <button aria-pressed={study.buttons === count} onclick={() => (study.buttons = count)}>{label}</button>
+    {/each}
+  </div>
+  <p class="note">Again and Good, or Again, Hard, Good and Easy.</p>
+  <p class="label" id="per-session">Cards per session</p>
+  <div class="modes" aria-labelledby="per-session" role="group">
+    {#each MODES as [mode, name] (mode)}
+      <div class="mode">
+        <span id="cards-{mode}">{name}</span>
+        <div class="choices" role="group" aria-label={name}>
+          {#each CARD_CHOICES as count (count)}
+            <button aria-pressed={study.cards[mode] === count} onclick={() => study.setCards(mode, count)}>{count === null ? "All" : count}</button>
+          {/each}
+        </div>
+      </div>
+    {/each}
+  </div>
+  <p class="label">Typed answers</p>
+  <div class="toggles">
+    <button class="toggle" aria-pressed={study.accents === "count"} data-accents onclick={() => (study.accents = study.accents === "count" ? "ignore" : "count")}>Accents count</button>
+    <button class="toggle" aria-pressed={study.retry} data-retry onclick={() => (study.retry = !study.retry)}>Retry a wrong typed answer</button>
+  </div>
+</section>
 <section aria-labelledby="motion">
   <h2 id="motion" class="section">Motion</h2>
   <button class="toggle" aria-pressed={motion.own} data-reduce-motion onclick={() => (motion.own = !motion.own)}>Reduce motion</button>
@@ -41,6 +80,37 @@
     color: var(--muted);
     font-size: 0.8125rem;
     font-weight: 600;
+  }
+
+  .label {
+    margin: 1rem 0 0.375rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .label:first-of-type {
+    margin-top: 0;
+  }
+
+  .modes {
+    display: grid;
+    gap: 0.375rem;
+  }
+
+  .mode {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+    max-width: 30rem;
+    font-size: 0.875rem;
+  }
+
+  .toggles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
 
   section + section {

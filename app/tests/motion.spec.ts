@@ -122,7 +122,8 @@ test("review_grows_from_its_button_and_back", async ({ page }) => {
   const full = await page.evaluate(() => [window.innerWidth, window.innerHeight]);
   const open = await layer.boundingBox();
   expect([Math.round(open?.width ?? 0), Math.round(open?.height ?? 0)]).toEqual(full);
-  await expect(page.locator("[data-review-close]")).toBeFocused();
+  // Focus waits on what comes next: the first card's "Show answer".
+  await expect(page.locator("[data-review] [data-show]")).toBeFocused();
 
   await page.locator("[data-review-close]").click();
   const end = await at(page, 239, () => layer.boundingBox());
