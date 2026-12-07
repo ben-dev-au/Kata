@@ -1095,3 +1095,60 @@ test("done_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) => {
   await expect(editor).toHaveCount(0);
   await expect(card(page)).toBeVisible();
 });
+
+test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  const id = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const deck = await fake.createDeck("Capitals", null);
+    fake.addCard(deck, "basic", "Capital of Peru?", "Lima");
+    const id = fake.addCard(deck, "basic", "Capital of Australia?", "Canberra");
+    window.dispatchEvent(new Event("focus"));
+    return id;
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+  const front = await card(page).locator("[data-front]").innerText();
+  const shown = front === "Capital of Australia?" ? id : null;
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  const editor = layer(page).locator("[data-review-editor]");
+  await expect(editor).toBeVisible();
+  await page.evaluate(
+    ([id, front]) => {
+      const fake = (window as unknown as { kataFake: { deleteCard(id: string): void; browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
+      void (async () => {
+        let target = id;
+        if (!target) {
+          for (const r of (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows) {
+            if ((await fake.cardForEdit(r.id))?.front === front) {
+              target = r.id;
+            }
+          }
+        }
+        fake.deleteCard(target ?? "");
+      })();
+    },
+    [shown, front] as const,
+  );
+  await editor.locator("[data-field=front] .cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" (mine)");
+  const gone = editor.locator("[data-card-gone]");
+  await gone.getByRole("button", { name: "Add it as a new card" }).click();
+  // Added once: the question goes, so it can't be added twice.
+  await expect(gone).toHaveCount(0);
+  await expect(editor.locator("[data-editor-note]")).toHaveText("Added as a new card.");
+  const fronts = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
+    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
+  });
+  expect(fronts.filter((f) => f === `${front} (mine)`)).toHaveLength(1);
+  await editor.getByRole("button", { name: "Done" }).click();
+  await expect(editor).toHaveCount(0);
+});

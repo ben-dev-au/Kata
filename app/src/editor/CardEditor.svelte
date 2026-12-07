@@ -172,11 +172,20 @@
   }
 
   async function addAgain() {
+    if (released) {
+      return;
+    }
+    // Stop asking now, so a second press can't add it twice.
+    released = true;
     try {
       await core.addCards(deck, [inputOf(draft)]);
+      saver?.dispose();
+      held = null;
+      note = "Added as a new card.";
       void library.reload().catch(() => undefined);
       onreadded?.();
     } catch {
+      released = false;
       note = "Kata couldn't add this card. Try again.";
     }
   }
@@ -241,8 +250,8 @@
 
   /** Leaving was refused for work not saved; `retry` leaves anyway. */
   let held = $state<{ retry: () => void } | null>(null);
-  /** Chosen to leave without saving: nothing more is written. */
-  let released = false;
+  /** Left without saving, or added again as a new card: this card is written no more. */
+  let released = $state(false);
 
   /** Whether leaving now would lose what was typed: a choice not yet made, or a save that failed. */
   function unsaved(): boolean {
@@ -310,7 +319,7 @@
     {/if}
   </div>
 
-  {#if saver}
+  {#if saver && !released}
     <SaveStatus {saver} onkeep={() => void saver.keepMine()} onuse={useTheirs} onaddagain={() => void addAgain()} />
   {/if}
   {#if held}

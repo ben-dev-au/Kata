@@ -11,6 +11,7 @@ interface Fake {
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
   editBack(card: string, back: string): void;
+  deleteCard(card: string): void;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; extra: string; choices: string[] } | null>;
   browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
 }
@@ -624,4 +625,24 @@ test("cells_copied_with_a_picture_paste_as_text", async ({ page }) => {
   // A file copied in Finder carries its name as text: still the image.
   await paste(page, "back", { text: "chart.png", files: [{ name: "chart.png", type: "image/png", bytes: PNG }] });
   await expect(field(page, "back")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+});
+
+test("a_card_deleted_elsewhere_is_added_again_once", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.deleteCard(id), id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (mine)");
+  const gone = top(page).locator("[data-card-gone]");
+  await gone.getByRole("button", { name: "Add it as a new card" }).click();
+  // Saved as a new card: the page closes, nothing held.
+  await expect(top(page)).not.toHaveAttribute("data-page", "editor");
+  const fronts = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
+  });
+  expect(fronts).toEqual(["France (mine)"]);
 });
