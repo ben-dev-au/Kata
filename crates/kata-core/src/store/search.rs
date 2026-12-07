@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::Library;
 use super::codec::kind_from_text;
+use super::fold::fold;
 use super::state::{CardState, DUE_CARDS, STATE_OF_K};
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, DeckId};
@@ -161,40 +162,40 @@ impl Filter {
         format!("?{}", self.values.len())
     }
 
-    /// Every word must match. Up to [`INDEXED_WORDS`] of the longest words
-    /// the index can find go to it, each as a quoted phrase, so FTS5's own
-    /// syntax (`AND`, `*`, `NEAR`, quotes) is only ever text. The others
-    /// are looked for in each field with `LIKE` (which ignores case in ASCII
-    /// letters only, and not accents), after the index has narrowed the
-    /// cards.
+    /// Every word must match, with case and accents ignored. Up to
+    /// [`INDEXED_WORDS`] of the longest words the index can find go to it,
+    /// each as a quoted phrase, so FTS5's own syntax (`AND`, `*`, `NEAR`,
+    /// quotes) is only ever text. The others are looked for in each field
+    /// by `kata_has`, which folds as the index does, after the index has
+    /// narrowed the cards. A word's length is counted as the index counts
+    /// it, accents removed: `e\u{301}e` is two characters, too short for it.
     fn text(&mut self, text: &str) {
-        let mut words: Vec<&str> = Vec::new();
+        let mut words: Vec<(&str, String)> = Vec::new();
         for word in text.split_whitespace() {
-            if !words.contains(&word) {
-                words.push(word);
+            if !words.iter().any(|(w, _)| *w == word) {
+                words.push((word, fold(word)));
             }
         }
         // Longest first: a long word is likely the rarest. The sort is
         // stable, so words of one length keep the order typed.
-        words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
-        let indexed =
-            words.iter().take(INDEXED_WORDS).take_while(|w| w.chars().count() >= INDEXED_CHARS).count();
+        words.sort_by_cached_key(|(_, folded)| std::cmp::Reverse(folded.chars().count()));
+        let indexed = words
+            .iter()
+            .take(INDEXED_WORDS)
+            .take_while(|(_, folded)| folded.chars().count() >= INDEXED_CHARS)
+            .count();
         if indexed > 0 {
             let phrases: Vec<String> =
-                words[..indexed].iter().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect();
+                words[..indexed].iter().map(|(w, _)| format!("\"{}\"", w.replace('"', "\"\""))).collect();
             let phrases = self.value(Value::Text(phrases.join(" ")));
             let _ = write!(
                 self.sql,
                 " AND k.rowid IN (SELECT rowid FROM card_text WHERE card_text MATCH {phrases})"
             );
         }
-        for word in &words[indexed..] {
-            let pattern = self.value(Value::Text(format!("%{}%", escape_like(word))));
-            let _ = write!(
-                self.sql,
-                " AND (k.front LIKE {pattern} ESCAPE '\\' OR k.back LIKE {pattern} ESCAPE '\\'
-                   OR k.extra LIKE {pattern} ESCAPE '\\')"
-            );
+        for (_, folded) in &words[indexed..] {
+            let word = self.value(Value::Text(folded.clone()));
+            let _ = write!(self.sql, " AND kata_has({word}, k.front, k.back, k.extra)");
         }
     }
 
@@ -212,18 +213,6 @@ impl Filter {
         let progress = self.value(Value::Text(progress.into()));
         let _ = write!(self.sql, " AND k.progress = {progress} AND k.id NOT IN ({DUE_CARDS})");
     }
-}
-
-/// `word` with `LIKE`'s wildcards (and its escape) taken literally.
-fn escape_like(word: &str) -> String {
-    let mut out = String::with_capacity(word.len());
-    for c in word.chars() {
-        if matches!(c, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// The first non-empty line of `front`, cut to [`ROW_CHARS`] characters.

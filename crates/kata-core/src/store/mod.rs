@@ -8,6 +8,7 @@
 mod apply;
 mod codec;
 mod export;
+mod fold;
 mod queries;
 mod render;
 mod schema;
@@ -104,6 +105,7 @@ impl Library {
         // before preparing the schema, which may wait for another opener.
         conn.busy_timeout(BUSY_TIMEOUT)?;
         schema::prepare(&mut conn)?;
+        fold::register(&conn)?;
         // A new writer id every time the library is opened, never stored in
         // the file. A copied, restored or rewound file then can't number its
         // changes the same as the original, so no copy goes unnoticed. The

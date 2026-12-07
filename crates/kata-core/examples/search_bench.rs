@@ -32,7 +32,8 @@ const UNDO_V4: &str = "DROP TRIGGER card_text_on_insert; DROP TRIGGER card_text_
     DROP TRIGGER card_text_on_delete; DROP TABLE card_text;
     DROP TRIGGER progress_on_prompt_insert; DROP TRIGGER progress_on_prompt_update;
     DROP TRIGGER progress_on_prompt_delete; DROP INDEX cards_by_progress; DROP INDEX cards_by_state; DROP INDEX reviews_by_time;
-    ALTER TABLE cards DROP COLUMN progress;";
+    ALTER TABLE cards DROP COLUMN progress; ALTER TABLE cards DROP COLUMN asked;
+    ALTER TABLE cards DROP COLUMN reviewed; ALTER TABLE cards DROP COLUMN strong;";
 
 struct Gate {
     missed: bool,

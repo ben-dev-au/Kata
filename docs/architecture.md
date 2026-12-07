@@ -93,10 +93,10 @@ A card is in one of four states, as lists show it:
 
 `Library::browse(query, after, limit)` lists cards in deck order (deck name with case folded, then card id), a page at a time.
 
-- **What it takes:** text (every word must match; the index ignores case and accents, `LIKE` only the case of ASCII letters; see "Long searches"), an optional state and an optional deck. Empty text matches everything.
+- **What it takes:** text (every word must match, with case and accents ignored; see "Long searches"), an optional state and an optional deck. Empty text matches everything.
 - **The index:** an FTS5 table, `card_text`, with the `trigram` tokenizer (decision 42). It holds the front, back and extra of live cards only, kept by triggers on `cards`. A rebuild fills it again.
-- **Typed text is never syntax.** Each word of three characters or more goes to the index as a quoted phrase, so `AND`, `*`, `NEAR(` or a stray quote are only text. Shorter words are looked for with `LIKE`, with its wildcards escaped.
-- **Long searches:** only the four longest distinct words go to the index (each costs about 2 ms a page on 35,000 cards); the rest are checked with `LIKE` on the cards it lets through. `LIKE` ignores case in ASCII letters only and does not ignore accents, so a short word, or a word past the fourth longest, must match accents as typed.
+- **Typed text is never syntax.** Each word of three characters or more goes to the index as a quoted phrase, so `AND`, `*`, `NEAR(` or a stray quote are only text. Shorter words (counted with accents removed, as the index counts them) are looked for by `kata_has`, a function the core adds to SQLite that folds case and accents as the index does; it has no wildcards.
+- **Long searches:** only the four longest distinct words go to the index (each costs about 2 ms a page on 35,000 cards); the rest are checked with `kata_has` on the cards it lets through, so every word ignores case and accents alike.
 - **Paging:** a page ends with `next`, the position to read on from. Only the first page counts the matches (`total`); later pages skip the count, so scrolling stays quick.
 - **A page by row number:** `Library::browse_at(query, index, limit)` reads the page starting at row `index`, with the count. It skips the rows before by their keys only, so it costs about as much as counting them (within 21 ms on 35,000 cards). Lists use it for a jump, and after the library changes, when an old `next` may no longer start the page it did.
 - **Limits:** a page holds 1 to 500 rows, and search text is at most 200 characters. Anything else is `InvalidInput`; a bad position is `BadCursor`.

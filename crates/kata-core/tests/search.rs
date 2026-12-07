@@ -635,3 +635,22 @@ fn a_pasted_paragraph_finds_the_cards_holding_every_word() {
         );
     }
 }
+
+#[test]
+fn accents_are_ignored_past_the_fourth_word() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![note("alpha bravo delta gamma Café", "", "")]).unwrap();
+    assert_eq!(found(&lib, "cafe"), set(&ids));
+    assert_eq!(found(&lib, "alpha bravo delta gamma cafe"), set(&ids));
+    assert_eq!(found(&lib, "alpha bravo delta gamma CAFÉ"), set(&ids));
+}
+
+#[test]
+fn a_word_with_a_combining_accent_finds_its_own_text() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![note("e\u{301}e", "", ""), note("ne\u{301}e", "", "")]).unwrap();
+    assert_eq!(found(&lib, "e\u{301}e"), set(&ids));
+    assert_eq!(found(&lib, "ne\u{301}e"), set(&ids[1..]));
+}
