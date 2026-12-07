@@ -86,16 +86,18 @@ fn csp_allows_no_remote_or_inline_script() {
     assert_eq!(directive("img-src"), "'self' kata-media: http://kata-media.localhost");
     // Tauri's own bridge (a custom scheme, or this address where the system
     // has none: Windows, Android); the app's own files (the formatters'
-    // WebAssembly); and the one host clang-format downloads from, checked
-    // against its pinned hash.
+    // WebAssembly); and the one file clang-format downloads, checked against
+    // its pinned hash, at the version the app pins.
     let connect_src = directive("connect-src");
     let mut connect: Vec<&str> = connect_src.split_whitespace().collect();
     connect.sort_unstable();
-    assert_eq!(
-        connect,
-        ["'self'", "http://ipc.localhost", "https://cdn.jsdelivr.net", "ipc:"],
-        "connect-src"
-    );
+    let download = "https://cdn.jsdelivr.net/npm/@wasm-fmt/clang-format@23.1.6/clang-format.wasm";
+    assert_eq!(connect, ["'self'", "http://ipc.localhost", download, "ipc:"], "connect-src");
+    let version = kata_app::formatter_store::CLANG_FORMAT
+        .file
+        .trim_start_matches("clang-format-")
+        .trim_end_matches(".wasm");
+    assert!(download.contains(&format!("@{version}/")), "the policy's download is the pinned version");
     let unsafe_sources: Vec<&str> =
         csp.split([' ', ';']).filter(|s| s.contains("unsafe") && *s != "'wasm-unsafe-eval'").collect();
     assert_eq!(unsafe_sources, Vec::<&str>::new(), "no unsafe-inline or unsafe-eval");

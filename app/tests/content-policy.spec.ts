@@ -73,3 +73,17 @@ test("a_card_image_shows_under_the_policy", async ({ page }) => {
   expect(asked).toEqual([`http://kata-media.localhost/${NAME}`]);
   expect(await refused(page)).toEqual([]);
 });
+
+test("the_policy_lets_the_app_fetch_one_file_from_the_download_host", async ({ page }) => {
+  const wanted = "https://cdn.jsdelivr.net/npm/@wasm-fmt/clang-format@23.1.6/clang-format.wasm";
+  // Nothing goes out: the one file is answered here, and anything else on the host stops here.
+  await page.route("https://cdn.jsdelivr.net/**", (route) => (route.request().url() === wanted ? route.fulfill({ status: 200, body: "ok" }) : route.abort()));
+  await watch(page);
+  await page.goto("/");
+  const fetched = await page.evaluate(async (wanted) => {
+    const reach = (url: string) => fetch(url).then((r) => `got ${String(r.status)}`, () => "failed");
+    return [await reach(wanted), await reach("https://cdn.jsdelivr.net/npm/some-other-package/index.js")];
+  }, wanted);
+  expect(fetched).toEqual(["got 200", "failed"]);
+  expect((await refused(page)).filter((r) => r.startsWith("connect-src"))).toHaveLength(1);
+});
