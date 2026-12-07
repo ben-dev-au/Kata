@@ -5,6 +5,7 @@
 pub mod commands;
 pub mod launch;
 pub mod logging;
+pub mod media_scheme;
 pub mod names;
 pub mod navigation;
 pub mod state;
@@ -227,7 +228,7 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
 pub fn run() {
     let started = SteadyClock::default();
     let shared = Arc::new(Shared::default());
-    tauri::Builder::default()
+    media_scheme::register(tauri::Builder::default(), &shared)
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
         .setup(move |app| {

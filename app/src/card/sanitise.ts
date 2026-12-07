@@ -2,8 +2,10 @@
 // The webview's own sanitiser, run on every card's HTML before it is shown,
 // though the core's (ammonia) already ran: a second wall, allowing no more
 // than the first (crates/kata-render/src/sanitise.rs). Keep the two lists
-// the same.
+// the same. One thing more here: an image shows only from the library's own
+// (`media/<name>`, turned into the `kata-media` address); any other goes.
 import createDOMPurify, { type Config, type UponSanitizeAttributeHookEvent } from "dompurify";
+import { imageAddress } from "./media";
 
 const TAGS = ["a", "abbr", "b", "blockquote", "br", "code", "dd", "del", "details", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "input", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "section", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul", "var"];
 
@@ -99,6 +101,14 @@ purify.addHook("afterSanitizeAttributes", (node: Element) => {
   }
   if (node.localName === "input") {
     node.setAttribute("type", "checkbox");
+  }
+  if (node.localName === "img") {
+    const address = imageAddress(node.getAttribute("src") ?? "");
+    if (address === undefined) {
+      node.removeAttribute("src");
+    } else {
+      node.setAttribute("src", address);
+    }
   }
 });
 

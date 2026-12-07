@@ -1,0 +1,25 @@
+{
+  "_comment": "Image file names the core and the webview must judge alike: crates/kata-core/tests/media.rs and app/src/card/card-html.test.ts both read this.",
+  "names": [
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.jpg",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.gif",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp"
+  ],
+  "notNames": [
+    "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF.png",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.PNG",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.svg",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.jpeg",
+    "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0.png",
+    "../0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png/..",
+    "media/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png ",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png?x=1",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 2.png",
+    ".png",
+    ""
+  ]
+}

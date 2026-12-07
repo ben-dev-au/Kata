@@ -143,3 +143,16 @@ fn a_library_in_memory_keeps_no_media() {
     assert!(matches!(lib.add_media(PNG), Err(CoreError::InvalidInput(_))));
     assert_eq!(lib.media_names().unwrap(), Vec::<String>::new());
 }
+
+/// The webview checks names with its own pattern; both read one list.
+#[test]
+fn the_core_and_the_webview_agree_on_names() {
+    let list: serde_json::Value =
+        serde_json::from_str(include_str!("../../../app/src/card/media-names.json")).unwrap();
+    for name in list["names"].as_array().unwrap() {
+        assert!(kata_core::store::media::is_media_name(name.as_str().unwrap()), "{name}");
+    }
+    for name in list["notNames"].as_array().unwrap() {
+        assert!(!kata_core::store::media::is_media_name(name.as_str().unwrap()), "{name}");
+    }
+}

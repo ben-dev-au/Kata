@@ -69,23 +69,34 @@ fn csp_allows_no_remote_or_inline_script() {
         assert!(known.contains(&name), "unchecked directive {name}");
     }
     assert_eq!(directive("default-src"), "'self'");
-    assert_eq!(directive("script-src"), "'self'");
+    // WebAssembly may compile (the code formatters, decision 54); script
+    // text still can't run.
+    assert_eq!(directive("script-src"), "'self' 'wasm-unsafe-eval'");
     assert_eq!(directive("object-src"), "'none'");
     assert_eq!(directive("base-uri"), "'none'");
     assert_eq!(directive("form-action"), "'none'");
     assert_eq!(directive("frame-src"), "'none'");
     // Only the app's own files, so a card can't load anything from a site
     // (a bare host such as `cards.example` is remote too).
-    for name in ["style-src", "img-src", "font-src"] {
+    for name in ["style-src", "font-src"] {
         assert_eq!(directive(name), "'self'", "{name}");
     }
+    // Images also from the library's own, through the `kata-media` scheme,
+    // or this address where the system has no custom schemes.
+    assert_eq!(directive("img-src"), "'self' kata-media: http://kata-media.localhost");
     // Tauri's own bridge only: a custom scheme, or this address where the
     // system has none (Windows, Android).
     let connect_src = directive("connect-src");
     let mut connect: Vec<&str> = connect_src.split_whitespace().collect();
     connect.sort_unstable();
     assert_eq!(connect, ["http://ipc.localhost", "ipc:"], "connect-src");
-    assert!(!csp.contains("unsafe"), "no unsafe-inline or unsafe-eval");
+    let unsafe_sources: Vec<&str> =
+        csp.split([' ', ';']).filter(|s| s.contains("unsafe") && *s != "'wasm-unsafe-eval'").collect();
+    assert_eq!(unsafe_sources, Vec::<&str>::new(), "no unsafe-inline or unsafe-eval");
+    // The development build's policy shows images and runs WebAssembly the same way.
+    let dev = security["devCsp"].as_str().expect("a development CSP string");
+    assert!(dev.contains("img-src 'self' kata-media: http://kata-media.localhost;"), "{dev}");
+    assert!(dev.contains("script-src 'self' 'wasm-unsafe-eval';"), "{dev}");
     assert_eq!(security["dangerousDisableAssetCspModification"], Value::Null);
     assert_eq!(config["app"]["withGlobalTauri"], Value::Bool(false));
     assert_eq!(security["freezePrototype"], Value::Bool(true));

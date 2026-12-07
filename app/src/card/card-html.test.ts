@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test } from "vitest";
 import CardHtml from "./CardHtml.svelte";
+import { MEDIA_NAME } from "./media";
+import mediaNames from "./media-names.json";
 
 let cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -61,4 +63,31 @@ test("only anchors with an address look like links", () => {
   expect(kept && getComputedStyle(kept).textDecorationLine).toBe("underline");
   expect(dropped && getComputedStyle(dropped).textDecorationLine).toBe("none");
   expect(dropped && getComputedStyle(dropped).cursor).toBe("text");
+});
+
+const NAME = `${"0123456789abcdef".repeat(4)}.png`;
+
+test("media_paths_become_scheme_addresses", () => {
+  const shown = show(`<p><img src="media/${NAME}" alt="chart"></p>`);
+  const img = shown.querySelector("img");
+  // A plain browser has no custom schemes: the address Windows and Android use.
+  expect(img?.getAttribute("src")).toBe(`http://kata-media.localhost/${NAME}`);
+  expect(img?.getAttribute("alt")).toBe("chart");
+});
+
+test("other_image_addresses_still_go", () => {
+  // An address is read trimmed, so a name with spaces round it is the same image.
+  for (const name of mediaNames.notNames.filter((n) => !MEDIA_NAME.test(n.trim()))) {
+    const shown = show(`<img src="media/${name}" alt="a">`);
+    expect(shown.querySelector("img")?.hasAttribute("src"), name).toBe(false);
+  }
+  for (const src of ["chart.png", NAME, `/media/${NAME}`, `./media/${NAME}`, `media/${NAME}#x`, "https://example.com/p.png", `kata-media://localhost/${NAME}`]) {
+    const shown = show(`<img src="${src}" alt="a">`);
+    expect(shown.querySelector("img")?.hasAttribute("src"), src).toBe(false);
+  }
+});
+
+test("the_webview_agrees_with_the_core_on_names", () => {
+  for (const name of mediaNames.names) expect(MEDIA_NAME.test(name), name).toBe(true);
+  for (const name of mediaNames.notNames) expect(MEDIA_NAME.test(name), name).toBe(false);
 });

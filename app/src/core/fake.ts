@@ -211,9 +211,11 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** A field as HTML; each cloze a span the review screen hides by number, as the core marks it. */
+/** A field as HTML; each cloze a span the review screen hides by number, and each image of the library's own an `img`, as the core marks them. */
 function html(text: string): string {
-  const marked = escapeHtml(text).replace(/\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs, (_, n: string, answer: string, hint?: string) => {
+  const marked = escapeHtml(text)
+    .replace(/!\[([^\]\n]*)\]\((media\/[0-9a-f]{64}\.(?:png|jpg|gif|webp))\)/g, '<img src="$2" alt="$1">')
+    .replace(/\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs, (_, n: string, answer: string, hint?: string) => {
     const hinted = hint === undefined ? "" : ` data-hint="${hint}"`;
     return `<span class="kata-cloze" data-cloze="${n}" data-first=""${hinted}>${answer}</span>`;
   });
