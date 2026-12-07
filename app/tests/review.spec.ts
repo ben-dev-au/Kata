@@ -548,3 +548,28 @@ test("closing_while_an_answer_saves_waits_for_it", async ({ page }) => {
   await expect(layer(page)).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { kataFake: { answers(): unknown[] } }).kataFake.answers().length)).toBe(1);
 });
+
+test("only_the_pointer_that_pressed_the_card_moves_it", async ({ page }) => {
+  await review(page);
+  await reveal(page);
+  await still(page);
+  const before = await left(page);
+  const shownBefore = await shown(page);
+  // One finger rests on the card; another lands and lifts far to the side.
+  await card(page).evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const at = (id: number, x: number) => ({ pointerId: id, clientX: x, clientY: box.top + 40, bubbles: true, isPrimary: id === 1 });
+    el.dispatchEvent(new PointerEvent("pointerdown", at(1, box.left + box.width / 2)));
+    window.dispatchEvent(new PointerEvent("pointermove", at(2, box.right + 300)));
+    window.dispatchEvent(new PointerEvent("pointerup", at(2, box.right + 300)));
+  });
+  expect(await left(page)).toBe(before);
+  expect(await shown(page)).toBe(shownBefore);
+  await expect(card(page)).not.toHaveAttribute("data-side", /./);
+  // The finger that pressed lets go where it pressed: the card springs home.
+  await card(page).evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: box.left + box.width / 2, clientY: box.top + 40, bubbles: true }));
+  });
+  await expect(card(page)).not.toHaveClass(/lifted/);
+});

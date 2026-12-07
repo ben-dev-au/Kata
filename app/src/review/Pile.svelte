@@ -52,6 +52,8 @@
   /** Pick the card up; letting go past the line grades it, anywhere else it springs home. */
   function grab(el: HTMLElement) {
     let start: { x: number; y: number } | null = null;
+    /** The pointer that pressed the card: no other finger moves it or lets it go. */
+    let pointer = -1;
     /** Taken once the pointer moves past the dead zone, so a plain click reaches what's under it. */
     let captured = false;
     let dx = 0;
@@ -74,7 +76,7 @@
     };
 
     const down = (event: PointerEvent) => {
-      if (!draggable || event.button > 0) {
+      if (!draggable || event.button > 0 || start) {
         return;
       }
       // A code block that scrolls sideways takes the drag itself.
@@ -83,6 +85,7 @@
         return;
       }
       start = { x: event.clientX, y: event.clientY };
+      pointer = event.pointerId;
       dx = 0;
       last = event.clientX;
       velocity = 0;
@@ -100,7 +103,13 @@
     };
 
     const move = (event: PointerEvent) => {
-      if (!start) {
+      if (!start || event.pointerId !== pointer) {
+        return;
+      }
+      // A mouse whose release went unseen (the window lost focus): spring home, ungraded.
+      if (event.pointerType === "mouse" && event.buttons === 0) {
+        dx = 0;
+        up(event);
         return;
       }
       dx = event.clientX - start.x;
@@ -123,7 +132,10 @@
       window.removeEventListener("pointercancel", up);
     };
 
-    const up = () => {
+    const up = (event: PointerEvent) => {
+      if (event.pointerId !== pointer) {
+        return;
+      }
       letGo();
       if (!start) {
         return;
