@@ -88,6 +88,10 @@
       velocity = 0;
       far = false;
       captured = false;
+      // Follow the press wherever it goes: the pointer is only taken past the dead zone.
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", up);
       el.classList.add("lifted");
       el.style.transition = "box-shadow 180ms";
       if (!reduced) {
@@ -113,7 +117,14 @@
       show(feel(dx, revealed));
     };
 
+    const letGo = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+
     const up = () => {
+      letGo();
       if (!start) {
         return;
       }
@@ -131,14 +142,9 @@
     };
 
     el.addEventListener("pointerdown", down);
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
     return () => {
       el.removeEventListener("pointerdown", down);
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
+      letGo();
     };
   }
 

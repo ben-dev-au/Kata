@@ -503,3 +503,22 @@ test("a_click_inside_the_card_still_works", async ({ page }) => {
   await expect(card(page).locator("details")).toHaveAttribute("open", "");
   expect(await left(page)).toBe(before);
 });
+
+test("a_flick_off_the_card_never_leaves_it_held", async ({ page }) => {
+  await review(page);
+  await reveal(page);
+  await still(page);
+  const box = await card(page).boundingBox();
+  if (!box) throw new Error("no card");
+  // Pressed just inside the edge, then off the card in one move, and let go there.
+  const x = box.x + box.width - 3;
+  const y = box.y + 40;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y);
+  await page.mouse.up();
+  await expect(card(page)).not.toHaveClass(/lifted/);
+  // With no button held, the card no longer follows the mouse.
+  await page.mouse.move(x + 200, y);
+  await expect(card(page)).not.toHaveAttribute("data-side", /./);
+});
