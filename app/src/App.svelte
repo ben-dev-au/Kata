@@ -31,12 +31,16 @@
 
   onMount(() => {
     let stopWatchingDay: (() => void) | undefined;
+    let unmounted = false;
     void (async () => {
       let chosen: CoreApi | null = null;
       try {
         chosen = core ?? (await chooseCore());
         const loading = new Library(chosen);
         await loading.load();
+        if (unmounted) {
+          return;
+        }
         library = loading;
         stopWatchingDay = loading.watchDay();
       } catch (error) {
@@ -52,7 +56,10 @@
         await reportPainted(chosen);
       }
     })();
-    return () => stopWatchingDay?.();
+    return () => {
+      unmounted = true;
+      stopWatchingDay?.();
+    };
   });
 </script>
 

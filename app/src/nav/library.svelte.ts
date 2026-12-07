@@ -24,11 +24,24 @@ export class Library {
     this.core = core;
   }
 
-  /** Read the decks and collections for today; throws as the core does. */
+  /** How many reads have started; only the latest one's answer is shown. */
+  #reads = 0;
+
+  /**
+   * Read the decks and collections for today; throws as the core does.
+   * The day moves only with the counts read for it, so a failed read
+   * leaves both as they were and the next check tries again. Reads can
+   * finish out of order, so an older one finishing last is dropped.
+   */
   async load(): Promise<void> {
+    const read = ++this.#reads;
     // Today as the clock says now: it may have moved since the last read.
-    this.day = today();
-    const [decks, collections] = await Promise.all([this.core.decks(this.day.getTime()), this.core.collections()]);
+    const day = today();
+    const [decks, collections] = await Promise.all([this.core.decks(day.getTime()), this.core.collections()]);
+    if (read !== this.#reads) {
+      return;
+    }
+    this.day = day;
     this.decks = decks;
     this.collections = collections;
   }

@@ -2,6 +2,7 @@
 // The library keeps to the user's day: at midnight, and when the window
 // comes back after a night away, it reloads with the new day.
 import { afterEach, expect, test, vi } from "vitest";
+import type { DeckSummary } from "../core/api";
 import { FakeCore, SCREENSHOT } from "../core/fake";
 import { Library } from "./library.svelte";
 
@@ -55,10 +56,10 @@ test("coming back to the window reads again, and moves the day", async () => {
   // The computer slept through midnight, so no timer ran.
   vi.setSystemTime(new Date(2026, 11, 7, 9, 0, 0));
   window.dispatchEvent(new Event("focus"));
-  expect(library.day).toEqual(new Date(2026, 11, 7));
   await vi.waitFor(() => {
     expect(library.changes).toBe(2);
   });
+  expect(library.day).toEqual(new Date(2026, 11, 7));
   stop();
 });
 
@@ -131,4 +132,67 @@ test("decks_are_grouped_by_collection_in_order", async () => {
   await library.core.createDeck("Another", first);
   await library.reload();
   expect(library.decksIn(first).map((d) => d.name)).toContain("Another");
+});
+
+/** A core whose deck reads can be made to fail. */
+class FlakyCore extends DayCore {
+  failing = false;
+
+  override decks(dayStart: number) {
+    return this.failing ? Promise.reject(new Error("unreadable")) : super.decks(dayStart);
+  }
+}
+
+test("a_failed_read_at_midnight_keeps_the_day_so_the_next_minute_tries_again", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 6, 23, 59, 30));
+  const core = new FlakyCore(SCREENSHOT);
+  const library = new Library(core);
+  await library.load();
+  const stop = library.watchDay();
+  core.failing = true;
+  await vi.advanceTimersByTimeAsync(31_000);
+  // The counts shown are still yesterday's, so the day is too.
+  expect(library.day).toEqual(new Date(2026, 11, 6));
+  core.failing = false;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(library.day).toEqual(new Date(2026, 11, 7));
+  expect(library.changes).toBe(1);
+  stop();
+});
+
+/** A core whose deck reads finish when the test says, each named by its day. */
+class HeldCore extends FakeCore {
+  readonly held: { day: number; finish: () => void }[] = [];
+
+  override decks(dayStart: number) {
+    return new Promise<DeckSummary[]>((resolve) => {
+      this.held.push({
+        day: dayStart,
+        finish: () => {
+          void super.decks(dayStart).then((decks) => {
+            resolve(decks.map((d) => ({ ...d, name: String(dayStart) })));
+          });
+        },
+      });
+    });
+  }
+}
+
+test("an_older_read_finishing_last_leaves_the_newer_one_shown", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 6, 23, 59, 59));
+  const core = new HeldCore(SCREENSHOT);
+  const library = new Library(core);
+  const before = library.load();
+  vi.setSystemTime(new Date(2026, 11, 7, 0, 0, 1));
+  const after = library.load();
+  const [yesterday, today] = core.held;
+  today?.finish();
+  await after;
+  yesterday?.finish();
+  await before;
+  const shown = String(new Date(2026, 11, 7).getTime());
+  expect(library.day).toEqual(new Date(2026, 11, 7));
+  expect(library.decks.every((d) => d.name === shown)).toBe(true);
 });
