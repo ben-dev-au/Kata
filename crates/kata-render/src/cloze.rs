@@ -39,6 +39,17 @@ pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
     scan(text).into_iter().map(|c| c.number).collect()
 }
 
+/// The hidden text of each cloze `number` in a field, in order, without
+/// its hint: what the prompt for that number asks for.
+#[must_use]
+pub fn cloze_answers(text: &str, number: NonZeroU16) -> Vec<&str> {
+    scan(text)
+        .into_iter()
+        .filter(|c| c.number == number)
+        .map(|c| &text[c.content_start..c.hint.unwrap_or(c.close_start)])
+        .collect()
+}
+
 /// How many times each cloze number occurs in a field.
 pub(crate) fn cloze_counts(text: &str) -> BTreeMap<u16, usize> {
     let mut counts = BTreeMap::new();

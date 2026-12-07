@@ -8,7 +8,7 @@
 mod apply;
 mod codec;
 mod export;
-mod fold;
+pub(crate) mod fold;
 mod queries;
 mod render;
 mod schema;

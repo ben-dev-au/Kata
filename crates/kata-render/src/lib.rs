@@ -12,6 +12,7 @@ mod highlight;
 mod html;
 mod markdown;
 mod math;
+mod plain;
 mod probe;
 mod sanitise;
 mod segment;
@@ -21,7 +22,8 @@ mod segment;
 mod timing;
 
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
-pub use cloze::cloze_numbers;
+pub use cloze::{cloze_answers, cloze_numbers};
+pub use plain::{Plain, plain_text};
 
 use std::cell::Cell;
 use std::collections::BTreeSet;

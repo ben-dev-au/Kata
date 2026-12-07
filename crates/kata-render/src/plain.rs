@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A field as plain text: what a person would type or pick as its answer,
+//! with the Markdown removed.
+
+use comrak::Arena;
+use comrak::nodes::{AstNode, NodeValue};
+
+use crate::markdown;
+
+/// A field's text with its Markdown removed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Plain {
+    /// The words, a line for each line or paragraph, each trimmed; no
+    /// empty lines.
+    pub text: String,
+    /// Whether the whole field is one span of inline code (its text is
+    /// the code, without the backticks).
+    pub code: bool,
+}
+
+/// `markdown` as plain text: emphasis, links and markup give their text,
+/// entities their character, images nothing. Each line and paragraph is a
+/// line of its own.
+#[must_use]
+pub fn plain_text(markdown: &str) -> Plain {
+    if let Some(text) = already_plain(markdown) {
+        return Plain { text: text.to_owned(), code: false };
+    }
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, markdown, &markdown::options());
+    let mut text = String::new();
+    write(root, &mut text);
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    Plain { text: lines.join("\n"), code: all_code(root) }
+}
+
+/// `text` trimmed, when Markdown would leave it as it is: one line, with
+/// nothing that marks up text inline, and no start that opens a block.
+/// Most short answers are like this, and skip the parse.
+fn already_plain(text: &str) -> Option<&str> {
+    const INLINE: &[char] =
+        &['\\', '`', '*', '_', '~', '[', ']', '<', '>', '!', '&', '$', '|', '\n', '\r', '\0'];
+    if text.contains(INLINE) {
+        return None;
+    }
+    let trimmed = text.trim();
+    let starts_block = trimmed.starts_with(['#', '-', '+', '=', '>'])
+        || trimmed.trim_start_matches(|c: char| c.is_ascii_digit()).len() < trimmed.len();
+    (!starts_block).then_some(trimmed)
+}
+
+fn write<'a>(node: &'a AstNode<'a>, out: &mut String) {
+    let block = match &node.data().value {
+        NodeValue::Text(t) => {
+            out.push_str(t);
+            return;
+        }
+        NodeValue::Code(code) => {
+            out.push_str(&code.literal);
+            return;
+        }
+        NodeValue::Math(math) => {
+            out.push_str(&math.literal);
+            return;
+        }
+        NodeValue::CodeBlock(code) => {
+            out.push_str(&code.literal);
+            out.push('\n');
+            return;
+        }
+        NodeValue::SoftBreak | NodeValue::LineBreak => {
+            out.push('\n');
+            return;
+        }
+        // Tags are markup, and an image has no text to type.
+        NodeValue::HtmlInline(_) | NodeValue::HtmlBlock(_) | NodeValue::Image(_) => return,
+        NodeValue::TableCell => {
+            for child in node.children() {
+                write(child, out);
+            }
+            out.push(' ');
+            return;
+        }
+        value => value.block(),
+    };
+    for child in node.children() {
+        write(child, out);
+    }
+    if block {
+        out.push('\n');
+    }
+}
+
+/// Whether the document is one paragraph holding only one inline code span.
+fn all_code<'a>(root: &'a AstNode<'a>) -> bool {
+    let mut blocks = root.children();
+    let (Some(paragraph), None) = (blocks.next(), blocks.next()) else { return false };
+    if !matches!(paragraph.data().value, NodeValue::Paragraph) {
+        return false;
+    }
+    let mut inline = paragraph.children();
+    matches!((inline.next().map(|n| n.data().value.clone()), inline.next()), (Some(NodeValue::Code(_)), None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// The parse, without the shortcut.
+    fn parsed(text: &str) -> String {
+        let arena = Arena::new();
+        let root = comrak::parse_document(&arena, text, &markdown::options());
+        let mut out = String::new();
+        write(root, &mut out);
+        out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_shortcut_takes_only_text_markdown_leaves_alone() {
+        assert_eq!(already_plain("  Paris "), Some("Paris"));
+        assert_eq!(already_plain("New York, NY."), Some("New York, NY."));
+        for marked in
+            ["*a*", "a_b_", "# a", "- a", "1. a", "> a", "a\nb", "&amp;", "[a]", "<b>", "$x$", "a|b"]
+        {
+            assert_eq!(already_plain(marked), None, "{marked:?}");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4_000))]
+
+        /// Wherever the shortcut is taken, the parse gives the same text.
+        #[test]
+        fn the_shortcut_agrees_with_the_parse(text in "[ a-zA-Z0-9.,;:'\"()?/=#+*_\\-\u{E9}\u{3000}\u{65E5}]{0,24}") {
+            if let Some(short) = already_plain(&text) {
+                prop_assert_eq!(short, parsed(&text));
+            }
+        }
+    }
+}

@@ -111,7 +111,7 @@ fn fold_into(text: &str, out: &mut String) {
 }
 
 /// `text` lower-cased with the accents the index ignores removed.
-pub(super) fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     fold_into(text, &mut out);
     out
