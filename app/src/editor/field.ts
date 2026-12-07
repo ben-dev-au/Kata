@@ -7,6 +7,7 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, StateField, type Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightSpecialChars } from "@codemirror/view";
+import { followEditorStyles } from "./adopt-styles";
 import { codeLanguages, indentUnitAt } from "./code-blocks";
 import { fieldHooks, type FieldHooks } from "./hooks";
 import { fieldKeys } from "./keys";
@@ -179,6 +180,7 @@ export function createField(options: FieldOptions): FieldHandle {
       ],
     }),
   });
+  followEditorStyles(view.root instanceof Document ? view.root : document);
   parent.addEventListener("keydown", onOutlineKey);
   parent.addEventListener("blur", onOutlineBlur);
 

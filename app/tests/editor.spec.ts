@@ -430,3 +430,25 @@ test("a_big_card_opens_to_edit_within_100ms", async ({ page, browserName }) => {
   console.log(`open to edit ms: ${took.toFixed(1)}`);
   expect(took).toBeLessThan(100);
 });
+
+test("typed_spaces_stay_plain_spaces_under_the_apps_content_policy", async ({ page }) => {
+  await newCard(page);
+  await field(page, "front").click();
+  // The editor's own styles apply, though the policy refuses inline style tags.
+  expect(await field(page, "front").evaluate((el) => getComputedStyle(el).whiteSpace)).not.toBe("normal");
+  await page.keyboard.type("one two ");
+  await top(page).getByRole("button", { name: "Code block" }).click();
+  for (let i = 0; i < 8; i += 1) {
+    await page.keyboard.type(`let x${String(i)} = ${String(i)};`);
+    await page.keyboard.press("Enter");
+  }
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  const [id] = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+  });
+  const front = (await stored(page, id ?? ""))?.front ?? "";
+  expect([...front].filter((c) => c === " ")).toEqual([]);
+  expect(front).toContain("let x7 = 7;");
+});
