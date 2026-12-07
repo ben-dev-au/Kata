@@ -41,6 +41,31 @@ fn a_program_that_isnt_there_is_missing() {
 }
 
 #[test]
+fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    // As rustup's stand-in answers when the rustfmt component isn't installed.
+    let proxy = program(
+        dir.path(),
+        "rustfmt",
+        "cat >/dev/null; echo \"error: 'rustfmt' is not installed for the toolchain 'stable'.\" >&2; exit 1",
+    );
+    assert_eq!(rustfmt::run(&proxy, "fn main() {}", 60, LIMIT), Rustfmt::Missing);
+    // A fault in the code names where it is.
+    let picky = program(
+        dir.path(),
+        "picky",
+        "cat >/dev/null; echo 'error: expected expression, found `;`' >&2; echo ' --> <stdin>:2:13' >&2; exit 1",
+    );
+    assert_eq!(
+        rustfmt::run(&picky, "fn main() {}", 60, LIMIT),
+        Rustfmt::Unreadable {
+            line: Some(2),
+            message: "error: expected expression, found `;`\n --> <stdin>:2:13\n".into()
+        }
+    );
+}
+
+#[test]
 fn formats_a_messy_block_and_names_a_bad_line() {
     let Some(found) = rustfmt::find() else {
         eprintln!("rustfmt isn't installed here; skipped");
