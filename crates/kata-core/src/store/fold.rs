@@ -32,6 +32,31 @@ fn lower(c: char) -> char {
     }
 }
 
+/// The letter the index folds a variant form to, for the few forms whose
+/// lower case is not that letter.
+const fn variant(c: char) -> Option<char> {
+    Some(match c {
+        // The micro sign, as the Greek mu.
+        '\u{B5}' => '\u{3BC}',
+        // The long s, and the long s with a dot.
+        '\u{17F}' | '\u{1E9B}' => 's',
+        // The a with a dot and a macron: the index keeps both marks.
+        '\u{1E0}' | '\u{1E1}' => '\u{1E1}',
+        // The iota written under or beside a letter, as iota.
+        '\u{345}' | '\u{1FBE}' => '\u{3B9}',
+        // Final sigma, and the Greek letters' symbol forms.
+        '\u{3C2}' => '\u{3C3}',
+        '\u{3D0}' => '\u{3B2}',
+        '\u{3D1}' => '\u{3B8}',
+        '\u{3D5}' => '\u{3C6}',
+        '\u{3D6}' => '\u{3C0}',
+        '\u{3F0}' => '\u{3BA}',
+        '\u{3F1}' => '\u{3C1}',
+        '\u{3F5}' => '\u{3B5}',
+        _ => return None,
+    })
+}
+
 /// Push `c` folded onto `out`: lower-cased, and if it is a letter with
 /// marks the index drops (`é`), its letter alone.
 fn push_folded(c: char, out: &mut String) {
@@ -40,6 +65,10 @@ fn push_folded(c: char, out: &mut String) {
         return;
     }
     if dropped(c) {
+        return;
+    }
+    if let Some(letter) = variant(c) {
+        out.push(letter);
         return;
     }
     // Only Latin letters lose their marks, and all of them are in these
@@ -233,9 +262,9 @@ mod tests {
     /// Every character of the Basic Multilingual Plane folds to the same
     /// length as the index folds it, so a word goes to the index exactly
     /// when the index can find it; and every accented Latin letter folds
-    /// to the same text. Elsewhere this folds more, never less: it lower-
-    /// cases scripts newer than SQLite's case table, and leaves a few
-    /// variant forms (`ς`, `µ`, `ſ`) that the index maps to their letter.
+    /// to the same text, as does every variant form the index maps to its
+    /// letter (`ς` to `σ`). Elsewhere this folds more, never less: it lower-
+    /// cases scripts newer than SQLite's case table.
     #[test]
     fn folding_agrees_with_the_index() {
         let conn = Connection::open_in_memory().unwrap();
@@ -259,13 +288,12 @@ mod tests {
             index.insert(doc, term.chars().skip(2).collect::<String>());
         }
         let latin = |c: char| matches!(c, '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
-        let variants = ['\u{17F}', '\u{1E0}', '\u{1E1}', '\u{1E9B}'];
         let mut wrong = Vec::new();
         for &c in &chars {
             let theirs = index.get(&u32::from(c)).cloned().unwrap_or_default();
             let ours = fold(&c.to_string());
             let same_length = ours.chars().count() == theirs.chars().count();
-            if !same_length || (latin(c) && !variants.contains(&c) && ours != theirs) {
+            if !same_length || ((latin(c) || variant(c).is_some()) && ours != theirs) {
                 wrong.push(format!("U+{:04X} index {theirs:?} ours {ours:?}", u32::from(c)));
             }
         }

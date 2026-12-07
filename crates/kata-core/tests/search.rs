@@ -687,3 +687,19 @@ fn a_lone_mark_is_not_a_word() {
     assert_eq!(found(&lib, "\u{301}"), set(&ids));
     assert_eq!(found(&lib, "alpha \u{301}"), set(&ids[..1]));
 }
+
+#[test]
+fn a_short_word_finds_what_a_longer_one_does_in_variant_forms() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    // Final sigma, and the micro sign beside the Greek mu.
+    let ids = lib
+        .add_cards(
+            deck,
+            vec![note("\u{3BB}\u{3CC}\u{3B3}\u{3BF}\u{3C2}", "", ""), note("5 \u{3BC}g", "", "")],
+        )
+        .unwrap();
+    assert_eq!(found(&lib, "\u{393}\u{39F}\u{3A3}"), set(&ids[..1]));
+    assert_eq!(found(&lib, "\u{39F}\u{3A3}"), set(&ids[..1]));
+    assert_eq!(found(&lib, "\u{B5}g"), set(&ids[1..]));
+}
