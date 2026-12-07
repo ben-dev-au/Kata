@@ -126,6 +126,10 @@ async function write(page: Page, kind: string, fields: Record<string, string>): 
   await top(page).getByRole("combobox", { name: "Card type" }).selectOption(kind);
   for (const [name, text] of Object.entries(fields)) {
     await pasteIn(page, top(page).locator(`[data-field=${name}] .cm-content`), text);
+    if (text.includes("```")) {
+      // The block's language loads on first use; shoot it coloured.
+      await expect(top(page).locator(`[data-field=${name}] .tok-keyword`).first()).toBeVisible();
+    }
   }
   // Out of the fields, so the Markdown shows as it reads.
   await page.evaluate(() => {

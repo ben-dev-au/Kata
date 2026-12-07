@@ -562,3 +562,17 @@ test("prose_is_in_the_text_font_and_code_in_the_code_font", async ({ page }) => 
   expect(panel).not.toBe(prose);
   expect(await font("let x = 1;")).toMatch(/mono/i);
 });
+
+test("code_in_a_field_takes_the_colours_a_card_gives_it", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Words");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("```rust");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("let x = 1;");
+  const keyword = field(page, "front").locator(".tok-keyword", { hasText: "let" });
+  await expect(keyword).toBeVisible();
+  const colour = (el: Element) => getComputedStyle(el).color;
+  const line = field(page, "front").locator(".cm-line", { hasText: "let x = 1;" });
+  expect(await keyword.evaluate(colour)).not.toBe(await line.evaluate(colour));
+});
