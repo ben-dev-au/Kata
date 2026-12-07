@@ -4,7 +4,7 @@
      written behind. Escape shrinks it back into the button. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import type { Grade } from "../core/api";
+  import type { Grade, StudyPrompt } from "../core/api";
   import { growFrom, shrinkInto } from "../motion/grow";
   import "./acts.css";
   import { useApp } from "../nav/context";
@@ -14,6 +14,7 @@
   import type { Feel } from "./drag";
   import ChoiceActs from "./ChoiceActs.svelte";
   import FlipActs from "./FlipActs.svelte";
+  import MatchBoard from "./MatchBoard.svelte";
   import { flyAway } from "./fly";
   import Pile from "./Pile.svelte";
   import { practiceGrade, Session } from "./session.svelte";
@@ -24,7 +25,12 @@
   const scope = review.scope;
   const mode = review.mode;
   /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */
-  const flips = mode === "flip" || mode === "cram" || mode === "match";
+  const flips = mode === "flip" || mode === "cram";
+  /** A match board answers its cards in any order, so there is no last card to undo or skip. */
+  const inTurn = mode !== "match";
+  /** Pairs on a match board: six on wide screens, four on phones (decision 51). */
+  const PAIRS_WIDE = 6;
+  const PAIRS_NARROW = 4;
 
   const HINT = "or drag the card left or right";
   /** The keys that grade, by how many grading buttons there are. */
@@ -43,6 +49,19 @@
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
   let hint = $state(HINT);
+  /** The match board in play; empty between boards. */
+  let board = $state.raw<readonly StudyPrompt[]>([]);
+
+  // A new board once the last is done and there are cards to ask.
+  $effect(() => {
+    if (mode === "match" && opened === "open" && board.length === 0 && session.current) {
+      board = session.upcoming(matchMedia("(min-width: 760px)").matches ? PAIRS_WIDE : PAIRS_NARROW);
+    }
+  });
+
+  function matched(prompt: StudyPrompt, right: boolean) {
+    session.answer(practiceGrade(right), prompt);
+  }
 
   const what = $derived(scope.kind === "all" ? "Today" : (library.deck(scope.deck)?.name ?? ""));
   const current = $derived(session.current);
@@ -117,7 +136,7 @@
   }
 
   function undo() {
-    if (!session.canUndo) {
+    if (!inTurn || !session.canUndo) {
       return;
     }
     session.undo();
@@ -213,7 +232,7 @@
         {#snippet items(hide)}
           <button
             role="menuitem"
-            disabled={session.left < 2}
+            disabled={!inTurn || session.left < 2}
             onclick={() => {
               hide(false);
               skip();
@@ -221,7 +240,7 @@
           >
           <button
             role="menuitem"
-            disabled={!session.canUndo}
+            disabled={!inTurn || !session.canUndo}
             onclick={() => {
               hide(false);
               undo();
@@ -255,7 +274,11 @@
           <p>Your cards couldn't be read.</p>
           <button class="btn" onclick={begin}>Try again</button>
         </div>
-      {:else if opened === "open" && current}
+      {:else if opened === "open" && mode === "match" && board.length > 0}
+        {#key board}
+          <MatchBoard prompts={board} reduced={motion.reduced} onmatch={matched} ondone={() => (board = [])} />
+        {/key}
+      {:else if opened === "open" && current && mode !== "match"}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} {onfeel} ongrade={grade} bind:card />
       {:else if opened === "open" && session.done}
         <div class="note" data-review-done>
@@ -286,7 +309,7 @@
         {#key current}
           <ChoiceActs options={current.options} answer={current.answer ?? ""} onreveal={show} oncontinue={practised} />
         {/key}
-      {:else if opened === "open" && current}
+      {:else if opened === "open" && current && flips}
         <FlipActs {revealed} buttons={study.buttons} {lit} {hint} onshow={show} ongrade={grade} />
       {:else if opened === "open" && session.done}
         <button class="btn primary full" onclick={close}>Back to {scope.kind === "all" ? "Today" : "the deck"}</button>

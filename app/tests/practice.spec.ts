@@ -64,7 +64,7 @@ async function openDeck(page: Page, name: string): Promise<Locator> {
 
 async function practise(page: Page, deck: Locator, mode: string): Promise<void> {
   await deck.locator(`[data-mode=${mode}]`).click();
-  await expect(layer(page).locator("[data-review-card]")).toBeVisible();
+  await expect(layer(page).locator("[data-review-card], [data-match-board]")).toBeVisible();
   await still(page);
 }
 
@@ -209,4 +209,106 @@ test("a_deck_that_suits_no_mode_says_why", async ({ page }) => {
   await expect(pair.locator("[data-mode=multiple_choice]")).toBeDisabled();
   await expect(pair.locator("[data-mode=typed]")).toBeEnabled();
   await expect(layer(page)).toHaveCount(0);
+});
+
+const tile = (page: Page, side: "question" | "answer", text: string) =>
+  layer(page)
+    .locator(`[data-tile=${side}]:not([data-matched])`)
+    .filter({ hasText: exactly(text) });
+
+/** The questions on the board, unmatched. */
+async function questions(page: Page): Promise<string[]> {
+  return (await layer(page).locator("[data-tile=question]:not([data-matched])").allTextContents()).map((t) => t.trim());
+}
+
+test("matching_a_pair_clears_it", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "match");
+  await expect(layer(page).locator("[data-match-board]")).toBeVisible();
+  const asked = await questions(page);
+  expect(asked.length).toBe(Math.min(WORDS.length, (page.viewportSize()?.width ?? 0) >= 760 ? 6 : 4));
+  const [first] = asked;
+  await tile(page, "question", first ?? "").click();
+  await expect(tile(page, "question", first ?? "")).toHaveAttribute("aria-pressed", "true");
+  await tile(page, "answer", ANSWERS.get(first ?? "") ?? "").click();
+  await expect(layer(page).locator("[data-tile][data-matched]")).toHaveCount(2);
+  expect(await questions(page)).toEqual(asked.slice(1));
+  expect(await answers(page)).toEqual([expect.objectContaining({ grade: "good", mode: "match" })]);
+});
+
+test("a_wrong_pair_counts_both_as_again", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "match");
+  const [a, b] = await questions(page);
+  await tile(page, "question", a ?? "").click();
+  await tile(page, "answer", ANSWERS.get(b ?? "") ?? "").click();
+  await expect(layer(page).locator("[data-tile][data-matched]")).toHaveCount(0);
+  await expect(layer(page).locator("[data-tile][aria-pressed=true]")).toHaveCount(0);
+  expect(await answers(page)).toEqual([]);
+  for (const question of [a, b]) {
+    await tile(page, "question", question ?? "").click();
+    await tile(page, "answer", ANSWERS.get(question ?? "") ?? "").click();
+  }
+  expect((await answers(page)).map((r) => [r.grade, r.mode])).toEqual([
+    ["again", "match"],
+    ["again", "match"],
+  ]);
+});
+
+test("match_by_keyboard_alone", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "match");
+  const [first] = await questions(page);
+  const want = ANSWERS.get(first ?? "") ?? "";
+  const focused = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+  const tabTo = async (text: string) => {
+    for (let i = 0; i < 16 && (await focused()) !== text; i += 1) {
+      await page.keyboard.press("Tab");
+    }
+    expect(await focused()).toBe(text);
+  };
+  await tabTo(first ?? "");
+  await page.keyboard.press("Space");
+  await tabTo(want);
+  await page.keyboard.press("Enter");
+  await expect(layer(page).locator("[data-tile][data-matched]")).toHaveCount(2);
+  expect(await answers(page)).toEqual([expect.objectContaining({ grade: "good", mode: "match" })]);
+});
+
+test("a_finished_board_leads_to_the_next", async ({ page }) => {
+  const many: [string, string][] = Array.from({ length: 9 }, (_, i) => [`Question ${String(i + 1)}`, `answer ${String(i + 1)}`]);
+  const deck = await decks(page, { Many: many });
+  await practise(page, deck, "match");
+  const known = new Map(many);
+  const seen = new Set<string>();
+  for (let board = 0; board < 4 && seen.size < many.length; board += 1) {
+    const asked = await questions(page);
+    expect(asked.length).toBeGreaterThan(0);
+    for (const question of asked) {
+      seen.add(question);
+      await tile(page, "question", question).click();
+      await tile(page, "answer", known.get(question) ?? "").click();
+    }
+    if (seen.size < many.length) {
+      await expect.poll(() => questions(page)).not.toEqual([]);
+    }
+  }
+  expect(seen.size).toBe(many.length);
+  await expect(layer(page).locator("[data-review-done]")).toBeVisible();
+  expect((await answers(page)).length).toBe(many.length);
+});
+
+test("cram_asks_cards_that_are_not_due", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const deck = await openDeck(page, "Spanish verbs");
+  await expect(deck.locator("[data-figure=due] b")).toHaveText("0");
+  await practise(page, deck, "cram");
+  // Every card, none of them due: reversed cards ask twice.
+  const count = async () => Number(/^(\d+) left$/.exec(((await layer(page).locator("[data-left]").textContent()) ?? "").trim())?.[1]);
+  const all = await count();
+  expect(all).toBeGreaterThanOrEqual(60);
+  await page.keyboard.press("Space");
+  await page.keyboard.press("2");
+  await expect.poll(count).toBe(all - 1);
+  expect(await answers(page)).toEqual([expect.objectContaining({ grade: "good", mode: "cram" })]);
 });

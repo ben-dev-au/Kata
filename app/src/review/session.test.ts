@@ -298,3 +298,23 @@ test("practice grades right first time good", async () => {
   await session.settled();
   expect(core.written.filter((w) => w.startsWith(missed))).toEqual([`${missed}:again`, `${missed}:good`]);
 });
+
+test("a card can be answered out of turn", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core, query("match", 6));
+  const board = session.upcoming(4);
+  expect(board.map((p) => idOf(p.view.prompt))).toHaveLength(4);
+  const [first, second, third] = board;
+  if (!first || !second || !third) throw new Error("a short board");
+  session.answer("good", third);
+  session.answer("again", second);
+  expect(session.left).toBe(5);
+  expect(session.upcoming(6).map((p) => idOf(p.view.prompt))).not.toContain(idOf(third.view.prompt));
+  // A forgotten one comes back later, after three others.
+  expect(session.upcoming(6).filter((p) => p !== second && idOf(p.view.prompt) === idOf(second.view.prompt))).toHaveLength(1);
+  // Something not in the pile isn't answered.
+  session.answer("good", { ...first });
+  expect(session.left).toBe(5);
+  await session.settled();
+  expect(core.written).toEqual([`${idOf(third.view.prompt)}:good`, `${idOf(second.view.prompt)}:again`]);
+});

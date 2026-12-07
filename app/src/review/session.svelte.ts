@@ -141,11 +141,20 @@ export class Session {
     this.#shownAt = performance.now();
   }
 
-  /** Grade the prompt on screen and show the next; the answer is written behind. Never waits. */
-  answer(grade: Grade): void {
-    const shown = this.#queue[0];
+  /** The next `count` prompts to ask, the one on screen first: a match board's. */
+  upcoming(count: number): readonly StudyPrompt[] {
+    return this.#queue.slice(0, count);
+  }
+
+  /**
+   * Grade `shown` (the prompt on screen unless another is given, as a match
+   * board answers in any order) and show the next; the answer is written
+   * behind. Never waits. A prompt not in the pile is not answered.
+   */
+  answer(grade: Grade, shown: StudyPrompt | undefined = this.#queue[0]): void {
+    const at = shown ? this.#queue.indexOf(shown) : -1;
     const query = this.#query;
-    if (!shown || !query) {
+    if (!shown || at < 0 || !query) {
       return;
     }
     const id = idOf(shown.view.prompt);
@@ -155,7 +164,7 @@ export class Session {
       this.#seen.add(id);
       this.#count(1, rightFirst);
     }
-    const rest = this.#queue.slice(1);
+    const rest = this.#queue.filter((_, i) => i !== at);
     // A copy, so undoing finds this one and not the card's other place.
     const again = grade === "again" ? { ...shown } : null;
     if (again) {
