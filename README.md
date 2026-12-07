@@ -9,6 +9,30 @@ A local-first flashcard app for code and Markdown, with spaced repetition.
 
 **Status:** early development. Not ready for use.
 
+## See it running
+
+What works so far: Home, decks, Browse and search, and naming decks and collections. Review, the card editor and import come in later phases, so the Mac app can't add cards yet.
+
+**To see the screens with cards in them,** run them in a browser over made-up data:
+
+1. Install Rust, pnpm and Xcode (see Building, below), then `pnpm -C app install` once.
+2. `pnpm -C app dev`
+3. Open <http://localhost:1420>.
+
+Add `?library=` to the address for other made-up libraries:
+
+| Address | Library |
+|---|---|
+| `http://localhost:1420` | A few decks, some cards due |
+| `?library=large` | 35,000 cards, for speed |
+| `?library=wide` | 500 decks in 100 collections |
+| `?library=resting` | Nothing due |
+| `?library=empty` | No decks |
+
+Widen or narrow the window to see the phone and desktop layouts.
+
+**To run the real Mac app** (your own library, empty for now): from `crates/kata-app`, `../../app/node_modules/.bin/tauri dev`. The first build takes a while; later ones are quick. The library is `~/Library/Application Support/au.ben-dev.kata/library.kata`.
+
 ## Building
 
 You need Rust (rustup installs the version in `rust-toolchain.toml`), `cargo-deny` (`cargo install --locked cargo-deny`), pnpm and, for the Apple apps, Xcode.
