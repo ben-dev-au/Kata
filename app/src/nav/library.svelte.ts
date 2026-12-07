@@ -15,6 +15,8 @@ export class Library {
   day = $state.raw(today());
   /** Bumped on each reload; lists read it to fetch again. */
   changes = $state(0);
+  /** Whether the latest read failed, so what is shown may be out of date. */
+  unread = $state(false);
   #decksById = $derived(byId(this.decks));
   #collectionsById = $derived(byId(this.collections));
   /** The decks in each collection (`null` for none), grouped once per read. */
@@ -26,30 +28,57 @@ export class Library {
 
   /** How many reads have started; only the latest one's answer is shown. */
   #reads = 0;
+  /** The latest read, which an older one waits for. */
+  #latest: Promise<void> = Promise.resolve();
 
   /**
    * Read the decks and collections for today; throws as the core does.
    * The day moves only with the counts read for it, so a failed read
    * leaves both as they were and the next check tries again. Reads can
-   * finish out of order, so an older one finishing last is dropped.
+   * finish out of order: one that a newer read overtook shows nothing,
+   * and ends when the newer one does, with its outcome, so whoever waits
+   * on it sees the library as read after it.
    */
-  async load(): Promise<void> {
+  load(): Promise<void> {
     const read = ++this.#reads;
     // Today as the clock says now: it may have moved since the last read.
     const day = today();
-    const [decks, collections] = await Promise.all([this.core.decks(day.getTime()), this.core.collections()]);
+    const latest = this.#read(read, day);
+    this.#latest = latest;
+    return latest;
+  }
+
+  async #read(read: number, day: Date): Promise<void> {
+    let decks: readonly DeckSummary[];
+    let collections: readonly CollectionSummary[];
+    try {
+      [decks, collections] = await Promise.all([this.core.decks(day.getTime()), this.core.collections()]);
+    } catch (error) {
+      if (read !== this.#reads) {
+        return this.#latest;
+      }
+      this.unread = true;
+      throw error;
+    }
     if (read !== this.#reads) {
-      return;
+      return this.#latest;
     }
     this.day = day;
     this.decks = decks;
     this.collections = collections;
+    this.unread = false;
   }
 
-  /** Read again after a change, and tell the lists. */
+  /**
+   * Read again after a change, and tell the lists, even if this read
+   * fails: they read the core themselves.
+   */
   async reload(): Promise<void> {
-    await this.load();
-    this.changes += 1;
+    try {
+      await this.load();
+    } finally {
+      this.changes += 1;
+    }
   }
 
   /**

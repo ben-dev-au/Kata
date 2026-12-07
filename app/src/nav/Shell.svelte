@@ -8,6 +8,7 @@
   import { BrowseFilter } from "./browse-filter.svelte";
   import { provideApp } from "./context";
   import type { Library } from "./library.svelte";
+  import LibraryUnread from "./LibraryUnread.svelte";
   import { OPENED_PAGES, PLACE_PAGES, isOpened } from "./pages";
   import { ReviewLayer } from "./review.svelte";
   import { PLACES, Router } from "./router.svelte";
@@ -168,6 +169,7 @@
         {/if}
       </section>
     {/each}
+    {#if library.unread}<LibraryUnread {library} />{/if}
   </main>
   {#if !wide}<Tabs />{/if}
 </div>

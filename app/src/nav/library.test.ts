@@ -157,16 +157,17 @@ test("a_failed_read_at_midnight_keeps_the_day_so_the_next_minute_tries_again", a
   core.failing = false;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(library.day).toEqual(new Date(2026, 11, 7));
-  expect(library.changes).toBe(1);
+  // Both reads told the lists: the failed one too, as lists read the core themselves.
+  expect(library.changes).toBe(2);
   stop();
 });
 
 /** A core whose deck reads finish when the test says, each named by its day. */
 class HeldCore extends FakeCore {
-  readonly held: { day: number; finish: () => void }[] = [];
+  readonly held: { day: number; finish: () => void; fail: () => void }[] = [];
 
   override decks(dayStart: number) {
-    return new Promise<DeckSummary[]>((resolve) => {
+    return new Promise<DeckSummary[]>((resolve, reject) => {
       this.held.push({
         day: dayStart,
         finish: () => {
@@ -174,9 +175,40 @@ class HeldCore extends FakeCore {
             resolve(decks.map((d) => ({ ...d, name: String(dayStart) })));
           });
         },
+        fail: () => {
+          reject(new Error("unreadable"));
+        },
       });
     });
   }
+}
+
+/** Let every pending promise callback run. */
+async function flush() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+for (const ending of ["finish", "fail"] as const) {
+  test(`a_read_overtaken_by_a_newer_one_waits_for_it_when_it_would_${ending}`, async () => {
+    const core = new HeldCore(SCREENSHOT);
+    const library = new Library(core);
+    let settled = false;
+    const older = library.settle().then(() => {
+      settled = true;
+    });
+    const newer = library.load();
+    const [first, second] = core.held;
+    first?.[ending]();
+    await flush();
+    // Its caller would carry on with the library as it was before the change.
+    expect(settled).toBe(false);
+    expect(library.changes).toBe(0);
+    second?.finish();
+    await newer;
+    await older;
+    expect(library.decks.length).toBeGreaterThan(0);
+    expect(library.changes).toBe(1);
+  });
 }
 
 test("an_older_read_finishing_last_leaves_the_newer_one_shown", async () => {
@@ -195,4 +227,20 @@ test("an_older_read_finishing_last_leaves_the_newer_one_shown", async () => {
   const shown = String(new Date(2026, 11, 7).getTime());
   expect(library.day).toEqual(new Date(2026, 11, 7));
   expect(library.decks.every((d) => d.name === shown)).toBe(true);
+});
+
+test("a_failed_read_still_tells_the_lists_and_marks_the_library_unread_until_one_succeeds", async () => {
+  const core = new FlakyCore(SCREENSHOT);
+  const library = new Library(core);
+  await library.load();
+  expect(library.unread).toBe(false);
+  core.failing = true;
+  await library.settle();
+  // The lists read the core themselves, so they read again whatever happened here.
+  expect(library.changes).toBe(1);
+  expect(library.unread).toBe(true);
+  core.failing = false;
+  await library.settle();
+  expect(library.changes).toBe(2);
+  expect(library.unread).toBe(false);
 });

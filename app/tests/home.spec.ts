@@ -197,7 +197,7 @@ test("long_and_right_to_left_names_fit", async ({ page }) => {
   await expect(rtl.locator("[data-name]")).toHaveAttribute("dir", "auto");
 });
 
-test("a_create_saved_but_not_yet_shown_is_never_made_twice", async ({ page }) => {
+test("a_create_saved_but_not_yet_shown_is_never_made_twice_and_says_the_library_is_unread", async ({ page }) => {
   await page.goto("/?library=resting");
   const dialog = await openNew(page, "New deck");
   await dialog.getByLabel("Name").fill("Saved once");
@@ -213,10 +213,13 @@ test("a_create_saved_but_not_yet_shown_is_never_made_twice", async ({ page }) =>
   });
   await dialog.getByRole("button", { name: "Create" }).click();
   await expect(dialog).toBeHidden();
+  const unread = page.locator("[data-library-unread]");
+  await expect(unread.getByRole("alert")).toHaveText("Kata couldn't read your library.");
   await page.evaluate(() => {
     (window as unknown as { kataMend: () => void }).kataMend();
-    window.dispatchEvent(new Event("focus"));
   });
+  await unread.getByRole("button", { name: "Try again" }).click();
+  await expect(unread).toHaveCount(0);
   await expect(deck(page, "Saved once")).toHaveCount(1);
 });
 

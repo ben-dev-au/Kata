@@ -313,6 +313,34 @@ test("cards_that_cannot_be_read_say_so_and_can_be_tried_again", async ({ page })
   await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
 });
 
+test("cards_are_read_again_even_when_the_library_cannot_be", async ({ page }) => {
+  await page.goto("/");
+  await expect(homeDeck(page, "Anatomy")).toBeVisible();
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const w = window as unknown as { kataFake: { browse: Read; browseAt: Read; decks: Read }; kataMend: () => void };
+    const fake = w.kataFake;
+    const [browse, browseAt] = [fake.browse.bind(fake), fake.browseAt.bind(fake)];
+    fake.browse = () => Promise.reject(new Error("unreadable"));
+    fake.browseAt = fake.browse;
+    // The cards come back; the library's own read still fails.
+    w.kataMend = () => {
+      fake.browse = browse;
+      fake.browseAt = browseAt;
+      fake.decks = () => Promise.reject(new Error("unreadable"));
+    };
+  });
+  await homeDeck(page, "Anatomy").click();
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't read these cards.");
+  await page.evaluate(() => {
+    (window as unknown as { kataMend: () => void }).kataMend();
+  });
+  await top(page).getByRole("button", { name: "Try again" }).click();
+  await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+  await expect(page.locator("[data-library-unread]").getByRole("alert")).toHaveText("Kata couldn't read your library.");
+});
+
 test("quick_moves_land_in_the_order_chosen", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);
