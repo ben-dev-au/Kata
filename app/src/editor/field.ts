@@ -137,7 +137,8 @@ export function createField(options: FieldOptions): FieldHandle {
         limit,
         history(),
         drawSelection(),
-        highlightSpecialChars(),
+        // CodeMirror shows most direction marks; these four could still reorder text unseen.
+        highlightSpecialChars({ addSpecialChars: /[\u202a-\u202c\u2068]/u }),
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),

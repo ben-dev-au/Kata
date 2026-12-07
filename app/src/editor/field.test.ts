@@ -49,10 +49,17 @@ test("a field can be read only", async () => {
 });
 
 test("invisible characters stay as typed and show as marks", async () => {
-  const doc = "a​b‮c d";
+  const doc = "a\u200bb\u202ec\u00a0d";
   const handle = await field(doc);
   expect(handle.text).toBe(doc);
   expect(handle.view.contentDOM.querySelectorAll(".cm-specialChar").length).toBeGreaterThanOrEqual(2);
+});
+
+test("every direction mark shows, so text can't hide a different order", async () => {
+  // Embeddings, overrides and isolates, and the marks that close them.
+  const marks = ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"];
+  const handle = await field(marks.map((m) => `x${m}y`).join(" "));
+  expect(handle.view.contentDOM.querySelectorAll(".cm-specialChar").length).toBe(marks.length);
 });
 
 test("code takes the colours a card's code takes in review", async () => {

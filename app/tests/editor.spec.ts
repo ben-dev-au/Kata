@@ -453,7 +453,7 @@ test("typed_spaces_stay_plain_spaces_under_the_apps_content_policy", async ({ pa
     return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
   });
   const front = (await stored(page, id ?? ""))?.front ?? "";
-  expect([...front].filter((c) => c === " ")).toEqual([]);
+  expect([...front].filter((c) => c === "\u00a0")).toEqual([]);
   expect(front).toContain("let x7 = 7;");
 });
 
