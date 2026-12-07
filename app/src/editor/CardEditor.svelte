@@ -259,6 +259,17 @@
     return !released && (state === "changedElsewhere" || state === "failed" || state === "gone");
   }
 
+  // A phone may close an app once it's in the background: save at once rather than after the pause.
+  $effect(() => {
+    const hidden = () => {
+      if (document.visibilityState === "hidden" && saver && !released) {
+        void saver.flush();
+      }
+    };
+    document.addEventListener("visibilitychange", hidden);
+    return () => document.removeEventListener("visibilitychange", hidden);
+  });
+
   // Leaving the page asks first while work isn't saved.
   $effect(() =>
     router.hold((retry) => {

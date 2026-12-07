@@ -646,3 +646,18 @@ test("a_card_deleted_elsewhere_is_added_again_once", async ({ page }) => {
   });
   expect(fronts).toEqual(["France (mine)"]);
 });
+
+test("an_edit_is_saved_at_once_when_the_app_goes_to_the_background", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  // A phone closes an app from the background: the change can't wait half a second.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(async () => (await stored(page, id))?.front, { timeout: 250, intervals: [25] }).toBe("France!");
+});
