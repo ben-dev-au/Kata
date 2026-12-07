@@ -15,21 +15,28 @@
   let problem = $state("");
   /** Bumped when a move fails, to draw the choices again from what is saved. */
   let attempt = $state(0);
+  /** The moves asked for, saved one after another so the last one chosen lands last. */
+  let moves = Promise.resolve();
 
   async function rename(name: string) {
     await library.core.renameDeck(id, name);
-    await library.reload();
+    await library.settle();
   }
 
-  async function move(collection: string | null) {
+  function move(collection: string | null) {
+    moves = moves.then(() => moveNow(collection));
+  }
+
+  async function moveNow(collection: string | null) {
     problem = "";
     try {
       await library.core.moveDeck(id, collection);
-      await library.reload();
     } catch {
       problem = "Kata couldn't move the deck. Try again.";
       attempt += 1;
+      return;
     }
+    await library.settle();
   }
 </script>
 

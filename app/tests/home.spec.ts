@@ -196,3 +196,26 @@ test("long_and_right_to_left_names_fit", async ({ page }) => {
   const rtl = deck(page, /^עברית/);
   await expect(rtl.locator("[data-name]")).toHaveAttribute("dir", "auto");
 });
+
+test("a_create_saved_but_not_yet_shown_is_never_made_twice", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const dialog = await openNew(page, "New deck");
+  await dialog.getByLabel("Name").fill("Saved once");
+  // The deck is saved, but reading the library afterwards fails.
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const w = window as unknown as { kataFake: { decks: Read }; kataMend: () => void };
+    const decks = w.kataFake.decks.bind(w.kataFake);
+    w.kataFake.decks = () => Promise.reject(new Error("unreadable"));
+    w.kataMend = () => {
+      w.kataFake.decks = decks;
+    };
+  });
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => {
+    (window as unknown as { kataMend: () => void }).kataMend();
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(deck(page, "Saved once")).toHaveCount(1);
+});

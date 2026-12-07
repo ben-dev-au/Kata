@@ -30,7 +30,7 @@
 
   /** Read the library again, which reads the cards on screen again too. */
   function retry(): void {
-    library.reload().catch(() => undefined);
+    void library.settle();
   }
 
   const resting = $derived.by(() => {

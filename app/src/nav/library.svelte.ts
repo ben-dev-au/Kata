@@ -53,6 +53,15 @@ export class Library {
   }
 
   /**
+   * Read again after a change that was saved; never throws. A failed read
+   * keeps what is shown until the next change or focus reads again, and
+   * the change itself still counts as saved.
+   */
+  async settle(): Promise<void> {
+    await this.reload().catch(() => undefined);
+  }
+
+  /**
    * Keep `day` on today: checked at each local midnight, and each minute,
    * since the clock or the time zone can change with the app open. Read
    * the library again whenever the app comes back (window focus, or into
@@ -63,8 +72,7 @@ export class Library {
   watchDay(): () => void {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
-      // A failed read keeps what is shown; the next change or focus reads again.
-      this.reload().catch(() => undefined);
+      void this.settle();
     };
     const check = () => {
       if (today().getTime() !== this.day.getTime()) {

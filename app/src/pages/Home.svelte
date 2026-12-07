@@ -42,7 +42,9 @@
     } else {
       await library.core.createCollection(name);
     }
-    await library.reload();
+    // Saved: the dialog closes even if the read after fails, so Create
+    // can't be pressed twice for one deck.
+    await library.settle();
   }
 
   function closed() {

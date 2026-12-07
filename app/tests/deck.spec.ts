@@ -312,3 +312,43 @@ test("cards_that_cannot_be_read_say_so_and_can_be_tried_again", async ({ page })
   await expect(top(page).getByRole("alert")).toHaveCount(0);
   await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
 });
+
+test("quick_moves_land_in_the_order_chosen", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  // The first move takes a while to save; the second is quick.
+  await page.evaluate(() => {
+    type Move = (id: string, collection: string | null) => Promise<void>;
+    const fake = (window as unknown as { kataFake: { moveDeck: Move } }).kataFake;
+    const real = fake.moveDeck.bind(fake);
+    let calls = 0;
+    fake.moveDeck = async (id, collection) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      return real(id, collection);
+    };
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).click();
+  await top(page).getByRole("radio", { name: "No collection" }).click();
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(top(page).getByRole("radio", { name: "No collection" })).toBeChecked();
+  await page.waitForTimeout(200);
+  await expect(top(page).getByRole("radio", { name: "No collection" })).toBeChecked();
+});
+
+test("a_move_saved_but_not_yet_shown_is_not_called_a_failure", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const fake = (window as unknown as { kataFake: { decks: Read } }).kataFake;
+    fake.decks = () => Promise.reject(new Error("unreadable"));
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).click();
+  await page.waitForTimeout(300);
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+  await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
+});
