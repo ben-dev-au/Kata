@@ -173,3 +173,19 @@ test("on_a_phone_rows_stack_and_no_key_hints_show", async ({ page }, info) => {
   await top(page).getByRole("button", { name: "One card" }).click();
   await expect(top(page).locator("kbd")).toBeHidden();
 });
+
+test("switching_between_one_and_many_keeps_both", async ({ page }) => {
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  await pasteText(page, "Canberra\tAustralia\nLima\tPeru\n");
+  await top(page).locator("[data-paste-offer]").getByRole("button", { name: "Add as 2 rows" }).click();
+  await top(page).getByRole("button", { name: "One card" }).click();
+  const front = top(page).locator("[data-field=front] .cm-content");
+  await front.click();
+  await page.keyboard.type("Half a card");
+  await top(page).getByRole("button", { name: "Many cards" }).click();
+  await expect(cell(page, 1, "back")).toHaveText("Peru");
+  await expect(top(page).getByRole("button", { name: /^Add 2 cards/ })).toBeVisible();
+  await top(page).getByRole("button", { name: "One card" }).click();
+  await expect(front).toHaveText("Half a card");
+});

@@ -16,6 +16,8 @@
   let card = $state.raw<EditableCard | null | undefined>(id === null ? null : undefined);
   let failed = $state(false);
   let many = $state(false);
+  /** Many cards, once opened, stays open beneath One card, so switching keeps what's written in both. */
+  let manyOpened = $state(false);
 
   // The card is read once: the editor keeps it from then on.
   $effect(() => {
@@ -33,12 +35,17 @@
     <PageHead title="New card" back />
     <div class="mode" role="group" aria-label="How many">
       <button aria-pressed={!many} onclick={() => (many = false)}>One card</button>
-      <button aria-pressed={many} onclick={() => (many = true)}>Many cards</button>
+      <button
+        aria-pressed={many}
+        onclick={() => {
+          many = true;
+          manyOpened = true;
+        }}>Many cards</button
+      >
     </div>
-    {#if many}
-      <ManyCards {deck} />
-    {:else}
-      <CardEditor {deck} card={null} />
+    <div hidden={many}><CardEditor {deck} card={null} /></div>
+    {#if manyOpened}
+      <div hidden={!many}><ManyCards {deck} /></div>
     {/if}
   {:else}
     <PageHead title="Deck not found" sub="It may have been deleted on another device." back />
