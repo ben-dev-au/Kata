@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use common::UNDO_V4;
@@ -240,5 +241,62 @@ proptest! {
         prop_assert!(count(CardState::New) <= d.unreviewed);
         prop_assert!(count(CardState::Mastered) <= d.mastered);
         prop_assert_eq!(count(CardState::New) + count(CardState::Learning) + count(CardState::Mastered) + count(CardState::Due), unsuspended);
+    }
+}
+
+/// Each live card's stored progress, beside the progress its active
+/// prompts give when worked out afresh.
+fn stored_and_fresh(path: &Path) -> Vec<(String, String)> {
+    let conn = Connection::open(path).unwrap();
+    let sql = format!(
+        "SELECT k.progress, (SELECT CASE
+           WHEN COUNT(*) > 0
+             AND COUNT(*) = SUM(last_review IS NOT NULL AND stability >= {MASTERED_DAYS})
+             THEN 'mastered'
+           WHEN COUNT(last_review) > 0 THEN 'learning'
+           ELSE 'new'
+         END FROM prompts p WHERE p.card = k.id AND p.active = 1)
+         FROM cards k WHERE k.live = 1"
+    );
+    let mut stmt = conn.prepare(&sql).unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// Adding and removing clozes, reviews, suspending and time passing
+    /// all leave every card's stored progress equal to its prompts'.
+    #[test]
+    fn stored_progress_follows_the_prompts(steps in prop::collection::vec((0..3usize, 0..4u8, 0..5u16), 1..30)) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.kata");
+        let clock = ManualClock::new(T0);
+        let mut lib = open(&path, &clock);
+        let deck = lib.create_deck("D", None).unwrap();
+        let clozes = |n: u16| (1..=n).fold(String::new(), |mut s, i| {
+            let _ = write!(s, "{{{{c{i}::w}}}} ");
+            s
+        });
+        let ids: Vec<CardId> = (0..3)
+            .map(|_| lib.add_card(deck, NewCard { kind: CardKind::Cloze, front: clozes(2), back: String::new(), extra: String::new(), tags: vec![] }).unwrap())
+            .collect();
+        for (i, action, n) in steps {
+            let id = ids[i];
+            match action {
+                0 => lib.edit_card(id, vec![CardField::Front(clozes(n))]).unwrap(),
+                1 => {
+                    let key = PromptKey::Cloze(std::num::NonZeroU16::new(n.max(1)).unwrap());
+                    // A cloze the card no longer has can't be reviewed.
+                    let _ = lib.review(prompt(id, key), Grade::Easy, StudyMode::Flip, 2_000);
+                }
+                2 => lib.edit_card(id, vec![CardField::Suspended(n % 2 == 0)]).unwrap(),
+                _ => clock.advance(i64::from(n) * 30 * DAY_MS),
+            }
+        }
+        drop(lib);
+        for (stored, fresh) in stored_and_fresh(&path) {
+            prop_assert_eq!(stored, fresh);
+        }
     }
 }

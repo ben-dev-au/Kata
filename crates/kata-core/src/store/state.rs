@@ -39,22 +39,24 @@ impl CardState {
     }
 }
 
-/// SQL for the progress of the card `card` (an SQL expression naming its
-/// id): `mastered` when it asks at least one prompt and every one it asks
-/// is strong, `learning` when one was reviewed, else `new`. Due or not
-/// plays no part, so it changes only when a prompt does, and is kept on
-/// the card (schema version 4).
-pub(super) fn progress_of(card: &str) -> String {
-    format!(
-        "SELECT CASE
-           WHEN COUNT(*) > 0
-             AND COUNT(*) = SUM(last_review IS NOT NULL AND stability >= {MASTERED_DAYS})
-             THEN 'mastered'
-           WHEN COUNT(last_review) > 0 THEN 'learning'
-           ELSE 'new'
-         END
-         FROM prompts WHERE card = {card} AND active = 1"
-    )
+/// SQL for a card's progress from the counts kept on it: `mastered` when
+/// it asks at least one prompt and every one it asks is strong, `learning`
+/// when one was reviewed, else `new`. Due or not plays no part, so it
+/// changes only when a prompt does (schema version 4).
+pub(super) const PROGRESS: &str = "CASE
+    WHEN asked > 0 AND strong = asked THEN 'mastered'
+    WHEN reviewed > 0 THEN 'learning'
+    ELSE 'new'
+  END";
+
+/// SQL for what the prompt row `row` (`NEW`, `OLD` or a table alias) adds
+/// to its card's counts: whether it is asked, asked and reviewed, and
+/// asked, reviewed and strong. Each is 0 or 1, never null.
+pub(super) fn counts_of(row: &str) -> [String; 3] {
+    let asked = format!("({row}.active = 1)");
+    let reviewed = format!("({asked} AND {row}.last_review IS NOT NULL)");
+    let strong = format!("IFNULL({reviewed} AND {row}.stability >= {MASTERED_DAYS}, 0)");
+    [asked, reviewed, strong]
 }
 
 /// SQL for the cards due at `?1` (the time now): those with a prompt that

@@ -21,7 +21,10 @@ pub const UNDO_V4: &str = "DROP TRIGGER card_text_on_insert;
     DROP INDEX cards_by_progress;
     DROP INDEX cards_by_state;
     DROP INDEX reviews_by_time;
-    ALTER TABLE cards DROP COLUMN progress;";
+    ALTER TABLE cards DROP COLUMN progress;
+    ALTER TABLE cards DROP COLUMN asked;
+    ALTER TABLE cards DROP COLUMN reviewed;
+    ALTER TABLE cards DROP COLUMN strong;";
 
 /// A library on a clock the test controls.
 pub fn device_at(ms: i64) -> (Library, ManualClock) {

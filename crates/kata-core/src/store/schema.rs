@@ -148,9 +148,12 @@ fn use_wal(conn: &Connection) -> Result<()> {
 }
 
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
-/// on the card by triggers whenever its prompts change (a card's row is
-/// always written before its prompts, so it starts `new`), so counting a
-/// deck's cards by progress reads an index rather than every prompt; and
+/// on the card with counts of its prompts (asked, reviewed, strong) that
+/// triggers step up or down for each prompt row that changes, so a card
+/// with thousands of clozes costs no more per prompt than one with two (a
+/// card's row is always written before its prompts, so it starts at zero),
+/// and counting a deck's cards by progress reads an index rather than every
+/// prompt; and
 /// reviews indexed by time, for the day's count; and an index of live cards'
 /// text, built of three-character pieces so any part of a word (or of code)
 /// is found, kept by triggers on `cards`. It holds `cards` rowids, which
@@ -159,24 +162,37 @@ fn use_wal(conn: &Connection) -> Result<()> {
 /// writes `live` back unchanged, and must not re-index the whole card. All
 /// are projection only, rebuilt with it.
 fn v4() -> String {
-    let of = |card: &str| super::state::progress_of(card);
+    let [asked, reviewed, strong] = super::state::counts_of("p");
+    let [new_asked, new_reviewed, new_strong] = super::state::counts_of("NEW");
+    let [old_asked, old_reviewed, old_strong] = super::state::counts_of("OLD");
+    let progress = super::state::PROGRESS;
+    let add = format!(
+        "UPDATE cards SET asked = asked + {new_asked}, reviewed = reviewed + {new_reviewed},
+           strong = strong + {new_strong} WHERE id = NEW.card;
+         UPDATE cards SET progress = ({progress}) WHERE id = NEW.card AND progress IS NOT ({progress});"
+    );
+    let take = format!(
+        "UPDATE cards SET asked = asked - {old_asked}, reviewed = reviewed - {old_reviewed},
+           strong = strong - {old_strong} WHERE id = OLD.card;
+         UPDATE cards SET progress = ({progress}) WHERE id = OLD.card AND progress IS NOT ({progress});"
+    );
     format!(
-        "ALTER TABLE cards ADD COLUMN progress TEXT NOT NULL DEFAULT 'new';
-         UPDATE cards SET progress = ({all});
+        "ALTER TABLE cards ADD COLUMN asked INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN strong INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN progress TEXT NOT NULL DEFAULT 'new';
+         UPDATE cards SET
+           asked = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {asked}),
+           reviewed = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {reviewed}),
+           strong = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {strong});
+         UPDATE cards SET progress = ({progress});
          CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1;
          CREATE INDEX cards_by_state ON cards (progress, deck, id) WHERE live = 1;
          CREATE INDEX reviews_by_time ON reviews (at);
-         CREATE TRIGGER progress_on_prompt_insert AFTER INSERT ON prompts BEGIN
-           UPDATE cards SET progress = ({new}) WHERE id = NEW.card;
-         END;
+         CREATE TRIGGER progress_on_prompt_insert AFTER INSERT ON prompts BEGIN {add} END;
          CREATE TRIGGER progress_on_prompt_update
-           AFTER UPDATE OF card, active, last_review, stability ON prompts BEGIN
-           UPDATE cards SET progress = ({old}) WHERE id = OLD.card;
-           UPDATE cards SET progress = ({new}) WHERE id = NEW.card;
-         END;
-         CREATE TRIGGER progress_on_prompt_delete AFTER DELETE ON prompts BEGIN
-           UPDATE cards SET progress = ({old}) WHERE id = OLD.card;
-         END;
+           AFTER UPDATE OF card, active, last_review, stability ON prompts BEGIN {take} {add} END;
+         CREATE TRIGGER progress_on_prompt_delete AFTER DELETE ON prompts BEGIN {take} END;
          CREATE VIRTUAL TABLE card_text USING fts5(
            front, back, extra, content = 'cards', content_rowid = 'rowid',
            tokenize = 'trigram case_sensitive 0 remove_diacritics 1'
@@ -198,9 +214,6 @@ fn v4() -> String {
            INSERT INTO card_text (card_text, rowid, front, back, extra)
              VALUES ('delete', OLD.rowid, OLD.front, OLD.back, OLD.extra);
          END;",
-        all = of("cards.id"),
-        new = of("NEW.card"),
-        old = of("OLD.card"),
     )
 }
 
