@@ -16,6 +16,8 @@ before the clock, wherever the clock is.
 | `{"add": {"deck": "A", "kind": "basic", "count": 3, "back": "..."}}` | Add cards, numbered from 0 across the story; fronts `Q0`, `Q1`, ...; backs `a0`, `a1`, ... unless `back` is given. |
 | `{"answer": {"card": 0, "key": "front", "grade": "good"}}` | Answer one prompt in Flip. |
 | `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
+| `{"undo": 0}` | Undo the story's first answer (answers count from 0, in the order given). |
 | `{"wait": 3600000}` | Move the clock on, in milliseconds. |
 | `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
+| `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |

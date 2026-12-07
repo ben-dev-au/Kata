@@ -40,6 +40,8 @@ struct Story {
     clock: kata_core::clock::ManualClock,
     decks: HashMap<String, DeckId>,
     cards: Vec<CardId>,
+    /// Every answer given, in order, for `undo`.
+    answers: Vec<kata_core::ids::EventId>,
 }
 
 impl Story {
@@ -88,7 +90,13 @@ impl Story {
                 };
                 let grade: Grade = serde_json::from_value(arg["grade"].clone()).unwrap();
                 let prompt = PromptRef { card: self.card(&arg["card"]), key };
-                self.lib.review(prompt, grade, StudyMode::Flip, 1_000).unwrap();
+                let done = self.lib.review(prompt, grade, StudyMode::Flip, 1_000).unwrap();
+                self.answers.push(done.review);
+            }
+            "undo" => {
+                let n = usize::try_from(arg.as_u64().unwrap()).unwrap();
+                let review = *self.answers.get(n).unwrap_or_else(|| panic!("{at}: no answer {n}"));
+                self.lib.retract(review).unwrap();
             }
             "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
             "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),
@@ -112,6 +120,12 @@ impl Story {
     }
 
     fn study(&self, arg: &Value, at: &str) {
+        for key in arg.as_object().unwrap().keys() {
+            assert!(
+                ["deck", "mode", "cards", "asks", "cardsAsked"].contains(&key.as_str()),
+                "{at}: no study key {key}"
+            );
+        }
         let scope = arg["deck"].as_str().map_or(Scope::All, |name| Scope::Deck(self.deck(name)));
         let mode: StudyMode = serde_json::from_value(arg["mode"].clone()).unwrap();
         let cards = arg["cards"].as_u64().map(|n| u32::try_from(n).unwrap());
@@ -120,6 +134,7 @@ impl Story {
         let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");
         let mut seen = u32::try_from(page.prompts.len()).unwrap();
+        let mut asked: Vec<CardId> = page.prompts.iter().map(|p| p.view.prompt.card).collect();
         let counted = matches!(mode, StudyMode::Flip | StudyMode::Cram) || cards.is_some();
         for _ in 0..1_000 {
             let Some(next) = page.next.clone() else { break };
@@ -127,9 +142,22 @@ impl Story {
             let left = counted.then_some(asks - seen);
             assert_eq!(page.total, left, "{at}: a later page's count, {seen} in");
             seen += u32::try_from(page.prompts.len()).unwrap();
+            asked.extend(page.prompts.iter().map(|p| p.view.prompt.card));
         }
         assert_eq!(page.next, None, "{at}: the pages end");
         assert_eq!(seen, asks, "{at}: prompts asked");
+        if let Some(expected) = arg.get("cardsAsked") {
+            let mut numbers: Vec<u64> = asked
+                .iter()
+                .map(|card| {
+                    let n = self.cards.iter().position(|c| c == card);
+                    u64::try_from(n.unwrap_or_else(|| panic!("{at}: a card the story never made"))).unwrap()
+                })
+                .collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            assert_eq!(serde_json::to_value(numbers).unwrap(), *expected, "{at}: cards asked");
+        }
     }
 }
 
@@ -139,7 +167,7 @@ fn the_core_keeps_every_contract_scenario() {
     assert!(all.len() >= 5, "the scenarios are found");
     for (name, scenario) in all {
         let (lib, clock) = device_at(T0);
-        let mut story = Story { lib, clock, decks: HashMap::new(), cards: Vec::new() };
+        let mut story = Story { lib, clock, decks: HashMap::new(), cards: Vec::new(), answers: Vec::new() };
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             story.step(step, &format!("{name} step {i}"));
         }

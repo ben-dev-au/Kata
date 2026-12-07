@@ -39,6 +39,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
   const core = new FakeCore({ specs: [] });
   const decks = new Map<string, string>();
   const cards: string[] = [];
+  const answers: string[] = [];
   const dayStart = () => Date.now() - HOUR_MS;
   const deckId = (deck: unknown) => {
     const found = decks.get(String(deck));
@@ -68,7 +69,14 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "answer": {
-        await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", 1_000);
+        const done = await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", 1_000);
+        answers.push(done.review);
+        break;
+      }
+      case "undo": {
+        const review = answers[Number(arg)];
+        if (review === undefined) throw new Error(`${at}: no answer ${String(arg)}`);
+        await core.retract(review);
         break;
       }
       case "suspend": {
@@ -100,14 +108,25 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         let page = await core.study(query, null, PAGE);
         expect(page.total, `${at}: the first page's count`).toBe(asks);
         let seen = page.prompts.length;
+        const asked = page.prompts.map((p) => p.view.prompt.card);
         const counted = mode === "flip" || mode === "cram" || limit !== null;
         for (let pages = 0; page.next !== null && pages < 1_000; pages += 1) {
           page = await core.study(query, page.next, PAGE);
           expect(page.total, `${at}: a later page's count, ${String(seen)} in`).toBe(counted ? asks - seen : null);
           seen += page.prompts.length;
+          asked.push(...page.prompts.map((p) => p.view.prompt.card));
         }
         expect(page.next, `${at}: the pages end`).toBeNull();
         expect(seen, `${at}: prompts asked`).toBe(asks);
+        const known = new Set(["deck", "mode", "cards", "asks", "cardsAsked"]);
+        for (const key of Object.keys(arg)) {
+          if (!known.has(key)) throw new Error(`${at}: no study key ${key}`);
+        }
+        if ("cardsAsked" in arg) {
+          if (!Array.isArray(arg["cardsAsked"])) throw new Error(`${at}: cardsAsked is a list`);
+          const numbers = [...new Set(asked.map((card) => cards.indexOf(card)))].sort((a, b) => a - b);
+          expect(numbers, `${at}: cards asked`).toEqual(arg["cardsAsked"]);
+        }
         break;
       }
       default:

@@ -844,19 +844,24 @@ export class FakeCore implements CoreApi {
 
   /**
    * Cards with a prompt whose first answer not undone came since `dayStart`.
-   * A prompt reviewed before the library was made (its schedule had a last
-   * review) was begun then, not today.
+   * A prompt reviewed before the library was made (its very first answer
+   * here, undone or not, found a last review) was begun then, not today.
    */
   #begun(dayStart: number): Set<string> {
-    const first = new Map<string, { card: string; at: number; fresh: boolean }>();
+    const prompts = new Map<string, { card: string; liveAt: number; firstAt: number; seeded: boolean }>();
     for (const r of this.#reviews.values()) {
-      const prompt = `${r.card}/${r.key}`;
-      const seen = first.get(prompt);
-      if (r.live && (!seen || r.at < seen.at)) {
-        first.set(prompt, { card: r.card, at: r.at, fresh: r.before.last === null });
+      const key = `${r.card}/${r.key}`;
+      const p = prompts.get(key) ?? { card: r.card, liveAt: Infinity, firstAt: Infinity, seeded: false };
+      if (r.at < p.firstAt) {
+        p.firstAt = r.at;
+        p.seeded = r.before.last !== null;
       }
+      if (r.live) {
+        p.liveAt = Math.min(p.liveAt, r.at);
+      }
+      prompts.set(key, p);
     }
-    return new Set([...first.values()].filter((f) => f.fresh && f.at >= dayStart).map((f) => f.card));
+    return new Set([...prompts.values()].filter((p) => !p.seeded && p.liveAt !== Infinity && p.liveAt >= dayStart).map((p) => p.card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */
