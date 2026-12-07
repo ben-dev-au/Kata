@@ -141,7 +141,9 @@ function decorate(view: EditorView, clozes: readonly Cloze[]): DecorationSet {
         const off = hiding(node.from, node.to);
         for (let n = first.number; n <= last.number; n += 1) {
           const edge = n === first.number ? " kata-editor-code-top" : n === last.number ? " kata-editor-code-end" : "";
-          line(`kata-editor-code${edge}`, doc.line(n).from);
+          // A hidden closing fence leaves only the panel's foot, not an empty line.
+          const shut = off && closed && n === last.number ? " kata-editor-code-shut" : "";
+          line(`kata-editor-code${edge}${shut}`, doc.line(n).from);
         }
         if (off) {
           hide(first.from, first.to);

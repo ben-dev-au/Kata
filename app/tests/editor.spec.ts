@@ -686,3 +686,17 @@ test("typing_while_a_card_is_added_starts_the_next", async ({ page }) => {
   });
   expect(fronts).toEqual(["Perro"]);
 });
+
+test("a_closed_code_block_has_no_empty_line_at_its_foot", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "```js\nlet x = 1;\n```\nAfter the code");
+  const end = field(page, "front").locator(".cm-line.kata-editor-code-end");
+  const height = async () => (await end.boundingBox())?.height ?? 0;
+  const prose = (await field(page, "front").locator(".cm-line", { hasText: "After the code" }).boundingBox())?.height ?? 0;
+  // At rest the fence is hidden, and its line is only the panel's foot.
+  expect(await height()).toBeLessThan(prose * 0.6);
+  // Editing the block shows the fence on a whole line.
+  await field(page, "front").locator(".cm-line", { hasText: "let x = 1;" }).click();
+  await expect(end).toContainText("```");
+  expect(await height()).toBeGreaterThan(prose * 0.6);
+});

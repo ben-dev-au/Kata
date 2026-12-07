@@ -92,6 +92,14 @@
     inset 0 -1px 0 var(--code-edge);
 }
 
+/* A hidden closing fence: only the panel's foot, as the prototype's. */
+.kata-editor-field .cm-editor .cm-line.kata-editor-code-shut {
+  height: 12px;
+  padding: 0;
+  font-size: 0;
+  line-height: 0;
+}
+
 .kata-editor-field .cm-editor .cm-line.kata-editor-code-top.kata-editor-code-end {
   border-radius: 8px;
   box-shadow: inset 0 0 0 1px var(--code-edge);
