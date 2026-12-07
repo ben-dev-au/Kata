@@ -148,7 +148,7 @@
 <span class="rem" aria-hidden="true" bind:clientWidth={remPx}></span>
 <div class="app" class:wide={wide} data-shell inert={review.isOpen}>
   {#if wide}<Sidebar />{/if}
-  <main class="pages" data-pages bind:this={pages}>
+  <main class="pages" class:unread={library.unread} data-pages bind:this={pages}>
     {#each router.rendered as entry (entry.key)}
       {@const top = entry === router.current}
       {@const page = entry.page}
@@ -169,7 +169,7 @@
         {/if}
       </section>
     {/each}
-    {#if library.unread}<LibraryUnread {library} />{/if}
+    {#if library.unread}<LibraryUnread {library} {wide} />{/if}
   </main>
   {#if !wide}<Tabs />{/if}
 </div>
@@ -221,5 +221,14 @@
 
   .wide .page {
     padding: 2.125rem 2.75rem 2.75rem;
+  }
+
+  /* Room at each page's end for the line saying the library couldn't be read. */
+  .unread .page {
+    padding-bottom: 6.5rem;
+  }
+
+  .wide .unread .page {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 6.5rem);
   }
 </style>

@@ -215,12 +215,27 @@ test("a_create_saved_but_not_yet_shown_is_never_made_twice_and_says_the_library_
   await expect(dialog).toBeHidden();
   const unread = page.locator("[data-library-unread]");
   await expect(unread.getByRole("alert")).toHaveText("Kata couldn't read your library.");
+  // The line covers none of the page, scrolled to its end.
+  const end = await page.locator("[data-top]").evaluate((section) => {
+    section.scrollTop = section.scrollHeight;
+    const last = [...section.querySelectorAll("*")].reduce((low, e) => Math.max(low, e.getBoundingClientRect().bottom), 0);
+    return last;
+  });
+  const box = await unread.boundingBox();
+  expect(end).toBeLessThanOrEqual(box?.y ?? 0);
+  // Tried again and failed again: said again, as a new alert.
+  await unread.getByRole("alert").evaluate((alert) => alert.setAttribute("data-seen", ""));
+  await unread.getByRole("button", { name: "Try again" }).click();
+  await expect(unread.locator("[role=alert]:not([data-seen])")).toHaveCount(1);
   await page.evaluate(() => {
     (window as unknown as { kataMend: () => void }).kataMend();
   });
-  await unread.getByRole("button", { name: "Try again" }).click();
+  await unread.getByRole("button", { name: "Try again" }).focus();
+  await page.keyboard.press("Enter");
   await expect(unread).toHaveCount(0);
   await expect(deck(page, "Saved once")).toHaveCount(1);
+  // Focus goes to the page's title, not lost with the button.
+  await expect(page.locator("[data-top] h1")).toBeFocused();
 });
 
 test("the_new_menu_closes_when_focus_leaves_it_and_its_button", async ({ page }) => {

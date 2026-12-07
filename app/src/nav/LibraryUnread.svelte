@@ -3,19 +3,32 @@
 <script lang="ts">
   import type { Library } from "./library.svelte";
 
-  const { library }: { library: Library } = $props();
+  const { library, wide }: { library: Library; wide: boolean } = $props();
+  /** Tries that failed, so each failure is said again as a new alert. */
+  let tries = $state(0);
+
+  async function again() {
+    await library.settle();
+    if (library.unread) {
+      tries += 1;
+    } else if (document.activeElement === null || document.activeElement === document.body) {
+      // This line, and the button focus was on, are gone: on to the page.
+      document.querySelector<HTMLElement>("[data-top] h1")?.focus({ preventScroll: true });
+    }
+  }
 </script>
 
-<div class="unread" data-library-unread>
-  <p role="alert">Kata couldn't read your library.</p>
-  <button class="again" onclick={() => void library.settle()}>Try again</button>
+<div class="unread" class:wide data-library-unread>
+  {#key tries}<p role="alert">Kata couldn't read your library.</p>{/key}
+  <button class="again" onclick={() => void again()}>Try again</button>
 </div>
 
 <style>
   .unread {
     position: absolute;
     inset-inline: 1rem;
-    bottom: calc(env(safe-area-inset-bottom) + 1rem);
+    /* On the phone the tabs below already keep clear of the screen's edge. */
+    bottom: 1rem;
     z-index: 1;
     display: flex;
     align-items: center;
@@ -28,6 +41,10 @@
     background: var(--surface);
     box-shadow: var(--shadow-raised);
     font-size: 0.9375rem;
+  }
+
+  .wide {
+    bottom: calc(env(safe-area-inset-bottom) + 1rem);
   }
 
   p {
