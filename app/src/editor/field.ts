@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// One field of the card editor: CodeMirror with live preview, Kata's code
+// colours, a size limit in UTF-8 bytes, and keys that leave the field.
+import { closeBrackets } from "@codemirror/autocomplete";
+import { history } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
+import { Compartment, EditorState, StateField, type Transaction } from "@codemirror/state";
+import { drawSelection, EditorView, highlightSpecialChars } from "@codemirror/view";
+import { codeLanguages, indentUnitAt } from "./code-blocks";
+import { fieldHooks, type FieldHooks } from "./hooks";
+import { fieldKeys } from "./keys";
+import { livePreview, setLive } from "./live-preview";
+import { mathExtension } from "./maths";
+import { tokenColours } from "./tokens";
+
+export interface FieldOptions {
+  parent: HTMLElement;
+  doc: string;
+  /** What a screen reader calls the field. */
+  label: string;
+  /** One line only (a table cell). */
+  single?: boolean;
+  onChange(text: string): void;
+  /** The most the field takes, in UTF-8 bytes. */
+  limitBytes: number;
+  /** A change refused, and why: past the limit. */
+  onRefused?(why: "limit"): void;
+  hooks?: FieldHooks;
+}
+
+export interface FieldHandle {
+  readonly view: EditorView;
+  readonly text: string;
+  /** The text's size in UTF-8 bytes. */
+  readonly bytes: number;
+  setLive(on: boolean): void;
+  setEditable(on: boolean): void;
+  setHooks(hooks: FieldHooks): void;
+  focus(): void;
+  destroy(): void;
+}
+
+const encoder = new TextEncoder();
+const utf8 = (text: string) => encoder.encode(text).length;
+
+/** The size in bytes after `tr`, counting only what changed. */
+function bytesAfter(tr: Transaction, before: number): number {
+  let bytes = before;
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    bytes += utf8(inserted.toString()) - utf8(tr.startState.sliceDoc(fromA, toA));
+  });
+  return bytes;
+}
+
+const sizeField = StateField.define<number>({
+  create: (state) => utf8(state.doc.toString()),
+  update: (bytes, tr) => (tr.docChanged ? bytesAfter(tr, bytes) : bytes),
+});
+
+const theme = EditorView.theme({
+  "&": { background: "transparent" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-content": { padding: "0" },
+  ".cm-line": { padding: "0" },
+});
+
+export function createField(options: FieldOptions): FieldHandle {
+  const { parent, label, limitBytes } = options;
+  const editable = new Compartment();
+  const hooks = new Compartment();
+  const attributes = new Compartment();
+  const contentAttributes = (tabindex: "0" | "-1") =>
+    EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": options.single ? "false" : "true", tabindex, autocapitalize: "sentences", spellcheck: "true" });
+
+  // Leaving to the outline takes the field out of the tab order until focus moves on.
+  parent.classList.add("kata-editor-field");
+  parent.tabIndex = -1;
+  const leave = (view: EditorView) => {
+    view.dispatch({ effects: attributes.reconfigure(contentAttributes("-1")) });
+    parent.focus();
+  };
+  const rejoin = () => {
+    if (view.contentDOM.tabIndex !== 0) {
+      view.dispatch({ effects: attributes.reconfigure(contentAttributes("0")) });
+    }
+  };
+  const onOutlineKey = (event: KeyboardEvent) => {
+    if (event.target === parent && event.key === "Enter") {
+      event.preventDefault();
+      view.focus();
+    }
+  };
+  const onOutlineBlur = (event: FocusEvent) => {
+    if (event.target === parent) {
+      rejoin();
+    }
+  };
+
+  const limit = EditorState.transactionFilter.of((tr) => {
+    if (!tr.docChanged) {
+      return tr;
+    }
+    if (options.single && tr.newDoc.lines > 1) {
+      return [];
+    }
+    const before = tr.startState.field(sizeField);
+    const after = bytesAfter(tr, before);
+    // A field already past the limit (from another device) can still be cut down.
+    if (after > limitBytes && after > before) {
+      options.onRefused?.("limit");
+      return [];
+    }
+    return tr;
+  });
+
+  const view = new EditorView({
+    parent,
+    state: EditorState.create({
+      doc: options.doc,
+      extensions: [
+        editable.of(EditorView.editable.of(true)),
+        hooks.of(fieldHooks.of(options.hooks ?? {})),
+        attributes.of(contentAttributes("0")),
+        sizeField,
+        limit,
+        history(),
+        drawSelection(),
+        highlightSpecialChars(),
+        indentOnInput(),
+        bracketMatching(),
+        closeBrackets(),
+        EditorView.lineWrapping,
+        indentUnit.compute(["selection", "doc"], indentUnitAt),
+        markdown({ base: markdownLanguage, codeLanguages, extensions: [mathExtension], addKeymap: true }),
+        // Brackets close only in code: each language sets its own.
+        markdownLanguage.data.of({ closeBrackets: { brackets: [] } }),
+        syntaxHighlighting(tokenColours),
+        livePreview,
+        fieldKeys(leave),
+        EditorView.domEventHandlers({
+          paste: (event, target) => {
+            const text = event.clipboardData?.getData("text/plain");
+            if (text && target.state.facet(fieldHooks).paste?.(target, text)) {
+              event.preventDefault();
+              return true;
+            }
+            return false;
+          },
+        }),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            options.onChange(update.state.doc.toString());
+          }
+        }),
+        theme,
+      ],
+    }),
+  });
+  parent.addEventListener("keydown", onOutlineKey);
+  parent.addEventListener("blur", onOutlineBlur);
+
+  return {
+    view,
+    get text() {
+      return view.state.doc.toString();
+    },
+    get bytes() {
+      return view.state.field(sizeField);
+    },
+    setLive: (on) => {
+      view.dispatch({ effects: setLive.of(on) });
+    },
+    setEditable: (on) => {
+      view.dispatch({ effects: editable.reconfigure(EditorView.editable.of(on)) });
+    },
+    setHooks: (next) => {
+      view.dispatch({ effects: hooks.reconfigure(fieldHooks.of(next)) });
+    },
+    focus: () => {
+      view.focus();
+    },
+    destroy: () => {
+      parent.removeEventListener("keydown", onOutlineKey);
+      parent.removeEventListener("blur", onOutlineBlur);
+      view.destroy();
+    },
+  };
+}

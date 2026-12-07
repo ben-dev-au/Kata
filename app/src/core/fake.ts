@@ -33,7 +33,8 @@ import {
   type StudyQuery,
   type TypedVerdict,
 } from "./api";
-import { answerOf, clozeNumbers, typedMatches } from "./fake-answers";
+import { clozeNumbers } from "../editor/cloze";
+import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
 import { NEW_PER_DAY, cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { nameProblem, trimmedName } from "./names";

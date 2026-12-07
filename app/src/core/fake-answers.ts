@@ -3,6 +3,7 @@
 // only: the app always asks the core. Both run the cases in
 // `typed-cases.json`, so they agree on those. Plain text here covers what
 // the fake's cards hold (plain lines, or one code span), not all Markdown.
+import { clozeAnswers } from "../editor/cloze";
 import type { Accents, CardKind } from "./api";
 
 /** The longest answer asked, in characters. */
@@ -14,19 +15,8 @@ export interface Answer {
   code: boolean;
 }
 
-const CLOZE = /\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs;
 const CODE = /^`([^`]+)`$/;
 
-/** The cloze numbers a front asks, in order, once each. */
-export function clozeNumbers(front: string): number[] {
-  const numbers = [...front.matchAll(CLOZE)].map((m) => Number(m[1]));
-  return [...new Set(numbers)].sort((a, b) => a - b);
-}
-
-/** Each place cloze `n` hides, its hint left out. */
-function clozeAnswers(front: string, n: number): string[] {
-  return [...front.matchAll(CLOZE)].filter((m) => Number(m[1]) === n).map((m) => m[2] ?? "");
-}
 
 /** A field as plain text: its lines trimmed, empty ones dropped; a lone code span as its code. */
 function plain(field: string): Answer {

@@ -951,3 +951,22 @@ fn a_cloze_split_by_a_moved_footnote_hides_nothing_else() {
     assert_eq!(inside, "answer", "{html}");
     assert!(outside.contains("After.") && outside.contains("here"), "{html}");
 }
+
+#[test]
+fn the_editor_and_the_core_agree_on_cloze_numbers() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/editor/cloze-cases.json");
+    let table: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cases = table["cases"].as_array().unwrap();
+    assert!(cases.len() >= 20);
+    for case in cases {
+        let text = case["text"].as_str().unwrap();
+        let expected: Vec<u16> = case["numbers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| u16::try_from(n.as_u64().unwrap()).unwrap())
+            .collect();
+        let found: Vec<u16> = cloze_numbers(text).into_iter().map(std::num::NonZeroU16::get).collect();
+        assert_eq!(found, expected, "{text:?}");
+    }
+}

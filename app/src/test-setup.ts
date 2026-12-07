@@ -26,3 +26,11 @@ if (typeof window.ResizeObserver !== "function") {
   }
   Object.defineProperty(window, "ResizeObserver", { configurable: true, value: StillObserver });
 }
+
+// jsdom has no layout, so a text range has no boxes: empty ones, for the
+// card editor (CodeMirror measures ranges). Layout is tested in Playwright.
+if (typeof Range.prototype.getClientRects !== "function") {
+  const none = (): DOMRectList => Object.assign([], { item: () => null }) as unknown as DOMRectList;
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: none });
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() });
+}
