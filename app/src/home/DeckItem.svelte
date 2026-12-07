@@ -2,6 +2,7 @@
 <!-- A deck on Home: its stack, name, how far along it is, and what's due. -->
 <script lang="ts">
   import type { DeckSummary } from "../core/api";
+  import { deckLine } from "./ready";
   import Stack from "./Stack.svelte";
   import { stackOf } from "./stack";
 
@@ -14,11 +15,7 @@
   const { deck, onopen }: Props = $props();
   const n = (count: number) => count.toLocaleString("en-AU");
   const stack = $derived(stackOf(deck.id, { due: deck.dueCards, mastered: deck.mastered, total: deck.total }));
-  const sub = $derived(
-    deck.total === 0
-      ? "No cards yet"
-      : `${n(deck.mastered)} of ${n(deck.total)} mastered${deck.dueCards > 0 ? "" : ". Resting."}`,
-  );
+  const sub = $derived(deckLine(deck));
 </script>
 
 <!-- The sheets sit beside the button, under it: the button is the top sheet alone. -->

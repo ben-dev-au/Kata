@@ -385,14 +385,19 @@ impl Session<'_> {
         let mut sql = format!("{ASKABLE}{scope} AND {}", part.condition(self.start_ms, args));
         if part == Part::New && self.query.mode == StudyMode::Flip {
             let left = self.new_cards_left()?;
-            // The new prompts of the first cards not yet begun today.
+            args.push(Value::Integer(self.query.day_start_ms));
+            let begun = begun_today(args.len());
             let scope = scope_sql("q", self.query.scope, args);
             args.push(Value::Integer(i64::from(left)));
+            // A card begun today already took its slot, so its other new
+            // prompts come too; then the first other cards with a new prompt,
+            // up to the day's slots left.
             let _ = write!(
                 sql,
-                " AND p.card IN (SELECT DISTINCT q.card FROM prompts q
-                   WHERE q.active = 1 AND q.studyable = 1{scope} AND q.due IS NULL
-                   ORDER BY q.card LIMIT ?{})",
+                " AND p.card IN ({begun}
+                   UNION SELECT card FROM (SELECT DISTINCT q.card AS card FROM prompts q
+                     WHERE q.active = 1 AND q.studyable = 1{scope} AND q.due IS NULL AND q.card NOT IN ({begun})
+                     ORDER BY q.card LIMIT ?{}))",
                 args.len()
             );
         }
@@ -656,14 +661,18 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
 /// device, across the library. Undone reviews don't count.
 pub(super) fn new_cards_begun(conn: &rusqlite::Connection, day_start_ms: i64) -> Result<u32> {
     Ok(conn
-        .prepare_cached(
-            &format!(
-                "SELECT COUNT(*) FROM (SELECT DISTINCT r.card AS card FROM reviews r INDEXED BY reviews_by_time
-                   WHERE r.at >= ?1 AND {NOT_RETRACTED}) t
-                 WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.card = t.card AND r.at < ?1 AND {NOT_RETRACTED})"
-            ),
-        )?
+        .prepare_cached(&format!("SELECT COUNT(*) FROM ({})", begun_today(1)))?
         .query_row(params![day_start_ms], |r| r.get(0))?)
+}
+
+/// SQL for the cards whose first review (not undone) came at or after
+/// the day's start, parameter `?{day}`: the cards begun today.
+pub(super) fn begun_today(day: usize) -> String {
+    format!(
+        "SELECT t.card FROM (SELECT DISTINCT r.card AS card FROM reviews r INDEXED BY reviews_by_time
+           WHERE r.at >= ?{day} AND {NOT_RETRACTED}) t
+         WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.card = t.card AND r.at < ?{day} AND {NOT_RETRACTED})"
+    )
 }
 
 /// Where the card `card` stands now.

@@ -66,9 +66,16 @@ pub struct DeckSummary {
     pub unreviewed: u32,
     /// Reviews of the deck's cards since the day began, less any undone.
     pub reviewed_today: u32,
-    /// Cards with a prompt never reviewed that Review due could ask, counted
-    /// up to the daily limit (`NEW_PER_DAY`): Review due never takes more.
+    /// New cards Review due on this deck begins today: its first cards with
+    /// a prompt never reviewed (oldest first, none begun today), as many as
+    /// the day's slots left, less any that are due, which count as due.
     pub new_cards: u32,
+    /// Cards begun today with a prompt still new and none due: Review due
+    /// asks their new prompts without a slot.
+    pub started_cards: u32,
+    /// As `new_cards`, when every deck is reviewed: the slots go to the
+    /// library's oldest cards, so this is the deck's share of them.
+    pub new_taken: u32,
     /// New cards Review due may still begin today, across the library
     /// (the same for every deck): `NEW_PER_DAY` less those begun today.
     pub new_left: u32,
@@ -246,6 +253,15 @@ impl Library {
     /// Database errors.
     pub fn decks(&self, day_start_ms: i64) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
+        let begun = super::study::begun_today(2);
+        // A card that takes a slot but is due counts as due, not as new.
+        // Checked card by card: only the few cards in the slots are checked.
+        let not_due = |card: &str| {
+            format!(
+                "NOT EXISTS (SELECT 1 FROM prompts s WHERE s.card = {card} AND s.active = 1 AND s.studyable = 1 AND s.due <= ?1)"
+            )
+        };
+        let (due_c, due_p, due_t) = (not_due("c.card"), not_due("p.card"), not_due("t.card"));
         let sql = format!(
             "WITH groups AS (
                SELECT deck, suspended, progress, COUNT(*) AS n
@@ -263,23 +279,41 @@ impl Library {
                SELECT k.deck AS deck, COUNT(*) AS reviews
                FROM reviews r JOIN cards k ON k.id = r.card
                WHERE r.at >= ?2 AND {NOT_RETRACTED} GROUP BY k.deck
+             ),
+             begun AS MATERIALIZED ({begun}),
+             -- New cards the library may still begin today.
+             slots AS MATERIALIZED (SELECT MAX(0, ?3 - COUNT(*)) AS n FROM begun),
+             -- The day's slots left, given to the library's oldest cards that need one.
+             taken AS MATERIALIZED (
+               SELECT t.deck AS deck, COUNT(*) AS n FROM (
+                 SELECT DISTINCT p.card AS card, p.deck AS deck FROM prompts p INDEXED BY prompts_to_study
+                 WHERE {ASKABLE} AND p.due IS NULL AND p.card NOT IN begun
+                 ORDER BY p.card LIMIT (SELECT n FROM slots)
+               ) t WHERE {due_t} GROUP BY t.deck
+             ),
+             started AS MATERIALIZED (
+               SELECT p.deck AS deck, COUNT(DISTINCT p.card) AS n FROM begun b CROSS JOIN prompts p ON p.card = b.card
+               WHERE {ASKABLE} AND p.due IS NULL AND {due_p}
+               GROUP BY p.deck
              )
              SELECT d.id, d.name, c.id,
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
-               (SELECT COUNT(*) FROM (SELECT DISTINCT p.card FROM prompts p INDEXED BY prompts_to_study_by_deck
-                  WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL LIMIT ?3)),
+               (SELECT COUNT(*) FROM (SELECT DISTINCT p.card AS card FROM prompts p INDEXED BY prompts_to_study_by_deck
+                  WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL AND p.card NOT IN begun
+                  ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
+               COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0)
+               COALESCE(t.reviews, 0), (SELECT n FROM slots)
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
+               LEFT JOIN started s ON s.deck = d.id
+               LEFT JOIN taken n ON n.deck = d.id
              WHERE {DECK_IS_LIVE}
              ORDER BY COALESCE(lower(d.name), ''), d.id"
         );
-        let new_left =
-            super::NEW_PER_DAY.saturating_sub(super::study::new_cards_begun(&self.conn, day_start_ms)?);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
             Ok(DeckSummary {
@@ -290,12 +324,14 @@ impl Library {
                 due_cards: r.get(4)?,
                 new: r.get(5)?,
                 new_cards: r.get(6)?,
-                total: r.get(7)?,
-                mastered: r.get(8)?,
-                learning: r.get(9)?,
-                unreviewed: r.get(10)?,
-                reviewed_today: r.get(11)?,
-                new_left,
+                started_cards: r.get(7)?,
+                new_taken: r.get(8)?,
+                total: r.get(9)?,
+                mastered: r.get(10)?,
+                learning: r.get(11)?,
+                unreviewed: r.get(12)?,
+                reviewed_today: r.get(13)?,
+                new_left: r.get(14)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

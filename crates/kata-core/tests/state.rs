@@ -311,15 +311,16 @@ fn new_cards_left_follow_the_daily_limit() {
     let ids = lib.add_cards(deck, (0..25).map(|_| card(CardKind::Basic)).collect()).unwrap();
     let other = lib.create_deck("E", None).unwrap();
     let both = lib.add_cards(other, vec![card(CardKind::Reversed)]).unwrap();
-    // New cards are counted up to the daily limit: no screen needs more.
+    // New cards are counted up to the slots left today: Review due begins no more.
     let d = summary(&lib, deck);
     assert_eq!((d.new_cards, d.new_left), (20, 20));
     lib.review(prompt(ids[0], PromptKey::Front), Grade::Good, StudyMode::Flip, 2_000).unwrap();
     let d = summary(&lib, deck);
-    assert_eq!((d.new_cards, d.new_left), (20, 19));
+    assert_eq!((d.new_cards, d.new_left), (19, 19));
     // The limit is the library's: every deck sees the same cards left.
     assert_eq!((summary(&lib, other).new_cards, summary(&lib, other).new_left), (1, 19));
-    // A card begun on one side still has a new side to ask.
+    // A card begun on one side still has a new side to ask, without a second slot.
     lib.review(prompt(both[0], PromptKey::Front), Grade::Good, StudyMode::Flip, 3_000).unwrap();
-    assert_eq!((summary(&lib, other).new_cards, summary(&lib, other).new_left), (1, 18));
+    let e = summary(&lib, other);
+    assert_eq!((e.new_cards, e.started_cards, e.new_left), (0, 1, 18));
 }

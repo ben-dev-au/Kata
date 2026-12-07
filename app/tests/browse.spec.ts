@@ -9,7 +9,7 @@ type Query = { text: string; state: string | null; deck: string | null };
 type Fake = {
   browse(query: Query, after: string | null, limit: number): Promise<{ total: number | null }>;
   deckNamed(name: string): string | undefined;
-  decks(dayStart: number): Promise<{ newCards: number; newLeft: number }[]>;
+  decks(dayStart: number): Promise<{ startedCards: number; newTaken: number }[]>;
 };
 
 function wide(page: Page): boolean {
@@ -211,10 +211,7 @@ test("home_and_browse_agree_on_what_is_due", async ({ page }) => {
     const day = new Date();
     day.setHours(0, 0, 0, 0);
     const decks = await (window as unknown as { kataFake: Fake }).kataFake.decks(day.getTime());
-    return Math.min(
-      decks.reduce((sum, d) => sum + d.newCards, 0),
-      decks[0]?.newLeft ?? 0,
-    );
+    return decks.reduce((sum, d) => sum + d.startedCards + d.newTaken, 0);
   });
   await expect(page.locator("[data-ready]")).toContainText(cards(listed + fresh));
   // A deck's own figure, and Browse filtered to it.

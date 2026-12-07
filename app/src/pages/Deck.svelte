@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
-  import type { BrowseRow, DeckSummary, StudyMode } from "../core/api";
+  import type { BrowseRow, StudyMode } from "../core/api";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
@@ -9,14 +9,12 @@
   import { whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
-  import { newOffered, readyIn } from "../home/ready";
+  import { readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
   const { library, router, review, motion, browse } = useApp();
 
-  // About three reviews a minute.
-  const PER_MINUTE = 3;
   const OTHER_MODES = [
     { key: "typed", label: "Typed answer", says: "Type it, then check." },
     { key: "multiple_choice", label: "Multiple choice", says: "Pick from four." },
@@ -62,21 +60,12 @@
     if (!deck || deck.total === 0) {
       return "Add cards to start.";
     }
-    if (deck.newCards > 0) {
+    // New prompts the day's slots left out: tomorrow brings more.
+    if (deck.new > 0) {
       return "Nothing due. More new cards tomorrow.";
     }
     return "Nothing due. Your deck is resting.";
   });
-
-  /** What Review due asks: the cards due, then the new ones it takes today. */
-  function asks(d: DeckSummary): string {
-    const cards = (count: number, what: string) => `${n(count)} ${what}${count === 1 ? "card" : "cards"}`;
-    const fresh = newOffered(d);
-    if (fresh === 0) {
-      return cards(d.dueCards, "");
-    }
-    return d.dueCards === 0 ? cards(fresh, "new ") : `${cards(d.dueCards, "")} due and ${n(fresh)} new`;
-  }
 
   function shrug(row: HTMLElement) {
     if (!motion.reduced) {
@@ -122,7 +111,7 @@
       <div class="modes">
         {#if readyIn(deck) > 0}
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
-            <span><b>Review due</b><span>Spaced repetition. {asks(deck)}, about {Math.max(1, Math.round((deck.due + newOffered(deck)) / PER_MINUTE))} min.</span></span>
+            <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(deck)}.</span></span>
             <span class="start">Start</span>
           </button>
         {:else}

@@ -19,6 +19,7 @@ import {
   type StudyPrompt,
   type StudyQuery,
 } from "./api";
+import { readyAll, readyIn } from "../home/ready";
 import { FakeCore, LARGE, SCREENSHOT, type DeckSpec } from "./fake";
 import { TauriCore } from "./tauri";
 import typedCases from "./typed-cases.json";
@@ -484,7 +485,101 @@ describe.each(studyCores)("%s study", (_, over) => {
     await core.review(fresh.view.prompt, "good", "flip", 3_000);
     const after = (await core.decks(today()))[0];
     expect(after?.newLeft).toBe(19);
-    expect(after?.newCards).toBe(20);
+    // Counted up to the slots left: Review due begins no more.
+    expect(after?.newCards).toBe(19);
+  });
+
+  test.each(["again", "good"] as const)("a reversed card begun today (%s) takes one slot, and the deck list agrees", async (grade) => {
+    // Noon, so an hour later is the same day.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 10, 12).getTime());
+    try {
+      // More new cards than may be begun in a day, across two decks.
+      const core = over(
+        new FakeCore({
+          specs: [
+            { name: "One", collection: null, cards: 12, due: 0, mastered: 0, reviewedToday: 0 },
+            { name: "Two", collection: null, cards: 30, due: 0, mastered: 0, reviewedToday: 0 },
+          ],
+        }),
+      );
+      const asked = await session(core, flip(), 50);
+      const counts = new Map<string, number>();
+      for (const p of asked.prompts) {
+        counts.set(p.view.prompt.card, (counts.get(p.view.prompt.card) ?? 0) + 1);
+      }
+      const both = asked.prompts.find((p) => counts.get(p.view.prompt.card) === 2);
+      if (!both) throw new Error("no reversed card");
+      // One side answered: missed, it's due again within the hour; passed, it rests.
+      await core.review(both.view.prompt, grade, "flip", 3_000);
+      vi.setSystemTime(Date.now() + HOUR_MS);
+      const cardsOf = (prompts: StudyPrompt[]) => new Set(prompts.map((p) => p.view.prompt.card));
+      const all = cardsOf((await session(core, flip(), 7)).prompts);
+      expect(all.size).toBe(20);
+      expect(all.has(both.view.prompt.card)).toBe(true);
+      const decks = await core.decks(today());
+      expect(readyAll(decks).cards).toBe(all.size);
+      for (const d of decks) {
+        const mine = cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts);
+        expect(readyIn(d)).toBe(mine.size);
+      }
+      // Review all takes the oldest new cards: twenty fit in the first deck and part of the second.
+      expect(readyAll(decks).from).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a due card begun on another day takes a slot for its new side, and counts once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 10, 12).getTime());
+    try {
+      const core = over(
+        new FakeCore({
+          specs: [
+            { name: "One", collection: null, cards: 12, due: 0, mastered: 0, reviewedToday: 0 },
+            { name: "Two", collection: null, cards: 30, due: 0, mastered: 0, reviewedToday: 0 },
+          ],
+        }),
+      );
+      const asked = await session(core, flip(), 50);
+      const counts = new Map<string, number>();
+      for (const p of asked.prompts) {
+        counts.set(p.view.prompt.card, (counts.get(p.view.prompt.card) ?? 0) + 1);
+      }
+      const both = asked.prompts.find((p) => counts.get(p.view.prompt.card) === 2);
+      if (!both) throw new Error("no reversed card");
+      // Missed one side, then a day later: due, its other side still new.
+      await core.review(both.view.prompt, "again", "flip", 3_000);
+      vi.setSystemTime(new Date(2026, 5, 11, 12).getTime());
+      const cardsOf = (prompts: StudyPrompt[]) => new Set(prompts.map((p) => p.view.prompt.card));
+      const again = (await session(core, flip(), 7)).prompts;
+      expect(again.filter((p) => p.view.prompt.card === both.view.prompt.card)).toHaveLength(2);
+      expect(cardsOf(again).size).toBe(20);
+      const decks = await core.decks(today());
+      expect(readyAll(decks).cards).toBe(20);
+      for (const d of decks) {
+        expect(readyIn(d)).toBe(cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts).size);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the day's slots come from the oldest cards, so a later deck can get none", async () => {
+    const core = over(
+      new FakeCore({
+        specs: [
+          { name: "One", collection: null, cards: 25, due: 0, mastered: 0, reviewedToday: 0 },
+          { name: "Two", collection: null, cards: 5, due: 0, mastered: 0, reviewedToday: 0 },
+        ],
+      }),
+    );
+    const asked = await session(core, flip(), 50);
+    const decks = await core.decks(today());
+    const fromDecks = new Set(asked.prompts.map((p) => decks.find((d) => d.id === p.view.deck || d.name === p.view.deck)?.id));
+    expect(fromDecks.size).toBe(1);
+    expect(readyAll(decks)).toMatchObject({ cards: 20, from: 1 });
   });
 
   test.each(["flip", "cram"] as const)("a %s session never asks a card answered since it began", async (mode) => {

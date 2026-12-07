@@ -4,7 +4,7 @@
   import type { Snippet } from "svelte";
   import type { DeckSummary } from "../core/api";
   import { useApp } from "../nav/context";
-  import { readyAll } from "./ready";
+  import { PER_MINUTE, readyAll } from "./ready";
 
   interface Props {
     decks: readonly DeckSummary[];
@@ -12,8 +12,6 @@
     children?: Snippet;
   }
 
-  // About three reviews a minute.
-  const PER_MINUTE = 3;
 
   const { decks, children }: Props = $props();
   const { review } = useApp();

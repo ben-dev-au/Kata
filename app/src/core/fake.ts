@@ -133,6 +133,16 @@ interface PromptSchedule extends Schedule {
   reps: number;
 }
 
+/** Whether a prompt of `card` was never reviewed. */
+function hasNew(card: { prompts: ReadonlyMap<string, Schedule> }): boolean {
+  for (const s of card.prompts.values()) {
+    if (s.due === null) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface FakeCard {
   id: string;
   deck: string;
@@ -417,7 +427,15 @@ export class FakeCore implements CoreApi {
   decks(dayStart: number): Promise<DeckSummary[]> {
     return this.#answer(() => {
       checkDay(dayStart);
-      return this.#decks.map((d) => this.#summary(d, dayStart));
+      const begun = this.#begun(dayStart);
+      const slots = Math.max(0, NEW_PER_DAY - begun.size);
+      // The slots go to the library's oldest cards that need one, as Review all
+      // takes them; one that is due counts as due, not new.
+      const taken = new Map<string, number>();
+      for (const card of this.#slotted([...this.#cardsById.values()], begun, slots)) {
+        taken.set(card.deck, (taken.get(card.deck) ?? 0) + 1);
+      }
+      return this.#decks.map((d) => this.#summary(d, { start: dayStart, begun, slots, taken }));
     });
   }
 
@@ -560,7 +578,7 @@ export class FakeCore implements CoreApi {
       checkDay(query.dayStart);
       const source = {
         cards: this.#inScope(query.scope),
-        begunToday: this.#begunSince(query.dayStart),
+        begun: this.#begun(query.dayStart),
         now: Date.now(),
         state: (card: { id: string }) => {
           const found = this.#cardsById.get(card.id);
@@ -747,8 +765,15 @@ export class FakeCore implements CoreApi {
     return progressOf(card);
   }
 
-  #summary(deck: FakeDeck, dayStart: number): DeckSummary {
+  /** Of `cards`, the oldest `slots` that need one of the day's slots, less any due (they count as due). */
+  #slotted(cards: readonly FakeCard[], begun: ReadonlySet<string>, slots: number): FakeCard[] {
+    const needing = cards.filter((c) => hasNew(c) && !begun.has(c.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return needing.slice(0, slots).filter((c) => this.#state(c) !== "due");
+  }
+
+  #summary(deck: FakeDeck, day: { start: number; begun: ReadonlySet<string>; slots: number; taken: ReadonlyMap<string, number> }): DeckSummary {
     const cards = this.#cards.get(deck.id) ?? [];
+    const { start: dayStart, begun } = day;
     const now = Date.now();
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
     const prompts = (keep: (s: Schedule) => boolean) => cards.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
@@ -768,12 +793,10 @@ export class FakeCore implements CoreApi {
       learning: count((c) => progressOf(c) === "learning"),
       unreviewed: count((c) => progressOf(c) === "new"),
       reviewedToday,
-      // Counted up to the daily limit, as the core does.
-      newCards: Math.min(
-        NEW_PER_DAY,
-        count((c) => [...c.prompts.values()].some((s) => s.due === null)),
-      ),
-      newLeft: Math.max(0, NEW_PER_DAY - this.#begunSince(dayStart)),
+      newCards: this.#slotted(cards, begun, day.slots).length,
+      startedCards: count((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due"),
+      newTaken: day.taken.get(deck.id) ?? 0,
+      newLeft: day.slots,
     };
   }
 
@@ -786,14 +809,14 @@ export class FakeCore implements CoreApi {
   }
 
   /** Cards whose first answer not undone came since `dayStart`. */
-  #begunSince(dayStart: number): number {
+  #begun(dayStart: number): Set<string> {
     const first = new Map<string, number>();
     for (const r of this.#reviews.values()) {
       if (r.live && !r.seasoned) {
         first.set(r.card, Math.min(first.get(r.card) ?? Infinity, r.at));
       }
     }
-    return [...first.values()].filter((at) => at >= dayStart).length;
+    return new Set([...first].filter(([, at]) => at >= dayStart).map(([card]) => card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */

@@ -56,15 +56,16 @@ test("the_ready_bar_counts_what_is_due", async ({ page }) => {
     // today (decision 47); the time is for every prompt, as a reversed card
     // is asked both ways.
     const ready = await page.evaluate(async () => {
-      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number; dueCards: number; newCards: number; newLeft: number }[]> } }).kataFake;
+      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number; dueCards: number; startedCards: number; newTaken: number }[]> } }).kataFake;
       const start = new Date();
       start.setHours(0, 0, 0, 0);
       const decks = await fake.decks(start.getTime());
-      const fresh = Math.min(decks.reduce((sum, d) => sum + d.newCards, 0), decks[0]?.newLeft ?? 0);
+      // Each deck's share of the day's new-card slots, oldest cards first.
+      const fresh = decks.reduce((sum, d) => sum + d.startedCards + d.newTaken, 0);
       return {
         cards: decks.reduce((sum, d) => sum + d.dueCards, 0) + fresh,
         prompts: decks.reduce((sum, d) => sum + d.due, 0) + fresh,
-        from: decks.filter((d) => d.dueCards + Math.min(d.newCards, d.newLeft) > 0).length,
+        from: decks.filter((d) => d.dueCards + d.startedCards + d.newTaken > 0).length,
       };
     });
     const due = await numbers(items, "data-due");

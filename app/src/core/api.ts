@@ -26,8 +26,12 @@ export interface DeckSummary {
   unreviewed: number;
   /** Reviews since the day began. */
   reviewedToday: number;
-  /** Cards with a prompt never reviewed, that Review due could ask, counted up to the daily limit. */
+  /** New cards Review due on this deck begins today: its oldest cards with a prompt never reviewed (none begun today), as many as the day's slots left, less any due (they count as due). */
   newCards: number;
+  /** Cards begun today with a prompt still new and none due: Review due asks their new prompts without a slot. */
+  startedCards: number;
+  /** As `newCards`, when every deck is reviewed: the slots go to the library's oldest cards, so this is the deck's share. */
+  newTaken: number;
   /** New cards Review due may still begin today, across the library (the same for every deck). */
   newLeft: number;
 }

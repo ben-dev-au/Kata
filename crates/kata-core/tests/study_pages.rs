@@ -108,6 +108,99 @@ fn the_days_limit_counts_cards_not_sides() {
     assert_eq!(cards, ids[..20]);
 }
 
+/// The distinct cards in `prompts`, in the order first asked.
+fn distinct_cards(prompts: &[StudyPrompt]) -> Vec<CardId> {
+    let mut seen = Vec::new();
+    for card in cards_of(prompts) {
+        if !seen.contains(&card) {
+            seen.push(card);
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_card_begun_today_keeps_its_new_side_without_a_second_slot() {
+    let (mut lib, _, deck) = library_with_deck();
+    let ids = lib.add_cards(deck, basic(25)).unwrap();
+    let both = lib.add_cards(deck, vec![qa(CardKind::Reversed, "F", "B")]).unwrap()[0];
+    lib.review(front(both), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    // The reversed card used one of the day's twenty: nineteen more, and its new side.
+    let asked = walk(&lib, &query(Scope::All, StudyMode::Flip), 9);
+    let cards = distinct_cards(&asked);
+    assert_eq!(cards.len(), 20, "{cards:?}");
+    assert!(cards.contains(&both), "the card begun today still asks its new side");
+    assert_eq!(cards.iter().filter(|c| ids.contains(c)).count(), 19);
+}
+
+#[test]
+fn a_due_card_with_a_new_side_takes_one_slot() {
+    let (mut lib, clock, deck) = library_with_deck();
+    let both = lib.add_cards(deck, vec![qa(CardKind::Reversed, "F", "B")]).unwrap()[0];
+    let ids = lib.add_cards(deck, basic(25)).unwrap();
+    lib.review(front(both), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    clock.set(T0 + 90 * 24 * HOUR_MS);
+    let q = StudyQuery { day_start_ms: T0 + 89 * 24 * HOUR_MS, ..query(Scope::All, StudyMode::Flip) };
+    let asked = walk(&lib, &q, 9);
+    let cards = distinct_cards(&asked);
+    // The due card with both its sides, its new side in one of the day's
+    // twenty (begun on another day, it isn't begun today); then nineteen more.
+    assert_eq!(cards.len(), 20, "{cards:?}");
+    assert_eq!(cards[0], both);
+    assert_eq!(asked.iter().filter(|p| p.view.prompt.card == both).count(), 2);
+    assert_eq!(cards[1..], ids[..19]);
+}
+
+/// What the deck list says Review due asks in `deck`: its due cards, its
+/// cards begun today with a side still new, and the new cards it begins.
+fn ready_in(lib: &Library, day_start: i64, deck: DeckId) -> usize {
+    let d = lib.decks(day_start).unwrap().into_iter().find(|d| d.id == deck).unwrap();
+    (d.due_cards + d.started_cards + d.new_cards) as usize
+}
+
+/// What the deck list says Review all asks, deck by deck.
+fn ready_all(lib: &Library, day_start: i64) -> Vec<(DeckId, usize)> {
+    lib.decks(day_start)
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.id, (d.due_cards + d.started_cards + d.new_taken) as usize))
+        .collect()
+}
+
+#[test]
+fn the_deck_list_counts_what_review_due_asks() {
+    let (mut lib, clock, deck) = library_with_deck();
+    let other = lib.create_deck("E", None).unwrap();
+    // Oldest first: a due card with a new side in one deck, then more new
+    // cards than the day allows in the other, so a slot the due card took
+    // wrongly would come out of a different deck.
+    let due = lib.add_cards(other, vec![qa(CardKind::Reversed, "Due", "B")]).unwrap()[0];
+    // Old, but begun only today, on one side: it sits among the first slots.
+    let passed = lib.add_cards(other, vec![qa(CardKind::Reversed, "Passed", "B")]).unwrap()[0];
+    lib.add_cards(deck, basic(30)).unwrap();
+    lib.add_cards(other, basic(5)).unwrap();
+    lib.review(front(due), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    clock.set(T0 + 90 * 24 * HOUR_MS);
+    let day = T0 + 89 * 24 * HOUR_MS;
+    // Begun today and missed, so due again within the day, with a side still new.
+    let begun = lib.add_cards(deck, vec![qa(CardKind::Reversed, "Begun", "B")]).unwrap()[0];
+    lib.review(front(begun), Grade::Again, StudyMode::Flip, 1_000).unwrap();
+    lib.review(front(passed), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    clock.set(T0 + 90 * 24 * HOUR_MS + HOUR_MS);
+    for (scope, d) in [(Scope::Deck(deck), deck), (Scope::Deck(other), other)] {
+        let asked = walk(&lib, &StudyQuery { day_start_ms: day, ..query(scope, StudyMode::Flip) }, 9);
+        assert_eq!(ready_in(&lib, day, d), distinct_cards(&asked).len(), "deck {d:?}");
+    }
+    let asked = walk(&lib, &StudyQuery { day_start_ms: day, ..query(Scope::All, StudyMode::Flip) }, 9);
+    let cards = distinct_cards(&asked);
+    let all = ready_all(&lib, day);
+    assert_eq!(all.iter().map(|(_, n)| n).sum::<usize>(), cards.len());
+    for (d, n) in all {
+        let mine = lib.cards_page(d, None, 1_000).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(cards.iter().filter(|c| mine.contains(c)).count(), n, "deck {d:?}");
+    }
+}
+
 #[test]
 fn a_new_card_reviewed_on_another_device_counts_towards_the_limit() {
     let (mut a, _, deck) = library_with_deck();

@@ -32,7 +32,7 @@ export interface StudySource {
   /** Live cards in the query's scope, by id. */
   cards: readonly StudyCard[];
   /** Cards first reviewed since the day began. */
-  begunToday: number;
+  begun: ReadonlySet<string>;
   now: number;
   state(card: StudyCard): CardState;
   /** The prompt's fields as safe HTML. */
@@ -104,11 +104,12 @@ function ordered(source: StudySource, mode: StudyMode, start: number): Item[] {
   if (mode !== "flip") {
     return items;
   }
-  // Flip's new prompts: those of the first cards not yet begun today.
-  const left = Math.max(0, NEW_PER_DAY - source.begunToday);
+  // Flip's new prompts: a card begun today already took its slot, so its
+  // others come too; then the first other cards, up to the day's slots left.
+  const left = Math.max(0, NEW_PER_DAY - source.begun.size);
   const allowed = new Set<string>();
   return items.filter((item) => {
-    if (item.at.part !== 2) {
+    if (item.at.part !== 2 || source.begun.has(item.card.id)) {
       return true;
     }
     if (allowed.size < left) {
