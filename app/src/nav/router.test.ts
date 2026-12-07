@@ -65,3 +65,22 @@ test("choosing a place drops pages still leaving", () => {
   expect(router.leaving).toEqual([]);
   expect(router.rendered.map((e) => e.page)).toEqual(["stats"]);
 });
+
+test("a_hold_refuses_leaving_until_it_lets_go", () => {
+  const router = new Router();
+  router.push("editor", { deck: "d" });
+  let retry: (() => void) | null = null;
+  const release = router.hold((again) => {
+    retry = again;
+    return false;
+  });
+  router.go("browse");
+  expect(router.back()).toBe(false);
+  expect(router.current.page).toBe("editor");
+  release();
+  (retry as (() => void) | null)?.();
+  expect(router.current.page).toBe("home");
+  router.push("editor", { deck: "d" });
+  router.go("browse");
+  expect(router.place).toBe("browse");
+});

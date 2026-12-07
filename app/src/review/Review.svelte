@@ -324,13 +324,15 @@
     }
   }
 
-  /** Done: save the edit, then ask the card as it now is. */
-  async function doneEditing() {
+  /** Done: save the edit, then ask the card as it now is. Unsaved work stays until a choice is made. */
+  async function doneEditing(anyway = false) {
     const card = editing;
     if (!card) {
       return;
     }
-    await editor?.finish();
+    if (!anyway && editor && !(await editor.finish(() => void doneEditing(true)))) {
+      return;
+    }
     editing = null;
     try {
       session.refreshCard(card.id, await library.core.studyCard(card.id, mode));
@@ -343,9 +345,9 @@
 
   function onkeydown(event: KeyboardEvent) {
     const command = event.metaKey || event.ctrlKey;
-    // The editor takes every key but Escape, which is Done.
+    // The editor takes every key; Escape it didn't use (to drop a selection or leave a field) is Done.
     if (editing) {
-      if (event.key === "Escape" && !command) {
+      if (event.key === "Escape" && !command && !event.defaultPrevented) {
         event.preventDefault();
         void doneEditing();
       }

@@ -28,8 +28,16 @@ function focused(): HTMLElement | null {
   return active instanceof HTMLElement && active !== document.body ? active : null;
 }
 
+/**
+ * Asked before a page is left: `false` refuses, and `retry` makes the same
+ * move once the holder lets go (an editor with work not yet saved).
+ */
+export type Hold = (retry: () => void) => boolean;
+
 export class Router {
   #next = 0;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- asked, never drawn: nothing on screen reads it.
+  #holds = new Set<Hold>();
   #place = $state<Place>("home");
   // Raw: entries are replaced whole, never changed in place.
   #entries = $state.raw<readonly Entry[]>([]);
@@ -73,9 +81,23 @@ export class Router {
     return this.#lastMove;
   }
 
+  /** Ask `hold` before leaving a page; call what it returns to stop asking. */
+  hold(hold: Hold): () => void {
+    this.#holds.add(hold);
+    return () => this.#holds.delete(hold);
+  }
+
+  /** Whether a hold refuses this move. */
+  #held(retry: () => void): boolean {
+    return [...this.#holds].some((hold) => !hold(retry));
+  }
+
   /** Show `place` from its own page. Already there at the bottom: nothing changes. */
   go(place: Place): void {
     if (place === this.#place && this.depth === 0) {
+      return;
+    }
+    if (this.#held(() => this.go(place))) {
       return;
     }
     this.#place = place;
@@ -92,7 +114,7 @@ export class Router {
 
   /** Close the top page, if one is open over the place's own; give focus back to its opener. */
   back(): boolean {
-    if (this.depth === 0) {
+    if (this.depth === 0 || this.#held(() => void this.back())) {
       return false;
     }
     const leaving = this.current;

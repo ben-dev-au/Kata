@@ -576,3 +576,23 @@ test("code_in_a_field_takes_the_colours_a_card_gives_it", async ({ page }) => {
   const line = field(page, "front").locator(".cm-line", { hasText: "let x = 1;" });
   expect(await keyword.evaluate(colour)).not.toBe(await line.evaluate(colour));
 });
+
+test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (mine)");
+  await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
+  await top(page).getByRole("button", { name: "Back" }).click();
+  // The page stays, says why, and keeps what was typed.
+  const held = top(page).locator("[data-leave-held]");
+  await expect(held).toContainText("isn't saved");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
+  await expect(field(page, "front")).toHaveText("France (mine)");
+  await held.getByRole("button", { name: "Leave without saving" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  expect(await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere" });
+});

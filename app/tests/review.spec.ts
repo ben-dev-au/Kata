@@ -1055,7 +1055,43 @@ test("edit_this_card_changes_the_card_on_screen", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Edit this card" }).click();
   await expect(editor).toBeVisible();
   await editor.locator("[data-field=front] .cm-content").click();
+  // The field takes the first Escape (it leaves the field); the next is Done.
   await page.keyboard.press("Escape");
+  await expect(editor).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(card(page)).toBeVisible();
+});
+
+test("done_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  const id = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const deck = await fake.createDeck("Capitals", null);
+    const id = fake.addCard(deck, "basic", "Capital of Australia?", "Canberra");
+    window.dispatchEvent(new Event("focus"));
+    return id;
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  const editor = layer(page).locator("[data-review-editor]");
+  await expect(editor).toBeVisible();
+  await page.evaluate((id) => (window as unknown as { kataFake: { editBack(id: string, back: string): void } }).kataFake.editBack(id, "Canberra, said elsewhere"), id);
+  await editor.locator("[data-field=front] .cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" (mine)");
+  await expect(editor.locator("[data-changed-elsewhere]")).toBeVisible();
+  await editor.getByRole("button", { name: "Done" }).click();
+  const held = editor.locator("[data-leave-held]");
+  await expect(held).toContainText("isn't saved");
+  await expect(editor.locator("[data-field=front] .cm-content")).toHaveText("Capital of Australia? (mine)");
+  await held.getByRole("button", { name: "Leave without saving" }).click();
   await expect(editor).toHaveCount(0);
   await expect(card(page)).toBeVisible();
 });

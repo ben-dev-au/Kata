@@ -38,7 +38,7 @@
   }
 
   const { deck: startDeck, card, onreadded }: Props = $props();
-  const { library, editor } = useApp();
+  const { library, editor, router } = useApp();
   const core = library.core;
   const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
   const PAST_LIMIT = "That would take this field past 256 KB, so it wasn't added.";
@@ -242,15 +242,62 @@
     }
   }
 
-  /** Save what's waiting now: resolves once it's written (or can't be). */
-  export function finish(): Promise<void> {
-    return saver ? saver.flush() : Promise.resolve();
+  /** Leaving was refused for work not saved; `retry` leaves anyway. */
+  let held = $state<{ retry: () => void } | null>(null);
+  /** Chosen to leave without saving: nothing more is written. */
+  let released = false;
+
+  /** Whether leaving now would lose what was typed: a choice not yet made, or a save that failed. */
+  function unsaved(): boolean {
+    const state = saver?.state;
+    return !released && (state === "changedElsewhere" || state === "failed" || state === "gone");
   }
+
+  // Leaving the page asks first while work isn't saved.
+  $effect(() =>
+    router.hold((retry) => {
+      if (!unsaved()) {
+        return true;
+      }
+      held = { retry };
+      return false;
+    }),
+  );
+
+  /**
+   * Save what's waiting now. Resolves `true` once it's written; `false` if
+   * it can't be yet, and the editor says why, with `retry` to leave anyway.
+   */
+  export async function finish(retry: () => void): Promise<boolean> {
+    if (saver) {
+      await saver.flush();
+    }
+    if (unsaved()) {
+      held = { retry };
+      return false;
+    }
+    return true;
+  }
+
+  function leaveAnyway() {
+    const retry = held?.retry;
+    held = null;
+    released = true;
+    saver?.dispose();
+    retry?.();
+  }
+
+  // Once it's resolved, the question goes.
+  $effect(() => {
+    if (held && !unsaved()) {
+      held = null;
+    }
+  });
 
   // Leaving saves what's waiting, and the pages beneath read it again.
   $effect(() => () => {
     question.answer(false);
-    if (saver) {
+    if (saver && !released) {
       saver.dispose();
       void saver.flush().then(() => library.reload().catch(() => undefined));
     }
@@ -268,6 +315,12 @@
 
   {#if saver}
     <SaveStatus {saver} onkeep={() => void saver.keepMine()} onuse={useTheirs} onaddagain={() => void addAgain()} />
+  {/if}
+  {#if held}
+    <p class="held" role="alert" data-leave-held>
+      This edit isn't saved: choose above first.
+      <button class="link" onclick={leaveAnyway}>Leave without saving</button>
+    </p>
   {/if}
 
   {#if previewing}
@@ -447,6 +500,15 @@
   }
 
   .kind-note,
+  .held {
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 3px 0 0 var(--danger);
+    font-size: 0.875rem;
+  }
+
   .note {
     margin: 0;
     color: var(--muted);
