@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { DeckSummary } from "../core/api";
-import { deckLine, readyAll, readyIn, reviewDueLine } from "./ready";
+import { allSuspended, deckLine, readyAll, readyIn, reviewDueLine } from "./ready";
 
 const deck = (dueCards: number, newCards: number, newLeft: number, more: Partial<DeckSummary> = {}): DeckSummary => ({
   id: "d",
@@ -51,4 +51,11 @@ test("Review due on a deck names its due cards, then the new ones, a card begun 
   expect(reviewDueLine(deck(0, 0, 20, { startedCards: 1 }))).toBe("1 new card, about 1 min");
   expect(reviewDueLine(deck(2, 4, 20, { startedCards: 1, due: 4 }))).toBe("2 cards due and 5 new, about 3 min");
   expect(reviewDueLine(deck(0, 20, 20, { startedCards: 1 }))).toBe("21 new cards, about 7 min");
+});
+
+test("a deck is all suspended only when it has cards and none counts", () => {
+  expect(allSuspended(deck(0, 0, 20, { total: 3 }))).toBe(true);
+  expect(allSuspended(deck(0, 0, 20))).toBe(false);
+  expect(allSuspended(deck(0, 0, 20, { total: 3, mastered: 1 }))).toBe(false);
+  expect(allSuspended(deck(1, 0, 20, { total: 3 }))).toBe(false);
 });

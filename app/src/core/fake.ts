@@ -158,6 +158,8 @@ interface FakeCard {
   seasoned: boolean;
   /** Front, back and extra, folded as search folds them. */
   folded: string;
+  /** Set aside: never studied, and left out of every count but the deck's total. */
+  suspended?: boolean;
 }
 
 /** One answer the fake recorded, with what it replaced, so it can be undone. */
@@ -356,6 +358,7 @@ export class FakeCore implements CoreApi {
   /** How long each answer takes to save, in ms, as on a busy library. */
   #writeDelay = 0;
   #checkDelay = 0;
+  #studyDelay = 0;
   #readsFail = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
@@ -433,7 +436,7 @@ export class FakeCore implements CoreApi {
       // The slots go to the library's oldest cards that need one, as Review all
       // takes them; one that is due counts as due, not new.
       const taken = new Map<string, number>();
-      for (const card of this.#slotted([...this.#cardsById.values()], begun, slots)) {
+      for (const card of this.#slotted([...this.#cardsById.values()].filter((c) => !c.suspended), begun, slots)) {
         taken.set(card.deck, (taken.get(card.deck) ?? 0) + 1);
       }
       return this.#decks.map((d) => this.#summary(d, { start: dayStart, begun, slots, taken }));
@@ -572,6 +575,14 @@ export class FakeCore implements CoreApi {
   }
 
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+    if (this.#studyDelay > 0) {
+      const ms = this.#studyDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#study(query, after, limit));
+    }
+    return this.#study(query, after, limit);
+  }
+
+  #study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
     return this.#answer(() => {
       if (after !== null && this.#readsFail) {
         throw new CoreError({ kind: "failed", message: "database is locked" });
@@ -736,6 +747,19 @@ export class FakeCore implements CoreApi {
     this.#checkDelay = ms;
   }
 
+  /** For tests: make each study page take `ms` to read. */
+  slowStudies(ms: number): void {
+    this.#studyDelay = ms;
+  }
+
+  /** For tests: suspend a card, as another device would. */
+  suspendCard(cardId: string): void {
+    const card = this.#cardsById.get(cardId);
+    if (card) {
+      card.suspended = true;
+    }
+  }
+
   /** For tests: make a session's later pages fail to read, or read again. */
   failReads(fail: boolean): void {
     this.#readsFail = fail;
@@ -786,7 +810,9 @@ export class FakeCore implements CoreApi {
   }
 
   #summary(deck: FakeDeck, day: { start: number; begun: ReadonlySet<string>; slots: number; taken: ReadonlyMap<string, number> }): DeckSummary {
-    const cards = this.#cards.get(deck.id) ?? [];
+    const all = this.#cards.get(deck.id) ?? [];
+    // Counts leave suspended cards out; the total keeps them.
+    const cards = all.filter((c) => !c.suspended);
     const { start: dayStart, begun } = day;
     const now = Date.now();
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
@@ -802,7 +828,7 @@ export class FakeCore implements CoreApi {
       due: prompts((s) => s.due !== null && s.due <= now),
       dueCards: count((c) => this.#state(c) === "due"),
       new: prompts((s) => s.due === null),
-      total: cards.length,
+      total: all.length,
       mastered: count((c) => progressOf(c) === "mastered"),
       learning: count((c) => progressOf(c) === "learning"),
       unreviewed: count((c) => progressOf(c) === "new"),
@@ -814,12 +840,10 @@ export class FakeCore implements CoreApi {
     };
   }
 
-  /** Live cards in `scope`. */
+  /** Live cards in `scope` that aren't suspended: the ones studied. */
   #inScope(scope: Scope): FakeCard[] {
-    if (scope.kind === "all") {
-      return [...this.#cardsById.values()];
-    }
-    return [...(this.#cards.get(parsedId(scope.deck)) ?? [])];
+    const cards = scope.kind === "all" ? this.#cardsById.values() : (this.#cards.get(parsedId(scope.deck)) ?? []);
+    return [...cards].filter((c) => !c.suspended);
   }
 
   /** Cards whose first answer not undone came since `dayStart`. */

@@ -6,10 +6,10 @@
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
   import { today } from "../nav/day";
-  import { whyNot, type Reasons } from "../review/suits";
+  import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
-  import { readyIn, reviewDueLine } from "../home/ready";
+  import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
@@ -28,8 +28,10 @@
   const n = (count: number) => count.toLocaleString("en-AU");
   const source = listOf(library.core, { text: "", state: null, deck: id });
   let failed = $state(false);
-  /** Why a practice mode can't open on this deck, read again whenever the library changes. */
-  let reasons = $state<Reasons>({});
+  /** Why a practice mode can't open on this deck, read again whenever the library changes; `null` until first known. */
+  let reasons = $state<Reasons | null>(null);
+  /** The check under way, which a mode pressed meanwhile waits for. */
+  let checking: Promise<Reasons> | null = null;
 
   $effect(() => {
     void library.changes;
@@ -37,19 +39,37 @@
     let live = true;
     if (cards === 0) {
       reasons = {};
+      checking = null;
     } else {
-      whyNot(library.core, id, today().getTime())
+      const check = whyNot(library.core, id, today().getTime());
+      checking = check;
+      check
         .then((found) => {
           if (live) {
             reasons = found;
           }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          // Unknown: let the modes be tried; a mode with nothing to ask says so.
+          if (live && reasons === null) {
+            reasons = {};
+          }
+        })
+        .finally(() => {
+          if (checking === check) {
+            checking = null;
+          }
+        });
     }
     return () => {
       live = false;
     };
   });
+
+  /** Why `mode` can't open, as far as is known now. */
+  function why(mode: StudyMode): string | undefined {
+    return deck && allSuspended(deck) ? ALL_SUSPENDED : reasons?.[mode];
+  }
 
   /** Read the library again, which reads the cards on screen again too. */
   function retry(): void {
@@ -59,6 +79,9 @@
   const resting = $derived.by(() => {
     if (!deck || deck.total === 0) {
       return "Add cards to start.";
+    }
+    if (allSuspended(deck)) {
+      return ALL_SUSPENDED;
     }
     // New prompts the day's slots left out: tomorrow brings more.
     if (deck.new > 0) {
@@ -80,6 +103,18 @@
     if (deck) {
       review.open(from, mode, { kind: "deck", deck: deck.id });
     }
+  }
+
+  /** Open a practice mode, once a check under way says it has something to ask. */
+  async function practise(mode: StudyMode, from: HTMLElement) {
+    if (checking) {
+      const found = await checking.catch(() => ({}) as Reasons);
+      if (found[mode] !== undefined) {
+        shrug(from);
+        return;
+      }
+    }
+    study(mode, from);
   }
 
   function searchDeck() {
@@ -120,9 +155,14 @@
           </button>
         {/if}
         {#each OTHER_MODES as mode (mode.key)}
-          {@const why = reasons[mode.key]}
-          <button class="mode" data-mode={mode.key} disabled={deck.total === 0 || why !== undefined} onclick={(e) => study(mode.key, e.currentTarget)}>
-            <span><b>{mode.label}</b><span>{why ?? mode.says}</span></span>
+          {@const reason = why(mode.key)}
+          <button
+            class="mode"
+            data-mode={mode.key}
+            disabled={deck.total === 0 || reason !== undefined || reasons === null}
+            onclick={(e) => void practise(mode.key, e.currentTarget)}
+          >
+            <span><b>{mode.label}</b><span>{reason ?? mode.says}</span></span>
             <Icon name="chevron" />
           </button>
         {/each}

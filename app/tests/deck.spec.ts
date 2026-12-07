@@ -389,3 +389,74 @@ test("a_move_saved_but_not_yet_shown_is_not_called_a_failure", async ({ page }) 
   await expect(top(page).getByRole("alert")).toHaveCount(0);
   await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
 });
+
+type Made = {
+  createDeck(name: string, collection: null): Promise<string>;
+  addCard(deck: string, kind: string, front: string, back: string): string;
+  suspendCard(card: string): void;
+  editBack(card: string, back: string): void;
+  slowStudies(ms: number): void;
+  deckNamed(name: string): string;
+};
+
+/** An empty library with one deck of `backs`, its cards returned by id. */
+async function madeDeck(page: Page, name: string, backs: string[]): Promise<string[]> {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  const ids = await page.evaluate(
+    async ([deckName, all]) => {
+      const made = (window as unknown as { kataFake: Made }).kataFake;
+      const deck = await made.createDeck(deckName, null);
+      const cards = all.map((back, i) => made.addCard(deck, "basic", `Question ${String(i)}`, back));
+      window.dispatchEvent(new Event("focus"));
+      return cards;
+    },
+    [name, backs] as const,
+  );
+  return ids;
+}
+
+test("a_deck_with_every_card_suspended_says_so", async ({ page }) => {
+  const ids = await madeDeck(page, "Paused", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await page.evaluate((all) => {
+    const made = (window as unknown as { kataFake: Made }).kataFake;
+    for (const card of all) {
+      made.suspendCard(card);
+    }
+    window.dispatchEvent(new Event("focus"));
+  }, ids);
+  await homeDeck(page, "Paused").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  const deck = top(page);
+  await expect(deck.locator("[data-mode=review]")).toContainText("Every card is suspended.");
+  for (const mode of ["typed", "multiple_choice", "match", "cram"]) {
+    const row = deck.locator(`[data-mode=${mode}]`);
+    await expect(row).toBeDisabled();
+    await expect(row).toContainText("Every card is suspended.");
+  }
+});
+
+test("a_mode_waits_for_its_check_before_it_opens", async ({ page }) => {
+  const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: Made }).kataFake.slowStudies(1_500);
+  });
+  await homeDeck(page, "Words").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  const typed = top(page).locator("[data-mode=typed]");
+  // Not known yet: it can't be pressed until it is.
+  await expect(typed).toBeDisabled();
+  await expect(typed).toBeEnabled({ timeout: 10_000 });
+  // Changed elsewhere to answers too long to type, then pressed before the new check comes back.
+  await page.evaluate((all) => {
+    const made = (window as unknown as { kataFake: Made }).kataFake;
+    for (const card of all) {
+      made.editBack(card, "An answer far too long for anyone to type into a field, well past sixty characters.");
+    }
+    window.dispatchEvent(new Event("focus"));
+  }, ids);
+  await typed.click();
+  await expect(typed).toContainText("No cards with short answers yet.", { timeout: 10_000 });
+  await expect(typed).toBeDisabled();
+  await expect(page.locator("[data-review]")).toHaveCount(0);
+});

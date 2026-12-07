@@ -5,6 +5,7 @@ import type { CoreApi, StudyMode } from "../core/api";
 
 export const NO_SHORT_ANSWERS = "No cards with short answers yet.";
 export const FOUR_ANSWERS = "Needs 4 different answers.";
+export const ALL_SUSPENDED = "Every card is suspended.";
 
 export type Reasons = Partial<Record<StudyMode, string>>;
 

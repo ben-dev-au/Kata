@@ -3,6 +3,11 @@
 // the library may still begin today (decision 47).
 import type { DeckSummary } from "../core/api";
 
+/** Cards in the deck, but every one suspended: nothing can be studied. */
+export function allSuspended(deck: DeckSummary): boolean {
+  return deck.total > 0 && deck.mastered + deck.learning + deck.unreviewed === 0;
+}
+
 /** Cards Review due would ask in `deck` now: those due, those begun today with a side still new, and new ones up to the day's slots. */
 export function readyIn(deck: DeckSummary): number {
   return deck.dueCards + deck.startedCards + deck.newCards;

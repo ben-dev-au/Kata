@@ -680,6 +680,21 @@ describe.each(studyCores)("%s study", (_, over) => {
     }
   });
 
+  test("a suspended card is counted in the total only, and never asked", async () => {
+    const fake = new FakeCore({ specs: STUDY });
+    const core = over(fake);
+    const [before] = await core.decks(today());
+    if (!before) throw new Error("no deck");
+    const asked = await session(core, { ...flip(), mode: "cram" }, 50);
+    const card = asked.prompts[0]?.view.prompt.card ?? "";
+    fake.suspendCard(card);
+    const [after] = await core.decks(today());
+    expect(after?.total).toBe(before.total);
+    expect((after?.mastered ?? 0) + (after?.learning ?? 0) + (after?.unreviewed ?? 0)).toBe(before.mastered + before.learning + before.unreviewed - 1);
+    const again = await session(core, { ...flip(), mode: "cram" }, 50);
+    expect(again.prompts.some((p) => p.view.prompt.card === card)).toBe(false);
+  });
+
   test("a bad study query is refused", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
     expect((await failure(core.study({ ...flip(), dayStart: Date.now() - 37 * HOUR_MS }, null, 10))).kind).toBe("badInput");
