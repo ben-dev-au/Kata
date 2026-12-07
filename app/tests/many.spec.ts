@@ -169,9 +169,12 @@ test("on_a_phone_rows_stack_and_no_key_hints_show", async ({ page }, info) => {
   const back = await top(page).locator('[data-row="0"] [data-cell="back"]').boundingBox();
   // The answer under the question, as a small card.
   expect(back && front && back.y >= front.y + front.height - 1).toBe(true);
-  await expect(top(page).locator("kbd")).toBeHidden();
+  // Both editors stay in the page once opened (one hidden), so each has its hint: none shows.
+  const hints = top(page).locator("kbd");
+  await expect(hints).toHaveCount(2);
+  await expect(hints.filter({ visible: true })).toHaveCount(0);
   await top(page).getByRole("button", { name: "One card" }).click();
-  await expect(top(page).locator("kbd")).toBeHidden();
+  await expect(hints.filter({ visible: true })).toHaveCount(0);
 });
 
 test("switching_between_one_and_many_keeps_both", async ({ page }) => {
