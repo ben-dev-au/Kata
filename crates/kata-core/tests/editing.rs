@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Reading a card to edit it, and saving it without losing a change made
 //! elsewhere meanwhile.
 

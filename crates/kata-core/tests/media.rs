@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Images stored once beside the library, named by their content.
 
 mod common;

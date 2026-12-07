@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Code's ten colours (kata-render's TokenClass), the same in a card and
    in the editor, so code reads alike in both. */
 :is(.card-html, .kata-editor-field) .tok-keyword,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Images kept as files beside the library, named by their content: the
 //! SHA-256 of the bytes and the type's extension. A file is written once
 //! and never changed, so two devices never disagree about one.
