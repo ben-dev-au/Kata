@@ -111,7 +111,7 @@ async function newCard(page: Page, many = false): Promise<void> {
 }
 
 /** Put `text` in the editor in use, as a paste would. */
-async function pasteIn(page: Page, content: Locator, text: string): Promise<void> {
+async function pasteIn(content: Locator, text: string): Promise<void> {
   await content.click();
   await content.evaluate((el, text) => {
     const event = new Event("paste", { bubbles: true, cancelable: true });
@@ -125,7 +125,7 @@ async function write(page: Page, kind: string, fields: Record<string, string>): 
   await newCard(page);
   await top(page).getByRole("combobox", { name: "Card type" }).selectOption(kind);
   for (const [name, text] of Object.entries(fields)) {
-    await pasteIn(page, top(page).locator(`[data-field=${name}] .cm-content`), text);
+    await pasteIn(top(page).locator(`[data-field=${name}] .cm-content`), text);
     if (text.includes("```")) {
       // The block's language loads on first use; shoot it coloured.
       await expect(top(page).locator(`[data-field=${name}] .tok-keyword`).first()).toBeVisible();
@@ -304,7 +304,6 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
       await newCard(page, true);
       await top(page).locator('[data-row="0"] [data-cell="front"] [data-value]').click();
       await pasteIn(
-        page,
         top(page).locator("[data-cell] .cm-content"),
         "What does `push` do?\tAdds an item at the end\nWhat does `pop` give?\tThe last item, if any\nWhat does `len` count?\t\nWhat does `clear` do?\tRemoves every item\n",
       );
