@@ -1,12 +1,12 @@
 [
   { "text": "  Deck  ", "name": "Deck" },
   { "text": "Deck\u0085", "name": "Deck" },
-  { "text": " Deck　", "name": "Deck" },
-  { "text": "a‏b", "name": "a‏b" },
+  { "text": "\u00a0Deck\u3000", "name": "Deck" },
+  { "text": "a\u200fb", "name": "a\u200fb" },
   { "text": "", "problem": "empty" },
   { "text": "   ", "problem": "empty" },
   { "text": "a\tb", "problem": "control" },
-  { "text": "a‮b", "problem": "control" },
-  { "text": "x﻿", "problem": "control" },
-  { "text": "﻿", "problem": "control" }
+  { "text": "a\u202eb", "problem": "control" },
+  { "text": "x\ufeff", "problem": "control" },
+  { "text": "\ufeff", "problem": "control" }
 ]
