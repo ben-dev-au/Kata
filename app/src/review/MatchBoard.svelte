@@ -5,6 +5,7 @@
      picks. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { askedCloze } from "../card/ask";
   import CardHtml from "../card/CardHtml.svelte";
   import type { StudyPrompt } from "../core/api";
   import { hash, seeded } from "../home/seeded";
@@ -120,6 +121,7 @@
 <div class="board" class:still={reduced} data-match-board>
   <div class="column" role="group" aria-label="Prompts">
     {#each pairs as prompt, i (i)}
+      {@const asked = askedCloze(prompt.view.prompt.key)}
       <button
         class="tile"
         data-tile="question"
@@ -130,7 +132,7 @@
         bind:this={questionTiles[i]}
         onclick={() => pickQuestion(i)}
       >
-        <CardHtml html={prompt.view.frontHtml} />
+        <CardHtml html={prompt.view.frontHtml} ask={asked === null ? null : { cloze: asked, shown: false }} />
       </button>
     {/each}
   </div>
