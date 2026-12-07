@@ -4,7 +4,7 @@
      Continue. Only right first time counts as Good. -->
 <script lang="ts">
   import { tick } from "svelte";
-  import { MAX_TYPED, type TypedVerdict } from "../core/api";
+  import { CoreError, MAX_TYPED, type TypedVerdict } from "../core/api";
 
   interface Props {
     retry: boolean;
@@ -62,8 +62,19 @@
       } else {
         settle(verdict.right, given);
       }
-    } catch {
-      failed = true;
+    } catch (error) {
+      const kind = error instanceof CoreError ? error.detail.kind : null;
+      if (kind === "gone") {
+        // Deleted since it was shown: answered through the session, which
+        // drops an answer to a card that's gone and doesn't count it.
+        onreveal();
+        oncontinue(false);
+      } else if (kind === "badInput") {
+        // Edited since it was shown, to an answer too long to type.
+        settle(false, "");
+      } else {
+        failed = true;
+      }
     } finally {
       checking = false;
     }

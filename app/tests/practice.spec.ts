@@ -14,6 +14,8 @@ interface Fake {
   createDeck(name: string, collection: string | null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
   answers(): Answer[];
+  deleteCard(card: string): void;
+  editBack(card: string, back: string): void;
 }
 
 const WORDS: [string, string][] = [
@@ -333,4 +335,34 @@ test("practice_done_says_right_first_time", async ({ page }) => {
   await expect(done.locator("[data-row=practised] b")).toHaveText("5 cards");
   await expect(done.locator("[data-row=right] b")).toHaveText("4");
   await expect(done.locator("[data-done-stamp]")).toHaveCount(0);
+});
+
+test("a_typed_card_deleted_mid_session_is_dropped", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  const leftText = () => layer(page).locator("[data-left]").textContent();
+  await expect(layer(page).locator("[data-left]")).toHaveText("5 left");
+  const shown = await front(page);
+  const prompt = (await layer(page).locator("[data-review-card]").getAttribute("data-prompt")) ?? "";
+  await page.evaluate((card) => {
+    (window as unknown as { kataFake: Fake }).kataFake.deleteCard(card);
+  }, prompt.split("/")[0] ?? "");
+  // Answered after the card was deleted elsewhere: dropped, and the session goes on.
+  await type(page, "anything");
+  await expect.poll(() => front(page)).not.toBe(shown);
+  await expect.poll(leftText).toBe("4 left");
+  expect(await answers(page)).toEqual([]);
+});
+
+test("a_typed_card_edited_to_a_long_answer_shows_it", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  const prompt = (await layer(page).locator("[data-review-card]").getAttribute("data-prompt")) ?? "";
+  await page.evaluate((card) => {
+    (window as unknown as { kataFake: Fake }).kataFake.editBack(card, "A much longer answer than anyone would type into a field, well past sixty characters.");
+  }, prompt.split("/")[0] ?? "");
+  await type(page, "anything");
+  await expect(verdict(page)).toHaveText("Here’s the answer.");
+  await layer(page).locator("[data-continue]").click();
+  await expect.poll(async () => (await answers(page)).map((a) => a.grade)).toEqual(["again"]);
 });

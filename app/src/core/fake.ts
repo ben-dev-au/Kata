@@ -668,6 +668,14 @@ export class FakeCore implements CoreApi {
     return [...this.#reviews.values()].filter((r) => r.live).map(({ card, key, grade, mode }) => ({ card, key, grade, mode }));
   }
 
+  /** For tests: change a card's back, as another device would. */
+  editBack(cardId: string, back: string): void {
+    const card = this.#cardsById.get(cardId);
+    if (card) {
+      card.back = back;
+    }
+  }
+
   /** For tests: delete a card, as another device would. */
   deleteCard(cardId: string): void {
     const card = this.#cardsById.get(cardId);
