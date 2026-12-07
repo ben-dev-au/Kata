@@ -95,16 +95,29 @@ export function readyToAdd(draft: Draft): boolean {
 
 const TEXTS = ["front", "back", "extra", "choices"] as const;
 
+/** What was typed into `was` to make `is`: `is` less the start and end the two share. */
+function typedInto(was: string, is: string): string {
+  const most = Math.min(was.length, is.length);
+  let start = 0;
+  while (start < most && was[start] === is[start]) {
+    start += 1;
+  }
+  let end = 0;
+  while (end < most - start && was[was.length - 1 - end] === is[is.length - 1 - end]) {
+    end += 1;
+  }
+  return is.slice(start, is.length - end);
+}
+
 /**
  * The fields once `sent` is added, while `now` is what they hold: what was
- * typed after Add is the start of the next card, and the rest clears.
+ * typed after Add, wherever the cursor was, is the start of the next card,
+ * and the rest clears.
  */
 export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>): Draft {
   const next: Draft = { ...EMPTY, kind: now.kind };
   for (const key of TEXTS) {
-    const was = sent[key];
-    const is = now[key];
-    next[key] = is === was ? "" : is.startsWith(was) ? is.slice(was.length) : is;
+    next[key] = typedInto(sent[key], now[key]);
   }
   return next;
 }

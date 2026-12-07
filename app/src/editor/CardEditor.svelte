@@ -50,7 +50,8 @@
   let deck = $state(first.card?.deck ?? first.deck);
   /** Bumped to draw the fields again from the draft. */
   let drawn = $state(0);
-  let focusFront = $state(false);
+  /** The field to put the cursor in when the fields are drawn again. */
+  let focusOn = $state<"front" | "back" | "choices" | "extra" | null>(null);
   let previewing = $state(false);
   let adding = $state(false);
   let note = $state("");
@@ -168,7 +169,8 @@
       draft = afterAdding(sent, draft);
       // Closed again, unless Extra keeps what was typed after Add.
       more = draft.extra !== "";
-      focusFront = true;
+      // Carry on where the typing went; Front when nothing was typed.
+      focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? "front";
       drawn += 1;
       void library.reload().catch(() => undefined);
     } catch {
@@ -304,7 +306,7 @@
           value={draft.front}
           live={!editor.source}
           {hooks}
-          startFocused={focusFront}
+          startFocused={focusOn === "front"}
           onchange={(t) => set("front", t)}
           onfocus={(f) => (active = f)}
           onrefused={() => (note = PAST_LIMIT)}
@@ -312,6 +314,7 @@
         <div class="rule" class:red={draft.kind !== "cloze"}></div>
         <FieldEditor
           name="back"
+          startFocused={focusOn === "back"}
           label={labels.back}
           aside={draft.kind === "cloze" ? "optional" : undefined}
           value={draft.back}
@@ -325,6 +328,7 @@
           <div class="rule"></div>
           <FieldEditor
             name="choices"
+            startFocused={focusOn === "choices"}
             label="Wrong options"
             aside="one per line, up to {MAX_CHOICES}"
             value={draft.choices}
@@ -339,6 +343,7 @@
           <summary>More</summary>
           <FieldEditor
             name="extra"
+            startFocused={focusOn === "extra"}
             label="Extra"
             aside="shown with the answer"
             value={draft.extra}

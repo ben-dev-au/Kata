@@ -56,3 +56,14 @@ test("typed after Add is kept as the next card's start; the rest clears", () => 
   // Changed some other way (a selection typed over): kept whole.
   expect(afterAdding(sent, { ...sent, back: "Cat" })).toEqual({ ...EMPTY, kind: "reversed", back: "Cat" });
 });
+
+test("after_adding_only_what_was_typed_is_kept_wherever_the_cursor_was", () => {
+  const sent = { ...EMPTY, kind: "basic" as const, front: "Perro", back: "Dog" };
+  // Typed before the text, in the middle, and at the end of a field.
+  expect(afterAdding(sent, { ...sent, front: "GatoPerro" }).front).toBe("Gato");
+  expect(afterAdding(sent, { ...sent, front: "PeXrro" }).front).toBe("X");
+  expect(afterAdding(sent, { ...sent, front: "PPerro" }).front).toBe("P");
+  expect(afterAdding(sent, { ...sent, front: "Perroo" }).front).toBe("o");
+  // Only deleted: nothing of the last card stays.
+  expect(afterAdding(sent, { ...sent, front: "Perr" }).front).toBe("");
+});

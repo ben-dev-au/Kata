@@ -736,3 +736,19 @@ test("extra_typed_while_a_card_is_added_stays_in_view", async ({ page }) => {
   await expect(field(page, "extra")).toBeVisible();
   await expect(field(page, "extra")).toHaveText(" noun");
 });
+
+test("typing_on_in_back_while_a_card_is_added_stays_in_back", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Perro");
+  await write(page, "back", "Dog");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(600));
+  await field(page, "back").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.keyboard.type("Ca");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  // The rest of the word goes where it started, not into Front.
+  await page.keyboard.type("t");
+  await expect(field(page, "back")).toHaveText("Cat");
+  await expect(field(page, "front")).toHaveText("");
+});
