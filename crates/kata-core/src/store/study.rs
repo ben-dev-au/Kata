@@ -17,7 +17,7 @@ use super::Library;
 use super::apply::NOT_RETRACTED;
 use super::codec::{kind_from_text, list_from_json};
 use super::queries::{ASKABLE, PromptView, STORED_CARD, Scope, StoredCard, parse_key};
-use super::search::{MAX_PAGE, from_hex};
+use super::search::{MAX_PAGE, from_hex, to_hex};
 use super::state::{CardState, STATE_OF_K};
 use crate::answer::{Answer, answer_key, answer_of, short_answer};
 use crate::error::{CoreError, Result};
@@ -182,11 +182,7 @@ impl Cursor {
         bytes.extend(self.at.sort.to_be_bytes());
         bytes.extend(self.at.card.as_bytes());
         bytes.extend(self.at.ord.to_be_bytes());
-        let mut out = String::with_capacity(2 * CURSOR_BYTES);
-        for byte in bytes {
-            let _ = write!(out, "{byte:02x}");
-        }
-        out
+        to_hex(bytes)
     }
 
     fn decode(text: &str) -> Result<Self> {

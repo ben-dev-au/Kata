@@ -139,6 +139,17 @@ Two more are worked out from the cards and their prompts, and kept by SQLite tri
 
 The database schema version is **5** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest.
 
+## Images
+
+Images are files, not events. Each lives in `media/` beside the library file, named `<sha-256 of the bytes>.<ext>`: 64 lower-case hex digits and `png`, `jpg`, `gif` or `webp`. A card names one by that path (`![](media/<name>)`).
+
+- **The type comes from the bytes** (their first few), never from a name. PNG, JPEG, GIF and WebP are kept, up to 20 MB each. SVG is refused: it can carry scripts.
+- **Written once, never changed.** The same bytes always give the same name, so adding an image twice writes nothing, and two devices can never disagree about a file.
+- **Safe against a crash.** A file is written under a temporary name (`.<name>.<random>.tmp`), synced, then renamed, and the folder synced. Temporary files left by a crash are removed when the library opens.
+- **Only exact names are paths.** `Library::media_path` answers only for a name matching the pattern above that exists, so `../library.kata` or an upper-case name is never a path.
+- **Nothing deletes an image yet.** One no card uses stays until the cleanup on the data screen (Phase 11).
+- A library in memory (tests, the web demo) keeps no images.
+
 ## Deleting
 
 Two devices can disagree: one deletes a card while the other, not yet synced, edits it. Kata settles this with one rule.

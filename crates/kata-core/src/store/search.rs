@@ -87,11 +87,7 @@ impl Cursor {
     /// Hex of the deck, the card, then the name's bytes: opaque to callers,
     /// and decoded strictly.
     fn encode(&self) -> String {
-        let mut out = String::with_capacity(64 + 2 * self.name.len());
-        for byte in self.deck.as_bytes().iter().chain(self.card.as_bytes()).chain(self.name.as_bytes()) {
-            let _ = write!(out, "{byte:02x}");
-        }
-        out
+        to_hex(self.deck.as_bytes().iter().chain(self.card.as_bytes()).chain(self.name.as_bytes()).copied())
     }
 
     fn decode(text: &str) -> Result<Self> {
@@ -107,6 +103,15 @@ impl Cursor {
             name: String::from_utf8(name.to_vec()).map_err(|_| CoreError::BadCursor)?,
         })
     }
+}
+
+/// Lower-case hex of `bytes`, two digits a byte.
+pub(super) fn to_hex(bytes: impl IntoIterator<Item = u8>) -> String {
+    let mut out = String::new();
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// Lower-case hex to bytes, or `None` for anything else.

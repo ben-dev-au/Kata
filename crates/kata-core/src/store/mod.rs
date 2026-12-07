@@ -9,6 +9,7 @@ mod apply;
 mod codec;
 mod export;
 pub(crate) mod fold;
+pub mod media;
 mod queries;
 mod render;
 mod schema;
@@ -39,6 +40,7 @@ use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
 pub use self::export::EXPORT_FORMAT;
+pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
 pub use self::schema::SCHEMA_VERSION;
@@ -87,6 +89,8 @@ pub struct Library {
     /// Cards whose render ran out of time, tried again at the next launch;
     /// an edit to one renders it again sooner.
     render_later: HashSet<uuid::Uuid>,
+    /// The folder of images beside the library file; none for one in memory.
+    media_dir: Option<std::path::PathBuf>,
 }
 
 impl Library {
@@ -95,7 +99,11 @@ impl Library {
     /// # Errors
     /// `NewerSchema` for a file from a newer Kata; database errors otherwise.
     pub fn open(path: &Path, wall: Box<dyn WallClock>) -> Result<Self> {
-        Self::init(Connection::open(path)?, wall)
+        let mut lib = Self::init(Connection::open(path)?, wall)?;
+        let dir = path.parent().unwrap_or_else(|| Path::new("")).join(media::MEDIA_DIR);
+        media::tidy(&dir);
+        lib.media_dir = Some(dir);
+        Ok(lib)
     }
 
     /// A library that lives only in memory, for tests and the web demo.
@@ -131,6 +139,7 @@ impl Library {
             render_from: None,
             render_skipped: HashSet::new(),
             render_later: HashSet::new(),
+            media_dir: None,
         })
     }
 
