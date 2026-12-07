@@ -2,11 +2,13 @@
 //! The commands and the library opening, without Tauri: pure functions
 //! over a `Library`, and the open step's verdict on a file.
 
-use kata_app::commands::{self, BrowseInput, CommandError, NameProblem};
+use kata_app::commands::{self, BrowseInput, CommandError, NameProblem, PromptInput, ScopeInput, StudyInput};
 use kata_app::state::{OpenFailure, open_library};
+use kata_core::answer::Accents;
 use kata_core::clock::ManualClock;
+use kata_core::clock::WallClock;
 use kata_core::event::EntityRef;
-use kata_core::model::{CardKind, NewCard};
+use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::{BrowseQuery, CardState, Library};
 
 const T0: i64 = 1_764_800_000_000;
@@ -245,4 +247,246 @@ fn two_decks_may_share_a_name() {
     let same: Vec<String> =
         lib.decks(0).unwrap().into_iter().filter(|d| d.name == "Same").map(|d| d.id.to_string()).collect();
     assert_eq!(same.len(), 2);
+}
+
+// ---------- study ----------
+
+/// A library with one deck of `n` basic cards, and its clock.
+fn study_library(n: usize) -> (Library, ManualClock, Vec<kata_core::ids::CardId>) {
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(clock.clone())).unwrap();
+    let deck = lib.create_deck("Spanish", None).unwrap();
+    let cards = (0..n)
+        .map(|i| NewCard {
+            kind: CardKind::Typed,
+            front: format!("Word {i}"),
+            back: format!("palabra {i}"),
+            extra: String::new(),
+            tags: vec![],
+        })
+        .collect();
+    let ids = lib.add_cards(deck, cards).unwrap();
+    (lib, clock, ids)
+}
+
+fn front_of(card: kata_core::ids::CardId) -> PromptInput {
+    PromptInput { card: card.to_string(), key: "front".into() }
+}
+
+fn flip(day_start: i64) -> StudyInput {
+    StudyInput { scope: ScopeInput::All, mode: StudyMode::Flip, day_start, cards: None }
+}
+
+fn asked(page: &kata_core::store::StudyPage) -> Vec<kata_core::ids::CardId> {
+    page.prompts.iter().map(|p| p.view.prompt.card).collect()
+}
+
+#[test]
+fn study_pages_ask_due_then_new() {
+    let (mut lib, clock, ids) = study_library(4);
+    commands::review(&mut lib, &front_of(ids[2]), Grade::Again, StudyMode::Flip, 1_000).unwrap();
+    clock.advance(24 * HOUR_MS);
+    let day = clock.now_ms() - HOUR_MS;
+    let page = commands::study(&lib, &flip(day), None, 2).unwrap();
+    assert_eq!(page.total, Some(4));
+    assert_eq!(asked(&page), [ids[2], ids[0]], "the due card, then the first new one");
+    let rest = commands::study(&lib, &flip(day), page.next.as_deref(), 10).unwrap();
+    assert_eq!(asked(&rest), [ids[1], ids[3]]);
+    assert_eq!((rest.total, rest.next), (None, None));
+    let json = serde_json::to_value(&page).unwrap();
+    assert!(json["prompts"][0]["view"]["frontHtml"].is_string(), "names cross in camelCase: {json}");
+    assert_eq!(json["prompts"][0]["view"]["prompt"]["key"], "front");
+    assert_eq!(json["prompts"][1]["answer"], "palabra 0");
+}
+
+#[test]
+fn a_study_input_reads_from_the_webview() {
+    let deck = "01938a6d-0000-7000-8000-000000000001";
+    let json = serde_json::json!({
+        "scope": { "kind": "deck", "deck": deck },
+        "mode": "multiple_choice",
+        "dayStart": T0,
+        "cards": 20,
+    });
+    let input: StudyInput = serde_json::from_value(json).unwrap();
+    assert_eq!(input.scope, ScopeInput::Deck { deck: deck.into() });
+    assert_eq!((input.mode, input.day_start, input.cards), (StudyMode::MultipleChoice, T0, Some(20)));
+    let all: ScopeInput = serde_json::from_value(serde_json::json!({ "kind": "all" })).unwrap();
+    assert_eq!(all, ScopeInput::All);
+    for bad in [
+        serde_json::json!({ "kind": "deck" }),
+        serde_json::json!({ "kind": "everything" }),
+        serde_json::json!({ "kind": "deck", "deck": deck, "more": 1 }),
+    ] {
+        assert!(serde_json::from_value::<ScopeInput>(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_bad_study_query_is_refused() {
+    let (lib, _, _) = study_library(2);
+    let bad_input = |r: Result<_, CommandError>| matches!(r, Err(CommandError::BadInput { .. }));
+    assert!(bad_input(commands::study(&lib, &flip(T0 - 37 * HOUR_MS), None, 10)));
+    assert!(bad_input(commands::study(&lib, &StudyInput { cards: Some(0), ..flip(T0) }, None, 10)));
+    assert!(bad_input(commands::study(&lib, &flip(T0), Some("garbage"), 10)));
+    assert!(bad_input(commands::study(&lib, &flip(T0), None, 0)));
+    assert!(bad_input(commands::study(&lib, &flip(T0), None, 501)));
+    let deck = StudyInput { scope: ScopeInput::Deck { deck: "x".into() }, ..flip(T0) };
+    assert!(matches!(commands::study(&lib, &deck, None, 10), Err(CommandError::BadId { .. })));
+}
+
+#[test]
+fn a_review_moves_the_card_out_of_due() {
+    let (mut lib, clock, ids) = study_library(1);
+    assert_eq!(commands::next_due(&lib, &ScopeInput::All).unwrap(), None);
+    let first = commands::review(&mut lib, &front_of(ids[0]), Grade::Again, StudyMode::Flip, 1_000).unwrap();
+    let due = first.due_ms.expect("a reviewed prompt has a due time");
+    assert!(due > T0);
+    assert_eq!(commands::next_due(&lib, &ScopeInput::All).unwrap(), Some(due));
+    clock.set(due);
+    let day = due - HOUR_MS;
+    assert_eq!(asked(&commands::study(&lib, &flip(day), None, 10).unwrap()), ids);
+    let again = commands::review(&mut lib, &front_of(ids[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    assert_ne!(again.review, first.review);
+    assert!(again.due_ms.unwrap() > due);
+    assert_eq!(commands::study(&lib, &flip(day), None, 10).unwrap().total, Some(0));
+}
+
+#[test]
+fn retract_puts_it_back() {
+    let (mut lib, _, ids) = study_library(1);
+    let reviewed =
+        commands::review(&mut lib, &front_of(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
+    assert_eq!(commands::study(&lib, &flip(T0), None, 10).unwrap().total, Some(0));
+    commands::retract(&mut lib, &reviewed.review).unwrap();
+    let page = commands::study(&lib, &flip(T0), None, 10).unwrap();
+    assert_eq!(asked(&page), ids);
+    assert_eq!(page.prompts[0].state, CardState::New);
+    // Undoing twice does nothing more.
+    commands::retract(&mut lib, &reviewed.review).unwrap();
+    assert_eq!(commands::next_due(&lib, &ScopeInput::All).unwrap(), None);
+    let unknown = format!("{}:999", reviewed.review.split_once(':').unwrap().0);
+    assert_eq!(commands::retract(&mut lib, &unknown), Err(CommandError::Gone));
+    for bad in ["x", "", &format!("{}:0", ids[0])] {
+        assert!(matches!(commands::retract(&mut lib, bad), Err(CommandError::BadId { .. })), "{bad}");
+    }
+}
+
+#[test]
+fn a_deleted_cards_review_is_gone() {
+    let (mut lib, _, ids) = study_library(2);
+    lib.delete(EntityRef::Card(ids[0])).unwrap();
+    let gone = commands::review(&mut lib, &front_of(ids[0]), Grade::Good, StudyMode::Flip, 1_000);
+    assert_eq!(gone, Err(CommandError::Gone));
+    assert_eq!(commands::check_typed(&lib, &front_of(ids[0]), "x", Accents::Count), Err(CommandError::Gone));
+    // A prompt the card doesn't ask is gone too.
+    let back = PromptInput { card: ids[1].to_string(), key: "back".into() };
+    assert_eq!(
+        commands::review(&mut lib, &back, Grade::Good, StudyMode::Flip, 1_000),
+        Err(CommandError::Gone)
+    );
+    assert_eq!(commands::check_typed(&lib, &back, "x", Accents::Count), Err(CommandError::Gone));
+    let json = serde_json::to_value(CommandError::Gone).unwrap();
+    assert_eq!(json, serde_json::json!({ "kind": "gone" }));
+    // Other commands keep saying what went wrong.
+    assert!(matches!(
+        lib.review(
+            kata_core::ids::PromptRef { card: ids[0], key: kata_core::ids::PromptKey::Front },
+            Grade::Good,
+            StudyMode::Flip,
+            1_000,
+        ),
+        Err(kata_core::CoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn bad_prompts_are_refused() {
+    let (mut lib, _, ids) = study_library(1);
+    let bad_key = PromptInput { card: ids[0].to_string(), key: "side".into() };
+    let bad_card = PromptInput { card: "x".into(), key: "front".into() };
+    assert!(matches!(
+        commands::review(&mut lib, &bad_key, Grade::Good, StudyMode::Flip, 0),
+        Err(CommandError::BadInput { .. })
+    ));
+    assert!(matches!(
+        commands::review(&mut lib, &bad_card, Grade::Good, StudyMode::Flip, 0),
+        Err(CommandError::BadId { .. })
+    ));
+    assert!(matches!(
+        commands::check_typed(&lib, &bad_key, "x", Accents::Count),
+        Err(CommandError::BadInput { .. })
+    ));
+    assert!(matches!(
+        commands::check_typed(&lib, &bad_card, "x", Accents::Count),
+        Err(CommandError::BadId { .. })
+    ));
+}
+
+/// One of decision 50's cases, shared with the webview's fake
+/// (`app/src/core/typed-cases.json`), so both check answers alike.
+#[derive(serde::Deserialize)]
+struct TypedCase {
+    answer: String,
+    given: String,
+    count: bool,
+    ignore: bool,
+}
+
+#[test]
+fn typed_checks_agree() {
+    let cases: Vec<TypedCase> =
+        serde_json::from_str(include_str!("../../../app/src/core/typed-cases.json")).unwrap();
+    assert!(cases.len() > 20);
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let deck = lib.create_deck("D", None).unwrap();
+    for case in cases {
+        let card = lib
+            .add_card(
+                deck,
+                NewCard {
+                    kind: CardKind::Typed,
+                    front: "Q".into(),
+                    back: case.answer.clone(),
+                    extra: String::new(),
+                    tags: vec![],
+                },
+            )
+            .unwrap();
+        for (accents, right) in [(Accents::Count, case.count), (Accents::Ignore, case.ignore)] {
+            let verdict = commands::check_typed(&lib, &front_of(card), &case.given, accents).unwrap();
+            assert_eq!(verdict.right, right, "{:?} for {:?}, accents {accents:?}", case.given, case.answer);
+            assert_eq!(verdict.expected, case.answer.trim_matches('`'));
+        }
+    }
+}
+
+#[test]
+fn a_typed_answer_is_checked_up_to_1000_characters() {
+    let (mut lib, _, ids) = study_library(1);
+    let longest = "a".repeat(1_000);
+    assert!(!commands::check_typed(&lib, &front_of(ids[0]), &longest, Accents::Count).unwrap().right);
+    let over = "é".repeat(1_001);
+    assert!(matches!(
+        commands::check_typed(&lib, &front_of(ids[0]), &over, Accents::Count),
+        Err(CommandError::BadInput { .. })
+    ));
+    // A prompt whose answer is too long to type has none to check against.
+    let deck = lib.decks(T0).unwrap()[0].id;
+    let long = lib
+        .add_card(
+            deck,
+            NewCard {
+                kind: CardKind::Basic,
+                front: "Q".into(),
+                back: "one line\n\nand another".into(),
+                extra: String::new(),
+                tags: vec![],
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        commands::check_typed(&lib, &front_of(long), "x", Accents::Count),
+        Err(CommandError::BadInput { .. })
+    ));
 }

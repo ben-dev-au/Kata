@@ -198,7 +198,9 @@ test("a_card_opens_read_only", async ({ page }) => {
   await row.click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
   const card = top(page);
-  await expect(card.locator("[data-side=front] .card-html")).toContainText(front);
+  // A cloze shows its hidden text on the card, without its marks.
+  const shown = front.replace(/\{\{c\d+::(.*?)(?:::.*?)?\}\}/g, "$1");
+  await expect(card.locator("[data-side=front] .card-html")).toContainText(shown);
   await expect(card.locator("[data-side=back] .card-html")).not.toBeEmpty();
   await expect(card.locator("[data-card-deck]")).toHaveText("Anatomy");
   await expect(card.locator("[data-card-state]")).not.toBeEmpty();

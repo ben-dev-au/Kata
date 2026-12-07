@@ -52,6 +52,7 @@ pub struct StudyQuery {
 
 /// One prompt to ask.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StudyPrompt {
     pub view: PromptView,
     pub state: CardState,
@@ -64,6 +65,7 @@ pub struct StudyPrompt {
 
 /// A page of a session, and where the next one starts.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StudyPage {
     pub prompts: Vec<StudyPrompt>,
     /// Pass back to get the page after this one; `None` on the last.

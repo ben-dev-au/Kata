@@ -183,11 +183,18 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `card` | One card's HTML, state and deck, or nothing if it is gone. |
 | `create_deck`, `create_collection` | Make one, with a checked name. |
 | `rename_deck`, `move_deck` | Change a deck's name or collection. |
+| `study` | A page of what a study session asks, in a mode, in every deck or one (see "Study"). |
+| `review` | Record an answer; gives the review's id (to undo it by) and when the prompt is next due. |
+| `retract` | Undo an answer on every device. |
+| `check_typed` | Check a typed answer (at most 1,000 characters) against the prompt's own, with accents counting or not. |
+| `next_due` | When something is next due, in every deck or one. |
 | `launched` | The webview's first paint (see "Launch timing"). |
 
-Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search or day) or `failed` (anything else, such as a deck that no longer exists).
+Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search, day or answer), `gone` (from `review`, `retract` and `check_typed` only: the card or review was deleted, or the card no longer asks that prompt, since it was shown) or `failed` (anything else, such as a deck that no longer exists).
 
-**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again; `home/` the date stamp, ready bar and deck stacks; `list/` long card lists, drawn only near the screen and fetched a page ahead, holding at most ten pages (a page whose start isn't known, after a jump or a change, is read by its row number); `names/` the dialog that names a deck or collection. The library is read again when the window comes back (or, on a phone, comes back into view) and when the day changes: at midnight, and within a minute if the clock or time zone moves. Each read asks for today as the clock says then, so counts and deleted decks stay current.
+A review id is written `device:seq` (the event's writer and number), read back only in that form.
+
+**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. The fake follows the core's study rules with simpler schedules (a fixed interval for each grade), and checks typed answers with a port of the core's rules kept for it alone; both run the cases in `core/typed-cases.json`. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again; `home/` the date stamp, ready bar and deck stacks; `list/` long card lists, drawn only near the screen and fetched a page ahead, holding at most ten pages (a page whose start isn't known, after a jump or a change, is read by its row number); `names/` the dialog that names a deck or collection. The library is read again when the window comes back (or, on a phone, comes back into view) and when the day changes: at midnight, and within a minute if the clock or time zone moves. Each read asks for today as the clock says then, so counts and deleted decks stay current.
 
 **Security model.** The webview is treated as untrusted, since cards come from other people:
 
@@ -195,7 +202,7 @@ Errors come back with a `kind`: `openFailed` (the library couldn't be opened, an
 - The CSP allows only the app's own scripts, styles, images and fonts: no inline or remote script, no `eval`, no frames, no forms. A test checks each directive.
 - Navigation is limited to the bundled frontend (and the dev server in dev builds), so a link in a card never loads a site in Kata's window.
 - Card HTML is sanitised by the core when rendered, and again in the webview before it is shown.
-- Commands take only ids from the webview, parsed by the core; a bad one is an error, never a panic.
+- Commands take only ids from the webview, parsed by the core; a bad one is an error, never a panic. A typed answer longer than 1,000 characters is refused before it is checked.
 
 ## Launch timing
 

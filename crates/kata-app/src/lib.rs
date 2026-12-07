@@ -11,10 +11,14 @@ pub mod state;
 
 use std::sync::Arc;
 
-use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary};
+use kata_core::answer::Accents;
+use kata_core::model::{Grade, StudyMode};
+use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary, StudyPage};
 use tauri::Manager;
 
-use crate::commands::{AppInfo, BrowseInput, CardView, CommandError};
+use crate::commands::{
+    AppInfo, BrowseInput, CardView, CommandError, PromptInput, Reviewed, ScopeInput, StudyInput, TypedVerdict,
+};
 use crate::launch::{Launch, Mark};
 use crate::logging::SteadyClock;
 use crate::state::Shared;
@@ -140,6 +144,58 @@ async fn move_deck(
     on_library(shared, timing, move |lib| commands::move_deck(lib, &id, collection.as_deref())).await
 }
 
+#[tauri::command]
+async fn study(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    query: StudyInput,
+    after: Option<String>,
+    limit: u32,
+) -> Result<StudyPage, CommandError> {
+    on_library(shared, timing, move |lib| commands::study(lib, &query, after.as_deref(), limit)).await
+}
+
+#[tauri::command]
+async fn review(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    prompt: PromptInput,
+    grade: Grade,
+    mode: StudyMode,
+    duration_ms: u32,
+) -> Result<Reviewed, CommandError> {
+    on_library(shared, timing, move |lib| commands::review(lib, &prompt, grade, mode, duration_ms)).await
+}
+
+#[tauri::command]
+async fn retract(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    review: String,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::retract(lib, &review)).await
+}
+
+#[tauri::command]
+async fn check_typed(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    prompt: PromptInput,
+    given: String,
+    accents: Accents,
+) -> Result<TypedVerdict, CommandError> {
+    on_library(shared, timing, move |lib| commands::check_typed(lib, &prompt, &given, accents)).await
+}
+
+#[tauri::command]
+async fn next_due(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    scope: ScopeInput,
+) -> Result<Option<i64>, CommandError> {
+    on_library(shared, timing, move |lib| commands::next_due(lib, &scope)).await
+}
+
 /// The webview's report that its first screen has painted. Only the first
 /// counts; it carries nothing from the webview.
 #[tauri::command]
@@ -197,6 +253,11 @@ pub fn run() {
             create_collection,
             rename_deck,
             move_deck,
+            study,
+            review,
+            retract,
+            check_typed,
+            next_due,
             launched
         ])
         .run(tauri::generate_context!())

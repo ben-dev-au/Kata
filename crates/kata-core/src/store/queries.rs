@@ -83,6 +83,7 @@ pub enum Scope {
 
 /// What the review screen needs to ask one prompt.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PromptView {
     pub prompt: PromptRef,
     pub deck: DeckId,

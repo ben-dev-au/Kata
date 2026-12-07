@@ -25,7 +25,8 @@ pub struct Answer {
 }
 
 /// Whether accents count when a typed answer is checked.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Accents {
     #[default]
     Count,

@@ -14,5 +14,10 @@ pub const COMMANDS: &[&str] = &[
     "create_collection",
     "rename_deck",
     "move_deck",
+    "study",
+    "review",
+    "retract",
+    "check_typed",
+    "next_due",
     "launched",
 ];

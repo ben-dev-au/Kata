@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   CoreError,
+  type Accents,
   type AppInfo,
   type BrowsePage,
   type BrowseQuery,
@@ -10,9 +11,17 @@ import {
   type CoreApi,
   type CoreErrorDetail,
   type DeckSummary,
+  type Grade,
+  type PromptRef,
+  type Reviewed,
+  type Scope,
+  type StudyMode,
+  type StudyPage,
+  type StudyQuery,
+  type TypedVerdict,
 } from "./api";
 
-const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "failed"]);
+const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "gone", "failed"]);
 
 function isDetail(value: unknown): value is CoreErrorDetail {
   return typeof value === "object" && value !== null && KINDS.has(String((value as { kind?: unknown }).kind));
@@ -66,6 +75,26 @@ export class TauriCore implements CoreApi {
 
   moveDeck(id: string, collection: string | null): Promise<void> {
     return call("move_deck", { id, collection });
+  }
+
+  study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+    return call("study", { query, after, limit });
+  }
+
+  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
+    return call("review", { prompt, grade, mode, durationMs });
+  }
+
+  retract(review: string): Promise<void> {
+    return call("retract", { review });
+  }
+
+  checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {
+    return call("check_typed", { prompt, given, accents });
+  }
+
+  nextDue(scope: Scope): Promise<number | null> {
+    return call("next_due", { scope });
   }
 
   launched(): Promise<void> {

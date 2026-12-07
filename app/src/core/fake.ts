@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Made-up data in the shapes the core gives, for tests, screenshots and
 // running the screens in a plain browser. Deterministic: the same options
-// give the same library. Lists, search and names follow the core's rules.
+// give the same library. Lists, search, names and study follow the core's
+// rules; schedules are simpler (a fixed interval for each grade).
 import {
   CoreError,
   MAX_PAGE,
+  MAX_TYPED,
+  type Accents,
   type AppInfo,
   type BrowsePage,
   type BrowseQuery,
@@ -15,8 +18,18 @@ import {
   type CollectionSummary,
   type CoreApi,
   type DeckSummary,
+  type Grade,
   type OpenFailure,
+  type PromptRef,
+  type Reviewed,
+  type Scope,
+  type StudyMode,
+  type StudyPage,
+  type StudyQuery,
+  type TypedVerdict,
 } from "./api";
+import { answerOf, clozeNumbers, typedMatches } from "./fake-answers";
+import { studyPage, type Schedule } from "./fake-study";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -101,11 +114,24 @@ const NAMES = ["Spanish verbs", "Anatomy", "Rust", "Pharmacology", "Histology", 
 const WORDS = ["mitochondria", "café", "résumé", "naïve", "verb", "kanji", "borrow", "lifetime", "enzyme", "neuron", "closure", "trait", "ownership", "plural", "accent", "synapse", "vector", "matrix", "tense", "particle", "façade", "über", "protein", "iterator"];
 const KINDS: CardKind[] = ["basic", "basic", "cloze", "reversed", "typed", "multiple_choice"];
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const REVIEW = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9]\d*$/;
+const KEY = /^(front|back|c[1-9]\d*)$/;
+/** The fake's own device, which writes its reviews. */
+const DEVICE = "00000000-0000-4000-8000-00000000fa4e";
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+/** How far each grade puts a prompt off, before doubling for each review it has had. */
+const INTERVAL_MS: Readonly<Record<Grade, number>> = { again: 10 * 60_000, hard: DAY_MS, good: 3 * DAY_MS, easy: 8 * DAY_MS };
+const MASTERED_MS = 21 * DAY_MS;
 const DAY_WINDOW_MS = 36 * 3_600_000;
 const MAX_SEARCH_CHARS = 200;
 const ROW_CHARS = 200;
 
 type Progress = "new" | "learning" | "mastered";
+
+interface PromptSchedule extends Schedule {
+  reps: number;
+}
 
 interface FakeCard {
   id: string;
@@ -114,10 +140,28 @@ interface FakeCard {
   front: string;
   back: string;
   extra: string;
+  /** How far along once reviewed; a card with no prompt reviewed is new whatever this says. */
   progress: Progress;
-  due: boolean;
+  /** Each prompt the card asks, in card order. */
+  prompts: Map<string, PromptSchedule>;
+  /** Reviewed before the library was made, so not begun today. */
+  seasoned: boolean;
   /** Front, back and extra, folded as search folds them. */
   folded: string;
+}
+
+/** One answer the fake recorded, with what it replaced, so it can be undone. */
+interface FakeReview {
+  card: string;
+  deck: string;
+  key: string;
+  at: number;
+  mode: StudyMode;
+  durationMs: number;
+  seasoned: boolean;
+  before: PromptSchedule;
+  beforeProgress: Progress;
+  live: boolean;
 }
 
 interface FakeDeck {
@@ -157,27 +201,62 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** A field as HTML; each cloze a span the review screen hides by number, as the core marks it. */
 function html(text: string): string {
-  return text === "" ? "" : `<p>${escapeHtml(text).replace(/\n/g, "<br>")}</p>`;
+  const marked = escapeHtml(text).replace(/\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs, (_, n: string, answer: string, hint?: string) => {
+    const hinted = hint === undefined ? "" : ` data-hint="${hint}"`;
+    return `<span class="kata-cloze" data-cloze="${n}" data-first=""${hinted}>${answer}</span>`;
+  });
+  return text === "" ? "" : `<p>${marked.replace(/\n/g, "<br>")}</p>`;
 }
 
-function made(n: number, deck: string, deckName: string): FakeCard {
+/** The prompts a card asks, in card order. */
+function keysOf(kind: CardKind, front: string): string[] {
+  if (kind === "reversed") {
+    return ["front", "back"];
+  }
+  return kind === "cloze" ? clozeNumbers(front).map((n) => `c${String(n)}`) : ["front"];
+}
+
+/** Each prompt's schedule, as of `born`, for a card `progress` along and due or not; `n` spreads the times. */
+function schedules(kind: CardKind, front: string, progress: Progress, due: boolean, n: number, born: number): Map<string, PromptSchedule> {
+  const map = new Map<string, PromptSchedule>();
+  for (const key of keysOf(kind, front)) {
+    if (progress === "new") {
+      map.set(key, { due: null, last: null, reps: 0 });
+    } else if (due) {
+      const at = born - ((n % 48) + 1) * HOUR_MS;
+      map.set(key, { due: at, last: at - 2 * DAY_MS, reps: 2 });
+    } else {
+      const days = ((n % 30) + 1) * DAY_MS;
+      map.set(key, { due: born + days, last: born - days, reps: progress === "mastered" ? 6 : 2 });
+    }
+  }
+  return map;
+}
+
+/** Card `n`, made as of `born`: `drawn` sets how far along it is, or its number does. */
+function made(n: number, deck: string, deckName: string, born: number, drawn?: { progress: Progress; due: boolean }): FakeCard {
   const word = (k: number) => WORDS[(n * 7 + k * 13) % WORDS.length] ?? "word";
-  const front = `What does ${word(0)} mean in ${deckName}? (${String(n + 1)})\nThink of ${word(1)} first.`;
+  const kind = KINDS[n % KINDS.length] ?? "basic";
+  const asked = kind === "cloze" ? `{{c1::${word(0)}}}` : word(0);
+  const front = `What does ${asked} mean in ${deckName}? (${String(n + 1)})\nThink of ${word(1)} first.`;
   const back = `It is the ${word(2)} of the ${word(3)}.`;
   const extra = n % 3 === 0 ? `See also ${word(4)}.` : "";
   // Sevenths: three never reviewed, two learning, two mastered; a third of
   // the reviewed ones are due.
-  const progress: Progress = n % 7 < 3 ? "new" : n % 7 < 5 ? "learning" : "mastered";
+  const progress: Progress = drawn?.progress ?? (n % 7 < 3 ? "new" : n % 7 < 5 ? "learning" : "mastered");
+  const due = drawn?.due ?? (progress !== "new" && n % 3 === 0);
   return {
     id: id(3, n),
     deck,
-    kind: KINDS[n % KINDS.length] ?? "basic",
+    kind,
     front,
     back,
     extra,
     progress,
-    due: progress !== "new" && n % 3 === 0,
+    prompts: schedules(kind, front, progress, due, n, born),
+    seasoned: progress !== "new",
     folded: fold(`${front}\n${back}\n${extra}`),
   };
 }
@@ -219,12 +298,29 @@ function badInput(message: string): CoreError {
   return new CoreError({ kind: "badInput", message });
 }
 
+function gone(): CoreError {
+  return new CoreError({ kind: "gone" });
+}
+
 /** `text` as an id, or a `badId` error. */
 function parsedId(text: string): string {
   if (!ID.test(text)) {
     throw new CoreError({ kind: "badId", id: [...text].slice(0, 64).join("") });
   }
   return text;
+}
+
+/** A day start within 36 hours of now, or a `badInput` error. */
+function checkDay(dayStart: number): void {
+  if (!(Math.abs(dayStart - Date.now()) <= DAY_WINDOW_MS)) {
+    throw badInput(`the day can't start at ${String(dayStart)}`);
+  }
+}
+
+/** New until a prompt is reviewed; then how far along. */
+function progressOf(card: FakeCard): Progress {
+  const reviewed = [...card.prompts.values()].some((s) => s.due !== null);
+  return !reviewed ? "new" : card.progress === "new" ? "learning" : card.progress;
 }
 
 /** `text` trimmed, or a `badName` error. */
@@ -244,7 +340,12 @@ export class FakeCore implements CoreApi {
   readonly #cardsById = new Map<string, FakeCard>();
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
+  /** Every answer recorded, by review id. */
+  readonly #reviews = new Map<string, FakeReview>();
+  /** Each prompt's live reviews, oldest first, by `card/key`. */
+  readonly #history = new Map<string, string[]>();
   #made = 0;
+  #seq = 0;
 
   constructor(options: FakeOptions = SCREENSHOT) {
     const decks = options.decks ?? 0;
@@ -256,6 +357,7 @@ export class FakeCore implements CoreApi {
       this.#drawn(options.specs);
       return;
     }
+    const born = Date.now();
     let n = 0;
     for (let i = 0; i < decks; i += 1) {
       const total = Math.floor(cards / decks) + (i < cards % decks ? 1 : 0);
@@ -268,7 +370,7 @@ export class FakeCore implements CoreApi {
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < total; k += 1, n += 1) {
-        const card = made(n, deck.id, deck.name);
+        const card = made(n, deck.id, deck.name, born);
         list.push(card);
         this.#cardsById.set(card.id, card);
       }
@@ -280,6 +382,7 @@ export class FakeCore implements CoreApi {
 
   /** Decks made exactly as `specs` say. */
   #drawn(specs: readonly DeckSpec[]): void {
+    const born = Date.now();
     let n = 0;
     specs.forEach((s, i) => {
       const deck: FakeDeck = {
@@ -291,7 +394,7 @@ export class FakeCore implements CoreApi {
       const list: FakeCard[] = [];
       for (let k = 0; k < s.cards; k += 1, n += 1) {
         const progress: Progress = k < s.due ? "learning" : k < s.due + s.mastered ? "mastered" : "new";
-        const card = { ...made(n, deck.id, deck.name), progress, due: k < s.due };
+        const card = made(n, deck.id, deck.name, born, { progress, due: k < s.due });
         list.push(card);
         this.#cardsById.set(card.id, card);
       }
@@ -302,15 +405,13 @@ export class FakeCore implements CoreApi {
   }
 
   appInfo(): Promise<AppInfo> {
-    return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 4 });
+    return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 5 });
   }
 
   decks(dayStart: number): Promise<DeckSummary[]> {
     return this.#answer(() => {
-      if (!(Math.abs(dayStart - Date.now()) <= DAY_WINDOW_MS)) {
-        throw badInput(`the day can't start at ${String(dayStart)}`);
-      }
-      return this.#decks.map((d) => this.#summary(d));
+      checkDay(dayStart);
+      return this.#decks.map((d) => this.#summary(d, dayStart));
     });
   }
 
@@ -445,8 +546,130 @@ export class FakeCore implements CoreApi {
     });
   }
 
+  study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+    return this.#answer(() => {
+      checkDay(query.dayStart);
+      const source = {
+        cards: this.#inScope(query.scope),
+        begunToday: this.#begunSince(query.dayStart),
+        now: Date.now(),
+        state: (card: { id: string }) => {
+          const found = this.#cardsById.get(card.id);
+          return found ? this.#state(found) : "new";
+        },
+        html: (card: { front: string; back: string; extra: string }) => ({ frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra) }),
+      };
+      return studyPage(source, query, after, limit);
+    });
+  }
+
+  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
+    return this.#answer(() => {
+      const { card, key, schedule } = this.#asked(prompt);
+      const now = Date.now();
+      const at = schedule.last === null ? now : Math.max(now, schedule.last + 1);
+      const interval = grade === "again" ? INTERVAL_MS.again : INTERVAL_MS[grade] * 2 ** schedule.reps;
+      this.#seq += 1;
+      const review = `${DEVICE}:${String(this.#seq)}`;
+      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, mode, durationMs, seasoned: card.seasoned, before: schedule, beforeProgress: card.progress, live: true });
+      const history = this.#history.get(`${card.id}/${key}`) ?? [];
+      history.push(review);
+      this.#history.set(`${card.id}/${key}`, history);
+      const due = at + interval;
+      card.prompts.set(key, { due, last: at, reps: schedule.reps + 1 });
+      card.progress = interval >= MASTERED_MS ? "mastered" : "learning";
+      return { review, dueMs: due };
+    });
+  }
+
+  retract(review: string): Promise<void> {
+    return this.#answer(() => {
+      if (!REVIEW.test(review)) {
+        throw new CoreError({ kind: "badId", id: [...review].slice(0, 64).join("") });
+      }
+      const record = this.#reviews.get(review);
+      if (!record) {
+        throw gone();
+      }
+      if (!record.live) {
+        return;
+      }
+      record.live = false;
+      const history = this.#history.get(`${record.card}/${record.key}`) ?? [];
+      const card = this.#cardsById.get(record.card);
+      // The latest answer is undone exactly; an older one is only forgotten,
+      // as the fake can't work a schedule out again.
+      if (history.at(-1) === review && card) {
+        card.prompts.set(record.key, record.before);
+        card.progress = record.beforeProgress;
+      }
+      history.splice(history.indexOf(review), 1);
+    });
+  }
+
+  checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {
+    return this.#answer(() => {
+      const { card, key } = this.#asked(prompt, given);
+      const answer = answerOf(card.kind, key, card.front, card.back);
+      if (!answer) {
+        throw badInput("this prompt has no answer to type");
+      }
+      return { right: typedMatches(answer, given, accents), expected: answer.text };
+    });
+  }
+
+  nextDue(scope: Scope): Promise<number | null> {
+    return this.#answer(() => {
+      const now = Date.now();
+      let next: number | null = null;
+      for (const card of this.#inScope(scope)) {
+        for (const { due } of card.prompts.values()) {
+          if (due !== null && due > now && (next === null || due < next)) {
+            next = due;
+          }
+        }
+      }
+      return next;
+    });
+  }
+
   launched(): Promise<void> {
     return Promise.resolve();
+  }
+
+  /** For tests: add a new card to a deck, as another device would; its id. */
+  addCard(deckId: string, kind: CardKind, front: string, back: string): string {
+    const list = this.#cards.get(deckId);
+    if (!list) {
+      throw new Error("no such deck");
+    }
+    this.#made += 1;
+    const card: FakeCard = {
+      id: id(6, this.#made),
+      deck: deckId,
+      kind,
+      front,
+      back,
+      extra: "",
+      progress: "new",
+      prompts: schedules(kind, front, "new", false, 0, Date.now()),
+      seasoned: false,
+      folded: fold(`${front}\n${back}`),
+    };
+    list.push(card);
+    this.#cardsById.set(card.id, card);
+    return card.id;
+  }
+
+  /** For tests: delete a card, as another device would. */
+  deleteCard(cardId: string): void {
+    const card = this.#cardsById.get(cardId);
+    if (!card) {
+      return;
+    }
+    this.#cardsById.delete(cardId);
+    const list = this.#cards.get(card.deck) ?? [];
+    list.splice(list.indexOf(card), 1);
   }
 
   /** For tests: a deck's id by its name. */
@@ -467,28 +690,73 @@ export class FakeCore implements CoreApi {
     this.#cards.delete(deckId);
   }
 
+  /** Due wins; then new until a prompt is reviewed; then how far along. */
   #state(card: FakeCard): CardState {
-    return card.due ? "due" : card.progress;
+    const now = Date.now();
+    if ([...card.prompts.values()].some((s) => s.due !== null && s.due <= now)) {
+      return "due";
+    }
+    return progressOf(card);
   }
 
-  #summary(deck: FakeDeck): DeckSummary {
+  #summary(deck: FakeDeck, dayStart: number): DeckSummary {
     const cards = this.#cards.get(deck.id) ?? [];
+    const now = Date.now();
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
-    // A reversed card asks two prompts, front and back; the rest ask one.
-    const prompts = (keep: (c: FakeCard) => boolean) => cards.reduce((sum, c) => sum + (keep(c) ? (c.kind === "reversed" ? 2 : 1) : 0), 0);
+    const prompts = (keep: (s: Schedule) => boolean) => cards.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
+    let reviewedToday = deck.reviewedToday;
+    for (const r of this.#reviews.values()) {
+      reviewedToday += r.live && r.deck === deck.id && r.at >= dayStart ? 1 : 0;
+    }
     return {
       id: deck.id,
       name: deck.name,
       collection: deck.collection,
-      due: prompts((c) => c.due),
-      dueCards: count((c) => c.due),
-      new: prompts((c) => c.progress === "new"),
+      due: prompts((s) => s.due !== null && s.due <= now),
+      dueCards: count((c) => this.#state(c) === "due"),
+      new: prompts((s) => s.due === null),
       total: cards.length,
-      mastered: count((c) => c.progress === "mastered"),
-      learning: count((c) => c.progress === "learning"),
-      unreviewed: count((c) => c.progress === "new"),
-      reviewedToday: deck.reviewedToday,
+      mastered: count((c) => progressOf(c) === "mastered"),
+      learning: count((c) => progressOf(c) === "learning"),
+      unreviewed: count((c) => progressOf(c) === "new"),
+      reviewedToday,
     };
+  }
+
+  /** Live cards in `scope`. */
+  #inScope(scope: Scope): FakeCard[] {
+    if (scope.kind === "all") {
+      return [...this.#cardsById.values()];
+    }
+    return [...(this.#cards.get(parsedId(scope.deck)) ?? [])];
+  }
+
+  /** Cards whose first answer not undone came since `dayStart`. */
+  #begunSince(dayStart: number): number {
+    const first = new Map<string, number>();
+    for (const r of this.#reviews.values()) {
+      if (r.live && !r.seasoned) {
+        first.set(r.card, Math.min(first.get(r.card) ?? Infinity, r.at));
+      }
+    }
+    return [...first.values()].filter((at) => at >= dayStart).length;
+  }
+
+  /** The live card and its schedule for `prompt`, checked as the core checks it. */
+  #asked(prompt: PromptRef, given?: string): { card: FakeCard; key: string; schedule: PromptSchedule } {
+    if (!KEY.test(prompt.key)) {
+      throw badInput(`not a prompt key: ${JSON.stringify([...prompt.key].slice(0, 16).join(""))}`);
+    }
+    const cardId = parsedId(prompt.card);
+    if (given !== undefined && [...given].length > MAX_TYPED) {
+      throw badInput(`an answer is at most ${String(MAX_TYPED)} characters`);
+    }
+    const card = this.#cardsById.get(cardId);
+    const schedule = card?.prompts.get(prompt.key);
+    if (!card || !schedule) {
+      throw gone();
+    }
+    return { card, key: prompt.key, schedule };
   }
 
   #sortDecks(): void {
