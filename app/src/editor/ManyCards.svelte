@@ -75,8 +75,10 @@
     },
     paste: (_view, text) => {
       const rows = parseRows(text);
-      // A row is cells a tab apart: one copied row counts, a plain line doesn't.
-      if (!field || rows.length === 0 || !rows.some((cells) => cells.length > 1)) {
+      // A row is cells a tab apart. One row counts when it ends as a spreadsheet's copy does,
+      // with a line break; one tab-indented line of code doesn't.
+      const one = rows.length === 1 && /\r?\n$/.test(text);
+      if (!field || !(rows.length >= 2 || one) || !rows.some((cells) => cells.length > 1)) {
         return false;
       }
       offer = { rows, text, field };

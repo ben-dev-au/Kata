@@ -221,8 +221,13 @@ test("one_copied_row_is_offered_as_a_row", async ({ page }) => {
   await offer.getByRole("button", { name: "Add as 1 row" }).click();
   await expect(cell(page, 0, "front")).toHaveText("Canberra");
   await expect(cell(page, 0, "back")).toHaveText("Australia");
-  // A line with no tab is just text.
+  // A line with no tab is just text,
   await cell(page, 1, "front").click();
   await pasteText(page, "Lima\n");
   await expect(offer).toHaveCount(0);
+  // and so is one tab-indented line with no line break (code, say): spreadsheets end a row with one.
+  await cell(page, 2, "front").click();
+  await pasteText(page, "\treturn x");
+  await expect(offer).toHaveCount(0);
+  await expect(cell(page, 2, "front").locator(".cm-content")).toHaveText("\treturn x", { useInnerText: true });
 });
