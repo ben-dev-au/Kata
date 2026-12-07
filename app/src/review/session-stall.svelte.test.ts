@@ -162,3 +162,35 @@ test("skipped cards are asked while the next page can't be read", async () => {
     expect(session.current).toBe(skipped);
   });
 });
+
+test("skip works while pages remain past what was counted", async () => {
+  const core = new LateCore({ specs: SPECS });
+  const session = new Session(core);
+  await session.start({ scope: { kind: "all" }, mode: "typed", dayStart: today(), cards: null });
+  // Cards added elsewhere: more pages come than the first page counted.
+  const deck = core.deckNamed("Spanish") ?? "";
+  for (let i = 0; i < 60; i += 1) {
+    core.addCard(deck, "basic", `Extra ${String(i)}`, `x${String(i)}`);
+  }
+  for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
+    session.answer("good");
+  }
+  await core.release();
+  await vi.waitFor(() => {
+    expect(session.ahead).toBeGreaterThan(1);
+  });
+  for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
+    session.answer("good");
+  }
+  // One card read, the next page still to come: skipping it is fine.
+  expect(session.ahead).toBe(1);
+  expect(session.canSkip).toBe(true);
+  const skipped = session.current;
+  session.skip();
+  // The next page arrives and its first card is shown; the skipped one waits.
+  await core.release();
+  await vi.waitFor(() => {
+    expect(session.current).not.toBeNull();
+  });
+  expect(session.current).not.toBe(skipped);
+});

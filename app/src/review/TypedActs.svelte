@@ -3,21 +3,25 @@
      go (or show the answer); otherwise the verdict, the answer, and
      Continue. Only right first time counts as Good. -->
 <script lang="ts">
-  import { tick } from "svelte";
-  import { CoreError, MAX_TYPED, type TypedVerdict } from "../core/api";
+  import { tick, untrack } from "svelte";
+  import { CoreError, MAX_TYPED, type StudyPrompt, type TypedVerdict } from "../core/api";
 
   interface Props {
+    /** The card these controls were made for; every callback names it, so a late one can be told apart. */
+    card: StudyPrompt;
     retry: boolean;
     /** Check `given` against the prompt's answer. */
     check: (given: string) => Promise<TypedVerdict>;
     /** Show the card's answer. */
-    onreveal: () => void;
-    oncontinue: (rightFirstTry: boolean) => void;
+    onreveal: (card: StudyPrompt) => void;
+    oncontinue: (rightFirstTry: boolean, card: StudyPrompt) => void;
     /** Set the card aside ungraded: deleted, or changed so it can't be typed. */
-    ondrop: () => void;
+    ondrop: (card: StudyPrompt) => void;
   }
 
-  const { retry, check, onreveal, oncontinue, ondrop }: Props = $props();
+  const { card, retry, check, onreveal, oncontinue, ondrop }: Props = $props();
+  /** Kept as it was when made: the card on screen may change before these controls go. */
+  const asked = untrack(() => card);
 
   let value = $state("");
   /** Wrong answers so far. */
@@ -46,9 +50,15 @@
 
   function settle(right: boolean, given: string) {
     answered = { right, given };
-    onreveal();
+    onreveal(asked);
     void tick().then(() => next?.focus({ preventScroll: true }));
   }
+
+  /** Set once this card's controls are gone: a check that comes back later changes nothing. */
+  let over = false;
+  $effect(() => () => {
+    over = true;
+  });
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -61,6 +71,9 @@
     failed = false;
     try {
       const verdict = await check(given);
+      if (over) {
+        return;
+      }
       if (!verdict.right && retry) {
         misses += 1;
         await tick();
@@ -70,10 +83,13 @@
         settle(verdict.right, given);
       }
     } catch (error) {
+      if (over) {
+        return;
+      }
       const kind = error instanceof CoreError ? error.detail.kind : null;
       if (kind === "gone") {
         // Deleted since it was shown: set aside, never graded.
-        ondrop();
+        ondrop(asked);
       } else if (kind === "badInput") {
         // Edited since it was shown, to an answer too long to type: not the
         // person's miss, so shown and set aside ungraded.
@@ -95,9 +111,9 @@
 
   function go() {
     if (changed) {
-      ondrop();
+      ondrop(asked);
     } else if (answered !== null) {
-      oncontinue(answered.right && misses === 0);
+      oncontinue(answered.right && misses === 0, asked);
     }
   }
 

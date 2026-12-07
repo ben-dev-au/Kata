@@ -112,6 +112,12 @@ export class Session {
     return this.#queue.length + this.#skipped.length + this.#unread;
   }
 
+  /** Whether "Skip for now" has something to show instead: another card read, counted or still to be read. */
+  get canSkip(): boolean {
+    // A page still to come may hold more than was counted (cards added elsewhere).
+    return this.#queue.length >= 1 && (this.left >= 2 || this.#next !== null);
+  }
+
   /** Prompts read and waiting, the one on screen included. */
   get ahead(): number {
     return this.#queue.length;
@@ -242,7 +248,7 @@ export class Session {
   /** "Skip for now": the card on screen waits until everything else is asked, pages not yet read included. */
   skip(): void {
     const [shown, ...rest] = this.#queue;
-    if (!shown || this.left < 2) {
+    if (!shown || !this.canSkip) {
       return;
     }
     this.#queue = rest;

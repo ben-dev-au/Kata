@@ -123,6 +123,12 @@
         home();
         return;
       }
+      // Closing waits for a save: the card goes back, and promises no grade.
+      if (frozen) {
+        letGo();
+        home();
+        return;
+      }
       dx = event.clientX - start.x;
       const dy = event.clientY - start.y;
       if (!captured && Math.hypot(dx, dy) >= DEAD) {

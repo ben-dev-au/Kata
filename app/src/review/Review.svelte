@@ -174,7 +174,7 @@
     grade(practiceGrade(rightFirstTry));
   }
 
-  /** Set `shown` aside ungraded: it was deleted, or changed so it can't be typed. Only while it is still the card on screen. */
+  /** Set `shown` aside ungraded: it was deleted, or changed so it can't be typed. Only while it is the card on screen. */
   function drop(shown: StudyPrompt) {
     if (shown !== current || waiting) {
       return;
@@ -273,11 +273,17 @@
     }
   }
 
+  /** What the saving notes say, for the live region and the note on screen alike. */
+  const savingWords = $derived(
+    waiting ? "Saving your last answer, then closing." : !unsaved && session.saving === "failed" ? "Your last answer isn't saved yet." : "",
+  );
+
   /** Said in the closing question once Try again fails again; emptied first, so each failure is heard. */
   let still = $state("");
 
   /** Try the unsaved answers again; close once they are written. */
   async function saveThenClose() {
+    still = "";
     void session.retry();
     await session.settled();
     if (session.saving !== "failed") {
@@ -358,7 +364,7 @@
         {#snippet items(hide)}
           <button
             role="menuitem"
-            disabled={!inTurn || waiting || session.left < 2}
+            disabled={!inTurn || waiting || !session.canSkip}
             onclick={() => {
               hide(false);
               skip();
@@ -429,19 +435,19 @@
     </div>
 
     <div class="acts">
-      <!-- Always here, so what comes into it is heard. -->
-      <div class="said" class:quiet={!waiting && !(!unsaved && session.saving === "failed")} role="status" data-review-status>
-        {#if waiting}
-          <p class="saving" data-closing>
-            Saving your last answer, then closing.
-            <button class="link" onclick={() => void close(true)}>Close anyway</button>
-          </p>
-        {:else if !unsaved && session.saving === "failed"}
-          <p class="saving" data-saving-failed>
-            Your last answer isn't saved yet. <button class="link" onclick={() => void session.retry()}>Try again</button>
-          </p>
-        {/if}
-      </div>
+      <!-- Always here, so what comes into it is heard; words only, so its buttons aren't read out with it. -->
+      <p class="unseen" role="status" data-review-status>{savingWords}</p>
+      {#if waiting}
+        <p class="saving" data-closing>
+          <span aria-hidden="true">{savingWords}</span>
+          <button class="link" onclick={() => void close(true)}>Close anyway</button>
+        </p>
+      {:else if !unsaved && session.saving === "failed"}
+        <p class="saving" data-saving-failed>
+          <span aria-hidden="true">{savingWords}</span>
+          <button class="link" onclick={() => void session.retry()}>Try again</button>
+        </p>
+      {/if}
       <!-- Kept while Try again is under way, so focus stays on it if it fails again. -->
       {#if !waiting && unsaved && session.saving !== "idle"}
         <p class="saving" role="alert" data-unsaved>
@@ -454,22 +460,22 @@
       <div class="controls" inert={waiting}>
       {#if opened === "open" && current && mode === "typed"}
         {#key current}
-          <!-- Bound to the card it was made for: a check that comes back after the card changed does nothing. -->
-          {@const shown = current}
+          <!-- Made again for each card: a check that comes back once its card has gone changes nothing. -->
           <TypedActs
+            card={current}
             retry={study.retry}
-            check={(given) => library.core.checkTyped(shown.view.prompt, given, study.accents)}
-            onreveal={() => {
+            check={(given) => library.core.checkTyped(current.view.prompt, given, study.accents)}
+            onreveal={(shown) => {
               if (shown === current) {
                 show();
               }
             }}
-            oncontinue={(right) => {
+            oncontinue={(right, shown) => {
               if (shown === current) {
                 practised(right);
               }
             }}
-            ondrop={() => drop(shown)}
+            ondrop={drop}
           />
         {/key}
       {:else if opened === "open" && current && mode === "multiple_choice"}
@@ -594,9 +600,15 @@
     color: var(--muted);
   }
 
-  /* Out of the flow while empty, but still there to be heard. */
-  .said.quiet {
+  /* Heard, not seen: the note on screen shows the same words. */
+  .unseen {
     position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .status {

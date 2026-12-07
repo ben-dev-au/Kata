@@ -765,7 +765,20 @@ test("the_saving_notes_are_said_where_they_will_be_heard", async ({ page }) => {
   await page.keyboard.press("2");
   await expect.poll(() => shown(page)).not.toBe(first);
   await page.keyboard.press("Escape");
-  await expect(status.locator("[data-closing]")).toContainText("Saving your last answer, then closing.");
+  // Only words in the live region: its buttons sit beside it, not read out with it.
+  await expect(status).toHaveText("Saving your last answer, then closing.");
+  await expect(status.getByRole("button")).toHaveCount(0);
+  await expect(layer(page).locator("[data-closing]").getByRole("button", { name: "Close anyway" })).toBeVisible();
+});
+
+test("a_failed_save_is_said_without_its_button", async ({ page }) => {
+  await review(page);
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  const status = layer(page).locator("[data-review-status]");
+  await expect(status).toHaveText("Your last answer isn't saved yet.");
+  await expect(status.getByRole("button")).toHaveCount(0);
+  await expect(layer(page).locator("[data-saving-failed]").getByRole("button", { name: "Try again" })).toBeVisible();
 });
 
 test("a_drag_held_when_closing_waits_never_grades", async ({ page }) => {
@@ -946,4 +959,40 @@ test("waiting_for_the_next_page_says_so", async ({ page }) => {
   await expect(note).toHaveAttribute("role", "status");
   await expect(card(page)).toBeVisible({ timeout: 10_000 });
   await expect(note).toHaveCount(0);
+});
+
+test("a_drag_held_when_closing_waits_springs_home_at_once", async ({ page }) => {
+  const first = await review(page);
+  await fake(page).slowWrites(3_000);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await reveal(page);
+  await still(page);
+  await press(page, [
+    { type: "pointerdown", id: 1, kind: "mouse", at: 0.5, buttons: 1 },
+    { type: "pointermove", id: 1, kind: "mouse", at: 1.6, buttons: 1 },
+  ]);
+  await expect(card(page)).toHaveAttribute("data-side", "good");
+  await page.keyboard.press("Escape");
+  await expect(layer(page).locator("[data-closing]")).toBeVisible();
+  // Still held and moved: it no longer promises a grade.
+  await press(page, [{ type: "pointermove", id: 1, kind: "mouse", at: 1.7, buttons: 1 }]);
+  await expect(card(page)).not.toHaveAttribute("data-side", "good");
+  await expect(card(page)).not.toHaveClass(/lifted/);
+});
+
+test("a_second_try_again_says_nothing_until_it_fails", async ({ page }) => {
+  await review(page);
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  await page.keyboard.press("Escape");
+  const ask = layer(page).locator("[data-unsaved]");
+  await ask.getByRole("button", { name: "Try again" }).click();
+  await expect(ask).toContainText("Still not saved.");
+  // The next try is still saving: the last failure is no longer news.
+  await fake(page).slowWrites(3_000);
+  await ask.getByRole("button", { name: "Try again" }).click();
+  await expect(ask).not.toContainText("Still not saved.");
+  await expect(ask).toContainText("Still not saved.", { timeout: 6_000 });
 });
