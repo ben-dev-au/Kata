@@ -413,6 +413,27 @@ test("a_deck_of_new_cards_can_be_reviewed", async ({ page }) => {
   expect(await left(page)).toBe(20);
 });
 
+test("a_cloze_card_hides_the_cloze_it_asks", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Capitals", null);
+    fake.addCard(id, "cloze", "{{c1::Canberra::city}} is on the {{c2::Molonglo}}", "");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Capitals");
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  const front = card(page).locator("[data-front]");
+  await expect(front).toBeVisible();
+  // Cloze 1 is asked first: its answer is a blank with the hint; cloze 2 reads plainly.
+  await expect(front).toHaveText("[city] is on the Molonglo");
+  await reveal(page);
+  await expect(front.locator(".kata-cloze-shown")).toHaveText("Canberra");
+});
+
 test("closing_with_unsaved_answers_asks_first", async ({ page }) => {
   const first = await review(page);
   await page.evaluate(() => {

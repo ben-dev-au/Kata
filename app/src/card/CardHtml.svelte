@@ -2,10 +2,12 @@
 <!-- A card's HTML from the core, sanitised again here before it is shown. -->
 <script lang="ts">
   import "./card.css";
+  import { askCloze, type Ask } from "./ask";
   import { sanitise } from "./sanitise";
 
-  const { html }: { html: string } = $props();
-  const clean = $derived(sanitise(html));
+  /** `ask`: the cloze a prompt asks, blanked until its answer shows. */
+  const { html, ask = null }: { html: string; ask?: Ask | null } = $props();
+  const clean = $derived(ask === null ? sanitise(html) : askCloze(sanitise(html), ask));
 
   /** Links never take the window away from Kata; in-card ones scroll to their target. */
   function guardLinks(card: HTMLElement) {

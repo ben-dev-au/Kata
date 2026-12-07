@@ -2,20 +2,24 @@
 // The webview's own sanitiser, run on every card's HTML before it is shown,
 // though the core's (ammonia) already ran: a second wall, allowing no more
 // than the first (crates/kata-render/src/sanitise.rs). Keep the two lists
-// the same.
+// the same. The core adds its cloze wrappers after ammonia runs (removing
+// any a card wrote itself), so their class and three attributes are allowed
+// here.
 import createDOMPurify, { type Config, type UponSanitizeAttributeHookEvent } from "dompurify";
 
 const TAGS = ["a", "abbr", "b", "blockquote", "br", "code", "dd", "del", "details", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "input", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "section", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul", "var"];
 
+const CLOZE_ATTRIBUTES = ["data-cloze", "data-first", "data-hint"];
+
 const TAG_ATTRIBUTES: Record<string, readonly string[]> = {
   a: ["href", "title", "id"],
   abbr: ["title"],
-  div: ["data-math-style", "class"],
+  div: ["data-math-style", "class", ...CLOZE_ATTRIBUTES],
   img: ["src", "alt", "title", "width", "height"],
   input: ["checked", "disabled", "type"],
   li: ["id"],
   ol: ["start"],
-  span: ["data-math-style", "class"],
+  span: ["data-math-style", "class", ...CLOZE_ATTRIBUTES],
   code: ["class"],
   sup: ["id"],
   td: ["align"],
@@ -25,12 +29,13 @@ const TAG_ATTRIBUTES: Record<string, readonly string[]> = {
 const GENERIC = new Set(["lang", "dir"]);
 
 const MATH = "kata-math";
+const CLOZE = "kata-cloze";
 const TOKENS = ["comment", "keyword", "string", "number", "function", "type", "variable", "property", "tag", "punctuation"].map((t) => `tok-${t}`);
 const LANGUAGES = ["bash", "c", "cpp", "csharp", "css", "go", "html", "java", "javascript", "json", "kotlin", "lua", "markdown", "php", "python", "ruby", "rust", "sql", "swift", "toml", "tsx", "typescript", "yaml"].map((l) => `language-${l}`);
 
 const CLASSES: Record<string, ReadonlySet<string>> = {
-  span: new Set([...TOKENS, MATH]),
-  div: new Set([MATH]),
+  span: new Set([...TOKENS, MATH, CLOZE]),
+  div: new Set([MATH, CLOZE]),
   code: new Set(LANGUAGES),
 };
 
@@ -76,6 +81,10 @@ function judge(tag: string, name: string, value: string): string | undefined {
       return value === "display" || (tag === "span" && value === "inline") ? value : undefined;
     case "type":
       return "checkbox";
+    case "data-cloze":
+      return /^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535 ? value : undefined;
+    case "data-first":
+      return "";
     default:
       return value;
   }

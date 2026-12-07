@@ -4,6 +4,7 @@
      with the hand, a tint grows towards the grade, and past the line the
      tint goes full. -->
 <script lang="ts">
+  import { askedCloze } from "../card/ask";
   import CardHtml from "../card/CardHtml.svelte";
   import type { StudyPrompt } from "../core/api";
   import { hash, seeded } from "../home/seeded";
@@ -49,6 +50,8 @@
   });
 
   const stamp = $derived(STATE_NAMES[prompt.state]);
+  /** The cloze this prompt asks: blanked on the front until the answer shows. */
+  const asked = $derived(askedCloze(prompt.view.prompt.key));
   const answerHtml = $derived([prompt.view.backHtml, prompt.view.extraHtml].filter((h) => h !== "").join(""));
 
   /** Pick the card up; letting go past the line grades it, anywhere else it springs home. */
@@ -216,7 +219,7 @@
     >
       <span class="stamp" data-card-state>{stamp.toUpperCase()}</span>
       {#if deckName !== null}<p class="deck" data-card-deck dir="auto">{deckName}</p>{/if}
-      <div class="front" id="{uid}-front" data-front><CardHtml html={prompt.view.frontHtml} /></div>
+      <div class="front" id="{uid}-front" data-front><CardHtml html={prompt.view.frontHtml} ask={asked === null ? null : { cloze: asked, shown: revealed }} /></div>
       {#if revealed}
         <div class="answer" id="{uid}-answer" data-answer {@attach opens}><CardHtml html={answerHtml} /></div>
       {/if}
