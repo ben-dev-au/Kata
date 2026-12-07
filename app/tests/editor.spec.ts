@@ -393,17 +393,36 @@ test("a_keystroke_in_a_big_card_shows_within_a_frame", async ({ page, browserNam
         start = 0;
       }
     }).observe(content ?? document.body, { subtree: true, childList: true, characterData: true });
-    (window as unknown as { keyTimes: number[] }).keyTimes = times;
+    // And from the key to the paint that shows it, as the browser times it (in 8 ms steps; only those of 16 ms or more are reported).
+    const painted: number[] = [];
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (["keydown", "keypress", "input"].includes(entry.name)) {
+          painted.push(entry.duration);
+        }
+      }
+    }).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
+    (window as unknown as { keyTimes: number[]; paintTimes: number[] }).keyTimes = times;
+    (window as unknown as { keyTimes: number[]; paintTimes: number[] }).paintTimes = painted;
   });
   for (const char of "  # a comment typed here") {
     await page.keyboard.press(char === " " ? "Space" : char);
   }
-  const times = await page.evaluate(() => (window as unknown as { keyTimes: number[] }).keyTimes);
+  // A frame for the last key's report.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const { keyTimes: times, paintTimes } = await page.evaluate(() => {
+    const { keyTimes, paintTimes } = window as unknown as { keyTimes: number[]; paintTimes: number[] };
+    return { keyTimes, paintTimes };
+  });
   expect(times.length).toBeGreaterThanOrEqual(20);
-  const sorted = [...times].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)] ?? Infinity;
-  console.log(`keystroke ms: median ${median.toFixed(2)}, slowest ${(sorted.at(-1) ?? 0).toFixed(2)}`);
+  const middle = (list: number[]) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? Infinity;
+  const median = middle(times);
+  const slowestPaint = Math.max(0, ...paintTimes);
+  console.log(`keystroke ms: median ${median.toFixed(2)}, slowest ${Math.max(...times).toFixed(2)}; to paint: ${String(paintTimes.length)} key events at 16 ms or more, slowest ${String(slowestPaint)}`);
+  // The key's own work fits in a frame,
   expect(median).toBeLessThan(16.7);
+  // and every key shows by the next frame or the one after (a key arriving mid-frame waits for the next).
+  expect(slowestPaint).toBeLessThanOrEqual(32);
 });
 
 test("a_big_card_opens_to_edit_within_100ms", async ({ page, browserName }) => {
