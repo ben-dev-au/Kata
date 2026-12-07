@@ -10,7 +10,6 @@
   import { clozeNumbers, nextClozeNumber } from "./cloze";
   import { blockAt, setBlockLanguage } from "./code-blocks";
   import ChooseCard from "./ChooseCard.svelte";
-  import { commands } from "./commands";
   import FormatQuestion from "./FormatQuestion.svelte";
   import { formatBlock } from "./formatters/block";
   import { clangDownload } from "./formatters/download";
@@ -20,7 +19,7 @@
   import type { FieldHandle } from "./field";
   import FieldEditor from "./FieldEditor.svelte";
   import type { FieldHooks } from "./hooks";
-  import { keepImage } from "./images";
+  import { insertImages } from "./images";
   import LanguageMenu from "./LanguageMenu.svelte";
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
@@ -204,15 +203,8 @@
     }
   }
 
-  async function addImages(view: FieldHandle["view"], files: File[]) {
-    for (const file of files) {
-      const kept = await keepImage(core, file);
-      if (kept.ok) {
-        commands.insert(view, kept.markdown);
-      } else {
-        note = kept.why;
-      }
-    }
+  function addImages(view: FieldHandle["view"], files: File[]): Promise<void> {
+    return insertImages(core, view, files, (why) => (note = why));
   }
 
   async function picked() {

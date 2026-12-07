@@ -3,6 +3,8 @@
 // content, and a Markdown image naming it. The core reads the type from the
 // bytes; SVG is refused for now, as it can carry scripts (decision 53).
 import { CoreError, MAX_MEDIA_BYTES, type CoreApi } from "../core/api";
+import type { EditorView } from "@codemirror/view";
+import { commands } from "./commands";
 
 export type Kept = { ok: true; markdown: string } | { ok: false; why: string };
 
@@ -32,5 +34,17 @@ export async function keepImage(core: CoreApi, file: File): Promise<Kept> {
       return { ok: false, why: NOT_AN_IMAGE };
     }
     return { ok: false, why: detail?.kind === "tooLarge" ? TOO_LARGE : FAILED };
+  }
+}
+
+/** Keep each of `files` and put it in at the cursor; `refused` hears why one can't go in a card. */
+export async function insertImages(core: CoreApi, view: EditorView, files: File[], refused: (why: string) => void): Promise<void> {
+  for (const file of files) {
+    const kept = await keepImage(core, file);
+    if (kept.ok) {
+      commands.insert(view, kept.markdown);
+    } else {
+      refused(kept.why);
+    }
   }
 }

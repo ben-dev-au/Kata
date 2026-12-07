@@ -14,6 +14,7 @@
   import CellEditor from "./CellEditor.svelte";
   import ToolRow from "./ToolRow.svelte";
   import type { FieldHooks } from "./hooks";
+  import { insertImages } from "./images";
   import { ManyRows, type CellKey } from "./many.svelte";
   import { parseRows } from "./rows";
 
@@ -68,6 +69,10 @@
     },
     nextCloze: (same) => nextClozeNumber(at ? (many.rows[at.row]?.draft.front ?? "") : "", same),
     defaultLanguage: () => library.deck(deck)?.codeLanguage ?? "",
+    files: (view, files) => {
+      void insertImages(library.core, view, files, (why) => (note = why));
+      return true;
+    },
     paste: (_view, text) => {
       const rows = parseRows(text);
       if (!field || rows.length < 2 || !rows.some((cells) => cells.length > 1)) {

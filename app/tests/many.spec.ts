@@ -192,3 +192,22 @@ test("switching_between_one_and_many_keeps_both", async ({ page }) => {
   await top(page).getByRole("button", { name: "One card" }).click();
   await expect(front).toHaveText("Half a card");
 });
+
+test("an_image_pasted_into_a_cell_goes_in_it", async ({ page }) => {
+  await manyCards(page);
+  await cell(page, 0, "back").click();
+  await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  await expect(cell(page, 0, "back").locator(".cm-content")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+  // One the card can't take says why.
+  await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File(["<svg/>"], "logo.svg", { type: "image/svg+xml" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  await expect(top(page).locator("[data-many-note]")).toContainText("SVG images can't go in cards yet");
+});
