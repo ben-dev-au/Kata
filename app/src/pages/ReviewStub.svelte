@@ -5,7 +5,9 @@
   import { growFrom, shrinkInto } from "../motion/grow";
   import { useApp } from "../nav/context";
 
-  const { review, motion } = useApp();
+  const { review, motion, library } = useApp();
+  const scope = review.scope;
+  const what = $derived(scope.kind === "all" ? "Every deck" : (library.deck(scope.deck)?.name ?? ""));
   let layer: HTMLElement;
   let content: HTMLElement;
   let done: HTMLButtonElement;
@@ -47,8 +49,8 @@
 
 <div class="review" data-review role="dialog" aria-modal="true" aria-labelledby="review-title" bind:this={layer}>
   <div class="content" bind:this={content}>
-    <h1 id="review-title">{review.mode}</h1>
-    <p class="what" dir="auto">{review.what}</p>
+    <h1 id="review-title">{review.title}</h1>
+    <p class="what" dir="auto">{what}</p>
     <p>Your cards show here, one at a time.</p>
     <button class="done" data-review-close bind:this={done} onclick={close}>Done</button>
   </div>

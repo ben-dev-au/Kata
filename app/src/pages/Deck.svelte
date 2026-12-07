@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
-  import type { BrowseRow } from "../core/api";
+  import type { BrowseRow, StudyMode } from "../core/api";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
@@ -16,7 +16,7 @@
   const PER_MINUTE = 3;
   const OTHER_MODES = [
     { key: "typed", label: "Typed answer", says: "Type it, then check." },
-    { key: "choice", label: "Multiple choice", says: "Pick from four." },
+    { key: "multiple_choice", label: "Multiple choice", says: "Pick from four." },
     { key: "match", label: "Match", says: "Pair questions and answers." },
     { key: "cram", label: "Cram", says: "Every card, due or not." },
   ] as const;
@@ -49,9 +49,9 @@
     }
   }
 
-  function study(mode: string, from: HTMLElement) {
+  function study(mode: StudyMode, from: HTMLElement) {
     if (deck) {
-      review.open(from, mode, deck.name);
+      review.open(from, mode, { kind: "deck", deck: deck.id });
     }
   }
 
@@ -83,7 +83,7 @@
       <h2 class="head" id="study-{id}">Study</h2>
       <div class="modes">
         {#if deck.dueCards > 0}
-          <button class="mode" data-mode="review" onclick={(e) => study("Review", e.currentTarget)}>
+          <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
             <span><b>Review due</b><span>Spaced repetition. {n(deck.dueCards)} {deck.dueCards === 1 ? "card" : "cards"}, about {Math.max(1, Math.round(deck.due / PER_MINUTE))} min.</span></span>
             <span class="start">Start</span>
           </button>
@@ -93,7 +93,7 @@
           </button>
         {/if}
         {#each OTHER_MODES as mode (mode.key)}
-          <button class="mode" data-mode={mode.key} disabled={deck.total === 0} onclick={(e) => study(mode.label, e.currentTarget)}>
+          <button class="mode" data-mode={mode.key} disabled={deck.total === 0} onclick={(e) => study(mode.key, e.currentTarget)}>
             <span><b>{mode.label}</b><span>{mode.says}</span></span>
             <Icon name="chevron" />
           </button>

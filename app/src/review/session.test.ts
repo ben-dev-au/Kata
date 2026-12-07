@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A study session: what is asked next, and every answer written in order
+// without the screen ever waiting on the disk.
+import { afterEach, expect, test, vi } from "vitest";
+import { CoreError, type Grade, type PromptRef, type Reviewed, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
+import { FakeCore, type DeckSpec } from "../core/fake";
+import { PAGE, practiceGrade, Session } from "./session.svelte";
+
+/** One deck: 10 due, 5 mastered, 15 never reviewed. */
+const SPECS: DeckSpec[] = [{ name: "Spanish", collection: null, cards: 30, due: 10, mastered: 5, reviewedToday: 0 }];
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function today(): number {
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  return day.getTime();
+}
+
+function query(mode: StudyMode = "flip", cards: number | null = null): StudyQuery {
+  return { scope: { kind: "all" }, mode, dayStart: today(), cards };
+}
+
+const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
+
+function current(session: Session): string {
+  const shown: StudyPrompt | null = session.current;
+  if (!shown) throw new Error("nothing shown");
+  return idOf(shown.view.prompt);
+}
+
+/** A fake whose writes each take 50 ms; it records them as they land, and can fail the next few. */
+class SlowCore extends FakeCore {
+  readonly written: string[] = [];
+  readonly reads: (string | null)[] = [];
+  failing = 0;
+
+  override async review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (this.failing > 0) {
+      this.failing -= 1;
+      throw new CoreError({ kind: "failed", message: "the disk is full" });
+    }
+    const reviewed = await super.review(prompt, grade, mode, durationMs);
+    this.written.push(`${idOf(prompt)}:${grade}`);
+    return reviewed;
+  }
+
+  override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+    this.reads.push(after);
+    return super.study(q, after, limit);
+  }
+}
+
+async function started(core: FakeCore, q: StudyQuery = query()): Promise<Session> {
+  const session = new Session(core);
+  await session.start(q);
+  return session;
+}
+
+/** Answer every card left with `grade`, waiting for pages as a person would; what was shown, in order. */
+async function answerAll(session: Session, grade: Grade, most = 500): Promise<string[]> {
+  const shown: string[] = [];
+  for (let i = 0; i < most && !session.done; i += 1) {
+    if (!session.current) {
+      await vi.waitFor(() => {
+        expect(session.current !== null || session.done).toBe(true);
+      });
+      continue;
+    }
+    shown.push(current(session));
+    session.answer(grade);
+  }
+  return shown;
+}
+
+test("answers are written in order without waiting", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core);
+  const shown: string[] = [];
+  const begun = performance.now();
+  for (let i = 0; i < 10; i += 1) {
+    shown.push(current(session));
+    session.answer("good");
+  }
+  expect(performance.now() - begun).toBeLessThan(10);
+  expect(new Set(shown).size).toBe(10);
+  expect(session.saving).toBe("saving");
+  expect(core.written).toEqual([]);
+  await session.settled();
+  expect(core.written).toEqual(shown.map((s) => `${s}:good`));
+  expect(session.saving).toBe("idle");
+});
+
+test("the next card is ready before it is needed", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core);
+  const total = session.left;
+  expect(total).toBeGreaterThan(PAGE);
+  for (let i = 0; i < PAGE - 6; i += 1) {
+    session.answer("good");
+  }
+  expect(core.reads).toEqual([null]);
+  session.answer("good");
+  expect(core.reads).toHaveLength(2);
+  await vi.waitFor(() => {
+    expect(session.ahead).toBeGreaterThan(5);
+  });
+  const asked = new Set<string>();
+  while (session.current) {
+    asked.add(current(session));
+    session.answer("good");
+  }
+  expect(asked.size).toBe(total - (PAGE - 5));
+  expect(session.done).toBe(true);
+  expect(session.left).toBe(0);
+});
+
+test("a forgotten card comes back after three", async () => {
+  const session = await started(new FakeCore({ specs: SPECS }));
+  const forgotten = current(session);
+  const left = session.left;
+  session.answer("again");
+  expect(session.left).toBe(left);
+  const between: string[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    between.push(current(session));
+    session.answer("good");
+  }
+  expect(between).not.toContain(forgotten);
+  expect(current(session)).toBe(forgotten);
+  session.answer("good");
+  expect(session.left).toBe(left - 4);
+});
+
+test("the last card forgotten comes back last", async () => {
+  const session = await started(new FakeCore({ specs: SPECS }), query("flip", 3));
+  expect(session.left).toBe(3);
+  session.answer("good");
+  const second = current(session);
+  session.answer("again");
+  const third = current(session);
+  expect(third).not.toBe(second);
+  session.answer("again");
+  expect(session.left).toBe(2);
+  expect(current(session)).toBe(second);
+  session.answer("good");
+  expect(current(session)).toBe(third);
+  session.answer("good");
+  expect(session.done).toBe(true);
+  expect(session.summary.answered).toBe(3);
+});
+
+test("undo retracts and shows the card again", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const before = await core.decks(today());
+  const session = await started(core);
+  const first = current(session);
+  const left = session.left;
+  session.answer("easy");
+  await session.settled();
+  expect(await core.decks(today())).not.toEqual(before);
+  expect(session.canUndo).toBe(true);
+  session.undo();
+  expect(current(session)).toBe(first);
+  expect(session.left).toBe(left);
+  expect(session.summary.answered).toBe(0);
+  expect(session.canUndo).toBe(false);
+  await session.settled();
+  expect(await core.decks(today())).toEqual(before);
+  // A forgotten card undone isn't asked twice.
+  session.answer("again");
+  session.undo();
+  const shown = await answerAll(session, "good");
+  expect(shown.filter((s) => s === first)).toHaveLength(1);
+  expect(session.done).toBe(true);
+});
+
+test("undo before the write lands cancels it", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const before = await core.decks(today());
+  const session = await started(core);
+  const first = current(session);
+  session.answer("good");
+  const second = current(session);
+  session.answer("good");
+  // The first is being written; the second is still waiting, so it never is.
+  session.undo();
+  expect(current(session)).toBe(second);
+  await session.settled();
+  expect(core.written).toEqual([`${first}:good`]);
+  // One undone while it is being written is retracted once it lands.
+  await session.settled();
+  session.answer("hard");
+  session.undo();
+  expect(current(session)).toBe(second);
+  await session.settled();
+  expect(core.written).toEqual([`${first}:good`, `${second}:hard`]);
+  const [after] = await core.decks(today());
+  expect(after?.due).toBe((before[0]?.due ?? 0) - 1);
+  expect(after?.reviewedToday).toBe((before[0]?.reviewedToday ?? 0) + 1);
+});
+
+test("a card gone mid-session is dropped quietly", async () => {
+  const core = new SlowCore({ specs: [{ name: "Basics", collection: null, cards: 0, due: 0, mastered: 0, reviewedToday: 0 }] });
+  const deck = core.deckNamed("Basics") ?? "";
+  const ids = Array.from({ length: 6 }, (_, i) => core.addCard(deck, "basic", `Q${String(i)}`, `A${String(i)}`));
+  const front = (i: number) => `${ids[i] ?? ""}/front`;
+  const session = await started(core);
+  expect(session.left).toBe(6);
+  session.answer("again");
+  core.deleteCard(ids[1] ?? "");
+  expect(current(session)).toBe(front(1));
+  session.answer("good");
+  session.answer("good");
+  await session.settled();
+  expect(session.saving).toBe("idle");
+  expect(core.written).toEqual([`${front(0)}:again`, `${front(2)}:good`]);
+  expect(session.summary.answered).toBe(2);
+  expect(session.left).toBe(4);
+  // A forgotten card that goes is not asked again either.
+  expect(current(session)).toBe(front(3));
+  session.answer("again");
+  core.deleteCard(ids[3] ?? "");
+  expect(session.left).toBe(4);
+  await session.settled();
+  expect(session.left).toBe(3);
+  expect(await answerAll(session, "good")).toEqual([front(0), front(4), front(5)]);
+  // Cards 0, 2, 4 and 5; the two that went don't count.
+  expect(session.summary.answered).toBe(4);
+});
+
+test("a failed write is kept and retried", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core);
+  const first = current(session);
+  core.failing = 1;
+  session.answer("good");
+  await vi.waitFor(() => {
+    expect(session.saving).toBe("failed");
+  });
+  // The next answer tries again, first things first.
+  const second = current(session);
+  session.answer("hard");
+  await session.settled();
+  expect(core.written).toEqual([`${first}:good`, `${second}:hard`]);
+  // Or "Try again" does.
+  const third = current(session);
+  core.failing = 1;
+  session.answer("easy");
+  await vi.waitFor(() => {
+    expect(session.saving).toBe("failed");
+  });
+  session.retry();
+  await session.settled();
+  expect(core.written).toEqual([`${first}:good`, `${second}:hard`, `${third}:easy`]);
+  expect(session.saving).toBe("idle");
+});
+
+test("left counts what will be asked", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  const [deck] = await core.decks(today());
+  const session = await started(core);
+  expect(session.left).toBe((deck?.due ?? 0) + (deck?.new ?? 0));
+  expect(session.summary.startMastered).toBe(deck?.mastered);
+  const left = session.left;
+  session.answer("good");
+  expect(session.left).toBe(left - 1);
+  session.answer("again");
+  expect(session.left).toBe(left - 1);
+  const skipped = current(session);
+  session.skip();
+  expect(session.left).toBe(left - 1);
+  expect(current(session)).not.toBe(skipped);
+  await answerAll(session, "easy");
+  expect(session.left).toBe(0);
+  expect(session.done).toBe(true);
+  await session.settled();
+  const [after] = await core.decks(today());
+  expect(session.summary.nowMastered).toBe(after?.mastered);
+});
+
+test("practice grades right first time good", async () => {
+  expect(practiceGrade(true)).toBe("good");
+  expect(practiceGrade(false)).toBe("again");
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core, query("typed", 3));
+  const missed = current(session);
+  session.answer(practiceGrade(false));
+  session.answer(practiceGrade(true));
+  session.answer(practiceGrade(true));
+  expect(current(session)).toBe(missed);
+  session.answer(practiceGrade(true));
+  expect(session.done).toBe(true);
+  expect(session.summary).toMatchObject({ answered: 3, rightFirstTime: 2 });
+  await session.settled();
+  expect(core.written.filter((w) => w.startsWith(missed))).toEqual([`${missed}:again`, `${missed}:good`]);
+});
