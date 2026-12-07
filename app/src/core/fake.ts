@@ -29,7 +29,7 @@ import {
   type TypedVerdict,
 } from "./api";
 import { answerOf, clozeNumbers, typedMatches } from "./fake-answers";
-import { studyPage, type Schedule } from "./fake-study";
+import { NEW_PER_DAY, studyPage, type Schedule } from "./fake-study";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -76,14 +76,14 @@ const spec = (name: string, collection: number | null, cards: number, due: numbe
 export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   large: LARGE,
   empty: { specs: [] },
-  /** Nothing due; one deck reviewed today, one empty, one collection with no decks. */
+  /** Nothing to study (nothing due, no new cards); one deck reviewed today, one empty, one collection with no decks. */
   resting: {
     collections: ["Languages", "Medicine", "Music", "Programming"],
     specs: [
       spec("Spanish verbs", 0, 60, 0, 60),
-      spec("Anatomy", 1, 120, 0, 80, 14),
+      spec("Anatomy", 1, 120, 0, 120, 14),
       spec("Rust", 3, 0, 0, 0),
-      spec("Trivia", null, 30, 0, 12),
+      spec("Trivia", null, 30, 0, 30),
     ],
   },
   /** Stacks for 0, 1, 5, 9 and 40 due. */
@@ -727,6 +727,8 @@ export class FakeCore implements CoreApi {
       learning: count((c) => progressOf(c) === "learning"),
       unreviewed: count((c) => progressOf(c) === "new"),
       reviewedToday,
+      newCards: count((c) => [...c.prompts.values()].some((s) => s.due === null)),
+      newLeft: Math.max(0, NEW_PER_DAY - this.#begunSince(dayStart)),
     };
   }
 

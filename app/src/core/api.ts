@@ -26,6 +26,10 @@ export interface DeckSummary {
   unreviewed: number;
   /** Reviews since the day began. */
   reviewedToday: number;
+  /** Cards with a prompt never reviewed, that Review due could ask. */
+  newCards: number;
+  /** New cards Review due may still begin today, across the library (the same for every deck). */
+  newLeft: number;
 }
 
 /** Where a card stands. Due wins: a mastered card that is due is due. */

@@ -52,17 +52,26 @@ test("the_ready_bar_counts_what_is_due", async ({ page }) => {
     await page.goto(url);
     const items = home(page).locator("[data-deck]");
     await expect(items.first()).toBeVisible();
-    const due = await numbers(items, "data-due");
-    const total = due.reduce((a, b) => a + b, 0);
-    const from = due.filter((n) => n > 0).length;
-    expect(total).toBeGreaterThan(0);
-    // The time is for every prompt waiting: a reversed card is asked both ways.
-    const prompts = await page.evaluate(async () => {
-      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number }[]> } }).kataFake;
+    // Every card due, then new cards up to what the library may still begin
+    // today (decision 47); the time is for every prompt, as a reversed card
+    // is asked both ways.
+    const ready = await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number; dueCards: number; newCards: number; newLeft: number }[]> } }).kataFake;
       const start = new Date();
       start.setHours(0, 0, 0, 0);
-      return (await fake.decks(start.getTime())).reduce((sum, d) => sum + d.due, 0);
+      const decks = await fake.decks(start.getTime());
+      const fresh = Math.min(decks.reduce((sum, d) => sum + d.newCards, 0), decks[0]?.newLeft ?? 0);
+      return {
+        cards: decks.reduce((sum, d) => sum + d.dueCards, 0) + fresh,
+        prompts: decks.reduce((sum, d) => sum + d.due, 0) + fresh,
+        from: decks.filter((d) => d.dueCards + Math.min(d.newCards, d.newLeft) > 0).length,
+      };
     });
+    const due = await numbers(items, "data-due");
+    expect(due.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    const total = ready.cards;
+    const from = ready.from;
+    const prompts = ready.prompts;
     const bar = home(page).locator("[data-ready]");
     await expect(bar).toContainText("Ready to review");
     await expect(bar).toContainText(`${total.toLocaleString("en-AU")} cards`);

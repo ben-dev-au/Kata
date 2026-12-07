@@ -387,3 +387,28 @@ test("key_hints_show_only_on_wide_screens", async ({ page }) => {
   await reveal(page);
   await expect(layer(page).locator("[data-grade] kbd").first()).toBeVisible({ visible: wide(page) });
 });
+
+test("a_deck_of_new_cards_can_be_reviewed", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Fresh", null);
+    for (let i = 0; i < 25; i += 1) {
+      fake.addCard(id, "basic", `Question ${String(i + 1)}`, `Answer ${String(i + 1)}`);
+    }
+    window.dispatchEvent(new Event("focus"));
+  });
+  // Home: 20 new cards are ready today, not "Nothing due".
+  const ready = page.locator("[data-ready]");
+  await expect(ready).toContainText("Ready to review");
+  await expect(ready).toContainText("20 cards");
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Fresh") }) }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Fresh");
+  await still(page);
+  const row = top(page).locator("[data-mode=review]");
+  await expect(row).toContainText("20 new cards");
+  await row.click();
+  await expect(card(page)).toBeVisible();
+  expect(await left(page)).toBe(20);
+});

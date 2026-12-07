@@ -66,6 +66,11 @@ pub struct DeckSummary {
     pub unreviewed: u32,
     /// Reviews of the deck's cards since the day began, less any undone.
     pub reviewed_today: u32,
+    /// Cards with a prompt never reviewed that Review due could ask.
+    pub new_cards: u32,
+    /// New cards Review due may still begin today, across the library
+    /// (the same for every deck): `NEW_PER_DAY` less those begun today.
+    pub new_left: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -262,6 +267,7 @@ impl Library {
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
+               (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
                COALESCE(t.reviews, 0)
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
@@ -270,6 +276,8 @@ impl Library {
              WHERE {DECK_IS_LIVE}
              ORDER BY COALESCE(lower(d.name), ''), d.id"
         );
+        let new_left =
+            super::NEW_PER_DAY.saturating_sub(super::study::new_cards_begun(&self.conn, day_start_ms)?);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![now, day_start_ms], |r| {
             Ok(DeckSummary {
@@ -279,11 +287,13 @@ impl Library {
                 due: r.get(3)?,
                 due_cards: r.get(4)?,
                 new: r.get(5)?,
-                total: r.get(6)?,
-                mastered: r.get(7)?,
-                learning: r.get(8)?,
-                unreviewed: r.get(9)?,
-                reviewed_today: r.get(10)?,
+                new_cards: r.get(6)?,
+                total: r.get(7)?,
+                mastered: r.get(8)?,
+                learning: r.get(9)?,
+                unreviewed: r.get(10)?,
+                reviewed_today: r.get(11)?,
+                new_left,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

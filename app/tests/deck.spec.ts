@@ -79,13 +79,18 @@ test("the_deck_shows_its_modes_cards_and_progress", async ({ page }) => {
   await expect(study.locator("[data-mode] b")).toHaveText(MODES.map(([label]) => label));
   // The time is for the deck's prompts: a reversed card is asked both ways.
   const prompts = await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ name: string; due: number }[]> } }).kataFake;
+    const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ name: string; due: number; newCards: number; newLeft: number }[]> } }).kataFake;
     const start = new Date();
     start.setHours(0, 0, 0, 0);
-    return (await fake.decks(start.getTime())).find((d) => d.name === "Anatomy")?.due ?? -1;
+    const d = (await fake.decks(start.getTime())).find((x) => x.name === "Anatomy");
+    return d ? { due: d.due, fresh: Math.min(d.newCards, d.newLeft) } : { due: -1, fresh: 0 };
   });
-  expect(prompts).toBeGreaterThan(due);
-  await expect(study.locator("[data-mode=review]")).toContainText(`${String(due)} cards, about ${String(Math.max(1, Math.round(prompts / 3)))} min`);
+  expect(prompts.due).toBeGreaterThan(due);
+  expect(prompts.fresh).toBeGreaterThan(0);
+  // Then the new cards Review due takes today (decision 47).
+  await expect(study.locator("[data-mode=review]")).toContainText(
+    `${String(due)} cards due and ${String(prompts.fresh)} new, about ${String(Math.max(1, Math.round((prompts.due + prompts.fresh) / 3)))} min`,
+  );
 
   const rows = deck.locator("[data-card-list] [data-card]");
   await expect(rows.first()).toBeVisible();

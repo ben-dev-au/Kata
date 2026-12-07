@@ -654,8 +654,8 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
 
 /// How many cards had their first review since `day_start_ms`, on any
 /// device, across the library. Undone reviews don't count.
-fn new_cards_begun(snapshot: &Transaction<'_>, day_start_ms: i64) -> Result<u32> {
-    Ok(snapshot
+pub(super) fn new_cards_begun(conn: &rusqlite::Connection, day_start_ms: i64) -> Result<u32> {
+    Ok(conn
         .prepare_cached(
             &format!(
                 "SELECT COUNT(*) FROM (SELECT DISTINCT r.card AS card FROM reviews r INDEXED BY reviews_by_time
