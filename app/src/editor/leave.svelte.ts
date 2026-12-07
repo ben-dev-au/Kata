@@ -31,7 +31,7 @@ export class LeaveGuard {
   /** What to do before leaving, while a leave is refused; null once it's resolved. */
   get held(): string | null {
     const step = this.#saver ? NEXT_STEP[this.#saver.state] : undefined;
-    return this.#asked && this.unsaved && step ? `This edit isn't saved: ${step}.` : null;
+    return this.#asked && step && !this.released ? `This edit isn't saved: ${step}.` : null;
   }
 
   /** Hold the page stack while work isn't saved, and save at once when the app is hidden; call what it returns to stop. */
@@ -43,9 +43,18 @@ export class LeaveGuard {
     };
     document.addEventListener("visibilitychange", hidden);
     const release = router.hold((retry) => this.#allow(retry));
+    // Once the save resolves, the refused leave is dropped for good: a later failure asks afresh.
+    const settle = $effect.root(() => {
+      $effect(() => {
+        if (this.#asked && !this.unsaved) {
+          this.#asked = null;
+        }
+      });
+    });
     return () => {
       document.removeEventListener("visibilitychange", hidden);
       release();
+      settle();
     };
   }
 

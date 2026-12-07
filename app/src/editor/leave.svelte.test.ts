@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Leaving a card being edited: held while work isn't saved, with the step
 // that resolves it; never held once the card is let go.
+import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 import { Router } from "../nav/router.svelte";
 import { LeaveGuard } from "./leave.svelte";
@@ -39,5 +40,34 @@ test("leave anyway goes, and the router no longer holds", () => {
   guard.leaveAnyway();
   expect(router.current.page).toBe("home");
   expect(guard.held).toBeNull();
+  stop();
+});
+
+class Saving {
+  state = $state<SaveState>("failed");
+  flush(): Promise<void> {
+    return Promise.resolve();
+  }
+  dispose(): void {}
+}
+
+test("once resolved, a held leave is dropped: it doesn't come back, and its old retry never runs", () => {
+  const router = new Router();
+  router.push("editor", { id: "c" });
+  const saver = new Saving();
+  const guard = new LeaveGuard(saver as unknown as CardSaver);
+  const stop = guard.attach(router);
+  expect(router.back()).toBe(false);
+  expect(guard.held).not.toBeNull();
+  saver.state = "saved";
+  flushSync();
+  expect(guard.held).toBeNull();
+  // Failing again later doesn't bring back the old question,
+  saver.state = "failed";
+  flushSync();
+  expect(guard.held).toBeNull();
+  // and leaving anyway now doesn't replay the old Back.
+  guard.leaveAnyway();
+  expect(router.current.page).toBe("editor");
   stop();
 });
