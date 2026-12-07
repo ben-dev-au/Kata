@@ -355,15 +355,23 @@ fn later_decks(
     // The decks in order, then each deck's cards: `CROSS JOIN` keeps SQLite
     // to that order, so it sorts within a deck and stops at the page's end,
     // rather than sorting every card (measured: 0.2 ms against 6 ms for a
-    // first page of 35,000 cards).
+    // first page of 35,000 cards). Within a deck it still sorts every card
+    // that matches, so only the keys are sorted, and the state and text are
+    // read for the page's rows alone (measured: 13 ms against 28 ms for one
+    // deck of 35,000 cards).
     let sql = format!(
         "WITH dk AS MATERIALIZED (
            SELECT id, COALESCE(lower(name), '') AS fname FROM decks {after} ORDER BY 2, 1
+         ),
+         page AS MATERIALIZED (
+           SELECT k.id AS card, dk.id AS deck, dk.fname AS fname
+           FROM dk CROSS JOIN cards k ON k.deck = dk.id
+           WHERE k.live = 1 {filter}
+           ORDER BY dk.fname, dk.id, k.id LIMIT {fetch}
          )
-         SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, dk.fname
-         FROM dk CROSS JOIN cards k ON k.deck = dk.id
-         WHERE k.live = 1 {filter}
-         ORDER BY dk.fname, dk.id, k.id LIMIT {fetch}",
+         SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, page.fname
+         FROM page CROSS JOIN cards k ON k.id = page.card
+         ORDER BY page.fname, page.deck, page.card",
         filter = filter.sql,
     );
     page_rows(snapshot, &filter, &sql)
