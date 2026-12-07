@@ -18,6 +18,7 @@ interface Fake {
   editBack(card: string, back: string): void;
   failWrites(fail: boolean): void;
   slowWrites(ms: number): void;
+  slowChecks(ms: number): void;
 }
 
 const WORDS: [string, string][] = [
@@ -356,17 +357,67 @@ test("a_typed_card_deleted_mid_session_is_dropped", async ({ page }) => {
   expect(await answers(page)).toEqual([]);
 });
 
-test("a_typed_card_edited_to_a_long_answer_shows_it", async ({ page }) => {
+test("a_typed_card_edited_to_have_no_typed_answer_isnt_graded", async ({ page }) => {
   const deck = await decks(page, { Words: WORDS });
   await practise(page, deck, "typed");
+  const shown = await front(page);
   const prompt = (await layer(page).locator("[data-review-card]").getAttribute("data-prompt")) ?? "";
   await page.evaluate((card) => {
     (window as unknown as { kataFake: Fake }).kataFake.editBack(card, "A much longer answer than anyone would type into a field, well past sixty characters.");
   }, prompt.split("/")[0] ?? "");
   await type(page, "anything");
-  await expect(verdict(page)).toHaveText("Here’s the answer.");
+  // Not the person's miss: said so, and the card is set aside ungraded.
+  await expect(verdict(page)).toHaveText("This card changed since it was shown, so it isn’t graded.");
   await layer(page).locator("[data-continue]").click();
-  await expect.poll(async () => (await answers(page)).map((a) => a.grade)).toEqual(["again"]);
+  await expect.poll(() => front(page)).not.toBe(shown);
+  await expect(layer(page).locator("[data-left]")).toHaveText("4 left");
+  expect(await answers(page)).toEqual([]);
+});
+
+test("a_deleted_typed_card_never_comes_back", async ({ page }) => {
+  const deck = await decks(page, { Pair: WORDS.slice(0, 2) });
+  await practise(page, deck, "typed");
+  // Its answer would be slow to be refused: no copy may come back meanwhile.
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: Fake }).kataFake.slowWrites(5_000);
+  });
+  const gone = await front(page);
+  const prompt = (await layer(page).locator("[data-review-card]").getAttribute("data-prompt")) ?? "";
+  await page.evaluate((card) => {
+    (window as unknown as { kataFake: Fake }).kataFake.deleteCard(card);
+  }, prompt.split("/")[0] ?? "");
+  await type(page, "anything");
+  await expect.poll(() => front(page)).not.toBe(gone);
+  await type(page, await answerOf(page));
+  await layer(page).locator("[data-continue]").click();
+  await expect(layer(page).locator("[data-review-done]")).toBeVisible();
+});
+
+test("a_typed_check_refused_while_closing_waits_changes_nothing", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  await page.evaluate(() => {
+    const made = (window as unknown as { kataFake: Fake }).kataFake;
+    made.slowWrites(2_000);
+    made.slowChecks(800);
+  });
+  // One answer saving, then a check under way for a card deleted meanwhile.
+  await type(page, await answerOf(page));
+  await layer(page).locator("[data-continue]").click();
+  const shown = await front(page);
+  const prompt = (await layer(page).locator("[data-review-card]").getAttribute("data-prompt")) ?? "";
+  await page.evaluate((card) => {
+    (window as unknown as { kataFake: Fake }).kataFake.deleteCard(card);
+  }, prompt.split("/")[0] ?? "");
+  await type(page, "anything");
+  await page.keyboard.press("Escape");
+  await expect(layer(page).locator("[data-closing]")).toBeVisible();
+  // The refusal comes back while it waits: the card stays put.
+  await page.waitForTimeout(1_000);
+  if ((await layer(page).count()) > 0) {
+    expect(await front(page)).toBe(shown);
+  }
+  await expect(layer(page)).toHaveCount(0);
 });
 
 test("match_says_what_happened_without_motion", async ({ page }) => {
@@ -476,4 +527,40 @@ test("waiting_to_close_picks_nothing", async ({ page }) => {
   await expect(layer(page).locator("[data-option][data-right], [data-option][data-wrong]")).toHaveCount(0);
   await expect(layer(page)).toHaveCount(0);
   expect((await answers(page)).length).toBe(1);
+});
+
+test("the_last_pair_on_a_board_is_said", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const deck = await decks(page, { Words: WORDS.slice(0, 3) });
+  await practise(page, deck, "match");
+  for (const question of await questions(page)) {
+    await tile(page, "question", question).click();
+    await tile(page, "answer", ANSWERS.get(question) ?? "").click();
+  }
+  await expect(layer(page).locator("[data-match-status]")).toHaveText("A pair. That board is done.");
+});
+
+test("a_second_wrong_try_is_said_again", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "match");
+  const [a, b] = await questions(page);
+  const wrong = async () => {
+    await tile(page, "question", a ?? "").click();
+    await tile(page, "answer", ANSWERS.get(b ?? "") ?? "").click();
+  };
+  await wrong();
+  const status = layer(page).locator("[data-match-status]");
+  await expect(status).toHaveText("Not a pair. Both come back later.");
+  // Count what a screen reader hears change: the same words again must change the region.
+  await status.evaluate((el) => {
+    const counted = window as unknown as { changes: number };
+    counted.changes = 0;
+    new MutationObserver((records) => {
+      counted.changes += records.length;
+    }).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  await wrong();
+  await expect(status).toHaveText("Not a pair. Both come back later.");
+  await expect.poll(() => page.evaluate(() => (window as unknown as { changes: number }).changes)).toBeGreaterThan(0);
 });

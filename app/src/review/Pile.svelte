@@ -21,12 +21,14 @@
     reduced: boolean;
     /** Whether a drag grades: in the modes graded by buttons. */
     draggable: boolean;
+    /** Review is closing: a drag already under way springs home, ungraded. */
+    frozen: boolean;
     onfeel: (feel: Feel) => void;
     ongrade: (grade: "good" | "again") => void;
     card?: HTMLElement | undefined;
   }
 
-  let { prompt, left, revealed, deckName, reduced, draggable, onfeel, ongrade, card = $bindable() }: Props = $props();
+  let { prompt, left, revealed, deckName, reduced, draggable, frozen, onfeel, ongrade, card = $bindable() }: Props = $props();
   /** Names the card for screen readers by what it says. */
   const uid = $props.id();
 
@@ -76,8 +78,17 @@
     };
 
     const down = (event: PointerEvent) => {
-      if (!draggable || event.button > 0 || start) {
+      if (!draggable || event.button > 0) {
         return;
+      }
+      if (start) {
+        // Another finger: it doesn't move the card.
+        if (event.pointerId !== pointer) {
+          return;
+        }
+        // The same pointer pressing again: its release went unseen, so that drag is over.
+        letGo();
+        home();
       }
       // A code block that scrolls sideways takes the drag itself.
       const code = event.target instanceof Element ? event.target.closest("pre") : null;
@@ -106,10 +117,10 @@
       if (!start || event.pointerId !== pointer) {
         return;
       }
-      // A mouse whose release went unseen (the window lost focus): spring home, ungraded.
-      if (event.pointerType === "mouse" && event.buttons === 0) {
-        dx = 0;
-        up(event);
+      // A mouse or pen whose release went unseen (the window lost focus): spring home, ungraded.
+      if ((event.pointerType === "mouse" || event.pointerType === "pen") && event.buttons === 0) {
+        letGo();
+        home();
         return;
       }
       dx = event.clientX - start.x;
@@ -132,6 +143,16 @@
       window.removeEventListener("pointercancel", up);
     };
 
+    /** Put the card down where it lies on the pile, ungraded. */
+    const home = () => {
+      start = null;
+      el.classList.remove("lifted");
+      dx = 0;
+      show(feel(0, revealed));
+      el.style.transition = `transform ${String(DURATION)}ms cubic-bezier(.3,1.4,.5,1), box-shadow 200ms`;
+      el.style.transform = "";
+    };
+
     const up = (event: PointerEvent) => {
       if (event.pointerId !== pointer) {
         return;
@@ -140,17 +161,15 @@
       if (!start) {
         return;
       }
-      start = null;
-      el.classList.remove("lifted");
-      const grade = release(dx, revealed);
+      // A cancelled gesture (the system took it) or a closing review never grades.
+      const grade = event.type === "pointercancel" || frozen ? null : release(dx, revealed);
       if (grade) {
+        start = null;
+        el.classList.remove("lifted");
         ongrade(grade);
         return;
       }
-      dx = 0;
-      show(feel(0, revealed));
-      el.style.transition = `transform ${String(DURATION)}ms cubic-bezier(.3,1.4,.5,1), box-shadow 200ms`;
-      el.style.transform = "";
+      home();
     };
 
     el.addEventListener("pointerdown", down);

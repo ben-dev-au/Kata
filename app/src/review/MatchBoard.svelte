@@ -15,11 +15,13 @@
     reduced: boolean;
     /** A prompt matched; `right` when it was never part of a wrong pair. */
     onmatch: (prompt: StudyPrompt, right: boolean) => void;
+    /** Say what a pick did, for those who can't see it. */
+    onsay: (words: string) => void;
     /** Every pair matched. */
     ondone: () => void;
   }
 
-  const { prompts, reduced, onmatch, ondone }: Props = $props();
+  const { prompts, reduced, onmatch, onsay, ondone }: Props = $props();
   // Review draws a new board for new prompts, so these stay as they began.
   // svelte-ignore state_referenced_locally
   const pairs = prompts;
@@ -36,8 +38,6 @@
   let answer = $state<number | null>(null);
   const doneQuestions = $state(pairs.map(() => false));
   const doneAnswers = $state(pairs.map(() => false));
-  /** What the last pick did, for everyone: motion is never the only sign. */
-  let said = $state("");
   /** The tiles of the last wrong pair, marked until the next pick. */
   let wrongQuestion = $state<number | null>(null);
   let wrongAnswer = $state<number | null>(null);
@@ -76,13 +76,14 @@
       missed[owner] = true;
       wrongQuestion = q;
       wrongAnswer = a;
-      said = "Not a pair. Both come back later.";
+      onsay("Not a pair. Both come back later.");
       shake([questionTiles[q], answerTiles[a]]);
       return;
     }
     doneQuestions[q] = true;
     doneAnswers[a] = true;
-    said = `A pair. ${String(doneQuestions.filter((done) => !done).length)} left on this board.`;
+    const left = doneQuestions.filter((done) => !done).length;
+    onsay(left === 0 ? "A pair. That board is done." : `A pair. ${String(left)} left on this board.`);
     onmatch(prompt, !missed[q]);
     if (doneQuestions.every(Boolean)) {
       ondone();
@@ -148,7 +149,6 @@
       >
     {/each}
   </div>
-  <p class="status" role="status" data-match-status>{said}</p>
 </div>
 
 <style>
@@ -206,13 +206,6 @@
     box-shadow: inset 0 0 0 2px var(--danger);
   }
 
-  .status {
-    grid-column: 1 / -1;
-    min-height: 1.4em;
-    margin: 0.25rem 0 0;
-    color: var(--muted);
-    font-size: 0.875rem;
-  }
 
   .tile[data-matched] {
     opacity: 0;

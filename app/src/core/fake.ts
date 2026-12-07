@@ -355,6 +355,7 @@ export class FakeCore implements CoreApi {
   #writesFail = false;
   /** How long each answer takes to save, in ms, as on a busy library. */
   #writeDelay = 0;
+  #checkDelay = 0;
   #readsFail = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
@@ -646,6 +647,14 @@ export class FakeCore implements CoreApi {
   }
 
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {
+    if (this.#checkDelay > 0) {
+      const ms = this.#checkDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#check(prompt, given, accents));
+    }
+    return this.#check(prompt, given, accents);
+  }
+
+  #check(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {
     return this.#answer(() => {
       const { card, key } = this.#asked(prompt, given);
       const answer = answerOf(card.kind, key, card.front, card.back);
@@ -720,6 +729,11 @@ export class FakeCore implements CoreApi {
   /** For tests: make each answer take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
+  }
+
+  /** For tests: make each typed answer take `ms` to check. */
+  slowChecks(ms: number): void {
+    this.#checkDelay = ms;
   }
 
   /** For tests: make a session's later pages fail to read, or read again. */

@@ -241,10 +241,26 @@ export class Session {
     }
   }
 
-  /** "Try again": write what failed, and read a page that failed. */
-  retry(): void {
+  /**
+   * Set `shown` aside ungraded, with every copy of it still to come: its
+   * card was deleted, or changed so it can't be asked this way.
+   */
+  drop(shown: StudyPrompt | undefined = this.#queue[0]): void {
+    if (!shown) {
+      return;
+    }
+    const id = idOf(shown.view.prompt);
+    this.#queue = this.#queue.filter((p) => idOf(p.view.prompt) !== id);
+    this.#shownAt = performance.now();
+    this.#readAhead();
+    this.#finishIfDone();
+  }
+
+  /** "Try again": write what failed, and read a page that failed. Resolves once that page is read (or fails again). */
+  retry(): Promise<void> {
     this.#pump();
     this.#readAhead();
+    return this.#reading ?? Promise.resolve();
   }
 
   /** Resolves once nothing is being written (all written, or a write failed) and the summary is read. */

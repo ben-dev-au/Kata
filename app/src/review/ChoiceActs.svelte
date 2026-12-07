@@ -15,7 +15,7 @@
   const { options, answer, onreveal, oncontinue }: Props = $props();
   let picked = $state<number | null>(null);
   let next: HTMLButtonElement | undefined = $state();
-  let list: HTMLDivElement | undefined = $state();
+  let list: HTMLDivElement | undefined;
 
   function pick(at: number) {
     if (picked !== null || at < 0 || at >= options.length) {

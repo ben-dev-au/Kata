@@ -13,9 +13,11 @@
     /** Show the card's answer. */
     onreveal: () => void;
     oncontinue: (rightFirstTry: boolean) => void;
+    /** Set the card aside ungraded: deleted, or changed so it can't be typed. */
+    ondrop: () => void;
   }
 
-  const { retry, check, onreveal, oncontinue }: Props = $props();
+  const { retry, check, onreveal, oncontinue, ondrop }: Props = $props();
 
   let value = $state("");
   /** Wrong answers so far. */
@@ -24,10 +26,15 @@
   let failed = $state(false);
   /** Once answered: right or not, and what was typed. */
   let answered = $state<{ right: boolean; given: string } | null>(null);
+  /** Changed since it was shown, so it can't be typed: shown, then set aside ungraded. */
+  let changed = $state(false);
   let field: HTMLInputElement | undefined = $state();
   let next: HTMLButtonElement | undefined = $state();
 
   const words = $derived.by(() => {
+    if (changed) {
+      return "This card changed since it was shown, so it isn’t graded.";
+    }
     if (answered === null) {
       return misses > 0 ? "Not quite. Have another go." : "";
     }
@@ -65,12 +72,12 @@
     } catch (error) {
       const kind = error instanceof CoreError ? error.detail.kind : null;
       if (kind === "gone") {
-        // Deleted since it was shown: answered through the session, which
-        // drops an answer to a card that's gone and doesn't count it.
-        onreveal();
-        oncontinue(false);
+        // Deleted since it was shown: set aside, never graded.
+        ondrop();
       } else if (kind === "badInput") {
-        // Edited since it was shown, to an answer too long to type.
+        // Edited since it was shown, to an answer too long to type: not the
+        // person's miss, so shown and set aside ungraded.
+        changed = true;
         settle(false, "");
       } else {
         failed = true;
@@ -87,7 +94,9 @@
   }
 
   function go() {
-    if (answered !== null) {
+    if (changed) {
+      ondrop();
+    } else if (answered !== null) {
       oncontinue(answered.right && misses === 0);
     }
   }

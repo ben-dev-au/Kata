@@ -341,3 +341,23 @@ test("later pages follow the new day", async () => {
   expect(days).toEqual([today(), day]);
   expect(session.began).toBeLessThanOrEqual(performance.now());
 });
+
+test("a card set aside is never asked or graded again", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core);
+  const forgotten = current(session);
+  session.answer("again");
+  // Its copy waits three cards on.
+  const copy = session.upcoming(4)[3];
+  expect(copy && idOf(copy.view.prompt)).toBe(forgotten);
+  const left = session.left;
+  const answered = session.summary.answered;
+  session.drop(copy);
+  expect(session.left).toBe(left - 1);
+  expect(session.summary.answered).toBe(answered);
+  const later = await answerAll(session, "good");
+  expect(later).not.toContain(forgotten);
+  await session.settled();
+  // Only the answer given before it was set aside was written.
+  expect(core.written.filter((w) => w.startsWith(`${forgotten}:`))).toEqual([`${forgotten}:again`]);
+});

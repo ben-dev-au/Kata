@@ -57,19 +57,36 @@
   let next = $state<number | null>(null);
   let minutes = $state(1);
   let finished = false;
+  /** Bumped each time the done card is read, so a late read for an earlier one is dropped. */
+  let reads = 0;
 
   $effect(() => {
-    if (opened !== "open" || !session.done || session.summary.answered === 0 || finished) {
+    if (opened !== "open") {
+      return;
+    }
+    // Undone from the done card: read its time and date again once it's done again.
+    if (!session.done) {
+      if (finished) {
+        finished = false;
+        reads += 1;
+        next = null;
+      }
+      return;
+    }
+    if (session.summary.answered === 0 || finished) {
       return;
     }
     finished = true;
     minutes = Math.max(1, Math.round((performance.now() - session.began) / 60_000));
     if (!practice) {
+      const read = ++reads;
       void session
         .settled()
         .then(() => library.core.nextDue(scope))
         .then((at) => {
-          next = at;
+          if (read === reads) {
+            next = at;
+          }
         })
         .catch(() => undefined);
     }
@@ -87,6 +104,16 @@
 
   function matched(prompt: StudyPrompt, right: boolean) {
     session.answer(practiceGrade(right), prompt);
+  }
+
+  /** What the match board last said: kept here, so it outlives a board and is heard. */
+  let said = $state("");
+
+  /** Say `words`, emptying the line first, so the same words twice are heard twice. */
+  async function say(words: string) {
+    said = "";
+    await tick();
+    said = words;
   }
 
   const what = $derived(scope.kind === "all" ? "Today" : (library.deck(scope.deck)?.name ?? ""));
@@ -147,6 +174,16 @@
     grade(practiceGrade(rightFirstTry));
   }
 
+  /** Set the card on screen aside ungraded: it was deleted, or changed so it can't be typed. */
+  function drop() {
+    if (!current || waiting) {
+      return;
+    }
+    session.drop();
+    revealed = false;
+    void tick().then(focusAct);
+  }
+
   function grade(given: Grade) {
     if (!revealed || !current) {
       return;
@@ -180,6 +217,13 @@
   let unsaved = $state(false);
   /** Asked to close while an answer is being written: closing waits for it. */
   let waiting = $state(false);
+
+  // Once everything is saved, the question is answered: a later failure only says so.
+  $effect(() => {
+    if (session.saving === "idle") {
+      unsaved = false;
+    }
+  });
 
   /** Close, unless an answer isn't saved: then ask first, unless `anyway`. */
   async function close(anyway = false) {
@@ -217,9 +261,16 @@
     review.closed();
   }
 
+  /** Read the page that failed again, then put focus on the next card. */
+  async function readAgain() {
+    await session.retry();
+    await tick();
+    focusAct();
+  }
+
   /** Try the unsaved answers again; close once they are written. */
   async function saveThenClose() {
-    session.retry();
+    void session.retry();
     await session.settled();
     if (session.saving !== "failed") {
       await close();
@@ -313,6 +364,7 @@
             <button
               role="menuitemcheckbox"
               aria-checked={study.accents === "count"}
+              disabled={waiting}
               onclick={() => {
                 hide(false);
                 study.accents = study.accents === "count" ? "ignore" : "count";
@@ -321,6 +373,7 @@
             <button
               role="menuitemcheckbox"
               aria-checked={study.retry}
+              disabled={waiting}
               onclick={() => {
                 hide(false);
                 study.retry = !study.retry;
@@ -339,14 +392,14 @@
         </div>
       {:else if opened === "open" && mode === "match" && board.length > 0}
         {#key board}
-          <MatchBoard prompts={board} reduced={motion.reduced} onmatch={matched} ondone={() => (board = [])} />
+          <MatchBoard prompts={board} reduced={motion.reduced} onmatch={matched} onsay={say} ondone={() => (board = [])} />
         {/key}
       {:else if opened === "open" && current && mode !== "match"}
-        <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} {onfeel} ongrade={grade} bind:card />
+        <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} frozen={waiting} {onfeel} ongrade={grade} bind:card />
       {:else if opened === "open" && !current && session.readFailed}
         <div class="note" role="alert" data-read-failed>
           <p class="done">Your next cards couldn't be read.</p>
-          <button class="btn" onclick={() => session.retry()}>Try again</button>
+          <button class="btn" onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
         <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} reduced={motion.reduced} />
@@ -356,23 +409,31 @@
           <p class="muted">No cards are due.</p>
         </div>
       {/if}
+      {#if mode === "match" && opened === "open"}
+        <p class="status" role="status" data-match-status>{said}</p>
+      {/if}
     </div>
 
     <div class="acts">
-      {#if waiting}
-        <p class="saving" role="status" data-closing>
-          Saving your last answer, then closing.
-          <button class="link" onclick={() => void close(true)}>Close anyway</button>
-        </p>
-      {:else if unsaved && session.saving === "failed"}
+      <!-- Always here, so what comes into it is heard. -->
+      <div class="said" class:quiet={!waiting && !(!unsaved && session.saving === "failed")} role="status" data-review-status>
+        {#if waiting}
+          <p class="saving" data-closing>
+            Saving your last answer, then closing.
+            <button class="link" onclick={() => void close(true)}>Close anyway</button>
+          </p>
+        {:else if !unsaved && session.saving === "failed"}
+          <p class="saving" data-saving-failed>
+            Your last answer isn't saved yet. <button class="link" onclick={() => void session.retry()}>Try again</button>
+          </p>
+        {/if}
+      </div>
+      <!-- Kept while Try again is under way, so focus stays on it if it fails again. -->
+      {#if !waiting && unsaved && session.saving !== "idle"}
         <p class="saving" role="alert" data-unsaved>
           Your last answer isn't saved, so closing now loses it.
           <button class="link" onclick={saveThenClose}>Try again</button>
           <button class="link" onclick={() => void close(true)}>Close anyway</button>
-        </p>
-      {:else if session.saving === "failed"}
-        <p class="saving" role="status" data-saving-failed>
-          Your last answer isn't saved yet. <button class="link" onclick={() => session.retry()}>Try again</button>
         </p>
       {/if}
       <!-- Kept, not removed, while closing waits: a wrong try is still remembered after. -->
@@ -384,6 +445,7 @@
             check={(given) => library.core.checkTyped(current.view.prompt, given, study.accents)}
             onreveal={show}
             oncontinue={practised}
+            ondrop={drop}
           />
         {/key}
       {:else if opened === "open" && current && mode === "multiple_choice"}
@@ -506,6 +568,19 @@
 
   .muted {
     color: var(--muted);
+  }
+
+  /* Out of the flow while empty, but still there to be heard. */
+  .said.quiet {
+    position: absolute;
+  }
+
+  .status {
+    min-height: 1.4em;
+    margin: 0.25rem 0 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+    text-align: center;
   }
 
   .saving {

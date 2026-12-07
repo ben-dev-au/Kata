@@ -639,3 +639,249 @@ test("close_anyway_works_from_the_keyboard", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(layer(page)).toHaveCount(0);
 });
+
+const fake = (page: Page) => ({
+  failWrites: (fail: boolean) =>
+    page.evaluate((f) => {
+      (window as unknown as { kataFake: { failWrites(fail: boolean): void } }).kataFake.failWrites(f);
+    }, fail),
+  slowWrites: (ms: number) =>
+    page.evaluate((m) => {
+      (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(m);
+    }, ms),
+  answers: () => page.evaluate(() => (window as unknown as { kataFake: { answers(): unknown[] } }).kataFake.answers().length),
+});
+
+/** Show the answer and grade Good with the mouse, so focus stays where it was. */
+async function goodByMouse(page: Page): Promise<void> {
+  const now = await shown(page);
+  await layer(page).locator("[data-show]").click();
+  await layer(page).getByRole("button", { name: /^Good/ }).click();
+  await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+}
+
+test("undo_from_the_done_card_reads_the_date_again", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const made = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    made.addCard(await made.createDeck("Single", null), "basic", "Alone", "Yes");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Single$/ }) }).click();
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+  const stamp = layer(page).locator("[data-next] [data-date-stamp]");
+  const expected = () =>
+    page.evaluate(async () => {
+      const made = (window as unknown as { kataFake: { nextDue(scope: unknown): Promise<number | null>; deckNamed(name: string): string } }).kataFake;
+      const at = await made.nextDue({ kind: "deck", deck: made.deckNamed("Single") });
+      return at === null ? "" : String(new Date(at).getDate());
+    });
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect(stamp).toBeVisible();
+  const first = (await stamp.textContent())?.split(" ")[1];
+  expect(first).toBe(await expected());
+  // Undone and answered again, later: the date is read again, not kept.
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Undo" }).click();
+  await expect(card(page)).toBeVisible();
+  await reveal(page);
+  await page.keyboard.press("1");
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect(stamp).toBeVisible();
+  const again = await expected();
+  expect(again).not.toBe(first);
+  await expect.poll(async () => (await stamp.textContent())?.split(" ")[1]).toBe(again);
+});
+
+test("a_later_save_puts_the_closing_question_away", async ({ page }) => {
+  await review(page);
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  await page.keyboard.press("Escape");
+  const ask = layer(page).locator("[data-unsaved]");
+  await expect(ask).toBeVisible();
+  // Not closed after all: answering on saves everything once writes work again.
+  await fake(page).failWrites(false);
+  await goodByMouse(page);
+  await expect(layer(page).locator("[data-saving-failed]")).toHaveCount(0);
+  await expect(ask).toHaveCount(0);
+  // A later failure only says so: nobody asked to close this time.
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  await expect(layer(page).locator("[data-saving-failed]")).toBeVisible();
+  await expect(ask).toHaveCount(0);
+});
+
+test("try_again_that_fails_keeps_focus_on_it", async ({ page }) => {
+  await review(page);
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  await page.keyboard.press("Escape");
+  const again = layer(page).locator("[data-unsaved]").getByRole("button", { name: "Try again" });
+  await expect(again).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(again).toBeVisible();
+  await expect(again).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(again).toBeFocused();
+  expect(await fake(page).answers()).toBe(0);
+});
+
+test("try_again_after_a_failed_read_keeps_focus_in_review", async ({ page }) => {
+  await chooseInYou(page, "Review due", "All");
+  await review(page, "/?library=stacks", "Forty due");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failReads(fail: boolean): void } }).kataFake.failReads(true);
+  });
+  for (let i = 0; i < 25 && (await card(page).count()) > 0; i += 1) {
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  const retry = layer(page).locator("[data-read-failed]").getByRole("button", { name: "Try again" });
+  await retry.focus();
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { failReads(fail: boolean): void } }).kataFake.failReads(false);
+  });
+  await page.keyboard.press("Enter");
+  await expect(card(page)).toBeVisible();
+  await expect(layer(page).locator("[data-show]")).toBeFocused();
+});
+
+test("the_saving_notes_are_said_where_they_will_be_heard", async ({ page }) => {
+  const first = await review(page);
+  // The live region is there before anything is said in it.
+  const status = layer(page).locator("[data-review-status]");
+  await expect(status).toHaveAttribute("role", "status");
+  await expect(status).toHaveText("");
+  await fake(page).slowWrites(600_000);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await page.keyboard.press("Escape");
+  await expect(status.locator("[data-closing]")).toContainText("Saving your last answer, then closing.");
+});
+
+test("a_drag_held_when_closing_waits_never_grades", async ({ page }) => {
+  const first = await review(page);
+  await fake(page).slowWrites(1_500);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await reveal(page);
+  await still(page);
+  // Held past the line, then Escape, then let go there.
+  await card(page).evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const at = (x: number) => ({ pointerId: 1, pointerType: "mouse", buttons: 1, clientX: x, clientY: box.top + 40, bubbles: true });
+    el.dispatchEvent(new PointerEvent("pointerdown", at(box.left + box.width / 2)));
+    window.dispatchEvent(new PointerEvent("pointermove", at(box.right + 300)));
+  });
+  await page.keyboard.press("Escape");
+  await expect(layer(page).locator("[data-closing]")).toBeVisible();
+  await page.evaluate(() => {
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "mouse", clientX: 2_000, clientY: 200, bubbles: true }));
+  });
+  await expect(layer(page)).toHaveCount(0);
+  expect(await fake(page).answers()).toBe(1);
+});
+
+/** Send pointer `steps` to the card, each `at` a share of its width from its left edge. */
+async function press(page: Page, steps: { type: string; id: number; kind: string; at: number; buttons: number }[]): Promise<void> {
+  await card(page).evaluate((el, all) => {
+    const box = el.getBoundingClientRect();
+    for (const s of all) {
+      const init = { pointerId: s.id, pointerType: s.kind, buttons: s.buttons, clientX: box.left + box.width * s.at, clientY: box.top + 40, bubbles: true };
+      const target = s.type === "pointerdown" ? el : window;
+      target.dispatchEvent(new PointerEvent(s.type, init));
+    }
+  }, steps);
+}
+
+test("a_press_after_a_release_went_unseen_starts_afresh", async ({ page }) => {
+  await review(page);
+  await reveal(page);
+  await still(page);
+  const before = await left(page);
+  const now = await shown(page);
+  // Pressed at the left and moved; the release is never seen. Then a tap at the right.
+  await press(page, [
+    { type: "pointerdown", id: 1, kind: "mouse", at: 0.1, buttons: 1 },
+    { type: "pointermove", id: 1, kind: "mouse", at: 0.3, buttons: 1 },
+    { type: "pointerdown", id: 1, kind: "mouse", at: 0.9, buttons: 1 },
+    { type: "pointermove", id: 1, kind: "mouse", at: 0.9, buttons: 1 },
+    { type: "pointerup", id: 1, kind: "mouse", at: 0.9, buttons: 0 },
+  ]);
+  expect(await left(page)).toBe(before);
+  expect(await shown(page)).toBe(now);
+  await expect(card(page)).not.toHaveClass(/lifted/);
+});
+
+test("a_pen_lifted_unseen_lets_go_of_the_card", async ({ page }) => {
+  await review(page);
+  await reveal(page);
+  await still(page);
+  const before = await left(page);
+  await press(page, [
+    { type: "pointerdown", id: 7, kind: "pen", at: 0.5, buttons: 1 },
+    { type: "pointermove", id: 7, kind: "pen", at: 1.6, buttons: 1 },
+    // Hovering, its tip up: the release went unseen.
+    { type: "pointermove", id: 7, kind: "pen", at: 1.6, buttons: 0 },
+  ]);
+  await expect(card(page)).not.toHaveClass(/lifted/);
+  await expect(card(page)).not.toHaveAttribute("data-side", /./);
+  expect(await left(page)).toBe(before);
+});
+
+test("a_cancelled_drag_never_grades", async ({ page }) => {
+  await review(page);
+  await reveal(page);
+  await still(page);
+  const before = await left(page);
+  const now = await shown(page);
+  await press(page, [
+    { type: "pointerdown", id: 3, kind: "touch", at: 0.5, buttons: 1 },
+    { type: "pointermove", id: 3, kind: "touch", at: 1.6, buttons: 1 },
+    { type: "pointercancel", id: 3, kind: "touch", at: 1.6, buttons: 0 },
+  ]);
+  expect(await left(page)).toBe(before);
+  expect(await shown(page)).toBe(now);
+  await expect(card(page)).not.toHaveClass(/lifted/);
+});
+
+test("the_typed_toggles_wait_while_closing_waits", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const made = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const deck = await made.createDeck("Words", null);
+    made.addCard(deck, "basic", "One", "uno");
+    made.addCard(deck, "basic", "Two", "dos");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Words$/ }) }).click();
+  await top(page).locator("[data-mode=typed]").click();
+  const answer = layer(page).getByRole("textbox", { name: "Your answer" });
+  await expect(answer).toBeVisible();
+  await fake(page).slowWrites(600_000);
+  await answer.fill("x");
+  await answer.press("Enter");
+  const giveUp = layer(page).locator("[data-giveup]");
+  const go = layer(page).locator("[data-continue]");
+  await expect(giveUp.or(go)).toBeVisible();
+  if ((await giveUp.count()) > 0) {
+    await giveUp.click();
+  }
+  await go.click();
+  await page.keyboard.press("Escape");
+  await expect(layer(page).locator("[data-closing]")).toBeVisible();
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Accents count" })).toBeDisabled();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Retry a wrong typed answer" })).toBeDisabled();
+});
