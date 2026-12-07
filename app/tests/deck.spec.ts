@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A deck's page over made-up libraries: its figures, study modes, cards
+// and progress; its settings; a card on its own; and a long list scrolled.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const BREAKPOINT = 760;
+
+function wide(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
+}
+
+function top(page: Page): Locator {
+  return page.locator("[data-page][data-top]");
+}
+
+function exactly(name: string): RegExp {
+  return new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+}
+
+function homeDeck(page: Page, name: string): Locator {
+  return page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly(name) }) });
+}
+
+/**
+ * Wait until no page is sliding. A person taps what they see; a test aims
+ * where an element was, and under load a sliding page has moved on by the
+ * time the click lands.
+ */
+async function still(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.getAnimations().filter((a) => {
+            const target = a.effect instanceof KeyframeEffect ? a.effect.target : null;
+            return a.playState === "running" && target instanceof Element && target.matches("[data-page]");
+          }).length,
+      ),
+    )
+    .toBe(0);
+}
+
+async function openDeck(page: Page, url: string, name: string): Promise<Locator> {
+  await page.goto(url);
+  await homeDeck(page, name).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(name);
+  await still(page);
+  return top(page);
+}
+
+async function openSettings(page: Page): Promise<void> {
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+  await still(page);
+}
+
+const MODES = [
+  ["Review due", "Review"],
+  ["Typed answer", "Typed answer"],
+  ["Multiple choice", "Multiple choice"],
+  ["Match", "Match"],
+  ["Cram", "Cram"],
+] as const;
+
+test("the_deck_shows_its_modes_cards_and_progress", async ({ page }) => {
+  await page.goto("/");
+  const item = homeDeck(page, "Anatomy");
+  const due = Number(await item.getAttribute("data-due"));
+  const mastered = Number(await item.getAttribute("data-mastered"));
+  const deck = await openDeck(page, "/", "Anatomy");
+  await expect(deck.locator("[data-deck-collection]")).toHaveText("Medicine");
+  await expect(deck.locator("[data-figure=due]")).toContainText(String(due));
+  await expect(deck.locator("[data-figure=mastered]")).toContainText(String(mastered));
+  const cards = Number((await deck.locator("[data-figure=cards] b").textContent())?.replace(/,/g, ""));
+  expect(cards).toBeGreaterThan(0);
+
+  const study = deck.locator("[data-study]");
+  await expect(study.locator("[data-mode] b")).toHaveText(MODES.map(([label]) => label));
+  // The time is for the deck's prompts: a reversed card is asked both ways.
+  const prompts = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ name: string; due: number }[]> } }).kataFake;
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return (await fake.decks(start.getTime())).find((d) => d.name === "Anatomy")?.due ?? -1;
+  });
+  expect(prompts).toBeGreaterThan(due);
+  await expect(study.locator("[data-mode=review]")).toContainText(`${String(due)} cards, about ${String(Math.max(1, Math.round(prompts / 3)))} min`);
+
+  const rows = deck.locator("[data-card-list] [data-card]");
+  await expect(rows.first()).toBeVisible();
+  await expect(rows.first()).not.toHaveText("");
+
+  const progress = deck.locator("[data-progress]");
+  await expect(progress).toBeVisible();
+  const counts = await progress.locator("[data-count]").evaluateAll((els) => els.map((el) => Number(el.getAttribute("data-count"))));
+  expect(counts.reduce((a, b) => a + b, 0)).toBe(cards);
+  expect(counts[0]).toBe(mastered);
+  const bar = await progress.locator("[data-bar] [data-part]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+  expect(bar).toHaveLength(3);
+  expect(bar[0] ?? 0).toBeGreaterThan(0);
+
+  await expect(deck.getByRole("button", { name: "Deck settings" })).toBeVisible();
+  if (wide(page)) {
+    // Two columns: progress beside the study modes.
+    const left = await study.boundingBox();
+    const right = await progress.boundingBox();
+    expect((right?.x ?? 0) > (left?.x ?? 0) + (left?.width ?? 0) - 1).toBe(true);
+  }
+});
+
+test("review_due_with_nothing_due_shrugs", async ({ page }) => {
+  const deck = await openDeck(page, "/?library=resting", "Spanish verbs");
+  const review = deck.locator("[data-mode=review]");
+  await expect(review).toContainText("Nothing due. Your deck is resting.");
+  await review.click();
+  expect(await review.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0);
+  await expect(page.locator("[data-review]")).toHaveCount(0);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.reload();
+  await homeDeck(page, "Spanish verbs").click();
+  const still = top(page).locator("[data-mode=review]");
+  await still.click();
+  expect(await still.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await expect(page.locator("[data-review]")).toHaveCount(0);
+});
+
+test("each_mode_opens_review_named", async ({ page }) => {
+  const deck = await openDeck(page, "/", "Anatomy");
+  for (const [label, title] of MODES) {
+    await deck.locator("[data-mode]").filter({ has: page.locator("b", { hasText: exactly(label) }) }).click();
+    const layer = page.locator("[data-review]");
+    await expect(layer.getByRole("heading", { level: 1 })).toHaveText(title);
+    await expect(layer).toContainText("Anatomy");
+    await layer.locator("[data-review-close]").click();
+    await expect(layer).toHaveCount(0);
+  }
+});
+
+test("rename_and_move_show_everywhere", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await top(page).getByRole("button", { name: "Rename" }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename deck" });
+  await expect(dialog.getByLabel("Name")).toHaveValue("Anatomy");
+  await dialog.getByLabel("Name").fill("Gross anatomy");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(top(page).locator("[data-settings-name]")).toHaveText("Gross anatomy");
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
+
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Gross anatomy");
+  await expect(top(page).locator("[data-deck-collection]")).toHaveText("Programming");
+  if (wide(page)) {
+    const sidebar = page.locator("[data-sidebar]");
+    await expect(sidebar.getByRole("button", { name: /Gross anatomy/ })).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: /^Anatomy/ })).toHaveCount(0);
+  }
+  // The deck slides back in under the settings; Back is still moving until then.
+  await expect(page.locator("[data-leaving]")).toHaveCount(0);
+  await top(page).getByRole("button", { name: "Back" }).click();
+  const programming = page.locator("[data-page=home] [data-collection-section]").filter({ has: page.locator("h2", { hasText: "Programming" }) });
+  await expect(programming.locator("[data-name]", { hasText: "Gross anatomy" })).toBeVisible();
+});
+
+test("a_bad_rename_is_refused_and_escape_stays_on_the_page", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await top(page).getByRole("button", { name: "Rename" }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename deck" });
+  await dialog.getByLabel("Name").fill("a\tb");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Names can't hold tabs, line breaks or hidden marks.");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+});
+
+test("a_deck_deleted_elsewhere_says_so", async ({ page }) => {
+  const deck = await openDeck(page, "/", "Anatomy");
+  const id = await page.evaluate(() => (window as unknown as { kataFake: { deckNamed(n: string): string } }).kataFake.deckNamed("Anatomy"));
+  await page.evaluate((deckId) => {
+    (window as unknown as { kataFake: { deleteDeck(id: string): void } }).kataFake.deleteDeck(deckId);
+    window.dispatchEvent(new Event("focus"));
+  }, id);
+  await expect(deck.getByRole("heading", { level: 1 })).toHaveText("Deck not found");
+  await expect(deck).toContainText("It may have been deleted on another device.");
+  await expect(deck.locator("[data-card-list]")).toHaveCount(0);
+});
+
+test("a_card_opens_read_only", async ({ page }) => {
+  const deck = await openDeck(page, "/", "Anatomy");
+  const row = deck.locator("[data-card-list] [data-card]").first();
+  const front = (await row.locator("[data-front]").textContent()) ?? "";
+  await row.click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  const card = top(page);
+  await expect(card.locator("[data-side=front] .card-html")).toContainText(front);
+  await expect(card.locator("[data-side=back] .card-html")).not.toBeEmpty();
+  await expect(card.locator("[data-card-deck]")).toHaveText("Anatomy");
+  await expect(card.locator("[data-card-state]")).not.toBeEmpty();
+  await expect(card.locator("input, textarea, [contenteditable=true]")).toHaveCount(0);
+  await card.getByRole("button", { name: "Back" }).click();
+  await expect(row).toBeFocused();
+});
+
+test("scrolling_35000_cards_shows_no_empty_rows", async ({ page }) => {
+  const deck = await openDeck(page, "/?library=huge", "Everything");
+  const list = deck.locator("[data-card-list]");
+  await expect(list.locator("[data-card]").first()).toBeVisible();
+  const empty = () =>
+    page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          // Two frames: one to draw what scrolling asked for, one to be sure it's drawn.
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const scroller = document.querySelector("[data-page][data-top]");
+              const view = scroller?.getBoundingClientRect();
+              const rows = [...document.querySelectorAll("[data-card-list] [data-row]")].filter((el) => {
+                const r = el.getBoundingClientRect();
+                return view && r.bottom > view.top && r.top < view.bottom;
+              });
+              resolve(rows.filter((el) => (el.textContent ?? "").trim() === "").length + (rows.length === 0 ? 1 : 0));
+            }),
+          );
+        }),
+    );
+  for (const where of ["end", "start", "middle", "end"] as const) {
+    await deck.evaluate((el, w) => {
+      // "start" is the list's own top, which sits below the study modes on a phone.
+      const list = el.querySelector("[data-card-list]");
+      const listTop = (list?.getBoundingClientRect().top ?? 0) - el.getBoundingClientRect().top + el.scrollTop;
+      el.scrollTop = w === "end" ? el.scrollHeight : w === "start" ? listTop : el.scrollHeight / 2;
+    }, where);
+    await expect.poll(empty, { timeout: 2_000, message: where }).toBe(0);
+  }
+  const last = list.locator("[data-row]").last();
+  await expect(last).not.toHaveText("");
+  expect(await list.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(35_000 * 30);
+});
+
+test("a_failed_move_keeps_the_collection", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { moveDeck(): Promise<void> } }).kataFake;
+    fake.moveDeck = () => Promise.reject(new Error("disk full"));
+  });
+  // A click, not check(): check() waits for the tick to stay, and here it must not.
+  await top(page).getByRole("radio", { name: "Programming" }).click();
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't move the deck. Try again.");
+  await expect(top(page).getByRole("radio", { name: "Medicine" })).toBeChecked();
+  await expect(top(page).getByRole("radio", { name: "Programming" })).not.toBeChecked();
+});
+
+test("a_late_answer_never_replaces_a_newer_card", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await top(page).locator("[data-card-list] [data-card]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  const card = top(page);
+  await expect(card.locator("[data-card-state]")).not.toBeEmpty();
+  // The first read after this answers late with an old state; the second at once.
+  await page.evaluate(() => {
+    type View = { state: string };
+    const fake = (window as unknown as { kataFake: { card(id: string): Promise<View | null> } }).kataFake;
+    const real = fake.card.bind(fake);
+    let calls = 0;
+    fake.card = async (id) => {
+      calls += 1;
+      const view = await real(id);
+      if (calls === 1 && view) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return { ...view, state: "learning" };
+      }
+      return view ? { ...view, state: "mastered" } : view;
+    };
+    window.dispatchEvent(new Event("focus"));
+    setTimeout(() => window.dispatchEvent(new Event("focus")), 50);
+  });
+  await expect(card.locator("[data-card-state]")).toHaveText("Mastered");
+  await page.waitForTimeout(600);
+  await expect(card.locator("[data-card-state]")).toHaveText("Mastered");
+});
+
+test("cards_that_cannot_be_read_say_so_and_can_be_tried_again", async ({ page }) => {
+  await page.goto("/");
+  // The made-up core is on the window once Home has drawn.
+  await expect(homeDeck(page, "Anatomy")).toBeVisible();
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const w = window as unknown as { kataFake: { browse: Read; browseAt: Read }; kataMend: () => void };
+    const fake = w.kataFake;
+    const [browse, browseAt] = [fake.browse.bind(fake), fake.browseAt.bind(fake)];
+    fake.browse = () => Promise.reject(new Error("unreadable"));
+    fake.browseAt = fake.browse;
+    w.kataMend = () => {
+      fake.browse = browse;
+      fake.browseAt = browseAt;
+    };
+  });
+  await homeDeck(page, "Anatomy").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't read these cards.");
+  await page.evaluate(() => {
+    (window as unknown as { kataMend: () => void }).kataMend();
+  });
+  await top(page).getByRole("button", { name: "Try again" }).click();
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+  await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
+});
+
+test("cards_are_read_again_even_when_the_library_cannot_be", async ({ page }) => {
+  await page.goto("/");
+  await expect(homeDeck(page, "Anatomy")).toBeVisible();
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const w = window as unknown as { kataFake: { browse: Read; browseAt: Read; decks: Read }; kataMend: () => void };
+    const fake = w.kataFake;
+    const [browse, browseAt] = [fake.browse.bind(fake), fake.browseAt.bind(fake)];
+    fake.browse = () => Promise.reject(new Error("unreadable"));
+    fake.browseAt = fake.browse;
+    // The cards come back; the library's own read still fails.
+    w.kataMend = () => {
+      fake.browse = browse;
+      fake.browseAt = browseAt;
+      fake.decks = () => Promise.reject(new Error("unreadable"));
+    };
+  });
+  await homeDeck(page, "Anatomy").click();
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't read these cards.");
+  await page.evaluate(() => {
+    (window as unknown as { kataMend: () => void }).kataMend();
+  });
+  await top(page).getByRole("button", { name: "Try again" }).click();
+  await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+  await expect(page.locator("[data-library-unread]").getByRole("alert")).toHaveText("Kata couldn't read your library.");
+});
+
+test("quick_moves_land_in_the_order_chosen", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  // The first move takes a while to save; the second is quick.
+  await page.evaluate(() => {
+    type Move = (id: string, collection: string | null) => Promise<void>;
+    const fake = (window as unknown as { kataFake: { moveDeck: Move } }).kataFake;
+    const real = fake.moveDeck.bind(fake);
+    let calls = 0;
+    fake.moveDeck = async (id, collection) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      return real(id, collection);
+    };
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).click();
+  await top(page).getByRole("radio", { name: "No collection" }).click();
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(top(page).getByRole("radio", { name: "No collection" })).toBeChecked();
+  await page.waitForTimeout(200);
+  await expect(top(page).getByRole("radio", { name: "No collection" })).toBeChecked();
+});
+
+test("a_move_saved_but_not_yet_shown_is_not_called_a_failure", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const fake = (window as unknown as { kataFake: { decks: Read } }).kataFake;
+    fake.decks = () => Promise.reject(new Error("unreadable"));
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).click();
+  await page.waitForTimeout(300);
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+  await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
+});

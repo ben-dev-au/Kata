@@ -4,11 +4,13 @@
 //!
 //! Run with `cargo run --release -p kata-core --example bench`.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kata_core::clock::ManualClock;
+use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
@@ -109,6 +111,26 @@ fn build(path: &Path, clock: &ManualClock, gate: &mut Gate) -> Vec<DeckId> {
     decks
 }
 
+/// One card with 4,000 clozes, its most a 256 KB field allows in practice:
+/// adding it and changing it stay in step with its size, not its square.
+fn many_clozes(clock: &ManualClock, gate: &mut Gate) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(&dir.path().join("clozes.kata"), Box::new(clock.clone())).unwrap();
+    let deck = lib.create_deck("Clozes", None).unwrap();
+    let front: String = (1..=4_000).fold(String::new(), |mut s, i| {
+        let _ = write!(s, "{{{{c{i}::w}}}} ");
+        s
+    });
+    let card =
+        NewCard { kind: CardKind::Cloze, front, back: String::new(), extra: String::new(), tags: vec![] };
+    let start = Instant::now();
+    let id = lib.add_cards(deck, vec![card]).unwrap()[0];
+    gate.check("a card with 4,000 clozes: adding", start.elapsed(), 100.0);
+    let start = Instant::now();
+    lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
+    gate.check("a card with 4,000 clozes: suspending", start.elapsed(), 100.0);
+}
+
 fn main() -> ExitCode {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bench.kata");
@@ -146,9 +168,13 @@ fn main() -> ExitCode {
         slowest.as_secs_f64() * 1e3
     );
 
-    let due: u32 = lib.decks().unwrap().iter().map(|d| d.due).sum();
+    // A heavy day: the last week's round of reviews all fell in it.
+    let day_start = T0 + 49 * DAY_MS;
+    let today: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.reviewed_today).sum();
+    println!("{:<34} {today} reviews today", "");
+    let due: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "state");
-    gate.check("decks()", median(|| assert_eq!(lib.decks().unwrap().len(), DECKS)), 5.0);
+    gate.check("decks()", median(|| assert_eq!(lib.decks(day_start).unwrap().len(), DECKS)), 5.0);
     gate.check("next_prompt(All)", median(|| assert!(lib.next_prompt(Scope::All).unwrap().is_some())), 1.0);
     gate.check(
         "next_prompt(Deck)",
@@ -176,6 +202,8 @@ fn main() -> ExitCode {
         }),
         5.0,
     );
+
+    many_clozes(&clock, &mut gate);
 
     if gate.missed {
         println!("A budget was missed.");

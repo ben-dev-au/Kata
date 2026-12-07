@@ -1,0 +1,14 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 511f22c7c5a475b14111f9c4f76d0053a7ddb0d6d20b08a1ede80dc6192e9d2e # shrinks to fields = [["", "", ""]], query = ""
+cc b814d245c7d26cb900f056a7722144eb37fe491fafe30b483fb9c0d0b118cdba # shrinks to fields = [["", "", ""]], query = "-1a"
+cc 61f716944299d044fc105928242c03c02a36589374c6b340aab7d6cc42b29a4b # shrinks to fields = [["", "", ""]], query = "\"^'"
+cc 7e241cab31f1fc9b2b81111092bb61b37320e7e97441892b31e68282ec6729a5 # shrinks to fields = [["", "^", ""]], query = "^"
+cc 7f4f26c33738b2f2043b2e3e634757408b08508a515e783cf057c66a5d45e47c # shrinks to fields = [["", "", "1B"]], query = "B "
+cc b33bbef19a311fb189f0caf3e1bc0db6c599bffb6457207fed281dd4422116e7 # shrinks to fields = [["", "", "%\\"]], query = "%"
+cc 394578e2cbcaaf0f43b9d2f1d45b781216e6042c17c0c2315ea38b3bb39189c2 # shrinks to fields = [["", "A.:1", ""]], query = "a.:"
+cc 27a86151d4f66c38db7fa0855f5d460dc5a2bb4ca6480a8ea49b2f3929d8813e # shrinks to fields = [["", "\\a", ""]], query = "a"

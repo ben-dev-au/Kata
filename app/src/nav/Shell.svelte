@@ -5,8 +5,10 @@
   import { Motion, settleAll } from "../motion/motion.svelte";
   import { driftBeneath, returnFromBeneath, rise, slideIn, slideOut } from "../motion/page";
   import ReviewStub from "../pages/ReviewStub.svelte";
+  import { BrowseFilter } from "./browse-filter.svelte";
   import { provideApp } from "./context";
   import type { Library } from "./library.svelte";
+  import LibraryUnread from "./LibraryUnread.svelte";
   import { OPENED_PAGES, PLACE_PAGES, isOpened } from "./pages";
   import { ReviewLayer } from "./review.svelte";
   import { PLACES, Router } from "./router.svelte";
@@ -20,9 +22,10 @@
   const router = new Router();
   const motion = new Motion();
   const review = new ReviewLayer();
+  const browse = new BrowseFilter();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library, motion, review });
+  provideApp({ router, library, motion, review, browse });
 
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);
@@ -115,8 +118,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (review.isOpen) {
-      // Review takes its own keys.
+    if (review.isOpen || document.querySelector("dialog[open]")) {
+      // Review and dialogs take their own keys.
       return;
     }
     const command = event.metaKey || event.ctrlKey;
@@ -127,6 +130,11 @@
     if (place) {
       event.preventDefault();
       router.go(place);
+    } else if (command && !event.altKey && !event.shiftKey && event.code === "KeyK") {
+      // Search, from anywhere.
+      event.preventDefault();
+      browse.askFocus();
+      router.go("browse");
     } else if ((event.key === "Escape" && !command && !typing(event.target)) || (command && event.key === "[")) {
       if (router.back()) {
         event.preventDefault();
@@ -140,7 +148,7 @@
 <span class="rem" aria-hidden="true" bind:clientWidth={remPx}></span>
 <div class="app" class:wide={wide} data-shell inert={review.isOpen}>
   {#if wide}<Sidebar />{/if}
-  <main class="pages" data-pages bind:this={pages}>
+  <main class="pages" class:unread={library.unread} data-pages bind:this={pages}>
     {#each router.rendered as entry (entry.key)}
       {@const top = entry === router.current}
       {@const page = entry.page}
@@ -161,6 +169,7 @@
         {/if}
       </section>
     {/each}
+    {#if library.unread}<LibraryUnread {library} {wide} />{/if}
   </main>
   {#if !wide}<Tabs />{/if}
 </div>
@@ -212,5 +221,14 @@
 
   .wide .page {
     padding: 2.125rem 2.75rem 2.75rem;
+  }
+
+  /* Room at each page's end for the line saying the library couldn't be read. */
+  .unread .page {
+    padding-bottom: 6.5rem;
+  }
+
+  .wide .unread .page {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 6.5rem);
   }
 </style>

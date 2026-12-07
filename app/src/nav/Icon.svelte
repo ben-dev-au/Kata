@@ -16,6 +16,8 @@
     settings: { paths: ["M3.5 6.5h13M3.5 13.5h13"], circles: [[7.5, 6.5, 2], [12.5, 13.5, 2]], filled: true },
     back: { paths: ["M12 4.5 6.5 10l5.5 5.5"] },
     chevron: { paths: ["M8 5l5 5-5 5"] },
+    plus: { paths: ["M10 4.5v11M4.5 10h11"] },
+    close: { paths: ["M5.5 5.5l9 9M14.5 5.5l-9 9"] },
   } satisfies Record<string, Shape>;
 
   export type IconName = keyof typeof ICONS;

@@ -88,7 +88,7 @@ fn build(lib: &mut Library, clock: &ManualClock) -> Vec<CardId> {
         lib.add_cards(deck, (0..per_deck).map(|i| card(d * per_deck + i)).collect()).unwrap();
     }
     let cards: Vec<CardId> = lib
-        .decks()
+        .decks(0)
         .unwrap()
         .iter()
         .flat_map(|deck| lib.cards_page(deck.id, None, u32::MAX).unwrap())

@@ -6,7 +6,7 @@ use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, DeckField, Op};
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::{CardKind, NewCard};
-use kata_core::store::{DeckSummary, Library};
+use kata_core::store::{DeckSummary, Library, SCHEMA_VERSION};
 use kata_core::version_vector::VersionVector;
 
 const T0: i64 = 1_764_800_000_000;
@@ -32,7 +32,7 @@ fn event_count(lib: &Library) -> usize {
 
 /// The live deck with this id, from `decks()`.
 fn deck_summary(lib: &Library, id: DeckId) -> Option<DeckSummary> {
-    lib.decks().unwrap().into_iter().find(|d| d.id == id)
+    lib.decks(0).unwrap().into_iter().find(|d| d.id == id)
 }
 
 #[test]
@@ -170,11 +170,14 @@ fn newer_schema_is_refused() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
-        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
     }
     let before = std::fs::read(&path).unwrap();
     let result = Library::open(&path, Box::new(ManualClock::new(T0)));
-    assert!(matches!(result, Err(CoreError::NewerSchema { found: 4, supported: 3 })));
+    assert!(matches!(
+        result,
+        Err(CoreError::NewerSchema { found, supported }) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+    ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -260,7 +263,7 @@ fn two_handles_on_one_file_can_both_write() {
     app.create_deck("A", None).unwrap();
     tool.create_deck("B", None).unwrap();
     app.create_deck("C", None).unwrap();
-    let names: Vec<String> = app.decks().unwrap().into_iter().map(|d| d.name).collect();
+    let names: Vec<String> = app.decks(0).unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(names, ["A", "B", "C"]);
     let events = app.events_since(&VersionVector::default()).unwrap();
     assert_eq!(events.len(), 3);

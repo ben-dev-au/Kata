@@ -25,7 +25,7 @@ fn front(card: CardId) -> PromptRef {
 }
 
 fn summary(lib: &Library, name: &str) -> DeckSummary {
-    lib.decks().unwrap().into_iter().find(|d| d.name == name).unwrap()
+    lib.decks(0).unwrap().into_iter().find(|d| d.name == name).unwrap()
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn decks_and_collections_list_live_ones_by_name() {
     let gone = lib.create_deck("gone", None).unwrap();
     lib.delete(EntityRef::Deck(gone)).unwrap();
     lib.delete(EntityRef::Collection(art)).unwrap();
-    let names: Vec<_> = lib.decks().unwrap().into_iter().map(|d| (d.name, d.collection)).collect();
+    let names: Vec<_> = lib.decks(0).unwrap().into_iter().map(|d| (d.name, d.collection)).collect();
     assert_eq!(names, [("a".to_string(), None), ("b".to_string(), Some(uni))]);
     let cols: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
     assert_eq!(cols, ["Uni"]);

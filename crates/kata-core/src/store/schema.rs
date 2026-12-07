@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -147,6 +147,76 @@ fn use_wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
+/// on the card with counts of its prompts (asked, reviewed, strong) that
+/// triggers step up or down for each prompt row that changes, so a card
+/// with thousands of clozes costs no more per prompt than one with two (a
+/// card's row is always written before its prompts, so it starts at zero),
+/// and counting a deck's cards by progress reads an index rather than every
+/// prompt; and
+/// reviews indexed by time, for the day's count; and an index of live cards'
+/// text, built of three-character pieces so any part of a word (or of code)
+/// is found, kept by triggers on `cards`. It holds `cards` rowids, which
+/// `VACUUM` keeps for a table like this. The text index is rewritten only
+/// when a card's text or liveness really changes: a review or a suspend
+/// writes `live` back unchanged, and must not re-index the whole card. All
+/// are projection only, rebuilt with it.
+fn v4() -> String {
+    let [asked, reviewed, strong] = super::state::counts_of("p");
+    let [new_asked, new_reviewed, new_strong] = super::state::counts_of("NEW");
+    let [old_asked, old_reviewed, old_strong] = super::state::counts_of("OLD");
+    let progress = super::state::PROGRESS;
+    let add = format!(
+        "UPDATE cards SET asked = asked + {new_asked}, reviewed = reviewed + {new_reviewed},
+           strong = strong + {new_strong} WHERE id = NEW.card;
+         UPDATE cards SET progress = ({progress}) WHERE id = NEW.card AND progress IS NOT ({progress});"
+    );
+    let take = format!(
+        "UPDATE cards SET asked = asked - {old_asked}, reviewed = reviewed - {old_reviewed},
+           strong = strong - {old_strong} WHERE id = OLD.card;
+         UPDATE cards SET progress = ({progress}) WHERE id = OLD.card AND progress IS NOT ({progress});"
+    );
+    format!(
+        "ALTER TABLE cards ADD COLUMN asked INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN strong INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN progress TEXT NOT NULL DEFAULT 'new';
+         UPDATE cards SET
+           asked = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {asked}),
+           reviewed = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {reviewed}),
+           strong = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {strong});
+         UPDATE cards SET progress = ({progress});
+         CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1;
+         CREATE INDEX cards_by_state ON cards (progress, deck, id) WHERE live = 1;
+         CREATE INDEX reviews_by_time ON reviews (at);
+         CREATE TRIGGER progress_on_prompt_insert AFTER INSERT ON prompts BEGIN {add} END;
+         CREATE TRIGGER progress_on_prompt_update
+           AFTER UPDATE OF card, active, last_review, stability ON prompts BEGIN {take} {add} END;
+         CREATE TRIGGER progress_on_prompt_delete AFTER DELETE ON prompts BEGIN {take} END;
+         CREATE VIRTUAL TABLE card_text USING fts5(
+           front, back, extra, content = 'cards', content_rowid = 'rowid',
+           tokenize = 'trigram case_sensitive 0 remove_diacritics 1'
+         );
+         INSERT INTO card_text (rowid, front, back, extra)
+           SELECT rowid, front, back, extra FROM cards WHERE live = 1;
+         CREATE TRIGGER card_text_on_insert AFTER INSERT ON cards WHEN NEW.live = 1 BEGIN
+           INSERT INTO card_text (rowid, front, back, extra) VALUES (NEW.rowid, NEW.front, NEW.back, NEW.extra);
+         END;
+         CREATE TRIGGER card_text_on_update AFTER UPDATE OF front, back, extra, live ON cards
+           WHEN OLD.live IS NOT NEW.live OR OLD.front IS NOT NEW.front
+             OR OLD.back IS NOT NEW.back OR OLD.extra IS NOT NEW.extra BEGIN
+           INSERT INTO card_text (card_text, rowid, front, back, extra)
+             SELECT 'delete', OLD.rowid, OLD.front, OLD.back, OLD.extra WHERE OLD.live = 1;
+           INSERT INTO card_text (rowid, front, back, extra)
+             SELECT NEW.rowid, NEW.front, NEW.back, NEW.extra WHERE NEW.live = 1;
+         END;
+         CREATE TRIGGER card_text_on_delete AFTER DELETE ON cards WHEN OLD.live = 1 BEGIN
+           INSERT INTO card_text (card_text, rowid, front, back, extra)
+             VALUES ('delete', OLD.rowid, OLD.front, OLD.back, OLD.extra);
+         END;",
+    )
+}
+
 /// Checks the schema version and creates the schema in a new database.
 /// A database from a newer Kata is refused before anything is written.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
@@ -168,7 +238,8 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 
 /// Bring the file up a version at a time. A version 1 file gains the
 /// rendered table empty; its cards render on read until re-rendered. A
-/// version 2 file gains the sync counts table empty. Take
+/// version 2 file gains the sync counts table empty. A version 3 file
+/// gains each card's progress, worked out from its prompts. Take
 /// the write lock first and read the version again: another program opening
 /// the file at the same moment may have upgraded it, perhaps further than
 /// this build knows.
@@ -194,6 +265,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 3 {
         tx.execute_batch(V3)?;
+    }
+    if found < 4 {
+        tx.execute_batch(&v4())?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

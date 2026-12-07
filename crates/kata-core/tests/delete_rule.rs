@@ -30,7 +30,7 @@ fn basic(front: &str) -> NewCard {
 
 /// The live deck with this id, from `decks()`.
 fn deck_summary(lib: &Library, id: DeckId) -> Option<DeckSummary> {
-    lib.decks().unwrap().into_iter().find(|d| d.id == id)
+    lib.decks(0).unwrap().into_iter().find(|d| d.id == id)
 }
 
 #[test]

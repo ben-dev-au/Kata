@@ -4,6 +4,8 @@
 //! Local commands and remote events take this same path. Every rule here is
 //! independent of the order events arrive in, which is what makes devices converge.
 
+use std::collections::HashSet;
+
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -202,13 +204,25 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
         Some((Some(kind), front)) => prompt_keys(kind_from_text(&kind)?, &front),
         _ => Vec::new(),
     };
-    conn.prepare_cached("UPDATE prompts SET active = 0 WHERE card = ?1")?.execute(params![card])?;
+    // Touch only the prompts that change, so an edit that leaves the
+    // prompts alone (a suspend, a new back) writes none of them.
+    let mut asked: HashSet<String> = conn
+        .prepare_cached("SELECT key FROM prompts WHERE card = ?1 AND active = 1")?
+        .query_map(params![card], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut activate = conn.prepare_cached(
         "INSERT INTO prompts (card, key, ord, active) VALUES (?1, ?2, ?3, 1)
          ON CONFLICT (card, key) DO UPDATE SET active = 1",
     )?;
     for key in keys {
-        activate.execute(params![card, key.to_string(), prompt_ord(key)])?;
+        let text = key.to_string();
+        if !asked.remove(&text) {
+            activate.execute(params![card, text, prompt_ord(key)])?;
+        }
+    }
+    let mut retire = conn.prepare_cached("UPDATE prompts SET active = 0 WHERE card = ?1 AND key = ?2")?;
+    for key in asked {
+        retire.execute(params![card, key])?;
     }
     conn.prepare_cached("DELETE FROM prompts WHERE card = ?1 AND active = 0 AND reps = 0")?
         .execute(params![card])?;

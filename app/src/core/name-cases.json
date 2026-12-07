@@ -1,0 +1,12 @@
+[
+  { "text": "  Deck  ", "name": "Deck" },
+  { "text": "Deck\u0085", "name": "Deck" },
+  { "text": " Deck　", "name": "Deck" },
+  { "text": "a‏b", "name": "a‏b" },
+  { "text": "", "problem": "empty" },
+  { "text": "   ", "problem": "empty" },
+  { "text": "a\tb", "problem": "control" },
+  { "text": "a‮b", "problem": "control" },
+  { "text": "x﻿", "problem": "control" },
+  { "text": "﻿", "problem": "control" }
+]

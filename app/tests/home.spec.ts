@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Home over made-up libraries (`?library=` picks one): the date stamp, the
+// ready bar, ruled collections, deck stacks, and making decks.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const BREAKPOINT = 760;
+
+function home(page: Page): Locator {
+  return page.locator("[data-page=home]");
+}
+
+function wide(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
+}
+
+/** The deck named exactly `name`, or whose name matches it. */
+function deck(page: Page, name: string | RegExp): Locator {
+  const named = typeof name === "string" ? new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) : name;
+  return home(page).locator("[data-deck]").filter({ has: page.locator("[data-name]", { hasText: named }) });
+}
+
+/** The sheets under a deck: beside its button, in the same item. */
+function sheets(page: Page, name: string): Locator {
+  return deck(page, name).locator("xpath=..").locator("[data-sheet]");
+}
+
+async function numbers(items: Locator, attribute: string): Promise<number[]> {
+  return items.evaluateAll((els, a) => els.map((el) => Number(el.getAttribute(a))), attribute);
+}
+
+async function openNew(page: Page, which: "New deck" | "New collection"): Promise<Locator> {
+  await home(page).getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: which }).click();
+  const dialog = page.getByRole("dialog", { name: which });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+test("the_date_stamp_is_today", async ({ page }) => {
+  await page.clock.install({ time: new Date(2026, 11, 3, 23, 59, 0) });
+  await page.goto("/");
+  const stamp = home(page).locator("[data-date-stamp]");
+  await expect(stamp).toHaveText("THU 3 DEC");
+  await expect(stamp).toHaveAccessibleName("Thursday 3 December");
+  await page.clock.fastForward("02:00");
+  await expect(stamp).toHaveText("FRI 4 DEC");
+  await expect(stamp).toHaveAccessibleName("Friday 4 December");
+});
+
+test("the_ready_bar_counts_what_is_due", async ({ page }) => {
+  for (const url of ["/", "/?library=stacks"]) {
+    await page.goto(url);
+    const items = home(page).locator("[data-deck]");
+    await expect(items.first()).toBeVisible();
+    const due = await numbers(items, "data-due");
+    const total = due.reduce((a, b) => a + b, 0);
+    const from = due.filter((n) => n > 0).length;
+    expect(total).toBeGreaterThan(0);
+    // The time is for every prompt waiting: a reversed card is asked both ways.
+    const prompts = await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number }[]> } }).kataFake;
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      return (await fake.decks(start.getTime())).reduce((sum, d) => sum + d.due, 0);
+    });
+    const bar = home(page).locator("[data-ready]");
+    await expect(bar).toContainText("Ready to review");
+    await expect(bar).toContainText(`${total.toLocaleString("en-AU")} cards`);
+    await expect(bar).toContainText(`About ${String(Math.max(1, Math.round(prompts / 3)))} min, from ${String(from)} decks`);
+    await expect(bar.locator("[data-review-open]")).toHaveText("Review all");
+  }
+});
+
+test("nothing_due_says_so", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const bar = home(page).locator("[data-ready]");
+  await expect(bar).toContainText("Nothing due");
+  const mastered = (await numbers(home(page).locator("[data-deck]"), "data-mastered")).reduce((a, b) => a + b, 0);
+  await expect(bar).toContainText(`Your decks are resting. ${mastered.toLocaleString("en-AU")} mastered so far.`);
+  await expect(bar.locator("[data-review-open]")).toHaveCount(0);
+  await expect(deck(page, "Spanish verbs")).toContainText("60 of 60 mastered. Resting.");
+  await expect(deck(page, "Rust")).toContainText("No cards yet");
+});
+
+test("an_empty_library_says_how_to_start", async ({ page }) => {
+  await page.goto("/?library=empty");
+  const bar = home(page).locator("[data-ready]");
+  await expect(bar).toContainText("No decks yet. Add one to start.");
+  await bar.getByRole("button", { name: "New", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "New deck" })).toBeVisible();
+});
+
+test("collections_are_ruled_and_ordered", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const sections = home(page).locator("[data-collection-section]");
+  await expect(sections.locator("h2")).toHaveText(["Languages", "Medicine", "Music", "Programming", "No collection"]);
+  await expect(sections.locator("[data-section-status]")).toHaveText(["Nothing due", "Nothing due", "Empty", "Nothing due", "Nothing due"]);
+  for (const section of await sections.all()) {
+    const rule = await section.locator("[data-section-head]").evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(rule).not.toBe("none");
+  }
+  const lefts = new Set(await sections.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left))));
+  expect(lefts.size).toBe(wide(page) ? 3 : 1);
+});
+
+test("a_stack_grows_with_what_is_due", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  for (const [name, count] of [["One due", 1], ["Five due", 2], ["Nine due", 3], ["Forty due", 4]] as const) {
+    await expect(sheets(page, name), name).toHaveCount(count);
+  }
+  await expect(sheets(page, "None due")).toHaveCount(0);
+  // How far the sheets reach below the deck: a thicker stack for more due.
+  const reach = (name: string) =>
+    deck(page, name).evaluate((el) => Math.max(...[...(el.parentElement?.querySelectorAll("[data-sheet]") ?? [])].map((s) => s.getBoundingClientRect().bottom)) - el.getBoundingClientRect().bottom);
+  expect(await reach("Forty due")).toBeGreaterThan(await reach("One due"));
+});
+
+test("stacks_are_the_same_each_launch", async ({ page }) => {
+  await page.goto("/");
+  const sheets = home(page).locator("[data-sheet]");
+  await expect(sheets.first()).toBeAttached();
+  const transforms = () => sheets.evaluateAll((els) => els.map((el) => getComputedStyle(el).transform));
+  const first = await transforms();
+  expect(new Set(first).size).toBeGreaterThan(3);
+  await page.reload();
+  await expect(sheets.first()).toBeAttached();
+  expect(await transforms()).toEqual(first);
+});
+
+test("done_today_shows_a_tick", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const done = deck(page, "Anatomy");
+  await expect(done.locator("[data-tick]")).toBeVisible();
+  await expect(done).toContainText("done today");
+  const resting = deck(page, "Spanish verbs");
+  await expect(resting.locator("[data-tick]")).toHaveCount(0);
+  await expect(resting.locator("[data-mastered-mark]")).toBeVisible();
+});
+
+test("a_new_deck_appears_in_its_collection", async ({ page }) => {
+  await page.goto("/?library=resting");
+  let dialog = await openNew(page, "New collection");
+  await dialog.getByLabel("Name").fill("  Year 12 chemistry ");
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(home(page).locator("[data-collection-section] h2", { hasText: "Year 12 chemistry" })).toBeVisible();
+
+  dialog = await openNew(page, "New deck");
+  await dialog.getByLabel("Name").fill("Organic reactions");
+  await dialog.getByRole("radio", { name: "Year 12 chemistry" }).check();
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog).toBeHidden();
+  const section = home(page).locator("[data-collection-section]").filter({ has: page.locator("h2", { hasText: "Year 12 chemistry" }) });
+  await expect(section.locator("[data-deck] [data-name]")).toHaveText(["Organic reactions"]);
+  await expect(section.locator("[data-section-status]")).toHaveText("Nothing due");
+  await expect(deck(page, "Organic reactions")).toContainText("No cards yet");
+});
+
+test("a_bad_name_is_refused_in_one_line", async ({ page }) => {
+  await page.goto("/");
+  const dialog = await openNew(page, "New deck");
+  const before = await home(page).locator("[data-deck]").count();
+  for (const [typed, line] of [
+    ["   ", "Give it a name."],
+    ["x".repeat(121), "Keep the name to 120 characters or fewer."],
+  ] as const) {
+    await dialog.getByLabel("Name").fill(typed);
+    await dialog.getByRole("button", { name: "Create" }).click();
+    const alert = dialog.getByRole("alert");
+    await expect(alert).toHaveText(line);
+    const lines = await alert.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+    expect(lines).toBe(1);
+    await expect(dialog).toBeVisible();
+  }
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(home(page).locator("[data-deck]")).toHaveCount(before);
+});
+
+test("long_and_right_to_left_names_fit", async ({ page }) => {
+  await page.goto("/?library=names");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  for (const scale of ["100%", "200%"]) {
+    await page.evaluate((s) => {
+      document.documentElement.style.fontSize = s;
+    }, scale);
+    const width = page.viewportSize()?.width ?? 0;
+    const page_ = home(page);
+    const overflow = await page_.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow, scale).toBeLessThanOrEqual(0);
+    for (const item of await page_.locator("[data-deck]").all()) {
+      const box = await item.boundingBox();
+      expect((box?.x ?? 0) + (box?.width ?? 0), scale).toBeLessThanOrEqual(width);
+    }
+  }
+  const rtl = deck(page, /^עברית/);
+  await expect(rtl.locator("[data-name]")).toHaveAttribute("dir", "auto");
+});
+
+test("a_create_saved_but_not_yet_shown_is_never_made_twice_and_says_the_library_is_unread", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const dialog = await openNew(page, "New deck");
+  await dialog.getByLabel("Name").fill("Saved once");
+  // The deck is saved, but reading the library afterwards fails.
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const w = window as unknown as { kataFake: { decks: Read }; kataMend: () => void };
+    const decks = w.kataFake.decks.bind(w.kataFake);
+    w.kataFake.decks = () => Promise.reject(new Error("unreadable"));
+    w.kataMend = () => {
+      w.kataFake.decks = decks;
+    };
+  });
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog).toBeHidden();
+  const unread = page.locator("[data-library-unread]");
+  await expect(unread.getByRole("alert")).toHaveText("Kata couldn't read your library.");
+  // The line covers none of the page, scrolled to its end.
+  const end = await page.locator("[data-top]").evaluate((section) => {
+    section.scrollTop = section.scrollHeight;
+    const last = [...section.querySelectorAll("*")].reduce((low, e) => Math.max(low, e.getBoundingClientRect().bottom), 0);
+    return last;
+  });
+  const box = await unread.boundingBox();
+  expect(end).toBeLessThanOrEqual(box?.y ?? 0);
+  // Tried again and failed again: said again, as a new alert.
+  await unread.getByRole("alert").evaluate((alert) => alert.setAttribute("data-seen", ""));
+  await unread.getByRole("button", { name: "Try again" }).click();
+  await expect(unread.locator("[role=alert]:not([data-seen])")).toHaveCount(1);
+  await page.evaluate(() => {
+    (window as unknown as { kataMend: () => void }).kataMend();
+  });
+  await unread.getByRole("button", { name: "Try again" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(unread).toHaveCount(0);
+  await expect(deck(page, "Saved once")).toHaveCount(1);
+  // Focus goes to the page's title, not lost with the button.
+  await expect(page.locator("[data-top] h1")).toBeFocused();
+});
+
+test("the_new_menu_closes_when_focus_leaves_it_and_its_button", async ({ page }) => {
+  await page.goto("/");
+  await home(page).getByRole("button", { name: "New", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "New deck" })).toBeFocused();
+  // Back to the button keeps it open; on past the button closes it.
+  await page.keyboard.press("Shift+Tab");
+  await expect(home(page).getByRole("button", { name: "New", exact: true })).toBeFocused();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("menu")).toBeHidden();
+});
+
+test("clicking_new_again_closes_the_menu_and_keeps_focus_on_it", async ({ page }) => {
+  await page.goto("/");
+  const button = home(page).getByRole("button", { name: "New", exact: true });
+  await button.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await button.click();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(button).toBeFocused();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+});

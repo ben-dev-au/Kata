@@ -30,13 +30,19 @@
   }
 
   onMount(() => {
+    let stopWatchingDay: (() => void) | undefined;
+    let unmounted = false;
     void (async () => {
       let chosen: CoreApi | null = null;
       try {
         chosen = core ?? (await chooseCore());
         const loading = new Library(chosen);
         await loading.load();
+        if (unmounted) {
+          return;
+        }
         library = loading;
+        stopWatchingDay = loading.watchDay();
       } catch (error) {
         // Every failure reaches a screen: a core whose code didn't load, one
         // that opened but can't be read (a damaged page, say) and one that
@@ -50,6 +56,10 @@
         await reportPainted(chosen);
       }
     })();
+    return () => {
+      unmounted = true;
+      stopWatchingDay?.();
+    };
   });
 </script>
 

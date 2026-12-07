@@ -3,8 +3,10 @@
 // nothing, and the pages they open, which take what to show.
 import type { Component } from "svelte";
 import Browse from "../pages/Browse.svelte";
+import Card from "../pages/Card.svelte";
 import Collection from "../pages/Collection.svelte";
 import Deck from "../pages/Deck.svelte";
+import DeckSettings from "../pages/DeckSettings.svelte";
 import Home from "../pages/Home.svelte";
 import Stats from "../pages/Stats.svelte";
 import You from "../pages/You.svelte";
@@ -14,7 +16,12 @@ export type Opened = Exclude<PageName, Place>;
 
 export const PLACE_PAGES: Record<Place, Component> = { home: Home, browse: Browse, stats: Stats, you: You };
 
-export const OPENED_PAGES: Record<Opened, Component<{ params: Params }>> = { deck: Deck, collection: Collection };
+export const OPENED_PAGES: Record<Opened, Component<{ params: Params }>> = {
+  deck: Deck,
+  collection: Collection,
+  "deck-settings": DeckSettings,
+  card: Card,
+};
 
 export function isOpened(page: PageName): page is Opened {
   return Object.hasOwn(OPENED_PAGES, page);

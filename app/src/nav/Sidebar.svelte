@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- The desktop sidebar: search, the places, and the collections with their decks. -->
 <script lang="ts">
+  import { MAX_SEARCH } from "../core/api";
   import { useApp } from "./context";
   import Icon, { type IconName } from "./Icon.svelte";
   import type { Place } from "./router.svelte";
@@ -11,7 +12,17 @@
     ["stats", "Stats", "stats"],
   ];
 
-  const { router, library } = useApp();
+  const { router, library, browse } = useApp();
+
+  /**
+   * Clicking or typing in the field opens Browse, which takes the focus and
+   * what was typed. Tabbing onto it does not, so Tab carries on through the
+   * sidebar.
+   */
+  function search() {
+    browse.askFocus();
+    router.go("browse");
+  }
 
   const groups = $derived([
     ...library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id) })),
@@ -29,7 +40,15 @@
 <aside class="side" data-sidebar aria-label="Library">
   <label class="search">
     <Icon name="search" />
-    <input type="search" placeholder="Search cards" aria-label="Search cards" />
+    <input
+      type="search"
+      placeholder="Search cards"
+      aria-label="Search cards"
+      maxlength={MAX_SEARCH}
+      bind:value={browse.text}
+      onclick={search}
+      oninput={search}
+    />
   </label>
   <nav aria-label="Places">
     {#each PLACES as [place, label, icon] (place)}
@@ -48,7 +67,7 @@
     {#each group.decks as d (d.id)}
       <button class="deck" class:on={openDeck === d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
         <span class="name">{d.name}</span>
-        {#if d.due > 0}<span class="due">{d.due.toLocaleString("en-AU")}</span>{/if}
+        {#if d.dueCards > 0}<span class="due">{d.dueCards.toLocaleString("en-AU")}</span>{/if}
       </button>
     {/each}
   {/each}

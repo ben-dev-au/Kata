@@ -45,17 +45,27 @@ pub struct CardDetail {
 
 /// A live deck with its counts. Counts leave out suspended cards.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeckSummary {
     pub id: DeckId,
     pub name: String,
     /// `None` when the deck has no collection, or its collection is deleted.
     pub collection: Option<CollectionId>,
-    /// Active prompts due now.
+    /// Active prompts due now: the reviews waiting.
     pub due: u32,
+    /// Cards with a prompt due now, as Browse's due filter counts them.
+    pub due_cards: u32,
     /// Active prompts never reviewed.
     pub new: u32,
     /// Cards in the deck, suspended ones included.
     pub total: u32,
+    /// Cards not suspended, by how far along they are (due or not): every
+    /// one is exactly one of these three.
+    pub mastered: u32,
+    pub learning: u32,
+    pub unreviewed: u32,
+    /// Reviews of the deck's cards since the day began.
+    pub reviewed_today: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -106,7 +116,7 @@ impl Library {
     /// dropped, every statement through it reads the same committed state,
     /// whatever another program commits meanwhile. Dropping it ends the
     /// read; it never writes.
-    fn read_snapshot(&self) -> Result<Transaction<'_>> {
+    pub(super) fn read_snapshot(&self) -> Result<Transaction<'_>> {
         Ok(self.conn.unchecked_transaction()?)
     }
 
@@ -192,30 +202,59 @@ impl Library {
         }))
     }
 
-    /// Live decks by name, with due, new and total counts.
+    /// Live decks by name (ASCII case ignored, the order card lists use),
+    /// with due, new and total counts, how far along
+    /// their cards are, and how many reviews they had since `day_start_ms`
+    /// (the start of the user's day, which only they know).
     ///
     /// # Errors
     /// Database errors.
-    pub fn decks(&self) -> Result<Vec<DeckSummary>> {
+    pub fn decks(&self, day_start_ms: i64) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
         let sql = format!(
-            "SELECT d.id, d.name, c.id,
+            "WITH groups AS (
+               SELECT deck, suspended, progress, COUNT(*) AS n
+               FROM cards INDEXED BY cards_by_progress
+               WHERE live = 1 GROUP BY deck, suspended, progress
+             ),
+             progress AS (
+               SELECT deck, SUM(n) AS total,
+                 SUM(CASE WHEN suspended = 0 AND progress = 'mastered' THEN n ELSE 0 END) AS mastered,
+                 SUM(CASE WHEN suspended = 0 AND progress = 'learning' THEN n ELSE 0 END) AS learning,
+                 SUM(CASE WHEN suspended = 0 AND progress = 'new' THEN n ELSE 0 END) AS unreviewed
+               FROM groups GROUP BY deck
+             ),
+             today AS (
+               SELECT k.deck AS deck, COUNT(*) AS reviews
+               FROM reviews r JOIN cards k ON k.id = r.card
+               WHERE r.at >= ?2 GROUP BY k.deck
+             )
+             SELECT d.id, d.name, c.id,
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
+               (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
-               (SELECT COUNT(*) FROM cards k WHERE k.deck = d.id AND k.live = 1)
+               COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
+               COALESCE(t.reviews, 0)
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
+               LEFT JOIN progress g ON g.deck = d.id
+               LEFT JOIN today t ON t.deck = d.id
              WHERE {DECK_IS_LIVE}
-             ORDER BY d.name, d.id"
+             ORDER BY COALESCE(lower(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![now], |r| {
+        let rows = stmt.query_map(params![now, day_start_ms], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,
                 collection: r.get::<_, Option<Uuid>>(2)?.map(CollectionId::from_uuid),
                 due: r.get(3)?,
-                new: r.get(4)?,
-                total: r.get(5)?,
+                due_cards: r.get(4)?,
+                new: r.get(5)?,
+                total: r.get(6)?,
+                mastered: r.get(7)?,
+                learning: r.get(8)?,
+                unreviewed: r.get(9)?,
+                reviewed_today: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

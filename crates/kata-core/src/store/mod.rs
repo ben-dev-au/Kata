@@ -8,10 +8,13 @@
 mod apply;
 mod codec;
 mod export;
+mod fold;
 mod queries;
 mod render;
 mod schema;
+mod search;
 mod snapshot;
+mod state;
 mod sync_counts;
 
 use std::collections::{BTreeSet, HashSet};
@@ -38,8 +41,10 @@ pub use self::export::EXPORT_FORMAT;
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
 pub use self::schema::SCHEMA_VERSION;
+pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_CHARS};
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
+pub use self::state::{CardState, MASTERED_DAYS};
 
 /// Prepared statements kept per connection.
 const STATEMENT_CACHE: usize = 128;
@@ -100,6 +105,7 @@ impl Library {
         // before preparing the schema, which may wait for another opener.
         conn.busy_timeout(BUSY_TIMEOUT)?;
         schema::prepare(&mut conn)?;
+        fold::register(&conn)?;
         // A new writer id every time the library is opened, never stored in
         // the file. A copied, restored or rewound file then can't number its
         // changes the same as the original, so no copy goes unnoticed. The
@@ -138,6 +144,12 @@ impl Library {
     #[must_use]
     pub fn device(&self) -> DeviceId {
         self.device
+    }
+
+    /// The library's clock: the time it stamps changes and judges due by.
+    #[must_use]
+    pub fn now_ms(&self) -> i64 {
+        self.wall.now_ms()
     }
 
     // ---------- commands ----------

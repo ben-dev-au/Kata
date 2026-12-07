@@ -5,15 +5,16 @@
 pub mod commands;
 pub mod launch;
 pub mod logging;
+pub mod names;
 pub mod navigation;
 pub mod state;
 
 use std::sync::Arc;
 
-use kata_core::store::{CollectionSummary, DeckSummary};
+use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary};
 use tauri::Manager;
 
-use crate::commands::{AppInfo, CommandError};
+use crate::commands::{AppInfo, BrowseInput, CardView, CommandError};
 use crate::launch::{Launch, Mark};
 use crate::logging::SteadyClock;
 use crate::state::Shared;
@@ -56,8 +57,9 @@ fn app_info() -> AppInfo {
 async fn decks(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
+    day_start: i64,
 ) -> Result<Vec<DeckSummary>, CommandError> {
-    on_library(shared, timing, |lib| commands::decks(lib)).await
+    on_library(shared, timing, move |lib| commands::decks(lib, day_start)).await
 }
 
 #[tauri::command]
@@ -66,6 +68,76 @@ async fn collections(
     timing: tauri::State<'_, Timing>,
 ) -> Result<Vec<CollectionSummary>, CommandError> {
     on_library(shared, timing, |lib| commands::collections(lib)).await
+}
+
+#[tauri::command]
+async fn browse(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    query: BrowseInput,
+    after: Option<String>,
+    limit: u32,
+) -> Result<BrowsePage, CommandError> {
+    on_library(shared, timing, move |lib| commands::browse(lib, query, after.as_deref(), limit)).await
+}
+
+#[tauri::command]
+async fn browse_at(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    query: BrowseInput,
+    index: u32,
+    limit: u32,
+) -> Result<BrowsePage, CommandError> {
+    on_library(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
+}
+
+#[tauri::command]
+async fn card(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+) -> Result<Option<CardView>, CommandError> {
+    on_library(shared, timing, move |lib| commands::card(lib, &id)).await
+}
+
+#[tauri::command]
+async fn create_deck(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    name: String,
+    collection: Option<String>,
+) -> Result<String, CommandError> {
+    on_library(shared, timing, move |lib| commands::create_deck(lib, &name, collection.as_deref())).await
+}
+
+#[tauri::command]
+async fn create_collection(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    name: String,
+) -> Result<String, CommandError> {
+    on_library(shared, timing, move |lib| commands::create_collection(lib, &name)).await
+}
+
+#[tauri::command]
+async fn rename_deck(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+    name: String,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::rename_deck(lib, &id, &name)).await
+}
+
+#[tauri::command]
+async fn move_deck(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+    collection: Option<String>,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::move_deck(lib, &id, collection.as_deref())).await
 }
 
 /// The webview's report that its first screen has painted. Only the first
@@ -114,7 +186,19 @@ pub fn run() {
             open_in_background(app, &shared, timing);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_info, decks, collections, launched])
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            decks,
+            collections,
+            browse,
+            browse_at,
+            card,
+            create_deck,
+            create_collection,
+            rename_deck,
+            move_deck,
+            launched
+        ])
         .run(tauri::generate_context!())
         .expect("the app runs");
 }

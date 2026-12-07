@@ -2,6 +2,7 @@
 // What every screen reaches: the page stack and the library.
 import { getContext, setContext } from "svelte";
 import type { Motion } from "../motion/motion.svelte";
+import type { BrowseFilter } from "./browse-filter.svelte";
 import type { Library } from "./library.svelte";
 import type { ReviewLayer } from "./review.svelte";
 import type { Router } from "./router.svelte";
@@ -11,6 +12,7 @@ export interface AppContext {
   readonly library: Library;
   readonly motion: Motion;
   readonly review: ReviewLayer;
+  readonly browse: BrowseFilter;
 }
 
 const KEY = Symbol("kata");
