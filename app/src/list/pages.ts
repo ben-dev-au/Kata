@@ -80,18 +80,16 @@ export class PageCache {
     await Promise.all(wanted);
   }
 
-  /** The library changed: read the count again, and the rows from the page holding `first`. */
-  async refresh(first: number): Promise<void> {
+  /** The library changed: read the count again, and rows `first` to `last` (those on screen). */
+  async refresh(first: number, last: number): Promise<void> {
     this.#generation += 1;
     this.#pages.clear();
     this.#pending.clear();
-    const page = Math.floor(Math.max(0, first) / this.#rows);
     // Rows may have come or gone anywhere, so where any page but the first
     // starts is no longer known: each is read again by its row number.
     this.#starts = [null];
     this.#last = undefined;
-    this.#focus = page;
-    await this.#load(page);
+    await this.view(first, last);
     this.#changed();
   }
 

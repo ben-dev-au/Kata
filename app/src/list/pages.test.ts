@@ -96,7 +96,7 @@ test("a_change_refetches_without_losing_the_place", async () => {
   // row 1,000, which now holds the card one place up.
   source.ids.splice(1, 0, "r0000005");
   const gone = source.ids.splice(1_010, 1)[0];
-  await cache.refresh(1_000);
+  await cache.refresh(1_000, 1_020);
   expect(cache.total).toBe(3_500);
   expect(cache.row(1_000)?.id).toBe(source.ids[1_000]);
   const shown = Array.from({ length: 100 }, (_, i) => cache.row(1_000 + i)?.id);
@@ -109,7 +109,7 @@ test("a_change_refetches_without_losing_the_place", async () => {
   await Promise.resolve();
   source.ids = source.ids.slice(0, 500);
   source.holding = false;
-  const refreshed = cache.refresh(0);
+  const refreshed = cache.refresh(0, 20);
   for (const release of source.held) {
     release();
   }
@@ -146,7 +146,7 @@ test("after_a_change_every_row_shows_once", async () => {
     } else {
       source.ids.splice(150, 3);
     }
-    await cache.refresh(1_000);
+    await cache.refresh(1_000, 1_020);
     expect(cache.total, change).toBe(source.ids.length);
     // Up from the place, then down past it to the end.
     const up = await walk(cache, 1_000, 0);
@@ -157,4 +157,14 @@ test("after_a_change_every_row_shows_once", async () => {
     }
     expect(seen, change).toEqual(source.ids);
   }
+});
+
+test("a_change_reads_every_page_the_screen_spans", async () => {
+  const source = new Source(500);
+  const cache = new PageCache(source, () => undefined, { pageRows: ROWS, keep: 10 });
+  await cache.view(87, 122);
+  await cache.refresh(87, 122);
+  // Rows on both sides of the page edge are back without a scroll.
+  expect(cache.row(95)?.id).toBe(source.ids[95]);
+  expect(cache.row(115)?.id).toBe(source.ids[115]);
 });

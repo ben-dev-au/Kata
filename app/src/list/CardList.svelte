@@ -48,11 +48,24 @@
     return Array.from({ length: Math.max(0, to - from) }, (_, k) => ({ index: from + k, row: cache.row(from + k) }));
   });
 
-  const read = (reading: Promise<void>) =>
-    reading.then(
-      () => (failed = false),
-      () => (failed = true),
+  /** Reads started; only the latest one's outcome shows as `failed`. */
+  let reads = 0;
+  const read = (reading: Promise<void>) => {
+    const latest = ++reads;
+    return reading.then(
+      () => {
+        if (latest === reads) failed = false;
+      },
+      () => {
+        if (latest === reads) failed = true;
+      },
     );
+  };
+  /** Whether the first page is still to come, for screen readers. */
+  const loading = $derived.by(() => {
+    void version;
+    return cache.total === null;
+  });
 
   $effect(() => {
     void read(cache.view(from, to));
@@ -68,7 +81,7 @@
   $effect(() => {
     if (changes !== lastChanges) {
       lastChanges = changes;
-      void untrack(() => read(cache.refresh(firstSeen)));
+      void untrack(() => read(cache.refresh(from, to)));
     }
   });
 
@@ -97,7 +110,7 @@
   });
 </script>
 
-<div class="list" role="list" aria-label={label} data-card-list bind:this={list} style:height="{total * rowPx}px" aria-busy={cache.total === null}>
+<div class="list" role="list" aria-label={label} data-card-list bind:this={list} style:height="{total * rowPx}px" aria-busy={loading}>
   {#each rows as { index, row } (index)}
     <div class="slot" role="listitem" aria-setsize={total} aria-posinset={index + 1} data-row style:transform="translateY({index * rowPx}px)" style:height="{rowPx}px">
       {#if row}

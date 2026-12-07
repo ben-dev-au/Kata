@@ -285,3 +285,30 @@ test("a_late_answer_never_replaces_a_newer_card", async ({ page }) => {
   await page.waitForTimeout(600);
   await expect(card.locator("[data-card-state]")).toHaveText("Mastered");
 });
+
+test("cards_that_cannot_be_read_say_so_and_can_be_tried_again", async ({ page }) => {
+  await page.goto("/");
+  // The made-up core is on the window once Home has drawn.
+  await expect(homeDeck(page, "Anatomy")).toBeVisible();
+  await page.evaluate(() => {
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const w = window as unknown as { kataFake: { browse: Read; browseAt: Read }; kataMend: () => void };
+    const fake = w.kataFake;
+    const [browse, browseAt] = [fake.browse.bind(fake), fake.browseAt.bind(fake)];
+    fake.browse = () => Promise.reject(new Error("unreadable"));
+    fake.browseAt = fake.browse;
+    w.kataMend = () => {
+      fake.browse = browse;
+      fake.browseAt = browseAt;
+    };
+  });
+  await homeDeck(page, "Anatomy").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't read these cards.");
+  await page.evaluate(() => {
+    (window as unknown as { kataMend: () => void }).kataMend();
+  });
+  await top(page).getByRole("button", { name: "Try again" }).click();
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+  await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
+});

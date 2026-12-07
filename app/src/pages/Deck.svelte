@@ -26,6 +26,12 @@
   const collection = $derived(deck?.collection ? (library.collection(deck.collection)?.name ?? "No collection") : "No collection");
   const n = (count: number) => count.toLocaleString("en-AU");
   const source = listOf(library.core, { text: "", state: null, deck: id });
+  let failed = $state(false);
+
+  /** Read the library again, which reads the cards on screen again too. */
+  function retry(): void {
+    library.reload().catch(() => undefined);
+  }
 
   const resting = $derived.by(() => {
     if (!deck || deck.total === 0) {
@@ -126,7 +132,13 @@
       <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
       {#if deck.total > 0}
         <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
-        <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} />
+        {#if failed}
+          <div class="failed">
+            <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
+            <button class="again" onclick={retry}>Try again</button>
+          </div>
+        {/if}
+        <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:failed />
       {:else}
         <p class="empty">This deck is empty. Cards you add will show here.</p>
       {/if}
@@ -342,6 +354,31 @@
   dd {
     margin: 0;
     font-variant-numeric: tabular-nums;
+  }
+
+  .failed {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+    color: var(--muted);
+    font-size: 0.9375rem;
+  }
+
+  .failed p {
+    margin: 0;
+  }
+
+  .again {
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
   }
 
   .search {
