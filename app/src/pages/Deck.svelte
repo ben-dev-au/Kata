@@ -13,7 +13,7 @@
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
 
-  const { params }: { params: Params } = $props();
+  const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { library, router, review, motion, browse } = useApp();
 
   const OTHER_MODES = [
@@ -116,8 +116,6 @@
     }
   }
 
-  /** The router entry this page was opened as: a mode waiting on its check opens only while it is on top. */
-  const mine = router.current.key;
 
   /** Open a practice mode, once the newest check under way says it has something to ask. */
   async function practise(mode: StudyMode, from: HTMLElement) {
@@ -133,7 +131,7 @@
       return;
     }
     // Left, covered by another page, or another mode opened meanwhile: this press is over.
-    if (router.current.key !== mine || review.isOpen || !from.isConnected) {
+    if (router.current.key !== entryKey || review.isOpen || !from.isConnected) {
       return;
     }
     if (why(mode) !== undefined || (deck?.total ?? 0) === 0) {

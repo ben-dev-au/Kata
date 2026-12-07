@@ -472,6 +472,16 @@ async function slowCheck(page: Page, ids: string[]): Promise<void> {
   }, ids);
 }
 
+test("a_mode_pressed_during_its_check_opens_once_the_check_says_yes", async ({ page }) => {
+  const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await homeDeck(page, "Words").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).locator("[data-mode=typed]")).toBeEnabled();
+  await slowCheck(page, ids);
+  await top(page).locator("[data-mode=typed]").click();
+  await expect(page.locator("[data-review]").getByRole("heading", { level: 1 })).toHaveText("Typed answer", { timeout: 5_000 });
+});
+
 test("a_mode_waiting_on_its_check_never_opens_over_another", async ({ page }) => {
   const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
   await homeDeck(page, "Words").click();

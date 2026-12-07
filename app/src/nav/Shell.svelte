@@ -164,7 +164,7 @@
       >
         {#if isOpened(page)}
           {@const Opened = OPENED_PAGES[page]}
-          <Opened params={entry.params} />
+          <Opened params={entry.params} entryKey={entry.key} />
         {:else}
           {@const Place = PLACE_PAGES[page]}
           <Place />
