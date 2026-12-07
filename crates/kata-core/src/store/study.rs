@@ -666,13 +666,16 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
     }
 }
 
-/// SQL for the cards whose first review (not undone) came at or after
-/// the day's start, parameter `?{day}`: the cards begun today.
+/// SQL for the cards with a prompt whose first review (not undone) came at
+/// or after the day's start, parameter `?{day}`: the cards begun today.
+/// A card learned on another day is begun again when a new side of it is
+/// first answered, so it takes one of today's slots like any other.
 pub(super) fn begun_today(day: usize) -> String {
     format!(
-        "SELECT t.card FROM (SELECT DISTINCT r.card AS card FROM reviews r INDEXED BY reviews_by_time
+        "SELECT DISTINCT t.card FROM (SELECT DISTINCT r.card AS card, r.key AS key FROM reviews r INDEXED BY reviews_by_time
            WHERE r.at >= ?{day} AND {NOT_RETRACTED}) t
-         WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.card = t.card AND r.at < ?{day} AND {NOT_RETRACTED})"
+         WHERE NOT EXISTS (SELECT 1 FROM reviews r
+           WHERE r.card = t.card AND r.key = t.key AND r.at < ?{day} AND {NOT_RETRACTED})"
     )
 }
 

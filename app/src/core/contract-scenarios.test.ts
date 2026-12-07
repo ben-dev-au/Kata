@@ -40,8 +40,16 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
   const decks = new Map<string, string>();
   const cards: string[] = [];
   const dayStart = () => Date.now() - HOUR_MS;
-  const deckId = (deck: unknown) => decks.get(String(deck)) ?? "";
-  const cardId = (n: unknown) => cards[Number(n)] ?? "";
+  const deckId = (deck: unknown) => {
+    const found = decks.get(String(deck));
+    if (found === undefined) throw new Error(`${name}: no deck ${String(deck)}`);
+    return found;
+  };
+  const cardId = (n: unknown) => {
+    const found = cards[Number(n)];
+    if (found === undefined) throw new Error(`${name}: no card ${String(n)}`);
+    return found;
+  };
 
   for (const [i, step] of scenario.steps.entries()) {
     const at = `${name} step ${String(i)}`;

@@ -154,8 +154,6 @@ interface FakeCard {
   progress: Progress;
   /** Each prompt the card asks, in card order. */
   prompts: Map<string, PromptSchedule>;
-  /** Reviewed before the library was made, so not begun today. */
-  seasoned: boolean;
   /** Front, back and extra, folded as search folds them. */
   folded: string;
   /** Set aside: never studied, and left out of every count but the deck's total. */
@@ -171,7 +169,6 @@ interface FakeReview {
   grade: Grade;
   mode: StudyMode;
   durationMs: number;
-  seasoned: boolean;
   before: PromptSchedule;
   beforeProgress: Progress;
   live: boolean;
@@ -270,7 +267,6 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     extra,
     progress,
     prompts: schedules(kind, front, progress, due, n, born),
-    seasoned: progress !== "new",
     folded: fold(`${front}\n${back}\n${extra}`),
   };
 }
@@ -621,7 +617,7 @@ export class FakeCore implements CoreApi {
       const interval = grade === "again" ? INTERVAL_MS.again : INTERVAL_MS[grade] * 2 ** schedule.reps;
       this.#seq += 1;
       const review = `${DEVICE}:${String(this.#seq)}`;
-      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, grade, mode, durationMs, seasoned: card.seasoned, before: schedule, beforeProgress: card.progress, live: true });
+      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, grade, mode, durationMs, before: schedule, beforeProgress: card.progress, live: true });
       const history = this.#history.get(`${card.id}/${key}`) ?? [];
       history.push(review);
       this.#history.set(`${card.id}/${key}`, history);
@@ -711,7 +707,6 @@ export class FakeCore implements CoreApi {
       extra: "",
       progress: "new",
       prompts: schedules(kind, front, "new", false, 0, Date.now()),
-      seasoned: false,
       folded: fold(`${front}\n${back}`),
     };
     list.push(card);
@@ -847,15 +842,21 @@ export class FakeCore implements CoreApi {
     return [...cards].filter((c) => !c.suspended);
   }
 
-  /** Cards whose first answer not undone came since `dayStart`. */
+  /**
+   * Cards with a prompt whose first answer not undone came since `dayStart`.
+   * A prompt reviewed before the library was made (its schedule had a last
+   * review) was begun then, not today.
+   */
   #begun(dayStart: number): Set<string> {
-    const first = new Map<string, number>();
+    const first = new Map<string, { card: string; at: number; fresh: boolean }>();
     for (const r of this.#reviews.values()) {
-      if (r.live && !r.seasoned) {
-        first.set(r.card, Math.min(first.get(r.card) ?? Infinity, r.at));
+      const prompt = `${r.card}/${r.key}`;
+      const seen = first.get(prompt);
+      if (r.live && (!seen || r.at < seen.at)) {
+        first.set(prompt, { card: r.card, at: r.at, fresh: r.before.last === null });
       }
     }
-    return new Set([...first].filter(([, at]) => at >= dayStart).map(([card]) => card));
+    return new Set([...first.values()].filter((f) => f.fresh && f.at >= dayStart).map((f) => f.card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */
