@@ -5,6 +5,8 @@
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
+  import { today } from "../nav/day";
+  import { whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
   import PageHead from "./PageHead.svelte";
@@ -27,6 +29,28 @@
   const n = (count: number) => count.toLocaleString("en-AU");
   const source = listOf(library.core, { text: "", state: null, deck: id });
   let failed = $state(false);
+  /** Why a practice mode can't open on this deck, read again whenever the library changes. */
+  let reasons = $state<Reasons>({});
+
+  $effect(() => {
+    void library.changes;
+    const cards = deck?.total ?? 0;
+    let live = true;
+    if (cards === 0) {
+      reasons = {};
+    } else {
+      whyNot(library.core, id, today().getTime())
+        .then((found) => {
+          if (live) {
+            reasons = found;
+          }
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      live = false;
+    };
+  });
 
   /** Read the library again, which reads the cards on screen again too. */
   function retry(): void {
@@ -93,8 +117,9 @@
           </button>
         {/if}
         {#each OTHER_MODES as mode (mode.key)}
-          <button class="mode" data-mode={mode.key} disabled={deck.total === 0} onclick={(e) => study(mode.key, e.currentTarget)}>
-            <span><b>{mode.label}</b><span>{mode.says}</span></span>
+          {@const why = reasons[mode.key]}
+          <button class="mode" data-mode={mode.key} disabled={deck.total === 0 || why !== undefined} onclick={(e) => study(mode.key, e.currentTarget)}>
+            <span><b>{mode.label}</b><span>{why ?? mode.says}</span></span>
             <Icon name="chevron" />
           </button>
         {/each}

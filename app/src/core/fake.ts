@@ -156,6 +156,7 @@ interface FakeReview {
   deck: string;
   key: string;
   at: number;
+  grade: Grade;
   mode: StudyMode;
   durationMs: number;
   seasoned: boolean;
@@ -571,7 +572,7 @@ export class FakeCore implements CoreApi {
       const interval = grade === "again" ? INTERVAL_MS.again : INTERVAL_MS[grade] * 2 ** schedule.reps;
       this.#seq += 1;
       const review = `${DEVICE}:${String(this.#seq)}`;
-      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, mode, durationMs, seasoned: card.seasoned, before: schedule, beforeProgress: card.progress, live: true });
+      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, grade, mode, durationMs, seasoned: card.seasoned, before: schedule, beforeProgress: card.progress, live: true });
       const history = this.#history.get(`${card.id}/${key}`) ?? [];
       history.push(review);
       this.#history.set(`${card.id}/${key}`, history);
@@ -659,6 +660,11 @@ export class FakeCore implements CoreApi {
     list.push(card);
     this.#cardsById.set(card.id, card);
     return card.id;
+  }
+
+  /** For tests: each answer recorded and not undone, oldest first. */
+  answers(): { card: string; key: string; grade: Grade; mode: StudyMode }[] {
+    return [...this.#reviews.values()].filter((r) => r.live).map(({ card, key, grade, mode }) => ({ card, key, grade, mode }));
   }
 
   /** For tests: delete a card, as another device would. */

@@ -6,20 +6,25 @@
   import { onMount, tick } from "svelte";
   import type { Grade } from "../core/api";
   import { growFrom, shrinkInto } from "../motion/grow";
+  import "./acts.css";
   import { useApp } from "../nav/context";
   import { today } from "../nav/day";
   import Icon from "../nav/Icon.svelte";
   import Menu from "../nav/Menu.svelte";
   import type { Feel } from "./drag";
+  import ChoiceActs from "./ChoiceActs.svelte";
   import FlipActs from "./FlipActs.svelte";
   import { flyAway } from "./fly";
   import Pile from "./Pile.svelte";
-  import { Session } from "./session.svelte";
+  import { practiceGrade, Session } from "./session.svelte";
+  import TypedActs from "./TypedActs.svelte";
 
   const { review, motion, library, study } = useApp();
   const session = new Session(library.core);
   const scope = review.scope;
   const mode = review.mode;
+  /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */
+  const flips = mode === "flip" || mode === "cram" || mode === "match";
 
   const HINT = "or drag the card left or right";
   /** The keys that grade, by how many grading buttons there are. */
@@ -70,7 +75,8 @@
     if (active && active !== document.body && !layer.contains(active)) {
       return;
     }
-    const next = layer.querySelector<HTMLElement>("[data-show]") ?? card ?? null;
+    // The first thing to answer with: the answer field, "Show answer", or the first option.
+    const next = layer.querySelector<HTMLElement>(".acts input, [data-show], [data-option]") ?? card ?? null;
     next?.focus({ preventScroll: true });
   }
 
@@ -89,6 +95,11 @@
   function onfeel(feel: Feel) {
     lit = feel.far ? (feel.side > 0 ? "good" : "again") : null;
     hint = !feel.far ? HINT : feel.side > 0 ? "Let go for Good" : "Let go for Again";
+  }
+
+  /** A practice verdict, once its Continue is pressed: right first time is Good. */
+  function practised(rightFirstTry: boolean) {
+    grade(practiceGrade(rightFirstTry));
   }
 
   function grade(given: Grade) {
@@ -167,7 +178,7 @@
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("[role=menu]")) {
+    if (!flips || target?.closest("[role=menu]")) {
       return;
     }
     const onButton = target?.closest("button");
@@ -216,6 +227,24 @@
               undo();
             }}>Undo</button
           >
+          {#if mode === "typed"}
+            <button
+              role="menuitemcheckbox"
+              aria-checked={study.accents === "count"}
+              onclick={() => {
+                hide(false);
+                study.accents = study.accents === "count" ? "ignore" : "count";
+              }}>Accents count</button
+            >
+            <button
+              role="menuitemcheckbox"
+              aria-checked={study.retry}
+              onclick={() => {
+                hide(false);
+                study.retry = !study.retry;
+              }}>Retry a wrong typed answer</button
+            >
+          {/if}
         {/snippet}
       </Menu>
     </header>
@@ -227,7 +256,7 @@
           <button class="btn" onclick={begin}>Try again</button>
         </div>
       {:else if opened === "open" && current}
-        <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} {onfeel} ongrade={grade} bind:card />
+        <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} {onfeel} ongrade={grade} bind:card />
       {:else if opened === "open" && session.done}
         <div class="note" data-review-done>
           <p class="done">{session.summary.answered > 0 ? "Done for now" : "Nothing to study here"}</p>
@@ -244,10 +273,23 @@
           Your last answer isn't saved yet. <button class="link" onclick={() => session.retry()}>Try again</button>
         </p>
       {/if}
-      {#if opened === "open" && current}
+      {#if opened === "open" && current && mode === "typed"}
+        {#key current}
+          <TypedActs
+            retry={study.retry}
+            check={(given) => library.core.checkTyped(current.view.prompt, given, study.accents)}
+            onreveal={show}
+            oncontinue={practised}
+          />
+        {/key}
+      {:else if opened === "open" && current && mode === "multiple_choice"}
+        {#key current}
+          <ChoiceActs options={current.options} answer={current.answer ?? ""} onreveal={show} oncontinue={practised} />
+        {/key}
+      {:else if opened === "open" && current}
         <FlipActs {revealed} buttons={study.buttons} {lit} {hint} onshow={show} ongrade={grade} />
       {:else if opened === "open" && session.done}
-        <button class="btn primary" onclick={close}>Back to {scope.kind === "all" ? "Today" : "the deck"}</button>
+        <button class="btn primary full" onclick={close}>Back to {scope.kind === "all" ? "Today" : "the deck"}</button>
       {/if}
     </div>
   </div>
@@ -370,26 +412,6 @@
     font: inherit;
     text-decoration: underline;
     cursor: pointer;
-  }
-
-  .btn {
-    min-height: 3rem;
-    padding: 0 1.25rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--surface);
-    box-shadow: var(--shadow);
-    color: var(--ink);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .primary {
-    width: 100%;
-    min-height: 3.375rem;
-    background: var(--action);
-    color: var(--action-ink);
-    box-shadow: none;
   }
 
   .stage :global(.fly) {

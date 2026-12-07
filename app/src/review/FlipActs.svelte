@@ -36,13 +36,13 @@
   <p class="hint" data-hint aria-live="polite">{hint}</p>
   <div class="grades" class:four={buttons === 4}>
     {#each GRADES[buttons] as [grade, label], i (grade)}
-      <button class="btn" data-grade={grade} data-lit={lit === grade ? "" : undefined} onclick={() => ongrade(grade)}>
+      <button class="btn full" data-grade={grade} data-lit={lit === grade ? "" : undefined} onclick={() => ongrade(grade)}>
         {label}<kbd>{i + 1}</kbd>
       </button>
     {/each}
   </div>
 {:else}
-  <button class="btn primary" data-show onclick={onshow}>Show answer<kbd>Space</kbd></button>
+  <button class="btn primary full" data-show onclick={onshow}>Show answer<kbd>Space</kbd></button>
 {/if}
 
 <style>
@@ -65,23 +65,7 @@
     gap: 0.5rem;
   }
 
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    width: 100%;
-    min-height: 3.375rem;
-    padding: 0 1.25rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--surface);
-    box-shadow: var(--shadow);
-    color: var(--ink);
-    font-weight: 600;
-    font-size: 0.96875rem;
-    white-space: nowrap;
-    cursor: pointer;
+  .grades .btn {
     transition:
       background 120ms,
       box-shadow 120ms;
@@ -89,22 +73,6 @@
 
   .four .btn {
     padding: 0 0.5rem;
-  }
-
-  .primary {
-    background: var(--action);
-    color: var(--action-ink);
-    box-shadow: none;
-  }
-
-  kbd {
-    padding: 1px 6px;
-    border-radius: 5px;
-    box-shadow: inset 0 0 0 1px currentColor;
-    font-family: var(--font-mono);
-    font-weight: 400;
-    font-size: 0.71875rem;
-    opacity: 0.6;
   }
 
   [data-lit][data-grade="good"] {

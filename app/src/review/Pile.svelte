@@ -19,12 +19,14 @@
     /** The card's deck, when the session mixes decks. */
     deckName: string | null;
     reduced: boolean;
+    /** Whether a drag grades: in the modes graded by buttons. */
+    draggable: boolean;
     onfeel: (feel: Feel) => void;
     ongrade: (grade: "good" | "again") => void;
     card?: HTMLElement | undefined;
   }
 
-  let { prompt, left, revealed, deckName, reduced, onfeel, ongrade, card = $bindable() }: Props = $props();
+  let { prompt, left, revealed, deckName, reduced, draggable, onfeel, ongrade, card = $bindable() }: Props = $props();
 
   const MAX_SHEETS = 6;
   const MAX_THICK = 26;
@@ -46,7 +48,7 @@
   const answerHtml = $derived([prompt.view.backHtml, prompt.view.extraHtml].filter((h) => h !== "").join(""));
 
   /** Pick the card up; letting go past the line grades it, anywhere else it springs home. */
-  function draggable(el: HTMLElement) {
+  function grab(el: HTMLElement) {
     let start: { x: number; y: number } | null = null;
     let dx = 0;
     let last = 0;
@@ -68,7 +70,7 @@
     };
 
     const down = (event: PointerEvent) => {
-      if (event.button > 0) {
+      if (!draggable || event.button > 0) {
         return;
       }
       // A code block that scrolls sideways takes the drag itself.
@@ -159,7 +161,7 @@
       tabindex="-1"
       aria-label="Card"
       bind:this={card}
-      {@attach draggable}
+      {@attach grab}
     >
       <span class="stamp" data-card-state>{stamp.toUpperCase()}</span>
       {#if deckName !== null}<p class="deck" data-card-deck dir="auto">{deckName}</p>{/if}

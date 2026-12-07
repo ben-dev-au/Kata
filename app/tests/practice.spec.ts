@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Typed answer and multiple choice over decks made for each test: each
+// verdict, and the one review it sends to the core with its mode.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+interface Answer {
+  card: string;
+  key: string;
+  grade: string;
+  mode: string;
+}
+
+interface Fake {
+  createDeck(name: string, collection: string | null): Promise<string>;
+  addCard(deck: string, kind: string, front: string, back: string): string;
+  answers(): Answer[];
+}
+
+const WORDS: [string, string][] = [
+  ["Coffee in French", "café"],
+  ["Tea in French", "thé"],
+  ["Bread in Spanish", "pan"],
+  ["Water in Spanish", "agua"],
+  ["Cat in German", "Katze"],
+];
+const ANSWERS = new Map(WORDS);
+
+function exactly(name: string): RegExp {
+  return new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+}
+
+const top = (page: Page) => page.locator("[data-page][data-top]");
+const layer = (page: Page) => page.locator("[data-review]");
+const field = (page: Page) => layer(page).getByRole("textbox", { name: "Your answer" });
+const verdict = (page: Page) => layer(page).locator("[data-verdict]");
+
+async function still(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
+}
+
+/** Make decks of basic cards in an empty library, then open the first's page. */
+async function decks(page: Page, made: Record<string, [string, string][]>): Promise<Locator> {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async (all) => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    for (const [name, cards] of Object.entries(all)) {
+      const id = await fake.createDeck(name, null);
+      for (const [front, back] of cards) {
+        fake.addCard(id, "basic", front, back);
+      }
+    }
+    window.dispatchEvent(new Event("focus"));
+  }, made);
+  return openDeck(page, Object.keys(made)[0] ?? "");
+}
+
+async function openDeck(page: Page, name: string): Promise<Locator> {
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly(name) }) }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(name);
+  await still(page);
+  return top(page);
+}
+
+async function practise(page: Page, deck: Locator, mode: string): Promise<void> {
+  await deck.locator(`[data-mode=${mode}]`).click();
+  await expect(layer(page).locator("[data-review-card]")).toBeVisible();
+  await still(page);
+}
+
+async function front(page: Page): Promise<string> {
+  return ((await layer(page).locator("[data-review-card] [data-front]").textContent()) ?? "").trim();
+}
+
+async function answerOf(page: Page): Promise<string> {
+  const answer = ANSWERS.get(await front(page));
+  if (answer === undefined) throw new Error("an unknown card");
+  return answer;
+}
+
+async function answers(page: Page): Promise<Answer[]> {
+  return page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.answers());
+}
+
+async function type(page: Page, text: string): Promise<void> {
+  await field(page).fill(text);
+  await field(page).press("Enter");
+}
+
+test("a_right_typed_answer_is_good", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  await expect(field(page)).toBeFocused();
+  await expect(field(page)).toHaveAttribute("placeholder", "Type your answer");
+  for (const [name, value] of [["autocomplete", "off"], ["autocapitalize", "off"], ["spellcheck", "false"], ["autocorrect", "off"]] as const) {
+    await expect(field(page)).toHaveAttribute(name, value);
+  }
+  const shown = await front(page);
+  await type(page, ` ${(await answerOf(page)).toUpperCase()}. `);
+  await expect(verdict(page)).toHaveText("Correct");
+  await expect(layer(page).locator("[data-answer]")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => front(page)).not.toBe(shown);
+  expect(await answers(page)).toEqual([expect.objectContaining({ grade: "good", mode: "typed" })]);
+});
+
+test("wrong_then_right_counts_as_again", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  const left = await layer(page).locator("[data-left]").textContent();
+  await type(page, "nothing like it");
+  await expect(verdict(page)).toHaveText("Not quite. Have another go.");
+  await expect(layer(page).locator("[data-answer]")).toBeHidden();
+  await expect(field(page)).toBeFocused();
+  await type(page, await answerOf(page));
+  await expect(verdict(page)).toHaveText("Correct on try 2. It comes back later this session.");
+  await layer(page).locator("[data-continue]").click();
+  // It comes back, so nothing fewer is left.
+  await expect(layer(page).locator("[data-left]")).toHaveText(left ?? "");
+  expect(await answers(page)).toEqual([expect.objectContaining({ grade: "again", mode: "typed" })]);
+});
+
+test("retry_off_shows_the_answer_at_once", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("[data-place=you]").first().click();
+  await top(page).locator("[data-retry]").click();
+  await expect(top(page).locator("[data-retry]")).toHaveAttribute("aria-pressed", "false");
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  await type(page, "zzz");
+  await expect(verdict(page)).toHaveText("Not quite. You typed “zzz”.");
+  await expect(layer(page).locator("[data-answer]")).toBeVisible();
+  await page.keyboard.press("Enter");
+  expect(await answers(page)).toEqual([expect.objectContaining({ grade: "again", mode: "typed" })]);
+});
+
+test("accents_off_takes_cafe_for_café", async ({ page }) => {
+  const deck = await decks(page, { Coffee: [["Coffee in French", "café"]] });
+  await practise(page, deck, "typed");
+  await type(page, "cafe");
+  await expect(verdict(page)).toHaveText("Not quite. Have another go.");
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  const accents = layer(page).getByRole("menuitemcheckbox", { name: "Accents count" });
+  await expect(accents).toHaveAttribute("aria-checked", "true");
+  await accents.click();
+  await type(page, "cafe");
+  await expect(verdict(page)).toHaveText(/^Correct/);
+  await page.keyboard.press("Escape");
+  await expect(layer(page)).toHaveCount(0);
+  await page.locator("[data-place=you]").first().click();
+  await expect(top(page).locator("[data-accents]")).toHaveAttribute("aria-pressed", "false");
+});
+
+test("an_empty_answer_is_not_checked", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  await type(page, "   ");
+  await expect(verdict(page)).toHaveCount(0);
+  await expect(field(page)).toBeFocused();
+  expect(await answers(page)).toEqual([]);
+});
+
+test("choice_keys_pick_and_continue", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "multiple_choice");
+  const options = layer(page).locator("[data-option]");
+  await expect(options).toHaveCount(4);
+  const pick = async (right: boolean) => {
+    const texts = (await options.allTextContents()).map((t) => t.replace(/^\d/, "").trim());
+    const answer = await answerOf(page);
+    const at = right ? texts.indexOf(answer) : texts.findIndex((t) => t !== answer);
+    await page.keyboard.press(String(at + 1));
+    await expect(layer(page).locator("[data-option][data-right]")).toContainText(answer);
+    await expect(options.first()).toBeDisabled();
+    if (!right) {
+      await expect(layer(page).locator("[data-option][data-wrong]")).toHaveCount(1);
+    }
+    const shown = await front(page);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => front(page)).not.toBe(shown);
+  };
+  await pick(true);
+  await pick(false);
+  expect((await answers(page)).map((a) => [a.grade, a.mode])).toEqual([
+    ["good", "multiple_choice"],
+    ["again", "multiple_choice"],
+  ]);
+});
+
+test("a_deck_that_suits_no_mode_says_why", async ({ page }) => {
+  const long = "a sentence far too long to type out in a practice session, by any measure at all";
+  const deck = await decks(page, {
+    Long: [
+      ["First", long],
+      ["Second", `${long}, again`],
+    ],
+    Pair: [
+      ["One", "uno"],
+      ["Two", "dos"],
+    ],
+  });
+  for (const mode of ["typed", "multiple_choice"]) {
+    await expect(deck.locator(`[data-mode=${mode}]`)).toContainText("No cards with short answers yet.");
+    await expect(deck.locator(`[data-mode=${mode}]`)).toBeDisabled();
+  }
+  await deck.getByRole("button", { name: "Back" }).click();
+  const pair = await openDeck(page, "Pair");
+  await expect(pair.locator("[data-mode=multiple_choice]")).toContainText("Needs 4 different answers.");
+  await expect(pair.locator("[data-mode=multiple_choice]")).toBeDisabled();
+  await expect(pair.locator("[data-mode=typed]")).toBeEnabled();
+  await expect(layer(page)).toHaveCount(0);
+});

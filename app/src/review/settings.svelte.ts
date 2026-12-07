@@ -2,7 +2,7 @@
 // How studying works on this device: grading buttons, typed-answer
 // switches, and how many cards each mode asks. Kept under one key and read
 // once at start; a value that can't be read falls back to its default.
-import type { StudyMode } from "../core/api";
+import type { Accents, StudyMode } from "../core/api";
 import { readSetting, writeSetting } from "../settings/stored";
 
 export const SETTINGS_KEY = "kata.study";
@@ -11,7 +11,6 @@ export const SETTINGS_KEY = "kata.study";
 export const CARD_CHOICES: readonly (number | null)[] = [10, 20, 50, null];
 
 export type Buttons = 2 | 4;
-export type AccentRule = "count" | "ignore";
 export type CardsPerMode = Record<StudyMode, number | null>;
 
 /** Decision 49: 20 in the practice modes, everything in Review due and Cram. */
@@ -21,7 +20,7 @@ const MODES = Object.keys(DEFAULT_CARDS) as StudyMode[];
 interface Saved {
   buttons: Buttons;
   retry: boolean;
-  accents: AccentRule;
+  accents: Accents;
   cards: CardsPerMode;
 }
 
@@ -85,11 +84,11 @@ export class StudySettings {
   }
 
   /** Decision 50: whether accents count in a typed answer. */
-  get accents(): AccentRule {
+  get accents(): Accents {
     return this.#saved.accents;
   }
 
-  set accents(value: AccentRule) {
+  set accents(value: Accents) {
     this.#saved.accents = value;
     this.#save();
   }
