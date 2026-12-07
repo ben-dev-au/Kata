@@ -614,3 +614,14 @@ test("undo_survives_preview_and_a_type_change", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+z");
   await expect(field(page, "front")).toHaveText("");
 });
+
+test("cells_copied_with_a_picture_paste_as_text", async ({ page }) => {
+  await newCard(page);
+  // A spreadsheet puts the cells as text and a picture of them on the clipboard.
+  await paste(page, "front", { text: "Capital of Peru?\tLima\n", files: [{ name: "cells.png", type: "image/png", bytes: PNG }] });
+  await expect(field(page, "front")).toContainText("Capital of Peru?");
+  await expect(field(page, "front")).not.toContainText("media/");
+  // A file copied in Finder carries its name as text: still the image.
+  await paste(page, "back", { text: "chart.png", files: [{ name: "chart.png", type: "image/png", bytes: PNG }] });
+  await expect(field(page, "back")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+});

@@ -151,12 +151,15 @@ export function createField(options: FieldOptions): FieldHandle {
         fieldKeys(leave),
         EditorView.domEventHandlers({
           paste: (event, target) => {
+            const text = event.clipboardData?.getData("text/plain");
+            // Spreadsheets add a picture of the cells copied: text with a tab or line break is the copy.
+            // A file's name or an image's address alone is not, so those still paste as the image.
+            const cells = text !== undefined && /[\t\n]/.test(text);
             const files = [...(event.clipboardData?.files ?? [])];
-            if (files.length > 0 && target.state.facet(fieldHooks).files?.(target, files)) {
+            if (!cells && files.length > 0 && target.state.facet(fieldHooks).files?.(target, files)) {
               event.preventDefault();
               return true;
             }
-            const text = event.clipboardData?.getData("text/plain");
             if (text && target.state.facet(fieldHooks).paste?.(target, text)) {
               event.preventDefault();
               return true;
