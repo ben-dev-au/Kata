@@ -68,3 +68,15 @@ test("a_failure_from_a_list_no_longer_shown_is_not_reported", async () => {
   expect(failed).toBe(false);
   await unmount(app);
 });
+
+test("a_list_whose_first_read_fails_is_not_left_busy", async () => {
+  const source = failing();
+  const target = document.createElement("div");
+  const app = mount(CardList, { target, props: { source, changes: 0, label: "Cards", onopen: () => undefined } });
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(target.querySelector("[data-card-list]")?.getAttribute("aria-busy")).toBe("true");
+  source.fail();
+  await expect.poll(() => target.querySelector("[data-card-list]")?.getAttribute("aria-busy")).toBe("false");
+  await unmount(app);
+});

@@ -61,10 +61,10 @@
       },
     );
   };
-  /** Whether the first page is still to come, for screen readers. */
+  /** Whether the first page is still to come, for screen readers; not once its read has failed. */
   const loading = $derived.by(() => {
     void version;
-    return cache.total === null;
+    return cache.total === null && !failed;
   });
 
   $effect(() => {
