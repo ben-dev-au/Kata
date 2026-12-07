@@ -43,6 +43,18 @@ export function fieldKeys(leave: (view: EditorView) => void): Extension {
       { key: "Mod-Shift-m", run: commands.maths },
       { key: "Mod-Shift-k", run: commands.codeBlock },
       { key: "Mod-k", run: commands.link },
+      {
+        key: "Shift-Alt-f",
+        run: (view) => {
+          const block = blockAt(view.state);
+          const format = hooksOf(view).format;
+          if (!block || !format) {
+            return false;
+          }
+          format(view, block.from);
+          return true;
+        },
+      },
       { key: "Mod-Enter", run: (view) => hooksOf(view).save?.() ?? false },
       ...closeBracketsKeymap,
       ...historyKeymap,

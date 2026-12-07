@@ -9,6 +9,7 @@ import {
   type CardEdit,
   type CardInput,
   type CardPreview,
+  type RustfmtOutcome,
   type CardView,
   type CollectionSummary,
   type CoreApi,
@@ -130,6 +131,19 @@ export class TauriCore implements CoreApi {
 
   studyCard(id: string, mode: StudyMode): Promise<StudyPrompt[]> {
     return call("study_card", { id, mode });
+  }
+
+  async clangFormat(): Promise<Uint8Array | null> {
+    const bytes = new Uint8Array(await call<ArrayBuffer>("clang_format"));
+    return bytes.length === 0 ? null : bytes;
+  }
+
+  keepClangFormat(bytes: Uint8Array): Promise<void> {
+    return call("keep_clang_format", bytes);
+  }
+
+  rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome> {
+    return call("rustfmt", { code, width });
   }
 
   previewCard(card: CardInput): Promise<CardPreview> {

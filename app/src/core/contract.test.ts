@@ -93,6 +93,12 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.studyCard(text("id"), a["mode"] as StudyMode);
         case "preview_card":
           return await fake.previewCard(a["card"] as CardInput);
+        case "clang_format":
+          return await fake.clangFormat();
+        case "keep_clang_format":
+          return await fake.keepClangFormat(args as Uint8Array);
+        case "rustfmt":
+          return await fake.rustfmt();
         default:
           throw new Error(`no command ${command}`);
       }
@@ -478,6 +484,9 @@ test("each argument reaches its command by name", async () => {
   await core.setDeckLanguage("d", "rust");
   await core.studyCard("i", "typed");
   await core.previewCard(card);
+  await core.rustfmt("fn main(){}", 60);
+  await core.clangFormat();
+  await core.keepClangFormat(bytes);
   expect(calls).toEqual([
     ["decks", { dayStart: 5 }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
@@ -499,6 +508,9 @@ test("each argument reaches its command by name", async () => {
     ["set_deck_language", { deck: "d", language: "rust" }],
     ["study_card", { id: "i", mode: "typed" }],
     ["preview_card", { card }],
+    ["rustfmt", { code: "fn main(){}", width: 60 }],
+    ["clang_format", {}],
+    ["keep_clang_format", bytes],
   ]);
 });
 

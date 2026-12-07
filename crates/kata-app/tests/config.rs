@@ -84,12 +84,18 @@ fn csp_allows_no_remote_or_inline_script() {
     // Images also from the library's own, through the `kata-media` scheme,
     // or this address where the system has no custom schemes.
     assert_eq!(directive("img-src"), "'self' kata-media: http://kata-media.localhost");
-    // Tauri's own bridge only: a custom scheme, or this address where the
-    // system has none (Windows, Android).
+    // Tauri's own bridge (a custom scheme, or this address where the system
+    // has none: Windows, Android); the app's own files (the formatters'
+    // WebAssembly); and the one host clang-format downloads from, checked
+    // against its pinned hash.
     let connect_src = directive("connect-src");
     let mut connect: Vec<&str> = connect_src.split_whitespace().collect();
     connect.sort_unstable();
-    assert_eq!(connect, ["http://ipc.localhost", "ipc:"], "connect-src");
+    assert_eq!(
+        connect,
+        ["'self'", "http://ipc.localhost", "https://cdn.jsdelivr.net", "ipc:"],
+        "connect-src"
+    );
     let unsafe_sources: Vec<&str> =
         csp.split([' ', ';']).filter(|s| s.contains("unsafe") && *s != "'wasm-unsafe-eval'").collect();
     assert_eq!(unsafe_sources, Vec::<&str>::new(), "no unsafe-inline or unsafe-eval");

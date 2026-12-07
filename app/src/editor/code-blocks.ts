@@ -183,7 +183,10 @@ export function outdent(view: EditorView): boolean {
   return inList(state) && indentLess(view);
 }
 
-/** The bar over a code block: its language, a button to change it (by mouse; the keyboard has the toolbar). */
+/**
+ * The bar over a code block: its language, a button to change it, and
+ * Format. Mouse only: the keyboard has the toolbar and Shift+Alt+F.
+ */
 export class CodeBar extends WidgetType {
   constructor(
     readonly info: string,
@@ -213,7 +216,19 @@ export class CodeBar extends WidgetType {
       event.preventDefault();
       view.state.facet(fieldHooks).languageMenu?.(view, this.blockFrom, button);
     });
-    bar.append(button);
+    const format = document.createElement("button");
+    format.type = "button";
+    format.tabIndex = -1;
+    format.className = "kata-editor-format";
+    format.textContent = "Format";
+    format.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    format.addEventListener("click", (event) => {
+      event.preventDefault();
+      view.state.facet(fieldHooks).format?.(view, this.blockFrom);
+    });
+    bar.append(button, format);
     return bar;
   }
 

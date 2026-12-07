@@ -3,7 +3,7 @@
 // markers its buttons and shortcuts insert. Both last across launches.
 import { afterEach, expect, test } from "vitest";
 import { markdownStyle, STYLE_KEY } from "./commands";
-import { EditorSettings, SOURCE_KEY } from "./settings.svelte";
+import { EditorSettings, SOURCE_KEY, WIDTH_KEY } from "./settings.svelte";
 
 afterEach(() => {
   localStorage.clear();
@@ -30,4 +30,13 @@ test("the_markdown_style_is_what_the_commands_insert", () => {
   expect(markdownStyle()).toEqual({ bold: "__", italic: "*", bullet: "+" });
   expect(JSON.parse(localStorage.getItem(STYLE_KEY) ?? "{}")).toEqual({ bold: "__", italic: "*", bullet: "+" });
   expect(new EditorSettings().style.bold).toBe("__");
+});
+
+test("code_is_formatted_60_wide_unless_chosen_otherwise", () => {
+  expect(new EditorSettings().width).toBe(60);
+  const settings = new EditorSettings();
+  settings.width = 100;
+  expect(new EditorSettings().width).toBe(100);
+  localStorage.setItem(WIDTH_KEY, "75");
+  expect(new EditorSettings().width).toBe(60);
 });

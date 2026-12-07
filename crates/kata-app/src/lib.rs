@@ -4,11 +4,13 @@
 
 pub mod commands;
 mod editor_commands;
+pub mod formatter_store;
 pub mod launch;
 pub mod logging;
 pub mod media_scheme;
 pub mod names;
 pub mod navigation;
+pub mod rustfmt;
 pub mod state;
 
 use std::sync::Arc;
@@ -267,7 +269,10 @@ pub fn run() {
             editor_commands::add_media,
             editor_commands::set_deck_language,
             editor_commands::study_card,
-            editor_commands::preview_card
+            editor_commands::preview_card,
+            editor_commands::rustfmt,
+            editor_commands::clang_format,
+            editor_commands::keep_clang_format
         ])
         .run(context())
         .expect("the app runs");

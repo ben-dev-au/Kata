@@ -15,6 +15,7 @@ import {
   type CardEdit,
   type CardInput,
   type CardPreview,
+  type RustfmtOutcome,
   type CardKind,
   type CardState,
   type CardView,
@@ -786,6 +787,23 @@ export class FakeCore implements CoreApi {
       const now = Date.now();
       return cardPrompts(this.#source(deckCards, now), card, mode, deckCards);
     });
+  }
+
+  #clang: Uint8Array | null = null;
+
+  /** Kept in memory: the download's own check is the browser tests' to make. */
+  clangFormat(): Promise<Uint8Array | null> {
+    return Promise.resolve(this.#clang);
+  }
+
+  keepClangFormat(bytes: Uint8Array): Promise<void> {
+    this.#clang = bytes;
+    return Promise.resolve();
+  }
+
+  /** No computer to run rustfmt on, as on a phone or the web. */
+  rustfmt(): Promise<RustfmtOutcome> {
+    return Promise.resolve({ kind: "missing" });
   }
 
   previewCard(card: CardInput): Promise<CardPreview> {

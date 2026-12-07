@@ -3,6 +3,7 @@
   import { applyScheme, saveScheme, savedScheme, type Scheme } from "../styles/scheme";
   import type { StudyMode } from "../core/api";
   import { useApp } from "../nav/context";
+  import { WIDTHS } from "../editor/settings.svelte";
   import { CARD_CHOICES } from "../review/settings.svelte";
   import PageHead from "./PageHead.svelte";
 
@@ -92,6 +93,13 @@
       </div>
     {/each}
   </div>
+  <p class="label" id="width">Format code to fit</p>
+  <div class="choices" role="group" aria-labelledby="width">
+    {#each WIDTHS as width (width)}
+      <button class="marker" aria-pressed={editor.width === width} onclick={() => (editor.width = width)}>{width}</button>
+    {/each}
+  </div>
+  <p class="note">Characters a line. 60 fits a phone without scrolling sideways.</p>
 </section>
 <section aria-labelledby="motion">
   <h2 id="motion" class="section">Motion</h2>

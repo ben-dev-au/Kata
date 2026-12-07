@@ -27,4 +27,7 @@ pub const COMMANDS: &[&str] = &[
     "set_deck_language",
     "study_card",
     "preview_card",
+    "rustfmt",
+    "clang_format",
+    "keep_clang_format",
 ];

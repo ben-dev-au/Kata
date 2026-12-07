@@ -10,6 +10,11 @@
   import { clozeNumbers, nextClozeNumber } from "./cloze";
   import { blockAt, setBlockLanguage } from "./code-blocks";
   import { commands } from "./commands";
+  import FormatQuestion from "./FormatQuestion.svelte";
+  import { formatBlock } from "./formatters/block";
+  import { clangDownload } from "./formatters/download";
+  import type { Tools } from "./formatters/index";
+  import { Question } from "./formatters/question.svelte";
   import { EMPTY, KINDS, MAX_CHOICES, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
   import type { FieldHandle } from "./field";
   import FieldEditor from "./FieldEditor.svelte";
@@ -73,7 +78,34 @@
       void addImages(view, files);
       return true;
     },
+    format: (view, from) => void format(view, from),
   };
+
+  const question = new Question();
+  const tools: Tools = {
+    rustfmt: (code, width) => core.rustfmt(code, width),
+    clang: () =>
+      clangDownload.bytes({
+        stored: () => core.clangFormat(),
+        keep: (bytes) => core.keepClangFormat(bytes),
+        ask: (text) => question.ask(text),
+        fetch: (url) => fetch(url),
+      }),
+  };
+
+  async function format(view: FieldHandle["view"], from: number) {
+    note = await formatBlock(view, from, editor.width, tools);
+  }
+
+  function formatFromToolbar() {
+    const block = active ? blockAt(active.view.state) : null;
+    if (!active || !block) {
+      note = "Put the cursor in a code block first.";
+      return;
+    }
+    const field = active;
+    void format(field.view, block.from).then(() => field.focus());
+  }
 
   function set(part: "front" | "back" | "extra" | "choices", text: string) {
     draft = { ...draft, [part]: text };
@@ -201,6 +233,7 @@
 
   // Leaving saves what's waiting, and the pages beneath read it again.
   $effect(() => () => {
+    question.answer(false);
     if (saver) {
       saver.dispose();
       void saver.flush().then(() => library.reload().catch(() => undefined));
@@ -235,7 +268,7 @@
   {#if previewing}
     <div class="card"><Preview card={inputOf(draft)} /></div>
   {:else}
-    <Toolbar target={() => active} onimage={() => fileInput.click()} onlanguage={languageFromToolbar} />
+    <Toolbar target={() => active} onimage={() => fileInput.click()} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
     <div class="card" data-kind={draft.kind}>
       {#key `${String(drawn)}/${draft.kind}`}
         <FieldEditor
@@ -294,6 +327,7 @@
     </div>
   {/if}
 
+  <FormatQuestion {question} />
   <p class="note" data-editor-note aria-live="polite">{note}</p>
   {#if draft.kind === "multiple_choice" && overChoices(draft.choices)}
     <p class="note" data-choices-over>A card keeps {MAX_CHOICES} wrong options: the ones after the {MAX_CHOICES}th aren't kept.</p>

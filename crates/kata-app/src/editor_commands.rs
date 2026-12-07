@@ -88,6 +88,63 @@ pub async fn study_card(
     on_library(shared, timing, move |lib| commands::study_card(lib, &id, mode)).await
 }
 
+/// Where downloaded formatters are kept: the app's data folder.
+fn formatters<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<std::path::PathBuf, CommandError> {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("formatters"))
+        .map_err(|e| CommandError::Failed { message: e.to_string() })
+}
+
+/// The kept clang-format, as raw bytes; none (empty) until it is downloaded.
+#[tauri::command]
+pub async fn clang_format<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<tauri::ipc::Response, CommandError> {
+    use crate::formatter_store::{CLANG_FORMAT, read};
+    let dir = formatters(&app)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || read(&dir, &CLANG_FORMAT))
+        .await
+        .map_err(|e| CommandError::Failed { message: e.to_string() })?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
+/// Keep a downloaded clang-format, sent as the request's raw body, if it is exactly the pinned one.
+#[tauri::command]
+pub async fn keep_clang_format<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    request: Request<'_>,
+) -> Result<(), CommandError> {
+    use crate::formatter_store::{CLANG_FORMAT, Refused, keep};
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CommandError::BadInput { message: "a formatter comes as raw bytes".into() });
+    };
+    let bytes = bytes.clone();
+    let dir = formatters(&app)?;
+    tauri::async_runtime::spawn_blocking(move || keep(&dir, &CLANG_FORMAT, &bytes))
+        .await
+        .map_err(|e| CommandError::Failed { message: e.to_string() })?
+        .map_err(|refused| match refused {
+            Refused::NotPinned => CommandError::BadInput { message: "not the pinned clang-format".into() },
+            Refused::Disk(message) => CommandError::Failed { message },
+        })
+}
+
+/// Format Rust with the computer's rustfmt, at one of the editor's widths.
+#[tauri::command]
+pub async fn rustfmt(code: String, width: u16) -> Result<crate::rustfmt::Rustfmt, CommandError> {
+    use crate::rustfmt::{LIMIT, Rustfmt, find, run};
+    if ![60, 80, 100].contains(&width) {
+        return Err(CommandError::BadInput { message: "a width is 60, 80 or 100".into() });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        find().map_or(Rustfmt::Missing, |program| run(&program, &code, width, LIMIT))
+    })
+    .await
+    .map_err(|e| CommandError::Failed { message: e.to_string() })
+}
+
 #[cfg(test)]
 mod tests {
     //! `add_media` through Tauri's own dispatch, as the webview sends it: the

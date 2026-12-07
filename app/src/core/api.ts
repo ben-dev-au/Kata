@@ -212,6 +212,13 @@ export interface CardEdit {
   choices?: string[];
 }
 
+/** What the computer's rustfmt gave. */
+export type RustfmtOutcome =
+  | { kind: "formatted"; code: string }
+  | { kind: "unreadable"; line: number | null; message: string }
+  | { kind: "missing" }
+  | { kind: "timedOut" };
+
 /** A card being written, as it will be studied: each field as the core renders it. */
 export interface CardPreview {
   frontHtml: string;
@@ -313,4 +320,10 @@ export interface CoreApi {
   studyCard(id: string, mode: StudyMode): Promise<StudyPrompt[]>;
   /** Render a card as it will be studied, storing nothing; `tooLarge` as on saving. */
   previewCard(card: CardInput): Promise<CardPreview>;
+  /** Format Rust with the computer's rustfmt (desktop only), stopped after 5 s. */
+  rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome>;
+  /** The downloaded clang-format, or `null` until it is kept (and if it changed on disk since). */
+  clangFormat(): Promise<Uint8Array | null>;
+  /** Keep a downloaded clang-format; `badInput` unless it is exactly the pinned file. */
+  keepClangFormat(bytes: Uint8Array): Promise<void>;
 }

@@ -34,8 +34,13 @@
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.3",
     "@tauri-apps/api": "2.13.0",
+    "@wasm-fmt/clang-format": "23.1.6",
+    "@wasm-fmt/gofmt": "0.7.3",
+    "@wasm-fmt/ruff_fmt": "0.15.20",
     "dompurify": "3.5.1",
-    "katex": "0.19.1"
+    "katex": "0.19.1",
+    "prettier": "3.10.2",
+    "sql-formatter": "15.10.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

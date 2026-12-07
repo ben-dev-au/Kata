@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Writing one card over the made-up library: added from its deck, changed
 // and saved as you go, a change from another window never overwritten,
-// images and pastes, the size meter, and the card previewed as studied.
+// images and pastes, the size meter, the card previewed as studied, and
+// code formatted on the device.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 interface Fake {
@@ -451,4 +454,93 @@ test("typed_spaces_stay_plain_spaces_under_the_apps_content_policy", async ({ pa
   const front = (await stored(page, id ?? ""))?.front ?? "";
   expect([...front].filter((c) => c === " ")).toEqual([]);
   expect(front).toContain("let x7 = 7;");
+});
+
+/** Click into `text` in field `name`, then press the toolbar's Format. */
+async function formatAt(page: Page, name: string, text: string): Promise<void> {
+  await field(page, name).locator(".cm-line", { hasText: text }).first().click();
+  await top(page).locator("[data-tool=format]").click();
+}
+
+test("python_go_and_javascript_format_on_the_device", async ({ page }) => {
+  const front = ["```python", "def f( a ):", "  return {{c1::a}}", "```", "```go", "func main(){", "x:=1", "}", "```", "```js", "const   x={a:1}", "```"].join("\n");
+  const { ids } = await library(page, [[front, "b"]]);
+  await editCard(page, ids[0] ?? "");
+  const note = top(page).locator("[data-editor-note]");
+  await formatAt(page, "front", "def f");
+  await expect(note).toHaveText("Formatted. Undo puts it back.");
+  await formatAt(page, "front", "func main");
+  await expect(note).toHaveText("Formatted. Undo puts it back.");
+  await formatAt(page, "front", "const");
+  await expect(note).toHaveText("Formatted. Undo puts it back.");
+  await expect(top(page).locator("[data-save-state]")).toHaveText("Saved");
+  expect((await stored(page, ids[0] ?? ""))?.front).toBe(
+    ["```python", "def f(a):", "    return {{c1::a}}", "```", "```go", "func main() {", "\tx := 1", "}", "```", "```js", "const x = { a: 1 };", "```"].join("\n"),
+  );
+});
+
+test("format_width_is_a_setting", async ({ page }) => {
+  const call = "someFunction(argumentNumberOne, argumentNumberTwo, argumentNumberThree);";
+  const { ids } = await library(page, [["```js\n" + call + "\n```", "b"]]);
+  await page.locator("[data-place=you]").first().click();
+  const width = page.locator("[data-page=you] section[aria-labelledby=editor]").getByRole("group", { name: "Format code to fit" });
+  await expect(width.getByRole("button", { name: "60" })).toHaveAttribute("aria-pressed", "true");
+  await width.getByRole("button", { name: "80" }).click();
+  await expect(width.getByRole("button", { name: "80" })).toHaveAttribute("aria-pressed", "true");
+  await page.locator("[data-place=home]").first().click();
+  await editCard(page, ids[0] ?? "");
+  await formatAt(page, "front", "someFunction");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Already formatted.");
+});
+
+const CLANG = "https://cdn.jsdelivr.net/npm/@wasm-fmt/clang-format@23.1.6/clang-format.wasm";
+
+test("clang_downloads_once_after_asking", async ({ page }) => {
+  let downloads = 0;
+  const wasm = readFileSync(fileURLToPath(import.meta.resolve("@wasm-fmt/clang-format/clang-format.wasm")));
+  await page.route(CLANG, (route) => {
+    downloads += 1;
+    return route.fulfill({ body: wasm, contentType: "application/wasm" });
+  });
+  const front = ["```cpp", "int main(){return 0;}", "```", "```java", "class A{int b(){return 1;}}", "```"].join("\n");
+  const { ids } = await library(page, [[front, "b"]]);
+  await editCard(page, ids[0] ?? "");
+  await formatAt(page, "front", "int main");
+  const question = top(page).locator("[data-format-question]");
+  await expect(question).toContainText("Download the C, C++ and Java formatter (2.6 MB)?");
+  await expect(question.getByRole("button", { name: "Download" })).toBeFocused();
+  await question.getByRole("button", { name: "Download" }).click();
+  const note = top(page).locator("[data-editor-note]");
+  await expect(note).toHaveText("Formatted. Undo puts it back.");
+  await formatAt(page, "front", "class A");
+  await expect(note).toHaveText("Formatted. Undo puts it back.");
+  await expect(question).toHaveCount(0);
+  expect(downloads).toBe(1);
+  await expect(top(page).locator("[data-save-state]")).toHaveText("Saved");
+  const saved = (await stored(page, ids[0] ?? ""))?.front ?? "";
+  expect(saved).toContain("int main() { return 0; }");
+  // Java at its 4-space indent, in clang-format's Google style.
+  expect(saved).toContain("class A {\n    int b() {\n        return 1;\n    }\n}");
+});
+
+test("a_wrong_download_is_refused_and_not_now_re_indents", async ({ page }) => {
+  await page.route(CLANG, (route) => route.fulfill({ body: Buffer.from("not the formatter"), contentType: "application/wasm" }));
+  const { ids } = await library(page, [["```cpp\nint main() {\nreturn 0;\n}\n```", "b"]]);
+  await editCard(page, ids[0] ?? "");
+  const question = top(page).locator("[data-format-question]");
+  const note = top(page).locator("[data-editor-note]");
+  await formatAt(page, "front", "return");
+  await question.getByRole("button", { name: "Download" }).click();
+  await expect(note).toHaveText("The download wasn't the expected file, so it wasn't kept. Re-indented instead.");
+  await expect(field(page, "front")).toContainText("    return 0;");
+  // Asked again (the last try failed); this time, not now.
+  await page.keyboard.press("ControlOrMeta+z");
+  await formatAt(page, "front", "return");
+  await question.getByRole("button", { name: "Not now" }).click();
+  await expect(note).toHaveText("The C, C++ and Java formatter isn't downloaded. Re-indented instead.");
+  // Not asked again this run.
+  await page.keyboard.press("ControlOrMeta+z");
+  await formatAt(page, "front", "return");
+  await expect(note).toHaveText("The C, C++ and Java formatter isn't downloaded. Re-indented instead.");
+  await expect(question).toHaveCount(0);
 });

@@ -12,16 +12,18 @@
     onimage: () => void;
     /** Choose the language of the code block at the cursor. */
     onlanguage: (button: HTMLButtonElement) => void;
+    /** Format the code block at the cursor. */
+    onformat: () => void;
   }
 
-  const { target, onimage, onlanguage }: Props = $props();
+  const { target, onimage, onlanguage, onformat }: Props = $props();
 
   interface Tool {
     key: string;
     label: string;
     keys: string;
     text: string;
-    /** What a formatting button does; the image and language buttons ask the owner. */
+    /** What a formatting button does; the image, language and format buttons ask the owner. */
     run?: (view: EditorView) => void;
   }
 
@@ -31,6 +33,7 @@
     { key: "code", label: "Inline code", keys: "Cmd+E", text: "`x`", run: (v) => commands.code(v) },
     { key: "block", label: "Code block", keys: "Cmd+Shift+K", text: "{ }", run: (v) => commands.codeBlock(v) },
     { key: "language", label: "Code language", keys: "", text: "Lang" },
+    { key: "format", label: "Format code", keys: "Shift+Alt+F", text: "Format" },
     { key: "list", label: "List", keys: "", text: "List", run: (v) => commands.list(v) },
     { key: "cloze", label: "Cloze", keys: "Cmd+Shift+C", text: "[...]", run: (v) => commands.cloze(v, false) },
     { key: "maths", label: "Maths", keys: "Cmd+Shift+M", text: "∑", run: (v) => commands.maths(v) },
@@ -47,6 +50,10 @@
     }
     if (tool.key === "language") {
       onlanguage(button);
+      return;
+    }
+    if (tool.key === "format") {
+      onformat();
       return;
     }
     const field = target();

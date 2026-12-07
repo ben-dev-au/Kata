@@ -15,6 +15,8 @@ export interface FieldHooks {
   nextCloze?(same: boolean): number;
   /** The language a new code block starts in (the deck's). */
   defaultLanguage?(): string;
+  /** Format the code block at `blockFrom` (its button, or Shift+Alt+F in it). */
+  format?(view: EditorView, blockFrom: number): void;
   /** The code block's language button, pressed. */
   languageMenu?(view: EditorView, blockFrom: number, button: HTMLElement): void;
   /** Enter outside code: whether it was taken (a table moves down instead). */

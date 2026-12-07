@@ -28,6 +28,9 @@
     "allow-add-media",
     "allow-set-deck-language",
     "allow-study-card",
-    "allow-preview-card"
+    "allow-preview-card",
+    "allow-rustfmt",
+    "allow-clang-format",
+    "allow-keep-clang-format"
   ]
 }
