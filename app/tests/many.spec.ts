@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Many cards at once over the made-up library: a table where Enter goes
+// down and Tab across, rows pasted from a spreadsheet, and Add keeping the
+// rows that aren't ready yet.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+interface Fake {
+  createDeck(name: string, collection: null): Promise<string>;
+  browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
+  cardForEdit(id: string): Promise<{ kind: string; front: string; back: string } | null>;
+}
+
+function top(page: Page): Locator {
+  return page.locator("[data-page][data-top]");
+}
+
+function cell(page: Page, row: number, key: string): Locator {
+  return top(page).locator(`[data-row="${String(row)}"] [data-cell="${key}"] [data-value]`);
+}
+
+async function still(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
+}
+
+/** A deck called Capitals, its page open, then New card's Many cards. */
+async function manyCards(page: Page): Promise<void> {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: Fake }).kataFake.createDeck("Capitals", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").first().click();
+  await still(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("New card");
+  await top(page).getByRole("button", { name: "Many cards" }).click();
+  await expect(cell(page, 0, "front")).toBeVisible();
+  await still(page);
+}
+
+/** The cards in the library, front and back, in no set order. */
+async function stored(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 100)).rows;
+    const cards = await Promise.all(rows.map((r) => fake.cardForEdit(r.id)));
+    return cards.map((c) => `${c?.front ?? ""} / ${c?.back ?? ""}`).sort();
+  });
+}
+
+/** Paste `text` into the cell being edited, as the clipboard would. */
+async function pasteText(page: Page, text: string): Promise<void> {
+  await top(page).locator("[data-cell] .cm-content").evaluate((content, text) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [], types: ["text/plain"], getData: (type: string) => (type === "text/plain" ? text : "") } });
+    content.dispatchEvent(event);
+  }, text);
+}
+
+test("enter_goes_down_the_questions", async ({ page }) => {
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  await page.keyboard.type("Capital of Peru?");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Capital of Chile?");
+  await page.keyboard.press("Enter");
+  await expect(cell(page, 2, "front").locator(".cm-editor")).toHaveClass(/cm-focused/);
+  // Tab goes across, then to the next row; Shift+Enter starts a line.
+  await cell(page, 0, "back").click();
+  await page.keyboard.type("Lima");
+  await page.keyboard.press("Tab");
+  await expect(cell(page, 1, "front").locator(".cm-editor")).toHaveClass(/cm-focused/);
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("Santiago");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("on the Mapocho");
+  await page.keyboard.press("Shift+Tab");
+  await expect(cell(page, 0, "front")).toHaveText("Capital of Peru?");
+  await expect(cell(page, 0, "back")).toHaveText("Lima");
+  await expect(cell(page, 1, "front")).toHaveText("Capital of Chile?");
+  await expect(cell(page, 1, "back")).toHaveText("Santiago\non the Mapocho");
+  // Only the cell in use is an editor.
+  await expect(top(page).locator("[data-cell] .cm-editor")).toHaveCount(1);
+  await expect(top(page).getByRole("button", { name: /^Add 2 cards/ })).toBeVisible();
+});
+
+test("pasting_rows_offers_rows", async ({ page }) => {
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  await pasteText(page, "Canberra\tAustralia\nLima\t\"Peru,\nin the Andes\"\n");
+  const offer = top(page).locator("[data-paste-offer]");
+  await expect(offer).toContainText("2 rows from a spreadsheet.");
+  await offer.getByRole("button", { name: "Add as 2 rows" }).click();
+  await expect(cell(page, 0, "front")).toHaveText("Canberra");
+  await expect(cell(page, 0, "back")).toHaveText("Australia");
+  await expect(cell(page, 1, "back")).toHaveText("Peru,\nin the Andes");
+  await expect(top(page).getByRole("button", { name: /^Add 2 cards/ })).toBeVisible();
+  // Or as typed, into the cell.
+  await cell(page, 2, "front").click();
+  await pasteText(page, "a\tb\nc\td");
+  await offer.getByRole("button", { name: "Paste into this cell" }).click();
+  await expect(offer).toHaveCount(0);
+  // Still being edited: its lines are the editor's own.
+  await expect(cell(page, 2, "front")).toHaveText("a\tb\nc\td", { useInnerText: true });
+});
+
+test("add_keeps_the_rows_that_arent_ready", async ({ page }) => {
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  await pasteText(page, "Capital of Peru?\tLima\nCapital of Chile?\t\n\tWellington\n");
+  await top(page).locator("[data-paste-offer]").getByRole("button", { name: "Add as 3 rows" }).click();
+  await top(page).getByRole("button", { name: /^Add 1 card/ }).click();
+  await expect(top(page).locator("[data-many-note]")).toHaveText("Added 1 card to Capitals. 2 rows need something first, marked.");
+  expect(await stored(page)).toEqual(["Capital of Peru? / Lima"]);
+  await expect(cell(page, 0, "front")).toHaveText("Capital of Chile?");
+  await expect(top(page).locator('[data-row="0"] [data-needs]')).toHaveText("Needs Back");
+  await expect(top(page).locator('[data-row="1"] [data-needs]')).toHaveText("Needs Front");
+  // Filling it in clears the mark, and it can be added.
+  await cell(page, 0, "back").click();
+  await page.keyboard.type("Santiago");
+  await expect(top(page).locator('[data-row="0"] [data-needs]')).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-many-note]")).toHaveText("Added 1 card to Capitals. 1 row needs something first, marked.");
+  expect(await stored(page)).toEqual(["Capital of Chile? / Santiago", "Capital of Peru? / Lima"]);
+});
+
+test("five_hundred_rows_scroll_smoothly", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "frame timing is measured in Chromium");
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  const rows = Array.from({ length: 500 }, (_, i) => `Question ${String(i)} with some words\tAnswer ${String(i)}`).join("\n");
+  await pasteText(page, rows);
+  await top(page).locator("[data-paste-offer]").getByRole("button", { name: "Add as 500 rows" }).click();
+  await expect(cell(page, 499, "back")).toHaveText("Answer 499");
+  // Scroll through every row, a step a frame, timing the gap between frames:
+  // a frame the page couldn't draw in time shows as a gap of two or more.
+  const frames = await top(page).evaluate(async (page) => {
+    let scroller: Element = page;
+    while (scroller.parentElement && scroller.scrollHeight <= scroller.clientHeight) {
+      scroller = scroller.parentElement;
+    }
+    const gaps: number[] = [];
+    scroller.scrollTop = 0;
+    let last = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+    while (scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1) {
+      scroller.scrollTop += 120;
+      const now = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+      gaps.push(now - last);
+      last = now;
+    }
+    return gaps.sort((a, b) => a - b);
+  });
+  const slowest = frames.at(-1) ?? 0;
+  console.log(`scroll frames: ${String(frames.length)}, median gap ${(frames[Math.floor(frames.length / 2)] ?? 0).toFixed(2)} ms, slowest ${slowest.toFixed(2)} ms`);
+  expect(frames.length).toBeGreaterThan(50);
+  // Every frame drawn on time: no gap of two frames (2 x 16.7 ms).
+  expect(slowest).toBeLessThan(33.3);
+});
+
+test("on_a_phone_rows_stack_and_no_key_hints_show", async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith("phone"), "phones only");
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  await page.keyboard.type("Capital of Peru?");
+  const front = await top(page).locator('[data-row="0"] [data-cell="front"]').boundingBox();
+  const back = await top(page).locator('[data-row="0"] [data-cell="back"]').boundingBox();
+  // The answer under the question, as a small card.
+  expect(back && front && back.y >= front.y + front.height - 1).toBe(true);
+  await expect(top(page).locator("kbd")).toBeHidden();
+  await top(page).getByRole("button", { name: "One card" }).click();
+  await expect(top(page).locator("kbd")).toBeHidden();
+});

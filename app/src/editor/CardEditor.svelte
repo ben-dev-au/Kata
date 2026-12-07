@@ -9,13 +9,14 @@
   import { useApp } from "../nav/context";
   import { clozeNumbers, nextClozeNumber } from "./cloze";
   import { blockAt, setBlockLanguage } from "./code-blocks";
+  import ChooseCard from "./ChooseCard.svelte";
   import { commands } from "./commands";
   import FormatQuestion from "./FormatQuestion.svelte";
   import { formatBlock } from "./formatters/block";
   import { clangDownload } from "./formatters/download";
   import type { Tools } from "./formatters/index";
   import { Question } from "./formatters/question.svelte";
-  import { EMPTY, KINDS, MAX_CHOICES, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
+  import { EMPTY, MAX_CHOICES, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
   import type { FieldHandle } from "./field";
   import FieldEditor from "./FieldEditor.svelte";
   import type { FieldHooks } from "./hooks";
@@ -59,7 +60,6 @@
 
   const labels = $derived(kindOf(draft.kind));
   const deckName = $derived(library.deck(deck)?.name ?? "");
-  const decks = $derived([...library.decks].sort((a, b) => a.name.localeCompare(b.name)));
   const stray = $derived(draft.kind !== "cloze" && clozeNumbers(draft.front).length > 0);
 
   const hooks: FieldHooks = {
@@ -243,18 +243,7 @@
 
 <div class="editor" data-editor>
   <div class="choose">
-    <label class="pick"
-      ><span>Card type</span>
-      <select value={draft.kind} onchange={(e) => setKind(e.currentTarget.value as Draft["kind"])}>
-        {#each KINDS as k (k.kind)}<option value={k.kind}>{k.name}</option>{/each}
-      </select></label
-    >
-    <label class="pick"
-      ><span>Deck</span>
-      <select value={deck} onchange={(e) => setDeck(e.currentTarget.value)}>
-        {#each decks as d (d.id)}<option value={d.id}>{d.name}</option>{/each}
-      </select></label
-    >
+    <ChooseCard kind={draft.kind} {deck} onkind={setKind} ondeck={setDeck} />
     <button class="preview-toggle" aria-pressed={previewing} onclick={togglePreview}>Preview</button>
     {#if !saver}
       <button class="add" disabled={adding} onclick={add}>Add card<kbd aria-hidden="true">Cmd+Enter</kbd></button>
@@ -355,27 +344,6 @@
     gap: 0.5rem 0.75rem;
   }
 
-  .pick {
-    display: grid;
-    gap: 0.25rem;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
-  }
-
-  select {
-    min-height: 2.25rem;
-    padding: 0 0.625rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--surface);
-    box-shadow: var(--shadow);
-    color: var(--ink);
-    font: inherit;
-    font-size: 0.9375rem;
-    font-weight: 500;
-  }
-
   .preview-toggle,
   .add {
     min-height: 2.25rem;
@@ -410,7 +378,7 @@
     opacity: 0.7;
   }
 
-  :global(.phone) kbd {
+  :global(.app:not(.wide)) kbd {
     display: none;
   }
 

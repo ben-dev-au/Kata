@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- The card editor as a page: new cards for a deck (`deck`), or one card
-     to change (`id`). -->
+<!-- The card editor as a page: new cards for a deck (`deck`), one at a time
+     or many in a table, or one card to change (`id`). -->
 <script lang="ts">
   import type { EditableCard } from "../core/api";
   import CardEditor from "../editor/CardEditor.svelte";
+  import ManyCards from "../editor/ManyCards.svelte";
   import { useApp } from "../nav/context";
   import type { Params } from "../nav/router.svelte";
   import PageHead from "./PageHead.svelte";
@@ -14,6 +15,7 @@
   const deck = (() => params["deck"] ?? "")();
   let card = $state.raw<EditableCard | null | undefined>(id === null ? null : undefined);
   let failed = $state(false);
+  let many = $state(false);
 
   // The card is read once: the editor keeps it from then on.
   $effect(() => {
@@ -29,7 +31,15 @@
 {#if id === null}
   {#if library.deck(deck)}
     <PageHead title="New card" back />
-    <CardEditor {deck} card={null} />
+    <div class="mode" role="group" aria-label="How many">
+      <button aria-pressed={!many} onclick={() => (many = false)}>One card</button>
+      <button aria-pressed={many} onclick={() => (many = true)}>Many cards</button>
+    </div>
+    {#if many}
+      <ManyCards {deck} />
+    {:else}
+      <CardEditor {deck} card={null} />
+    {/if}
   {:else}
     <PageHead title="Deck not found" sub="It may have been deleted on another device." back />
   {/if}
@@ -43,3 +53,31 @@
 {:else}
   <PageHead title="Edit card" back />
 {/if}
+
+<style>
+  .mode {
+    display: inline-flex;
+    gap: 0.25rem;
+    margin-bottom: 0.75rem;
+    padding: 0.25rem;
+    border-radius: 999px;
+    background: var(--sunk);
+  }
+
+  .mode button {
+    min-height: 2rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .mode button[aria-pressed="true"] {
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+  }
+</style>
