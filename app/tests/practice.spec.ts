@@ -16,6 +16,8 @@ interface Fake {
   answers(): Answer[];
   deleteCard(card: string): void;
   editBack(card: string, back: string): void;
+  failWrites(fail: boolean): void;
+  slowWrites(ms: number): void;
 }
 
 const WORDS: [string, string][] = [
@@ -419,4 +421,38 @@ test("choice_says_the_result_in_words", async ({ page }) => {
   const now = (await options.allTextContents()).map((t) => t.replace(/^\d/, "").trim());
   await options.nth(now.indexOf(next)).click();
   await expect(result).toHaveText("Right.");
+});
+
+test("waiting_to_close_keeps_a_wrong_try", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  const writes = (ms: number, fail: boolean) =>
+    page.evaluate(
+      ([wait, failing]) => {
+        const fake = (window as unknown as { kataFake: Fake }).kataFake;
+        fake.slowWrites(wait);
+        fake.failWrites(failing);
+      },
+      [ms, fail] as const,
+    );
+  // The first answer is still being written (and will fail) when Escape comes.
+  await writes(1_500, true);
+  const first = await front(page);
+  await type(page, await answerOf(page));
+  await layer(page).locator("[data-continue]").click();
+  await expect.poll(() => front(page)).not.toBe(first);
+  await type(page, "nothing like it");
+  await expect(verdict(page)).toHaveText("Not quite. Have another go.");
+  const second = await front(page);
+  await page.keyboard.press("Escape");
+  await expect(layer(page).locator("[data-closing]")).toBeVisible();
+  // Nothing is undone while it waits.
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await front(page)).toBe(second);
+  await expect(layer(page).locator("[data-unsaved]")).toBeVisible();
+  // The wrong try is remembered: the right answer now is "try 2", not first time.
+  await writes(0, false);
+  await expect(verdict(page)).toHaveText("Not quite. Have another go.");
+  await type(page, await answerOf(page));
+  await expect(verdict(page)).toHaveText("Correct on try 2. It comes back later this session.");
 });

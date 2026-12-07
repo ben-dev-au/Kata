@@ -237,6 +237,10 @@
       void close();
       return;
     }
+    // Nothing is answered, undone or skipped while closing waits for a save.
+    if (waiting) {
+      return;
+    }
     if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
       // In a field, it undoes typing, as in any field.
       if (!typing(event.target)) {
@@ -251,7 +255,7 @@
       event.preventDefault();
       return;
     }
-    if (command || event.altKey || event.repeat || opened !== "open" || !current || waiting) {
+    if (command || event.altKey || event.repeat || opened !== "open" || !current) {
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
@@ -291,7 +295,7 @@
         {#snippet items(hide)}
           <button
             role="menuitem"
-            disabled={!inTurn || session.left < 2}
+            disabled={!inTurn || waiting || session.left < 2}
             onclick={() => {
               hide(false);
               skip();
@@ -299,7 +303,7 @@
           >
           <button
             role="menuitem"
-            disabled={!inTurn || !session.canUndo}
+            disabled={!inTurn || waiting || !session.canUndo}
             onclick={() => {
               hide(false);
               undo();
@@ -327,7 +331,7 @@
       </Menu>
     </header>
 
-    <div class="stage" bind:this={stage}>
+    <div class="stage" inert={waiting} bind:this={stage}>
       {#if opened === "failed"}
         <div class="note" role="alert">
           <p>Your cards couldn't be read.</p>
@@ -371,9 +375,9 @@
           Your last answer isn't saved yet. <button class="link" onclick={() => session.retry()}>Try again</button>
         </p>
       {/if}
-      {#if waiting}
-        <!-- Nothing to answer with while closing waits. -->
-      {:else if opened === "open" && current && mode === "typed"}
+      <!-- Kept, not removed, while closing waits: a wrong try is still remembered after. -->
+      <div class="controls" inert={waiting}>
+      {#if opened === "open" && current && mode === "typed"}
         {#key current}
           <TypedActs
             retry={study.retry}
@@ -391,6 +395,7 @@
       {:else if opened === "open" && session.done}
         <button class="btn primary full" onclick={() => void close()}>Back to {scope.kind === "all" ? "Today" : "the deck"}</button>
       {/if}
+      </div>
     </div>
   </div>
 </div>
@@ -402,6 +407,11 @@
     z-index: 30;
     transform-origin: 0 0;
     background: var(--bg);
+  }
+
+  /* Only groups the answer controls, so they can be made inert together. */
+  .controls {
+    display: contents;
   }
 
   .content {
