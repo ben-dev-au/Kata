@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
+  import { tick } from "svelte";
   import type { BrowseRow, StudyMode } from "../core/api";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
@@ -33,37 +34,47 @@
   /** The check under way, which a mode pressed meanwhile waits for. */
   let checking: Promise<Reasons> | null = null;
 
+  /** Checks started, and the newest whose answer is shown: an older answer never overwrites a newer one. */
+  let started = 0;
+  let answered = 0;
+
   $effect(() => {
     void library.changes;
     const cards = deck?.total ?? 0;
-    let live = true;
+    started += 1;
+    const n = started;
     if (cards === 0) {
+      answered = n;
       reasons = {};
       checking = null;
-    } else {
-      const check = whyNot(library.core, id, today().getTime());
-      checking = check;
-      check
-        .then((found) => {
-          if (live) {
-            reasons = found;
-          }
-        })
-        .catch(() => {
-          // Unknown: let the modes be tried; a mode with nothing to ask says so.
-          if (live && reasons === null) {
-            reasons = {};
-          }
-        })
-        .finally(() => {
-          if (checking === check) {
-            checking = null;
-          }
-        });
+      return;
     }
-    return () => {
-      live = false;
-    };
+    // Any answer newer than the one shown lands, so a burst of changes faster
+    // than a check still settles each mode. The promise settles once its
+    // answer is written, so a mode waiting on it reads that answer.
+    const check: Promise<Reasons> = whyNot(library.core, id, today().getTime()).then(
+      (found) => {
+        if (n > answered) {
+          answered = n;
+          reasons = found;
+        }
+        return found;
+      },
+      () => {
+        // Unknown: let the modes be tried; a mode with nothing to ask says so.
+        if (n > answered) {
+          answered = n;
+          reasons = {};
+        }
+        return {};
+      },
+    );
+    checking = check;
+    void check.finally(() => {
+      if (checking === check) {
+        checking = null;
+      }
+    });
   });
 
   /** Why `mode` can't open, as far as is known now. */
@@ -105,24 +116,29 @@
     }
   }
 
-  /** Whether this page is still shown: a mode waiting on its check opens nothing once it isn't. */
-  let shown = true;
-  $effect(() => () => {
-    shown = false;
-  });
+  /** The router entry this page was opened as: a mode waiting on its check opens only while it is on top. */
+  const mine = router.current.key;
 
-  /** Open a practice mode, once a check under way says it has something to ask. */
+  /** Open a practice mode, once the newest check under way says it has something to ask. */
   async function practise(mode: StudyMode, from: HTMLElement) {
-    if (checking) {
-      const found = await checking.catch(() => ({}) as Reasons);
-      // Left meanwhile, or another mode opened: this press is over.
-      if (!shown || review.isOpen || !from.isConnected) {
-        return;
-      }
-      if (found[mode] !== undefined || why(mode) !== undefined) {
-        shrug(from);
-        return;
-      }
+    let waited: Promise<Reasons> | null = null;
+    while (checking !== null && checking !== waited) {
+      waited = checking;
+      await waited;
+      // A change that landed meanwhile starts its own check at the next flush.
+      await tick();
+    }
+    if (waited === null) {
+      study(mode, from);
+      return;
+    }
+    // Left, covered by another page, or another mode opened meanwhile: this press is over.
+    if (router.current.key !== mine || review.isOpen || !from.isConnected) {
+      return;
+    }
+    if (why(mode) !== undefined || (deck?.total ?? 0) === 0) {
+      shrug(from);
+      return;
     }
     study(mode, from);
   }

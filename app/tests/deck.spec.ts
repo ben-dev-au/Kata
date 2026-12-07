@@ -397,6 +397,7 @@ type Made = {
   editBack(card: string, back: string): void;
   slowStudies(ms: number): void;
   deckNamed(name: string): string;
+  deleteCard(card: string): void;
 };
 
 /** An empty library with one deck of `backs`, its cards returned by id. */
@@ -496,4 +497,59 @@ test("a_mode_waiting_on_its_check_never_opens_once_the_deck_is_left", async ({ p
   await expect(top(page)).toHaveAttribute("data-page", "home");
   await page.waitForTimeout(2_000);
   await expect(page.locator("[data-review]")).toHaveCount(0);
+});
+
+test("a_mode_waiting_on_its_check_never_opens_over_a_card_opened_meanwhile", async ({ page }) => {
+  const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await homeDeck(page, "Words").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).locator("[data-mode=typed]")).toBeEnabled();
+  await slowCheck(page, ids);
+  await top(page).locator("[data-mode=typed]").click();
+  await top(page).locator("[data-card-list] [data-row]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  await page.waitForTimeout(2_000);
+  await expect(page.locator("[data-review]")).toHaveCount(0);
+});
+
+test("a_mode_waiting_on_its_check_never_opens_a_deck_emptied_meanwhile", async ({ page }) => {
+  const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await homeDeck(page, "Words").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).locator("[data-mode=typed]")).toBeEnabled();
+  await slowCheck(page, ids);
+  await top(page).locator("[data-mode=typed]").click();
+  // Every card deleted elsewhere while the check runs.
+  await page.evaluate((all) => {
+    const made = (window as unknown as { kataFake: Made }).kataFake;
+    for (const card of all) {
+      made.deleteCard(card);
+    }
+    window.dispatchEvent(new Event("focus"));
+  }, ids);
+  await page.waitForTimeout(2_500);
+  await expect(page.locator("[data-review]")).toHaveCount(0);
+});
+
+test("modes_become_known_while_the_library_keeps_changing", async ({ page }) => {
+  const ids = await madeDeck(page, "Words", ["uno", "dos", "tres", "cuatro", "cinco"]);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: Made }).kataFake.slowStudies(1_000);
+  });
+  await homeDeck(page, "Words").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  // A change every 300 ms, each starting a check that takes a second.
+  await page.evaluate((all) => {
+    const made = (window as unknown as { kataFake: Made }).kataFake;
+    let n = 0;
+    const timer = setInterval(() => {
+      n += 1;
+      made.editBack(all[0] ?? "", `uno ${String(n)}`);
+      window.dispatchEvent(new Event("focus"));
+      if (n >= 15) {
+        clearInterval(timer);
+      }
+    }, 300);
+  }, ids);
+  await expect(top(page).locator("[data-mode=typed]")).toBeEnabled({ timeout: 3_000 });
 });
