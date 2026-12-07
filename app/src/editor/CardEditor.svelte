@@ -166,7 +166,8 @@
       await core.addCards(deck, [inputOf(sent)]);
       note = `Added to ${deckName}.`;
       draft = afterAdding(sent, draft);
-      more = false;
+      // Closed again, unless Extra keeps what was typed after Add.
+      more = draft.extra !== "";
       focusFront = true;
       drawn += 1;
       void library.reload().catch(() => undefined);

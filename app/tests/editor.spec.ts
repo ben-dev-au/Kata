@@ -719,3 +719,20 @@ test("a_closed_code_block_has_no_empty_line_at_its_foot", async ({ page }) => {
   await expect(end).toContainText("```");
   expect(await height()).toBeGreaterThan(prose * 0.6);
 });
+
+test("extra_typed_while_a_card_is_added_stays_in_view", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Perro");
+  await write(page, "back", "Dog");
+  await top(page).locator("details.more summary").click();
+  await write(page, "extra", "Spanish");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(600));
+  await field(page, "extra").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.keyboard.type(" noun");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  // Kept for the next card, so it shows: More stays open.
+  await expect(field(page, "extra")).toBeVisible();
+  await expect(field(page, "extra")).toHaveText(" noun");
+});
