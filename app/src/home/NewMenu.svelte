@@ -67,7 +67,13 @@
     aria-haspopup="menu"
     aria-expanded={open}
     aria-controls={open ? `${id}-menu` : undefined}
-    onclick={() => (open ? hide(false) : void show())}
+    onmousedown={(event) => {
+      // Pressing it would otherwise move focus off the menu first: Safari
+      // gives a pressed button no focus, so the menu would close, and this
+      // click open it again.
+      event.preventDefault();
+    }}
+    onclick={() => (open ? hide(true) : void show())}
   >
     <Icon name="plus" /><span class="word">New</span>
   </button>

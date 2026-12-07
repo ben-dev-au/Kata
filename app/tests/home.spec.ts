@@ -234,3 +234,14 @@ test("the_new_menu_closes_when_focus_leaves_it_and_its_button", async ({ page })
   await page.keyboard.press("Shift+Tab");
   await expect(page.getByRole("menu")).toBeHidden();
 });
+
+test("clicking_new_again_closes_the_menu_and_keeps_focus_on_it", async ({ page }) => {
+  await page.goto("/");
+  const button = home(page).getByRole("button", { name: "New", exact: true });
+  await button.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await button.click();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(button).toBeFocused();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+});
