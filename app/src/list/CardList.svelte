@@ -50,21 +50,33 @@
 
   /** Reads started; only the latest one's outcome shows as `failed`. */
   let reads = 0;
-  const read = (reading: Promise<void>) => {
+  /** Whether the latest read is still to answer. */
+  let reading = $state(false);
+  const read = (pending: Promise<void>) => {
     const latest = ++reads;
-    return reading.then(
+    reading = true;
+    const settle = (outcome: boolean) => {
+      if (latest === reads) {
+        failed = outcome;
+        reading = false;
+      }
+    };
+    return pending.then(
       () => {
-        if (latest === reads) failed = false;
+        settle(false);
       },
       () => {
-        if (latest === reads) failed = true;
+        settle(true);
       },
     );
   };
-  /** Whether the first page is still to come, for screen readers; not once its read has failed. */
+  /**
+   * Whether the first page is still to come, for screen readers: while a
+   * read for it is on its way, or before any has failed.
+   */
   const loading = $derived.by(() => {
     void version;
-    return cache.total === null && !failed;
+    return cache.total === null && (reading || !failed);
   });
 
   $effect(() => {

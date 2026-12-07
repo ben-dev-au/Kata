@@ -80,3 +80,30 @@ test("a_list_whose_first_read_fails_is_not_left_busy", async () => {
   await expect.poll(() => target.querySelector("[data-card-list]")?.getAttribute("aria-busy")).toBe("false");
   await unmount(app);
 });
+
+test("a_list_read_again_after_a_failure_is_busy_until_it_answers", async () => {
+  const old = failing();
+  let source = $state<PageSource>(old);
+  const target = document.createElement("div");
+  const app = mount(CardList, {
+    target,
+    props: {
+      get source() {
+        return source;
+      },
+      changes: 0,
+      label: "Cards",
+      onopen: () => undefined,
+    },
+  });
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  old.fail();
+  await expect.poll(() => target.querySelector("[data-card-list]")?.getAttribute("aria-busy")).toBe("false");
+  // A new search, whose first page hasn't come yet.
+  source = failing();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(target.querySelector("[data-card-list]")?.getAttribute("aria-busy")).toBe("true");
+  await unmount(app);
+});
