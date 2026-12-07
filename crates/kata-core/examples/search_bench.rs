@@ -193,6 +193,36 @@ fn lists(lib: &Library, gate: &mut Gate) {
     }
 }
 
+/// Short words over 35,000 cards of Japanese, where every field needs
+/// folding and no word is long enough for the index to narrow the cards.
+fn japanese(clock: &ManualClock, gate: &mut Gate) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(&dir.path().join("japanese.kata"), Box::new(clock.clone())).unwrap();
+    let deck = lib.create_deck("日本語", None).unwrap();
+    let text: Vec<char> =
+        "日本語を勉強しています。漢字の読み方が難しいですね。東京大学に行きたいと思います。"
+            .chars()
+            .collect();
+    let cards: Vec<NewCard> = (0..CARDS)
+        .map(|i| {
+            let front: String = (0..60).map(|j| text[(i * 7 + j * 3) % text.len()]).collect();
+            NewCard { kind: CardKind::Basic, front, back: String::new(), extra: String::new(), tags: vec![] }
+        })
+        .collect();
+    for chunk in cards.chunks(1_000) {
+        lib.add_cards(deck, chunk.to_vec()).unwrap();
+    }
+    for (what, text) in [("a common word", "日を"), ("nothing matches", "猫犬"), ("one letter", "x")] {
+        let q = query(text, None);
+        let total = lib.browse(&q, None, PAGE).unwrap().total.unwrap();
+        gate.check(
+            &format!("search, Japanese: {what} ({total})"),
+            median(|| drop(lib.browse(&q, None, PAGE).unwrap())),
+            30.0,
+        );
+    }
+}
+
 #[allow(clippy::cast_precision_loss, reason = "sizes are reported to one decimal place")]
 fn main() -> ExitCode {
     let dir = tempfile::tempdir().unwrap();
@@ -263,6 +293,7 @@ fn main() -> ExitCode {
         median(|| drop(lib.browse_at(&q, total.saturating_sub(PAGE), PAGE).unwrap())),
         30.0,
     );
+    japanese(&clock, &mut gate);
     if gate.missed {
         println!("A budget was missed.");
         ExitCode::FAILURE

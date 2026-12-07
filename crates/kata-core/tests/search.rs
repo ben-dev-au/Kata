@@ -654,3 +654,36 @@ fn a_word_with_a_combining_accent_finds_its_own_text() {
     assert_eq!(found(&lib, "e\u{301}e"), set(&ids));
     assert_eq!(found(&lib, "ne\u{301}e"), set(&ids[1..]));
 }
+
+#[test]
+fn short_korean_words_find_their_cards() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![note("한국 사람", "", ""), note("물 주세요", "", "")]).unwrap();
+    assert_eq!(found(&lib, "한국"), set(&ids[..1]));
+    assert_eq!(found(&lib, "사람"), set(&ids[..1]));
+    assert_eq!(found(&lib, "한국 사람"), set(&ids[..1]));
+    assert_eq!(found(&lib, "물"), set(&ids[1..]));
+    // A syllable doesn't match the syllables built on it.
+    assert_eq!(found(&lib, "주"), set(&ids[1..]));
+    assert_eq!(found(&lib, "가"), set(&[]));
+}
+
+#[test]
+fn marks_the_index_keeps_are_kept() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![note("が", "", ""), note("か", "", ""), note("का", "", "")]).unwrap();
+    assert_eq!(found(&lib, "か"), set(&ids[1..2]));
+    assert_eq!(found(&lib, "が"), set(&ids[..1]));
+    assert_eq!(found(&lib, "कि"), set(&[]));
+}
+
+#[test]
+fn a_lone_mark_is_not_a_word() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![note("alpha", "", ""), note("beta", "", "")]).unwrap();
+    assert_eq!(found(&lib, "\u{301}"), set(&ids));
+    assert_eq!(found(&lib, "alpha \u{301}"), set(&ids[..1]));
+}

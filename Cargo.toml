@@ -35,6 +35,8 @@ libc = "0.2"
 getrandom = "0.4"
 # Checksums in sync files. Already in the build through syntect.
 crc32fast = "1.5"
+# Searching bytes for a word. Already in the build through syntect.
+memchr = "2.8"
 # Folding accents for search, as the index does. Already in the build
 # through comrak.
 unicode-normalization = "0.1.26"
