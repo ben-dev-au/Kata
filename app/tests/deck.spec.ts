@@ -138,6 +138,8 @@ test("each_mode_opens_review_named", async ({ page }) => {
     const layer = page.locator("[data-review]");
     await expect(layer.getByRole("heading", { level: 1 })).toHaveText(title);
     await expect(layer).toContainText("Anatomy");
+    // Press Close once review has grown in: WebKit can miss a press on a layer still growing.
+    await expect.poll(() => layer.evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.playState === "running").length)).toBe(0);
     await layer.locator("[data-review-close]").click();
     await expect(layer).toHaveCount(0);
   }

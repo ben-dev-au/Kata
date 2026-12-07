@@ -9,6 +9,7 @@ type Query = { text: string; state: string | null; deck: string | null };
 type Fake = {
   browse(query: Query, after: string | null, limit: number): Promise<{ total: number | null }>;
   deckNamed(name: string): string | undefined;
+  decks(dayStart: number): Promise<{ newCards: number; newLeft: number }[]>;
 };
 
 function wide(page: Page): boolean {
@@ -205,7 +206,17 @@ test("home_and_browse_agree_on_what_is_due", async ({ page }) => {
   const due = (await items.evaluateAll((els) => els.map((el) => Number(el.getAttribute("data-due"))))).reduce((a, b) => a + b, 0);
   const listed = await expected(page, { state: "due" });
   expect(due).toBe(listed);
-  await expect(page.locator("[data-ready]")).toContainText(cards(listed));
+  // Review due also takes new cards, up to what may still be begun today.
+  const fresh = await page.evaluate(async () => {
+    const day = new Date();
+    day.setHours(0, 0, 0, 0);
+    const decks = await (window as unknown as { kataFake: Fake }).kataFake.decks(day.getTime());
+    return Math.min(
+      decks.reduce((sum, d) => sum + d.newCards, 0),
+      decks[0]?.newLeft ?? 0,
+    );
+  });
+  await expect(page.locator("[data-ready]")).toContainText(cards(listed + fresh));
   // A deck's own figure, and Browse filtered to it.
   await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
   const id = await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.deckNamed("Anatomy"));
