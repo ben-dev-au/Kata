@@ -475,3 +475,13 @@ test("a_next_page_that_cant_be_read_offers_try_again", async ({ page }) => {
   await expect(card(page)).toBeVisible();
   expect(await left(page)).toBe(before - 20);
 });
+
+test("the_card_is_named_by_what_it_says", async ({ page }) => {
+  await review(page);
+  const front = ((await card(page).locator("[data-front]").innerText()) ?? "").replace(/\s+/g, " ").trim();
+  await expect(card(page)).toHaveAccessibleName(front);
+  await reveal(page);
+  await still(page);
+  const answer = ((await card(page).locator("[data-answer]").innerText()) ?? "").replace(/\s+/g, " ").trim();
+  await expect(card(page)).toHaveAccessibleName(`${front} ${answer}`);
+});

@@ -27,6 +27,8 @@
   }
 
   let { prompt, left, revealed, deckName, reduced, draggable, onfeel, ongrade, card = $bindable() }: Props = $props();
+  /** Names the card for screen readers by what it says. */
+  const uid = $props.id();
 
   const MAX_SHEETS = 6;
   const MAX_THICK = 26;
@@ -159,15 +161,15 @@
       data-prompt="{prompt.view.prompt.card}/{prompt.view.prompt.key}"
       data-shown={revealed ? "" : undefined}
       tabindex="-1"
-      aria-label="Card"
+      aria-labelledby={revealed ? `${uid}-front ${uid}-answer` : `${uid}-front`}
       bind:this={card}
       {@attach grab}
     >
       <span class="stamp" data-card-state>{stamp.toUpperCase()}</span>
       {#if deckName !== null}<p class="deck" data-card-deck dir="auto">{deckName}</p>{/if}
-      <div class="front" data-front><CardHtml html={prompt.view.frontHtml} /></div>
+      <div class="front" id="{uid}-front" data-front><CardHtml html={prompt.view.frontHtml} /></div>
       {#if revealed}
-        <div class="answer" data-answer {@attach opens}><CardHtml html={answerHtml} /></div>
+        <div class="answer" id="{uid}-answer" data-answer {@attach opens}><CardHtml html={answerHtml} /></div>
       {/if}
       <span class="tint" aria-hidden="true"></span>
     </article>

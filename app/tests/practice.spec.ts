@@ -401,3 +401,22 @@ test("each_new_board_takes_focus", async ({ page }) => {
   await expect.poll(() => questions(page)).not.toEqual([]);
   await expect.poll(focusedTile).toBe("question");
 });
+
+test("choice_says_the_result_in_words", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "multiple_choice");
+  const options = layer(page).locator("[data-option]");
+  const result = layer(page).locator("[data-choice-result]");
+  const texts = (await options.allTextContents()).map((t) => t.replace(/^\d/, "").trim());
+  const answer = await answerOf(page);
+  await options.nth(texts.findIndex((t) => t !== answer)).click();
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toHaveText(`Not quite. The answer is “${answer}”.`);
+  const shown = await front(page);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => front(page)).not.toBe(shown);
+  const next = await answerOf(page);
+  const now = (await options.allTextContents()).map((t) => t.replace(/^\d/, "").trim());
+  await options.nth(now.indexOf(next)).click();
+  await expect(result).toHaveText("Right.");
+});

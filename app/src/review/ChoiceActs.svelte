@@ -65,11 +65,25 @@
     </button>
   {/each}
 </div>
+<p class="result" role="status" data-choice-result>
+  {#if picked !== null}{options[picked] === answer ? "Right." : `Not quite. The answer is “${answer}”.`}{/if}
+</p>
 {#if picked !== null}
   <button class="btn primary full" data-continue bind:this={next} onclick={go}>Continue<kbd>Enter</kbd></button>
 {/if}
 
 <style>
+  /* Said, not shown: the options show it with a tick and a cross. */
+  .result {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   .options {
     display: grid;
     gap: 0.5rem;
