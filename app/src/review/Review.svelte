@@ -178,15 +178,24 @@
 
   /** Asked to close while an answer isn't saved: say so, and offer to try again. */
   let unsaved = $state(false);
+  /** Asked to close while an answer is being written: closing waits for it. */
+  let waiting = $state(false);
 
   /** Close, unless an answer isn't saved: then ask first, unless `anyway`. */
   async function close(anyway = false) {
     if (closing) {
       return;
     }
-    // An answer still being written may yet fail: wait for it, then decide.
+    // An answer still being written may yet fail: wait for it (saying so), then decide.
     if (!anyway && session.saving === "saving") {
+      waiting = true;
+      // Not on "Close anyway": a habitual Space or Enter would press it.
+      closer.focus({ preventScroll: true });
       await session.settled();
+      waiting = false;
+      if (closing) {
+        return;
+      }
     }
     if (session.saving === "failed" && !anyway) {
       unsaved = true;
@@ -242,7 +251,7 @@
       event.preventDefault();
       return;
     }
-    if (command || event.altKey || event.repeat || opened !== "open" || !current) {
+    if (command || event.altKey || event.repeat || opened !== "open" || !current || waiting) {
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
@@ -346,7 +355,12 @@
     </div>
 
     <div class="acts">
-      {#if unsaved && session.saving === "failed"}
+      {#if waiting}
+        <p class="saving" role="status" data-closing>
+          Saving your last answer, then closing.
+          <button class="link" onclick={() => void close(true)}>Close anyway</button>
+        </p>
+      {:else if unsaved && session.saving === "failed"}
         <p class="saving" role="alert" data-unsaved>
           Your last answer isn't saved, so closing now loses it.
           <button class="link" onclick={saveThenClose}>Try again</button>
@@ -357,7 +371,9 @@
           Your last answer isn't saved yet. <button class="link" onclick={() => session.retry()}>Try again</button>
         </p>
       {/if}
-      {#if opened === "open" && current && mode === "typed"}
+      {#if waiting}
+        <!-- Nothing to answer with while closing waits. -->
+      {:else if opened === "open" && current && mode === "typed"}
         {#key current}
           <TypedActs
             retry={study.retry}

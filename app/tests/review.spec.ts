@@ -573,3 +573,50 @@ test("only_the_pointer_that_pressed_the_card_moves_it", async ({ page }) => {
   });
   await expect(card(page)).not.toHaveClass(/lifted/);
 });
+
+test("closing_while_saving_says_so_and_can_close_anyway", async ({ page }) => {
+  const slow = (ms: number) =>
+    page.evaluate((wait) => {
+      (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(wait);
+    }, ms);
+  const first = await review(page);
+  await slow(1_500);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  const note = layer(page).locator("[data-closing]");
+  // Count how often review shrinks away: once, however often Close is pressed.
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate;
+    const counted = window as unknown as { shrinks: number };
+    counted.shrinks = 0;
+    Element.prototype.animate = function (this: Element, ...args: Parameters<Element["animate"]>) {
+      if (this.matches("[data-review]")) {
+        counted.shrinks += 1;
+      }
+      return animate.apply(this, args);
+    };
+  });
+  await reveal(page);
+  await page.keyboard.press("Escape");
+  await expect(note).toContainText("Saving your last answer");
+  // A second press, or a grade key, changes nothing while it waits.
+  const now = await shown(page);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("2");
+  expect(await shown(page)).toBe(now);
+  await expect(note).toBeVisible();
+  // Once written, review closes by itself, once.
+  await expect(layer(page)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { shrinks: number }).shrinks)).toBe(1);
+  expect(await page.evaluate(() => (window as unknown as { kataFake: { answers(): unknown[] } }).kataFake.answers().length)).toBe(1);
+  // A write that never ends never traps review.
+  const again = await review(page);
+  await slow(600_000);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(again);
+  await page.keyboard.press("Escape");
+  await note.getByRole("button", { name: "Close anyway" }).click();
+  await expect(layer(page)).toHaveCount(0);
+});
