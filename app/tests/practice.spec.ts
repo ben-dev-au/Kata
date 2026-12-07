@@ -456,3 +456,24 @@ test("waiting_to_close_keeps_a_wrong_try", async ({ page }) => {
   await type(page, await answerOf(page));
   await expect(verdict(page)).toHaveText("Correct on try 2. It comes back later this session.");
 });
+
+test("waiting_to_close_picks_nothing", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "multiple_choice");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: Fake }).kataFake.slowWrites(1_500);
+  });
+  const options = layer(page).locator("[data-option]");
+  const first = await front(page);
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => front(page)).not.toBe(first);
+  await page.keyboard.press("Escape");
+  await expect(layer(page).locator("[data-closing]")).toBeVisible();
+  // A number key picks nothing while closing waits.
+  await page.keyboard.press("2");
+  await expect(options.first()).toBeEnabled();
+  await expect(layer(page).locator("[data-option][data-right], [data-option][data-wrong]")).toHaveCount(0);
+  await expect(layer(page)).toHaveCount(0);
+  expect((await answers(page)).length).toBe(1);
+});
