@@ -227,7 +227,8 @@ function schedules(kind: CardKind, front: string, progress: Progress, due: boole
       map.set(key, { due: null, last: null, reps: 0 });
     } else if (due) {
       const at = born - ((n % 48) + 1) * HOUR_MS;
-      map.set(key, { due: at, last: at - 2 * DAY_MS, reps: 2 });
+      // A mastered card that is due has been reviewed as often as any mastered card.
+      map.set(key, { due: at, last: at - 2 * DAY_MS, reps: progress === "mastered" ? 6 : 2 });
     } else {
       const days = ((n % 30) + 1) * DAY_MS;
       map.set(key, { due: born + days, last: born - days, reps: progress === "mastered" ? 6 : 2 });

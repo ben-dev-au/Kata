@@ -379,3 +379,11 @@ test("a_day_turning_mid_session_keeps_the_session", async ({ page }) => {
   await expect.poll(() => shown(page)).not.toBe(second);
   expect(await left(page)).toBe(before - 2);
 });
+
+test("key_hints_show_only_on_wide_screens", async ({ page }) => {
+  await review(page);
+  const hint = layer(page).locator("[data-show] kbd");
+  await expect(hint).toBeVisible({ visible: wide(page) });
+  await reveal(page);
+  await expect(layer(page).locator("[data-grade] kbd").first()).toBeVisible({ visible: wide(page) });
+});

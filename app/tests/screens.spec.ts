@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Screenshots of each screen (Home with some due, nothing due and empty; a
 // deck; Browse with everything, a search and no matches; a card; Stats,
-// You and the error screen), light and dark, at the phone and desktop
-// sizes, in WebKit as on the Mac and iPhone. Saved only when KATA_SCREENS
+// You and the error screen; review before and after the answer shows, a
+// drag past the line, typed answer wrong and right, multiple choice after
+// a pick, match, and the done card after review and after practice),
+// light and dark, at the phone and desktop sizes, in WebKit as on the Mac
+// and iPhone. Saved only when KATA_SCREENS
 // names a folder:
 //   KATA_SCREENS=/some/folder pnpm exec playwright test screens
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -46,7 +49,60 @@ async function browse(page: Page, text: string): Promise<void> {
   await page.waitForTimeout(300);
 }
 
-const SCREENS: readonly { name: string; show: (page: Page) => Promise<void> }[] = [
+const layer = (page: Page) => page.locator("[data-review]");
+const card = (page: Page) => layer(page).locator("[data-review-card]");
+
+async function still(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
+}
+
+/** Open `mode` on the Anatomy deck. */
+async function study(page: Page, mode: string): Promise<void> {
+  await deck(page);
+  await top(page).locator(`[data-mode=${mode}]`).click();
+  await expect(layer(page).locator("[data-review-card], [data-match-board]")).toBeVisible();
+  await still(page);
+}
+
+/** Made-up words, for the typed answer screens. */
+const WORDS: [string, string][] = [
+  ["Coffee in French", "café"],
+  ["Tea in French", "thé"],
+  ["Bread in Spanish", "pan"],
+  ["Water in Spanish", "agua"],
+];
+
+async function typed(page: Page): Promise<void> {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async (words) => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Words", null);
+    for (const [front, back] of words) {
+      fake.addCard(id, "basic", front, back);
+    }
+    window.dispatchEvent(new Event("focus"));
+  }, WORDS);
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Words$/ }) }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Words");
+  await top(page).locator("[data-mode=typed]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+}
+
+async function answer(page: Page, text: string): Promise<void> {
+  const field = layer(page).getByRole("textbox", { name: "Your answer" });
+  await field.fill(text);
+  await field.press("Enter");
+  await expect(layer(page).locator("[data-verdict]")).not.toBeEmpty();
+}
+
+const rightAnswer = async (page: Page) => {
+  const front = ((await card(page).locator("[data-front]").textContent()) ?? "").trim();
+  return new Map(WORDS).get(front) ?? "";
+};
+
+const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => Promise<void> }[] = [
   { name: "home", show: (page) => home(page) },
   { name: "home-resting", show: (page) => home(page, "/?library=resting") },
   { name: "home-empty", show: (page) => home(page, "/?library=empty") },
@@ -77,6 +133,92 @@ const SCREENS: readonly { name: string; show: (page: Page) => Promise<void> }[] 
       await place(page, "you");
     },
   },
+  { name: "review-front", show: (page) => study(page, "review") },
+  {
+    name: "review-back",
+    show: async (page) => {
+      await study(page, "review");
+      await page.keyboard.press("Space");
+      await expect(card(page)).toHaveAttribute("data-shown", "");
+    },
+  },
+  {
+    name: "review-drag",
+    moving: true,
+    show: async (page) => {
+      await study(page, "review");
+      await page.keyboard.press("Space");
+      await expect(card(page)).toHaveAttribute("data-shown", "");
+      await still(page);
+      const box = await card(page).boundingBox();
+      if (!box) throw new Error("no card");
+      const x = box.x + box.width / 2;
+      const y = box.y + Math.min(40, box.height / 2);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      for (let i = 1; i <= 6; i += 1) {
+        await page.mouse.move(x + (110 * i) / 6, y + 2);
+      }
+      await expect(layer(page).locator("[data-grade=good]")).toHaveAttribute("data-lit", "");
+    },
+  },
+  {
+    name: "typed-wrong",
+    show: async (page) => {
+      await typed(page);
+      await answer(page, "not this");
+    },
+  },
+  {
+    name: "typed-right",
+    show: async (page) => {
+      await typed(page);
+      await answer(page, await rightAnswer(page));
+    },
+  },
+  {
+    name: "choice",
+    show: async (page) => {
+      await study(page, "multiple_choice");
+      await layer(page).locator("[data-option]:not([data-right])").first().click();
+      await expect(layer(page).locator("[data-continue]")).toBeVisible();
+    },
+  },
+  {
+    name: "match",
+    show: async (page) => {
+      await study(page, "match");
+      await layer(page).locator("[data-tile=question]").first().click();
+    },
+  },
+  {
+    name: "done-review",
+    show: async (page) => {
+      await study(page, "review");
+      for (let i = 0; i < 60 && (await card(page).count()) > 0; i += 1) {
+        const now = await card(page).getAttribute("data-prompt");
+        await page.keyboard.press("Space");
+        await expect(card(page)).toHaveAttribute("data-shown", "");
+        await page.keyboard.press("2");
+        await expect.poll(async () => ((await card(page).count()) === 0 ? "" : card(page).getAttribute("data-prompt"))).not.toBe(now);
+      }
+      await expect(layer(page).locator("[data-review-done] [data-next]")).toBeVisible();
+    },
+  },
+  {
+    name: "done-practice",
+    show: async (page) => {
+      await typed(page);
+      for (let i = 0; i < 10 && (await card(page).count()) > 0; i += 1) {
+        if (i === 0) {
+          await answer(page, "not this");
+        }
+        await answer(page, await rightAnswer(page));
+        await layer(page).locator("[data-continue]").click();
+      }
+      await expect(layer(page).locator("[data-review-done]")).toBeVisible();
+    },
+  },
   {
     name: "error",
     show: async (page) => {
@@ -91,7 +233,7 @@ for (const scheme of ["light", "dark"] as const) {
     test(`screenshot ${screen.name} ${scheme}`, async ({ page }, info) => {
       test.skip(folder === undefined, "set KATA_SCREENS to a folder to save screenshots");
       test.skip(!info.project.name.endsWith("-webkit"), "screenshots are taken in WebKit only");
-      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: screen.moving === true ? "no-preference" : "reduce" });
       await screen.show(page);
       await page.evaluate(() => document.fonts.ready);
       const size = info.project.name.replace("-webkit", "");

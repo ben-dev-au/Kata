@@ -127,10 +127,4 @@
       grid-template-columns: 1fr 1fr;
     }
   }
-
-  @media (max-width: 759px) {
-    .option kbd {
-      display: none;
-    }
-  }
 </style>

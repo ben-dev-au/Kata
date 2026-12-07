@@ -39,3 +39,10 @@
   font-size: 0.71875rem;
   opacity: 0.6;
 }
+
+/* Key hints are for a keyboard: wide screens only, as in the prototype. */
+@media (max-width: 759.98px) {
+  [data-review] kbd {
+    display: none;
+  }
+}

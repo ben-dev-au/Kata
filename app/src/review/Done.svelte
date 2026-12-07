@@ -147,7 +147,6 @@
 
   .wrap {
     position: relative;
-    max-width: 26rem;
     margin-top: 1.125rem;
   }
 

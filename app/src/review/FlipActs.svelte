@@ -90,10 +90,4 @@
       display: none;
     }
   }
-
-  @media (max-width: 759px) {
-    .four kbd {
-      display: none;
-    }
-  }
 </style>
