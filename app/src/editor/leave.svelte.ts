@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Leaving a card being edited never drops what was typed. While a change
+// made elsewhere waits for a choice, or a save failed, leaving is held and
+// the editor says why; a phone that hides the app saves at once.
+import type { Router } from "../nav/router.svelte";
+import type { CardSaver, SaveState } from "./saver.svelte";
+
+const NEXT_STEP: Partial<Record<SaveState, string>> = {
+  changedElsewhere: "choose which version to keep first",
+  failed: "try saving again first",
+  gone: "add it as a new card first",
+};
+
+export class LeaveGuard {
+  readonly #saver: CardSaver | null;
+  /** Leaving was refused; `retry` leaves anyway. */
+  #asked = $state.raw<{ retry: () => void } | null>(null);
+  /** Left without saving, or added again as a new card: the card is written no more. */
+  released = $state(false);
+
+  constructor(saver: CardSaver | null) {
+    this.#saver = saver;
+  }
+
+  /** Whether leaving now would lose what was typed. */
+  get unsaved(): boolean {
+    const state = this.#saver?.state;
+    return !this.released && state !== undefined && state in NEXT_STEP;
+  }
+
+  /** What to do before leaving, while a leave is refused; null once it's resolved. */
+  get held(): string | null {
+    const step = this.#saver ? NEXT_STEP[this.#saver.state] : undefined;
+    return this.#asked && this.unsaved && step ? `This edit isn't saved: ${step}.` : null;
+  }
+
+  /** Hold the page stack while work isn't saved, and save at once when the app is hidden; call what it returns to stop. */
+  attach(router: Router): () => void {
+    const hidden = () => {
+      if (document.visibilityState === "hidden" && this.#saver && !this.released) {
+        void this.#saver.flush();
+      }
+    };
+    document.addEventListener("visibilitychange", hidden);
+    const release = router.hold((retry) => this.#allow(retry));
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      release();
+    };
+  }
+
+  /** Save what's waiting; `true` once written, `false` (and the editor says why) if it can't be yet. */
+  async finish(retry: () => void): Promise<boolean> {
+    await this.#saver?.flush();
+    return this.#allow(retry);
+  }
+
+  /** Leave without saving: nothing more is written. */
+  leaveAnyway(): void {
+    const retry = this.#asked?.retry;
+    this.#asked = null;
+    this.release();
+    retry?.();
+  }
+
+  /** Stop writing this card (left, or added again as a new one). */
+  release(): void {
+    this.released = true;
+    this.#saver?.dispose();
+  }
+
+  #allow(retry: () => void): boolean {
+    if (!this.unsaved) {
+      return true;
+    }
+    this.#asked = { retry };
+    return false;
+  }
+}

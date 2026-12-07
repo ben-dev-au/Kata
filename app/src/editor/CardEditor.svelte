@@ -23,6 +23,7 @@
   import LanguageMenu from "./LanguageMenu.svelte";
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
+  import { LeaveGuard } from "./leave.svelte";
   import { CardSaver } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
   import ToolRow from "./ToolRow.svelte";
@@ -177,20 +178,19 @@
   }
 
   async function addAgain() {
-    if (released) {
+    if (guard.released) {
       return;
     }
     // Stop asking now, so a second press can't add it twice.
-    released = true;
+    guard.released = true;
     try {
       await core.addCards(deck, [inputOf(draft)]);
-      saver?.dispose();
-      held = null;
+      guard.release();
       note = "Added as a new card.";
       void library.reload().catch(() => undefined);
       onreadded?.();
     } catch {
-      released = false;
+      guard.released = false;
       note = "Kata couldn't add this card. Try again.";
     }
   }
@@ -246,73 +246,21 @@
     await tick();
   }
 
-  /** Leaving was refused for work not saved; `retry` leaves anyway. */
-  let held = $state<{ retry: () => void } | null>(null);
-  /** Left without saving, or added again as a new card: this card is written no more. */
-  let released = $state(false);
-
-  /** Whether leaving now would lose what was typed: a choice not yet made, or a save that failed. */
-  function unsaved(): boolean {
-    const state = saver?.state;
-    return !released && (state === "changedElsewhere" || state === "failed" || state === "gone");
-  }
-
-  // A phone may close an app once it's in the background: save at once rather than after the pause.
-  $effect(() => {
-    const hidden = () => {
-      if (document.visibilityState === "hidden" && saver && !released) {
-        void saver.flush();
-      }
-    };
-    document.addEventListener("visibilitychange", hidden);
-    return () => document.removeEventListener("visibilitychange", hidden);
-  });
-
-  // Leaving the page asks first while work isn't saved.
-  $effect(() =>
-    router.hold((retry) => {
-      if (!unsaved()) {
-        return true;
-      }
-      held = { retry };
-      return false;
-    }),
-  );
+  const guard = new LeaveGuard(saver);
+  $effect(() => guard.attach(router));
 
   /**
    * Save what's waiting now. Resolves `true` once it's written; `false` if
    * it can't be yet, and the editor says why, with `retry` to leave anyway.
    */
-  export async function finish(retry: () => void): Promise<boolean> {
-    if (saver) {
-      await saver.flush();
-    }
-    if (unsaved()) {
-      held = { retry };
-      return false;
-    }
-    return true;
+  export function finish(retry: () => void): Promise<boolean> {
+    return guard.finish(retry);
   }
-
-  function leaveAnyway() {
-    const retry = held?.retry;
-    held = null;
-    released = true;
-    saver?.dispose();
-    retry?.();
-  }
-
-  // Once it's resolved, the question goes.
-  $effect(() => {
-    if (held && !unsaved()) {
-      held = null;
-    }
-  });
 
   // Leaving saves what's waiting, and the pages beneath read it again.
   $effect(() => () => {
     question.answer(false);
-    if (saver && !released) {
+    if (saver && !guard.released) {
       saver.dispose();
       void saver.flush().then(() => library.reload().catch(() => undefined));
     }
@@ -328,13 +276,13 @@
     {/if}
   </div>
 
-  {#if saver && !released}
+  {#if saver && !guard.released}
     <SaveStatus {saver} onkeep={() => void saver.keepMine()} onuse={useTheirs} onaddagain={() => void addAgain()} />
   {/if}
-  {#if held}
+  {#if guard.held}
     <p class="held" role="alert" data-leave-held>
-      This edit isn't saved: choose above first.
-      <button class="link" onclick={leaveAnyway}>Leave without saving</button>
+      {guard.held}
+      <button class="link" onclick={() => guard.leaveAnyway()}>Leave without saving</button>
     </p>
   {/if}
 
