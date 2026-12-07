@@ -217,8 +217,10 @@ export function studyPage(source: StudySource, query: StudyQuery, after: string 
   let eligible = 0;
   let more = false;
   let last: Place | null = null;
-  // The first page goes on past its end to count the session, up to its
-  // card limit; later pages stop at their end.
+  // A page goes on past its end to count what it and the pages after it
+  // ask, up to the card limit: every page of Flip and Cram, and of practice
+  // with a card limit; only the first page of practice without one.
+  const counting = cursor === null || query.cards !== null || query.mode === "flip" || query.mode === "cram";
   for (const item of ordered(source, query.mode, start)) {
     if (cursor && compare(item.at, cursor.at) <= 0) {
       continue;
@@ -235,14 +237,14 @@ export function studyPage(source: StudySource, query: StudyQuery, after: string 
       more = true;
     }
     const pageDone = prompts.length === need && (more || need === room);
-    if (pageDone && (cursor !== null || eligible >= cap)) {
+    if (pageDone && (!counting || eligible >= room)) {
       break;
     }
   }
   return {
     prompts,
     next: more && last && need < room ? encode(start, given + prompts.length, last) : null,
-    total: cursor ? null : Math.min(eligible, cap),
+    total: counting ? Math.min(eligible, room) : null,
   };
 }
 

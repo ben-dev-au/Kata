@@ -361,3 +361,54 @@ test("a card set aside is never asked or graded again", async () => {
   // Only the answer given before it was set aside was written.
   expect(core.written.filter((w) => w.startsWith(`${forgotten}:`))).toEqual([`${forgotten}:again`]);
 });
+
+test("a skipped card comes back after every other card, pages not yet read included", async () => {
+  const session = await started(new FakeCore({ specs: SPECS }));
+  expect(session.left).toBeGreaterThan(PAGE);
+  const skipped = current(session);
+  session.skip();
+  expect(current(session)).not.toBe(skipped);
+  const shown = await answerAll(session, "good");
+  expect(shown.at(-1)).toBe(skipped);
+  expect(shown.filter((s) => s === skipped)).toHaveLength(1);
+});
+
+test("left drops once the next page says unread cards were deleted", async () => {
+  // Enough due for three pages, so the next page isn't the last.
+  const core = new SlowCore({ specs: [{ name: "Spanish", collection: null, cards: 80, due: 70, mastered: 5, reviewedToday: 0 }] });
+  const session = await started(core);
+  const unread = (await core.study(query(), null, 500)).prompts.slice(PAGE).map((p) => p.view.prompt.card);
+  expect(unread.length).toBeGreaterThan(2 * PAGE);
+  const gone = [...new Set(unread)].slice(-3);
+  for (const card of gone) {
+    core.deleteCard(card);
+  }
+  const before = session.left;
+  // Answer until the next page has been read.
+  const reads = core.reads.length;
+  for (let i = 0; i < PAGE && core.reads.length === reads; i += 1) {
+    session.answer("good");
+  }
+  await vi.waitFor(() => {
+    expect(session.ahead).toBeGreaterThan(AHEAD_AT);
+  });
+  const answered = session.summary.answered;
+  expect(session.left).toBe(before - answered - unread.filter((c) => gone.includes(c)).length);
+});
+
+test("a deleted card's copy set aside by skip doesn't come back", async () => {
+  const core = new SlowCore({ specs: SPECS });
+  const session = await started(core);
+  const forgotten = current(session);
+  session.answer("again");
+  for (let i = 0; i < 3; i += 1) {
+    session.answer("good");
+  }
+  expect(current(session)).toBe(forgotten);
+  session.skip();
+  // Deleted before its answer lands: that answer is dropped, and so is its copy.
+  core.deleteCard(forgotten.split("/")[0] ?? "");
+  await session.settled();
+  const later = await answerAll(session, "good");
+  expect(later).not.toContain(forgotten);
+});

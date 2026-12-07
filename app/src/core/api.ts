@@ -129,7 +129,11 @@ export interface StudyPage {
   prompts: StudyPrompt[];
   /** Pass back for the next page; `null` on the last. */
   next: string | null;
-  /** How many prompts the whole session asks, on the first page only (`null` after). */
+  /**
+   * How many prompts this page and the ones after it ask, as things stand
+   * when it's read. Every page of Flip and Cram, and of a session with a card
+   * limit, is counted; other practice sessions count the first page only (`null` after).
+   */
   total: number | null;
 }
 

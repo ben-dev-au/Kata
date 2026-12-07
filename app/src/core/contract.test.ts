@@ -399,14 +399,21 @@ async function session(core: CoreApi, query: StudyQuery, limit: number): Promise
   const first = await core.study(query, null, limit);
   const prompts = [...first.prompts];
   let next = first.next;
+  const later: { at: number; total: number | null }[] = [];
   for (let pages = 0; next !== null && pages < 1_000; pages += 1) {
     const page = await core.study(query, next, limit);
-    expect(page.total).toBeNull();
+    later.push({ at: prompts.length, total: page.total });
     expect(page.prompts.length).toBeLessThanOrEqual(limit);
     prompts.push(...page.prompts);
     next = page.next;
   }
   expect(next).toBeNull();
+  // A later page counts what it and the pages after it ask, where it's cheap to:
+  // Flip and Cram, and practice with a card limit. Practice without one isn't counted again.
+  const counted = query.mode === "flip" || query.mode === "cram" || query.cards !== null;
+  for (const page of later) {
+    expect(page.total).toBe(counted ? prompts.length - page.at : null);
+  }
   return { prompts, total: first.total };
 }
 
@@ -652,6 +659,25 @@ describe.each(studyCores)("%s study", (_, over) => {
     // A prompt the card doesn't ask is gone too.
     const other = { card: second.view.prompt.card, key: "c9" };
     expect(await failure(core.review(other, "good", "flip", 1_000))).toEqual({ kind: "gone" });
+  });
+
+  test("a later page counts what is left once unread cards are deleted", async () => {
+    for (const [mode, cards] of [["flip", null], ["cram", null], ["typed", 25], ["match", 25], ["multiple_choice", 25]] as const) {
+      const fake = new FakeCore({ specs: STUDY });
+      const core = over(fake);
+      const query = { ...flip(), mode, cards };
+      const first = await core.study(query, null, 3);
+      const whole = await session(core, query, 3);
+      // Two cards not read yet, deleted elsewhere.
+      const unread = whole.prompts.slice(3).map((p) => p.view.prompt.card);
+      const gone = [...new Set(unread)].slice(-2);
+      for (const card of gone) {
+        fake.deleteCard(card);
+      }
+      const second = await core.study(query, first.next, 3);
+      const asked = whole.prompts.slice(3).filter((p) => !gone.includes(p.view.prompt.card)).length;
+      expect(second.total, mode).toBe(asked);
+    }
   });
 
   test("a bad study query is refused", async () => {

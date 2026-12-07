@@ -292,7 +292,7 @@ fn study_pages_ask_due_then_new() {
     assert_eq!(asked(&page), [ids[2], ids[0]], "the due card, then the first new one");
     let rest = commands::study(&lib, &flip(day), page.next.as_deref(), 10).unwrap();
     assert_eq!(asked(&rest), [ids[1], ids[3]]);
-    assert_eq!((rest.total, rest.next), (None, None));
+    assert_eq!((rest.total, rest.next), (Some(2), None), "a later page counts what's left");
     let json = serde_json::to_value(&page).unwrap();
     assert!(json["prompts"][0]["view"]["frontHtml"].is_string(), "names cross in camelCase: {json}");
     assert_eq!(json["prompts"][0]["view"]["prompt"]["key"], "front");

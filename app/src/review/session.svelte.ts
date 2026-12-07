@@ -70,6 +70,8 @@ export class Session {
   #query: StudyQuery | null = null;
   /** What will be asked, the card on screen first. */
   #queue = $state.raw<StudyPrompt[]>([]);
+  /** Skipped for now: asked once everything else is, every page included. */
+  #skipped = $state.raw<StudyPrompt[]>([]);
   /** Prompts the session asks that no page has given yet. */
   #unread = $state(0);
   // Reactive, so `done` and `readFailed` change on screen when a page comes back.
@@ -105,9 +107,9 @@ export class Session {
     return this.#queue[0] ?? null;
   }
 
-  /** Prompts still to be asked, the one on screen and forgotten ones included. */
+  /** Prompts still to be asked, the one on screen and forgotten and skipped ones included. */
   get left(): number {
-    return this.#queue.length + this.#unread;
+    return this.#queue.length + this.#skipped.length + this.#unread;
   }
 
   /** Prompts read and waiting, the one on screen included. */
@@ -116,7 +118,7 @@ export class Session {
   }
 
   get done(): boolean {
-    return this.#query !== null && this.#queue.length === 0 && this.#next === null && this.#reading === null;
+    return this.#query !== null && this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null;
   }
 
   /** The next page couldn't be read; "Try again" reads it again. */
@@ -144,6 +146,7 @@ export class Session {
     this.#generation += 1;
     this.#query = null;
     this.#queue = [];
+    this.#skipped = [];
     this.#unread = 0;
     this.#next = null;
     this.#reading = null;
@@ -208,6 +211,7 @@ export class Session {
     this.#ops.push({ kind: "review", write });
     this.#pump();
     this.#readAhead();
+    this.#bringBackSkipped();
     this.#finishIfDone();
   }
 
@@ -224,6 +228,9 @@ export class Session {
       this.#pump();
     }
     const rest = write.again ? this.#queue.filter((p) => p !== write.again) : this.#queue;
+    if (write.again) {
+      this.#skipped = this.#skipped.filter((p) => p !== write.again);
+    }
     this.#queue = [write.shown, ...rest];
     if (write.first) {
       this.#seen.delete(idOf(write.prompt));
@@ -232,12 +239,24 @@ export class Session {
     this.#shownAt = performance.now();
   }
 
-  /** "Skip for now": the card on screen goes to the back of the pile. */
+  /** "Skip for now": the card on screen waits until everything else is asked, pages not yet read included. */
   skip(): void {
     const [shown, ...rest] = this.#queue;
-    if (shown && rest.length > 0) {
-      this.#queue = [...rest, shown];
-      this.#shownAt = performance.now();
+    if (!shown || this.left < 2) {
+      return;
+    }
+    this.#queue = rest;
+    this.#skipped = [...this.#skipped, shown];
+    this.#shownAt = performance.now();
+    this.#readAhead();
+    this.#bringBackSkipped();
+  }
+
+  /** Once nothing else is left to read or ask, the skipped cards come back, in the order skipped. */
+  #bringBackSkipped(): void {
+    if (this.#queue.length === 0 && this.#skipped.length > 0 && this.#next === null && this.#reading === null) {
+      this.#queue = this.#skipped;
+      this.#skipped = [];
     }
   }
 
@@ -251,8 +270,10 @@ export class Session {
     }
     const id = idOf(shown.view.prompt);
     this.#queue = this.#queue.filter((p) => idOf(p.view.prompt) !== id);
+    this.#skipped = this.#skipped.filter((p) => idOf(p.view.prompt) !== id);
     this.#shownAt = performance.now();
     this.#readAhead();
+    this.#bringBackSkipped();
     this.#finishIfDone();
   }
 
@@ -324,6 +345,7 @@ export class Session {
   #dropped(write: Write): void {
     if (write.again) {
       this.#queue = this.#queue.filter((p) => p !== write.again);
+      this.#skipped = this.#skipped.filter((p) => p !== write.again);
     }
     if (write.first && !write.undone) {
       this.#count(-1, write.rightFirst);
@@ -331,6 +353,7 @@ export class Session {
     if (this.#last === write) {
       this.#last = null;
     }
+    this.#bringBackSkipped();
     this.#finishIfDone();
   }
 
@@ -350,7 +373,9 @@ export class Session {
           return;
         }
         this.#next = page.next;
-        this.#unread = page.next === null ? 0 : Math.max(0, this.#unread - page.prompts.length);
+        // A counted page says what's left now, so cards deleted meanwhile drop out.
+        const left = page.total ?? this.#unread;
+        this.#unread = page.next === null ? 0 : Math.max(0, left - page.prompts.length);
         this.#queue = [...this.#queue, ...page.prompts];
       })
       .catch(() => {
@@ -362,6 +387,7 @@ export class Session {
       .finally(() => {
         if (generation === this.#generation) {
           this.#reading = null;
+          this.#bringBackSkipped();
           this.#finishIfDone();
         }
       });

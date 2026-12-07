@@ -33,7 +33,9 @@ fn walk(lib: &Library, query: &StudyQuery, size: u32) -> Vec<StudyPrompt> {
     let mut after: Option<String> = None;
     for _ in 0..10_000 {
         let page = lib.study(query, after.as_deref(), size).unwrap();
-        assert_eq!(page.total.is_some(), after.is_none(), "the count comes with the first page only");
+        if after.is_none() {
+            assert!(page.total.is_some(), "the first page is counted");
+        }
         out.extend(page.prompts);
         match page.next {
             Some(next) => after = Some(next),
@@ -404,6 +406,46 @@ fn a_session_takes_at_most_its_cards() {
     }
     let none = StudyQuery { cards: Some(0), ..query(Scope::All, StudyMode::Flip) };
     assert!(matches!(lib.study(&none, None, 10), Err(CoreError::InvalidInput(_))));
+}
+
+#[test]
+fn a_later_page_counts_what_is_left_after_unread_cards_go() {
+    for (mode, cards) in [
+        (StudyMode::Flip, None),
+        (StudyMode::Cram, None),
+        (StudyMode::Typed, Some(25)),
+        (StudyMode::Match, Some(25)),
+        (StudyMode::MultipleChoice, Some(25)),
+    ] {
+        let (mut lib, _, deck) = library_with_deck();
+        let ids = lib.add_cards(deck, basic(30)).unwrap();
+        let q = StudyQuery { cards, ..query(Scope::Deck(deck), mode) };
+        let first = lib.study(&q, None, 5).unwrap();
+        let total = first.total.unwrap();
+        // Deleted elsewhere before their page is read.
+        for &id in &ids[10..13] {
+            lib.delete(EntityRef::Card(id)).unwrap();
+        }
+        let mut pages = vec![lib.study(&q, first.next.as_deref(), 5).unwrap()];
+        for _ in 0..100 {
+            let Some(next) = pages.last().and_then(|p| p.next.clone()) else { break };
+            pages.push(lib.study(&q, Some(&next), 5).unwrap());
+        }
+        // Each later page says how many it and the pages after it ask: what is left now.
+        for (i, page) in pages.iter().enumerate() {
+            let left: usize = pages[i..].iter().map(|p| p.prompts.len()).sum();
+            assert_eq!(page.total, Some(u32::try_from(left).unwrap()), "{mode:?} page {i}");
+        }
+        if mode == StudyMode::Cram {
+            assert_eq!(pages[0].total, Some(total - 5 - 3), "cut by the three gone");
+        }
+    }
+    // A practice session with no limit isn't counted again: that would walk the whole deck each page.
+    let (mut lib, _, deck) = library_with_deck();
+    lib.add_cards(deck, basic(30)).unwrap();
+    let q = query(Scope::Deck(deck), StudyMode::Typed);
+    let first = lib.study(&q, None, 5).unwrap();
+    assert_eq!(lib.study(&q, first.next.as_deref(), 5).unwrap().total, None);
 }
 
 #[test]

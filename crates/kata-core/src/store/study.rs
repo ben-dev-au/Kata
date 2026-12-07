@@ -2,7 +2,7 @@
 //! What each study mode asks, a page at a time, with each prompt's plain
 //! answer and its multiple-choice options.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::num::NonZeroU16;
@@ -70,7 +70,9 @@ pub struct StudyPage {
     pub prompts: Vec<StudyPrompt>,
     /// Pass back to get the page after this one; `None` on the last.
     pub next: Option<String>,
-    /// How many prompts the whole session asks, on the first page only.
+    /// How many prompts this page and the ones after it ask, as things
+    /// stand when it is read. Every page of Flip and Cram, and of a mode
+    /// with a card limit, is counted; other modes count the first page only.
     pub total: Option<u32>,
 }
 
@@ -228,9 +230,6 @@ struct Session<'a> {
     snapshot: &'a Transaction<'a>,
     query: &'a StudyQuery,
     start_ms: i64,
-    /// Flip only: how many new cards may still be asked today, worked out
-    /// when a page first reaches them.
-    new_cards: OnceCell<u32>,
     /// How many prompts this read has looked for options for.
     searches: Cell<usize>,
     /// Each deck's answers for one side, once many prompts need them.
@@ -298,7 +297,6 @@ impl Library {
             snapshot: &snapshot,
             query,
             start_ms: cursor.map_or_else(|| self.wall.now_ms(), |c| c.start_ms),
-            new_cards: OnceCell::new(),
             searches: Cell::new(0),
             pools: RefCell::new(HashMap::new()),
         };
@@ -306,9 +304,10 @@ impl Library {
         let cap = query.cards.unwrap_or(u32::MAX);
         let room = cap.saturating_sub(given);
         let need = limit.min(room);
-        // On the first page of a mode that filters, the walk goes on past the
-        // page to count the session; the others count in SQL.
-        let counting = cursor.is_none() && !session.counts_in_sql();
+        // A mode that filters counts by walking on past the page: on the first
+        // page, and on later ones when a card limit bounds the walk. The
+        // others count in SQL, from the page's place on.
+        let counting = !session.counts_in_sql() && (cursor.is_none() || query.cards.is_some());
         let mut found: Vec<(Row, Asked)> = Vec::new();
         let mut more = false;
         let mut eligible: u32 = 0;
@@ -322,13 +321,17 @@ impl Library {
                     more = true;
                 }
                 let page_done = found.len() == need as usize && (more || need == room);
-                Ok(!(page_done && (!counting || eligible >= cap)))
+                Ok(!(page_done && (!counting || eligible >= room)))
             })?;
         }
-        let total = match cursor {
-            Some(_) => None,
-            None if counting => Some(eligible.min(cap)),
-            None => Some(session.count()?.min(cap)),
+        // What this page and the ones after it ask, as things stand now: a
+        // later page counts again, so cards deleted meanwhile drop out.
+        let total = if counting {
+            Some(eligible.min(room))
+        } else if session.counts_in_sql() {
+            Some(session.count(cursor.map(|c| c.at))?.min(room))
+        } else {
+            None
         };
         let next = match found.last() {
             Some((row, _)) if more && need < room => Some(
@@ -371,6 +374,21 @@ impl Library {
     }
 }
 
+/// The SQL that keeps prompts of `part` placed after `at`, adding its
+/// values to `args`.
+fn past(part: Part, at: Place, args: &mut Vec<Value>) -> String {
+    let mut place = Vec::with_capacity(3);
+    if part != Part::New {
+        args.push(Value::Integer(at.sort));
+        place.push(format!("?{}", args.len()));
+    }
+    args.push(Value::Blob(at.card.as_bytes().to_vec()));
+    place.push(format!("?{}", args.len()));
+    args.push(Value::Integer(at.ord));
+    place.push(format!("?{}", args.len()));
+    format!(" AND ({}) > ({})", part.order(), place.join(", "))
+}
+
 impl Session<'_> {
     /// Whether every prompt of the mode's parts is asked, so the session
     /// can be counted without reading each one.
@@ -380,45 +398,45 @@ impl Session<'_> {
 
     /// The SQL conditions for `part` over the prompt `p`, adding their
     /// values to `args`.
-    fn conditions(&self, part: Part, args: &mut Vec<Value>) -> Result<String> {
+    fn conditions(&self, part: Part, args: &mut Vec<Value>) -> String {
         let scope = scope_sql("p", self.query.scope, args);
         let mut sql = format!("{ASKABLE}{scope} AND {}", part.condition(self.start_ms, args));
         if part == Part::New && self.query.mode == StudyMode::Flip {
-            let left = self.new_cards_left()?;
             args.push(Value::Integer(self.query.day_start_ms));
             let begun = begun_today(args.len());
             let scope = scope_sql("q", self.query.scope, args);
-            args.push(Value::Integer(i64::from(left)));
+            args.push(Value::Integer(i64::from(NEW_PER_DAY)));
             // A card begun today already took its slot, so its other new
             // prompts come too; then the first other cards with a new prompt,
-            // up to the day's slots left.
+            // up to the day's slots left. The cards begun are read once.
             let _ = write!(
                 sql,
-                " AND p.card IN ({begun}
+                " AND p.card IN (WITH b AS MATERIALIZED ({begun}) SELECT card FROM b
                    UNION SELECT card FROM (SELECT DISTINCT q.card AS card FROM prompts q
-                     WHERE q.active = 1 AND q.studyable = 1{scope} AND q.due IS NULL AND q.card NOT IN ({begun})
-                     ORDER BY q.card LIMIT ?{}))",
+                     WHERE q.active = 1 AND q.studyable = 1{scope} AND q.due IS NULL AND q.card NOT IN b
+                     ORDER BY q.card LIMIT (SELECT MAX(0, ?{} - COUNT(*)) FROM b)))",
                 args.len()
             );
         }
-        Ok(sql)
+        sql
     }
 
-    /// How many new cards Flip may still ask today.
-    fn new_cards_left(&self) -> Result<u32> {
-        if let Some(&left) = self.new_cards.get() {
-            return Ok(left);
-        }
-        let left = NEW_PER_DAY.saturating_sub(new_cards_begun(self.snapshot, self.query.day_start_ms)?);
-        Ok(*self.new_cards.get_or_init(|| left))
-    }
-
-    /// How many prompts the session asks, for modes that ask every one.
-    fn count(&self) -> Result<u32> {
+    /// How many prompts the session asks after `from` (all of them for
+    /// `None`), for modes that ask every one.
+    fn count(&self, from: Option<Place>) -> Result<u32> {
         let mut total = 0;
         for &part in Part::of(self.query.mode) {
+            let after = match from {
+                Some(at) if at.part > part => continue,
+                Some(at) if at.part == part => Some(at),
+                _ => None,
+            };
             let mut args = Vec::new();
-            let sql = format!("SELECT COUNT(*) FROM prompts p WHERE {}", self.conditions(part, &mut args)?);
+            let mut sql =
+                format!("SELECT COUNT(*) FROM prompts p WHERE {}", self.conditions(part, &mut args));
+            if let Some(at) = after {
+                sql.push_str(&past(part, at, &mut args));
+            }
             let n: u32 =
                 self.snapshot.prepare_cached(&sql)?.query_row(params_from_iter(args), |r| r.get(0))?;
             total += n;
@@ -462,19 +480,10 @@ impl Session<'_> {
             "SELECT {sort}, p.card, p.ord, p.key, {STORED_CARD} FROM prompts p JOIN cards k ON k.id = p.card
              WHERE k.kind IS NOT NULL AND {conditions}",
             sort = part.sort(),
-            conditions = self.conditions(part, &mut args)?,
+            conditions = self.conditions(part, &mut args),
         );
         if let Some(at) = after {
-            let mut place = Vec::with_capacity(3);
-            if part != Part::New {
-                args.push(Value::Integer(at.sort));
-                place.push(format!("?{}", args.len()));
-            }
-            args.push(Value::Blob(at.card.as_bytes().to_vec()));
-            place.push(format!("?{}", args.len()));
-            args.push(Value::Integer(at.ord));
-            place.push(format!("?{}", args.len()));
-            let _ = write!(sql, " AND ({}) > ({})", part.order(), place.join(", "));
+            sql.push_str(&past(part, at, &mut args));
         }
         args.push(Value::Integer(i64::from(limit)));
         let _ = write!(sql, " ORDER BY {} LIMIT ?{}", part.order(), args.len());
@@ -657,14 +666,6 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
     }
 }
 
-/// How many cards had their first review since `day_start_ms`, on any
-/// device, across the library. Undone reviews don't count.
-pub(super) fn new_cards_begun(conn: &rusqlite::Connection, day_start_ms: i64) -> Result<u32> {
-    Ok(conn
-        .prepare_cached(&format!("SELECT COUNT(*) FROM ({})", begun_today(1)))?
-        .query_row(params![day_start_ms], |r| r.get(0))?)
-}
-
 /// SQL for the cards whose first review (not undone) came at or after
 /// the day's start, parameter `?{day}`: the cards begun today.
 pub(super) fn begun_today(day: usize) -> String {
@@ -708,7 +709,6 @@ mod tests {
             snapshot: &snapshot,
             query,
             start_ms: lib.wall.now_ms(),
-            new_cards: OnceCell::new(),
             searches: Cell::new(searches),
             pools: RefCell::new(HashMap::new()),
         };

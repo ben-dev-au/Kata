@@ -18,11 +18,21 @@ function today(): number {
 /** A core whose later pages wait until the test answers them. */
 class LateCore extends FakeCore {
   answer: (page: StudyPage | Error) => void = () => undefined;
+  /** The page asked for and not yet answered. */
+  asked: { q: StudyQuery; after: string; limit: number } | null = null;
+
+  /** Answer the page asked for as the library would. */
+  async release(): Promise<void> {
+    const asked = this.asked;
+    if (!asked) throw new Error("no page asked for");
+    this.answer(await super.study(asked.q, asked.after, asked.limit));
+  }
 
   override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
     if (after === null) {
       return super.study(q, after, limit);
     }
+    this.asked = { q, after, limit };
     return new Promise((resolve, reject) => {
       this.answer = (page) => {
         if (page instanceof Error) {
@@ -79,4 +89,60 @@ test("a page that can't be read after the pile ran out says so, and is tried aga
     expect(seen.at(-1)).toEqual({ done: true, failed: false });
   });
   stop();
+});
+
+test("skip with only the card on screen read sets it aside for after the next page", async () => {
+  const core = new LateCore({ specs: SPECS });
+  const session = new Session(core);
+  await session.start({ scope: { kind: "all" }, mode: "flip", dayStart: today(), cards: null });
+  // Answer until one card is read and the next page is still to come.
+  for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
+    session.answer("good");
+  }
+  expect(session.ahead).toBe(1);
+  expect(session.left).toBeGreaterThan(1);
+  const skipped = session.current;
+  session.skip();
+  expect(session.current).not.toBe(skipped);
+  await core.release();
+  await vi.waitFor(() => {
+    expect(session.current).not.toBeNull();
+  });
+  expect(session.current).not.toBe(skipped);
+  const shown: (typeof skipped)[] = [];
+  for (let i = 0; i < 100 && session.current; i += 1) {
+    shown.push(session.current);
+    session.answer("good");
+  }
+  expect(shown.at(-1)).toBe(skipped);
+});
+
+test("undo takes back a copy that skip set aside", async () => {
+  const core = new LateCore({ specs: SPECS });
+  const session = new Session(core);
+  await session.start({ scope: { kind: "all" }, mode: "flip", dayStart: today(), cards: null });
+  for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
+    session.answer("good");
+  }
+  const forgotten = session.current;
+  session.answer("again");
+  // Only its copy is read now, and the next page is still coming.
+  expect(session.current?.view.prompt).toEqual(forgotten?.view.prompt);
+  session.skip();
+  session.undo();
+  expect(session.current).toBe(forgotten);
+  session.answer("good");
+  await core.release();
+  const shown: string[] = [];
+  for (let i = 0; i < 100 && (session.current || !session.done); i += 1) {
+    if (!session.current) {
+      await vi.waitFor(() => {
+        expect(session.current !== null || session.done).toBe(true);
+      });
+      continue;
+    }
+    shown.push(`${session.current.view.prompt.card}/${session.current.view.prompt.key}`);
+    session.answer("good");
+  }
+  expect(shown).not.toContain(`${forgotten?.view.prompt.card ?? ""}/${forgotten?.view.prompt.key ?? ""}`);
 });
