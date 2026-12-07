@@ -312,3 +312,25 @@ test("cram_asks_cards_that_are_not_due", async ({ page }) => {
   await expect.poll(count).toBe(all - 1);
   expect(await answers(page)).toEqual([expect.objectContaining({ grade: "good", mode: "cram" })]);
 });
+
+test("practice_done_says_right_first_time", async ({ page }) => {
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "typed");
+  const cards = layer(page).locator("[data-review-card]");
+  for (let i = 0; i < 12 && (await cards.count()) > 0; i += 1) {
+    const now = await front(page);
+    if (i === 0) {
+      await type(page, "not this");
+      await expect(verdict(page)).toHaveText("Not quite. Have another go.");
+    }
+    await type(page, await answerOf(page));
+    await layer(page).locator("[data-continue]").click();
+    await expect.poll(async () => ((await cards.count()) === 0 ? "" : front(page))).not.toBe(now);
+  }
+  const done = layer(page).locator("[data-review-done]");
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Practice done");
+  await expect(done).toContainText("4 of 5 right first time.");
+  await expect(done.locator("[data-row=practised] b")).toHaveText("5 cards");
+  await expect(done.locator("[data-row=right] b")).toHaveText("4");
+  await expect(done.locator("[data-done-stamp]")).toHaveCount(0);
+});

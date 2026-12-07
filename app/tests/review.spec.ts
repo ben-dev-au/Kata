@@ -283,3 +283,99 @@ test("grade_to_next_card_within_20ms", async ({ page, browserName }) => {
   const median = sorted[10] ?? Infinity;
   expect(median).toBeLessThan(20);
 });
+
+/** Answer every card left with `key` (after showing each), the first with `first`. */
+async function finish(page: Page, key: string, first = key): Promise<void> {
+  for (let i = 0; i < 60 && (await card(page).count()) > 0; i += 1) {
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press(i === 0 ? first : key);
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  await expect(layer(page).locator("[data-review-done]")).toBeVisible();
+}
+
+/** Ten cards from "One due" (one due, then new ones). */
+async function tenFromOneDue(page: Page): Promise<void> {
+  await chooseInYou(page, "Review due", "10");
+  await review(page, "/?library=stacks", "One due");
+  expect(await left(page)).toBe(10);
+}
+
+test("the_done_card_counts_the_session", async ({ page }) => {
+  await tenFromOneDue(page);
+  await finish(page, "2");
+  const done = layer(page).locator("[data-review-done]");
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for now");
+  await expect(done).toContainText("10 cards. Sleep does the rest.");
+  await expect(done.locator("[data-summary-name]")).toHaveText("One due");
+  await expect(done.locator("[data-row=reviewed] b")).toHaveText("10 cards");
+  await expect(done.locator("[data-row=time] b")).toHaveText("1 min");
+  await expect(layer(page).locator("[data-left]")).toHaveText("");
+  await layer(page).getByRole("button", { name: "Back to the deck" }).click();
+  await expect(layer(page)).toHaveCount(0);
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
+});
+
+test("mastered_counts_up_from_before", async ({ page }) => {
+  await chooseInYou(page, "Grading buttons", "Four");
+  await tenFromOneDue(page);
+  // Easy on the due card masters it; Good on the new ones doesn't.
+  await finish(page, "3", "4");
+  const count = layer(page).locator("[data-row=mastered] [data-count]");
+  await expect(count).toHaveAttribute("data-from", "5");
+  await expect(count).toHaveText("6");
+  await expect(layer(page).locator("[data-row=mastered] b")).toContainText("up 1");
+});
+
+test("the_next_review_date_shows", async ({ page }) => {
+  await tenFromOneDue(page);
+  await finish(page, "2");
+  const stamp = layer(page).locator("[data-next] [data-date-stamp]");
+  await expect(stamp).toHaveText(/^[A-Z]{3} \d{1,2} [A-Z]{3}$/);
+  const expected = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { nextDue(scope: unknown): Promise<number | null>; deckNamed(name: string): string } }).kataFake;
+    const at = await fake.nextDue({ kind: "deck", deck: fake.deckNamed("One due") });
+    return at === null ? "" : String(new Date(at).getDate());
+  });
+  expect((await stamp.textContent())?.split(" ")[1]).toBe(expected);
+});
+
+test("home_shows_the_tick_after_a_finished_deck", async ({ page }) => {
+  await tenFromOneDue(page);
+  await finish(page, "2");
+  await layer(page).getByRole("button", { name: "Back to the deck" }).click();
+  await expect(layer(page)).toHaveCount(0);
+  await top(page).getByRole("button", { name: "Back" }).click();
+  const item = page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("One due") }) });
+  await expect(item.locator("[data-tick]")).toBeVisible();
+  await expect(item).toContainText("done today");
+});
+
+test("reduce_motion_the_stamp_is_simply_there", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await tenFromOneDue(page);
+  await finish(page, "2");
+  const done = layer(page).locator("[data-review-done]");
+  await expect(done.locator("[data-done-stamp]")).toBeVisible();
+  expect(await done.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+  await expect(done.locator("[data-row=mastered] [data-count]")).toHaveText("5");
+});
+
+test("a_day_turning_mid_session_keeps_the_session", async ({ page }) => {
+  await page.clock.install({ time: new Date(2026, 11, 7, 23, 59, 0) });
+  const first = await review(page, "/?library=stacks", "Five due");
+  const before = await left(page);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(first);
+  await page.clock.fastForward("02:00");
+  // Past midnight: the library is read again for the new day; the session goes on.
+  await expect(layer(page)).toBeVisible();
+  expect(await left(page)).toBe(before - 1);
+  const second = await shown(page);
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => shown(page)).not.toBe(second);
+  expect(await left(page)).toBe(before - 2);
+});

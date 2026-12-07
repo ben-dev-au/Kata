@@ -6,6 +6,9 @@ import { CoreError, type Grade, type PromptRef, type Reviewed, type StudyMode, t
 import { FakeCore, type DeckSpec } from "../core/fake";
 import { PAGE, practiceGrade, Session } from "./session.svelte";
 
+/** A page is read once this many are left. */
+const AHEAD_AT = 5;
+
 /** One deck: 10 due, 5 mastered, 15 never reviewed. */
 const SPECS: DeckSpec[] = [{ name: "Spanish", collection: null, cards: 30, due: 10, mastered: 5, reviewedToday: 0 }];
 
@@ -317,4 +320,24 @@ test("a card can be answered out of turn", async () => {
   expect(session.left).toBe(5);
   await session.settled();
   expect(core.written).toEqual([`${idOf(third.view.prompt)}:good`, `${idOf(second.view.prompt)}:again`]);
+});
+
+test("later pages follow the new day", async () => {
+  const days: number[] = [];
+  class DayCore extends FakeCore {
+    override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      days.push(q.dayStart);
+      return super.study(q, after, limit);
+    }
+  }
+  let day = today();
+  const session = new Session(new DayCore({ specs: SPECS }), () => day);
+  await session.start(query());
+  day += 24 * 3_600_000;
+  await answerAll(session, "good", PAGE - AHEAD_AT);
+  await vi.waitFor(() => {
+    expect(days).toHaveLength(2);
+  });
+  expect(days).toEqual([today(), day]);
+  expect(session.began).toBeLessThanOrEqual(performance.now());
 });

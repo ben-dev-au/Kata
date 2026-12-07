@@ -13,9 +13,11 @@
   import Menu from "../nav/Menu.svelte";
   import type { Feel } from "./drag";
   import ChoiceActs from "./ChoiceActs.svelte";
+  import Done from "./Done.svelte";
   import FlipActs from "./FlipActs.svelte";
   import MatchBoard from "./MatchBoard.svelte";
   import { flyAway } from "./fly";
+  import Peeks from "./Peeks.svelte";
   import Pile from "./Pile.svelte";
   import { practiceGrade, Session } from "./session.svelte";
   import TypedActs from "./TypedActs.svelte";
@@ -26,6 +28,8 @@
   const mode = review.mode;
   /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */
   const flips = mode === "flip" || mode === "cram";
+  /** The practice modes (decision 49): their done card counts right first time. */
+  const practice = mode === "typed" || mode === "multiple_choice" || mode === "match";
   /** A match board answers its cards in any order, so there is no last card to undo or skip. */
   const inTurn = mode !== "match";
   /** Pairs on a match board: six on wide screens, four on phones (decision 51). */
@@ -49,6 +53,28 @@
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
   let hint = $state(HINT);
+  /** When the next review is due, read once the session is done and written. */
+  let next = $state<number | null>(null);
+  let minutes = $state(1);
+  let finished = false;
+
+  $effect(() => {
+    if (opened !== "open" || !session.done || session.summary.answered === 0 || finished) {
+      return;
+    }
+    finished = true;
+    minutes = Math.max(1, Math.round((performance.now() - session.began) / 60_000));
+    if (!practice) {
+      void session
+        .settled()
+        .then(() => library.core.nextDue(scope))
+        .then((at) => {
+          next = at;
+        })
+        .catch(() => undefined);
+    }
+  });
+
   /** The match board in play; empty between boards. */
   let board = $state.raw<readonly StudyPrompt[]>([]);
 
@@ -220,6 +246,7 @@
 <svelte:window {onkeydown} />
 
 <div class="review" data-review role="dialog" aria-modal="true" aria-labelledby="review-title" bind:this={layer}>
+  <Peeks decks={library.decks.filter((d) => scope.kind === "all" || d.id !== scope.deck)} />
   <div class="content" bind:this={content}>
     <header class="top">
       <button class="round" data-review-close aria-label="Close" bind:this={closer} onclick={close}><Icon name="close" /></button>
@@ -280,12 +307,12 @@
         {/key}
       {:else if opened === "open" && current && mode !== "match"}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} {onfeel} ongrade={grade} bind:card />
+      {:else if opened === "open" && session.done && session.summary.answered > 0}
+        <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} reduced={motion.reduced} />
       {:else if opened === "open" && session.done}
-        <div class="note" data-review-done>
-          <p class="done">{session.summary.answered > 0 ? "Done for now" : "Nothing to study here"}</p>
-          <p class="muted">
-            {session.summary.answered > 0 ? `${String(session.summary.answered)} ${session.summary.answered === 1 ? "card" : "cards"}.` : "No cards are due."}
-          </p>
+        <div class="note">
+          <p class="done">Nothing to study here</p>
+          <p class="muted">No cards are due.</p>
         </div>
       {/if}
     </div>
@@ -328,6 +355,7 @@
   }
 
   .content {
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;
