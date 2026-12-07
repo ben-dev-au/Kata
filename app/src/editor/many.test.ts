@@ -57,3 +57,20 @@ test("a_new_card_type_applies_to_every_row", () => {
   many.setKind("multiple_choice");
   expect(many.keys).toEqual(["front", "back", "choices"]);
 });
+
+test("text_appended_by_row_id_finds_its_row_after_rows_move", () => {
+  const many = new ManyRows();
+  many.set(0, "front", "Above");
+  many.set(1, "back", "See:");
+  const id = many.rows[1]?.id ?? -1;
+  // The row above is cleared and taken out by an Add meanwhile.
+  many.paste([]);
+  many.set(0, "front", "");
+  expect(many.append(id, "back", "![](media/x.png)")).toBe(true);
+  expect(many.rows.find((r) => r.id === id)?.draft.back).toBe("See: ![](media/x.png)");
+  // Into an empty cell, no space first; a row that's gone says so.
+  const tail = many.rows.at(-1)?.id ?? -1;
+  expect(many.append(tail, "front", "![](media/y.png)")).toBe(true);
+  expect(many.rows.find((r) => r.id === tail)?.draft.front).toBe("![](media/y.png)");
+  expect(many.append(9999, "back", "![](media/z.png)")).toBe(false);
+});

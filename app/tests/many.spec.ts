@@ -8,6 +8,7 @@ interface Fake {
   createDeck(name: string, collection: null): Promise<string>;
   browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string } | null>;
+  slowWrites(ms: number): void;
 }
 
 function top(page: Page): Locator {
@@ -230,4 +231,20 @@ test("one_copied_row_is_offered_as_a_row", async ({ page }) => {
   await pasteText(page, "\treturn x");
   await expect(offer).toHaveCount(0);
   await expect(cell(page, 2, "front").locator(".cm-content")).toHaveText("\treturn x", { useInnerText: true });
+});
+
+test("an_image_still_being_kept_when_its_cell_is_left_still_goes_in", async ({ page }) => {
+  await manyCards(page);
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(500));
+  await cell(page, 0, "back").click();
+  await page.keyboard.type("See:");
+  await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  // On to the next question before the image is kept.
+  await cell(page, 1, "front").click();
+  await expect(cell(page, 0, "back")).toHaveText(/^See:\s*!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
 });

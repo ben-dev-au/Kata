@@ -14,6 +14,7 @@
   import CellEditor from "./CellEditor.svelte";
   import ToolRow from "./ToolRow.svelte";
   import type { FieldHooks } from "./hooks";
+  import { commands } from "./commands";
   import { insertImages } from "./images";
   import { ManyRows, type CellKey } from "./many.svelte";
   import { parseRows } from "./rows";
@@ -70,7 +71,17 @@
     nextCloze: (same) => nextClozeNumber(at ? (many.rows[at.row]?.draft.front ?? "") : "", same),
     defaultLanguage: () => library.deck(deck)?.codeLanguage ?? "",
     files: (view, files) => {
-      void insertImages(library.core, view, files, (why) => (note = why));
+      // Storing an image takes a moment: if its cell is left meanwhile, the cell's editor
+      // is gone, so the Markdown goes onto the end of that cell's text instead.
+      const row = at ? many.rows[at.row]?.id : undefined;
+      const key = at?.key;
+      void insertImages(library.core, view, files, (why) => (note = why), (markdown) => {
+        if (view.dom.isConnected) {
+          commands.insert(view, markdown);
+        } else if (row === undefined || key === undefined || !many.append(row, key, markdown)) {
+          note = "That row was added before its picture was ready. Paste the picture again.";
+        }
+      });
       return true;
     },
     paste: (_view, text) => {

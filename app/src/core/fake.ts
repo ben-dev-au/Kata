@@ -774,7 +774,12 @@ export class FakeCore implements CoreApi {
   }
 
   addMedia(bytes: Uint8Array): Promise<string> {
-    return this.#answer(() => null).then(() => mediaPath(bytes));
+    const kept = () => this.#answer(() => null).then(() => mediaPath(bytes));
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(kept);
+    }
+    return kept();
   }
 
   setDeckLanguage(deckId: string, language: string): Promise<void> {
@@ -864,7 +869,7 @@ export class FakeCore implements CoreApi {
     this.#writesFail = fail;
   }
 
-  /** For tests: make each answer, and each Add, take `ms` to save (or fail to). */
+  /** For tests: make each answer, each Add and each image take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
   }

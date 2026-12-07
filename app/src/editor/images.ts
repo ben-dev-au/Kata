@@ -38,11 +38,14 @@ export async function keepImage(core: CoreApi, file: File): Promise<Kept> {
 }
 
 /** Keep each of `files` and put it in at the cursor; `refused` hears why one can't go in a card. */
-export async function insertImages(core: CoreApi, view: EditorView, files: File[], refused: (why: string) => void): Promise<void> {
+/** Where a kept image's Markdown goes: at the cursor, unless the caller says otherwise. */
+export type Place = (markdown: string) => void;
+
+export async function insertImages(core: CoreApi, view: EditorView, files: File[], refused: (why: string) => void, place?: Place): Promise<void> {
   for (const file of files) {
     const kept = await keepImage(core, file);
     if (kept.ok) {
-      commands.insert(view, kept.markdown);
+      (place ?? ((markdown) => commands.insert(view, markdown)))(kept.markdown);
     } else {
       refused(kept.why);
     }

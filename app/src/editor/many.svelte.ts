@@ -60,6 +60,17 @@ export class ManyRows {
     }
   }
 
+  /** Adds `text` to the end of a cell, found by row id; false if the row has gone. */
+  append(id: number, key: CellKey, text: string): boolean {
+    const index = this.rows.findIndex((row) => row.id === id);
+    const was = this.rows[index]?.draft[key];
+    if (was === undefined) {
+      return false;
+    }
+    this.set(index, key, was === "" || /\s$/.test(was) ? was + text : `${was} ${text}`);
+    return true;
+  }
+
   /** Rows from a spreadsheet, after the ones written so far. */
   paste(cells: readonly (readonly string[])[]): void {
     const written = this.rows.filter((row) => !blank(row.draft));
