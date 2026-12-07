@@ -4,7 +4,7 @@
   { "text": "\u00a0Deck\u3000", "name": "Deck" },
   { "text": "a\u200fb", "name": "a\u200fb" },
   { "text": "", "problem": "empty" },
-  { "text": "   ", "problem": "empty" },
+  { "text": " \u2028 ", "problem": "empty" },
   { "text": "a\tb", "problem": "control" },
   { "text": "a\u202eb", "problem": "control" },
   { "text": "x\ufeff", "problem": "control" },
