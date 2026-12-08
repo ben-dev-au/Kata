@@ -340,13 +340,14 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Live collections by name.
+    /// Live collections by name, ignoring case as decks do.
     ///
     /// # Errors
     /// Database errors.
     pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
-        let mut stmt =
-            self.conn.prepare_cached("SELECT id, name FROM collections WHERE live = 1 ORDER BY name, id")?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, name FROM collections WHERE live = 1 ORDER BY lower(name), id")?;
         let rows = stmt.query_map([], |r| {
             Ok(CollectionSummary { id: CollectionId::from_uuid(r.get(0)?), name: r.get(1)? })
         })?;

@@ -33,3 +33,8 @@ test("a deleted deck is gone to naming and moving, and failed elsewhere, as in t
   expect(await kind(core.setDeckLanguage(deck.id, "rust"))).toBe("gone");
   expect(await kind(core.addCards(deck.id, [{ kind: "basic", front: "a", back: "b", extra: "", choices: [] }]))).toBe("failed");
 });
+
+test("collections sort by name ignoring case, as in the core", async () => {
+  const core = new FakeCore({ collections: ["Zebra", "apple"] });
+  expect((await core.collections()).map((c) => c.name)).toEqual(["apple", "Zebra"]);
+});

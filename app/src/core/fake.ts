@@ -208,7 +208,12 @@ function fold(text: string): string {
 
 /** The deck order the core uses: name with ASCII case folded, then id. */
 function deckKey(deck: FakeDeck): string {
-  return `${deck.name.replace(/[A-Z]/g, (c) => c.toLowerCase())}\u0000${deck.id}`;
+  return `${lower(deck.name)}\u0000${deck.id}`;
+}
+
+/** ASCII letters lower-cased, as SQLite's `lower` does. */
+function lower(text: string): string {
+  return text.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 function compare(a: string, b: string): number {
@@ -395,6 +400,7 @@ export class FakeCore implements CoreApi {
     this.#failure = options.failure;
     this.#broken = options.broken ?? false;
     this.#collections = (options.collections ?? COLLECTIONS).map((name, i) => ({ id: id(1, i), name }));
+    this.#sortCollections();
     if (options.specs) {
       this.#drawn(options.specs);
       return;
@@ -578,7 +584,7 @@ export class FakeCore implements CoreApi {
       this.#made += 1;
       const collection = { id: id(5, this.#made), name: checked };
       this.#collections.push(collection);
-      this.#collections.sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));
+      this.#sortCollections();
       return collection.id;
     });
   }
@@ -1080,6 +1086,10 @@ export class FakeCore implements CoreApi {
       throw gone();
     }
     return { card, key: prompt.key, schedule };
+  }
+
+  #sortCollections(): void {
+    this.#collections.sort((a, b) => compare(lower(a.name), lower(b.name)) || compare(a.id, b.id));
   }
 
   #sortDecks(): void {

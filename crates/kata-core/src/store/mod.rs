@@ -758,8 +758,14 @@ impl Library {
         column: impl Fn(&F) -> Result<(&'static str, Value)>,
     ) -> Result<Vec<F>> {
         let mut kept = Vec::with_capacity(fields.len());
+        let mut named = std::collections::HashSet::with_capacity(fields.len());
         for field in fields {
             let (name, value) = column(&field)?;
+            // Applied in order at one clock, a second value for a field would
+            // lose to the first; refuse the edit rather than drop it quietly.
+            if !named.insert(name) {
+                return Err(CoreError::InvalidInput(format!("the field {name} is named twice in one edit")));
+            }
             // `name` is one of the fixed names from the field enums, never user input.
             let sql = format!("SELECT {name} FROM {} WHERE id = ?1", table.name());
             let stored: Value = self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0))?;

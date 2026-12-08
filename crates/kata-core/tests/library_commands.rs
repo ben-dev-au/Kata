@@ -309,11 +309,10 @@ fn a_change_over_the_limit_is_refused() {
     let card = lib.add_card(deck, basic("Q", "A")).unwrap();
     let before = event_count(&lib);
     let copies = MAX_CHANGE_BYTES / MAX_FIELD_BYTES + 1;
+    // Repeating one field is now refused before its size is weighed.
     let fields = vec![CardField::Front("x".repeat(MAX_FIELD_BYTES)); copies];
-    assert!(matches!(
-        lib.edit_card(card, fields),
-        Err(CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES })
-    ));
+    assert!(matches!(lib.edit_card(card, fields), Err(CoreError::InvalidInput(_))));
+    assert_eq!(event_count(&lib), before);
     let empties = vec![String::new(); MAX_CHANGE_BYTES / 2];
     assert!(matches!(
         lib.edit_card(card, vec![CardField::Tags(empties)]),
@@ -331,4 +330,26 @@ fn a_change_over_the_limit_is_refused() {
     lib.edit_card(card, vec![CardField::Front("Q2".into())]).unwrap();
     let events = lib.events_since(&VersionVector::default()).unwrap();
     assert_eq!(events.last().unwrap().id.seq, u64::try_from(before).unwrap() + 1);
+}
+
+#[test]
+fn collections_sort_by_name_ignoring_case() {
+    let (mut lib, _) = library();
+    lib.create_collection("Zebra").unwrap();
+    lib.create_collection("apple").unwrap();
+    let names: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["apple", "Zebra"]);
+}
+
+#[test]
+fn naming_one_field_twice_in_one_edit_is_refused() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("Maths", None).unwrap();
+    let card = lib.add_card(deck, basic("Q", "A")).unwrap();
+    let err =
+        lib.edit_card(card, vec![CardField::Front("a".into()), CardField::Front("b".into())]).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidInput(_)), "{err:?}");
+    assert_eq!(lib.card(card).unwrap().unwrap().front, "Q");
+    let err = lib.set_deck(deck, vec![DeckField::Name("a".into()), DeckField::Name("b".into())]).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidInput(_)), "{err:?}");
 }
