@@ -2,6 +2,7 @@
 <!-- A deck's settings: its name, its collection (decision 43), and the
      language its new code blocks start in. -->
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { LANGUAGE_CHOICES } from "../editor/code-blocks";
   import NameDialog from "../names/NameDialog.svelte";
   import type { Params } from "../nav/router.svelte";
@@ -39,6 +40,37 @@
     await library.settle();
   }
 
+  /** How long a choice must stay before the deck moves: arrow keys pass through each choice on the way. */
+  const SETTLE_MS = 600;
+  /** The collection chosen and not yet asked for, if any. */
+  let chosen: { collection: string | null } | null = null;
+  let settle: ReturnType<typeof setTimeout> | undefined;
+
+  function choose(collection: string | null) {
+    chosen = { collection };
+    clearTimeout(settle);
+    settle = setTimeout(settled, SETTLE_MS);
+  }
+
+  /** Ask for the last choice now: it has stayed, focus has left the choices, or the page is closing. */
+  function settled() {
+    clearTimeout(settle);
+    if (chosen) {
+      const { collection } = chosen;
+      chosen = null;
+      move(collection);
+    }
+  }
+
+  onDestroy(settled);
+
+  function leaving(event: FocusEvent) {
+    const into = event.relatedTarget;
+    if (!(into instanceof Node && (event.currentTarget as HTMLElement).contains(into))) {
+      settled();
+    }
+  }
+
   function move(collection: string | null) {
     moves = moves.then(() => moveNow(collection));
   }
@@ -65,13 +97,13 @@
       <button class="btn" bind:this={renameButton} onclick={() => (renaming = true)}>Rename</button>
     </div>
   </section>
-  <fieldset class="collections">
+  <fieldset class="collections" onfocusout={leaving}>
     <legend class="head">Collection</legend>
     {#key attempt}<div class="panel">
       {#each library.collections as c (c.id)}
-        <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === c.id} onchange={() => move(c.id)} /><span dir="auto">{c.name}</span></label>
+        <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === c.id} onchange={() => choose(c.id)} /><span dir="auto">{c.name}</span></label>
       {/each}
-      <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === null} onchange={() => move(null)} /><span>No collection</span></label>
+      <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === null} onchange={() => choose(null)} /><span>No collection</span></label>
     </div>{/key}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   </fieldset>

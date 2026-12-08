@@ -253,7 +253,7 @@ export type CoreErrorDetail =
   | { kind: "badId"; id: string }
   | { kind: "badName"; reason: NameProblem }
   | { kind: "badInput"; message: string }
-  /** The card or review is gone since it was shown (study commands only). */
+  /** The card, review, deck or collection is gone since it was shown (study and naming commands). */
   | { kind: "gone" }
   /** A field past `MAX_FIELD_BYTES`, or an image past `MAX_MEDIA_BYTES`. */
   | { kind: "tooLarge"; field: FieldName }

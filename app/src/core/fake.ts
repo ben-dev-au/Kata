@@ -1077,7 +1077,7 @@ export class FakeCore implements CoreApi {
     const wanted = parsedId(text);
     const deck = this.#decks.find((d) => d.id === wanted);
     if (!deck) {
-      throw new CoreError({ kind: "failed", message: "no such deck" });
+      throw gone();
     }
     return deck;
   }
@@ -1086,7 +1086,7 @@ export class FakeCore implements CoreApi {
     const wanted = parsedId(text);
     const collection = this.#collections.find((c) => c.id === wanted);
     if (!collection) {
-      throw new CoreError({ kind: "failed", message: "no such collection" });
+      throw gone();
     }
     return collection.id;
   }

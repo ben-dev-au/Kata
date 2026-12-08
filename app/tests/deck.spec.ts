@@ -186,6 +186,44 @@ test("a_bad_rename_is_refused_and_escape_stays_on_the_page", async ({ page }) =>
   await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
 });
 
+test("arrowing_through_collections_moves_the_deck_once", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { moveDeck(id: string, c: string | null): Promise<void>; moves?: number } }).kataFake;
+    const real = fake.moveDeck.bind(fake);
+    fake.moves = 0;
+    fake.moveDeck = (id, c) => {
+      fake.moves = (fake.moves ?? 0) + 1;
+      return real(id, c);
+    };
+  });
+  await top(page).getByRole("radio", { name: "Medicine" }).focus();
+  // Through Programming and No collection, and back (WebKit doesn't wrap round).
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
+    await page.keyboard.press(key);
+  }
+  await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page).locator("[data-deck-collection]")).toHaveText("Programming");
+  expect(await page.evaluate(() => (window as unknown as { kataFake: { moves: number } }).kataFake.moves)).toBe(1);
+});
+
+test("renaming_a_deck_deleted_elsewhere_says_it_has_gone", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await top(page).getByRole("button", { name: "Rename" }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename deck" });
+  // Deleted on another device, and not yet read here.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; deleteDeck(id: string): void } }).kataFake;
+    fake.deleteDeck(fake.deckNamed("Anatomy"));
+  });
+  await dialog.getByLabel("Name").fill("Gross anatomy");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("This has been deleted, perhaps on another device.");
+});
+
 test("a_deck_deleted_elsewhere_says_so", async ({ page }) => {
   const deck = await openDeck(page, "/", "Anatomy");
   const id = await page.evaluate(() => (window as unknown as { kataFake: { deckNamed(n: string): string } }).kataFake.deckNamed("Anatomy"));

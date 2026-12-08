@@ -50,7 +50,13 @@
       await save(typed, chosen);
       dialog.close();
     } catch (error) {
-      problem = error instanceof CoreError && error.detail.kind === "badName" ? SAYS[error.detail.reason] : "Kata couldn't save that. Try again.";
+      problem = !(error instanceof CoreError)
+        ? "Kata couldn't save that. Try again."
+        : error.detail.kind === "badName"
+          ? SAYS[error.detail.reason]
+          : error.detail.kind === "gone"
+            ? "This has been deleted, perhaps on another device."
+            : "Kata couldn't save that. Try again.";
     } finally {
       saving = false;
     }

@@ -176,6 +176,22 @@ fn each_new_command_matches_the_library() {
     assert_eq!(deck_named(&lib, "Kanji 2").id.to_string(), filed);
 }
 
+/// A deck or collection deleted on another device while its dialog was
+/// open: the screen is told it's gone, not to try again.
+#[test]
+fn naming_or_moving_a_deleted_deck_is_gone() {
+    let mut lib = library();
+    let deck = commands::create_deck(&mut lib, "Kanji", None).unwrap();
+    let collection = commands::create_collection(&mut lib, "Japanese").unwrap();
+    let gone = |r: Result<_, CommandError>| matches!(r, Err(CommandError::Gone));
+    lib.delete(EntityRef::Collection(collection.parse().unwrap())).unwrap();
+    assert!(gone(commands::move_deck(&mut lib, &deck, Some(&collection))));
+    assert!(gone(commands::create_deck(&mut lib, "Kana", Some(&collection)).map(|_| ())));
+    lib.delete(EntityRef::Deck(deck.parse().unwrap())).unwrap();
+    assert!(gone(commands::rename_deck(&mut lib, &deck, "Kana")));
+    assert!(gone(commands::move_deck(&mut lib, &deck, None)));
+}
+
 #[test]
 fn bad_ids_cursors_and_days_are_errors() {
     let mut lib = library();
