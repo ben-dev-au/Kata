@@ -19,7 +19,9 @@ export function rust(rustfmt: Rustfmt): Run {
       case "timedOut":
         throw new Unavailable("rustfmt took too long.");
       case "failed":
-        throw new Unavailable("rustfmt ran into a problem of its own, so this block wasn't formatted.");
+        // rustfmt's own fault: say so and change nothing. The simple re-indent
+        // isn't safe to offer instead, as it can move a raw string's text.
+        throw new Error(outcome.message);
     }
   };
 }
