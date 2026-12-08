@@ -306,6 +306,64 @@ fn a_preview_renders_as_the_stored_card_and_writes_nothing() {
 }
 
 #[test]
+fn a_card_saved_with_a_check_is_rendered_at_once() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Front("**Mine**".into())]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+    assert_eq!(lib.stale_renders().unwrap(), 0, "rendered on saving, not left for later");
+}
+
+/// Another program on the same file (a command line tool beside the app)
+/// commits a change while this save waits for the write lock. The check and
+/// the write must be one step, so the save sees that change and asks first.
+#[test]
+fn a_change_committed_while_a_save_waits_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    // A second card's Front, changed by the other program, lends a real clock reading.
+    let mut other = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0 + HOUR_MS))).unwrap();
+    let deck = other.create_deck("Other", None).unwrap();
+    let lender = other
+        .add_card(
+            deck,
+            NewCard {
+                kind: CardKind::Basic,
+                front: "a".into(),
+                back: "b".into(),
+                extra: String::new(),
+                tags: vec![],
+            },
+        )
+        .unwrap();
+    other.edit_card(lender, vec![CardField::Front("c".into())]).unwrap();
+    drop(other);
+    // The other program takes the write lock and changes this card's Front.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    raw.execute("UPDATE cards SET front = 'Theirs' WHERE id = ?1", [id.as_uuid()]).unwrap();
+    raw.execute(
+        "UPDATE field_clocks SET hlc = (SELECT hlc FROM field_clocks WHERE entity = ?2 AND field = 'front')
+         WHERE entity = ?1 AND field = 'front'",
+        [id.as_uuid(), lender.as_uuid()],
+    )
+    .unwrap();
+    let save = std::thread::spawn(move || {
+        lib.edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into())]).unwrap()
+    });
+    // Long enough for the save to start; well inside its 5 s wait for the lock.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    raw.execute_batch("COMMIT").unwrap();
+    let outcome = save.join().unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("saved over it: {outcome:?}") };
+    assert_eq!(newer.front, "Theirs");
+}
+
+#[test]
 fn an_older_change_that_arrives_late_still_counts() {
     // The phone changes Front offline; the Mac then changes Back and opens
     // the card. When the phone's Front arrives, it is older than anything the

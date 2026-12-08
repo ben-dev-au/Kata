@@ -93,6 +93,35 @@ pub struct Library {
     render_later: HashSet<uuid::Uuid>,
     /// The folder of images beside the library file; none for one in memory.
     media_dir: Option<std::path::PathBuf>,
+    /// Cards changed inside `in_write`, rendered once it commits: rendering
+    /// writes in its own transaction, which can't open inside that one.
+    render_after_write: BTreeSet<uuid::Uuid>,
+}
+
+/// Where `commit` writes: its own transaction, or a savepoint inside the
+/// one `in_write` holds.
+enum Write<'c> {
+    Own(rusqlite::Transaction<'c>),
+    Within(rusqlite::Savepoint<'c>),
+}
+
+impl std::ops::Deref for Write<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Own(tx) => tx,
+            Self::Within(savepoint) => savepoint,
+        }
+    }
+}
+
+impl Write<'_> {
+    fn commit(self) -> rusqlite::Result<()> {
+        match self {
+            Self::Own(tx) => tx.commit(),
+            Self::Within(savepoint) => savepoint.commit(),
+        }
+    }
 }
 
 impl Library {
@@ -142,6 +171,7 @@ impl Library {
             render_skipped: HashSet::new(),
             render_later: HashSet::new(),
             media_dir: None,
+            render_after_write: BTreeSet::new(),
         })
     }
 
@@ -698,7 +728,12 @@ impl Library {
             }
         }
         let now = self.wall.now_ms();
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let within = !self.conn.is_autocommit();
+        let tx = if within {
+            Write::Within(self.conn.savepoint()?)
+        } else {
+            Write::Own(self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
+        };
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
@@ -720,8 +755,31 @@ impl Library {
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
-        self.render_soon(&changed);
+        if within {
+            self.render_after_write.extend(changed);
+        } else {
+            self.render_soon(&changed);
+        }
         Ok(events)
+    }
+
+    /// Run `f` holding the write lock, so what it reads stays true until
+    /// what it writes is committed: another program on the file waits.
+    /// A `commit` inside joins this transaction; nothing is kept if `f` fails.
+    fn in_write<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let done = f(self).and_then(|value| {
+            self.conn.execute_batch("COMMIT")?;
+            Ok(value)
+        });
+        if done.is_err() && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        let changed = std::mem::take(&mut self.render_after_write);
+        if done.is_ok() {
+            self.render_soon(&changed);
+        }
+        done
     }
 
     /// Render a small change's cards now, after its transaction has

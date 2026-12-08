@@ -33,6 +33,24 @@ fn jpeg() -> Vec<u8> {
     bytes
 }
 
+/// Once the image has its real name it is kept, so a folder that can't be
+/// synced afterwards (Windows can't sync a folder at all) doesn't turn the
+/// add into a failure. Here the folder can be written into but not read.
+#[cfg(unix)]
+#[test]
+fn an_image_kept_is_not_a_failure_when_its_folder_cant_be_synced() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = open(dir.path());
+    lib.add_media(PNG).unwrap();
+    let media = dir.path().join("media");
+    std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let added = lib.add_media(&jpeg());
+    std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let name = added.unwrap();
+    assert_eq!(std::fs::read(dir.path().join(&name)).unwrap(), jpeg());
+}
+
 #[test]
 fn an_image_is_stored_by_its_content() {
     let dir = tempfile::tempdir().unwrap();

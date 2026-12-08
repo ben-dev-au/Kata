@@ -124,14 +124,18 @@ impl Library {
                 let mut file = fs::File::create(&temporary)?;
                 file.write_all(bytes)?;
                 file.sync_all()?;
-                fs::rename(&temporary, &path)?;
-                // The rename itself survives a crash once the folder is synced.
-                fs::File::open(dir)?.sync_all()
+                fs::rename(&temporary, &path)
             })();
             if written.is_err() {
                 let _ = fs::remove_file(&temporary);
             }
             written?;
+            // The rename itself survives a crash once the folder is synced.
+            // Best effort, as in sync: the image is kept by now, and Windows
+            // can't sync a folder at all.
+            if let Ok(folder) = fs::File::open(dir) {
+                let _ = folder.sync_all();
+            }
         }
         Ok(format!("{MEDIA_DIR}/{name}"))
     }

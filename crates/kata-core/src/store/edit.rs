@@ -140,6 +140,18 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn card_for_edit(&self, id: CardId) -> Result<Option<EditableCard>> {
+        // The fields and their clocks from one moment of the file, so a
+        // change committed between the two reads can't pair old text with
+        // a new stamp.
+        let snapshot = self.read_snapshot()?;
+        let card = self.editable(id);
+        drop(snapshot);
+        card
+    }
+
+    /// The card as `card_for_edit` gives it, read through whatever
+    /// transaction the caller holds.
+    fn editable(&self, id: CardId) -> Result<Option<EditableCard>> {
         let row = self
             .conn
             .prepare_cached(
@@ -203,14 +215,18 @@ impl Library {
         seen: &EditStamp,
         fields: Vec<CardField>,
     ) -> Result<EditOutcome> {
-        let Some(now) = self.card_for_edit(id)? else {
-            return Ok(EditOutcome::Gone);
-        };
-        if now.seen != *seen {
-            return Ok(EditOutcome::ChangedElsewhere(now));
-        }
-        self.edit_card(id, fields)?;
-        let seen = self.edit_stamp(id)?;
-        Ok(EditOutcome::Saved { seen })
+        // The check, the write and the new stamp in one write transaction:
+        // a change another program commits can't land between them.
+        self.in_write(|lib| {
+            let Some(now) = lib.editable(id)? else {
+                return Ok(EditOutcome::Gone);
+            };
+            if now.seen != *seen {
+                return Ok(EditOutcome::ChangedElsewhere(now));
+            }
+            lib.edit_card(id, fields)?;
+            let seen = lib.edit_stamp(id)?;
+            Ok(EditOutcome::Saved { seen })
+        })
     }
 }
