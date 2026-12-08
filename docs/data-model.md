@@ -30,6 +30,7 @@ The `device` in an event's `id` names a **writer**: one opening of the library o
 | `delete` | Deletes a collection, deck or card. |
 | `review` | One answer to one prompt. Reviews are only ever added. |
 | `retract` | Undoes one review, named by its event id. The review stays stored; no schedule counts it. |
+| `setting` | Sets one setting that syncs: `name`, and `value` as JSON text (see "Settings"). |
 
 A **prompt** is one thing a card asks. A basic card has one prompt (`front`). A reversed card has two (`front` and `back`). A cloze card has one per cloze number (`c1`, `c2` and so on).
 
@@ -126,6 +127,23 @@ An export holds a whole library as plain text, and a library can be rebuilt from
 
 The export format version is **1**, separate from the event format version.
 
+## Settings
+
+Settings that sync are kept by name in the `settings` table, each value JSON text, written by this device in one form (lists sorted, each item once), so setting a value already held writes nothing:
+
+| Name | Value | Default |
+|---|---|---|
+| `daily_minutes` | 5, 10, 15, 20, 30, 45 or 60, or `null` | `null` (no limit) |
+| `easy_days` | Weekdays, 1 Monday to 7 Sunday | `[]` |
+| `holidays` | `[{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }]`, `from` not after `to` | `[]` |
+| `new_per_day` | New cards a day with no daily time, 0 to 1,000 | 20 |
+| `early_days` | Days before a holiday its due cards are offered early, 0 to 14 | 2 |
+| `current_share` | Current topics' share of the daily time, in percent | 50 |
+| `current_days` | Days a card counts as current once added, 1 to 365 | 14 |
+| `near_days` | Days before an assessment its deck's cards come first, 0 to 60 | 5 |
+
+A value this device can't hold is refused when set here. From another device, a name this Kata doesn't know is kept and ignored, and a known name's value that doesn't read counts as its default.
+
 ## Local tables
 
 The `rendered` table holds each card's fields as HTML, with the renderer version that made them. It is **local to each device**:
@@ -183,6 +201,8 @@ Each device applies the events it gets from other devices. Every device that has
 - Two changes to the same thing never carry the same clock reading. Readings include the device, and a device's change to something is always later than that thing's latest reading.
 - A device's clock can be wrong. A change to a card, deck or collection is always ordered after every change to it that the device already holds. So an edit or delete made after syncing is never lost to what was synced, even on a device whose clock is slow.
 - To stop one badly wrong clock spreading, a device's own clock follows other devices' readings only up to an hour ahead of its wall clock. A change to something last changed by a device far ahead is still ordered just after that change, but the device's other changes keep their own time.
+
+**Settings: the latest change wins, name by name,** as fields do: each name remembers the clock reading of the change that set it, and a change made after seeing another to the same name is ordered after it.
 
 **Reviews are only added.** Every review from every device is kept. A prompt's schedule is worked out from all of its reviews, in the order they happened.
 

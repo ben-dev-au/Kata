@@ -101,6 +101,10 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         core.setDeckCourse(deckId(arg["deck"]), change);
         break;
       }
+      case "setting": {
+        core.setSetting(String(arg["name"]), JSON.stringify(arg["value"]));
+        break;
+      }
       case "nice": {
         core.markNice(cardId(arg["card"]), Boolean(arg["value"]));
         break;

@@ -443,6 +443,8 @@ export class FakeCore implements CoreApi {
   /** Counts changes to cards' decks, kinds and text, for seen stamps. */
   #changes = 0;
   /** Answers and edits, written behind the page as the core writes them. */
+  /** Settings that sync, by name, each value JSON text; read by today's view. */
+  readonly #settings = new Map<string, string>();
   readonly #writes = new FakeWrites({
     review: (prompt, grade, mode, durationMs, at) => this.#reviewNow(prompt, grade, mode, durationMs, at),
     retract: (review) => {
@@ -1037,6 +1039,16 @@ export class FakeCore implements CoreApi {
     const dates = change.assessments === undefined ? deck.assessments : sortedDates(change.assessments);
     deck.assessments = dates;
     if (change.nice !== undefined) deck.nice = change.nice;
+  }
+
+  /** For tests, until a screen sets them: a setting that syncs, by name, its value JSON text. */
+  setSetting(name: string, value: string): void {
+    try {
+      JSON.parse(value);
+    } catch {
+      throw badInput(`${value} is not JSON`);
+    }
+    this.#settings.set(name, value);
   }
 
   /** For tests, until a screen sets it: mark a card nice to learn, or not. */

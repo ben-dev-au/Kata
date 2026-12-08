@@ -58,6 +58,12 @@ pub enum Op {
     Retract {
         review: EventId,
     },
+    /// Sets a setting that syncs: `value` is JSON text. The later change
+    /// wins, name by name; a name an older Kata doesn't know is kept.
+    Setting {
+        name: String,
+        value: String,
+    },
 }
 
 /// A field of a collection. Each field is its own last-write-wins value.
@@ -109,6 +115,7 @@ impl Op {
             Self::SetCollection { fields, .. } => fields.iter().map(CollectionField::bytes).max(),
             Self::SetDeck { fields, .. } => fields.iter().map(DeckField::bytes).max(),
             Self::SetCard { fields, .. } => fields.iter().map(CardField::bytes).max(),
+            Self::Setting { value, .. } => Some(value.len()),
             Self::Delete { .. } | Self::Review(_) | Self::Retract { .. } => None,
         }
         .unwrap_or(0)

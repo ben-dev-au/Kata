@@ -61,7 +61,7 @@ pub(crate) fn target(op: &Op) -> Option<(Table, Uuid)> {
         Op::SetCard { id, .. } => (Table::Cards, id.as_uuid()),
         Op::Delete { target } => Table::of(*target),
         Op::Review(review) => (Table::Cards, review.prompt.card.as_uuid()),
-        Op::Retract { .. } => return None,
+        Op::Retract { .. } | Op::Setting { .. } => return None,
     })
 }
 
@@ -128,6 +128,16 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
             copy_card_to_prompts(conn, card)
         }
+        Op::Setting { name, value } => {
+            if claim(conn, SETTING_ENTITY, name, &hlc)? {
+                conn.prepare_cached(
+                    "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                     ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                )?
+                .execute(params![name, value])?;
+            }
+            Ok(())
+        }
         Op::Retract { review } => {
             conn.prepare_cached("INSERT OR IGNORE INTO retracted (device, seq) VALUES (?1, ?2)")?
                 .execute(params![review.device.as_uuid(), seq_value(review.seq)?])?;
@@ -192,6 +202,32 @@ fn mark_deleted(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result
     Ok(())
 }
 
+/// Settings keep their clocks in `field_clocks` under this entity, a field
+/// a name. Entity ids are 16 bytes, so it is never an entity's.
+pub(crate) const SETTING_ENTITY: &[u8] = b"setting";
+
+/// The latest clock reading of a change to a setting.
+pub(crate) fn setting_clock(conn: &Connection, name: &str) -> Result<Option<Hlc>> {
+    let key: Option<Vec<u8>> = conn
+        .prepare_cached("SELECT hlc FROM field_clocks WHERE entity = ?1 AND field = ?2")?
+        .query_row(params![SETTING_ENTITY, name], |r| r.get(0))
+        .optional()?;
+    key.map(|key| hlc_from_key(&key)).transpose()
+}
+
+/// Last write wins: raises the field's clock to `hlc` if it beats it, and
+/// says whether it did, so the caller writes the value.
+fn claim(conn: &Connection, entity: &[u8], field: &str, hlc: &[u8]) -> Result<bool> {
+    let claimed = conn
+        .prepare_cached(
+            "INSERT INTO field_clocks (entity, field, hlc) VALUES (?1, ?2, ?3)
+             ON CONFLICT (entity, field) DO UPDATE SET hlc = excluded.hlc
+             WHERE excluded.hlc > field_clocks.hlc",
+        )?
+        .execute(params![entity, field, hlc])?;
+    Ok(claimed == 1)
+}
+
 /// Last write wins: writes the value only if this clock beats the field's clock.
 fn set_field(
     conn: &Connection,
@@ -201,14 +237,7 @@ fn set_field(
     value: &Value,
     hlc: &[u8],
 ) -> Result<()> {
-    let claimed = conn
-        .prepare_cached(
-            "INSERT INTO field_clocks (entity, field, hlc) VALUES (?1, ?2, ?3)
-             ON CONFLICT (entity, field) DO UPDATE SET hlc = excluded.hlc
-             WHERE excluded.hlc > field_clocks.hlc",
-        )?
-        .execute(params![id, field, hlc])?;
-    if claimed == 1 {
+    if claim(conn, id.as_bytes(), field, hlc)? {
         // `field` is one of the fixed names from the field enums, never user input.
         let sql = format!("UPDATE {} SET {field} = ?2 WHERE id = ?1", table.name());
         conn.prepare_cached(&sql)?.execute(params![id, value])?;

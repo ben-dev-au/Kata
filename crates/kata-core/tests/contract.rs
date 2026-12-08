@@ -126,6 +126,10 @@ impl Story {
                 }
                 self.lib.set_deck(deck, fields).unwrap();
             }
+            "setting" => {
+                let setting = arg["name"].as_str().unwrap().parse().unwrap();
+                self.lib.set_setting(setting, &arg["value"].to_string()).unwrap();
+            }
             "nice" => {
                 let value = arg["value"].as_bool().unwrap();
                 self.lib.edit_card(self.card(&arg["card"]), vec![CardField::Nice(value)]).unwrap();

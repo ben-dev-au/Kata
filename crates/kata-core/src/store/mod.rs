@@ -15,6 +15,7 @@ mod queries;
 mod render;
 mod schema;
 mod search;
+mod settings;
 mod snapshot;
 mod state;
 mod study;
@@ -766,9 +767,10 @@ impl Library {
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
-            let latest = match target(&op) {
-                Some((table, id)) => entity_clock(&tx, table, id)?,
-                None => None,
+            let latest = match (&op, target(&op)) {
+                (_, Some((table, id))) => entity_clock(&tx, table, id)?,
+                (Op::Setting { name, .. }, None) => apply::setting_clock(&tx, name)?,
+                (_, None) => None,
             };
             let reading = match latest {
                 Some(latest) => hlc.tick_after(latest, now),

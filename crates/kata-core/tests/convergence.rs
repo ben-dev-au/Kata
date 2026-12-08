@@ -15,6 +15,7 @@ use kata_core::clock::{Hlc, MAX_DRIFT_MS, WallClock};
 use kata_core::event::{CardField, DeckField, EntityRef, Event, Op};
 use kata_core::ids::{CardId, CollectionId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::settings::Setting;
 use kata_core::store::Library;
 use kata_core::version_vector::VersionVector;
 use proptest::prelude::*;
@@ -26,6 +27,15 @@ const KINDS: [CardKind; 5] =
 const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
 /// Assessment date lists, given unsorted and with a repeat: each is kept
 /// sorted and once.
+/// Settings and values to set them to: two for the same name, so devices
+/// disagree, and one of each other kind.
+const SETTINGS: [(Setting, &str); 5] = [
+    (Setting::DailyMinutes, "15"),
+    (Setting::DailyMinutes, "null"),
+    (Setting::EasyDays, "[7, 6]"),
+    (Setting::Holidays, r#"[{"from": "2027-01-10", "to": "2027-01-12"}]"#),
+    (Setting::NewPerDay, "5"),
+];
 const DATES: [&[&str]; 4] =
     [&[], &["2027-01-10"], &["2027-02-01", "2027-01-10"], &["2027-01-10", "2027-01-10"]];
 
@@ -97,6 +107,10 @@ enum Local {
         card: usize,
         on: bool,
     },
+    /// Sets one of `SETTINGS`.
+    Set {
+        setting: usize,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +167,7 @@ fn local() -> impl Strategy<Value = Local> {
         1 => (i(), 0..DATES.len()).prop_map(|(deck, dates)| Local::Assess { deck, dates }),
         1 => (i(), any::<bool>()).prop_map(|(deck, on)| Local::MarkDeckNice { deck, on }),
         1 => (i(), any::<bool>()).prop_map(|(card, on)| Local::MarkNice { card, on }),
+        2 => (0..SETTINGS.len()).prop_map(|setting| Local::Set { setting }),
     ]
 }
 
@@ -322,6 +337,10 @@ impl Device {
                 }
             }
             Local::MarkNice { card, on } => self.edit(card, CardField::Nice(on)),
+            Local::Set { setting } => {
+                let (setting, value) = SETTINGS[setting];
+                self.lib.set_setting(setting, value).unwrap();
+            }
         }
     }
 
@@ -350,6 +369,7 @@ fn target(op: &Op) -> Vec<u8> {
         Op::Delete { target: EntityRef::Deck(id) } => id.as_uuid(),
         Op::Delete { target: EntityRef::Card(id) } => id.as_uuid(),
         Op::Review(review) => review.prompt.card.as_uuid(),
+        Op::Setting { name, .. } => return format!("setting {name}").into_bytes(),
     };
     id.as_bytes().to_vec()
 }

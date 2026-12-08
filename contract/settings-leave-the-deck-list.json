@@ -1,0 +1,12 @@
+{
+  "about": "Settings that sync change no schedule (decision 59): with a daily time, easy days and a holiday set, the deck list counts as before.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 3 } },
+    { "answer": { "card": 0, "key": "front", "grade": "good" } },
+    { "setting": { "name": "daily_minutes", "value": 10 } },
+    { "setting": { "name": "easy_days", "value": [7, 6] } },
+    { "setting": { "name": "holidays", "value": [{ "from": "2026-12-24", "to": "2026-12-26" }] } },
+    { "decks": { "Words": { "total": 3, "new": 2, "reviewedToday": 1 } } }
+  ]
+}

@@ -11,6 +11,7 @@ pub mod ids;
 pub mod model;
 pub mod prompts;
 pub mod scheduler;
+pub mod settings;
 pub mod store;
 pub mod untrusted;
 pub mod version_vector;

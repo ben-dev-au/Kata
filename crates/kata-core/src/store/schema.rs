@@ -175,7 +175,8 @@ UPDATE prompts SET studyable = 0
 /// from before works it out from its events). Each prompt carries its card's
 /// added time and whether it is nice to learn (its card's mark or its
 /// deck's), so today's reads take each side's due prompts in due order from
-/// one covering index and stop at a limit.
+/// one covering index and stop at a limit. And the settings that sync,
+/// by name, each value JSON text (projection, rebuilt with it).
 const V7: &str = "
 ALTER TABLE decks ADD COLUMN assessments TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE decks ADD COLUMN nice INTEGER NOT NULL DEFAULT 0;
@@ -184,6 +185,10 @@ ALTER TABLE cards ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE prompts ADD COLUMN nice INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE prompts ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX prompts_for_today ON prompts (nice, due, card, ord, added, deck) WHERE active = 1 AND studyable = 1;
+CREATE TABLE settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
 ";
 
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
