@@ -733,7 +733,9 @@ export class FakeCore implements CoreApi {
       checkDayInfo(query.day);
       const workload = this.#workload();
       const ask = query.mode === "flip" ? (query.ask ?? "today") : null;
-      if (ask === "early" || (ask === "today" && (workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null))) {
+      // A later page keeps the kind its session began with, as in the core.
+      const todays = after !== null ? after.startsWith("t.") : workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null;
+      if (ask === "early" || (ask === "today" && todays)) {
         return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
       }
       return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);

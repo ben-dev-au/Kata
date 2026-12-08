@@ -236,13 +236,18 @@ struct TodayCursor {
     at: today::Place,
 }
 
-/// Start, given, group, new, sort, card, order: a byte longer than
-/// [`Cursor`], so neither reads as the other.
-const TODAY_CURSOR_BYTES: usize = 8 + 4 + 1 + 1 + 8 + 16 + 8;
+/// Tag, start, given, group, new, sort, card, order.
+const TODAY_CURSOR_BYTES: usize = 1 + 8 + 4 + 1 + 1 + 8 + 16 + 8;
+
+/// A today cursor's first byte, in hex. A [`Cursor`] starts with its
+/// session's start time, whose first byte is 0 for any time Kata sees, so
+/// the two never read as each other.
+const TODAY_TAG: &str = "54";
 
 impl TodayCursor {
     fn encode(&self) -> String {
         let mut bytes = Vec::with_capacity(TODAY_CURSOR_BYTES);
+        bytes.extend(from_hex(TODAY_TAG).unwrap_or_default());
         bytes.extend(self.start_ms.to_be_bytes());
         bytes.extend(self.given.to_be_bytes());
         bytes.push(self.at.group);
@@ -256,7 +261,10 @@ impl TodayCursor {
     fn decode(text: &str) -> Result<Self> {
         let bytes = from_hex(text).ok_or(CoreError::BadCursor)?;
         let bytes: [u8; TODAY_CURSOR_BYTES] = bytes.try_into().map_err(|_| CoreError::BadCursor)?;
-        let (start, rest) = bytes.split_first_chunk::<8>().ok_or(CoreError::BadCursor)?;
+        if !text.starts_with(TODAY_TAG) {
+            return Err(CoreError::BadCursor);
+        }
+        let (start, rest) = bytes[1..].split_first_chunk::<8>().ok_or(CoreError::BadCursor)?;
         let (given, rest) = rest.split_first_chunk::<4>().ok_or(CoreError::BadCursor)?;
         let (&[group, new], rest) = rest.split_first_chunk::<2>().ok_or(CoreError::BadCursor)?;
         let (sort, rest) = rest.split_first_chunk::<8>().ok_or(CoreError::BadCursor)?;
@@ -365,10 +373,17 @@ impl Library {
             return self.study_today(query, after, limit);
         }
         if query.mode == StudyMode::Flip && query.ask == Ask::Today {
-            // With a daily time, or on a holiday, Flip asks today's offer.
-            let workload = workload_of(&self.conn)?;
-            if workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
-            {
+            // With a daily time, or on a holiday, Flip asks today's offer. A
+            // later page keeps the kind its session began with, so a daily
+            // time changed meanwhile, or a holiday begun at midnight, never
+            // strands a session.
+            let todays = if let Some(text) = after {
+                text.starts_with(TODAY_TAG)
+            } else {
+                let workload = workload_of(&self.conn)?;
+                workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
+            };
+            if todays {
                 return self.study_today(query, after, limit);
             }
         }
@@ -886,7 +901,7 @@ mod tests {
         };
         assert_eq!(TodayCursor::decode(&cursor.encode()).unwrap(), cursor);
         let mut bad = cursor.encode();
-        bad.replace_range(26..28, "02");
+        bad.replace_range(28..30, "02");
         assert!(matches!(TodayCursor::decode(&bad), Err(CoreError::BadCursor)), "new is 0 or 1");
         let flip = Cursor {
             start_ms: 0,

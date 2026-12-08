@@ -105,7 +105,9 @@ export class CardSaver {
   /** Save now whatever is waiting; resolves once it is written (or refused). */
   async flush(): Promise<void> {
     const edit = this.#stopped || this.#atGoneDeck ? null : this.#edit();
-    if (edit !== null && (this.#lastSent?.draft !== this.#draft || this.#lastSent.deck !== this.#deck)) {
+    // After a failed save, sent again even unchanged: that is "Try again".
+    const unsent = this.#lastSent?.draft !== this.#draft || this.#lastSent.deck !== this.#deck;
+    if (edit !== null && (unsent || this.state === "failed")) {
       this.#send(edit);
     }
     await this.#chain;

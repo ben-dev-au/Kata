@@ -392,6 +392,41 @@ fn catching_up_counts_easy_days_and_holidays_ahead() {
     assert_eq!(d.today().catching_up_days, Some(10));
 }
 
+/// The estimate shares each day as the offer does: what one side doesn't
+/// need goes to the other.
+#[test]
+fn catching_up_shares_each_day_as_the_offer_does() {
+    // Only current cards (a new learner): 1,200 s due, 600 s a day, all of
+    // it theirs as nothing older waits. Today and one more.
+    let mut d = Day::new();
+    let deck = d.deck("Current");
+    d.due_cards(deck, 120, 10);
+    d.minutes(10);
+    assert_eq!(d.today().catching_up_days, Some(2));
+
+    // Current's share at 100% with one current card due: the older cards
+    // get the day it leaves. 59 older due: 29 today beside the current one,
+    // 30 tomorrow.
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    d.due_cards(older, 59, 30);
+    d.due_cards(current, 1, 10);
+    d.minutes(5);
+    d.lib.set_setting(Setting::CurrentShare, "100").unwrap();
+    assert_eq!(d.today().catching_up_days, Some(2));
+
+    // Current new cards waiting keep current's share: older gets half.
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    d.due_cards(older, 120, 30);
+    d.new_cards(current, 200, 5);
+    d.minutes(10);
+    // 1,200 s of older due work, 300 s a day: 4 days.
+    assert_eq!(d.today().catching_up_days, Some(4));
+}
+
 #[test]
 fn a_session_asks_todays_offer_page_by_page() {
     let mut d = Day::new();
@@ -629,4 +664,51 @@ fn studying_early_asks_the_early_list_page_by_page() {
     assert_eq!(asked, soon, "soonest first, each once");
     let other = StudyQuery { scope: Scope::Deck(d.deck("Other")), ..query };
     assert_eq!(d.lib.study(&other, None, 4).unwrap().prompts, []);
+}
+
+fn flip_query(day: DayInfo) -> StudyQuery {
+    StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None, ask: Ask::Today }
+}
+
+/// The prompts a session's second page asks, of `day`, once `between` has
+/// run after its first page (asked of today, 20 prompts).
+fn second_page(
+    d: &mut Day,
+    day: DayInfo,
+    between: impl FnOnce(&mut Day),
+) -> kata_core::Result<Vec<PromptRef>> {
+    let next = d.lib.study(&flip_query(day_of(NOW)), None, 20).unwrap().next.expect("more to ask");
+    between(d);
+    Ok(d.lib.study(&flip_query(day), Some(&next), 20)?.prompts.iter().map(|p| p.view.prompt).collect())
+}
+
+/// A session keeps its own kind of page when a holiday begins at midnight.
+#[test]
+fn a_page_after_a_holiday_begins_keeps_its_session() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 30, 30);
+    holidays(&mut d, &[(1, 3)]);
+    assert_eq!(second_page(&mut d, day_of(NOW + DAY_MS), |_| ()).unwrap(), due[20..]);
+}
+
+/// A session keeps its own kind of page when the daily time changes
+/// meanwhile, on another device or this one, either way.
+#[test]
+fn a_page_after_the_daily_time_changes_keeps_its_session() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 30, 30);
+    d.minutes(60);
+    let rest =
+        second_page(&mut d, day_of(NOW), |d| d.lib.set_setting(Setting::DailyMinutes, "null").unwrap());
+    // Begun on today's offer, it may end early (Home then offers the rest),
+    // but never fails and never asks a card twice.
+    assert!(rest.unwrap().iter().all(|p| due[20..].contains(p)), "begun on today's offer");
+
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 30, 30);
+    let rest = second_page(&mut d, day_of(NOW), |d| d.minutes(60));
+    assert_eq!(rest.unwrap(), due[20..], "begun with no daily time");
 }

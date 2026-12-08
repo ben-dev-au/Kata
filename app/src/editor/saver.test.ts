@@ -213,6 +213,19 @@ test("a_failed_save_says_so_and_the_next_change_tries_again", async () => {
   expect(saver.state).toBe("saved");
 });
 
+test("try_again_after_a_failed_save_saves_with_no_new_change", async () => {
+  const { core, card, saver } = await opened();
+  core.failWrites(true);
+  saver.change(typed(card, { back: "Mine" }), card.deck);
+  await saver.flush();
+  expect(saver.state).toBe("failed");
+  core.failWrites(false);
+  // "Try again" saves at once.
+  await saver.flush();
+  expect(backOf(core, card.id)).toBe("Mine");
+  expect(saver.state).toBe("saved");
+});
+
 test("typing_while_a_save_runs_is_saved_after_it", async () => {
   const { core, card, saver } = await opened();
   core.slowWrites(100);

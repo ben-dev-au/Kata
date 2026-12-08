@@ -28,6 +28,10 @@ export class WorkloadSettings {
   workload = $state<Workload | null>(null);
   problem = $state("");
   #saves: Promise<void> = Promise.resolve();
+  /** Saves chosen and not yet finished. */
+  #waiting = 0;
+  /** A save among those waiting failed. */
+  #failed = false;
 
   constructor(core: CoreApi) {
     this.#core = core;
@@ -69,17 +73,29 @@ export class WorkloadSettings {
     return this.#save({ holidays: next }, "holidays", JSON.stringify(next));
   }
 
-  /** Show `change` now, and save it after the saves before it. */
+  /**
+   * Show `change` now, and save it after the saves before it. After a save
+   * fails, the library is read again once no save is left waiting, so what
+   * is shown ends as what is saved, choices made meanwhile included.
+   */
   #save(change: Partial<Workload>, name: string, value: string): Promise<void> {
     if (this.workload) {
       this.workload = { ...this.workload, ...change };
     }
+    this.#waiting += 1;
     this.#saves = this.#saves.then(async () => {
       try {
         await this.#core.setSetting(name, value);
-        this.problem = "";
+        if (!this.#failed) {
+          this.problem = "";
+        }
       } catch {
         this.problem = COULD_NOT_SAVE;
+        this.#failed = true;
+      }
+      this.#waiting -= 1;
+      if (this.#waiting === 0 && this.#failed) {
+        this.#failed = false;
         await this.load().catch(() => undefined);
       }
     });

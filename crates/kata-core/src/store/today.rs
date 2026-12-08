@@ -21,7 +21,7 @@ use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
 use super::study::begun_today;
-use super::times::{AnswerTimes, SHORTEST_MS, answer_times_of};
+use super::times::{SHORTEST_MS, answer_times_of};
 use crate::date::LocalDate;
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, DeckId, PromptRef};
@@ -240,12 +240,25 @@ fn limited(
         current[..taken_current].iter().chain(&behind[..taken_older]).copied().collect();
     let due_offered = places.iter().filter(|c| !c.at.new).count();
     let due_all = count(conn, "prompts_to_study", "p.due <= ?1", due_by)?;
-    let catching_up_days = (due_all > due_offered as u64).then(|| {
-        let older_share = if current.is_empty() { 100 } else { 100 - workload.current_share.min(100) };
-        catching_up(due_all, due_offered as u64, times, |n| {
-            day_budget(workload, date.add_days(i64::from(n))).map_or(0, |b| b * u64::from(older_share) / 100)
-        })
-    });
+    let catching_up_days = if due_all > due_offered as u64 {
+        let older_due = reads.older_count(&courses.coming, false)?;
+        let current_new = count(conn, "prompts_for_today", "p.due IS NULL", due_by)?
+            - reads.older_count(&courses.coming, true)?;
+        let offered = |older: bool, new: bool| {
+            places.iter().filter(|c| (c.at.group & OLDER != 0) == older && c.at.new == new).count() as u64
+        };
+        let seen = u64::from(times.seen_ms);
+        let left = Backlog {
+            current_due: (due_all - older_due).saturating_sub(offered(false, false)) * seen,
+            current_new: current_new.saturating_sub(offered(false, true)) * u64::from(times.new_ms),
+            older_due: older_due.saturating_sub(offered(true, false)) * seen,
+        };
+        Some(catching_up(left, u64::from(share), |n| {
+            day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0)
+        }))
+    } else {
+        None
+    };
     let nice_all = count(conn, "prompts_for_today", "p.nice = 1 AND p.due <= ?1", due_by)?
         + count(conn, "prompts_for_today", "p.nice = 1 AND p.due IS NULL", due_by)?;
     let nice_offered = places.iter().filter(|c| c.at.group & NICE != 0).count() as u64;
@@ -310,14 +323,33 @@ fn fill(
     taken
 }
 
-/// Days, today first, until the work of `due_all` seen prompts fits: today
-/// gives the due prompts it offers, each later day `budget(n)` for day `n`.
-fn catching_up(due_all: u64, due_offered: u64, times: AnswerTimes, budget: impl Fn(u32) -> u64) -> u32 {
-    let work = due_all * u64::from(times.seen_ms);
-    let mut done = due_offered * u64::from(times.seen_ms);
+/// The work today's offer leaves, in ms of answers.
+struct Backlog {
+    current_due: u64,
+    current_new: u64,
+    older_due: u64,
+}
+
+/// Days until the due work today leaves is done, today counting as the
+/// first, each later day shared as [`fill`] shares one: current takes its
+/// share (its due work, then its new cards), older the rest, and what one
+/// side leaves goes to the other.
+fn catching_up(mut left: Backlog, share: u64, budget: impl Fn(u32) -> u64) -> u32 {
+    fn take(want: &mut u64, room: u64) -> u64 {
+        let t = (*want).min(room);
+        *want -= t;
+        t
+    }
     let mut days = 1;
-    while done < work && days < MOST_DAYS {
-        done += budget(days);
+    while (left.current_due > 0 || left.older_due > 0) && days < MOST_DAYS {
+        let day = budget(days);
+        let current_room = day * share.min(100) / 100;
+        let mut current = take(&mut left.current_due, current_room);
+        current += take(&mut left.current_new, current_room - current);
+        let older = take(&mut left.older_due, day - current);
+        let unused = day - current - older;
+        let again = take(&mut left.current_due, unused);
+        take(&mut left.current_new, unused - again);
         days += 1;
     }
     days
@@ -641,6 +673,25 @@ impl Reads<'_> {
         };
         let group = group | if nice { NICE } else { 0 };
         self.both("prompts_for_today", &format!("p.nice = ?1 AND {filter}"), &args, group)
+    }
+
+    /// How many of the older side's prompts are due, or new.
+    fn older_count(&self, coming: &HashSet<Uuid>, new: bool) -> Result<u64> {
+        let mut args = vec![Value::Integer(self.cut)];
+        let coming = list(coming.iter().copied(), &mut args)
+            .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
+        let due = if new {
+            "p.due IS NULL".to_owned()
+        } else {
+            args.push(Value::Integer(self.due_by));
+            format!("p.due <= ?{}", args.len())
+        };
+        let sql = format!(
+            "SELECT COUNT(*) FROM prompts p INDEXED BY prompts_for_today
+             WHERE p.active = 1 AND p.studyable = 1 AND p.added < ?1{coming} AND {due}"
+        );
+        let n: i64 = self.conn.prepare_cached(&sql)?.query_row(params_from_iter(args), |r| r.get(0))?;
+        Ok(u64::try_from(n).unwrap_or(0))
     }
 
     /// A near deck's prompts, must-learn and nice-to-learn, due then new.

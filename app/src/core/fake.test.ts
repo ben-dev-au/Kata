@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The fake's own made-up data behaves as a real library would.
 import { expect, test } from "vitest";
-import { todayInfo } from "../nav/day";
+import { dayInfo, todayInfo } from "../nav/day";
 import { FakeCore, SCREENSHOT } from "./fake";
 
 function today(): number {
@@ -124,4 +124,37 @@ test("a mastered card given a new cloze is mastered again only once that cloze i
   expect((await core.editCard(card, read?.seen ?? "", { front: "{{c1::chat}} is {{c2::cat}}" })).kind).toBe("saved");
   // The new cloze is still new, so the card isn't mastered.
   expect(await mastered()).toBe(0);
+});
+
+/** A Flip session's second page, of `day`, once `between` has run after its first (5 prompts). */
+async function secondPage(core: FakeCore, day: ReturnType<typeof todayInfo>, between: () => Promise<void>): Promise<string[]> {
+  const query = (d: typeof day) => ({ scope: { kind: "all" as const }, mode: "flip" as const, day: d, cards: null, ask: "today" as const });
+  const first = await core.study(query(todayInfo()), null, 5);
+  if (first.next === null) throw new Error("more to ask");
+  await between();
+  const asked = new Set(first.prompts.map((p) => p.view.prompt.card));
+  const rest = (await core.study(query(day), first.next, 5)).prompts.map((p) => p.view.prompt.card);
+  expect(rest.filter((c) => asked.has(c))).toEqual([]);
+  return rest;
+}
+
+async function newLibrary(): Promise<FakeCore> {
+  const core = new FakeCore({ specs: [] });
+  const deck = await core.createDeck("Words", null);
+  for (let i = 0; i < 15; i += 1) core.addCard(deck, "basic", `Word ${String(i)}`, "?");
+  return core;
+}
+
+test("a session keeps its own kind of page when the settings change under it, as in the core", async () => {
+  let core = await newLibrary();
+  expect(await secondPage(core, todayInfo(), () => core.setSetting("daily_minutes", "60"))).toHaveLength(5);
+  core = await newLibrary();
+  await core.setSetting("daily_minutes", "60");
+  await secondPage(core, todayInfo(), () => core.setSetting("daily_minutes", "null"));
+  core = await newLibrary();
+  const now = new Date();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const date = `${String(tomorrow.getFullYear())}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+  await core.setSetting("holidays", JSON.stringify([{ from: date, to: date }]));
+  expect(await secondPage(core, dayInfo(tomorrow), () => Promise.resolve())).toHaveLength(5);
 });

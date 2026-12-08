@@ -65,3 +65,22 @@ test("saves_the_study_settings_by_name", async () => {
   expect(saved).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10 });
   expect(settings.workload).toEqual(saved);
 });
+
+test("a_failed_save_with_more_queued_ends_showing_what_is_saved", async () => {
+  const { core, settings } = await loaded();
+  const set = core.setSetting.bind(core);
+  vi.spyOn(core, "setSetting")
+    .mockImplementationOnce(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      throw new Error("database is locked");
+    })
+    .mockImplementation(set);
+  // Chosen while the first save is still running.
+  await Promise.all([settings.setDailyMinutes(15), settings.toggleEasyDay(1), settings.toggleEasyDay(2)]);
+  const saved = await core.workload();
+  expect(saved).toMatchObject({ dailyMinutes: null, easyDays: [1, 2] });
+  expect(settings.workload).toEqual(saved);
+  expect(settings.problem).toBe("Kata couldn't save that. Try again.");
+  await settings.toggleEasyDay(3);
+  expect((await core.workload()).easyDays).toEqual([1, 2, 3]);
+});
