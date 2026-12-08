@@ -43,6 +43,10 @@ test("a_cloze_in_a_string_keeps_its_quotes_working", async () => {
     line: null,
     reason: "A cloze in a string would have changed the string's quotes, so nothing changed.",
   });
+  // The same with the cloze away from the quotes, and in Python.
+  expect(await formatCode("javascript", `const s = 'She said {{c1::"hello"}} to me'`)).toMatchObject({ ok: false });
+  // A quote only in the hint is never in the code.
+  expect(await formatCode("javascript", `const s = '{{c1::ab::the "x" one}}'`)).toEqual({ ok: true, code: 'const s = "{{c1::ab::the "x" one}}";' });
   // Quotes the cloze doesn't hold can change as usual.
   expect(await formatCode("javascript", "const s = '{{c1::ab}}'")).toEqual({ ok: true, code: 'const s = "{{c1::ab}}";' });
 });

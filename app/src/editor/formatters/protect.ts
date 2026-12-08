@@ -4,7 +4,8 @@
 // language takes there, a comment in most), and goes back exactly once
 // formatted, or the format is refused. A cloze inside a string keeps the
 // string's quotes working: a formatter picks quotes from what the string
-// holds, and the placeholder holds none.
+// holds, and the placeholder holds none, so a format that changes how many
+// of a quote mark a cloze's answer holds is refused.
 
 import { scanClozes } from "../cloze";
 
@@ -13,7 +14,7 @@ export type Protected =
       ok: true;
       /** The code with every cloze swapped for its placeholder. */
       text: string;
-      /** The formatted text with the clozes back; `moved` if one moved or was lost, `quotes` if a string around one now ends inside it. */
+      /** The formatted text with the clozes back; `moved` if one moved or was lost, `quotes` if a string around one may now end inside it. */
       restore(formatted: string): { code: string } | { refused: "moved" | "quotes" };
       /** A line of `text` as a line of the code given. */
       lineOf(line: number): number;
@@ -21,11 +22,10 @@ export type Protected =
   | { ok: false; line: number };
 
 const WORD = /[\p{L}\p{N}_$]/u;
-const QUOTES = new Set(["'", '"', "`"]);
+const QUOTES = ["'", '"', "`"];
 
-/** Whether the quote `was` beside a cloze became one the cloze holds, which would end its string early. */
-function quoteBroken(was: string, now: string, original: string): boolean {
-  return QUOTES.has(was) && now !== was && QUOTES.has(now) && original.includes(now);
+function count(text: string, mark: string): number {
+  return text.split(mark).length - 1;
 }
 
 /** A prefix no name in `code` starts with, so a placeholder can't be confused with the code's own. */
@@ -55,7 +55,9 @@ function lineAt(code: string, at: number): number {
 export function protect(code: string, wholeLines: (name: string) => string): Protected {
   const clozes = scanClozes(code);
   const prefix = prefixFor(code);
-  const swaps: { placeholder: string; original: string; before: string; after: string }[] = [];
+  const swaps: { placeholder: string; original: string }[] = [];
+  /** Quote marks some cloze's answer holds (a hint is never in the code). */
+  const held = new Set<string>();
   /** Where a cloze's own line breaks were taken out: the line in `text` they follow, and how many. */
   const folds: { after: number; lines: number }[] = [];
   let text = "";
@@ -79,7 +81,11 @@ export function protect(code: string, wholeLines: (name: string) => string): Pro
       folds.push({ after: lineAt(text, text.length), lines: breaks });
     }
     text += placeholder;
-    swaps.push({ placeholder, original, before, after });
+    swaps.push({ placeholder, original });
+    const answer = code.slice(cloze.contentFrom, cloze.hintFrom ?? cloze.closeFrom);
+    for (const mark of QUOTES.filter((q) => answer.includes(q))) {
+      held.add(mark);
+    }
     at = cloze.to;
   }
   text += code.slice(at);
@@ -87,16 +93,14 @@ export function protect(code: string, wholeLines: (name: string) => string): Pro
     ok: true,
     text,
     restore(formatted) {
+      // A string turned to a quote mark an answer holds could now end inside it.
+      if ([...held].some((mark) => count(formatted, mark) !== count(text, mark))) {
+        return { refused: "quotes" };
+      }
       let out = formatted;
-      for (const { placeholder, original, before, after } of swaps) {
+      for (const { placeholder, original } of swaps) {
         if (out.split(placeholder).length !== 2) {
           return { refused: "moved" };
-        }
-        const at = out.indexOf(placeholder);
-        const nowBefore = out[at - 1] ?? "";
-        const nowAfter = out[at + placeholder.length] ?? "";
-        if (quoteBroken(before, nowBefore, original) || quoteBroken(after, nowAfter, original)) {
-          return { refused: "quotes" };
         }
         out = out.replace(placeholder, () => original);
       }
