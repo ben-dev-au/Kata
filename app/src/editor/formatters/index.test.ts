@@ -62,8 +62,8 @@ test("a_string_around_a_cloze_is_found_past_comments_templates_and_other_clozes"
   // A JSX attribute's value, and a JSON key in single quotes (not JSON, but Prettier reads it).
   expect(await formatCode("javascript", `const a = <a title='say {{c1::"hi"}}' />;`)).toEqual(CHANGED);
   expect(await formatCode("json", `{'a {{c1::"x"}}': 1}`)).toEqual(CHANGED);
-  // An earlier cloze's answer isn't read as code (this one isn't code once shown).
-  expect(await formatCode("javascript", `f({{c1::it's}}, 'b {{c2::"c"}} d');`)).toMatchObject({ ok: false });
+  // An earlier cloze's answer isn't read as code.
+  expect(await formatCode("javascript", `f({{c1::"it's"}}, 'b {{c2::"c"}} d');`)).toEqual(CHANGED);
 });
 
 test("formatting_that_would_change_what_the_code_does_refuses", async () => {
@@ -77,8 +77,26 @@ test("formatting_that_would_change_what_the_code_does_refuses", async () => {
   expect(await formatCode("javascript", "const total = {{c1::price // cents}}\n  * qty;")).toEqual(CHANGED);
   // A CSS attribute's value the formatter quotes.
   expect(await formatCode("css", "[title={{c1::'x'}}] { color: red }")).toEqual(CHANGED);
+  // An answer ending in a comma, which a list's own comma doubles.
+  expect(await formatCode("javascript", "const xs = [alpha, beta, gamma, delta, epsilon, {{c1::zeta,}}];")).toEqual(CHANGED);
   // A key that is a cloze, which Prettier unquotes.
   expect(await formatCode("javascript", "const o = { '{{c1::a-b}}': 1 };")).toEqual(CHANGED);
+});
+
+test("a_cloze_beside_a_brace_keeps_its_answer", async () => {
+  // Prettier closes up `${ x }` and `{ x }`, and the cloze's last two braces would then take the next one.
+  const changed = { ok: false, line: null, reason: "A cloze would have changed, so nothing changed." };
+  expect(await formatCode("javascript", "const s = `Hello, ${ {{c1::name}} }!`;")).toEqual(changed);
+  expect(await formatCode("javascript", "const p = <p>{ {{c1::count}} }</p>;")).toEqual(changed);
+});
+
+test("a_formatter_that_stops_while_checking_says_so", async () => {
+  let calls = 0;
+  const rustfmt = (): Promise<RustfmtOutcome> => {
+    calls += 1;
+    return Promise.resolve(calls === 1 ? { kind: "formatted", code: "fn main() {\n    let kataCloze0x = 1;\n}\n" } : { kind: "timedOut" });
+  };
+  expect(await formatCode("rust", "fn main(){let {{c1::x}}=1;}", 80, { rustfmt })).toEqual({ ok: false, line: null, reason: "The Rust formatter stopped, so nothing changed." });
 });
 
 test("code_that_cant_be_read_with_its_clozes_shown_isnt_changed", async () => {

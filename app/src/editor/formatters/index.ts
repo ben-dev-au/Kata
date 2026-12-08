@@ -2,6 +2,7 @@
 // Format one code block in its language, on the device and offline. Each
 // formatter loads the first time it's used; clozes are kept safe through it.
 
+import { scanClozes } from "../cloze";
 import { languageFor } from "../code-blocks";
 import type { LanguageDescription } from "@codemirror/language";
 import type { Parser } from "@lezer/common";
@@ -59,22 +60,31 @@ const FORMATTERS: Readonly<Record<string, Formatter>> = {
   java: { load: clangFor("main.java"), wholeLines: slashes },
 };
 
+const CLOSERS = new Set([")", "]", "}"]);
+
 /**
  * What `code` is to the language, with layout left out: each node's name,
- * and each token's text, without the commas a wrapped list gains.
+ * and each token's text, without the comma a wrapped list gains before its
+ * closing bracket.
  */
 function shape(parser: Parser, code: string): string {
-  const parts: string[] = [];
+  const parts: { name: string; text: string | null }[] = [];
   parser.parse(code).iterate({
     enter: (node) => {
-      if (node.node.firstChild) {
-        parts.push(node.type.name);
-      } else if (node.type.name !== ",") {
-        parts.push(`${node.type.name} ${JSON.stringify(code.slice(node.from, node.to))}`);
-      }
+      parts.push({ name: node.type.name, text: node.node.firstChild ? null : code.slice(node.from, node.to) });
     },
   });
-  return parts.join("\n");
+  const tokens = parts.filter((p) => p.text !== null);
+  const trailing = new Set(tokens.filter((t, i) => t.name === "," && CLOSERS.has(tokens[i + 1]?.name ?? "")));
+  return parts
+    .filter((p) => !trailing.has(p))
+    .map((p) => (p.text === null ? p.name : `${p.name} ${JSON.stringify(p.text)}`))
+    .join("\n");
+}
+
+/** Each cloze in `code`, as written. */
+function clozesIn(code: string): string[] {
+  return scanClozes(code).map((cloze) => code.slice(cloze.from, cloze.to));
 }
 
 /**
@@ -83,27 +93,33 @@ function shape(parser: Parser, code: string): string {
  * can drop brackets around it, join a line onto a comment it ends with, or
  * turn a string's quotes to one it holds. Both, shown and formatted, must
  * read the same to the language (layout aside, as a placeholder longer
- * than its answer can wrap a line); `null` when `before` shown can't be
- * read, so nothing can be checked.
+ * than its answer can wrap a line). `unshown` when `before` shown can't be
+ * read, so nothing can be checked; a formatter that stops throws.
  */
-async function sameShown(run: Run, options: FormatOptions, language: LanguageDescription, before: string, after: string): Promise<boolean | null> {
-  let expected: string;
-  try {
-    expected = await run(reveal(before), options);
-  } catch {
-    return null;
+async function sameShown(run: Run, options: FormatOptions, language: LanguageDescription, before: string, after: string): Promise<"same" | "changed" | "unshown"> {
+  const read = async (code: string): Promise<string | null> => {
+    try {
+      return await run(code, options);
+    } catch (error) {
+      if (error instanceof Unreadable) {
+        return null;
+      }
+      throw error;
+    }
+  };
+  const expected = await read(reveal(before));
+  if (expected === null) {
+    return "unshown";
   }
-  let got: string;
-  try {
-    got = await run(reveal(after), options);
-  } catch {
-    return false;
+  const got = await read(reveal(after));
+  if (got === null) {
+    return "changed";
   }
   if (got === expected) {
-    return true;
+    return "same";
   }
   const parser = (await language.load()).language.parser;
-  return shape(parser, got) === shape(parser, expected);
+  return shape(parser, got) === shape(parser, expected) ? "same" : "changed";
 }
 
 /** Whether `language` (a language's id) has a formatter that runs here. */
@@ -149,19 +165,26 @@ export async function formatCode(language: string, code: string, width: Width = 
   if (back === null) {
     return { ok: false, line: null, reason: "A cloze would have moved, so nothing changed." };
   }
-  if (back === code || !code.includes("{{")) {
+  const clozes = clozesIn(code);
+  if (back === code || clozes.length === 0) {
     return { ok: true, code: back };
   }
-  let same: boolean | null;
+  // Put back as written, a cloze still reads as itself (a brace closed up
+  // against one would otherwise end it a brace later).
+  const now = clozesIn(back);
+  if (now.length !== clozes.length || now.some((cloze, i) => cloze !== clozes[i])) {
+    return { ok: false, line: null, reason: "A cloze would have changed, so nothing changed." };
+  }
+  let same: "same" | "changed" | "unshown";
   try {
     same = await sameShown(run, options, known.description, code, back);
   } catch {
-    same = null;
+    return { ok: false, line: null, reason: `The ${known.name} formatter stopped, so nothing changed.` };
   }
-  if (same === null) {
+  if (same === "unshown") {
     return { ok: false, line: null, reason: "With its clozes shown, this code can't be read to check the format, so nothing changed." };
   }
-  if (!same) {
+  if (same === "changed") {
     return { ok: false, line: null, reason: "Formatting would change what the code does once its clozes are shown, so nothing changed." };
   }
   return { ok: true, code: back };
