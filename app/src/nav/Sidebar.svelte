@@ -191,8 +191,16 @@
     border-radius: 999px;
   }
 
-  .name {
+  /* A name synced from elsewhere can be very long: show the start of it.
+     The whole name is still the button's accessible name. */
+  .name,
+  .collection {
     overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
   }
 
   .due {
