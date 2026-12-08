@@ -36,7 +36,7 @@ test("clozes_survive_formatting", async () => {
   expect(await formatCode("sql", sql)).toEqual({ ok: true, code: "SELECT\n  {{c1::name::a column}}\nFROM\n  t\n  {{c2::where a = 1\nand b = 2}}" });
 });
 
-const CHANGED = { ok: false, line: null, reason: "Formatting would change what the code does once its clozes are shown, so nothing changed." };
+const CHANGED = { ok: false, line: null, reason: "Kata couldn't confirm the format keeps what the code does with its clozes shown, so nothing changed." };
 
 test("a_cloze_in_a_string_keeps_its_quotes_working", async () => {
   // Prettier picks the quotes from what the string holds, and the placeholder holds none.
@@ -88,6 +88,8 @@ test("a_cloze_beside_a_brace_keeps_its_answer", async () => {
   const changed = { ok: false, line: null, reason: "A cloze would have changed, so nothing changed." };
   expect(await formatCode("javascript", "const s = `Hello, ${ {{c1::name}} }!`;")).toEqual(changed);
   expect(await formatCode("javascript", "const p = <p>{ {{c1::count}} }</p>;")).toEqual(changed);
+  // Nor does one appear: a stray opener and braces closed up later.
+  expect(await formatCode("javascript", "const s = '{{c1::';\nconst e = <div style={ {color: 'red'} } />;")).toEqual(changed);
 });
 
 test("a_formatter_that_stops_while_checking_says_so", async () => {

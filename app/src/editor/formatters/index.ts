@@ -165,15 +165,19 @@ export async function formatCode(language: string, code: string, width: Width = 
   if (back === null) {
     return { ok: false, line: null, reason: "A cloze would have moved, so nothing changed." };
   }
-  const clozes = clozesIn(code);
-  if (back === code || clozes.length === 0) {
+  if (back === code) {
     return { ok: true, code: back };
   }
-  // Put back as written, a cloze still reads as itself (a brace closed up
-  // against one would otherwise end it a brace later).
+  // Put back as written, every cloze still reads as itself, and no new one
+  // appears: a brace closed up against one would end it a brace later, or
+  // close a stray opener.
+  const clozes = clozesIn(code);
   const now = clozesIn(back);
   if (now.length !== clozes.length || now.some((cloze, i) => cloze !== clozes[i])) {
     return { ok: false, line: null, reason: "A cloze would have changed, so nothing changed." };
+  }
+  if (clozes.length === 0) {
+    return { ok: true, code: back };
   }
   let same: "same" | "changed" | "unshown";
   try {
@@ -185,7 +189,7 @@ export async function formatCode(language: string, code: string, width: Width = 
     return { ok: false, line: null, reason: "With its clozes shown, this code can't be read to check the format, so nothing changed." };
   }
   if (same === "changed") {
-    return { ok: false, line: null, reason: "Formatting would change what the code does once its clozes are shown, so nothing changed." };
+    return { ok: false, line: null, reason: "Kata couldn't confirm the format keeps what the code does with its clozes shown, so nothing changed." };
   }
   return { ok: true, code: back };
 }

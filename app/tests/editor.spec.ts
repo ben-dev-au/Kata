@@ -568,10 +568,10 @@ test("python_go_and_javascript_format_on_the_device", async ({ page }) => {
   await expect(note).toHaveText("Formatted. Undo puts it back.");
   await formatAt(page, "front", "const");
   await expect(note).toHaveText("Formatted. Undo puts it back.");
-  await expect(top(page).locator("[data-save-state]")).toHaveText("Saved");
-  expect((await stored(page, ids[0] ?? ""))?.front).toBe(
-    ["```python", "def f(a):", "    return {{c1::a}}", "```", "```go", "func main() {", "\tx := 1", "}", "```", "```js", "const x = { a: 1 };", "```"].join("\n"),
-  );
+  // "Saved" may still be the earlier format's, so wait for the last one to land.
+  await expect
+    .poll(async () => (await stored(page, ids[0] ?? ""))?.front)
+    .toBe(["```python", "def f(a):", "    return {{c1::a}}", "```", "```go", "func main() {", "\tx := 1", "}", "```", "```js", "const x = { a: 1 };", "```"].join("\n"));
 });
 
 test("python_formatting_never_breaks_a_string_around_a_cloze", async ({ page }) => {
@@ -581,7 +581,7 @@ test("python_formatting_never_breaks_a_string_around_a_cloze", async ({ page }) 
   const note = top(page).locator("[data-editor-note]");
   // ruff would turn the quotes to the one the answer holds.
   await formatAt(page, "front", "x = ");
-  await expect(note).toHaveText("Formatting would change what the code does once its clozes are shown, so nothing changed.");
+  await expect(note).toHaveText("Kata couldn't confirm the format keeps what the code does with its clozes shown, so nothing changed.");
   // In triple quotes the answer's quotes don't end the string, so it formats.
   await formatAt(page, "front", "y = ");
   await expect(note).toHaveText("Formatted. Undo puts it back.");
