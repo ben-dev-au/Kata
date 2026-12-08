@@ -19,7 +19,7 @@ export function rust(rustfmt: Rustfmt): Run {
       case "timedOut":
         throw new Unavailable("rustfmt took too long.");
       case "failed":
-        throw new Unavailable("rustfmt stopped unexpectedly, so this block wasn't formatted.");
+        throw new Unavailable("rustfmt ran into a problem of its own, so this block wasn't formatted.");
     }
   };
 }

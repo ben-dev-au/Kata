@@ -60,6 +60,14 @@ fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
         rustfmt::run(&crash, "fn main() {}", 60, LIMIT),
         Rustfmt::Failed { message: "thread 'main' panicked at src/x.rs:1:1\n".into() }
     );
+    // Broken rustfmt settings (a bad rustfmt.toml above where it runs) name
+    // no place in the code: they are rustfmt's problem, not the code's.
+    let settings = program(
+        dir.path(),
+        "settings",
+        "cat >/dev/null; echo 'Error: Decoding config file failed: Could not parse TOML' >&2; exit 1",
+    );
+    assert!(matches!(rustfmt::run(&settings, "fn main() {}", 60, LIMIT), Rustfmt::Failed { .. }));
     // A fault in the code names where it is.
     let picky = program(
         dir.path(),

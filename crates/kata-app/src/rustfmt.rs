@@ -31,7 +31,7 @@ pub enum Rustfmt {
     },
     Missing,
     TimedOut,
-    /// rustfmt itself went wrong (a crash, not a fault in the code).
+    /// rustfmt itself went wrong (a crash or broken settings), not the code.
     Failed {
         message: String,
     },
@@ -68,7 +68,7 @@ pub fn run(program: &Path, code: &str, width: u16, limit: Duration) -> Rustfmt {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
             return Rustfmt::Missing;
         }
-        Err(e) => return Rustfmt::Unreadable { line: None, message: e.to_string() },
+        Err(e) => return Rustfmt::Failed { message: e.to_string() },
     };
     // Each pipe in its own thread, so a full one never stalls the others.
     let stdin = child.stdin.take();
@@ -102,12 +102,11 @@ pub fn run(program: &Path, code: &str, width: u16, limit: Duration) -> Rustfmt {
         _ => {
             // A fault in the code names its place in it, whatever the exit
             // code (an unclosed string exits with 101, as a panic does).
-            // Without one, a signal or a panic is rustfmt going wrong.
-            let line = line_in(&err);
-            if line.is_none() && (status.code().is_none() || err.contains("panicked at")) {
-                Rustfmt::Failed { message: err }
-            } else {
-                Rustfmt::Unreadable { line, message: err }
+            // Without one, rustfmt itself went wrong: a crash, a signal, or
+            // broken settings in a rustfmt.toml above where it runs.
+            match line_in(&err) {
+                Some(line) => Rustfmt::Unreadable { line: Some(line), message: err },
+                None => Rustfmt::Failed { message: err },
             }
         }
     }

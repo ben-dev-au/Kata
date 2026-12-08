@@ -69,7 +69,7 @@ test("rust_is_formatted_by_the_computers_rustfmt", async () => {
   expect(await say({ kind: "missing" })).toEqual({ ok: false, line: null, reason: "rustfmt isn't installed on this Mac.", fallback: true });
   expect(await say({ kind: "timedOut" })).toEqual({ ok: false, line: null, reason: "rustfmt took too long.", fallback: true });
   // A crash is rustfmt's fault, never the code's.
-  expect(await say({ kind: "failed", message: "thread 'main' panicked" })).toEqual({ ok: false, line: null, reason: "rustfmt stopped unexpectedly, so this block wasn't formatted.", fallback: true });
+  expect(await say({ kind: "failed", message: "thread 'main' panicked" })).toEqual({ ok: false, line: null, reason: "rustfmt ran into a problem of its own, so this block wasn't formatted.", fallback: true });
   // No computer (a phone, the web): re-indent.
   expect(await formatCode("rust", "fn main() {}")).toEqual({ ok: false, line: null, reason: "Rust is formatted on a computer only.", fallback: true });
 });
