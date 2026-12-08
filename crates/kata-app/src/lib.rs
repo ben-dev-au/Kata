@@ -73,7 +73,10 @@ async fn run_on_library<T: Send + 'static>(
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     let shared = Arc::clone(&shared);
-    let answer = tauri::async_runtime::spawn_blocking(move || if wait { shared.after_writes(f) } else { shared.with(f) })
+    let answer =
+        tauri::async_runtime::spawn_blocking(
+            move || if wait { shared.after_writes(f) } else { shared.with(f) },
+        )
         .await
         .map_err(|e| CommandError::Failed { message: e.to_string() })?;
     timing.mark(Mark::FirstAnswer);

@@ -15,9 +15,9 @@ use kata_app::writes::{EDIT_DELAY_MS, SettledEdit, WriteState};
 use kata_core::clock::ManualClock;
 use kata_core::event::{EntityRef, Op};
 use kata_core::ids::{CardId, EventId};
-use kata_core::version_vector::VersionVector;
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::Library;
+use kata_core::version_vector::VersionVector;
 
 const T0: i64 = 1_764_800_000_000;
 const SETTLE: Duration = Duration::from_secs(20);
@@ -132,7 +132,11 @@ fn answers_are_written_in_the_order_queued() {
     let written: Vec<_> = reviews(&shared).into_iter().map(|(card, grade, _, _)| (card, grade)).collect();
     assert_eq!(
         written,
-        [(cards[0].clone(), "Good".into()), (cards[1].clone(), "Again".into()), (cards[2].clone(), "Easy".into())]
+        [
+            (cards[0].clone(), "Good".into()),
+            (cards[1].clone(), "Again".into()),
+            (cards[2].clone(), "Easy".into())
+        ]
     );
 }
 
@@ -398,5 +402,8 @@ fn nothing_is_queued_once_the_app_is_quitting() {
     ));
     assert!(matches!(shared.retract_later("0"), Err(CommandError::Failed { .. })));
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
-    assert!(matches!(shared.edit_card_later(&cards[0], &seen, edit_front("x")), Err(CommandError::Failed { .. })));
+    assert!(matches!(
+        shared.edit_card_later(&cards[0], &seen, edit_front("x")),
+        Err(CommandError::Failed { .. })
+    ));
 }

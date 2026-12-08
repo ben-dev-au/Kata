@@ -114,7 +114,12 @@ impl Shared {
     /// Queued answers are timed by `clock`.
     #[must_use]
     pub fn with_clock(clock: Box<dyn WallClock + Sync>) -> Self {
-        Self { opening: Mutex::new(Opening::Pending), opened: Condvar::new(), writes: Writes::default(), clock }
+        Self {
+            opening: Mutex::new(Opening::Pending),
+            opened: Condvar::new(),
+            writes: Writes::default(),
+            clock,
+        }
     }
 
     /// The one way to settle the library: whoever opens it holds this, and

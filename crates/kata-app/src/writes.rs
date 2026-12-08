@@ -257,7 +257,9 @@ impl Job {
             }
             Self::Retract(None) => Ok(Done::Retract),
             Self::Retract(Some(review)) => commands::retract_event(lib, review).map(|()| Done::Retract),
-            Self::Edit { card, seen, fields } => commands::write_edit(lib, card, &seen, fields).map(Done::Edit),
+            Self::Edit { card, seen, fields } => {
+                commands::write_edit(lib, card, &seen, fields).map(Done::Edit)
+            }
         }
     }
 }
@@ -364,14 +366,20 @@ impl Shared {
     /// `BadId`; `BadInput` for a `seen` no read gave; `TooLarge` naming a
     /// field past 256 KB.
     /// `Failed` once the app is quitting.
-    pub fn edit_card_later(self: &Arc<Self>, id: &str, seen: &str, edit: CardEdit) -> Result<u64, CommandError> {
+    pub fn edit_card_later(
+        self: &Arc<Self>,
+        id: &str,
+        seen: &str,
+        edit: CardEdit,
+    ) -> Result<u64, CommandError> {
         let (card, stamp, fields) = commands::checked_edit(id, seen, edit)?;
         let ready_at = Instant::now() + Duration::from_millis(EDIT_DELAY_MS);
         let mut queue = self.writes().open()?;
         let number = queue.next_edit;
         queue.next_edit += 1;
         let in_flight = queue.in_flight;
-        let waiting = queue.items.iter().rposition(|q| q.item.edits(card)).filter(|&at| !(at == 0 && in_flight));
+        let waiting =
+            queue.items.iter().rposition(|q| q.item.edits(card)).filter(|&at| !(at == 0 && in_flight));
         if let Some(Entry { item: Item::Edit { number: n, fields: f, ready_at: r, .. }, .. }) =
             waiting.and_then(|at| queue.items.get_mut(at))
         {
@@ -393,7 +401,11 @@ impl Shared {
             let saving = queue.items.iter().any(|q| q.item.is_answer());
             let left = until.saturating_duration_since(Instant::now());
             if !saving || queue.failed.is_some() || left.is_zero() {
-                return WriteState { saving, failed: queue.failed.clone(), gone: std::mem::take(&mut queue.gone) };
+                return WriteState {
+                    saving,
+                    failed: queue.failed.clone(),
+                    gone: std::mem::take(&mut queue.gone),
+                };
             }
             queue = writes.wait_for(queue, left);
         }
