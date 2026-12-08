@@ -336,3 +336,24 @@ fn a_card_suspended_on_another_device_keeps_the_answer_and_the_suspension_on_bot
         }
     }
 }
+
+/// A card can arrive before its deck (another device's file synced first).
+/// Until the deck arrives the card is in no deck the app lists, so study
+/// doesn't offer it either.
+#[test]
+fn a_card_whose_deck_has_not_arrived_is_not_offered() {
+    let none = kata_core::version_vector::VersionVector::default();
+    let (mut a, _) = library();
+    let deck = a.create_deck("D", None).unwrap();
+    let (mut b, _) = library();
+    b.apply_remote(&a.events_since(&none).unwrap()).unwrap();
+    b.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let all = b.events_since(&none).unwrap();
+    let (from_a, from_b): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.id.device == a.device());
+    let (mut local, _) = library();
+    local.apply_remote(&from_b).unwrap();
+    assert_eq!(local.decks(T0).unwrap(), vec![]);
+    assert_eq!(local.next_prompt(Scope::All).unwrap(), None);
+    local.apply_remote(&from_a).unwrap();
+    assert!(local.next_prompt(Scope::All).unwrap().is_some());
+}
