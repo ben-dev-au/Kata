@@ -5,13 +5,15 @@
 // three quarters while an assessment within days has must-learn cards
 // unseen), older cards the rest, must-learn first on each side, each prompt
 // costing the time recent answers took.
-import { CoreError, MAX_PAGE, type DayInfo, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
+import { CoreError, MAX_PAGE, type DayInfo, type DeckPlan, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
 
 const DAY_MS = 86_400_000;
 const NOT_NEAR = 63;
 const NICE = 64;
 const OLDER = 128;
 const MOST_DAYS = 3_660;
+/** Where an assessment's last days' extra prompts sort in their group: after every due prompt. */
+const AFTER_DUE = 2 ** 52;
 /** Each answer counts as 2 to 60 s. */
 const SHORTEST_MS = 2_000;
 const LONGEST_MS = 60_000;
@@ -183,7 +185,7 @@ export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;
     const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
-    const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [] };
+    const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
     return { today, places: [], early: [] };
   }
   const found = offerOn(source, day, dueBy);
@@ -205,7 +207,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
     const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
     return {
-      today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [] },
+      today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
     };
   }
@@ -241,17 +243,74 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   for (const [rank, [, deck]] of nearDates.slice(0, NOT_NEAR).entries()) {
     if (asked.some((p) => p.deck === deck && p.due === null && !p.nice)) near.set(deck, rank);
   }
+  // Decision 96, as in the core: each assessed deck's new prompts spread
+  // over the days before its last days; in those, its seen prompts not due
+  // nor answered today that are likely forgotten by the date (or every one),
+  // weakest first, after the group's due prompts. With no memory model here,
+  // a prompt due by the date's morning stands for one likely forgotten, and
+  // due order for weakest first.
+  const firstAt = new Map<string, number>();
+  const lastAt = new Map<string, number>();
+  for (const a of source.answers) {
+    if (!a.live) continue;
+    const id = `${a.card}/${a.key}`;
+    firstAt.set(id, Math.min(firstAt.get(id) ?? Infinity, a.at));
+    lastAt.set(id, Math.max(lastAt.get(id) ?? -Infinity, a.at));
+  }
+  const newToday = new Map<string, number>();
+  const plans: DeckPlan[] = [];
+  const extras: Offered[] = [];
+  for (const [deck, dates] of source.assessments) {
+    const next = dates.find((d) => d >= today);
+    if (next === undefined) continue;
+    const daysTo = dayOf(next) - day.localDay;
+    if (daysTo < 1) continue;
+    const mine = prompts.filter((p) => p.deck === deck);
+    const unseen = mine.filter((p) => p.due === null).length;
+    const begun = mine.filter((p) => {
+      const at = firstAt.get(`${p.card}/${p.key}`);
+      return at !== undefined && at >= day.dayStart && at < day.nextDayStart;
+    }).length;
+    const spreadDays = Math.max(0, daysTo - workload.finalDays);
+    newToday.set(deck, spreadDays > 0 ? Math.max(0, Math.ceil((unseen + begun) / spreadDays) - begun) : unseen);
+    if (spreadDays > 0) {
+      const perDay = Math.ceil((unseen + begun) / spreadDays);
+      if (unseen > 0) plans.push({ deck, newPrompts: unseen + begun, until: dateOf(day.localDay + spreadDays - 1), minutesADay: Math.ceil((perDay * times.newMs) / 60_000) });
+      continue;
+    }
+    const dateMs = day.nextDayStart + (daysTo - 1) * DAY_MS;
+    const rank = near.get(deck) ?? NOT_NEAR;
+    for (const p of mine) {
+      const last = lastAt.get(`${p.card}/${p.key}`);
+      if (p.due === null || p.due <= dueBy || last === undefined || last >= day.dayStart) continue;
+      if (workload.finalCards === "likely_forget" && p.due > dateMs) continue;
+      extras.push({ at: { group: rank | (p.nice ? NICE : 0), isNew: false, sort: AFTER_DUE + p.due, card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck });
+    }
+  }
+  const extra = new Set(extras.map((o) => `${o.prompt.card}/${o.prompt.key}`));
+  const isExtra = (o: Offered) => extra.has(`${o.prompt.card}/${o.prompt.key}`);
   const share = near.size > 0 ? 75 : workload.currentShare;
-  const current: Offered[] = [];
+  const all: Offered[] = [...extras];
   const older: Offered[] = [];
   for (const p of asked) {
     const nice = p.nice ? NICE : 0;
     const rank = near.get(p.deck);
-    if (rank !== undefined) current.push(offered(p, rank | nice));
-    else if (isCurrent(p)) current.push(offered(p, NOT_NEAR | nice));
+    if (rank !== undefined) all.push(offered(p, rank | nice));
+    else if (isCurrent(p)) all.push(offered(p, NOT_NEAR | nice));
     else older.push(offered(p, OLDER | nice));
   }
-  current.sort((a, b) => compare(a.at, b.at));
+  all.sort((a, b) => compare(a.at, b.at));
+  // An assessed deck's new prompts past its share for today wait.
+  const newLeft = new Map(newToday);
+  const heldBack: Offered[] = [];
+  const current = all.filter((o) => {
+    const n = newLeft.get(o.deck);
+    if (n === undefined || !o.at.isNew) return true;
+    newLeft.set(o.deck, n - 1);
+    if (n > 0) return true;
+    heldBack.push(o);
+    return false;
+  });
   older.sort((a, b) => compare(a.at, b.at));
   const cost = (o: Offered) => (o.at.isNew ? times.newMs : times.seenMs);
   const currentBudget = Math.floor((budget * share) / 100);
@@ -283,7 +342,8 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     else if (older.length > 0) takenOlder = 1;
   }
   const places = [...current.slice(0, takenCurrent), ...older.slice(0, takenOlder)];
-  const dueOffered = places.filter((p) => !p.at.isNew).length;
+  // Prompts offered ahead of their time count as neither due nor waiting.
+  const dueOffered = places.filter((p) => !p.at.isNew && !isExtra(p)).length;
   const dueAll = prompts.filter(isDue).length;
   let catchingUpDays: number | null = null;
   if (dueAll > dueOffered) {
@@ -295,7 +355,8 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     // back here too. What waits is counted by group and kind, keyed
     // `group * 2 + (new ? 1 : 0)` so the keys sort in the day's order.
     const left = new Map<number, number>();
-    for (const o of [...current.slice(takenCurrent), ...older.slice(takenOlder)]) {
+    for (const o of [...current.slice(takenCurrent), ...older.slice(takenOlder), ...heldBack]) {
+      if (isExtra(o)) continue;
       const key = o.at.group * 2 + (o.at.isNew ? 1 : 0);
       left.set(key, (left.get(key) ?? 0) + 1);
     }
@@ -344,7 +405,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     catchingUpDays = days;
   }
   const niceAll = prompts.filter((p) => p.nice && (isDue(p) || p.due === null)).length;
-  const niceOffered = places.filter((p) => (p.at.group & NICE) !== 0).length;
+  const niceOffered = places.filter((p) => (p.at.group & NICE) !== 0 && !isExtra(p)).length;
   const left = Math.max(0, budget - used);
   return {
     today: {
@@ -357,6 +418,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
       niceWaiting: Math.max(0, niceAll - niceOffered),
       holidayUntil: null,
       early: [],
+      plans: plans.sort((a, b) => compareText(a.deck, b.deck)),
     },
     places,
   };

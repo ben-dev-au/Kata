@@ -613,14 +613,30 @@ fn the_workload_reads_each_setting_and_sets_one() {
     commands::set_setting(&mut lib, "easy_days", "[6,7]").unwrap();
     commands::set_setting(&mut lib, "holidays", r#"[{"from":"2027-01-04","to":"2027-01-08"}]"#).unwrap();
     let workload = serde_json::to_value(commands::workload(&lib).unwrap()).unwrap();
+    assert_eq!(
+        (&workload["finalDays"], &workload["finalCards"]),
+        (&serde_json::json!(2), &serde_json::json!("likely_forget"))
+    );
+    commands::set_setting(&mut lib, "final_days", "3").unwrap();
+    commands::set_setting(&mut lib, "final_cards", r#""every_card""#).unwrap();
+    let workload = serde_json::to_value(commands::workload(&lib).unwrap()).unwrap();
+    assert_eq!(
+        (&workload["finalDays"], &workload["finalCards"]),
+        (&serde_json::json!(3), &serde_json::json!("every_card"))
+    );
     assert_eq!(workload["dailyMinutes"], 20);
     assert_eq!(workload["easyDays"], serde_json::json!([6, 7]));
     assert_eq!(workload["holidays"], serde_json::json!([{ "from": "2027-01-04", "to": "2027-01-08" }]));
     commands::set_setting(&mut lib, "daily_minutes", "null").unwrap();
     assert_eq!(commands::workload(&lib).unwrap().daily_minutes, None);
-    for (name, value) in
-        [("daily_minutes", "-5"), ("easy_days", "[8]"), ("no_such", "1"), ("daily_minutes", "x")]
-    {
+    for (name, value) in [
+        ("daily_minutes", "-5"),
+        ("easy_days", "[8]"),
+        ("no_such", "1"),
+        ("daily_minutes", "x"),
+        ("final_days", "15"),
+        ("final_cards", r#""all""#),
+    ] {
         assert!(
             matches!(commands::set_setting(&mut lib, name, value), Err(CommandError::BadInput { .. })),
             "{name} = {value}"

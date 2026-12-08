@@ -610,12 +610,27 @@ const promptId = (p: StudyPrompt) => `${p.view.prompt.card}/${p.view.prompt.key}
 describe.each(studyCores)("%s study", (_, over) => {
   test("the workload reads each setting and sets one", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    expect(await core.workload()).toEqual({ dailyMinutes: null, easyDays: [], holidays: [], newPerDay: 20, earlyDays: 2, currentShare: 50, currentDays: 14, nearDays: 5 });
+    expect(await core.workload()).toEqual({
+      dailyMinutes: null,
+      easyDays: [],
+      holidays: [],
+      newPerDay: 20,
+      earlyDays: 2,
+      currentShare: 50,
+      currentDays: 14,
+      nearDays: 5,
+      finalDays: 2,
+      finalCards: "likely_forget",
+    });
     await core.setSetting("daily_minutes", "20");
     await core.setSetting("easy_days", "[7,6,6]");
     await core.setSetting("holidays", JSON.stringify([{ from: "2027-01-04", to: "2027-01-08" }]));
     const set = await core.workload();
     expect([set.dailyMinutes, set.easyDays, set.holidays]).toEqual([20, [6, 7], [{ from: "2027-01-04", to: "2027-01-08" }]]);
+    await core.setSetting("final_days", "3");
+    await core.setSetting("final_cards", '"every_card"');
+    const last = await core.workload();
+    expect([last.finalDays, last.finalCards]).toEqual([3, "every_card"]);
     const bad = [
       ["daily_minutes", "-5"],
       ["daily_minutes", "7"],
@@ -623,6 +638,9 @@ describe.each(studyCores)("%s study", (_, over) => {
       ["easy_days", "[8]"],
       ["holidays", '[{"from":"2027-01-09","to":"2027-01-08"}]'],
       ["new_per_day", "1001"],
+      ["final_days", "15"],
+      ["final_cards", '"all"'],
+      ["final_cards", "1"],
       ["no_such", "1"],
     ] as const;
     for (const [name, value] of bad) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Your time's choices, and its dates in words.
-import type { Holiday } from "../core/api";
+import type { FinalCards, Holiday } from "../core/api";
 
 export { DAILY_MINUTES } from "../core/api";
 
@@ -32,6 +32,13 @@ export const CURRENT_SHARE: readonly NumberChoice[] = [25, 50, 75].map((n) => [n
 export const CURRENT_DAYS: readonly NumberChoice[] = [7, 14, 30].map((n) => [n, days(n)] as const);
 /** Days before an assessment its deck comes first. */
 export const NEAR_DAYS: readonly NumberChoice[] = [3, 5, 7, 10].map((n) => [n, `${days(n)} before`] as const);
+/** The last days before an assessment, kept for review (decision 96). */
+export const FINAL_DAYS: readonly NumberChoice[] = [[0, "None"], ...[1, 2, 3, 5].map((n) => [n, days(n)] as const)];
+/** What those last days offer besides what's due. */
+export const FINAL_CARDS: readonly (readonly [FinalCards, string])[] = [
+  ["likely_forget", "Cards you'd likely forget"],
+  ["every_card", "Every card"],
+];
 
 const DAY_MONTH = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "long", timeZone: "UTC" });
 const FULL = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });

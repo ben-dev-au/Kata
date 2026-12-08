@@ -141,6 +141,8 @@ Settings that sync are kept by name in the `settings` table, each value JSON tex
 | `current_share` | Current topics' share of the daily time, in percent | 50 |
 | `current_days` | Days a card counts as current once added, 1 to 365 | 14 |
 | `near_days` | Days before an assessment its deck's cards come first, 0 to 60 | 5 |
+| `final_days` | The last days before an assessment, kept for review (decision 96), 0 to 14 | 2 |
+| `final_cards` | What those days offer besides what's due: `"likely_forget"` or `"every_card"` | `"likely_forget"` |
 
 A value this device can't hold is refused when set here. From another device, a name this Kata doesn't know is kept and ignored, and a known name's value that doesn't read counts as its default.
 

@@ -61,8 +61,10 @@ test("saves_the_study_settings_by_name", async () => {
   await settings.setNumber("currentShare", 75);
   await settings.setNumber("currentDays", 7);
   await settings.setNumber("nearDays", 10);
+  await settings.setNumber("finalDays", 3);
+  await settings.setFinalCards("every_card");
   const saved = await core.workload();
-  expect(saved).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10 });
+  expect(saved).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10, finalDays: 3, finalCards: "every_card" });
   expect(settings.workload).toEqual(saved);
 });
 

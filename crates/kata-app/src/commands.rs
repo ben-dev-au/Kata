@@ -17,7 +17,7 @@ use kata_core::answer::{Accents, answer_of, typed_matches};
 use kata_core::event::DeckField;
 use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
-use kata_core::settings::{Holiday, Setting};
+use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
     Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DayInfo, DeckSummary, Library, Scope,
     StudyPage, StudyQuery, Today,
@@ -339,6 +339,9 @@ pub struct WorkloadView {
     pub current_share: u32,
     pub current_days: u32,
     pub near_days: u32,
+    pub final_days: u32,
+    /// `"likely_forget"` or `"every_card"`.
+    pub final_cards: &'static str,
 }
 
 /// The workload settings as they stand.
@@ -356,6 +359,11 @@ pub fn workload(lib: &Library) -> Result<WorkloadView, CommandError> {
         current_share: w.current_share,
         current_days: w.current_days,
         near_days: w.near_days,
+        final_days: w.final_days,
+        final_cards: match w.final_cards {
+            FinalCards::LikelyForget => "likely_forget",
+            FinalCards::EveryCard => "every_card",
+        },
     })
 }
 

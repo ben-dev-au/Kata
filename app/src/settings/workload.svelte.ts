@@ -3,7 +3,7 @@
 // that sync. They sync with the library, so each change is saved as it's
 // made, one after another so the last one chosen lands last. A save that
 // fails reads the library again.
-import type { CoreApi, Holiday, SettingName, Workload } from "../core/api";
+import type { CoreApi, FinalCards, Holiday, SettingName, Workload } from "../core/api";
 
 const COULD_NOT_SAVE = "Kata couldn't save that. Try again.";
 
@@ -14,6 +14,7 @@ const NUMBER_SETTINGS = {
   currentShare: "current_share",
   currentDays: "current_days",
   nearDays: "near_days",
+  finalDays: "final_days",
 } as const satisfies Partial<Record<keyof Workload, SettingName>>;
 
 export type NumberSetting = keyof typeof NUMBER_SETTINGS;
@@ -43,6 +44,10 @@ export class WorkloadSettings {
 
   setDailyMinutes(minutes: number | null): Promise<void> {
     return this.#save({ dailyMinutes: minutes }, "daily_minutes", JSON.stringify(minutes));
+  }
+
+  setFinalCards(cards: FinalCards): Promise<void> {
+    return this.#save({ finalCards: cards }, "final_cards", JSON.stringify(cards));
   }
 
   toggleEasyDay(day: number): Promise<void> {

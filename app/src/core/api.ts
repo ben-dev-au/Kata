@@ -127,7 +127,10 @@ export type Ask = "today" | "allDue" | "early";
 export const DAILY_MINUTES: readonly number[] = [5, 10, 15, 20, 30, 45, 60];
 
 /** A setting that syncs, by its stored name. */
-export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days";
+export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days" | "final_days" | "final_cards";
+
+/** What an assessment's last days offer besides what's due, weakest first (decision 96). */
+export type FinalCards = "likely_forget" | "every_card";
 
 /** Days off, `from` to `to` inclusive, as `YYYY-MM-DD`. */
 export interface Holiday {
@@ -147,6 +150,9 @@ export interface Workload {
   currentShare: number;
   currentDays: number;
   nearDays: number;
+  /** The last days before an assessment, kept for review: its deck's new cards are spread over the days before them. */
+  finalDays: number;
+  finalCards: FinalCards;
 }
 
 /** What today offers, and what Home says about it. */
@@ -169,6 +175,19 @@ export interface Today {
   holidayUntil: number | null;
   /** In the days before a holiday, the prompts that fall due during it, soonest first, to study early. */
   early: PromptRef[];
+  /** With a daily time, each assessed deck whose new cards are being spread before its last days (decision 96). */
+  plans: DeckPlan[];
+}
+
+/** An assessed deck's new cards, spread over the days before its last days. */
+export interface DeckPlan {
+  deck: string;
+  /** New prompts to learn from today, those begun today included. */
+  newPrompts: number;
+  /** The last day of the spread, `YYYY-MM-DD`. */
+  until: string;
+  /** About how many minutes a day they take, rounded up. */
+  minutesADay: number;
 }
 
 /** One prompt: a card and what of it is asked (`front`, `back`, or a cloze, `c1`...). */

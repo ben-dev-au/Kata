@@ -189,11 +189,19 @@ impl Story {
         let today = serde_json::to_value(&today).unwrap();
         for (field, value) in arg.as_object().unwrap() {
             assert!(
-                ["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil"]
+                ["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil", "plans"]
                     .contains(&field.as_str()),
                 "{at}: no today key {field}"
             );
-            if field != "offered" && field != "early" {
+            if field == "plans" {
+                // Each plan's deck by name.
+                let mut expected = value.clone();
+                for plan in expected.as_array_mut().unwrap() {
+                    let name = plan["deck"].as_str().unwrap().to_owned();
+                    plan["deck"] = serde_json::to_value(self.deck(&name)).unwrap();
+                }
+                assert_eq!(today["plans"], expected, "{at}: plans");
+            } else if field != "offered" && field != "early" {
                 assert_eq!(&today[field], value, "{at}: {field}");
             }
         }

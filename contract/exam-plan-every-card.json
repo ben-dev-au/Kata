@@ -1,0 +1,15 @@
+{
+  "about": "In an assessment's last days, set to every card, the deck's seen cards come back besides what's due, then every card still unseen (decision 96).",
+  "steps": [
+    {"deck": "Course"},
+    {"add": {"deck": "Course", "kind": "basic", "count": 4}},
+    {"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 25000}},
+    {"answer": {"card": 1, "key": "front", "grade": "good", "durationMs": 25000}},
+    {"answer": {"card": 2, "key": "front", "grade": "good", "durationMs": 25000}},
+    {"wait": 86400000},
+    {"deckField": {"deck": "Course", "assessments": ["2025-12-06"]}},
+    {"setting": {"name": "daily_minutes", "value": 60}},
+    {"setting": {"name": "final_cards", "value": "every_card"}},
+    {"today": {"offered": [0, 1, 2, 3], "plans": []}}
+  ]
+}

@@ -5,7 +5,7 @@
   import { useApp } from "../nav/context";
   import { WIDTHS } from "../editor/settings.svelte";
   import { CARD_CHOICES } from "../review/settings.svelte";
-  import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, holidayDates, type NumberChoice } from "../settings/time";
+  import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, FINAL_CARDS, FINAL_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, holidayDates, type NumberChoice } from "../settings/time";
   import { WorkloadSettings, type NumberSetting } from "../settings/workload.svelte";
   import PageHead from "./PageHead.svelte";
 
@@ -125,6 +125,17 @@
       {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with an assessment coming. Older cards get the rest.")}
       {@render numbers("current", "Cards count as current for", "currentDays", CURRENT_DAYS, "Days after a card is added.")}
       {@render numbers("near", "Assessment window", "nearDays", NEAR_DAYS, "Days before an assessment when current topics get three quarters of the day, while its deck has new cards to learn.")}
+      {@render numbers("final", "Last days before an assessment", "finalDays", FINAL_DAYS, "Kept for review: the deck's new cards are spread over the days before them. With a daily time.")}
+      {#if time.workload}
+        {@const now = time.workload.finalCards}
+        <p class="label" id="final-cards">In those last days</p>
+        <div class="choices" role="group" aria-labelledby="final-cards" data-setting="finalCards">
+          {#each FINAL_CARDS as [value, words] (value)}
+            <button aria-pressed={now === value} onclick={() => void time.setFinalCards(value)}>{words}</button>
+          {/each}
+        </div>
+        <p class="note">Besides what's due, the cards you're least likely to remember come first.</p>
+      {/if}
     </details>
     {#if time.problem}<p class="note" role="alert">{time.problem}</p>{/if}
   {/if}

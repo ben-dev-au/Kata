@@ -3,7 +3,18 @@
 // values, its one stored form, and its default until set.
 import { CoreError, DAILY_MINUTES, type Holiday, type Workload } from "./api";
 
-const DEFAULTS: Workload = { dailyMinutes: null, easyDays: [], holidays: [], newPerDay: 20, earlyDays: 2, currentShare: 50, currentDays: 14, nearDays: 5 };
+const DEFAULTS: Workload = {
+  dailyMinutes: null,
+  easyDays: [],
+  holidays: [],
+  newPerDay: 20,
+  earlyDays: 2,
+  currentShare: 50,
+  currentDays: 14,
+  nearDays: 5,
+  finalDays: 2,
+  finalCards: "likely_forget",
+};
 
 /** Whole-number settings and the values each takes. */
 const WHOLE: Readonly<Record<string, { key: keyof Workload; from: number; to: number }>> = {
@@ -12,6 +23,7 @@ const WHOLE: Readonly<Record<string, { key: keyof Workload; from: number; to: nu
   current_share: { key: "currentShare", from: 0, to: 100 },
   current_days: { key: "currentDays", from: 1, to: 365 },
   near_days: { key: "nearDays", from: 0, to: 60 },
+  final_days: { key: "finalDays", from: 0, to: 14 },
 };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -62,6 +74,9 @@ function withSetting(workload: Workload, name: string, value: string): Workload 
       const unique = new Map((json as Holiday[]).map((h) => [`${h.from}/${h.to}`, { from: h.from, to: h.to }]));
       return { ...workload, holidays: [...unique.values()].sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : a.to < b.to ? -1 : a.to > b.to ? 1 : 0)) };
     }
+    case "final_cards":
+      if (json !== "likely_forget" && json !== "every_card") throw refused(name, value);
+      return { ...workload, finalCards: json };
     default:
       throw new CoreError({ kind: "badInput", message: `no setting is named ${JSON.stringify(name)}` });
   }
@@ -77,6 +92,8 @@ export function normalisedSetting(name: string, value: string): string {
       return JSON.stringify(read.dailyMinutes);
     case "easy_days":
       return JSON.stringify(read.easyDays);
+    case "final_cards":
+      return JSON.stringify(read.finalCards);
     default:
       return JSON.stringify(read.holidays);
   }

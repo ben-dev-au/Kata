@@ -76,6 +76,7 @@ const day = (more: Partial<Today> = {}): Today => ({
   niceWaiting: 0,
   holidayUntil: null,
   early: [],
+  plans: [],
   ...more,
 });
 

@@ -13,6 +13,8 @@ interface Workload {
   currentShare: number;
   currentDays: number;
   nearDays: number;
+  finalDays: number;
+  finalCards: string;
 }
 
 interface Fake {
@@ -121,7 +123,10 @@ test("the_study_settings_that_sync_are_saved", async ({ page }) => {
   await pick("Current topics' share", "75%");
   await pick("Cards count as current for", "7 days");
   await pick("Assessment window", "10 days before");
-  await expect.poll(async () => await workload(page)).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10 });
+  await expect(time.getByRole("group", { name: "In those last days", exact: true }).getByRole("button", { name: "Cards you'd likely forget", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await pick("Last days before an assessment", "3 days");
+  await pick("In those last days", "Every card");
+  await expect.poll(async () => await workload(page)).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10, finalDays: 3, finalCards: "every_card" });
 });
 
 test("a_holiday_that_ends_before_it_starts_is_not_added", async ({ page }) => {
@@ -193,4 +198,31 @@ test("with_a_daily_time_a_deck_offers_todays_part_and_everything_due", async ({ 
   const left = page.locator("[data-review] [data-left]");
   await expect(left).toHaveText(/^\d+ left$/);
   expect(Number(/^(\d+)/.exec((await left.textContent()) ?? "")?.[1])).toBeGreaterThan(share);
+});
+
+test("a_deck_with_an_assessment_says_the_minutes_a_day_its_new_cards_take", async ({ page }) => {
+  const { deck } = await library(page, 100);
+  const until = await page.evaluate(async (deck) => {
+    const fake = (window as unknown as { kataFake: { setSetting(n: string, v: string): Promise<void>; setDeckCourse(d: string, c: { assessments: string[] }): Promise<void> } }).kataFake;
+    const inDays = (n: number) => {
+      const day = new Date();
+      day.setDate(day.getDate() + n);
+      return day;
+    };
+    const date = inDays(7);
+    const text = `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    await fake.setDeckCourse(deck, { assessments: [text] });
+    await fake.setSetting("daily_minutes", "60");
+    window.dispatchEvent(new Event("focus"));
+    return new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "long", year: "numeric" }).format(inDays(4));
+  }, deck);
+  await openDeck(page);
+  // 100 new cards over the 5 days before the last 2: 20 a day at 25 s each.
+  const plan = top(page).locator("[data-plan]");
+  await expect(plan).toHaveText(`About 9 minutes a day learns its new cards by ${until}.`);
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: { setSetting(n: string, v: string): Promise<void> } }).kataFake.setSetting("daily_minutes", "5");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(plan).toHaveText(`About 9 minutes a day learns its new cards by ${until}. That's more than your daily time.`);
 });

@@ -12,6 +12,7 @@
   import { useApp } from "../nav/context";
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
+  import { longDate } from "../settings/time";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { library, router, review, motion, browse } = useApp();
@@ -58,6 +59,11 @@
     }
     return today.byDeck.find(([deckId]) => deckId === id)?.[1] ?? 0;
   });
+
+  /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
+  const plan = $derived(today?.plans.find((p) => p.deck === id) ?? null);
+  /** The plan takes more than today's time. */
+  const over = $derived(plan !== null && today !== null && today.budgetMs !== null && plan.minutesADay * 60_000 > today.budgetMs);
 
   /** Checks started, and the newest whose answer is shown: an older answer never overwrites a newer one. */
   let started = 0;
@@ -192,6 +198,11 @@
 
     <section class="study" data-study aria-labelledby="study-{id}">
       <h2 class="head" id="study-{id}">Study</h2>
+      {#if plan}
+        <p class="plan" data-plan>
+          About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}
+        </p>
+      {/if}
       <div class="modes">
         {#if share !== null && share > 0}
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
@@ -294,6 +305,12 @@
     color: var(--muted);
     font-size: 0.90625rem;
     overflow-wrap: anywhere;
+  }
+
+  .plan {
+    margin: 0 0 0.75rem;
+    color: var(--muted);
+    font-size: 0.90625rem;
   }
 
   .layout {
