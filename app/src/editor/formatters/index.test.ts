@@ -36,50 +36,67 @@ test("clozes_survive_formatting", async () => {
   expect(await formatCode("sql", sql)).toEqual({ ok: true, code: "SELECT\n  {{c1::name::a column}}\nFROM\n  t\n  {{c2::where a = 1\nand b = 2}}" });
 });
 
+const CHANGED = { ok: false, line: null, reason: "Formatting would change what the code does once its clozes are shown, so nothing changed." };
+
 test("a_cloze_in_a_string_keeps_its_quotes_working", async () => {
   // Prettier picks the quotes from what the string holds, and the placeholder holds none.
-  expect(await formatCode("javascript", `const s = '{{c1::a"b}}'`)).toEqual({
-    ok: false,
-    line: null,
-    reason: "A cloze in a string would have changed the string's quotes, so nothing changed.",
-  });
-  // The same with the cloze away from the quotes.
-  expect(await formatCode("javascript", `const s = 'She said {{c1::"hello"}} to me'`)).toMatchObject({ ok: false });
-  // A string elsewhere giving up two quote marks while this one gains two still counts.
-  expect(await formatCode("javascript", `const a = 'x {{c1::"}} y'; const b = "say \\"hi\\"";`)).toMatchObject({ ok: false });
+  expect(await formatCode("javascript", `const s = '{{c1::a"b}}'`)).toEqual(CHANGED);
+  expect(await formatCode("javascript", `const s = 'She said {{c1::"hello"}} to me'`)).toEqual(CHANGED);
+  // A string elsewhere giving up two quote marks while this one gains two.
+  expect(await formatCode("javascript", `const a = 'x {{c1::"}} y'; const b = "say \\"hi\\"";`)).toEqual(CHANGED);
   // A quote only in the hint is never in the code.
   expect(await formatCode("javascript", `const s = '{{c1::ab::the "x" one}}'`)).toEqual({ ok: true, code: 'const s = "{{c1::ab::the "x" one}}";' });
-  // Quotes the cloze doesn't hold can change as usual.
+  // Quotes the cloze doesn't hold change as usual.
   expect(await formatCode("javascript", "const s = '{{c1::ab}}'")).toEqual({ ok: true, code: 'const s = "{{c1::ab}}";' });
 });
 
 test("a_string_around_a_cloze_is_found_past_comments_templates_and_other_clozes", async () => {
-  const refused = { ok: false, line: null, reason: "A cloze in a string would have changed the string's quotes, so nothing changed." };
   // An apostrophe earlier on the line, in a comment, a regex or text.
-  expect(await formatCode("javascript", `/* it's */ const s = 'a {{c1::"x"}} b';`)).toEqual(refused);
-  expect(await formatCode("javascript", `/'/.test(t) && t === 'a {{c1::"x"}} b'`)).toEqual(refused);
-  expect(await formatCode("css", `/* it's */ a::after { content: 'q {{c1::"x"}} r' }`)).toEqual(refused);
+  expect(await formatCode("javascript", `/* it's */ const s = 'a {{c1::"x"}} b';`)).toEqual(CHANGED);
+  expect(await formatCode("javascript", `/'/.test(t) && t === 'a {{c1::"x"}} b'`)).toEqual(CHANGED);
+  expect(await formatCode("css", `/* it's */ a::after { content: 'q {{c1::"x"}} r' }`)).toEqual(CHANGED);
   // Lines joined by the formatter.
-  expect(await formatCode("javascript", `const s = /* it's */\n  'a {{c1::"x"}} b';`)).toEqual(refused);
+  expect(await formatCode("javascript", `const s = /* it's */\n  'a {{c1::"x"}} b';`)).toEqual(CHANGED);
   // A string inside a template literal.
-  expect(await formatCode("javascript", "const t = `${'a {{c1::\"x\"}} b'}`;")).toEqual(refused);
+  expect(await formatCode("javascript", "const t = `${'a {{c1::\"x\"}} b'}`;")).toEqual(CHANGED);
   // A JSX attribute's value, and a JSON key in single quotes (not JSON, but Prettier reads it).
-  expect(await formatCode("javascript", `const a = <a title='say {{c1::"hi"}}' />;`)).toEqual(refused);
-  expect(await formatCode("json", `{'a {{c1::"x"}}': 1}`)).toEqual(refused);
-  // An earlier cloze's answer isn't read as code.
-  expect(await formatCode("javascript", `f({{c1::it's}}, 'b {{c2::"c"}} d');`)).toEqual(refused);
+  expect(await formatCode("javascript", `const a = <a title='say {{c1::"hi"}}' />;`)).toEqual(CHANGED);
+  expect(await formatCode("json", `{'a {{c1::"x"}}': 1}`)).toEqual(CHANGED);
+  // An earlier cloze's answer isn't read as code (this one isn't code once shown).
+  expect(await formatCode("javascript", `f({{c1::it's}}, 'b {{c2::"c"}} d');`)).toMatchObject({ ok: false });
 });
 
-test("a_key_that_is_a_cloze_keeps_its_quotes", async () => {
-  expect(await formatCode("javascript", `const o = { '{{c1::a-b}}': 1 };`)).toEqual({ ok: true, code: `const o = { "{{c1::a-b}}": 1 };` });
-  expect(await formatCode("typescript", `type T = { "{{c1::a-b}}": number };`)).toEqual({ ok: true, code: `type T = { "{{c1::a-b}}": number };` });
+test("formatting_that_would_change_what_the_code_does_refuses", async () => {
+  // Brackets around a cloze, which the formatter takes for a name.
+  expect(await formatCode("javascript", "const r = ({{c1::a + b}}) * c;")).toEqual(CHANGED);
+  expect(await formatCode("javascript", "const n = -({{c1::-x}});")).toEqual(CHANGED);
+  expect(await formatCode("javascript", "const t = ({{c1::a, b}});")).toEqual(CHANGED);
+  // A cloze over a string's ends.
+  expect(await formatCode("javascript", "const s = 'Hello, {{c1::' + name + '}}!';")).toEqual(CHANGED);
+  // An answer ending in a comment, with the next line joined on.
+  expect(await formatCode("javascript", "const total = {{c1::price // cents}}\n  * qty;")).toEqual(CHANGED);
+  // A CSS attribute's value the formatter quotes.
+  expect(await formatCode("css", "[title={{c1::'x'}}] { color: red }")).toEqual(CHANGED);
+  // A key that is a cloze, which Prettier unquotes.
+  expect(await formatCode("javascript", "const o = { '{{c1::a-b}}': 1 };")).toEqual(CHANGED);
+});
+
+test("code_that_cant_be_read_with_its_clozes_shown_isnt_changed", async () => {
+  expect(await formatCode("javascript", "const   x = {{c1::some words}};")).toEqual({
+    ok: false,
+    line: null,
+    reason: "With its clozes shown, this code can't be read to check the format, so nothing changed.",
+  });
 });
 
 test("a_cloze_outside_a_string_formats_whatever_quotes_change_elsewhere", async () => {
   expect(await formatCode("javascript", "// {{c1::don't}} do this\nconst y = 'a'")).toEqual({ ok: true, code: "// {{c1::don't}} do this\nconst y = \"a\";" });
-  expect(await formatCode("javascript", `const o = { "a": {{c1::"x"}} }`)).toEqual({ ok: true, code: `const o = { "a": {{c1::"x"}} };` });
+  expect(await formatCode("javascript", `const o = { "a": {{c1::"x"}} }`)).toEqual({ ok: true, code: `const o = { a: {{c1::"x"}} };` });
   expect(await formatCode("javascript", `f('a', {{c1::"x"}}, 'b')`)).toEqual({ ok: true, code: `f("a", {{c1::"x"}}, "b");` });
   expect(await formatCode("css", `p { font-family: {{c1::"Helvetica Neue"}}, 'Arial' }`)).toMatchObject({ ok: true });
+  // A placeholder longer than its answer can wrap a line the answer wouldn't: only the layout differs.
+  const long = `const settings = { first: {{c1::1}}, second: {{c2::2}}, third: {{c3::3}} };`;
+  expect(await formatCode("javascript", long)).toMatchObject({ ok: true });
 });
 
 test("a_cloze_inside_a_token_refuses", async () => {
@@ -105,7 +122,12 @@ test("rust_is_formatted_by_the_computers_rustfmt", async () => {
     },
   };
   expect(await formatCode("rust", "fn main(){let {{c1::x}}=1;}", 80, tools)).toEqual({ ok: true, code: "fn main() {\n    let {{c1::x}} = 1;\n}" });
-  expect(asked).toEqual([["fn main(){let kataCloze0x=1;}", 80]]);
+  // The placeholder version, then the code before and after with its clozes shown, to check them.
+  expect(asked).toEqual([
+    ["fn main(){let kataCloze0x=1;}", 80],
+    ["fn main(){let x=1;}", 80],
+    ["fn main() {\n    let x = 1;\n}", 80],
+  ]);
   const say = (outcome: RustfmtOutcome) => formatCode("rust", "fn main() {}", 60, { rustfmt: () => Promise.resolve(outcome) });
   expect(await say({ kind: "unreadable", line: 3, message: "expected expression" })).toEqual({
     ok: false,

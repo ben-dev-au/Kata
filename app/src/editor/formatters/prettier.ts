@@ -11,7 +11,7 @@ import { type FormatOptions, type Run, Unreadable } from "./types";
 function runner(parser: string, plugins: Plugin[]): Run {
   return async (code: string, options: FormatOptions) => {
     try {
-      return await prettier.format(code, { parser, plugins, printWidth: options.width, quoteProps: "preserve", tabWidth: options.indent, useTabs: options.tabs });
+      return await prettier.format(code, { parser, plugins, printWidth: options.width, tabWidth: options.indent, useTabs: options.tabs });
     } catch (error) {
       const line = (error as { loc?: { start?: { line?: number } } }).loc?.start?.line ?? null;
       throw new Unreadable(line, String(error));

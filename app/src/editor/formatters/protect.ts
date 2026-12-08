@@ -2,11 +2,8 @@
 // Clozes kept safe through a formatter: each becomes a placeholder the
 // language can read (a name inside a line; for whole lines, what the
 // language takes there, a comment in most), and goes back exactly once
-// formatted, or the format is refused. A cloze inside a string keeps the
-// string's quotes working: a formatter picks quotes from what the string
-// holds, and the placeholder holds none, so a format that turns the string
-// around a cloze to a quote mark its answer holds is refused. Which string
-// a cloze is in is read by the language's own parser, given to `restore`.
+// formatted, or the format is refused. Whether the code still does the same
+// with its clozes shown is checked by the caller, with `reveal`.
 
 import { scanClozes } from "../cloze";
 
@@ -15,30 +12,26 @@ export type Protected =
       ok: true;
       /** The code with every cloze swapped for its placeholder. */
       text: string;
-      /**
-       * The formatted text with the clozes back; `moved` if one moved or was
-       * lost, `quotes` if a string around one may now end inside it.
-       * `strings` reads a text and gives, for a place in it, the quote mark
-       * of the innermost string there, or `null` outside any; used only
-       * when `quotes`.
-       */
-      restore(formatted: string, strings: Strings): { code: string } | { refused: "moved" | "quotes" };
-      /** Whether some cloze's answer holds a quote mark, so `restore` reads strings. */
-      quotes: boolean;
+      /** The formatted text with the clozes back; `null` if one moved or was lost. */
+      restore(formatted: string): string | null;
       /** A line of `text` as a line of the code given. */
       lineOf(line: number): number;
     }
   | { ok: false; line: number };
 
-/**
- * Reads `text`: `clean` if it read without a mistake, and `at` gives the
- * quote mark of the innermost string at a place in it, or `null`.
- */
-export type Strings = (text: string) => { clean: boolean; at(at: number): string | null };
-
-const QUOTING = /['"`]/;
-
 const WORD = /[\p{L}\p{N}_$]/u;
+
+/** `code` with each cloze shown: its answer in its place, without the hint. */
+export function reveal(code: string): string {
+  let out = "";
+  let at = 0;
+  for (const cloze of scanClozes(code)) {
+    out += code.slice(at, cloze.from) + code.slice(cloze.contentFrom, cloze.hintFrom ?? cloze.closeFrom);
+    at = cloze.to;
+  }
+  return out + code.slice(at);
+}
+
 /** A prefix no name in `code` starts with, so a placeholder can't be confused with the code's own. */
 function prefixFor(code: string): string {
   let prefix = "kataCloze";
@@ -66,8 +59,7 @@ function lineAt(code: string, at: number): number {
 export function protect(code: string, wholeLines: (name: string) => string): Protected {
   const clozes = scanClozes(code);
   const prefix = prefixFor(code);
-  /** Each swap, with its answer (a hint is never in the code) and where it is in `text`. */
-  const swaps: { placeholder: string; original: string; answer: string; at: number }[] = [];
+  const swaps: { placeholder: string; original: string }[] = [];
   /** Where a cloze's own line breaks were taken out: the line in `text` they follow, and how many. */
   const folds: { after: number; lines: number }[] = [];
   let text = "";
@@ -91,42 +83,22 @@ export function protect(code: string, wholeLines: (name: string) => string): Pro
       folds.push({ after: lineAt(text, text.length), lines: breaks });
     }
     text += placeholder;
-    const answer = code.slice(cloze.contentFrom, cloze.hintFrom ?? cloze.closeFrom);
-    swaps.push({ placeholder, original, answer, at: text.length - placeholder.length });
+    swaps.push({ placeholder, original });
     at = cloze.to;
   }
   text += code.slice(at);
-  const quoting = swaps.filter(({ answer }) => QUOTING.test(answer));
   return {
     ok: true,
     text,
-    quotes: quoting.length > 0,
-    restore(formatted, strings) {
+    restore(formatted) {
       if (swaps.some(({ placeholder }) => formatted.split(placeholder).length !== 2)) {
-        return { refused: "moved" };
-      }
-      // Read before any cloze goes back, so no answer is read as code; only
-      // for answers holding a quote mark, so other formats parse nothing more.
-      if (quoting.length > 0) {
-        const was = strings(text);
-        const now = strings(formatted);
-        // What the parser misread (a string it doesn't know) can't be checked.
-        if (!was.clean || !now.clean) {
-          return { refused: "quotes" };
-        }
-        for (const { placeholder, answer, at } of quoting) {
-          const mark = now.at(formatted.indexOf(placeholder));
-          // A string around the cloze turned to a quote mark its answer holds would end inside it.
-          if (mark !== null && mark !== was.at(at) && answer.includes(mark)) {
-            return { refused: "quotes" };
-          }
-        }
+        return null;
       }
       let out = formatted;
       for (const { placeholder, original } of swaps) {
         out = out.replace(placeholder, () => original);
       }
-      return { code: out };
+      return out;
     },
     lineOf(line) {
       return line + folds.filter((f) => f.after < line).reduce((sum, f) => sum + f.lines, 0);

@@ -3,8 +3,9 @@
 // formatter loads the first time it's used; clozes are kept safe through it.
 
 import { languageFor } from "../code-blocks";
-import type { Parser, SyntaxNode } from "@lezer/common";
-import { protect, type Strings } from "./protect";
+import type { LanguageDescription } from "@codemirror/language";
+import type { Parser } from "@lezer/common";
+import { protect, reveal } from "./protect";
 import { rust, type Rustfmt } from "./rustfmt";
 import { DEFAULT_WIDTH, type FormatOptions, type Run, Unavailable, Unreadable, type Width } from "./types";
 
@@ -59,36 +60,50 @@ const FORMATTERS: Readonly<Record<string, Formatter>> = {
 };
 
 /**
- * Strings read by the language's own parser, so comments, regexes, template
- * literals and strings over several lines are told apart as the language
- * does. A string node (or a JSX attribute's value) has its quote as its
- * first mark, after any prefix (`f`, `r`, `b`, `R`, `u8`).
+ * What `code` is to the language, with layout left out: each node's name,
+ * and each token's text, without the commas a wrapped list gains.
  */
-export function stringsBy(parser: Parser): Strings {
-  return (text) => {
-    const tree = parser.parse(text);
-    let clean = true;
-    tree.iterate({
-      enter: (node) => {
-        if (node.type.isError) {
-          clean = false;
-        }
-        return clean;
-      },
-    });
-    const at = (at: number): string | null => {
-      for (let node: SyntaxNode | null = tree.resolveInner(at, 1); node; node = node.parent) {
-        if (/string|textblock|jsxattributevalue/i.test(node.type.name)) {
-          const mark = /^[A-Za-z0-9_]*(['"`])/.exec(text.slice(node.from, node.to))?.[1];
-          if (mark) {
-            return mark;
-          }
-        }
+function shape(parser: Parser, code: string): string {
+  const parts: string[] = [];
+  parser.parse(code).iterate({
+    enter: (node) => {
+      if (node.node.firstChild) {
+        parts.push(node.type.name);
+      } else if (node.type.name !== ",") {
+        parts.push(`${node.type.name} ${JSON.stringify(code.slice(node.from, node.to))}`);
       }
-      return null;
-    };
-    return { clean, at };
-  };
+    },
+  });
+  return parts.join("\n");
+}
+
+/**
+ * Whether `after`, formatted from `before`, does the same with its clozes
+ * shown. A placeholder stands in for code the formatter can't see, so it
+ * can drop brackets around it, join a line onto a comment it ends with, or
+ * turn a string's quotes to one it holds. Both, shown and formatted, must
+ * read the same to the language (layout aside, as a placeholder longer
+ * than its answer can wrap a line); `null` when `before` shown can't be
+ * read, so nothing can be checked.
+ */
+async function sameShown(run: Run, options: FormatOptions, language: LanguageDescription, before: string, after: string): Promise<boolean | null> {
+  let expected: string;
+  try {
+    expected = await run(reveal(before), options);
+  } catch {
+    return null;
+  }
+  let got: string;
+  try {
+    got = await run(reveal(after), options);
+  } catch {
+    return false;
+  }
+  if (got === expected) {
+    return true;
+  }
+  const parser = (await language.load()).language.parser;
+  return shape(parser, got) === shape(parser, expected);
 }
 
 /** Whether `language` (a language's id) has a formatter that runs here. */
@@ -115,8 +130,10 @@ export async function formatCode(language: string, code: string, width: Width = 
   }
   const options: FormatOptions = { width, indent: known.indent, tabs: known.tabs };
   let formatted: string;
+  let run: Run;
   try {
-    formatted = await (await formatter.load(tools))(kept.text, options);
+    run = await formatter.load(tools);
+    formatted = await run(kept.text, options);
   } catch (error) {
     if (error instanceof Unreadable) {
       const line = error.line === null ? null : kept.lineOf(error.line);
@@ -128,21 +145,24 @@ export async function formatCode(language: string, code: string, width: Width = 
     }
     return { ok: false, line: null, reason: `The ${known.name} formatter stopped, so nothing changed.` };
   }
-  let strings: Strings = () => ({ clean: true, at: () => null });
-  if (kept.quotes) {
-    try {
-      strings = stringsBy((await known.description.load()).language.parser);
-    } catch {
-      return { ok: false, line: null, reason: `${known.name} couldn't be read to check its strings, so nothing changed.` };
-    }
+  const back = kept.restore(formatted.replace(/\n+$/, ""));
+  if (back === null) {
+    return { ok: false, line: null, reason: "A cloze would have moved, so nothing changed." };
   }
-  const back = kept.restore(formatted.replace(/\n+$/, ""), strings);
-  if ("code" in back) {
-    return { ok: true, code: back.code };
+  if (back === code || !code.includes("{{")) {
+    return { ok: true, code: back };
   }
-  return {
-    ok: false,
-    line: null,
-    reason: back.refused === "moved" ? "A cloze would have moved, so nothing changed." : "A cloze in a string would have changed the string's quotes, so nothing changed.",
-  };
+  let same: boolean | null;
+  try {
+    same = await sameShown(run, options, known.description, code, back);
+  } catch {
+    same = null;
+  }
+  if (same === null) {
+    return { ok: false, line: null, reason: "With its clozes shown, this code can't be read to check the format, so nothing changed." };
+  }
+  if (!same) {
+    return { ok: false, line: null, reason: "Formatting would change what the code does once its clozes are shown, so nothing changed." };
+  }
+  return { ok: true, code: back };
 }

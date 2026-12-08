@@ -574,6 +574,21 @@ test("python_go_and_javascript_format_on_the_device", async ({ page }) => {
   );
 });
 
+test("python_formatting_never_breaks_a_string_around_a_cloze", async ({ page }) => {
+  const front = ["```python", "x = 'say {{c1::\"hi\"}}'", "```", "```python", "y = '''Say {{c1::\"hi\"}} to them'''", "```"].join("\n");
+  const { ids } = await library(page, [[front, "b"]]);
+  await editCard(page, ids[0] ?? "");
+  const note = top(page).locator("[data-editor-note]");
+  // ruff would turn the quotes to the one the answer holds.
+  await formatAt(page, "front", "x = ");
+  await expect(note).toHaveText("Formatting would change what the code does once its clozes are shown, so nothing changed.");
+  // In triple quotes the answer's quotes don't end the string, so it formats.
+  await formatAt(page, "front", "y = ");
+  await expect(note).toHaveText("Formatted. Undo puts it back.");
+  await expect(top(page).locator("[data-save-state]")).toHaveText("Saved");
+  expect((await stored(page, ids[0] ?? ""))?.front).toBe(["```python", "x = 'say {{c1::\"hi\"}}'", "```", "```python", 'y = """Say {{c1::"hi"}} to them"""', "```"].join("\n"));
+});
+
 test("format_width_is_a_setting", async ({ page }) => {
   const call = "someFunction(argumentNumberOne, argumentNumberTwo, argumentNumberThree);";
   const { ids } = await library(page, [["```js\n" + call + "\n```", "b"]]);
