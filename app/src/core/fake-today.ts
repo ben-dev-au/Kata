@@ -285,27 +285,31 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   const dueAll = prompts.filter(isDue).length;
   let catchingUpDays: number | null = null;
   if (dueAll > dueOffered) {
-    // Each day shared as the offer shares one, as in the core: current takes
-    // its share (its due work, then its new cards), older the rest, and what
-    // one side leaves goes to the other.
-    const leftOf = (list: Offered[], taken: number, isNew: boolean) => list.slice(taken).filter((o) => o.at.isNew === isNew).length;
-    let currentDue = leftOf(current, takenCurrent, false) * times.seenMs;
-    let currentNew = leftOf(current, takenCurrent, true) * times.newMs;
-    let olderDue = leftOf(older, takenOlder, false) * times.seenMs;
-    const take = (want: number, room: number) => Math.min(want, room);
+    // Each later day shared as the offer shares one, over what waits in the
+    // day's order, as in the core: current up to its share, older up to the
+    // day's time, then current again; so new cards that come before due ones
+    // hold them back here too.
+    const work = (list: Offered[], taken: number) => list.slice(taken).map((o) => ({ ms: cost(o), due: !o.at.isNew }));
+    const currentWork = work(current, takenCurrent);
+    const olderWork = work(older, takenOlder);
+    let dueLeft = [...currentWork, ...olderWork].reduce((sum, w) => sum + (w.due ? w.ms : 0), 0);
+    const takeInOrder = (list: { ms: number; due: boolean }[], room: number): number => {
+      let used = 0;
+      for (const w of list) {
+        if (used === room) break;
+        const t = Math.min(w.ms, room - used);
+        w.ms -= t;
+        used += t;
+        if (w.due) dueLeft -= t;
+      }
+      return used;
+    };
     let days = 1;
-    while ((currentDue > 0 || olderDue > 0) && days < MOST_DAYS) {
+    while (dueLeft > 0 && days < MOST_DAYS) {
       const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
-      const currentRoom = Math.floor((dayMs * Math.min(100, share)) / 100);
-      const due = take(currentDue, currentRoom);
-      const fresh = take(currentNew, currentRoom - due);
-      const old = take(olderDue, dayMs - due - fresh);
-      const spare = dayMs - due - fresh - old;
-      const again = take(currentDue - due, spare);
-      const freshAgain = take(currentNew - fresh, spare - again);
-      currentDue -= due + again;
-      currentNew -= fresh + freshAgain;
-      olderDue -= old;
+      let used = takeInOrder(currentWork, Math.floor((dayMs * Math.min(100, share)) / 100));
+      used += takeInOrder(olderWork, dayMs - used);
+      takeInOrder(currentWork, dayMs - used);
       days += 1;
     }
     catchingUpDays = days;

@@ -712,3 +712,60 @@ fn a_page_after_the_daily_time_changes_keeps_its_session() {
     let rest = second_page(&mut d, day_of(NOW), |d| d.minutes(60));
     assert_eq!(rest.unwrap(), due[20..], "begun with no daily time");
 }
+
+/// Studies each day's whole offer from now, a day at a time, until nothing
+/// waits: the days Home promised today, and the day it was normal again.
+fn promise_and_normal(d: &mut Day) -> (u32, i64) {
+    let promised = d.today().catching_up_days.expect("work waits");
+    for n in 0..120 {
+        d.clock.set(NOW + n * DAY_MS);
+        let today = d.today();
+        if today.catching_up_days.is_none() {
+            return (promised, n + 1);
+        }
+        let seen = d.lib.answer_times().unwrap().seen_ms;
+        for p in today.offered {
+            d.clock.advance(1_000);
+            d.lib.review(p, Grade::Good, StudyMode::Flip, seen).unwrap();
+        }
+    }
+    panic!("never normal again");
+}
+
+/// Home's promise is kept however the day is shared: new cards that come
+/// before due work in the offer hold it back in the estimate too.
+#[test]
+fn catching_up_keeps_its_promise() {
+    // Older new cards take what current leaves, so current's due work gets
+    // only its share.
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    d.new_cards(older, 400, 60);
+    d.due_cards(current, 300, 10);
+    d.minutes(10);
+    let (promised, normal) = promise_and_normal(&mut d);
+    assert!(normal <= i64::from(promised), "older new: promised {promised}, normal on day {normal}");
+
+    // A near deck's new cards come before other current due work.
+    let mut d = Day::new();
+    let course = d.deck("Course");
+    let current = d.deck("Current");
+    d.new_cards(course, 400, 60);
+    d.due_cards(current, 120, 10);
+    d.clock.set(NOW);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(4)])]).unwrap();
+    d.minutes(10);
+    let (promised, normal) = promise_and_normal(&mut d);
+    assert!(normal <= i64::from(promised), "near deck: promised {promised}, normal on day {normal}");
+
+    // Must-learn new cards come before nice-to-learn due ones.
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    d.new_cards(older, 300, 60);
+    let nice = d.due_cards(older, 120, 30);
+    d.mark_nice(&nice);
+    d.minutes(10);
+    let (promised, normal) = promise_and_normal(&mut d);
+    assert!(normal <= i64::from(promised), "nice due: promised {promised}, normal on day {normal}");
+}

@@ -9,6 +9,7 @@
 //! hold, and counts for the rest.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
@@ -241,19 +242,19 @@ fn limited(
     let due_offered = places.iter().filter(|c| !c.at.new).count();
     let due_all = count(conn, "prompts_to_study", "p.due <= ?1", due_by)?;
     let catching_up_days = if due_all > due_offered as u64 {
-        let older_due = reads.older_count(&courses.coming, false)?;
-        let current_new = count(conn, "prompts_for_today", "p.due IS NULL", due_by)?
-            - reads.older_count(&courses.coming, true)?;
-        let offered = |older: bool, new: bool| {
-            places.iter().filter(|c| (c.at.group & OLDER != 0) == older && c.at.new == new).count() as u64
-        };
-        let seen = u64::from(times.seen_ms);
-        let left = Backlog {
-            current_due: (due_all - older_due).saturating_sub(offered(false, false)) * seen,
-            current_new: current_new.saturating_sub(offered(false, true)) * u64::from(times.new_ms),
-            older_due: older_due.saturating_sub(offered(true, false)) * seen,
-        };
-        Some(catching_up(left, u64::from(share), |n| {
+        let mut left = waiting(conn, cut, due_by, &courses.coming, &near)?;
+        for c in &places {
+            if let Some(n) = left.get_mut(&(c.at.group, c.at.new)) {
+                *n = n.saturating_sub(1);
+            }
+        }
+        let (mut current_work, mut older_work): (Vec<Work>, Vec<Work>) = (Vec::new(), Vec::new());
+        for ((group, new), n) in left {
+            let ms = n * u64::from(if new { times.new_ms } else { times.seen_ms });
+            let side = if group & OLDER == 0 { &mut current_work } else { &mut older_work };
+            side.push(Work { ms, due: !new });
+        }
+        Some(catching_up(&mut current_work, &mut older_work, u64::from(share), |n| {
             day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0)
         }))
     } else {
@@ -323,36 +324,97 @@ fn fill(
     taken
 }
 
-/// The work today's offer leaves, in ms of answers.
-struct Backlog {
-    current_due: u64,
-    current_new: u64,
-    older_due: u64,
+/// One group's prompts of one kind (due or new) that today's offer
+/// leaves: the time they take, in ms of answers.
+struct Work {
+    ms: u64,
+    due: bool,
+}
+
+/// Takes up to `room` ms from `list`, in order; the ms taken.
+fn take_in_order(list: &mut [Work], room: u64) -> u64 {
+    let mut used = 0;
+    for work in list.iter_mut() {
+        if used == room {
+            break;
+        }
+        let t = work.ms.min(room - used);
+        work.ms -= t;
+        used += t;
+    }
+    used
 }
 
 /// Days until the due work today leaves is done, today counting as the
-/// first, each later day shared as [`fill`] shares one: current takes its
-/// share (its due work, then its new cards), older the rest, and what one
-/// side leaves goes to the other.
-fn catching_up(mut left: Backlog, share: u64, budget: impl Fn(u32) -> u64) -> u32 {
-    fn take(want: &mut u64, room: u64) -> u64 {
-        let t = (*want).min(room);
-        *want -= t;
-        t
-    }
+/// first. Each later day is shared as [`fill`] shares one, over what waits
+/// in the day's order: current up to its share, older up to the day's
+/// time, then current again; so new cards that come before due ones hold
+/// them back here too.
+fn catching_up(current: &mut [Work], older: &mut [Work], share: u64, budget: impl Fn(u32) -> u64) -> u32 {
     let mut days = 1;
-    while (left.current_due > 0 || left.older_due > 0) && days < MOST_DAYS {
+    while current.iter().chain(older.iter()).any(|w| w.due && w.ms > 0) && days < MOST_DAYS {
         let day = budget(days);
-        let current_room = day * share.min(100) / 100;
-        let mut current = take(&mut left.current_due, current_room);
-        current += take(&mut left.current_new, current_room - current);
-        let older = take(&mut left.older_due, day - current);
-        let unused = day - current - older;
-        let again = take(&mut left.current_due, unused);
-        take(&mut left.current_new, unused - again);
+        let mut used = take_in_order(current, day * share.min(100) / 100);
+        used += take_in_order(older, day - used);
+        take_in_order(current, day - used);
         days += 1;
     }
     days
+}
+
+/// How many prompts today's view could ask, due or new, by their group in
+/// the day's order and kind: one range of the covering index for each of
+/// nice or not and due or new, each side counted as it goes.
+fn waiting(
+    conn: &Connection,
+    cut: i64,
+    due_by: i64,
+    coming: &HashSet<Uuid>,
+    near: &[Uuid],
+) -> Result<BTreeMap<(u8, bool), u64>> {
+    let mut args = vec![Value::Integer(0), Value::Integer(cut)];
+    let coming = list(coming.iter().copied(), &mut args)
+        .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
+    let mut sums = format!("COUNT(*), SUM(p.added < ?2{coming})");
+    for &deck in near {
+        args.push(Value::Blob(deck.as_bytes().to_vec()));
+        let _ = write!(sums, ", SUM(p.deck = ?{})", args.len());
+    }
+    let mut counts = BTreeMap::new();
+    for nice in [false, true] {
+        args[0] = Value::Integer(i64::from(nice));
+        let bit = if nice { NICE } else { 0 };
+        for new in [false, true] {
+            let mut args = args.clone();
+            let due = if new {
+                "p.due IS NULL".to_owned()
+            } else {
+                args.push(Value::Integer(due_by));
+                format!("p.due <= ?{}", args.len())
+            };
+            let sql = format!(
+                "SELECT {sums} FROM prompts p INDEXED BY prompts_for_today
+                 WHERE p.active = 1 AND p.studyable = 1 AND p.nice = ?1 AND {due}"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let mut rows = stmt.query(params_from_iter(args))?;
+            let Some(r) = rows.next()? else { continue };
+            let all: i64 = r.get(0)?;
+            let older: i64 = r.get::<_, Option<i64>>(1)?.unwrap_or(0);
+            let mut current = all - older;
+            let mut add = |group: u8, n: i64| {
+                *counts.entry((group, new)).or_insert(0) += u64::try_from(n).unwrap_or(0);
+            };
+            for rank in 0..near.len() {
+                let n = r.get::<_, Option<i64>>(2 + rank)?.unwrap_or(0);
+                current -= n;
+                add(u8::try_from(rank).unwrap_or(NOT_NEAR) | bit, n);
+            }
+            add(NOT_NEAR | bit, current);
+            add(OLDER | bit, older);
+        }
+    }
+    Ok(counts)
 }
 
 /// The time a day gives: none on a holiday, half on an easy day (rounded
@@ -673,25 +735,6 @@ impl Reads<'_> {
         };
         let group = group | if nice { NICE } else { 0 };
         self.both("prompts_for_today", &format!("p.nice = ?1 AND {filter}"), &args, group)
-    }
-
-    /// How many of the older side's prompts are due, or new.
-    fn older_count(&self, coming: &HashSet<Uuid>, new: bool) -> Result<u64> {
-        let mut args = vec![Value::Integer(self.cut)];
-        let coming = list(coming.iter().copied(), &mut args)
-            .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
-        let due = if new {
-            "p.due IS NULL".to_owned()
-        } else {
-            args.push(Value::Integer(self.due_by));
-            format!("p.due <= ?{}", args.len())
-        };
-        let sql = format!(
-            "SELECT COUNT(*) FROM prompts p INDEXED BY prompts_for_today
-             WHERE p.active = 1 AND p.studyable = 1 AND p.added < ?1{coming} AND {due}"
-        );
-        let n: i64 = self.conn.prepare_cached(&sql)?.query_row(params_from_iter(args), |r| r.get(0))?;
-        Ok(u64::try_from(n).unwrap_or(0))
     }
 
     /// A near deck's prompts, must-learn and nice-to-learn, due then new.

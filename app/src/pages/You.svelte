@@ -124,7 +124,7 @@
       <summary>More</summary>
       {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with an assessment coming. Older cards get the rest.")}
       {@render numbers("current", "Cards count as current for", "currentDays", CURRENT_DAYS, "Days after a card is added.")}
-      {@render numbers("near", "Assessment window", "nearDays", NEAR_DAYS, "Days before an assessment that its deck gets three quarters of the day.")}
+      {@render numbers("near", "Assessment window", "nearDays", NEAR_DAYS, "Days before an assessment when current topics get three quarters of the day, while its deck has new cards to learn.")}
     </details>
     {#if time.problem}<p class="note" role="alert">{time.problem}</p>{/if}
   {/if}
