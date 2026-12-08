@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A prompt's plain answer, and whether a typed answer matches it.
+
+use kata_core::answer::{ANSWER_CHARS, Accents, Answer, answer_of, typed_matches};
+use kata_core::ids::PromptKey;
+use kata_core::model::CardKind;
+use proptest::prelude::*;
+
+fn text(t: &str) -> Answer {
+    Answer { text: t.into(), code: false }
+}
+
+fn code(t: &str) -> Answer {
+    Answer { text: t.into(), code: true }
+}
+
+fn cloze(n: u16) -> PromptKey {
+    PromptKey::cloze(n).unwrap()
+}
+
+#[test]
+fn the_answer_is_the_other_side() {
+    assert_eq!(
+        answer_of(CardKind::Basic, PromptKey::Front, "Capital of France?", "Paris"),
+        Some(text("Paris"))
+    );
+    assert_eq!(answer_of(CardKind::Typed, PromptKey::Front, "Q", "A"), Some(text("A")));
+    assert_eq!(answer_of(CardKind::MultipleChoice, PromptKey::Front, "Q", "A"), Some(text("A")));
+    assert_eq!(answer_of(CardKind::Reversed, PromptKey::Front, "chat", "cat"), Some(text("cat")));
+    assert_eq!(answer_of(CardKind::Reversed, PromptKey::Back, "chat", "cat"), Some(text("chat")));
+    // A prompt the card doesn't ask has no answer.
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Back, "Q", "A"), None);
+    assert_eq!(answer_of(CardKind::Basic, cloze(1), "Q", "A"), None);
+}
+
+#[test]
+fn a_cloze_in_code_or_maths_keeps_its_double_colons() {
+    // Shown whole on the card, so typed whole too.
+    assert_eq!(
+        answer_of(CardKind::Cloze, cloze(1), "`{{c1::std::io::Read}}`", ""),
+        Some(text("std::io::Read"))
+    );
+    assert_eq!(answer_of(CardKind::Cloze, cloze(1), "$${{c1::a::b}}$$", ""), Some(text("a::b")));
+}
+
+#[test]
+fn a_cloze_answer_is_its_hidden_text() {
+    let front = "The capital of France is {{c2::Paris::city}}.";
+    assert_eq!(answer_of(CardKind::Cloze, cloze(2), front, ""), Some(text("Paris")));
+    assert_eq!(answer_of(CardKind::Cloze, cloze(1), front, ""), None);
+    // The same number twice: both, in order.
+    assert_eq!(
+        answer_of(CardKind::Cloze, cloze(1), "{{c1::red}} and {{c1::blue}}", ""),
+        Some(text("red \u{2026} blue"))
+    );
+    assert_eq!(answer_of(CardKind::Cloze, PromptKey::Front, front, ""), None);
+}
+
+#[test]
+fn long_or_many_lined_answers_have_none() {
+    let sixty = "a".repeat(ANSWER_CHARS);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", &sixty), Some(text(&sixty)));
+    let long = "a".repeat(ANSWER_CHARS + 1);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", &long), None);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "one\ntwo"), None);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "![a heart](heart.png)"), None);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "   "), None);
+    // Nothing left to type once a full stop is let off.
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "."), None);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", " **.** "), None);
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "`.`"), Some(code(".")));
+    // Markup doesn't count towards the length.
+    let linked = format!("[{sixty}](https://example.com/a/long/address)");
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", &linked), Some(text(&sixty)));
+}
+
+#[test]
+fn markdown_is_removed() {
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "**bold**"), Some(text("bold")));
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "[a](url)"), Some(text("a")));
+    assert_eq!(answer_of(CardKind::Basic, PromptKey::Front, "Q", "`Vec<T>`"), Some(code("Vec<T>")));
+    assert_eq!(answer_of(CardKind::Cloze, cloze(1), "Use {{c1::`Vec<T>`}}", ""), Some(code("Vec<T>")));
+}
+
+#[test]
+fn capitals_spaces_and_a_full_stop_do_not_matter() {
+    let paris = text("Paris");
+    for given in ["Paris", "paris", "PARIS", "  paris ", "Paris.", "paris. "] {
+        assert!(typed_matches(&paris, given, Accents::Count), "{given:?}");
+    }
+    assert!(typed_matches(&text("New York"), "new   york", Accents::Count));
+    assert!(!typed_matches(&paris, "Pari", Accents::Count));
+    assert!(!typed_matches(&paris, "Paris..", Accents::Count));
+}
+
+#[test]
+fn curly_and_straight_quotes_match() {
+    assert!(typed_matches(&text("it's"), "it\u{2019}s", Accents::Count));
+    assert!(typed_matches(&text("it\u{2019}s"), "it's", Accents::Count));
+    assert!(typed_matches(&text("\"quoted\""), "\u{201C}quoted\u{201D}", Accents::Count));
+}
+
+#[test]
+fn accents_matter() {
+    assert!(!typed_matches(&text("caf\u{E9}"), "cafe", Accents::Count));
+    assert!(typed_matches(&text("caf\u{E9}"), "CAF\u{C9}", Accents::Count));
+    // Composed or not, the same letter.
+    assert!(typed_matches(&text("caf\u{E9}"), "cafe\u{301}", Accents::Count));
+}
+
+#[test]
+fn accents_can_be_ignored() {
+    assert!(typed_matches(&text("caf\u{E9}"), "cafe", Accents::Ignore));
+    assert!(typed_matches(&text("cafe"), "caf\u{E9}", Accents::Ignore));
+    // Kana voicing is part of the letter, as search keeps it.
+    assert!(!typed_matches(&text("\u{304C}"), "\u{304B}", Accents::Ignore));
+}
+
+#[test]
+fn code_ignores_the_accents_switch() {
+    assert!(!typed_matches(&code("caf\u{E9}"), "cafe", Accents::Ignore));
+}
+
+#[test]
+fn code_must_match_exactly() {
+    let vec = code("Vec<T>");
+    assert!(typed_matches(&vec, "Vec<T>", Accents::Count));
+    assert!(typed_matches(&vec, "  Vec<T> ", Accents::Count));
+    assert!(typed_matches(&vec, "`Vec<T>`", Accents::Count));
+    assert!(!typed_matches(&vec, "vec<t>", Accents::Count));
+    assert!(!typed_matches(&vec, "Vec<T>.", Accents::Count));
+    assert!(!typed_matches(&vec, "Vec< T>", Accents::Count));
+}
+
+#[test]
+fn an_empty_answer_never_matches() {
+    for accents in [Accents::Count, Accents::Ignore] {
+        assert!(!typed_matches(&text("Paris"), "", accents));
+        assert!(!typed_matches(&text("Paris"), "   ", accents));
+        assert!(!typed_matches(&text("."), ".", accents));
+        assert!(!typed_matches(&text(""), "", accents));
+        assert!(!typed_matches(&code(""), "", accents));
+    }
+}
+
+#[test]
+fn emoji_and_other_scripts_match_themselves() {
+    assert!(typed_matches(&text("\u{1F642}"), "\u{1F642}", Accents::Count));
+    assert!(typed_matches(&text("\u{65E5}\u{672C}"), "\u{65E5}\u{672C}", Accents::Ignore));
+    assert!(typed_matches(
+        &text("\u{3A3}\u{3BF}\u{3C6}\u{3AF}\u{3B1}"),
+        "\u{3C3}\u{3BF}\u{3C6}\u{3AF}\u{3B1}",
+        Accents::Count
+    ));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+    #[test]
+    fn every_answer_matches_itself(back in "\\PC{0,80}", accents in prop_oneof![Just(Accents::Count), Just(Accents::Ignore)]) {
+        if let Some(answer) = answer_of(CardKind::Basic, PromptKey::Front, "Q", &back) {
+            prop_assert!(answer.text.chars().count() <= ANSWER_CHARS);
+            prop_assert!(!answer.text.contains('\n'));
+            prop_assert!(typed_matches(&answer, &answer.text, accents), "{:?}", answer);
+        }
+    }
+}

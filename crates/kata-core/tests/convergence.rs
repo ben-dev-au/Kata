@@ -28,6 +28,10 @@ const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy]
 #[derive(Clone, Debug)]
 enum Local {
     CreateDeck,
+    /// Undoes a review this device holds, made here or elsewhere.
+    Retract {
+        review: usize,
+    },
     AddCard {
         deck: usize,
         kind: usize,
@@ -124,6 +128,7 @@ fn local() -> impl Strategy<Value = Local> {
         1 => i().prop_map(|card| Local::DeleteCard { card }),
         1 => i().prop_map(|deck| Local::DeleteDeck { deck }),
         4 => (i(), 0..GRADES.len()).prop_map(|(prompt, grade)| Local::Review { prompt, grade }),
+        2 => i().prop_map(|review| Local::Retract { review }),
         1 => Just(Local::CreateCollection),
         1 => (i(), prop::option::of(i())).prop_map(|(deck, collection)| Local::MoveDeck { deck, collection }),
         1 => (i(), 0..3usize).prop_map(|(deck, name)| Local::RenameDeck { deck, name }),
@@ -247,6 +252,17 @@ impl Device {
                     self.lib.review(prompts[i], GRADES[grade], StudyMode::Flip, 1_000).unwrap();
                 }
             }
+            Local::Retract { review } => {
+                let reviews: Vec<_> = self
+                    .all_events()
+                    .into_iter()
+                    .filter(|e| matches!(e.op, Op::Review(_)))
+                    .map(|e| e.id)
+                    .collect();
+                if let Some(i) = pick(review, reviews.len()) {
+                    self.lib.retract(reviews[i]).unwrap();
+                }
+            }
             Local::CreateCollection => {
                 self.lib.create_collection("collection").unwrap();
             }
@@ -283,10 +299,16 @@ impl Device {
     }
 }
 
-/// The entity an event changes, as raw bytes. A review changes its card.
+/// The entity an event changes, as raw bytes. A review changes its card; a
+/// retraction changes no entity, so it stands alone, keyed by its review.
 #[allow(clippy::match_same_arms, reason = "the arms bind ids of different types")]
 fn target(op: &Op) -> Vec<u8> {
     let id = match op {
+        Op::Retract { review } => {
+            let mut key = review.device.as_uuid().as_bytes().to_vec();
+            key.extend(review.seq.to_be_bytes());
+            return key;
+        }
         Op::SetCollection { id, .. } => id.as_uuid(),
         Op::SetDeck { id, .. } => id.as_uuid(),
         Op::SetCard { id, .. } => id.as_uuid(),

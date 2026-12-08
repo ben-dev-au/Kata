@@ -4,6 +4,7 @@
   import type { Snippet } from "svelte";
   import type { DeckSummary } from "../core/api";
   import { useApp } from "../nav/context";
+  import { PER_MINUTE, readyAll } from "./ready";
 
   interface Props {
     decks: readonly DeckSummary[];
@@ -11,17 +12,17 @@
     children?: Snippet;
   }
 
-  // About three reviews a minute.
-  const PER_MINUTE = 3;
 
   const { decks, children }: Props = $props();
   const { review } = useApp();
   const n = (count: number) => count.toLocaleString("en-AU");
-  // Cards, as Browse's due filter counts them; the time is for every prompt
-  // they ask, since a reversed card is asked both ways.
-  const due = $derived(decks.reduce((sum, d) => sum + d.dueCards, 0));
-  const prompts = $derived(decks.reduce((sum, d) => sum + d.due, 0));
-  const from = $derived(decks.filter((d) => d.dueCards > 0).length);
+  // Cards due (as Browse's due filter counts them) and the new cards
+  // Review due takes today; the time is for every prompt they ask, since a
+  // reversed card is asked both ways.
+  const ready = $derived(readyAll(decks));
+  const due = $derived(ready.cards);
+  const prompts = $derived(ready.prompts);
+  const from = $derived(ready.from);
   const mastered = $derived(decks.reduce((sum, d) => sum + d.mastered, 0));
   const minutes = $derived(Math.max(1, Math.round(prompts / PER_MINUTE)));
 </script>

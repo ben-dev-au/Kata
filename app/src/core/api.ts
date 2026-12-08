@@ -26,6 +26,14 @@ export interface DeckSummary {
   unreviewed: number;
   /** Reviews since the day began. */
   reviewedToday: number;
+  /** New cards Review due on this deck begins today: its oldest cards with a prompt never reviewed (none begun today), as many as the day's slots left, less any due (they count as due). */
+  newCards: number;
+  /** Cards begun today with a prompt still new and none due: Review due asks their new prompts without a slot. */
+  startedCards: number;
+  /** As `newCards`, when every deck is reviewed: the slots go to the library's oldest cards, so this is the deck's share. */
+  newTaken: number;
+  /** New cards Review due may still begin today, across the library (the same for every deck). */
+  newLeft: number;
 }
 
 /** Where a card stands. Due wins: a mastered card that is due is due. */
@@ -68,6 +76,87 @@ export interface CardView {
   state: CardState;
 }
 
+/** How a session asks: Flip schedules; the practice modes ask by typing, picking or pairing; Cram asks everything. */
+export type StudyMode = "flip" | "typed" | "multiple_choice" | "match" | "cram";
+
+/** How well an answer went. */
+export type Grade = "again" | "hard" | "good" | "easy";
+
+/** Where to study: every deck, or one. */
+export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
+
+/** What a study session asks. */
+export interface StudyQuery {
+  scope: Scope;
+  mode: StudyMode;
+  /** The start of the user's day (ms), within 36 hours of now: new cards are counted from it. */
+  dayStart: number;
+  /** The most cards the session asks, or `null` for every one the mode asks. */
+  cards: number | null;
+}
+
+/** One prompt: a card and what of it is asked (`front`, `back`, or a cloze, `c1`...). */
+export interface PromptRef {
+  card: string;
+  key: string;
+}
+
+/** What the review screen needs to ask one prompt; the `Html` fields are safe HTML. */
+export interface PromptView {
+  prompt: PromptRef;
+  deck: string;
+  kind: CardKind;
+  front: string;
+  back: string;
+  extra: string;
+  choices: string[];
+  frontHtml: string;
+  backHtml: string;
+  extraHtml: string;
+  choicesHtml: string[];
+}
+
+export interface StudyPrompt {
+  view: PromptView;
+  state: CardState;
+  /** The answer as plain text, when it is short enough to type or pick. Show as text, never as HTML. */
+  answer: string | null;
+  /** Multiple choice only: the right answer and three wrong ones, in an order fixed by the prompt. */
+  options: string[];
+}
+
+export interface StudyPage {
+  prompts: StudyPrompt[];
+  /** Pass back for the next page; `null` on the last. */
+  next: string | null;
+  /**
+   * How many prompts this page and the ones after it ask, as things stand
+   * when it's read. Every page of Flip and Cram, and of a session with a card
+   * limit, is counted; other practice sessions count the first page only (`null` after).
+   */
+  total: number | null;
+}
+
+/** An answer just recorded. */
+export interface Reviewed {
+  /** Pass to `retract` to undo it. */
+  review: string;
+  /** When the prompt is next due (ms). */
+  dueMs: number | null;
+}
+
+/** Whether accents count when a typed answer is checked. */
+export type Accents = "count" | "ignore";
+
+export interface TypedVerdict {
+  right: boolean;
+  /** The answer the prompt asks for. Show as text, never as HTML. */
+  expected: string;
+}
+
+/** The longest typed answer the core checks, in characters. */
+export const MAX_TYPED = 1_000;
+
 /** The most rows a page may hold. */
 export const MAX_PAGE = 500;
 
@@ -94,6 +183,8 @@ export type CoreErrorDetail =
   | { kind: "badId"; id: string }
   | { kind: "badName"; reason: NameProblem }
   | { kind: "badInput"; message: string }
+  /** The card or review is gone since it was shown (study commands only). */
+  | { kind: "gone" }
   | { kind: "failed"; message: string };
 
 export class CoreError extends Error {
@@ -127,6 +218,19 @@ export interface CoreApi {
   renameDeck(id: string, name: string): Promise<void>;
   /** Put the deck in `collection`, or in none. */
   moveDeck(id: string, collection: string | null): Promise<void>;
+  /**
+   * A page of the prompts a study session asks, after `after` (a page's `next`), `limit` at most (1 to 500).
+   * The session is fixed when its first page is read: a card answered since never comes round again.
+   */
+  study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
+  /** Record an answer. A card deleted, or a prompt no longer asked, since it was shown is `gone`. */
+  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed>;
+  /** Undo an answer on every device; undoing one already undone does nothing. An unknown review is `gone`. */
+  retract(review: string): Promise<void>;
+  /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
+  checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
+  /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */
+  nextDue(scope: Scope): Promise<number | null>;
   /** Tell the core the first screen has painted, for launch timing. Only the first call counts. */
   launched(): Promise<void>;
 }

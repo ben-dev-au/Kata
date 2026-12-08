@@ -1,0 +1,13 @@
+{
+  "about": "A card missed is due again within the hour, counted once, and its slot stays taken.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 3 } },
+    { "answer": { "card": 0, "key": "front", "grade": "again" } },
+    { "answer": { "card": 1, "key": "front", "grade": "good" } },
+    { "wait": 3600000 },
+    { "decks": { "Words": { "total": 3, "due": 1, "dueCards": 1, "newCards": 1, "startedCards": 0, "newLeft": 18 } } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 2 } },
+    { "study": { "deck": "Words", "mode": "cram", "cards": null, "asks": 3 } }
+  ]
+}

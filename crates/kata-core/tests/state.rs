@@ -7,7 +7,7 @@ mod common;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use common::UNDO_V4;
+use common::{UNDO_V4, UNDO_V5};
 use kata_core::clock::{ManualClock, WallClock};
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
@@ -43,7 +43,7 @@ fn stability(lib: &Library, p: PromptRef) -> f64 {
 fn strengthen(lib: &mut Library, clock: &ManualClock, p: PromptRef, days: f64) {
     let now = clock.now_ms();
     for _ in 0..30 {
-        let schedule = lib.review(p, Grade::Easy, StudyMode::Flip, 2_000).unwrap();
+        let schedule = lib.review(p, Grade::Easy, StudyMode::Flip, 2_000).unwrap().schedule;
         if f64::from(schedule.memory.unwrap().stability) >= days {
             clock.set(now);
             return;
@@ -107,7 +107,7 @@ fn a_prompt_no_longer_asked_does_not_make_a_card_due() {
     cloze.front = "{{c1::a}} {{c2::b}}".into();
     let id = lib.add_card(deck, cloze).unwrap();
     let two = PromptKey::Cloze(std::num::NonZeroU16::new(2).unwrap());
-    let schedule = lib.review(prompt(id, two), Grade::Good, StudyMode::Flip, 2_000).unwrap();
+    let schedule = lib.review(prompt(id, two), Grade::Good, StudyMode::Flip, 2_000).unwrap().schedule;
     // The second cloze goes; its prompt keeps its history but isn't asked.
     lib.edit_card(id, vec![CardField::Front("{{c1::a}} b".into())]).unwrap();
     clock.set(schedule.due_ms.unwrap());
@@ -188,7 +188,10 @@ fn a_version_three_file_gains_progress() {
     let clock = ManualClock::new(T0);
     let (deck, ids) = one_of_each(&mut open(&path, &clock), &clock);
     // What a Phase 4 build left: no progress on cards, schema version 3.
-    Connection::open(&path).unwrap().execute_batch(&format!("{UNDO_V4} PRAGMA user_version = 3;")).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"))
+        .unwrap();
     let lib = open(&path, &clock);
     let d = summary(&lib, deck);
     assert_eq!((d.total, d.unreviewed, d.learning, d.mastered), (4, 1, 1, 1));
@@ -299,4 +302,25 @@ proptest! {
             prop_assert_eq!(stored, fresh);
         }
     }
+}
+
+#[test]
+fn new_cards_left_follow_the_daily_limit() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, (0..25).map(|_| card(CardKind::Basic)).collect()).unwrap();
+    let other = lib.create_deck("E", None).unwrap();
+    let both = lib.add_cards(other, vec![card(CardKind::Reversed)]).unwrap();
+    // New cards are counted up to the slots left today: Review due begins no more.
+    let d = summary(&lib, deck);
+    assert_eq!((d.new_cards, d.new_left), (20, 20));
+    lib.review(prompt(ids[0], PromptKey::Front), Grade::Good, StudyMode::Flip, 2_000).unwrap();
+    let d = summary(&lib, deck);
+    assert_eq!((d.new_cards, d.new_left), (19, 19));
+    // The limit is the library's: every deck sees the same cards left.
+    assert_eq!((summary(&lib, other).new_cards, summary(&lib, other).new_left), (1, 19));
+    // A card begun on one side still has a new side to ask, without a second slot.
+    lib.review(prompt(both[0], PromptKey::Front), Grade::Good, StudyMode::Flip, 3_000).unwrap();
+    let e = summary(&lib, other);
+    assert_eq!((e.new_cards, e.started_cards, e.new_left), (0, 1, 18));
 }

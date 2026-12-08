@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// What every screen reaches: the page stack and the library.
+// What every screen reaches: the page stack, the library, and the settings.
 import { getContext, setContext } from "svelte";
 import type { Motion } from "../motion/motion.svelte";
+import type { StudySettings } from "../review/settings.svelte";
 import type { BrowseFilter } from "./browse-filter.svelte";
 import type { Library } from "./library.svelte";
 import type { ReviewLayer } from "./review.svelte";
@@ -13,6 +14,7 @@ export interface AppContext {
   readonly motion: Motion;
   readonly review: ReviewLayer;
   readonly browse: BrowseFilter;
+  readonly study: StudySettings;
 }
 
 const KEY = Symbol("kata");

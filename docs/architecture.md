@@ -22,6 +22,7 @@ Inside `store/`:
 | `queries.rs` | Read models: decks with counts, the next prompt, card pages, one card. |
 | `state.rs` | Where each card stands: new, learning, mastered or due (see "Card state"). |
 | `search.rs` | `browse` and `browse_at`: every card's text searched, filtered by state and deck, a page at a time (see "Search"). |
+| `study.rs` | `study` and `next_due`: what each study mode asks, a page at a time, with each prompt's plain answer and multiple-choice options (see "Study"). |
 | `render.rs` | The rendered cache: each card's HTML, filled after commit or in idle batches, and read with an on-the-fly fallback. |
 | `schema.rs` | Tables and the schema version. |
 | `sync_counts.rs` | Counts sync keeps between sessions. |
@@ -66,7 +67,7 @@ Because both paths share one apply step, there is one set of merge rules to get 
 
 ## The log is the truth
 
-The tables (collections, decks, cards, prompts, reviews, field clocks) are a **projection**: a view worked out from the event log.
+The tables (collections, decks, cards, prompts, reviews, the reviews undone, field clocks) are a **projection**: a view worked out from the event log.
 
 - `rebuild_projection` clears every table and re-applies the whole log. The result equals the tables built event by event; a property test checks that too.
 - So a bug in the projection can be fixed by rebuilding, and a rewind (planned) is a rebuild from part of the log.
@@ -101,6 +102,19 @@ A card is in one of four states, as lists show it:
 - **Paging:** a page ends with `next`, the position to read on from. Only the first page counts the matches (`total`); later pages skip the count, so scrolling stays quick.
 - **A page by row number:** `Library::browse_at(query, index, limit)` reads the page starting at row `index`, with the count. It skips the rows before by their keys only, so it costs about as much as counting them (within 21 ms on 35,000 cards). Lists use it for a jump, and after the library changes, when an old `next` may no longer start the page it did.
 - **Limits:** a page holds 1 to 500 rows, and search text is at most 200 characters. Anything else is `InvalidInput`; a bad position is `BadCursor`.
+
+## Study
+
+`Library::study(query, after, limit)` gives a session's prompts in order, a page at a time, in the shape of Browse's pages (`next` and `total`). In Flip and Cram, and in any session with a card limit, every page's `total` is what that page and the later ones ask, so a session's count of what is left follows deletions and suspensions made meanwhile. Uncapped practice counts only its first page. Each prompt comes with its card's state, its plain answer (`answer.rs`: Markdown removed, one line of 60 characters at most) and, for multiple choice, its options.
+
+- **What each mode asks:** Flip asks what is due, most overdue first, then new cards. The other modes ask what is due, then what was reviewed longest ago, then new cards. Typed answer, multiple choice and match ask only prompts with a short answer; multiple choice also needs three wrong options. Cram asks everything.
+- **New cards in Flip:** up to 20 a day across the library (decision 47), counted from the reviews themselves. A card is begun today when any of its prompts has its first review not undone, on any device, after the day began; so a card learned on an earlier day takes a slot when its other side is first answered. A card begun today asks its other new sides without another slot, and a due card with a new side asks both and takes one slot. The day's begun cards are worked out once per query (a materialised part of the SQL).
+- **One session, one moment:** the cursor carries the time the session began, and every part is fixed by it (due by then; reviewed before then; never reviewed). A card answered during the session moves out of all three, so later pages never ask it again.
+- **Cards per session:** `cards` stops a session at that many prompts (decision 49), one for each card in the pile.
+- **Options:** a multiple-choice card's own options come first, then other answers from its deck, read from a point fixed by a hash of the prompt, so every device shows the same options in the same order. Two options that would read as the same answer are never both shown. A prompt with fewer than three wrong options is skipped. One read that looks up options for many prompts (counting a whole session) reads each deck's answers once instead; a test holds the two ways to the same options.
+- **The deck list says what Review due asks:** `dueCards`; `startedCards` (begun today, a side still new); `newCards` (the new cards it would begin, its share of the slots left); `newTaken` (the same share when Review all hands the slots out oldest card first); `newLeft` (slots left in the library). A deck rests when `dueCards`, `startedCards` and `newCards` are all zero.
+- **Shared scenarios:** `contract/*.json` tell short stories (add, answer, wait, undo...) and say what the deck list and study pages must show along the way. `crates/kata-core/tests/contract.rs` runs them against the core, and `app/src/core/contract-scenarios.test.ts` against the app's made-up library, so the two count alike.
+- **Speed (the bench, 35,000 cards):** a session's first page with 5,000 due in about 1.3 ms; a page 2,000 in, about 1.2 ms (it counts what is left); a practice page, 0.1 to 0.6 ms; `next_due`, 0.01 ms. Multiple choice with every card of the library (46,000 prompts counted) starts in about 150 ms.
 
 ## Performance
 
@@ -171,11 +185,35 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `card` | One card's HTML, state and deck, or nothing if it is gone. |
 | `create_deck`, `create_collection` | Make one, with a checked name. |
 | `rename_deck`, `move_deck` | Change a deck's name or collection. |
+| `study` | A page of what a study session asks, in a mode, in every deck or one (see "Study"). |
+| `review` | Record an answer; gives the review's id (to undo it by) and when the prompt is next due. |
+| `retract` | Undo an answer on every device. |
+| `check_typed` | Check a typed answer (at most 1,000 characters) against the prompt's own, with accents counting or not. |
+| `next_due` | When something is next due, in every deck or one. |
 | `launched` | The webview's first paint (see "Launch timing"). |
 
-Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search or day) or `failed` (anything else, such as a deck that no longer exists).
+Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search, day or answer), `gone` (from `review`, `retract` and `check_typed` only: the card or review was deleted, or the card no longer asks that prompt, since it was shown) or `failed` (anything else, such as a deck that no longer exists).
 
-**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again; `home/` the date stamp, ready bar and deck stacks; `list/` long card lists, drawn only near the screen and fetched a page ahead, holding at most ten pages (a page whose start isn't known, after a jump or a change, is read by its row number); `names/` the dialog that names a deck or collection. The library is read again when the window comes back (or, on a phone, comes back into view) and when the day changes: at midnight, and within a minute if the clock or time zone moves. Each read asks for today as the clock says then, so counts and deleted decks stay current.
+A review id is written `device:seq` (the event's writer and number), read back only in that form.
+
+**Frontend (`app/src`):** the screens talk to one interface, `CoreApi` (`core/api.ts`). `TauriCore` calls the app's commands; `FakeCore` answers with made-up data, for tests, screenshots and running the screens in a plain browser. One contract test runs against both, so the screens can't tell them apart. The fake follows the core's study rules with simpler schedules (a fixed interval for each grade), and checks typed answers with a port of the core's rules kept for it alone; both run the cases in `core/typed-cases.json`. `nav/` holds the page stack, tabs and sidebar; `motion/` the slides; `styles/tokens.css` every colour, as `light-dark()` pairs; `card/` shows a card's stored HTML after sanitising it again; `home/` the date stamp, ready bar and deck stacks; `list/` long card lists, drawn only near the screen and fetched a page ahead, holding at most ten pages (a page whose start isn't known, after a jump or a change, is read by its row number); `names/` the dialog that names a deck or collection; `review/` a study session (below). `nav/Menu.svelte` is the one small menu every screen uses. The library is read again when the window comes back (or, on a phone, comes back into view) and when the day changes: at midnight, and within a minute if the clock or time zone moves. Each read asks for today as the clock says then, so counts and deleted decks stay current.
+
+**Review (`app/src/review`):**
+
+- **The layer** (`Review.svelte`) grows out of the button pressed and holds the session. Closing it reads the library again once the answers are written. Other decks with cards due peek in at the edges (`Peeks.svelte`).
+- **The session** (`session.svelte.ts`) reads a page ahead (the next page once five are left), with the day as it is then, so a day that turns mid-session moves the new-card count with it. A forgotten card is asked again after three others, or last.
+- **Writes** go behind the screen through one queue, in order. A failed write keeps its place and is tried again with the next answer or "Try again". An answer to a card gone since it was shown is dropped and not counted.
+- **Undo** puts the last answer back: never written if it was still waiting, otherwise retracted.
+- **Each mode's part:**
+  - `Pile.svelte`: the card on its pile. Flip and cram grade by `FlipActs.svelte` (the buttons), a key, or a drag (pure maths in `drag.ts`: the tint, the 70 px line, the tilt). Cram is flip over every card.
+  - `TypedActs.svelte`: the answer field; the core checks the answer.
+  - `ChoiceActs.svelte`: four options.
+  - `MatchBoard.svelte`: pairs of prompts and answers, six to a board on wide screens and four on phones. A board answers its cards in any order, so undo and skip are off there.
+- **Grading in practice:** only right first time is Good.
+- **A held key** answers one card: a repeated key never grades, shows, or presses a button.
+- **The done card** (`Done.svelte`): the cards answered, mastered counting up from where it began (read again once every answer is written), the time taken, and the next review from `next_due`. The practice modes say how many were right first time.
+- **A deck page** asks the core whether each practice mode has anything to ask (`suits.ts`) and, if not, says why in the mode's row instead of opening it.
+- **Study settings** (grading buttons, cards per session for each mode, the typed-answer switches) are kept on this device under one key, `kata.study`, read once at start. A value that can't be read falls back to its default.
 
 **Security model.** The webview is treated as untrusted, since cards come from other people:
 
@@ -183,7 +221,7 @@ Errors come back with a `kind`: `openFailed` (the library couldn't be opened, an
 - The CSP allows only the app's own scripts, styles, images and fonts: no inline or remote script, no `eval`, no frames, no forms. A test checks each directive.
 - Navigation is limited to the bundled frontend (and the dev server in dev builds), so a link in a card never loads a site in Kata's window.
 - Card HTML is sanitised by the core when rendered, and again in the webview before it is shown.
-- Commands take only ids from the webview, parsed by the core; a bad one is an error, never a panic.
+- Commands take only ids from the webview, parsed by the core; a bad one is an error, never a panic. A typed answer longer than 1,000 characters is refused before it is checked.
 
 ## Launch timing
 

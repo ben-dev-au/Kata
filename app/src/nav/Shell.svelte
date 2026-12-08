@@ -4,7 +4,8 @@
   import { onMount, tick, untrack } from "svelte";
   import { Motion, settleAll } from "../motion/motion.svelte";
   import { driftBeneath, returnFromBeneath, rise, slideIn, slideOut } from "../motion/page";
-  import ReviewStub from "../pages/ReviewStub.svelte";
+  import Review from "../review/Review.svelte";
+  import { StudySettings } from "../review/settings.svelte";
   import { BrowseFilter } from "./browse-filter.svelte";
   import { provideApp } from "./context";
   import type { Library } from "./library.svelte";
@@ -23,9 +24,10 @@
   const motion = new Motion();
   const review = new ReviewLayer();
   const browse = new BrowseFilter();
+  const study = new StudySettings();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library, motion, review, browse });
+  provideApp({ router, library, motion, review, browse, study });
 
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);
@@ -162,7 +164,7 @@
       >
         {#if isOpened(page)}
           {@const Opened = OPENED_PAGES[page]}
-          <Opened params={entry.params} />
+          <Opened params={entry.params} entryKey={entry.key} />
         {:else}
           {@const Place = PLACE_PAGES[page]}
           <Place />
@@ -173,7 +175,7 @@
   </main>
   {#if !wide}<Tabs />{/if}
 </div>
-{#if review.isOpen}<ReviewStub />{/if}
+{#if review.isOpen}<Review />{/if}
 
 <style>
   .rem {

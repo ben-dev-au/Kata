@@ -12,6 +12,7 @@ mod highlight;
 mod html;
 mod markdown;
 mod math;
+mod plain;
 mod probe;
 mod sanitise;
 mod segment;
@@ -21,7 +22,8 @@ mod segment;
 mod timing;
 
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
-pub use cloze::cloze_numbers;
+pub use cloze::{all_cloze_answers, cloze_answers, cloze_numbers};
+pub use plain::{Plain, plain_text};
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -104,6 +106,21 @@ fn is_bloated(html: usize, text: usize) -> bool {
 /// What a paragraph holding only cloze markers becomes.
 const EMPTY_PARAGRAPH: &str = "<p></p>\n";
 
+thread_local! {
+    static UNTIMED: Renderer = Renderer::new();
+}
+
+/// The HTML a field's marked text renders to, as a card shows it, but
+/// without highlighting (which only colours code where it stands) and
+/// judged by its work alone, so the same everywhere: for working out which
+/// cloze hints the card shows.
+pub(crate) fn marked_html(marked: &str) -> String {
+    UNTIMED.with(|renderer| {
+        let card = CardRenderer { renderer, highlighter: Highlighter::spent() };
+        card.field_html(marked, &Cell::new(Fallback::None), &Cell::new(false))
+    })
+}
+
 /// Renders the fields of one card. They share one allowance of highlighted
 /// code, so a card full of long code blocks still renders quickly. Fields
 /// render one at a time: a field thrown away gives its highlighting back,
@@ -121,23 +138,13 @@ pub struct CardRenderer<'r> {
 }
 
 impl CardRenderer<'_> {
-    /// Render one field to HTML. With `clozes` off, cloze syntax is plain
-    /// text.
-    #[must_use]
-    pub fn render(&mut self, markdown: &str, clozes: bool) -> String {
-        self.render_field(markdown, clozes).html
-    }
-
-    /// Render one field and report the clozes it couldn't hide, how long it
-    /// took and how it fell back.
-    #[must_use]
-    pub fn render_field(&mut self, markdown: &str, clozes: bool) -> Rendered {
+    /// One field's Markdown (its clozes already marked) as the card shows
+    /// it: raw HTML too slow to judge shown as text, a field too slow or too
+    /// big shown as plain text, sanitised.
+    fn field_html(&self, text: &str, fallback: &Cell<Fallback>, timed_out: &Cell<bool>) -> String {
         let Renderer { markdown: options, sanitiser, clock } = self.renderer;
         let clock = clock.as_deref();
-        let start = clock.map(RenderClock::now);
-        let fallback = Cell::new(Fallback::None);
-        let timed_out = Cell::new(false);
-        let rendered = |text: &str| {
+        let rendered = || {
             let allowance = self.highlighter.checkpoint();
             let written = markdown::to_html(text, options, Raw::Html, &self.highlighter);
             let mut html = written.html;
@@ -167,13 +174,29 @@ impl CardRenderer<'_> {
             if is_bloated(html.len(), text.len()) { Err(allowance) } else { Ok(html) }
         };
         // A field shown as plain text gives its highlighting back to the card.
-        let to_html = |text: &str| {
-            rendered(text).unwrap_or_else(|allowance| {
-                fallback.set(Fallback::PlainText);
-                self.highlighter.restore(allowance);
-                sanitise::plain(text)
-            })
-        };
+        rendered().unwrap_or_else(|allowance| {
+            fallback.set(Fallback::PlainText);
+            self.highlighter.restore(allowance);
+            sanitise::plain(text)
+        })
+    }
+
+    /// Render one field to HTML. With `clozes` off, cloze syntax is plain
+    /// text.
+    #[must_use]
+    pub fn render(&mut self, markdown: &str, clozes: bool) -> String {
+        self.render_field(markdown, clozes).html
+    }
+
+    /// Render one field and report the clozes it couldn't hide, how long it
+    /// took and how it fell back.
+    #[must_use]
+    pub fn render_field(&mut self, markdown: &str, clozes: bool) -> Rendered {
+        let clock = self.renderer.clock.as_deref();
+        let start = clock.map(RenderClock::now);
+        let fallback = Cell::new(Fallback::None);
+        let timed_out = Cell::new(false);
+        let to_html = |text: &str| self.field_html(text, &fallback, &timed_out);
         let (html, unhideable) = if clozes {
             // Clozes become sentinels before Markdown, survive it and the
             // sanitiser as plain characters, then become spans.

@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Review opens as a full page over everything, out of the button pressed.
 import { tick } from "svelte";
+import type { Scope, StudyMode } from "../core/api";
+
+/** Each mode as review's heading names it. */
+export const MODE_TITLES: Readonly<Record<StudyMode, string>> = {
+  flip: "Review",
+  typed: "Typed answer",
+  multiple_choice: "Multiple choice",
+  match: "Match",
+  cram: "Cram",
+};
 
 export class ReviewLayer {
   #from = $state.raw<HTMLElement | null>(null);
-  #mode = $state("Review");
-  #what = $state("");
+  #mode = $state<StudyMode>("flip");
+  #scope = $state.raw<Scope>({ kind: "all" });
 
   /** The button review grew out of, while it is open. */
   get from(): HTMLElement | null {
@@ -16,19 +26,23 @@ export class ReviewLayer {
     return this.#from !== null;
   }
 
-  /** The study mode, as its heading names it. */
-  get mode(): string {
+  get mode(): StudyMode {
     return this.#mode;
   }
 
-  /** What is studied: a deck's name, or every deck. */
-  get what(): string {
-    return this.#what;
+  /** The mode, as its heading names it. */
+  get title(): string {
+    return MODE_TITLES[this.#mode];
   }
 
-  open(from: HTMLElement, mode = "Review", what = "Every deck"): void {
+  /** What is studied: every deck, or one. */
+  get scope(): Scope {
+    return this.#scope;
+  }
+
+  open(from: HTMLElement, mode: StudyMode = "flip", scope: Scope = { kind: "all" }): void {
     this.#mode = mode;
-    this.#what = what;
+    this.#scope = scope;
     this.#from = from;
   }
 

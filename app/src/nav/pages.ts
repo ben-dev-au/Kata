@@ -16,7 +16,8 @@ export type Opened = Exclude<PageName, Place>;
 
 export const PLACE_PAGES: Record<Place, Component> = { home: Home, browse: Browse, stats: Stats, you: You };
 
-export const OPENED_PAGES: Record<Opened, Component<{ params: Params }>> = {
+/** Each opened page gets its params and the key of the router entry it was opened as. */
+export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: number }>> = {
   deck: Deck,
   collection: Collection,
   "deck-settings": DeckSettings,

@@ -1,22 +1,24 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
-  import type { BrowseRow } from "../core/api";
+  import { tick } from "svelte";
+  import type { BrowseRow, StudyMode } from "../core/api";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
+  import { today } from "../nav/day";
+  import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
+  import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
 
-  const { params }: { params: Params } = $props();
+  const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { library, router, review, motion, browse } = useApp();
 
-  // About three reviews a minute.
-  const PER_MINUTE = 3;
   const OTHER_MODES = [
     { key: "typed", label: "Typed answer", says: "Type it, then check." },
-    { key: "choice", label: "Multiple choice", says: "Pick from four." },
+    { key: "multiple_choice", label: "Multiple choice", says: "Pick from four." },
     { key: "match", label: "Match", says: "Pair questions and answers." },
     { key: "cram", label: "Cram", says: "Every card, due or not." },
   ] as const;
@@ -27,6 +29,58 @@
   const n = (count: number) => count.toLocaleString("en-AU");
   const source = listOf(library.core, { text: "", state: null, deck: id });
   let failed = $state(false);
+  /** Why a practice mode can't open on this deck, read again whenever the library changes; `null` until first known. */
+  let reasons = $state<Reasons | null>(null);
+  /** The check under way, which a mode pressed meanwhile waits for. */
+  let checking: Promise<Reasons> | null = null;
+
+  /** Checks started, and the newest whose answer is shown: an older answer never overwrites a newer one. */
+  let started = 0;
+  let answered = 0;
+
+  $effect(() => {
+    void library.changes;
+    const cards = deck?.total ?? 0;
+    started += 1;
+    const n = started;
+    if (cards === 0) {
+      answered = n;
+      reasons = {};
+      checking = null;
+      return;
+    }
+    // Any answer newer than the one shown lands, so a burst of changes faster
+    // than a check still settles each mode. The promise settles once its
+    // answer is written, so a mode waiting on it reads that answer.
+    const check: Promise<Reasons> = whyNot(library.core, id, today().getTime()).then(
+      (found) => {
+        if (n > answered) {
+          answered = n;
+          reasons = found;
+        }
+        return found;
+      },
+      () => {
+        // Unknown: let the modes be tried; a mode with nothing to ask says so.
+        if (n > answered) {
+          answered = n;
+          reasons = {};
+        }
+        return {};
+      },
+    );
+    checking = check;
+    void check.finally(() => {
+      if (checking === check) {
+        checking = null;
+      }
+    });
+  });
+
+  /** Why `mode` can't open, as far as is known now. */
+  function why(mode: StudyMode): string | undefined {
+    return deck && allSuspended(deck) ? ALL_SUSPENDED : reasons?.[mode];
+  }
 
   /** Read the library again, which reads the cards on screen again too. */
   function retry(): void {
@@ -36,6 +90,13 @@
   const resting = $derived.by(() => {
     if (!deck || deck.total === 0) {
       return "Add cards to start.";
+    }
+    if (allSuspended(deck)) {
+      return ALL_SUSPENDED;
+    }
+    // New prompts the day's slots left out: tomorrow brings more.
+    if (deck.new > 0) {
+      return "Nothing due. More new cards tomorrow.";
     }
     return "Nothing due. Your deck is resting.";
   });
@@ -49,10 +110,35 @@
     }
   }
 
-  function study(mode: string, from: HTMLElement) {
+  function study(mode: StudyMode, from: HTMLElement) {
     if (deck) {
-      review.open(from, mode, deck.name);
+      review.open(from, mode, { kind: "deck", deck: deck.id });
     }
+  }
+
+
+  /** Open a practice mode, once the newest check under way says it has something to ask. */
+  async function practise(mode: StudyMode, from: HTMLElement) {
+    let waited: Promise<Reasons> | null = null;
+    while (checking !== null && checking !== waited) {
+      waited = checking;
+      await waited;
+      // A change that landed meanwhile starts its own check at the next flush.
+      await tick();
+    }
+    if (waited === null) {
+      study(mode, from);
+      return;
+    }
+    // Left, covered by another page, or another mode opened meanwhile: this press is over.
+    if (router.current.key !== entryKey || review.isOpen || !from.isConnected) {
+      return;
+    }
+    if (why(mode) !== undefined || (deck?.total ?? 0) === 0) {
+      shrug(from);
+      return;
+    }
+    study(mode, from);
   }
 
   function searchDeck() {
@@ -82,9 +168,9 @@
     <section class="study" data-study aria-labelledby="study-{id}">
       <h2 class="head" id="study-{id}">Study</h2>
       <div class="modes">
-        {#if deck.dueCards > 0}
-          <button class="mode" data-mode="review" onclick={(e) => study("Review", e.currentTarget)}>
-            <span><b>Review due</b><span>Spaced repetition. {n(deck.dueCards)} {deck.dueCards === 1 ? "card" : "cards"}, about {Math.max(1, Math.round(deck.due / PER_MINUTE))} min.</span></span>
+        {#if readyIn(deck) > 0}
+          <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
+            <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(deck)}.</span></span>
             <span class="start">Start</span>
           </button>
         {:else}
@@ -93,8 +179,14 @@
           </button>
         {/if}
         {#each OTHER_MODES as mode (mode.key)}
-          <button class="mode" data-mode={mode.key} disabled={deck.total === 0} onclick={(e) => study(mode.label, e.currentTarget)}>
-            <span><b>{mode.label}</b><span>{mode.says}</span></span>
+          {@const reason = why(mode.key)}
+          <button
+            class="mode"
+            data-mode={mode.key}
+            disabled={deck.total === 0 || reason !== undefined || reasons === null}
+            onclick={(e) => void practise(mode.key, e.currentTarget)}
+          >
+            <span><b>{mode.label}</b><span>{reason ?? mode.says}</span></span>
             <Icon name="chevron" />
           </button>
         {/each}

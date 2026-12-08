@@ -8,13 +8,14 @@
 mod apply;
 mod codec;
 mod export;
-mod fold;
+pub(crate) mod fold;
 mod queries;
 mod render;
 mod schema;
 mod search;
 mod snapshot;
 mod state;
+mod study;
 mod sync_counts;
 
 use std::collections::{BTreeSet, HashSet};
@@ -45,6 +46,15 @@ pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
+pub use self::study::{NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
+
+/// A review just recorded: its event, to undo it by, and its prompt's new
+/// schedule.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
+pub struct Reviewed {
+    pub review: EventId,
+    pub schedule: PromptSchedule,
+}
 
 /// Prepared statements kept per connection.
 const STATEMENT_CACHE: usize = 128;
@@ -300,7 +310,8 @@ impl Library {
     }
 
     /// Records one answer to one prompt, timed by this device's wall clock,
-    /// and returns the prompt's new schedule.
+    /// and returns the review's event (to undo it by) and the prompt's new
+    /// schedule.
     ///
     /// # Errors
     /// `NotFound` if the card isn't live or doesn't ask this prompt now.
@@ -312,7 +323,7 @@ impl Library {
         grade: Grade,
         mode: StudyMode,
         duration_ms: u32,
-    ) -> Result<PromptSchedule> {
+    ) -> Result<Reviewed> {
         self.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
         if !self.prompt_active(prompt)? {
             return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
@@ -330,8 +341,43 @@ impl Library {
                 )
             })?),
         };
-        self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
-        self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
+        let events =
+            self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
+        let review = events.first().map(|e| e.id).ok_or_else(|| CoreError::NotFound("the review".into()))?;
+        let schedule =
+            self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))?;
+        Ok(Reviewed { review, schedule })
+    }
+
+    /// Undoes the review `review` on every device: it stays stored, and its
+    /// prompt's schedule is worked out again without it. Returns the
+    /// prompt's schedule. Undoing a review already undone writes nothing.
+    ///
+    /// # Errors
+    /// `NotFound` if no review with that id is stored.
+    pub fn retract(&mut self, review: EventId) -> Result<PromptSchedule> {
+        let seq = seq_value(review.seq)?;
+        let found: Option<(uuid::Uuid, String, bool)> = self
+            .conn
+            .prepare_cached(
+                "SELECT r.card, r.key, EXISTS (SELECT 1 FROM retracted x WHERE x.device = r.device AND x.seq = r.seq)
+                 FROM reviews r WHERE r.device = ?1 AND r.seq = ?2",
+            )?
+            .query_row(params![review.device.as_uuid(), seq], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((card, key, retracted)) = found else {
+            return Err(CoreError::NotFound(format!("review {} of writer {}", review.seq, review.device)));
+        };
+        let prompt = PromptRef {
+            card: CardId::from_uuid(card),
+            key: key.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {key:?}")))?,
+        };
+        if !retracted {
+            self.commit(vec![Op::Retract { review }])?;
+        }
+        // A prompt the card no longer asks, left with no review, keeps no
+        // row: it stands as never reviewed.
+        Ok(self.schedule(prompt)?.unwrap_or_default())
     }
 
     // ---------- sync ----------
@@ -632,8 +678,11 @@ impl Library {
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
-            let (table, id) = target(&op);
-            let reading = match entity_clock(&tx, table, id)? {
+            let latest = match target(&op) {
+                Some((table, id)) => entity_clock(&tx, table, id)?,
+                None => None,
+            };
+            let reading = match latest {
                 Some(latest) => hlc.tick_after(latest, now),
                 None => hlc.tick(now),
             };

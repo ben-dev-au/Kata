@@ -234,6 +234,28 @@ pub struct EventId {
     pub seq: u64,
 }
 
+/// `device:seq`, as the app hands a review back to undo it.
+impl fmt::Display for EventId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.device, self.seq)
+    }
+}
+
+/// Only the form `Display` writes: a device id, a colon, and a sequence
+/// number from 1 with no sign or leading zero, so one event has one
+/// spelling.
+impl FromStr for EventId {
+    type Err = ParseIdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let bad = || ParseIdError(s.chars().take(64).collect());
+        let (device, seq) = s.split_once(':').ok_or_else(bad)?;
+        let digits = !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()) && !seq.starts_with('0');
+        let seq = seq.parse().ok().filter(|_| digits).ok_or_else(bad)?;
+        Ok(Self { device: device.parse().map_err(|_| bad())?, seq })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +266,32 @@ mod tests {
         let mut sorted = ids.clone();
         sorted.sort();
         assert_eq!(ids, sorted);
+    }
+
+    #[test]
+    fn an_event_id_reads_back_only_as_written() {
+        let id = EventId { device: DeviceId::random(), seq: 42 };
+        assert_eq!(id.to_string().parse::<EventId>().unwrap(), id);
+        let device = id.device.to_string();
+        let max = format!("{device}:{}", u64::MAX);
+        assert_eq!(max.parse::<EventId>().unwrap().seq, u64::MAX);
+        let upper = device.to_uppercase();
+        for bad in [
+            String::new(),
+            device.clone(),
+            format!("{device}:"),
+            format!("{device}:0"),
+            format!("{device}:042"),
+            format!("{device}:+42"),
+            format!("{device}:-1"),
+            format!("{device}: 42"),
+            format!("{device}:18446744073709551616"),
+            format!("{upper}:42"),
+            format!("{device}:42:1"),
+            "x:1".into(),
+        ] {
+            assert!(bad.parse::<EventId>().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

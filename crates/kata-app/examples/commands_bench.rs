@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kata_app::commands::{self, BrowseInput};
+use kata_app::commands::{self, BrowseInput, PromptInput, ScopeInput, StudyInput};
 use kata_core::clock::ManualClock;
 use kata_core::ids::PromptRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -139,6 +139,21 @@ fn main() -> ExitCode {
             serialised(commands::create_deck(&mut lib, &format!("New deck {n}"), None).unwrap());
         }),
         6.0,
+    );
+    // An answer and the page after it, as a session asks them: each run
+    // answers a different card, as the one answered leaves the session.
+    let flip = StudyInput { scope: ScopeInput::All, mode: StudyMode::Flip, day_start: day, cards: None };
+    gate.check(
+        "review then study",
+        median(|| {
+            clock.advance(1_000);
+            let page = commands::study(&lib, &flip, None, 20).unwrap();
+            let asked = page.prompts[0].view.prompt;
+            let prompt = PromptInput { card: asked.card.to_string(), key: asked.key.to_string() };
+            serialised(commands::review(&mut lib, &prompt, Grade::Good, StudyMode::Flip, 4_000).unwrap());
+            serialised(commands::study(&lib, &flip, None, 20).unwrap());
+        }),
+        20.0,
     );
     if gate.missed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }

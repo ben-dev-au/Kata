@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The buttons and key caps every part of review shares. Global, but only
+   inside review's layer, so each part keeps just its own styles. */
+[data-review] .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 3.375rem;
+  padding: 0 1.25rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.96875rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+[data-review] .btn.primary {
+  background: var(--action);
+  color: var(--action-ink);
+  box-shadow: none;
+}
+
+[data-review] .btn.full {
+  width: 100%;
+}
+
+[data-review] kbd {
+  padding: 1px 6px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px currentColor;
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-size: 0.71875rem;
+  opacity: 0.6;
+}
+
+/* Key hints are for a keyboard: wide screens only, as in the prototype. */
+@media (max-width: 759.98px) {
+  [data-review] kbd {
+    display: none;
+  }
+}

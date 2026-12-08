@@ -2,6 +2,7 @@
 //! The Kata core: collections, decks and cards in SQLite, a per-device change
 //! log, a merge that makes every device converge, and FSRS scheduling.
 
+pub mod answer;
 pub mod clock;
 mod error;
 pub mod event;

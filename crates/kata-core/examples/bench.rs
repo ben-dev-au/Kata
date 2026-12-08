@@ -14,7 +14,7 @@ use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
-use kata_core::store::{Library, Scope};
+use kata_core::store::{Library, Scope, StudyQuery};
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 20;
@@ -131,6 +131,50 @@ fn many_clozes(clock: &ManualClock, gate: &mut Gate) {
     gate.check("a card with 4,000 clozes: suspending", start.elapsed(), 100.0);
 }
 
+/// Study pages: the first of a session with thousands due, a page deep
+/// into it, practice pages, and when the next review falls due.
+fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
+    let flip = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day_start_ms: day_start, cards: None };
+    let first = lib.study(&flip, None, 50).unwrap();
+    println!("{:<34} {} prompts in the session", "", first.total.unwrap());
+    gate.check(
+        "study(Flip) first page",
+        median(|| assert_eq!(lib.study(&flip, None, 50).unwrap().prompts.len(), 50)),
+        30.0,
+    );
+    let mut after = first.next;
+    for _ in 0..4 {
+        after = lib.study(&flip, after.as_deref(), 500).unwrap().next;
+    }
+    gate.check(
+        "study(Flip) page 2,000 in",
+        median(|| assert_eq!(lib.study(&flip, after.as_deref(), 50).unwrap().prompts.len(), 50)),
+        3.0,
+    );
+    for mode in [StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match] {
+        let practice =
+            StudyQuery { scope: Scope::Deck(decks[7]), mode, day_start_ms: day_start, cards: Some(20) };
+        gate.check(
+            &format!("study({mode:?}) practice page"),
+            median(|| assert_eq!(lib.study(&practice, None, 20).unwrap().prompts.len(), 20)),
+            30.0,
+        );
+    }
+    let every = StudyQuery {
+        scope: Scope::All,
+        mode: StudyMode::MultipleChoice,
+        day_start_ms: day_start,
+        cards: None,
+    };
+    let start = Instant::now();
+    let total = lib.study(&every, None, 20).unwrap().total.unwrap();
+    println!(
+        "{:<34} {:>10.1} ms   (not budgeted; {total} prompts counted)",
+        "study(MultipleChoice) all, first",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+}
+
 fn main() -> ExitCode {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bench.kata");
@@ -174,13 +218,15 @@ fn main() -> ExitCode {
     println!("{:<34} {today} reviews today", "");
     let due: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "state");
-    gate.check("decks()", median(|| assert_eq!(lib.decks(day_start).unwrap().len(), DECKS)), 5.0);
+    // 7 ms (decision 81): over half is two counts that visit every card and new prompt.
+    gate.check("decks()", median(|| assert_eq!(lib.decks(day_start).unwrap().len(), DECKS)), 7.0);
     gate.check("next_prompt(All)", median(|| assert!(lib.next_prompt(Scope::All).unwrap().is_some())), 1.0);
     gate.check(
         "next_prompt(Deck)",
         median(|| assert!(lib.next_prompt(Scope::Deck(decks[7])).unwrap().is_some())),
         1.0,
     );
+    study(&lib, &decks, day_start, &mut gate);
     let middle = lib.cards_page(decks[3], None, 800).unwrap().last().unwrap().id;
     gate.check(
         "cards_page(100)",
@@ -201,6 +247,16 @@ fn main() -> ExitCode {
             assert!(lib.next_prompt(Scope::All).unwrap().is_some());
         }),
         5.0,
+    );
+
+    // The reviews just made fall due later.
+    gate.check("next_due(All)", median(|| assert!(lib.next_due(Scope::All).unwrap().is_some())), 1.0);
+    let ahead = lib.next_prompt(Scope::Deck(decks[7])).unwrap().unwrap();
+    lib.review(ahead.prompt, Grade::Good, StudyMode::Flip, 3_000).unwrap();
+    gate.check(
+        "next_due(Deck)",
+        median(|| assert!(lib.next_due(Scope::Deck(decks[7])).unwrap().is_some())),
+        1.0,
     );
 
     many_clozes(&clock, &mut gate);

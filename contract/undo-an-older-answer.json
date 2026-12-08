@@ -1,0 +1,13 @@
+{
+  "about": "Undoing a card's first answer leaves its next answer as its first: given today, the card was begun today.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 3 } },
+    { "answer": { "card": 0, "key": "front", "grade": "good" } },
+    { "wait": 86400000 },
+    { "answer": { "card": 0, "key": "front", "grade": "good" } },
+    { "decks": { "Words": { "total": 3, "newLeft": 20 } } },
+    { "undo": 0 },
+    { "decks": { "Words": { "total": 3, "newLeft": 19 } } }
+  ]
+}

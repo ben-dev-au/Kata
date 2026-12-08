@@ -52,17 +52,27 @@ test("the_ready_bar_counts_what_is_due", async ({ page }) => {
     await page.goto(url);
     const items = home(page).locator("[data-deck]");
     await expect(items.first()).toBeVisible();
-    const due = await numbers(items, "data-due");
-    const total = due.reduce((a, b) => a + b, 0);
-    const from = due.filter((n) => n > 0).length;
-    expect(total).toBeGreaterThan(0);
-    // The time is for every prompt waiting: a reversed card is asked both ways.
-    const prompts = await page.evaluate(async () => {
-      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number }[]> } }).kataFake;
+    // Every card due, then new cards up to what the library may still begin
+    // today (decision 47); the time is for every prompt, as a reversed card
+    // is asked both ways.
+    const ready = await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number; dueCards: number; startedCards: number; newTaken: number }[]> } }).kataFake;
       const start = new Date();
       start.setHours(0, 0, 0, 0);
-      return (await fake.decks(start.getTime())).reduce((sum, d) => sum + d.due, 0);
+      const decks = await fake.decks(start.getTime());
+      // Each deck's share of the day's new-card slots, oldest cards first.
+      const fresh = decks.reduce((sum, d) => sum + d.startedCards + d.newTaken, 0);
+      return {
+        cards: decks.reduce((sum, d) => sum + d.dueCards, 0) + fresh,
+        prompts: decks.reduce((sum, d) => sum + d.due, 0) + fresh,
+        from: decks.filter((d) => d.dueCards + d.startedCards + d.newTaken > 0).length,
+      };
     });
+    const due = await numbers(items, "data-due");
+    expect(due.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    const total = ready.cards;
+    const from = ready.from;
+    const prompts = ready.prompts;
     const bar = home(page).locator("[data-ready]");
     await expect(bar).toContainText("Ready to review");
     await expect(bar).toContainText(`${total.toLocaleString("en-AU")} cards`);
@@ -135,6 +145,20 @@ test("done_today_shows_a_tick", async ({ page }) => {
   const resting = deck(page, "Spanish verbs");
   await expect(resting.locator("[data-tick]")).toHaveCount(0);
   await expect(resting.locator("[data-mastered-mark]")).toBeVisible();
+});
+
+test("a_deck_with_cards_left_for_today_is_not_done_today", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const done = deck(page, "Anatomy");
+  await expect(done.locator("[data-tick]")).toBeVisible();
+  // A new card still to learn today: the deck isn't done, whatever was reviewed.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    fake.addCard(fake.deckNamed("Anatomy"), "basic", "A new question", "Its answer");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(done.locator("[data-tick]")).toHaveCount(0);
+  await expect(done).not.toContainText("done today");
 });
 
 test("a_new_deck_appears_in_its_collection", async ({ page }) => {

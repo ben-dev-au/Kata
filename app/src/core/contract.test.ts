@@ -2,10 +2,27 @@
 // One contract, run against both implementations: the screens can't tell
 // `FakeCore` from the real commands.
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, test } from "vitest";
-import { CoreError, MAX_PAGE, type BrowseQuery, type BrowseRow, type CardState, type CoreApi, type CoreErrorDetail } from "./api";
-import { FakeCore, LARGE, SCREENSHOT } from "./fake";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import {
+  CoreError,
+  MAX_PAGE,
+  type Accents,
+  type BrowseQuery,
+  type BrowseRow,
+  type CardState,
+  type CoreApi,
+  type CoreErrorDetail,
+  type Grade,
+  type PromptRef,
+  type Scope,
+  type StudyMode,
+  type StudyPrompt,
+  type StudyQuery,
+} from "./api";
+import { readyAll, readyIn } from "../home/ready";
+import { FakeCore, LARGE, SCREENSHOT, type DeckSpec } from "./fake";
 import { TauriCore } from "./tauri";
+import typedCases from "./typed-cases.json";
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HOUR_MS = 3_600_000;
@@ -45,6 +62,16 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.renameDeck(text("id"), text("name"));
         case "move_deck":
           return await fake.moveDeck(text("id"), maybe("collection"));
+        case "study":
+          return await fake.study(a["query"] as StudyQuery, maybe("after"), a["limit"] as number);
+        case "review":
+          return await fake.review(a["prompt"] as PromptRef, a["grade"] as Grade, a["mode"] as StudyMode, a["durationMs"] as number);
+        case "retract":
+          return await fake.retract(text("review"));
+        case "check_typed":
+          return await fake.checkTyped(a["prompt"] as PromptRef, text("given"), a["accents"] as Accents);
+        case "next_due":
+          return await fake.nextDue(a["scope"] as Scope);
         case "launched":
           return await fake.launched();
         default:
@@ -319,6 +346,13 @@ test("each argument reaches its command by name", async () => {
   await core.createCollection("n");
   await core.renameDeck("i", "n");
   await core.moveDeck("i", null);
+  const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", dayStart: 5, cards: null };
+  const prompt: PromptRef = { card: "i", key: "front" };
+  await core.study(query, "c", 9);
+  await core.review(prompt, "good", "typed", 1_200);
+  await core.retract("r");
+  await core.checkTyped(prompt, "g", "ignore");
+  await core.nextDue({ kind: "deck", deck: "d" });
   expect(calls).toEqual([
     ["decks", { dayStart: 5 }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
@@ -327,6 +361,11 @@ test("each argument reaches its command by name", async () => {
     ["create_collection", { name: "n" }],
     ["rename_deck", { id: "i", name: "n" }],
     ["move_deck", { id: "i", collection: null }],
+    ["study", { query, after: "c", limit: 9 }],
+    ["review", { prompt, grade: "good", mode: "typed", durationMs: 1_200 }],
+    ["retract", { review: "r" }],
+    ["check_typed", { prompt, given: "g", accents: "ignore" }],
+    ["next_due", { scope: { kind: "deck", deck: "d" } }],
   ]);
 });
 
@@ -338,4 +377,351 @@ test("the first paint reaches the app's launched command", async () => {
   });
   await new TauriCore().launched();
   expect(called).toEqual(["launched"]);
+});
+
+// ---------- study ----------
+
+/** One deck of 24 cards: 6 due, 6 mastered, 12 never reviewed. */
+const STUDY: DeckSpec[] = [{ name: "Study", collection: null, cards: 24, due: 6, mastered: 6, reviewedToday: 0 }];
+
+/** Both cores over one fake, so a test can change the fake under either. */
+const studyCores: [string, (fake: FakeCore) => CoreApi][] = [
+  ["FakeCore", (fake) => fake],
+  ["TauriCore", (fake) => tauriOver(fake)],
+];
+
+function flip(scope: Scope = { kind: "all" }): StudyQuery {
+  return { scope, mode: "flip", dayStart: today(), cards: null };
+}
+
+/** Every prompt a session asks, page by page. */
+async function session(core: CoreApi, query: StudyQuery, limit: number): Promise<{ prompts: StudyPrompt[]; total: number | null }> {
+  const first = await core.study(query, null, limit);
+  const prompts = [...first.prompts];
+  let next = first.next;
+  const later: { at: number; total: number | null }[] = [];
+  for (let pages = 0; next !== null && pages < 1_000; pages += 1) {
+    const page = await core.study(query, next, limit);
+    later.push({ at: prompts.length, total: page.total });
+    expect(page.prompts.length).toBeLessThanOrEqual(limit);
+    prompts.push(...page.prompts);
+    next = page.next;
+  }
+  expect(next).toBeNull();
+  // A later page counts what it and the pages after it ask, where it's cheap to:
+  // Flip and Cram, and practice with a card limit. Practice without one isn't counted again.
+  const counted = query.mode === "flip" || query.mode === "cram" || query.cards !== null;
+  for (const page of later) {
+    expect(page.total).toBe(counted ? prompts.length - page.at : null);
+  }
+  return { prompts, total: first.total };
+}
+
+const promptId = (p: StudyPrompt) => `${p.view.prompt.card}/${p.view.prompt.key}`;
+
+describe.each(studyCores)("%s study", (_, over) => {
+  test("study pages ask due then new", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const [deck] = await core.decks(today());
+    if (!deck) throw new Error("no deck");
+    const { prompts, total } = await session(core, flip({ kind: "deck", deck: deck.id }), 4);
+    expect(total).toBe(deck.due + deck.new);
+    expect(prompts).toHaveLength(total ?? -1);
+    expect(new Set(prompts.map(promptId)).size).toBe(prompts.length);
+    const states = prompts.map((p) => p.state);
+    expect(states.slice(0, deck.due).every((s) => s === "due")).toBe(true);
+    expect(states.slice(deck.due).every((s) => s === "new")).toBe(true);
+    for (const p of prompts) {
+      expect(p.view.deck).toBe(deck.id);
+      expect(p.view.frontHtml).not.toBe("");
+      expect(p.options).toEqual([]);
+    }
+    // A session of at most 5 cards asks the first 5.
+    const five = await session(core, { ...flip(), cards: 5 }, 2);
+    expect(five.total).toBe(5);
+    expect(five.prompts.map(promptId)).toEqual(prompts.slice(0, 5).map(promptId));
+  });
+
+  test("practice modes ask only what they can", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const all = await session(core, { ...flip(), mode: "cram" }, 50);
+    for (const mode of ["typed", "match", "multiple_choice"] as const) {
+      const { prompts, total } = await session(core, { ...flip(), mode }, 7);
+      expect(prompts).toHaveLength(total ?? -1);
+      expect(prompts.length).toBeGreaterThan(0);
+      expect(prompts.length).toBeLessThan(all.prompts.length);
+      for (const p of prompts) {
+        expect(p.answer).not.toBeNull();
+        expect([...(p.answer ?? "")].length).toBeLessThanOrEqual(60);
+        if (mode === "multiple_choice") {
+          expect(p.options).toHaveLength(4);
+          expect(p.options).toContain(p.answer);
+          expect(new Set(p.options).size).toBe(4);
+        }
+      }
+    }
+  });
+
+  test("a review moves the card out of due", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const before = (await core.decks(today()))[0];
+    const first = (await core.study(flip(), null, 1)).prompts[0];
+    if (!before || !first) throw new Error("nothing to study");
+    expect(first.state).toBe("due");
+    const reviewed = await core.review(first.view.prompt, "good", "flip", 3_000);
+    expect(reviewed.dueMs).toBeGreaterThan(Date.now() - 1_000);
+    const after = (await core.decks(today()))[0];
+    expect(after?.due).toBe(before.due - 1);
+    expect(after?.reviewedToday).toBe(before.reviewedToday + 1);
+    const again = await session(core, flip(), 50);
+    expect(again.prompts.map(promptId)).not.toContain(promptId(first));
+    expect(await core.nextDue({ kind: "all" })).not.toBeNull();
+  });
+
+  test("a new card begun counts against the cards left today", async () => {
+    // More new cards than may be begun in a day.
+    const core = over(new FakeCore({ specs: [{ name: "Many", collection: null, cards: 40, due: 2, mastered: 2, reviewedToday: 0 }] }));
+    const before = (await core.decks(today()))[0];
+    const page = await core.study(flip(), null, 50);
+    const fresh = page.prompts.find((p) => p.state === "new");
+    if (!before || !fresh) throw new Error("no new card");
+    expect(before.newLeft).toBe(20);
+    // New cards are counted up to the daily limit.
+    expect(before.unreviewed).toBeGreaterThan(20);
+    expect(before.newCards).toBe(20);
+    await core.review(fresh.view.prompt, "good", "flip", 3_000);
+    const after = (await core.decks(today()))[0];
+    expect(after?.newLeft).toBe(19);
+    // Counted up to the slots left: Review due begins no more.
+    expect(after?.newCards).toBe(19);
+  });
+
+  test.each(["again", "good"] as const)("a reversed card begun today (%s) takes one slot, and the deck list agrees", async (grade) => {
+    // Noon, so an hour later is the same day.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 10, 12).getTime());
+    try {
+      // More new cards than may be begun in a day, across two decks.
+      const core = over(
+        new FakeCore({
+          specs: [
+            { name: "One", collection: null, cards: 12, due: 0, mastered: 0, reviewedToday: 0 },
+            { name: "Two", collection: null, cards: 30, due: 0, mastered: 0, reviewedToday: 0 },
+          ],
+        }),
+      );
+      const asked = await session(core, flip(), 50);
+      const counts = new Map<string, number>();
+      for (const p of asked.prompts) {
+        counts.set(p.view.prompt.card, (counts.get(p.view.prompt.card) ?? 0) + 1);
+      }
+      const both = asked.prompts.find((p) => counts.get(p.view.prompt.card) === 2);
+      if (!both) throw new Error("no reversed card");
+      // One side answered: missed, it's due again within the hour; passed, it rests.
+      await core.review(both.view.prompt, grade, "flip", 3_000);
+      vi.setSystemTime(Date.now() + HOUR_MS);
+      const cardsOf = (prompts: StudyPrompt[]) => new Set(prompts.map((p) => p.view.prompt.card));
+      const all = cardsOf((await session(core, flip(), 7)).prompts);
+      expect(all.size).toBe(20);
+      expect(all.has(both.view.prompt.card)).toBe(true);
+      const decks = await core.decks(today());
+      expect(readyAll(decks).cards).toBe(all.size);
+      for (const d of decks) {
+        const mine = cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts);
+        expect(readyIn(d)).toBe(mine.size);
+      }
+      // Review all takes the oldest new cards: twenty fit in the first deck and part of the second.
+      expect(readyAll(decks).from).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a due card begun on another day takes a slot for its new side, and counts once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 10, 12).getTime());
+    try {
+      const core = over(
+        new FakeCore({
+          specs: [
+            { name: "One", collection: null, cards: 12, due: 0, mastered: 0, reviewedToday: 0 },
+            { name: "Two", collection: null, cards: 30, due: 0, mastered: 0, reviewedToday: 0 },
+          ],
+        }),
+      );
+      const asked = await session(core, flip(), 50);
+      const counts = new Map<string, number>();
+      for (const p of asked.prompts) {
+        counts.set(p.view.prompt.card, (counts.get(p.view.prompt.card) ?? 0) + 1);
+      }
+      const both = asked.prompts.find((p) => counts.get(p.view.prompt.card) === 2);
+      if (!both) throw new Error("no reversed card");
+      // Missed one side, then a day later: due, its other side still new.
+      await core.review(both.view.prompt, "again", "flip", 3_000);
+      vi.setSystemTime(new Date(2026, 5, 11, 12).getTime());
+      const cardsOf = (prompts: StudyPrompt[]) => new Set(prompts.map((p) => p.view.prompt.card));
+      const again = (await session(core, flip(), 7)).prompts;
+      expect(again.filter((p) => p.view.prompt.card === both.view.prompt.card)).toHaveLength(2);
+      expect(cardsOf(again).size).toBe(20);
+      const decks = await core.decks(today());
+      expect(readyAll(decks).cards).toBe(20);
+      for (const d of decks) {
+        expect(readyIn(d)).toBe(cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts).size);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the day's slots come from the oldest cards, so a later deck can get none", async () => {
+    const core = over(
+      new FakeCore({
+        specs: [
+          { name: "One", collection: null, cards: 25, due: 0, mastered: 0, reviewedToday: 0 },
+          { name: "Two", collection: null, cards: 5, due: 0, mastered: 0, reviewedToday: 0 },
+        ],
+      }),
+    );
+    const asked = await session(core, flip(), 50);
+    const decks = await core.decks(today());
+    const fromDecks = new Set(asked.prompts.map((p) => decks.find((d) => d.id === p.view.deck || d.name === p.view.deck)?.id));
+    expect(fromDecks.size).toBe(1);
+    expect(readyAll(decks)).toMatchObject({ cards: 20, from: 1 });
+  });
+
+  test.each(["flip", "cram"] as const)("a %s session never asks a card answered since it began", async (mode) => {
+    // Answers come after the page was read, as a person's do: one in the
+    // session's first millisecond counts as seen before it.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const core = over(new FakeCore({ specs: STUDY }));
+      const query = { ...flip(), mode };
+      const page = await core.study(query, null, 3);
+      for (const p of page.prompts) {
+        vi.setSystemTime(Date.now() + 1_000);
+        await core.review(p.view.prompt, "again", mode, 1_000);
+      }
+      const rest = await core.study(query, page.next, MAX_PAGE);
+      expect(rest.prompts.length).toBeGreaterThan(0);
+      const answered = new Set(page.prompts.map(promptId));
+      expect(rest.prompts.some((p) => answered.has(promptId(p)))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("retract puts it back", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const before = (await core.decks(today()))[0];
+    const fresh = (await session(core, flip(), 50)).prompts.find((p) => p.state === "new");
+    if (!before || !fresh) throw new Error("no new card");
+    const { review } = await core.review(fresh.view.prompt, "easy", "flip", 1_000);
+    expect((await core.decks(today()))[0]?.new).toBe(before.new - 1);
+    await core.retract(review);
+    expect((await core.decks(today()))[0]).toEqual(before);
+    expect((await session(core, flip(), 50)).prompts.map(promptId)).toContain(promptId(fresh));
+    // Undoing twice does nothing more; an unknown review is gone; a bad one is refused.
+    await core.retract(review);
+    expect((await core.decks(today()))[0]).toEqual(before);
+    expect(await failure(core.retract(review.replace(/:\d+$/, ":999")))).toEqual({ kind: "gone" });
+    expect((await failure(core.retract("x"))).kind).toBe("badId");
+  });
+
+  test("typed checks agree", async () => {
+    const fake = new FakeCore({ specs: [] });
+    const core = over(fake);
+    const deck = await core.createDeck("Answers", null);
+    expect(typedCases.length).toBeGreaterThan(20);
+    for (const c of typedCases) {
+      const card = fake.addCard(deck, "typed", "Q", c.answer);
+      for (const accents of ["count", "ignore"] as const) {
+        const verdict = await core.checkTyped({ card, key: "front" }, c.given, accents);
+        expect(verdict, `${c.given} for ${c.answer}, accents ${accents}`).toEqual({ right: c[accents], expected: c.answer.replace(/^`|`$/g, "") });
+      }
+    }
+    const card = fake.addCard(deck, "typed", "Q", "A");
+    expect((await core.checkTyped({ card, key: "front" }, "a".repeat(1_000), "count")).right).toBe(false);
+    expect((await failure(core.checkTyped({ card, key: "front" }, "é".repeat(1_001), "count"))).kind).toBe("badInput");
+    const long = fake.addCard(deck, "basic", "Q", "one line\n\nand another");
+    expect((await failure(core.checkTyped({ card: long, key: "front" }, "x", "count"))).kind).toBe("badInput");
+    expect((await failure(core.checkTyped({ card, key: "side" }, "x", "count"))).kind).toBe("badInput");
+    expect((await failure(core.checkTyped({ card: "x", key: "front" }, "x", "count"))).kind).toBe("badId");
+  });
+
+  test("a deleted card's review is gone", async () => {
+    const fake = new FakeCore({ specs: STUDY });
+    const core = over(fake);
+    const [first, second] = (await core.study(flip(), null, 2)).prompts;
+    if (!first || !second) throw new Error("nothing to study");
+    fake.deleteCard(first.view.prompt.card);
+    expect(await failure(core.review(first.view.prompt, "good", "flip", 1_000))).toEqual({ kind: "gone" });
+    expect(await failure(core.checkTyped(first.view.prompt, "x", "count"))).toEqual({ kind: "gone" });
+    // A prompt the card doesn't ask is gone too.
+    const other = { card: second.view.prompt.card, key: "c9" };
+    expect(await failure(core.review(other, "good", "flip", 1_000))).toEqual({ kind: "gone" });
+  });
+
+  test("a later page counts what is left once unread cards are deleted", async () => {
+    for (const [mode, cards] of [["flip", null], ["cram", null], ["typed", 25], ["match", 25], ["multiple_choice", 25]] as const) {
+      const fake = new FakeCore({ specs: STUDY });
+      const core = over(fake);
+      const query = { ...flip(), mode, cards };
+      const first = await core.study(query, null, 3);
+      const whole = await session(core, query, 3);
+      // Two cards not read yet, deleted elsewhere.
+      const unread = whole.prompts.slice(3).map((p) => p.view.prompt.card);
+      const gone = [...new Set(unread)].slice(-2);
+      for (const card of gone) {
+        fake.deleteCard(card);
+      }
+      const second = await core.study(query, first.next, 3);
+      const asked = whole.prompts.slice(3).filter((p) => !gone.includes(p.view.prompt.card)).length;
+      expect(second.total, mode).toBe(asked);
+    }
+  });
+
+  test("a suspended card is counted in the total only, and never asked", async () => {
+    const fake = new FakeCore({ specs: STUDY });
+    const core = over(fake);
+    const [before] = await core.decks(today());
+    if (!before) throw new Error("no deck");
+    const asked = await session(core, { ...flip(), mode: "cram" }, 50);
+    const card = asked.prompts[0]?.view.prompt.card ?? "";
+    fake.suspendCard(card);
+    const [after] = await core.decks(today());
+    expect(after?.total).toBe(before.total);
+    expect((after?.mastered ?? 0) + (after?.learning ?? 0) + (after?.unreviewed ?? 0)).toBe(before.mastered + before.learning + before.unreviewed - 1);
+    const again = await session(core, { ...flip(), mode: "cram" }, 50);
+    expect(again.prompts.some((p) => p.view.prompt.card === card)).toBe(false);
+  });
+
+  test("a suspended card is never called due", async () => {
+    const fake = new FakeCore({ specs: STUDY });
+    const core = over(fake);
+    const [due] = (await core.study(flip(), null, 1)).prompts;
+    if (!due) throw new Error("nothing due");
+    expect(due.state).toBe("due");
+    fake.suspendCard(due.view.prompt.card);
+    const shown = await core.card(due.view.prompt.card);
+    expect(shown?.state).not.toBe("due");
+  });
+
+  test("a bad study query is refused", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    expect((await failure(core.study({ ...flip(), dayStart: Date.now() - 37 * HOUR_MS }, null, 10))).kind).toBe("badInput");
+    expect((await failure(core.study({ ...flip(), cards: 0 }, null, 10))).kind).toBe("badInput");
+    expect((await failure(core.study(flip(), "garbage", 10))).kind).toBe("badInput");
+    expect((await failure(core.study(flip(), null, 0))).kind).toBe("badInput");
+    expect((await failure(core.study(flip(), null, MAX_PAGE + 1))).kind).toBe("badInput");
+    expect((await failure(core.study(flip({ kind: "deck", deck: "x" }), null, 10))).kind).toBe("badId");
+    expect((await failure(core.nextDue({ kind: "deck", deck: "x" }))).kind).toBe("badId");
+  });
+});
+
+test("the large library's first study page comes quickly", async () => {
+  const core = new FakeCore(LARGE);
+  const started = performance.now();
+  const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", dayStart: today(), cards: 20 }, null, 20);
+  expect(page.prompts).toHaveLength(20);
+  expect(performance.now() - started).toBeLessThan(2_000);
 });

@@ -10,7 +10,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::Library;
-use super::apply::DECK_IS_LIVE;
+use super::apply::{DECK_IS_LIVE, NOT_RETRACTED};
 use super::codec::{kind_from_text, list_from_json};
 use super::render::{self, CardHtml, CardText};
 use crate::error::{CoreError, Result};
@@ -64,8 +64,21 @@ pub struct DeckSummary {
     pub mastered: u32,
     pub learning: u32,
     pub unreviewed: u32,
-    /// Reviews of the deck's cards since the day began.
+    /// Reviews of the deck's cards since the day began, less any undone.
     pub reviewed_today: u32,
+    /// New cards Review due on this deck begins today: its first cards with
+    /// a prompt never reviewed (oldest first, none begun today), as many as
+    /// the day's slots left, less any that are due, which count as due.
+    pub new_cards: u32,
+    /// Cards begun today with a prompt still new and none due: Review due
+    /// asks their new prompts without a slot.
+    pub started_cards: u32,
+    /// As `new_cards`, when every deck is reviewed: the slots go to the
+    /// library's oldest cards, so this is the deck's share of them.
+    pub new_taken: u32,
+    /// New cards Review due may still begin today, across the library
+    /// (the same for every deck): `NEW_PER_DAY` less those begun today.
+    pub new_left: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -83,6 +96,7 @@ pub enum Scope {
 
 /// What the review screen needs to ask one prompt.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PromptView {
     pub prompt: PromptRef,
     pub deck: DeckId,
@@ -107,9 +121,37 @@ pub struct CardRow {
     pub suspended: bool,
 }
 
+/// The columns of the card `k` a prompt's view is built from, in
+/// [`StoredCard`]'s order.
+pub(super) const STORED_CARD: &str = "k.deck, k.kind, k.front, k.back, k.extra, k.choices";
+
+/// A card's columns as stored, before decoding.
+pub(super) struct StoredCard {
+    pub deck: Uuid,
+    pub kind: String,
+    pub front: String,
+    pub back: String,
+    pub extra: String,
+    pub choices: String,
+}
+
+impl StoredCard {
+    /// Read from [`STORED_CARD`]'s columns, starting at column `at`.
+    pub(super) fn from_row(r: &Row<'_>, at: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            deck: r.get(at)?,
+            kind: r.get(at + 1)?,
+            front: r.get(at + 2)?,
+            back: r.get(at + 3)?,
+            extra: r.get(at + 4)?,
+            choices: r.get(at + 5)?,
+        })
+    }
+}
+
 /// SQL for "prompt `p` can be asked": the card asks it now, and the card is
 /// live and not suspended (copied onto the prompt by apply).
-const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
+pub(super) const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
 
 impl Library {
     /// Begin a read that sees one moment of the file: until the snapshot is
@@ -211,6 +253,15 @@ impl Library {
     /// Database errors.
     pub fn decks(&self, day_start_ms: i64) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
+        let begun = super::study::begun_today(2);
+        // A card that takes a slot but is due counts as due, not as new.
+        // Checked card by card: only the few cards in the slots are checked.
+        let not_due = |card: &str| {
+            format!(
+                "NOT EXISTS (SELECT 1 FROM prompts s WHERE s.card = {card} AND s.active = 1 AND s.studyable = 1 AND s.due <= ?1)"
+            )
+        };
+        let (due_c, due_p, due_t) = (not_due("c.card"), not_due("p.card"), not_due("t.card"));
         let sql = format!(
             "WITH groups AS (
                SELECT deck, suspended, progress, COUNT(*) AS n
@@ -227,22 +278,44 @@ impl Library {
              today AS (
                SELECT k.deck AS deck, COUNT(*) AS reviews
                FROM reviews r JOIN cards k ON k.id = r.card
-               WHERE r.at >= ?2 GROUP BY k.deck
+               WHERE r.at >= ?2 AND {NOT_RETRACTED} GROUP BY k.deck
+             ),
+             begun AS MATERIALIZED ({begun}),
+             -- New cards the library may still begin today.
+             slots AS MATERIALIZED (SELECT MAX(0, ?3 - COUNT(*)) AS n FROM begun),
+             -- The day's slots left, given to the library's oldest cards that need one.
+             taken AS MATERIALIZED (
+               SELECT t.deck AS deck, COUNT(*) AS n FROM (
+                 SELECT DISTINCT p.card AS card, p.deck AS deck FROM prompts p INDEXED BY prompts_to_study
+                 WHERE {ASKABLE} AND p.due IS NULL AND p.card NOT IN begun
+                 ORDER BY p.card LIMIT (SELECT n FROM slots)
+               ) t WHERE {due_t} GROUP BY t.deck
+             ),
+             started AS MATERIALIZED (
+               SELECT p.deck AS deck, COUNT(DISTINCT p.card) AS n FROM begun b CROSS JOIN prompts p ON p.card = b.card
+               WHERE {ASKABLE} AND p.due IS NULL AND {due_p}
+               GROUP BY p.deck
              )
              SELECT d.id, d.name, c.id,
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
+               (SELECT COUNT(*) FROM (SELECT DISTINCT p.card AS card FROM prompts p INDEXED BY prompts_to_study_by_deck
+                  WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL AND p.card NOT IN begun
+                  ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
+               COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0)
+               COALESCE(t.reviews, 0), (SELECT n FROM slots)
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
+               LEFT JOIN started s ON s.deck = d.id
+               LEFT JOIN taken n ON n.deck = d.id
              WHERE {DECK_IS_LIVE}
              ORDER BY COALESCE(lower(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![now, day_start_ms], |r| {
+        let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,
@@ -250,11 +323,15 @@ impl Library {
                 due: r.get(3)?,
                 due_cards: r.get(4)?,
                 new: r.get(5)?,
-                total: r.get(6)?,
-                mastered: r.get(7)?,
-                learning: r.get(8)?,
-                unreviewed: r.get(9)?,
-                reviewed_today: r.get(10)?,
+                new_cards: r.get(6)?,
+                started_cards: r.get(7)?,
+                new_taken: r.get(8)?,
+                total: r.get(9)?,
+                mastered: r.get(10)?,
+                learning: r.get(11)?,
+                unreviewed: r.get(12)?,
+                reviewed_today: r.get(13)?,
+                new_left: r.get(14)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -306,23 +383,26 @@ impl Library {
             None => pick(false)?,
         };
         let Some((card, key)) = found else { return Ok(None) };
-        let row = snapshot
-            .prepare_cached("SELECT deck, kind, front, back, extra, choices FROM cards WHERE id = ?1")?
-            .query_row(params![card], |r| {
-                Ok((
-                    r.get::<_, Uuid>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })?;
-        let (deck, kind, front, back, extra, choices) = row;
+        let stored = snapshot
+            .prepare_cached(&format!("SELECT {STORED_CARD} FROM cards k WHERE k.id = ?1"))?
+            .query_row(params![card], |r| StoredCard::from_row(r, 0))?;
+        Ok(Some(self.prompt_view(&snapshot, card, parse_key(&key)?, stored)?))
+    }
+
+    /// The view of prompt `key` of `card`, whose columns are `stored`, read
+    /// through `snapshot` (as its HTML is).
+    pub(super) fn prompt_view(
+        &self,
+        snapshot: &Transaction<'_>,
+        card: Uuid,
+        key: PromptKey,
+        stored: StoredCard,
+    ) -> Result<PromptView> {
+        let StoredCard { deck, kind, front, back, extra, choices } = stored;
         let (kind, choices, html) =
-            self.decode_with_html(&snapshot, card, &kind, &choices, [&front, &back, &extra])?;
-        Ok(Some(PromptView {
-            prompt: PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? },
+            self.decode_with_html(snapshot, card, &kind, &choices, [&front, &back, &extra])?;
+        Ok(PromptView {
+            prompt: PromptRef { card: CardId::from_uuid(card), key },
             deck: DeckId::from_uuid(deck),
             kind,
             front,
@@ -333,7 +413,7 @@ impl Library {
             back_html: html.back,
             extra_html: html.extra,
             choices_html: html.choices,
-        }))
+        })
     }
 
     /// Up to `limit` of a deck's live cards, by id, starting after `after`.
@@ -404,7 +484,7 @@ fn schedule_from_row(r: &Row<'_>, at: usize) -> rusqlite::Result<PromptSchedule>
     })
 }
 
-fn parse_key(text: &str) -> Result<PromptKey> {
+pub(super) fn parse_key(text: &str) -> Result<PromptKey> {
     text.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {text:?} is malformed")))
 }
 

@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -147,6 +147,18 @@ fn use_wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// Version 5: the reviews undone (`Op::Retract`), by the review's event id.
+/// A retraction may arrive before its review; folding a prompt leaves out
+/// every review listed here. Projection only, rebuilt with it; a file from
+/// before holds no retractions, so it starts empty.
+const V5: &str = "
+CREATE TABLE retracted (
+    device BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (device, seq)
+) STRICT, WITHOUT ROWID;
+";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -239,7 +251,8 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 /// Bring the file up a version at a time. A version 1 file gains the
 /// rendered table empty; its cards render on read until re-rendered. A
 /// version 2 file gains the sync counts table empty. A version 3 file
-/// gains each card's progress, worked out from its prompts. Take
+/// gains each card's progress, worked out from its prompts. A version 4
+/// file gains the empty table of retractions. Take
 /// the write lock first and read the version again: another program opening
 /// the file at the same moment may have upgraded it, perhaps further than
 /// this build knows.
@@ -268,6 +281,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 4 {
         tx.execute_batch(&v4())?;
+    }
+    if found < 5 {
+        tx.execute_batch(V5)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

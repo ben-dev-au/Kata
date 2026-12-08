@@ -6,10 +6,13 @@
 use std::str::FromStr;
 
 use kata_core::CoreError;
+use kata_core::answer::{Accents, answer_of, typed_matches};
 use kata_core::event::DeckField;
-use kata_core::ids::{CardId, CollectionId, DeckId};
-use kata_core::model::CardKind;
-use kata_core::store::{BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, Library};
+use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::store::{
+    BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, Library, Scope, StudyPage, StudyQuery,
+};
 use serde::{Deserialize, Serialize};
 
 pub use crate::names::NameProblem;
@@ -20,6 +23,10 @@ use crate::state::OpenFailed;
 /// a day and a half either way covers every time zone, and anything else
 /// is a mistake.
 pub const DAY_WINDOW_MS: i64 = 36 * 3_600_000;
+
+/// The longest typed answer checked, in characters: far past any answer a
+/// prompt asks (60), and short enough to check at once.
+pub const MAX_TYPED_CHARS: usize = 1_000;
 
 /// What the webview hears when a command can't answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -34,8 +41,21 @@ pub enum CommandError {
     /// Something else the webview sent that can't be used (a list position,
     /// a page size, a day), in words for the log.
     BadInput { message: String },
+    /// The card or review asked about is gone (deleted, or no longer asks
+    /// that prompt) since it was shown. Only the study commands say this.
+    Gone,
     /// Anything else, in words for the log; the screen shows its own.
     Failed { message: String },
+}
+
+impl CommandError {
+    /// The library's error, with a missing card or review as `Gone`.
+    fn or_gone(e: CoreError) -> Self {
+        match e {
+            CoreError::NotFound(_) => Self::Gone,
+            e => e.into(),
+        }
+    }
 }
 
 impl From<CoreError> for CommandError {
@@ -60,6 +80,52 @@ pub struct BrowseInput {
     pub text: String,
     pub state: Option<CardState>,
     pub deck: Option<String>,
+}
+
+/// Where to study, as the webview sends it; a deck's id as text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ScopeInput {
+    All,
+    Deck { deck: String },
+}
+
+/// What a study session asks, as the webview sends it: `day_start` is the
+/// start of the user's day, in ms; `cards` the most cards it asks, or
+/// `None` for all.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudyInput {
+    pub scope: ScopeInput,
+    pub mode: StudyMode,
+    pub day_start: i64,
+    pub cards: Option<u32>,
+}
+
+/// One prompt, as the webview sends it: the card's id and the prompt's key
+/// (`front`, `back`, `c1`...) as text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptInput {
+    pub card: String,
+    pub key: String,
+}
+
+/// An answer just recorded: the review, to undo it by, and when its prompt
+/// is next due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reviewed {
+    pub review: String,
+    pub due_ms: Option<i64>,
+}
+
+/// Whether a typed answer is right, and the answer the prompt asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedVerdict {
+    pub right: bool,
+    pub expected: String,
 }
 
 /// A card to show, its fields as safe HTML.
@@ -100,10 +166,7 @@ pub fn app_info() -> AppInfo {
 /// `BadInput` for a day start more than [`DAY_WINDOW_MS`] from the
 /// library's clock; the library's own errors.
 pub fn decks(lib: &Library, day_start: i64) -> Result<Vec<DeckSummary>, CommandError> {
-    if day_start.abs_diff(lib.now_ms()) > DAY_WINDOW_MS.unsigned_abs() {
-        return Err(CommandError::BadInput { message: format!("the day can't start at {day_start}") });
-    }
-    Ok(lib.decks(day_start)?)
+    Ok(lib.decks(checked_day(lib, day_start)?)?)
 }
 
 /// Every live collection.
@@ -204,6 +267,117 @@ pub fn move_deck(lib: &mut Library, id: &str, collection: Option<&str>) -> Resul
     let id = deck_id(id)?;
     let collection = collection.map(collection_id).transpose()?;
     Ok(lib.set_deck(id, vec![DeckField::Collection(collection)])?)
+}
+
+/// A page of the prompts a study session asks, after `after` (a page's
+/// `next`).
+///
+/// # Errors
+/// `BadId` for a deck that isn't an id; `BadInput` for a day start more
+/// than [`DAY_WINDOW_MS`] from the library's clock, a session of 0 cards, a
+/// list position no page gave, or a limit outside 1 to 500; the library's
+/// own errors.
+pub fn study(
+    lib: &Library,
+    query: &StudyInput,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<StudyPage, CommandError> {
+    let query = StudyQuery {
+        scope: scope(&query.scope)?,
+        mode: query.mode,
+        day_start_ms: checked_day(lib, query.day_start)?,
+        cards: query.cards,
+    };
+    Ok(lib.study(&query, after, limit)?)
+}
+
+/// Record an answer to a prompt, timed by the library's clock.
+///
+/// # Errors
+/// `BadId` for a card that isn't an id; `BadInput` for a key that isn't
+/// one; `Gone` when the card is deleted or no longer asks the prompt; the
+/// library's own errors.
+pub fn review(
+    lib: &mut Library,
+    prompt: &PromptInput,
+    grade: Grade,
+    mode: StudyMode,
+    duration_ms: u32,
+) -> Result<Reviewed, CommandError> {
+    let prompt = prompt_ref(prompt)?;
+    let reviewed = lib.review(prompt, grade, mode, duration_ms).map_err(CommandError::or_gone)?;
+    Ok(Reviewed { review: reviewed.review.to_string(), due_ms: reviewed.schedule.due_ms })
+}
+
+/// Undo an answer on every device. Undoing one already undone does
+/// nothing.
+///
+/// # Errors
+/// `BadId` for a review that isn't one as `review` writes it; `Gone` when
+/// no such review is stored; the library's own errors.
+pub fn retract(lib: &mut Library, review: &str) -> Result<(), CommandError> {
+    let review: EventId = parse_id(review)?;
+    lib.retract(review).map_err(CommandError::or_gone)?;
+    Ok(())
+}
+
+/// Check a typed answer against the prompt's own.
+///
+/// # Errors
+/// `BadId`; `BadInput` for a key that isn't one, an answer over
+/// [`MAX_TYPED_CHARS`] characters, or a prompt with no answer to type;
+/// `Gone` when the card is deleted or no longer asks the prompt; the
+/// library's own errors.
+pub fn check_typed(
+    lib: &Library,
+    prompt: &PromptInput,
+    given: &str,
+    accents: Accents,
+) -> Result<TypedVerdict, CommandError> {
+    let prompt = prompt_ref(prompt)?;
+    if given.chars().nth(MAX_TYPED_CHARS).is_some() {
+        return Err(CommandError::BadInput {
+            message: format!("an answer is at most {MAX_TYPED_CHARS} characters"),
+        });
+    }
+    let card = lib.card(prompt.card)?.ok_or(CommandError::Gone)?;
+    if !card.prompts.iter().any(|(key, _)| *key == prompt.key) {
+        return Err(CommandError::Gone);
+    }
+    let expected = answer_of(card.kind, prompt.key, &card.front, &card.back)
+        .ok_or_else(|| CommandError::BadInput { message: "this prompt has no answer to type".into() })?;
+    Ok(TypedVerdict { right: typed_matches(&expected, given, accents), expected: expected.text })
+}
+
+/// The earliest time after now that a prompt in `scope` falls due.
+///
+/// # Errors
+/// `BadId` for a deck that isn't an id; the library's own errors.
+pub fn next_due(lib: &Library, scope_input: &ScopeInput) -> Result<Option<i64>, CommandError> {
+    Ok(lib.next_due(scope(scope_input)?)?)
+}
+
+/// A day start within [`DAY_WINDOW_MS`] of the library's clock.
+fn checked_day(lib: &Library, day_start: i64) -> Result<i64, CommandError> {
+    if day_start.abs_diff(lib.now_ms()) > DAY_WINDOW_MS.unsigned_abs() {
+        return Err(CommandError::BadInput { message: format!("the day can't start at {day_start}") });
+    }
+    Ok(day_start)
+}
+
+fn scope(input: &ScopeInput) -> Result<Scope, CommandError> {
+    Ok(match input {
+        ScopeInput::All => Scope::All,
+        ScopeInput::Deck { deck } => Scope::Deck(deck_id(deck)?),
+    })
+}
+
+fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
+    let key: PromptKey = input.key.parse().map_err(|_| CommandError::BadInput {
+        message: format!("not a prompt key: {:?}", input.key.chars().take(16).collect::<String>()),
+    })?;
+    Ok(PromptRef { card: card_id(&input.card)?, key })
 }
 
 /// An id sent by the webview, of any kind.

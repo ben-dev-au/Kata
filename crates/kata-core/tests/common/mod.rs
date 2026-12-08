@@ -9,6 +9,10 @@ use kata_core::store::{ApplyReport, Library};
 pub const T0: i64 = 1_764_800_000_000;
 pub const HOUR_MS: i64 = 3_600_000;
 
+/// SQL that takes away what schema version 5 added, so a test can make the
+/// file an older build left. Run it before `UNDO_V4` and setting the version.
+pub const UNDO_V5: &str = "DROP TABLE retracted;";
+
 /// SQL that takes away what schema version 4 added, so a test can make the
 /// file an older build left. Run it before setting the older version.
 pub const UNDO_V4: &str = "DROP TRIGGER card_text_on_insert;
