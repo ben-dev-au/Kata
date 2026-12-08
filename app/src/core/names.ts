@@ -61,7 +61,7 @@ export function trimmedName(text: string): string {
 /** What is wrong with `text` as a name, once trimmed; `null` if nothing. */
 export function nameProblem(text: string): NameProblem | null {
   const name = trimmedName(text);
-  if ([...name].every(unseen)) {
+  if ([...name].every((c) => unseen(c) || SPACE.test(c))) {
     return "empty";
   }
   if (REFUSED.test(name)) {

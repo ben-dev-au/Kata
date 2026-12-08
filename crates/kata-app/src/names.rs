@@ -12,7 +12,8 @@ pub const MAX_NAME_CHARS: usize = 120;
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum NameProblem {
-    /// Nothing left once trimmed, or only characters that show nothing.
+    /// Nothing left once trimmed, or only spaces and characters that show
+    /// nothing.
     Empty,
     /// Over [`MAX_NAME_CHARS`] characters once trimmed.
     Long,
@@ -30,7 +31,7 @@ pub enum NameProblem {
 /// The first problem found, in the order: empty, control, long.
 pub fn checked_name(text: &str) -> Result<String, NameProblem> {
     let name = text.trim();
-    if name.chars().all(unseen) {
+    if name.chars().all(|c| unseen(c) || c.is_whitespace()) {
         return Err(NameProblem::Empty);
     }
     if name.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || hides(c)) {

@@ -190,6 +190,7 @@ fn naming_or_moving_a_deleted_deck_is_gone() {
     lib.delete(EntityRef::Deck(deck.parse().unwrap())).unwrap();
     assert!(gone(commands::rename_deck(&mut lib, &deck, "Kana")));
     assert!(gone(commands::move_deck(&mut lib, &deck, None)));
+    assert!(gone(commands::set_deck_language(&mut lib, &deck, "rust")));
 }
 
 #[test]

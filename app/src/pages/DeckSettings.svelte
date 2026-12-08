@@ -3,6 +3,7 @@
      language its new code blocks start in. -->
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { CoreError } from "../core/api";
   import { LANGUAGE_CHOICES } from "../editor/code-blocks";
   import NameDialog from "../names/NameDialog.svelte";
   import type { Params } from "../nav/router.svelte";
@@ -27,12 +28,21 @@
     languageProblem = "";
     try {
       await library.core.setDeckLanguage(id, language);
-    } catch {
+    } catch (error) {
+      if (isGone(error)) {
+        // The deck was deleted elsewhere: read again, and the page says so.
+        await library.settle();
+        return;
+      }
       languageProblem = "Kata couldn't change the language. Try again.";
       attempt += 1;
       return;
     }
     await library.settle();
+  }
+
+  function isGone(error: unknown): boolean {
+    return error instanceof CoreError && error.detail.kind === "gone";
   }
 
   async function rename(name: string) {
@@ -79,7 +89,15 @@
     problem = "";
     try {
       await library.core.moveDeck(id, collection);
-    } catch {
+    } catch (error) {
+      if (isGone(error)) {
+        // The deck or that collection was deleted elsewhere: read again, so
+        // a deleted deck shows as gone and a deleted collection leaves the list.
+        await library.settle();
+        problem = library.deck(id) ? "That collection has been deleted, perhaps on another device." : "";
+        attempt += 1;
+        return;
+      }
       problem = "Kata couldn't move the deck. Try again.";
       attempt += 1;
       return;
@@ -126,6 +144,8 @@
       onclose={() => {
         renaming = false;
         renameButton?.focus();
+        // Read again in case the deck went while the dialog was open.
+        void library.settle();
       }}
     />
   {/if}

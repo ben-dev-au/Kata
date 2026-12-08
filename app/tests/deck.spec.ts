@@ -209,6 +209,38 @@ test("arrowing_through_collections_moves_the_deck_once", async ({ page }) => {
   expect(await page.evaluate(() => (window as unknown as { kataFake: { moves: number } }).kataFake.moves)).toBe(1);
 });
 
+type Deleting = {
+  deckNamed(n: string): string;
+  deleteDeck(id: string): void;
+  collections(): Promise<{ id: string; name: string }[]>;
+  deleteCollection(id: string): void;
+};
+
+test("moving_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  // Deleted on another device, and not yet read here.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Deleting }).kataFake;
+    const programming = (await fake.collections()).find((c) => c.name === "Programming");
+    fake.deleteCollection(programming?.id ?? "");
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await expect(top(page).getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
+  await expect(top(page).getByRole("radio", { name: "Programming" })).toHaveCount(0);
+});
+
+test("moving_a_deck_deleted_elsewhere_shows_it_gone", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: Deleting }).kataFake;
+    fake.deleteDeck(fake.deckNamed("Anatomy"));
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Deck not found");
+});
+
 test("renaming_a_deck_deleted_elsewhere_says_it_has_gone", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);

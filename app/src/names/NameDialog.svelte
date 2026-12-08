@@ -15,11 +15,22 @@
     collection?: string | null;
     /** Save; a refused name rejects with the core's `CoreError`. */
     save: (name: string, collection: string | null) => Promise<void>;
+    /** What to say when the save finds something deleted elsewhere. */
+    goneSays?: string;
     /** Gone, saved or not. */
     onclose: () => void;
   }
 
-  const { title, action, name = "", collections = null, collection = null, save, onclose }: Props = $props();
+  const {
+    title,
+    action,
+    name = "",
+    collections = null,
+    collection = null,
+    save,
+    goneSays = "This has been deleted, perhaps on another device.",
+    onclose,
+  }: Props = $props();
 
   const SAYS: Record<NameProblem, string> = {
     empty: "Give it a name.",
@@ -32,6 +43,13 @@
   let typed = $state((() => name)());
   let chosen = $state((() => collection)());
   let problem = $state("");
+
+  // A chosen collection deleted elsewhere leaves the list; so does the choice.
+  $effect(() => {
+    if (collections && chosen !== null && !collections.some((c) => c.id === chosen)) {
+      chosen = null;
+    }
+  });
   let saving = $state(false);
   const id = $props.id();
 
@@ -55,7 +73,7 @@
         : error.detail.kind === "badName"
           ? SAYS[error.detail.reason]
           : error.detail.kind === "gone"
-            ? "This has been deleted, perhaps on another device."
+            ? goneSays
             : "Kata couldn't save that. Try again.";
     } finally {
       saving = false;

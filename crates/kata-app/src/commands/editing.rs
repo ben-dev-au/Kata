@@ -223,7 +223,8 @@ pub fn add_media(lib: &mut Library, bytes: &[u8]) -> Result<String, CommandError
 /// A language is a short lower-case name (`rust`, `c++`).
 ///
 /// # Errors
-/// `BadId`; `BadInput` for anything else; the library's own errors.
+/// `BadId`; `BadInput` for anything else; `Gone` for a deck deleted since
+/// it was shown; the library's own errors.
 pub fn set_deck_language(lib: &mut Library, deck: &str, language: &str) -> Result<(), CommandError> {
     let deck = deck_id(deck)?;
     let named = language.len() <= MAX_LANGUAGE
@@ -231,7 +232,7 @@ pub fn set_deck_language(lib: &mut Library, deck: &str, language: &str) -> Resul
     if !named {
         return Err(CommandError::BadInput { message: "a code language is a short lower-case name".into() });
     }
-    Ok(lib.set_deck(deck, vec![DeckField::CodeLanguage(language.to_owned())])?)
+    lib.set_deck(deck, vec![DeckField::CodeLanguage(language.to_owned())]).map_err(CommandError::or_gone)
 }
 
 /// What `mode` asks of one card now, as a session shows it.

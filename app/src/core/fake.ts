@@ -562,7 +562,7 @@ export class FakeCore implements CoreApi {
   createDeck(name: string, collection: string | null): Promise<string> {
     return this.#answer(() => {
       const checked = checkedName(name);
-      const into = collection === null ? null : this.#liveCollection(collection);
+      const into = collection === null ? null : this.#liveCollection(collection, true);
       this.#made += 1;
       const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "" };
       this.#decks.push(deck);
@@ -585,7 +585,7 @@ export class FakeCore implements CoreApi {
 
   renameDeck(deckId: string, name: string): Promise<void> {
     return this.#answer(() => {
-      const deck = this.#liveDeck(deckId);
+      const deck = this.#liveDeck(deckId, true);
       deck.name = checkedName(name);
       this.#sortDecks();
     });
@@ -593,8 +593,8 @@ export class FakeCore implements CoreApi {
 
   moveDeck(deckId: string, collection: string | null): Promise<void> {
     return this.#answer(() => {
-      const deck = this.#liveDeck(deckId);
-      deck.collection = collection === null ? null : this.#liveCollection(collection);
+      const deck = this.#liveDeck(deckId, true);
+      deck.collection = collection === null ? null : this.#liveCollection(collection, true);
     });
   }
 
@@ -784,7 +784,7 @@ export class FakeCore implements CoreApi {
 
   setDeckLanguage(deckId: string, language: string): Promise<void> {
     return this.#answer(() => {
-      const deck = this.#liveDeck(deckId);
+      const deck = this.#liveDeck(deckId, true);
       checkLanguage(language);
       deck.codeLanguage = language;
     });
@@ -924,6 +924,19 @@ export class FakeCore implements CoreApi {
       this.#cardsById.delete(card.id);
     }
     this.#cards.delete(deckId);
+  }
+
+  /** For tests: delete a collection, as another device would; its decks are left in none. */
+  deleteCollection(collectionId: string): void {
+    const at = this.#collections.findIndex((c) => c.id === collectionId);
+    if (at >= 0) {
+      this.#collections.splice(at, 1);
+    }
+    for (const deck of this.#decks) {
+      if (deck.collection === collectionId) {
+        deck.collection = null;
+      }
+    }
   }
 
   /** Change a card's deck, kind or text as an edit does: only what differs, as one change. */
@@ -1073,20 +1086,22 @@ export class FakeCore implements CoreApi {
     this.#decks.sort((a, b) => compare(deckKey(a), deckKey(b)));
   }
 
-  #liveDeck(text: string): FakeDeck {
+  /** The live deck; one deleted is `gone` to the naming commands (`named`), `failed` elsewhere, as in the core. */
+  #liveDeck(text: string, named = false): FakeDeck {
     const wanted = parsedId(text);
     const deck = this.#decks.find((d) => d.id === wanted);
     if (!deck) {
-      throw gone();
+      throw named ? gone() : new CoreError({ kind: "failed", message: "no such deck" });
     }
     return deck;
   }
 
-  #liveCollection(text: string): string {
+  /** The live collection; one deleted is `gone` to the naming commands (`named`), `failed` elsewhere. */
+  #liveCollection(text: string, named = false): string {
     const wanted = parsedId(text);
     const collection = this.#collections.find((c) => c.id === wanted);
     if (!collection) {
-      throw gone();
+      throw named ? gone() : new CoreError({ kind: "failed", message: "no such collection" });
     }
     return collection.id;
   }

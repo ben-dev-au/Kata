@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
-  import type { DeckSummary } from "../core/api";
+  import { CoreError, type DeckSummary } from "../core/api";
   import DateStamp from "../home/DateStamp.svelte";
   import DeckItem from "../home/DeckItem.svelte";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
@@ -38,7 +38,16 @@
 
   async function make(name: string, collection: string | null) {
     if (making === "deck") {
-      await library.core.createDeck(name, collection);
+      try {
+        await library.core.createDeck(name, collection);
+      } catch (error) {
+        // The collection was deleted elsewhere: read again so it leaves the
+        // dialog's list, and let the dialog say so.
+        if (error instanceof CoreError && error.detail.kind === "gone") {
+          await library.settle();
+        }
+        throw error;
+      }
     } else {
       await library.core.createCollection(name);
     }
@@ -90,6 +99,7 @@
     collections={making === "deck" ? library.collections : null}
     collection={library.collections[0]?.id ?? null}
     save={make}
+    goneSays="That collection has been deleted, perhaps on another device."
     onclose={closed}
   />
 {/if}
