@@ -187,12 +187,8 @@
       box-shadow 120ms;
   }
 
+  /* The whole prompt shows, however long: the tile grows to hold it. */
   .tile :global(.card-html) {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
     pointer-events: none;
   }
 

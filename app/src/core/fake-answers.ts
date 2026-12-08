@@ -4,6 +4,7 @@
 // `typed-cases.json`, so they agree on those. Plain text here covers what
 // the fake's cards hold (plain lines, or one code span), not all Markdown.
 import type { Accents, CardKind } from "./api";
+import { fold } from "./fake-fold";
 
 /** The longest answer asked, in characters. */
 export const ANSWER_CHARS = 60;
@@ -14,7 +15,7 @@ export interface Answer {
   code: boolean;
 }
 
-const CLOZE = /\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs;
+const CLOZE = /\{\{c([1-9]\d*)::(.*?)\}\}/gs;
 const CODE = /^`([^`]+)`$/;
 
 /** The cloze numbers a front asks, in order, once each. */
@@ -23,9 +24,20 @@ export function clozeNumbers(front: string): number[] {
   return [...new Set(numbers)].sort((a, b) => a - b);
 }
 
-/** Each place cloze `n` hides, its hint left out. */
+/**
+ * Each place cloze `n` hides, its hint (after the last `::`) left out. In
+ * code or maths the card shows every `::` as written, so it is all answer;
+ * here a cloze opening straight after a backtick or `$` is taken as one.
+ */
 function clozeAnswers(front: string, n: number): string[] {
-  return [...front.matchAll(CLOZE)].filter((m) => Number(m[1]) === n).map((m) => m[2] ?? "");
+  return [...front.matchAll(CLOZE)]
+    .filter((m) => Number(m[1]) === n)
+    .map((m) => {
+      const content = m[2] ?? "";
+      const literal = ["`", "$"].includes(front[m.index - 1] ?? "");
+      const hint = content.lastIndexOf("::");
+      return literal || hint < 0 ? content : content.slice(0, hint);
+    });
 }
 
 /** A field as plain text: its lines trimmed, empty ones dropped; a lone code span as its code. */
@@ -71,11 +83,6 @@ export function answerOf(kind: CardKind, key: string, front: string, back: strin
   return null;
 }
 
-/** Case and accents folded away, as search folds them. */
-function folded(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-}
-
 /** `text` as typed answers are compared. */
 function normalised(text: string, accents: Accents): string {
   let out = "";
@@ -93,7 +100,7 @@ function normalised(text: string, accents: Accents): string {
     }
   }
   if (accents === "ignore") {
-    out = folded(out);
+    out = fold(out);
   }
   let words = out
     .split(/\s+/)

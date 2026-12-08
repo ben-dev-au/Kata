@@ -21,3 +21,19 @@ test("good on every card asked never loses mastered ones", async () => {
   const after = (await core.decks(today())).find((d) => d.id === deck.id);
   expect(after?.mastered).toBeGreaterThanOrEqual(deck.mastered);
 });
+
+test("a reversed card is mastered only when both sides are", async () => {
+  const core = new FakeCore({ specs: [] });
+  const deck = await core.createDeck("Words", null);
+  const card = core.addCard(deck, "reversed", "chat", "cat");
+  const mastered = async () => (await core.decks(today())).find((d) => d.id === deck)?.mastered;
+  for (let i = 0; i < 4; i += 1) {
+    await core.review({ card, key: "front" }, "easy", "flip", 1_000);
+  }
+  // The front is strong; the back was never asked.
+  expect(await mastered()).toBe(0);
+  for (let i = 0; i < 4; i += 1) {
+    await core.review({ card, key: "back" }, "easy", "flip", 1_000);
+  }
+  expect(await mastered()).toBe(1);
+});

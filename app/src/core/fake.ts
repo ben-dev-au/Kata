@@ -29,6 +29,7 @@ import {
   type TypedVerdict,
 } from "./api";
 import { answerOf, clozeNumbers, typedMatches } from "./fake-answers";
+import { fold } from "./fake-fold";
 import { NEW_PER_DAY, studyPage, type Schedule } from "./fake-study";
 import { nameProblem, trimmedName } from "./names";
 
@@ -131,6 +132,8 @@ type Progress = "new" | "learning" | "mastered";
 
 interface PromptSchedule extends Schedule {
   reps: number;
+  /** Its last interval reached mastery; a card is mastered when every prompt it asks is. */
+  strong: boolean;
 }
 
 /** Whether a prompt of `card` was never reviewed. */
@@ -187,10 +190,6 @@ function id(space: number, n: number): string {
   return `00000000-0000-4000-8000-${hex}`;
 }
 
-/** Case and accents folded away, as the core's search index does. */
-function fold(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-}
 
 /** The deck order the core uses: name with ASCII case folded, then id. */
 function deckKey(deck: FakeDeck): string {
@@ -233,14 +232,14 @@ function schedules(kind: CardKind, front: string, progress: Progress, due: boole
   const map = new Map<string, PromptSchedule>();
   for (const key of keysOf(kind, front)) {
     if (progress === "new") {
-      map.set(key, { due: null, last: null, reps: 0 });
+      map.set(key, { due: null, last: null, reps: 0, strong: false });
     } else if (due) {
       const at = born - ((n % 48) + 1) * HOUR_MS;
       // A mastered card that is due has been reviewed as often as any mastered card.
-      map.set(key, { due: at, last: at - 2 * DAY_MS, reps: progress === "mastered" ? 6 : 2 });
+      map.set(key, { due: at, last: at - 2 * DAY_MS, reps: progress === "mastered" ? 6 : 2, strong: progress === "mastered" });
     } else {
       const days = ((n % 30) + 1) * DAY_MS;
-      map.set(key, { due: born + days, last: born - days, reps: progress === "mastered" ? 6 : 2 });
+      map.set(key, { due: born + days, last: born - days, reps: progress === "mastered" ? 6 : 2, strong: progress === "mastered" });
     }
   }
   return map;
@@ -622,8 +621,8 @@ export class FakeCore implements CoreApi {
       history.push(review);
       this.#history.set(`${card.id}/${key}`, history);
       const due = at + interval;
-      card.prompts.set(key, { due, last: at, reps: schedule.reps + 1 });
-      card.progress = interval >= MASTERED_MS ? "mastered" : "learning";
+      card.prompts.set(key, { due, last: at, reps: schedule.reps + 1, strong: interval >= MASTERED_MS });
+      card.progress = keysOf(card.kind, card.front).every((k) => card.prompts.get(k)?.strong === true) ? "mastered" : "learning";
       return { review, dueMs: due };
     });
   }

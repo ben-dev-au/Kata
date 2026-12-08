@@ -147,6 +147,20 @@ test("done_today_shows_a_tick", async ({ page }) => {
   await expect(resting.locator("[data-mastered-mark]")).toBeVisible();
 });
 
+test("a_deck_with_cards_left_for_today_is_not_done_today", async ({ page }) => {
+  await page.goto("/?library=resting");
+  const done = deck(page, "Anatomy");
+  await expect(done.locator("[data-tick]")).toBeVisible();
+  // A new card still to learn today: the deck isn't done, whatever was reviewed.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    fake.addCard(fake.deckNamed("Anatomy"), "basic", "A new question", "Its answer");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(done.locator("[data-tick]")).toHaveCount(0);
+  await expect(done).not.toContainText("done today");
+});
+
 test("a_new_deck_appears_in_its_collection", async ({ page }) => {
   await page.goto("/?library=resting");
   let dialog = await openNew(page, "New collection");

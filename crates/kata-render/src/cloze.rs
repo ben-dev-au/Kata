@@ -8,6 +8,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
+use comrak::Arena;
+use comrak::nodes::NodeValue;
+
+use crate::markdown;
+
 // The sentinels stand in for cloze markers while the text is rendered. They
 // are symbols (Unicode category So), as `{` and `:` are punctuation, so
 // Markdown reads emphasis and links beside a cloze exactly as it would
@@ -43,11 +48,56 @@ pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
 /// its hint: what the prompt for that number asks for.
 #[must_use]
 pub fn cloze_answers(text: &str, number: NonZeroU16) -> Vec<&str> {
-    scan(text)
+    let clozes = scan(text);
+    let hinted = clozes.iter().filter(|c| c.hint.is_some()).count();
+    let whole = if hinted > 0 { literal_hints(text, hinted) } else { Vec::new() };
+    let mut nth = 0;
+    clozes
         .into_iter()
-        .filter(|c| c.number == number)
-        .map(|c| &text[c.content_start..c.hint.unwrap_or(c.close_start)])
+        .filter_map(|c| {
+            let end = match c.hint {
+                Some(hint) => {
+                    nth += 1;
+                    if whole.get(nth - 1) == Some(&true) { c.close_start } else { hint }
+                }
+                None => c.close_start,
+            };
+            (c.number == number).then(|| &text[c.content_start..end])
+        })
         .collect()
+}
+
+/// For each cloze with a hint, in order: whether its `::` sits in code or
+/// maths, where the card shows it as written (the renderer's rule), so it
+/// is part of the answer. Empty, so every hint counts as before, when the
+/// marked field doesn't read back as `hinted` hints in order (a footnote
+/// moves its text to the end; a hint in a link's address isn't text).
+fn literal_hints(text: &str, hinted: usize) -> Vec<bool> {
+    // Code and maths need a backtick, a dollar, a tilde fence or an indented
+    // line: without one, every hint is in prose, with no parse.
+    let indented = text.lines().any(|line| line.starts_with("    ") || line.starts_with('\t'));
+    if !indented && !text.contains(['`', '$', '~']) {
+        return vec![false; hinted];
+    }
+    let marked = mark(text);
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, &marked.text, &markdown::options());
+    let mut found = Vec::with_capacity(hinted);
+    for node in root.descendants() {
+        let data = node.data();
+        let (literal, words): (bool, &str) = match &data.value {
+            NodeValue::FootnoteDefinition(_) | NodeValue::FootnoteReference(_) => return Vec::new(),
+            NodeValue::Text(t) => (false, t),
+            NodeValue::HtmlInline(t) => (false, t),
+            NodeValue::HtmlBlock(b) => (false, &b.literal),
+            NodeValue::Code(c) => (true, &c.literal),
+            NodeValue::CodeBlock(c) => (true, &c.literal),
+            NodeValue::Math(m) => (true, &m.literal),
+            _ => continue,
+        };
+        found.extend(std::iter::repeat_n(literal, words.matches(HINT).count()));
+    }
+    if found.len() == hinted { found } else { Vec::new() }
 }
 
 /// How many times each cloze number occurs in a field.

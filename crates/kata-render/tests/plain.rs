@@ -56,3 +56,15 @@ fn a_cloze_answer_is_each_hidden_text_of_its_number() {
     assert_eq!(cloze_answers(text, two), ["**c**"]);
     assert_eq!(cloze_answers(text, three), Vec::<&str>::new());
 }
+
+#[test]
+fn a_double_colon_in_code_or_maths_is_part_of_the_answer() {
+    // The card shows these whole, so the answer is the whole too.
+    let one = NonZeroU16::new(1).unwrap();
+    assert_eq!(cloze_answers("`{{c1::std::io::Read}}`", one), ["std::io::Read"]);
+    assert_eq!(cloze_answers("$${{c1::a::b}}$$", one), ["a::b"]);
+    assert_eq!(cloze_answers("```rust\nuse {{c1::std::io::Read}};\n```", one), ["std::io::Read"]);
+    // In prose the last one still starts a hint.
+    assert_eq!(cloze_answers("{{c1::std::io::Read}}", one), ["std::io"]);
+    assert_eq!(cloze_answers("`a` {{c1::b::a hint}} and `{{c1::c::d}}`", one), ["b", "c::d"]);
+}

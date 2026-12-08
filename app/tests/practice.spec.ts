@@ -241,6 +241,20 @@ test("matching_a_pair_clears_it", async ({ page }) => {
   expect(await answers(page)).toEqual([expect.objectContaining({ grade: "good", mode: "match" })]);
 });
 
+test("match_shows_a_long_prompt_in_full", async ({ page }) => {
+  const long = "Which French word names the drink made by pouring hot water through ground roasted beans, served small and strong in the morning";
+  const deck = await decks(page, { Words: [[long, "café"], ...WORDS.slice(1)] });
+  await practise(page, deck, "match");
+  const shown = layer(page).locator("[data-tile=question]").filter({ hasText: "ground roasted beans" });
+  await expect(shown).toBeVisible();
+  // The whole prompt shows: nothing is cut off inside the tile.
+  const cut = await shown.evaluate((el) => {
+    const html = el.querySelector(".card-html") ?? el;
+    return [html.scrollHeight - html.clientHeight, el.scrollHeight - el.clientHeight];
+  });
+  expect(cut).toEqual([0, 0]);
+});
+
 test("a_wrong_pair_counts_both_as_again", async ({ page }) => {
   const deck = await decks(page, { Words: WORDS });
   await practise(page, deck, "match");
