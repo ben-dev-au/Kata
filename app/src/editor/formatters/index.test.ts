@@ -43,12 +43,21 @@ test("a_cloze_in_a_string_keeps_its_quotes_working", async () => {
     line: null,
     reason: "A cloze in a string would have changed the string's quotes, so nothing changed.",
   });
-  // The same with the cloze away from the quotes, and in Python.
+  // The same with the cloze away from the quotes.
   expect(await formatCode("javascript", `const s = 'She said {{c1::"hello"}} to me'`)).toMatchObject({ ok: false });
+  // A string elsewhere giving up two quote marks while this one gains two still counts.
+  expect(await formatCode("javascript", `const a = 'x {{c1::"}} y'; const b = "say \\"hi\\"";`)).toMatchObject({ ok: false });
   // A quote only in the hint is never in the code.
   expect(await formatCode("javascript", `const s = '{{c1::ab::the "x" one}}'`)).toEqual({ ok: true, code: 'const s = "{{c1::ab::the "x" one}}";' });
   // Quotes the cloze doesn't hold can change as usual.
   expect(await formatCode("javascript", "const s = '{{c1::ab}}'")).toEqual({ ok: true, code: 'const s = "{{c1::ab}}";' });
+});
+
+test("a_cloze_outside_a_string_formats_whatever_quotes_change_elsewhere", async () => {
+  expect(await formatCode("javascript", "// {{c1::don't}} do this\nconst y = 'a'")).toEqual({ ok: true, code: "// {{c1::don't}} do this\nconst y = \"a\";" });
+  expect(await formatCode("javascript", `const o = { "a": {{c1::"x"}} }`)).toEqual({ ok: true, code: `const o = { a: {{c1::"x"}} };` });
+  expect(await formatCode("javascript", `f('a', {{c1::"x"}}, 'b')`)).toEqual({ ok: true, code: `f("a", {{c1::"x"}}, "b");` });
+  expect(await formatCode("css", `p { font-family: {{c1::"Helvetica Neue"}}, 'Arial' }`)).toMatchObject({ ok: true });
 });
 
 test("a_cloze_inside_a_token_refuses", async () => {

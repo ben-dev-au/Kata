@@ -4,8 +4,8 @@
 // language takes there, a comment in most), and goes back exactly once
 // formatted, or the format is refused. A cloze inside a string keeps the
 // string's quotes working: a formatter picks quotes from what the string
-// holds, and the placeholder holds none, so a format that changes how many
-// of a quote mark a cloze's answer holds is refused.
+// holds, and the placeholder holds none, so a format that turns the string
+// around a cloze to a quote mark its answer holds is refused.
 
 import { scanClozes } from "../cloze";
 
@@ -22,10 +22,28 @@ export type Protected =
   | { ok: false; line: number };
 
 const WORD = /[\p{L}\p{N}_$]/u;
-const QUOTES = ["'", '"', "`"];
+const QUOTES = new Set(["'", '"', "`"]);
 
-function count(text: string, mark: string): number {
-  return text.split(mark).length - 1;
+/**
+ * The quote mark of the string `text[from, to)` sits in, read along its
+ * line from the line's start (a string on one line, a backslash escaping
+ * the next mark); `null` outside any.
+ */
+function stringAround(text: string, from: number, to: number): string | null {
+  let open: string | null = null;
+  for (let i = text.lastIndexOf("\n", from - 1) + 1; i < from; i += 1) {
+    const c = text[i] ?? "";
+    if (open !== null && c === "\\") {
+      i += 1;
+    } else if (open === null && QUOTES.has(c)) {
+      open = c;
+    } else if (c === open) {
+      open = null;
+    }
+  }
+  // Only a string that closes after it on the same line.
+  const end = text.indexOf("\n", to);
+  return open !== null && text.slice(to, end < 0 ? text.length : end).includes(open) ? open : null;
 }
 
 /** A prefix no name in `code` starts with, so a placeholder can't be confused with the code's own. */
@@ -55,9 +73,8 @@ function lineAt(code: string, at: number): number {
 export function protect(code: string, wholeLines: (name: string) => string): Protected {
   const clozes = scanClozes(code);
   const prefix = prefixFor(code);
-  const swaps: { placeholder: string; original: string }[] = [];
-  /** Quote marks some cloze's answer holds (a hint is never in the code). */
-  const held = new Set<string>();
+  /** Each swap, with its answer (a hint is never in the code) and the string it sits in, if any. */
+  const swaps: { placeholder: string; original: string; answer: string; at: number; quoted: string | null }[] = [];
   /** Where a cloze's own line breaks were taken out: the line in `text` they follow, and how many. */
   const folds: { after: number; lines: number }[] = [];
   let text = "";
@@ -81,26 +98,28 @@ export function protect(code: string, wholeLines: (name: string) => string): Pro
       folds.push({ after: lineAt(text, text.length), lines: breaks });
     }
     text += placeholder;
-    swaps.push({ placeholder, original });
     const answer = code.slice(cloze.contentFrom, cloze.hintFrom ?? cloze.closeFrom);
-    for (const mark of QUOTES.filter((q) => answer.includes(q))) {
-      held.add(mark);
-    }
+    swaps.push({ placeholder, original, answer, at: text.length - placeholder.length, quoted: null });
     at = cloze.to;
   }
   text += code.slice(at);
+  for (const swap of swaps) {
+    swap.quoted = stringAround(text, swap.at, swap.at + swap.placeholder.length);
+  }
   return {
     ok: true,
     text,
     restore(formatted) {
-      // A string turned to a quote mark an answer holds could now end inside it.
-      if ([...held].some((mark) => count(formatted, mark) !== count(text, mark))) {
-        return { refused: "quotes" };
-      }
       let out = formatted;
-      for (const { placeholder, original } of swaps) {
+      for (const { placeholder, original, answer, quoted } of swaps) {
         if (out.split(placeholder).length !== 2) {
           return { refused: "moved" };
+        }
+        // A string around the cloze turned to a quote mark its answer holds would end inside it.
+        const at = out.indexOf(placeholder);
+        const now = quoted === null ? null : stringAround(out, at, at + placeholder.length);
+        if (now !== null && now !== quoted && answer.includes(now)) {
+          return { refused: "quotes" };
         }
         out = out.replace(placeholder, () => original);
       }

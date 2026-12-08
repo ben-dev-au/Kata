@@ -111,8 +111,10 @@ export class Router {
     if (this.#held(() => this.open(place, page, params, opener))) {
       return;
     }
+    // Already at the place's root, as `go` keeps it: its page isn't drawn again.
+    const root = place === this.#place && this.depth === 0 ? this.#entries[0] : undefined;
     this.#place = place;
-    this.#entries = [this.#entry(place, {}, null), this.#entry(page, params, opener)];
+    this.#entries = [root ?? this.#entry(place, {}, null), this.#entry(page, params, opener)];
     this.#leaving = [];
     this.#lastMove = "push";
   }
