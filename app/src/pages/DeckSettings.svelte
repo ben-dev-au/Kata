@@ -3,7 +3,7 @@
      language its new code blocks start in. -->
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { CoreError } from "../core/api";
+  import { isGone } from "../core/api";
   import { LANGUAGE_CHOICES } from "../editor/code-blocks";
   import NameDialog from "../names/NameDialog.svelte";
   import type { Params } from "../nav/router.svelte";
@@ -65,10 +65,6 @@
       : "That collection has been deleted, perhaps on another device.";
   }
 
-  function isGone(error: unknown): boolean {
-    return error instanceof CoreError && error.detail.kind === "gone";
-  }
-
   async function rename(name: string) {
     await library.core.renameDeck(id, name);
     await library.settle();
@@ -79,9 +75,16 @@
   /** The collection chosen and not yet asked for, if any. */
   let chosen: { collection: string | null } | null = null;
   let settle: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The last choice, shown until its move lands, so an earlier move landing
+   * meanwhile doesn't flick the radios back.
+   */
+  let shown = $state<{ collection: string | null } | null>(null);
+  const showing = $derived(shown ? shown.collection : (deck?.collection ?? null));
 
   function choose(collection: string | null) {
     chosen = { collection };
+    shown = chosen;
     clearTimeout(settle);
     settle = setTimeout(settled, SETTLE_MS);
   }
@@ -98,6 +101,13 @@
 
   onDestroy(settled);
 
+  // A phone closes an app from the background: a choice can't wait then.
+  function hidden() {
+    if (document.visibilityState === "hidden") {
+      settled();
+    }
+  }
+
   function leaving(event: FocusEvent) {
     const into = event.relatedTarget;
     if (!(into instanceof Node && (event.currentTarget as HTMLElement).contains(into))) {
@@ -106,7 +116,15 @@
   }
 
   function move(collection: string | null) {
-    moves = moves.then(() => moveNow(collection));
+    const asked = shown;
+    moves = moves.then(async () => {
+      await moveNow(collection);
+      // Landed or refused: from now the library says where the deck is,
+      // unless another choice came meanwhile.
+      if (shown === asked) {
+        shown = null;
+      }
+    });
   }
 
   async function moveNow(collection: string | null) {
@@ -130,6 +148,8 @@
   }
 </script>
 
+<svelte:document onvisibilitychange={hidden} />
+
 {#if deck}
   <PageHead title="Deck settings" back />
   <section aria-labelledby="name-{id}">
@@ -143,9 +163,9 @@
     <legend class="head">Collection</legend>
     {#key attempt}<div class="panel">
       {#each library.collections as c (c.id)}
-        <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === c.id} onchange={() => choose(c.id)} /><span dir="auto">{c.name}</span></label>
+        <label class="pick"><input type="radio" name="collection-{id}" checked={showing === c.id} onchange={() => choose(c.id)} /><span dir="auto">{c.name}</span></label>
       {/each}
-      <label class="pick"><input type="radio" name="collection-{id}" checked={deck.collection === null} onchange={() => choose(null)} /><span>No collection</span></label>
+      <label class="pick"><input type="radio" name="collection-{id}" checked={showing === null} onchange={() => choose(null)} /><span>No collection</span></label>
     </div>{/key}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   </fieldset>

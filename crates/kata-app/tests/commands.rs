@@ -193,6 +193,36 @@ fn naming_or_moving_a_deleted_deck_is_gone() {
     assert!(gone(commands::set_deck_language(&mut lib, &deck, "rust")));
 }
 
+/// Adding to, or moving a card into, a deck deleted since it was shown is
+/// `Gone`, so the editor can say which thing went.
+#[test]
+fn adding_to_or_moving_into_a_deleted_deck_is_gone() {
+    let mut lib = library();
+    let gone = |r: Result<_, CommandError>| matches!(r, Err(CommandError::Gone));
+    let home = commands::create_deck(&mut lib, "Home", None).unwrap();
+    let away = commands::create_deck(&mut lib, "Away", None).unwrap();
+    let input = || commands::CardInput {
+        kind: CardKind::Basic,
+        front: "Q".into(),
+        back: "A".into(),
+        extra: String::new(),
+        choices: vec![],
+    };
+    let card = commands::add_cards(&mut lib, &home, vec![input()]).unwrap().remove(0);
+    let seen = commands::card_for_edit(&lib, &card).unwrap().unwrap().seen;
+    lib.delete(EntityRef::Deck(away.parse().unwrap())).unwrap();
+    assert!(gone(commands::add_cards(&mut lib, &away, vec![input()]).map(|_| ())));
+    let edit = commands::CardEdit {
+        deck: Some(away.clone()),
+        kind: None,
+        front: None,
+        back: None,
+        extra: None,
+        choices: None,
+    };
+    assert!(gone(commands::edit_card(&mut lib, &card, &seen, edit).map(|_| ())));
+}
+
 #[test]
 fn bad_ids_cursors_and_days_are_errors() {
     let mut lib = library();

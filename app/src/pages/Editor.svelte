@@ -19,6 +19,16 @@
   /** Many cards, once opened, stays open beneath One card, so switching keeps what's written in both. */
   let manyOpened = $state(false);
 
+  // Once open, new cards stay open even if their deck is deleted elsewhere:
+  // what is written is kept, and another deck can be chosen.
+  let opened = false;
+  const showNew = $derived.by(() => {
+    if (library.deck(deck)) {
+      opened = true;
+    }
+    return opened;
+  });
+
   // The card is read once: the editor keeps it from then on.
   $effect(() => {
     if (id !== null) {
@@ -31,7 +41,7 @@
 </script>
 
 {#if id === null}
-  {#if library.deck(deck)}
+  {#if showNew}
     <PageHead title="New card" back />
     <div class="mode" role="group" aria-label="How many">
       <button aria-pressed={!many} onclick={() => (many = false)}>One card</button>

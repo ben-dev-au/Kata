@@ -3,7 +3,7 @@
      went elsewhere meanwhile. Nothing is saved over the other window's
      change until one is chosen. -->
 <script lang="ts">
-  import type { CardSaver } from "./saver.svelte";
+  import { DECK_GONE, type CardSaver } from "./saver.svelte";
 
   interface Props {
     saver: CardSaver;
@@ -28,6 +28,8 @@
     <p><b>This card was deleted in another window.</b> What you wrote is still here.</p>
     <div class="choices"><button onclick={onaddagain}>Add it as a new card</button></div>
   </div>
+{:else if saver.state === "deckGone"}
+  <p class="state failed" role="alert"><span data-save-state>{DECK_GONE}</span></p>
 {:else if saver.state === "failed"}
   <p class="state failed" role="alert">
     <span data-save-state>Kata couldn't save this card.</span>

@@ -271,6 +271,11 @@ export class CoreError extends Error {
   }
 }
 
+/** Whether `error` says the thing named was deleted, perhaps on another device. */
+export function isGone(error: unknown): boolean {
+  return error instanceof CoreError && error.detail.kind === "gone";
+}
+
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts; `dayStart` (ms) is the start of the user's day, within 36 hours of now. */

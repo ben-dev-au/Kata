@@ -44,10 +44,12 @@
   let chosen = $state((() => collection)());
   let problem = $state("");
 
-  // A chosen collection deleted elsewhere leaves the list; so does the choice.
+  // A chosen collection deleted elsewhere leaves the list; so does the
+  // choice, and the dialog says why.
   $effect(() => {
     if (collections && chosen !== null && !collections.some((c) => c.id === chosen)) {
       chosen = null;
+      problem = goneSays;
     }
   });
   let saving = $state(false);

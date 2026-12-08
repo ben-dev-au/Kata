@@ -133,6 +133,52 @@ test("add_a_basic_card_from_the_deck", async ({ page }) => {
   await expect(top(page).locator("[data-card]")).toContainText("Capital of Peru?");
 });
 
+/** Delete deck `name` as another device would; this window hasn't read it yet. */
+async function deleteDeckElsewhere(page: Page, name: string): Promise<void> {
+  await page.evaluate((name) => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; deleteDeck(id: string): void } }).kataFake;
+    fake.deleteDeck(fake.deckNamed(name));
+  }, name);
+}
+
+test("adding_to_a_deck_deleted_elsewhere_says_so", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Capital of Peru?");
+  await write(page, "back", "Lima");
+  await deleteDeckElsewhere(page, "Capitals");
+  await top(page).getByRole("button", { name: /^Add card/ }).click();
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("That deck has been deleted, perhaps on another device. Choose another deck.");
+  // What was written stays, to add elsewhere.
+  await expect(field(page, "front")).toHaveText("Capital of Peru?");
+});
+
+test("moving_a_card_into_a_deck_deleted_elsewhere_says_so", async ({ page }) => {
+  const { ids } = await library(page, [["Capital of Peru?", "Lima"]]);
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: Fake }).kataFake.createDeck("Rivers", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await editCard(page, ids[0] ?? "");
+  await deleteDeckElsewhere(page, "Rivers");
+  await top(page).getByLabel("Deck").selectOption({ label: "Rivers" });
+  await expect(top(page).getByRole("alert")).toContainText("That deck has been deleted, perhaps on another device. Choose another deck.");
+  // Choosing the deck it was in again settles it.
+  await top(page).getByLabel("Deck").selectOption({ label: "Capitals" });
+  await expect(top(page).locator("[data-save-state]")).toHaveText("Saved");
+});
+
+test("a_cloze_on_another_type_offers_to_make_it_a_cloze_card", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "The capital of Peru is {{c1::Lima}}");
+  const note = top(page).locator("[data-stray-clozes]");
+  await expect(note).toContainText("Clozes only work on Cloze cards.");
+  await note.getByRole("button", { name: "Make this a Cloze card" }).click();
+  await expect(top(page).getByLabel("Card type")).toHaveValue("cloze");
+  await expect(note).toHaveCount(0);
+  // The button has gone: the writing carries on where it was.
+  await expect(top(page).locator("[data-field=front] .cm-editor")).toHaveClass(/cm-focused/);
+});
+
 test("cmd_enter_adds_and_keeps_the_type", async ({ page }) => {
   await newCard(page);
   await top(page).getByLabel("Card type").selectOption("reversed");

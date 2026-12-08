@@ -3,7 +3,7 @@
 // at once on leaving. Each save goes from the stamp of the last read or
 // save, so a change made elsewhere meanwhile is never overwritten: the
 // saver stops, holds their card, and waits to be told which to keep.
-import type { CardEdit, CoreApi, EditableCard } from "../core/api";
+import { isGone, type CardEdit, type CoreApi, type EditableCard } from "../core/api";
 import { changesFrom, draftOf, type Draft } from "./draft";
 
 export const SAVE_DELAY_MS = 500;
@@ -12,7 +12,11 @@ export const SAVE_DELAY_MS = 500;
  * `waiting`: a change is due to save; `changedElsewhere` and `gone` stop
  * saving until resolved; `failed` tries again on the next change.
  */
-export type SaveState = "saved" | "waiting" | "saving" | "changedElsewhere" | "gone" | "failed";
+/** What adding to, or moving a card into, a deck deleted elsewhere says. */
+export const DECK_GONE = "That deck has been deleted, perhaps on another device. Choose another deck.";
+
+/** `deckGone`: the deck it was moving to was deleted; choosing another saves again. */
+export type SaveState = "saved" | "waiting" | "saving" | "changedElsewhere" | "gone" | "deckGone" | "failed";
 
 export class CardSaver {
   state = $state<SaveState>("saved");
@@ -29,8 +33,12 @@ export class CardSaver {
   /** The save under way, or the last one; saves run one after another. */
   #running: Promise<void> = Promise.resolve();
 
-  constructor(core: CoreApi, card: EditableCard) {
+  readonly #ondeckgone: () => void;
+
+  /** `ondeckgone`: the deck it was moving to was deleted; read the decks again. */
+  constructor(core: CoreApi, card: EditableCard, ondeckgone: () => void = () => undefined) {
     this.#core = core;
+    this.#ondeckgone = ondeckgone;
     this.#id = card.id;
     this.#seen = card.seen;
     this.#saved = draftOf(card);
@@ -57,7 +65,7 @@ export class CardSaver {
     }
     if (this.#edit() === null) {
       this.#clear();
-      if (this.state === "waiting" || this.state === "failed") {
+      if (this.state === "waiting" || this.state === "failed" || this.state === "deckGone") {
         this.state = "saved";
       }
       return;
@@ -141,8 +149,13 @@ export class CardSaver {
       } else {
         this.state = "gone";
       }
-    } catch {
-      this.state = "failed";
+    } catch (error) {
+      if (isGone(error)) {
+        this.state = "deckGone";
+        this.#ondeckgone();
+      } else {
+        this.state = "failed";
+      }
     }
   }
 

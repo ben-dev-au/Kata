@@ -3,7 +3,7 @@
 // answer written behind the screen, one after another, so grading never
 // waits on the disk.
 import { today } from "../nav/day";
-import { CoreError, type CoreApi, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { isGone, type CoreApi, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -56,10 +56,6 @@ const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
 
 function mastered(decks: readonly DeckSummary[], scope: Scope): number {
   return decks.filter((d) => scope.kind === "all" || d.id === scope.deck).reduce((sum, d) => sum + d.mastered, 0);
-}
-
-function isGone(error: unknown): boolean {
-  return error instanceof CoreError && error.detail.kind === "gone";
 }
 
 export class Session {

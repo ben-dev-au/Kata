@@ -137,8 +137,8 @@ pub fn preview_card(lib: &Library, card: &CardInput) -> Result<CardPreviewView, 
 /// Add `cards` to the deck in one change; their ids.
 ///
 /// # Errors
-/// `BadId`; `TooLarge` naming a field past 256 KB; the library's own
-/// errors (a deleted deck).
+/// `BadId`; `TooLarge` naming a field past 256 KB; `Gone` for a deck
+/// deleted since it was shown; the library's own errors.
 pub fn add_cards(lib: &mut Library, deck: &str, cards: Vec<CardInput>) -> Result<Vec<String>, CommandError> {
     let deck = deck_id(deck)?;
     for card in &cards {
@@ -150,7 +150,8 @@ pub fn add_cards(lib: &mut Library, deck: &str, cards: Vec<CardInput>) -> Result
             (NewCard { kind: c.kind, front: c.front, back: c.back, extra: c.extra, tags: vec![] }, c.choices)
         })
         .collect();
-    Ok(lib.add_cards_with_choices(deck, cards)?.into_iter().map(|id| id.to_string()).collect())
+    let ids = lib.add_cards_with_choices(deck, cards).map_err(CommandError::or_gone)?;
+    Ok(ids.into_iter().map(|id| id.to_string()).collect())
 }
 
 /// The card as the editor shows it, or `None` when missing or deleted.
@@ -197,7 +198,9 @@ pub fn edit_card(
         fits(FieldName::Choices, list_bytes(&choices))?;
         fields.push(CardField::Choices(choices));
     }
-    Ok(match lib.edit_card_if(id, &seen, fields)? {
+    // A missing card is `Gone` in the outcome; `NotFound` here is the deck
+    // it was moved to, deleted since it was shown.
+    Ok(match lib.edit_card_if(id, &seen, fields).map_err(CommandError::or_gone)? {
         EditOutcome::Saved { seen } => EditOutcomeView::Saved { seen: seen.token() },
         EditOutcome::ChangedElsewhere(card) => EditOutcomeView::ChangedElsewhere { card: card.into() },
         EditOutcome::Gone => EditOutcomeView::Gone,

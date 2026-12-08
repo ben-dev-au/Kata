@@ -5,7 +5,7 @@
      open card saves as you go. -->
 <script lang="ts">
   import { tick } from "svelte";
-  import type { EditableCard } from "../core/api";
+  import { isGone, type EditableCard } from "../core/api";
   import { useApp } from "../nav/context";
   import { clozeNumbers, nextClozeNumber } from "./cloze";
   import { blockAt, setBlockLanguage } from "./code-blocks";
@@ -24,7 +24,7 @@
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
   import { LeaveGuard } from "./leave.svelte";
-  import { CardSaver } from "./saver.svelte";
+  import { CardSaver, DECK_GONE } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
   import ToolRow from "./ToolRow.svelte";
 
@@ -45,7 +45,7 @@
 
   // The props are where it starts: the editor owns the draft from then on.
   const first = (() => ({ card, deck: startDeck }))();
-  const saver = first.card ? new CardSaver(core, first.card) : null;
+  const saver = first.card ? new CardSaver(core, first.card, () => void library.settle()) : null;
   let draft = $state<Draft>(first.card ? draftOf(first.card) : { ...EMPTY });
   let deck = $state(first.card?.deck ?? first.deck);
   /** Bumped to draw the fields again from the draft. */
@@ -139,6 +139,13 @@
     saver?.change(draft, deck);
   }
 
+  /** The button goes with the note: writing carries on in the field last written in. */
+  async function makeCloze() {
+    setKind("cloze");
+    await tick();
+    active?.focus();
+  }
+
   function setDeck(id: string) {
     deck = id;
     saver?.change(draft, deck);
@@ -180,11 +187,20 @@
       focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? "front";
       drawn += 1;
       void library.reload().catch(() => undefined);
-    } catch {
-      note = "Kata couldn't add this card. Try again.";
+    } catch (error) {
+      note = couldntAdd(error);
     } finally {
       adding = false;
     }
+  }
+
+  /** What a failed Add says; a deck deleted elsewhere leaves the list. */
+  function couldntAdd(error: unknown): string {
+    if (isGone(error)) {
+      void library.settle();
+      return DECK_GONE;
+    }
+    return "Kata couldn't add this card. Try again.";
   }
 
   async function addAgain() {
@@ -199,9 +215,9 @@
       note = "Added as a new card.";
       void library.reload().catch(() => undefined);
       onreadded?.();
-    } catch {
+    } catch (error) {
       guard.released = false;
-      note = "Kata couldn't add this card. Try again.";
+      note = couldntAdd(error);
     }
   }
 
@@ -374,7 +390,7 @@
     <p class="note" data-choices-over>A card keeps {MAX_CHOICES} wrong options: the ones after the {MAX_CHOICES}th aren't kept.</p>
   {/if}
   {#if stray}
-    <p class="note" data-stray-clozes>Clozes only work on Cloze cards. <button class="link" onclick={() => setKind("cloze")}>Make this a Cloze card</button></p>
+    <p class="note" data-stray-clozes>Clozes only work on Cloze cards. <button class="link" onclick={() => void makeCloze()}>Make this a Cloze card</button></p>
   {/if}
   <ToolRow
     view={previewing ? null : (place ?? menu?.field.view ?? null)}

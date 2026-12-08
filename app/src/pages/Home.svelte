@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
-  import { CoreError, type DeckSummary } from "../core/api";
+  import { isGone, type DeckSummary } from "../core/api";
   import DateStamp from "../home/DateStamp.svelte";
   import DeckItem from "../home/DeckItem.svelte";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
@@ -43,7 +43,7 @@
       } catch (error) {
         // The collection was deleted elsewhere: read again so it leaves the
         // dialog's list, and let the dialog say so.
-        if (error instanceof CoreError && error.detail.kind === "gone") {
+        if (isGone(error)) {
           await library.settle();
         }
         throw error;

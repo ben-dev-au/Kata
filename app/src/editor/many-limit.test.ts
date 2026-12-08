@@ -27,3 +27,11 @@ test("the_limit_counts_bytes_not_characters", () => {
   many.paste([["Q", "é".repeat(MAX_FIELD_BYTES / 2 + 1)]]);
   expect(many.ready).toHaveLength(0);
 });
+
+test("an_image_link_that_tips_a_cell_past_the_limit_holds_its_row_back", () => {
+  const many = new ManyRows();
+  many.paste([["Q", "x".repeat(MAX_FIELD_BYTES - 10)]]);
+  const id = many.rows[0]?.id ?? -1;
+  expect(many.append(id, "back", "![](media/0123456789abcdef.png)")).toBe(true);
+  expect(many.ready).toHaveLength(0);
+});

@@ -118,6 +118,20 @@ test("pasting_rows_offers_rows", async ({ page }) => {
   await expect(cell(page, 2, "front")).toHaveText("a\tb\nc\td", { useInnerText: true });
 });
 
+test("adding_rows_to_a_deck_deleted_elsewhere_says_so", async ({ page }) => {
+  await manyCards(page);
+  await cell(page, 0, "front").click();
+  await pasteText(page, "Capital of Peru?\tLima\n");
+  await top(page).locator("[data-paste-offer]").getByRole("button", { name: "Add as 1 row" }).click();
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; deleteDeck(id: string): void } }).kataFake;
+    fake.deleteDeck(fake.deckNamed("Capitals"));
+  });
+  await top(page).getByRole("button", { name: /^Add 1 card/ }).click();
+  await expect(top(page).locator("[data-many-note]")).toHaveText("That deck has been deleted, perhaps on another device. Choose another deck.");
+  await expect(cell(page, 0, "front")).toHaveText("Capital of Peru?");
+});
+
 test("add_keeps_the_rows_that_arent_ready", async ({ page }) => {
   await manyCards(page);
   await cell(page, 0, "front").click();

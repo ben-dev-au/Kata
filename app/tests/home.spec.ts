@@ -271,6 +271,22 @@ test("clicking_new_again_closes_the_menu_and_keeps_focus_on_it", async ({ page }
   await expect(button).toHaveAttribute("aria-expanded", "false");
 });
 
+test("a_chosen_collection_deleted_elsewhere_says_so_when_read", async ({ page }) => {
+  await page.goto("/");
+  const dialog = await openNew(page, "New deck");
+  await dialog.getByRole("radio", { name: "Programming" }).check();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string): void } }).kataFake;
+    const programming = (await fake.collections()).find((c) => c.name === "Programming");
+    fake.deleteCollection(programming?.id ?? "");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(dialog.getByRole("radio", { name: "Programming" })).toHaveCount(0);
+  // The choice falls back, and says why.
+  await expect(dialog.getByRole("radio", { name: "No collection" })).toBeChecked();
+  await expect(dialog.getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
+});
+
 test("a_new_deck_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {
   await page.goto("/");
   const dialog = await openNew(page, "New deck");

@@ -5,7 +5,7 @@
      Rows from a spreadsheet paste as rows. Add takes the ready rows and
      keeps the rest, each marked with what it needs. -->
 <script lang="ts">
-  import type { CardKind } from "../core/api";
+  import { isGone, type CardKind } from "../core/api";
   import { useApp } from "../nav/context";
   import ChooseCard from "./ChooseCard.svelte";
   import { nextClozeNumber } from "./cloze";
@@ -18,6 +18,7 @@
   import { ImagesInFlight, insertImages } from "./images";
   import { ManyRows, type CellKey } from "./many.svelte";
   import { parseRows } from "./rows";
+  import { DECK_GONE } from "./saver.svelte";
 
   const { deck: startDeck }: { deck: string } = $props();
   const { library, editor } = useApp();
@@ -157,8 +158,13 @@
         note += ` ${String(left)} ${left === 1 ? "row needs" : "rows need"} something first, marked.`;
       }
       void library.reload().catch(() => undefined);
-    } catch {
-      note = "Kata couldn't add these cards. Try again.";
+    } catch (error) {
+      if (isGone(error)) {
+        note = DECK_GONE;
+        void library.settle();
+      } else {
+        note = "Kata couldn't add these cards. Try again.";
+      }
     } finally {
       adding = false;
     }

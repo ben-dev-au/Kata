@@ -266,6 +266,42 @@ test("a_language_change_on_a_deleted_deck_says_so_when_the_read_after_fails", as
   await expect(select).toHaveValue(before);
 });
 
+test("an_earlier_move_landing_leaves_the_newer_choice_shown", async ({ page }) => {
+  await page.clock.install();
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(800));
+  await page.clock.pauseAt(Date.now() + 60_000);
+  const radio = (name: string) => top(page).getByRole("radio", { name });
+  await radio("Programming").check();
+  // It stays, so it is sent; the next choice waits behind it.
+  await page.clock.runFor(700);
+  await radio("No collection").check();
+  // The first move lands and the library is read again.
+  await page.clock.runFor(900);
+  await expect(radio("No collection")).toBeChecked();
+  await page.clock.runFor(1_000);
+  await expect(radio("No collection")).toBeChecked();
+});
+
+test("a_collection_choice_is_sent_at_once_when_the_app_is_hidden", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  // A phone closes an app from the background: the choice can't wait.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const collectionOf = () =>
+    page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: number): Promise<{ id: string; collection: string | null }[]>; collections(): Promise<{ id: string; name: string }[]> } }).kataFake;
+      const deck = (await fake.decks(new Date().setHours(0, 0, 0, 0))).find((d) => d.id === fake.deckNamed("Anatomy"));
+      return (await fake.collections()).find((c) => c.id === deck?.collection)?.name ?? null;
+    });
+  await expect.poll(collectionOf, { timeout: 250, intervals: [25] }).toBe("Programming");
+});
+
 test("moving_a_deck_deleted_elsewhere_shows_it_gone", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);
@@ -290,6 +326,10 @@ test("renaming_a_deck_deleted_elsewhere_says_it_has_gone", async ({ page }) => {
   await dialog.getByLabel("Name").fill("Gross anatomy");
   await dialog.getByRole("button", { name: "Rename" }).click();
   await expect(dialog.getByRole("alert")).toHaveText("This has been deleted, perhaps on another device.");
+  // Closing the dialog reads again, and the page shows the deck gone.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Deck not found");
 });
 
 test("a_deck_deleted_elsewhere_says_so", async ({ page }) => {

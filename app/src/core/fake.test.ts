@@ -22,7 +22,7 @@ test("good on every card asked never loses mastered ones", async () => {
   expect(after?.mastered).toBeGreaterThanOrEqual(deck.mastered);
 });
 
-test("a deleted deck is gone to naming and moving, and failed elsewhere, as in the core", async () => {
+test("a deleted deck is gone to naming, moving and adding, as in the core", async () => {
   const core = new FakeCore(SCREENSHOT);
   const [deck] = await core.decks(today());
   if (!deck) throw new Error("no deck");
@@ -31,7 +31,20 @@ test("a deleted deck is gone to naming and moving, and failed elsewhere, as in t
   expect(await kind(core.renameDeck(deck.id, "Elsewhere"))).toBe("gone");
   expect(await kind(core.moveDeck(deck.id, null))).toBe("gone");
   expect(await kind(core.setDeckLanguage(deck.id, "rust"))).toBe("gone");
-  expect(await kind(core.addCards(deck.id, [{ kind: "basic", front: "a", back: "b", extra: "", choices: [] }]))).toBe("failed");
+  expect(await kind(core.addCards(deck.id, [{ kind: "basic", front: "a", back: "b", extra: "", choices: [] }]))).toBe("gone");
+});
+
+test("a bad name, language or card is refused before a deleted deck is found, as in the core", async () => {
+  const core = new FakeCore(SCREENSHOT);
+  const [deck] = await core.decks(today());
+  if (!deck) throw new Error("no deck");
+  core.deleteDeck(deck.id);
+  const kind = (p: Promise<unknown>) => p.then(() => "saved", (e: { detail?: { kind?: string } }) => e.detail?.kind);
+  expect(await kind(core.renameDeck(deck.id, " "))).toBe("badName");
+  expect(await kind(core.setDeckLanguage(deck.id, "Not a language"))).toBe("badInput");
+  expect(await kind(core.addCards(deck.id, [{ kind: "basic", front: "x".repeat(300_000), back: "b", extra: "", choices: [] }]))).toBe("tooLarge");
+  // A bad id is still a bad id first.
+  expect(await kind(core.renameDeck("x", " "))).toBe("badId");
 });
 
 test("collections sort by name ignoring case, as in the core", async () => {

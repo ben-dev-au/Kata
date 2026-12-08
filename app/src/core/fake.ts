@@ -596,13 +596,23 @@ export class FakeCore implements CoreApi {
 
   renameDeck(deckId: string, name: string): Promise<void> {
     return this.#answer(() => {
-      const deck = this.#liveDeck(deckId, true);
-      deck.name = checkedName(name);
+      // As in the core: the id, then the name, then whether the deck is there.
+      parsedId(deckId);
+      const checked = checkedName(name);
+      this.#liveDeck(deckId, true).name = checked;
       this.#sortDecks();
     });
   }
 
   moveDeck(deckId: string, collection: string | null): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#moveDeck(deckId, collection));
+    }
+    return this.#moveDeck(deckId, collection);
+  }
+
+  #moveDeck(deckId: string, collection: string | null): Promise<void> {
     return this.#answer(() => {
       const deck = this.#liveDeck(deckId, true);
       deck.collection = collection === null ? null : this.#liveCollection(collection, true);
@@ -729,8 +739,9 @@ export class FakeCore implements CoreApi {
   #addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
     return this.#answer(() => {
       this.#writable();
-      const deck = this.#liveDeck(deckId);
+      parsedId(deckId);
       cards.forEach(checkCard);
+      const deck = this.#liveDeck(deckId, true);
       const list = this.#cards.get(deck.id) ?? [];
       this.#changes += 1;
       return cards.map((input) => {
@@ -777,7 +788,7 @@ export class FakeCore implements CoreApi {
         return { kind: "changedElsewhere", card: editable(card) };
       }
       if (deck !== undefined) {
-        this.#liveDeck(deck);
+        this.#liveDeck(deck, true);
       }
       this.#set(card, deck === undefined ? edit : { ...edit, deck });
       return { kind: "saved", seen: seenOf(card.changed) };
@@ -795,9 +806,9 @@ export class FakeCore implements CoreApi {
 
   setDeckLanguage(deckId: string, language: string): Promise<void> {
     return this.#answer(() => {
-      const deck = this.#liveDeck(deckId, true);
+      parsedId(deckId);
       checkLanguage(language);
-      deck.codeLanguage = language;
+      this.#liveDeck(deckId, true).codeLanguage = language;
     });
   }
 
@@ -891,7 +902,7 @@ export class FakeCore implements CoreApi {
     this.#writesFail = fail;
   }
 
-  /** For tests: make each answer, each Add and each image take `ms` to save (or fail to). */
+  /** For tests: make each answer, each Add, each image and each deck move take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
   }
@@ -1112,7 +1123,7 @@ export class FakeCore implements CoreApi {
     this.#decks.sort((a, b) => compare(deckKey(a), deckKey(b)));
   }
 
-  /** The live deck; one deleted is `gone` to the naming commands (`named`), `failed` elsewhere, as in the core. */
+  /** The live deck; one deleted is `gone` to the commands that name or use a deck (`named`), `failed` elsewhere, as in the core. */
   #liveDeck(text: string, named = false): FakeDeck {
     const wanted = parsedId(text);
     const deck = this.#decks.find((d) => d.id === wanted);
