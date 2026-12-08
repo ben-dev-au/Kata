@@ -13,7 +13,7 @@ use kata_core::ids::{DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::scheduler::DAY_MS;
 use kata_core::settings::Setting;
-use kata_core::store::{Ask, DayInfo, Library, Scope, StudyQuery, Today};
+use kata_core::store::{Ask, DayInfo, Library, Order, Scope, StudyQuery, Today};
 
 /// Nine in the morning, 60 days after T0's day.
 const NOW: i64 = (T0 / DAY_MS + 60) * DAY_MS + 9 * HOUR_MS;
@@ -119,6 +119,30 @@ fn no_daily_time_keeps_phase_6s_rule() {
     let page = d.lib.study(&query, None, 100).unwrap();
     let studied: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
     assert_eq!(studied, expected, "a session asks the same");
+}
+
+/// Decision 57's orders choose from every due prompt, not only the most
+/// overdue ones a day's time would hold.
+#[test]
+fn an_order_by_recall_chooses_from_every_due_prompt() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let overdue = d.due_cards(deck, 100, 30);
+    let [late] = d.new_cards(deck, 1, 30)[..] else { unreachable!() };
+    d.clock.set(NOW - 15 * DAY_MS);
+    d.lib.review(late, Grade::Good, StudyMode::Flip, 25_000).unwrap();
+    d.clock.set(NOW);
+    let day = day_of(NOW);
+    d.minutes(60);
+    assert!(d.lib.today_with(&day, Order::MostOverdue).unwrap().offered.contains(&late), "due today");
+    d.minutes(5);
+    let most_overdue = d.lib.today_with(&day, Order::MostOverdue).unwrap().offered;
+    assert_eq!(most_overdue, overdue[..30]);
+    let least = d.lib.today_with(&day, Order::LeastAtRisk).unwrap().offered;
+    assert_eq!(least.first(), Some(&late), "the least at risk is the latest due");
+    let most = d.lib.today_with(&day, Order::MostAtRisk).unwrap().offered;
+    assert_eq!(most.len(), 30);
+    assert!(!most.contains(&late));
 }
 
 #[test]

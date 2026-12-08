@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// "Your time": the daily time, easy days and holidays. They sync with the
-// library, so each change is saved as it's made, one after another so the
-// last one chosen lands last. A save that fails reads the library again.
-import type { CoreApi, Holiday, Workload } from "../core/api";
+// "Your time": the daily time, easy days, holidays and the study settings
+// that sync. They sync with the library, so each change is saved as it's
+// made, one after another so the last one chosen lands last. A save that
+// fails reads the library again.
+import type { CoreApi, Holiday, SettingName, Workload } from "../core/api";
 
 const COULD_NOT_SAVE = "Kata couldn't save that. Try again.";
+
+/** The study settings that are a whole number, by the name each syncs under. */
+const NUMBER_SETTINGS = {
+  newPerDay: "new_per_day",
+  earlyDays: "early_days",
+  currentShare: "current_share",
+  currentDays: "current_days",
+  nearDays: "near_days",
+} as const satisfies Partial<Record<keyof Workload, SettingName>>;
+
+export type NumberSetting = keyof typeof NUMBER_SETTINGS;
 
 function sameHoliday(a: Holiday, b: Holiday): boolean {
   return a.from === b.from && a.to === b.to;
@@ -45,6 +57,11 @@ export class WorkloadSettings {
     const next = holidays.some((h) => sameHoliday(h, added)) ? holidays : [...holidays, added].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
     await this.#save({ holidays: next }, "holidays", JSON.stringify(next));
     return true;
+  }
+
+  /** Set one of the study settings that are a whole number. */
+  setNumber(key: NumberSetting, value: number): Promise<void> {
+    return this.#save({ [key]: value }, NUMBER_SETTINGS[key], JSON.stringify(value));
   }
 
   removeHoliday(holiday: Holiday): Promise<void> {

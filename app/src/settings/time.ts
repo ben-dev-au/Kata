@@ -15,6 +15,24 @@ export const WEEKDAYS: readonly (readonly [number, string, string])[] = [
   [7, "Sun", "Sunday"],
 ];
 
+/** A choice for a study setting that is a whole number: its value and its words. */
+export type NumberChoice = readonly [number, string];
+
+function days(n: number): string {
+  return n === 1 ? "1 day" : `${n} days`;
+}
+
+/** New cards a day, with no daily time. */
+export const NEW_PER_DAY: readonly NumberChoice[] = [5, 10, 20, 30, 50, 100].map((n) => [n, String(n)] as const);
+/** Days before a holiday its cards are offered early. */
+export const EARLY_DAYS: readonly NumberChoice[] = [[0, "Off"], ...[1, 2, 3, 7].map((n) => [n, days(n)] as const)];
+/** Current topics' share of the daily time, in percent. */
+export const CURRENT_SHARE: readonly NumberChoice[] = [25, 50, 75].map((n) => [n, `${n}%`] as const);
+/** Days a card counts as current once added. */
+export const CURRENT_DAYS: readonly NumberChoice[] = [7, 14, 30].map((n) => [n, days(n)] as const);
+/** Days before an assessment its deck comes first. */
+export const NEAR_DAYS: readonly NumberChoice[] = [3, 5, 7, 10].map((n) => [n, `${days(n)} before`] as const);
+
 const DAY_MONTH = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "long", timeZone: "UTC" });
 const FULL = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 

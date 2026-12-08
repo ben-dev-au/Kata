@@ -660,7 +660,8 @@ impl Reads<'_> {
     }
 
     /// Due prompts by `index` in due order, then new ones in card order,
-    /// each matching `filter` over `args`, up to the limit each.
+    /// each matching `filter` over `args`, up to the limit each. An order by
+    /// recall reads every due prompt, as it sorts them all.
     fn both(&self, index: &str, filter: &str, args: &[Value], group: u8) -> Result<Vec<Candidate>> {
         let mut found = Vec::new();
         for new in [false, true] {
@@ -671,7 +672,11 @@ impl Reads<'_> {
                 args.push(Value::Integer(self.due_by));
                 format!("p.due <= ?{}", args.len())
             };
-            let limit = if new { self.limits.1 } else { self.limits.0 };
+            let limit = match (new, self.order) {
+                (true, _) => self.limits.1,
+                (false, Order::MostOverdue) => self.limits.0,
+                (false, _) => u64::MAX,
+            };
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             let order = if new { "p.card, p.ord" } else { "p.due, p.card, p.ord" };
             let sql = format!(

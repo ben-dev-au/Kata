@@ -5,8 +5,8 @@
   import { useApp } from "../nav/context";
   import { WIDTHS } from "../editor/settings.svelte";
   import { CARD_CHOICES } from "../review/settings.svelte";
-  import { DAILY_MINUTES, WEEKDAYS, holidayDates } from "../settings/time";
-  import { WorkloadSettings } from "../settings/workload.svelte";
+  import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, holidayDates, type NumberChoice } from "../settings/time";
+  import { WorkloadSettings, type NumberSetting } from "../settings/workload.svelte";
   import PageHead from "./PageHead.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
@@ -61,6 +61,19 @@
   }
 </script>
 
+{#snippet numbers(id: string, label: string, key: NumberSetting, choices: readonly NumberChoice[], note: string)}
+  {#if time.workload}
+    {@const now = time.workload[key]}
+    <p class="label" id={id}>{label}</p>
+    <div class="choices" role="group" aria-labelledby={id} data-setting={key}>
+      {#each choices as [value, words] (value)}
+        <button aria-pressed={now === value} onclick={() => void time.setNumber(key, value)}>{words}</button>
+      {/each}
+    </div>
+    <p class="note">{note}</p>
+  {/if}
+{/snippet}
+
 <PageHead title="You" />
 <section aria-labelledby="your-time">
   <h2 id="your-time" class="section">Your time</h2>
@@ -107,6 +120,12 @@
     </form>
     {#if holidayProblem}<p class="note" role="alert" data-holiday-problem>{holidayProblem}</p>{/if}
     <p class="note">Nothing is asked on a holiday.</p>
+    <details class="more">
+      <summary>More</summary>
+      {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with an assessment coming. Older cards get the rest.")}
+      {@render numbers("current", "Cards count as current for", "currentDays", CURRENT_DAYS, "Days after a card is added.")}
+      {@render numbers("near", "Assessment window", "nearDays", NEAR_DAYS, "Days before an assessment that its deck gets three quarters of the day.")}
+    </details>
     {#if time.problem}<p class="note" role="alert">{time.problem}</p>{/if}
   {/if}
 </section>
@@ -120,6 +139,8 @@
 </section>
 <section aria-labelledby="study">
   <h2 id="study" class="section">Study</h2>
+  {@render numbers("new-per-day", "New cards a day", "newPerDay", NEW_PER_DAY, "With no daily time. With one, your minutes set how many.")}
+  {@render numbers("early", "Study early before a holiday", "earlyDays", EARLY_DAYS, "Home offers the cards that fall due while you're away.")}
   <p class="label" id="grading">Grading buttons</p>
   <div class="choices" role="group" aria-labelledby="grading">
     {#each [[2, "Two"], [4, "Four"]] as const as [count, label] (count)}
@@ -224,6 +245,17 @@
     margin: 0.375rem 0 0;
     color: var(--muted);
     font-size: 0.8125rem;
+  }
+
+  .more {
+    margin-top: 1rem;
+  }
+
+  .more summary {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
   }
 
   .toggle {

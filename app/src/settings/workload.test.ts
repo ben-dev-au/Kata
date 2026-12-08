@@ -52,3 +52,16 @@ test("a_failed_save_says_so_and_shows_what_is_saved", async () => {
   expect(settings.problem).toBe("");
   expect((await core.workload()).dailyMinutes).toBe(20);
 });
+
+test("saves_the_study_settings_by_name", async () => {
+  const { core, settings } = await loaded();
+  expect(settings.workload).toMatchObject({ newPerDay: 20, earlyDays: 2, currentShare: 50, currentDays: 14, nearDays: 5 });
+  await settings.setNumber("newPerDay", 30);
+  await settings.setNumber("earlyDays", 0);
+  await settings.setNumber("currentShare", 75);
+  await settings.setNumber("currentDays", 7);
+  await settings.setNumber("nearDays", 10);
+  const saved = await core.workload();
+  expect(saved).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10 });
+  expect(settings.workload).toEqual(saved);
+});

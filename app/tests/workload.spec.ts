@@ -8,6 +8,11 @@ interface Workload {
   dailyMinutes: number | null;
   easyDays: number[];
   holidays: { from: string; to: string }[];
+  newPerDay: number;
+  earlyDays: number;
+  currentShare: number;
+  currentDays: number;
+  nearDays: number;
 }
 
 interface Fake {
@@ -86,8 +91,8 @@ test("your_time_saves_the_daily_time_easy_days_and_holidays", async ({ page }) =
   await expect(easy.getByRole("button", { name: "Saturday" })).toHaveAttribute("aria-pressed", "true");
   await expect.poll(async () => (await workload(page)).easyDays).toEqual([6, 7]);
 
-  await section.getByLabel("From").fill("2027-01-04");
-  await section.getByLabel("To").fill("2027-01-08");
+  await section.getByLabel("From", { exact: true }).fill("2027-01-04");
+  await section.getByLabel("To", { exact: true }).fill("2027-01-08");
   await section.getByRole("button", { name: "Add holiday" }).click();
   await expect(section.locator("[data-holiday]")).toHaveText([/^4 January to 8 January 2027/]);
   await expect.poll(async () => (await workload(page)).holidays).toEqual([{ from: "2027-01-04", to: "2027-01-08" }]);
@@ -99,11 +104,31 @@ test("your_time_saves_the_daily_time_easy_days_and_holidays", async ({ page }) =
   await expect.poll(async () => (await workload(page)).dailyMinutes).toBeNull();
 });
 
+test("the_study_settings_that_sync_are_saved", async ({ page }) => {
+  await library(page);
+  await yourTime(page);
+  const study = top(page).locator("section[aria-labelledby=study]");
+  const pick = async (group: string, name: string) => {
+    const button = top(page).getByRole("group", { name: group, exact: true }).getByRole("button", { name, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+  };
+  await expect(study.getByRole("group", { name: "New cards a day", exact: true }).getByRole("button", { name: "20", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await pick("New cards a day", "30");
+  await pick("Study early before a holiday", "Off");
+  const time = top(page).locator("section[aria-labelledby=your-time]");
+  await time.getByText("More", { exact: true }).click();
+  await pick("Current topics' share", "75%");
+  await pick("Cards count as current for", "7 days");
+  await pick("Assessment window", "10 days before");
+  await expect.poll(async () => await workload(page)).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10 });
+});
+
 test("a_holiday_that_ends_before_it_starts_is_not_added", async ({ page }) => {
   await library(page);
   const section = await yourTime(page);
-  await section.getByLabel("From").fill("2027-01-08");
-  await section.getByLabel("To").fill("2027-01-04");
+  await section.getByLabel("From", { exact: true }).fill("2027-01-08");
+  await section.getByLabel("To", { exact: true }).fill("2027-01-04");
   await section.getByRole("button", { name: "Add holiday" }).click();
   await expect(section.locator("[data-holiday-problem]")).toHaveText("A holiday ends on or after the day it starts.");
   expect((await workload(page)).holidays).toEqual([]);
