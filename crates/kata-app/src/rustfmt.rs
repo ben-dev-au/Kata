@@ -31,6 +31,10 @@ pub enum Rustfmt {
     },
     Missing,
     TimedOut,
+    /// rustfmt itself went wrong (a crash, not a fault in the code).
+    Failed {
+        message: String,
+    },
 }
 
 /// Where rustfmt is: on `PATH`, else where rustup puts it (an app opened
@@ -93,9 +97,11 @@ pub fn run(program: &Path, code: &str, width: u16, limit: Duration) -> Rustfmt {
     let err = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
     match String::from_utf8(out) {
         Ok(code) if status.success() => Rustfmt::Formatted { code },
-        // rustup's stand-in, when the rustfmt component isn't installed. Any
-        // other failure (a fault in the code, a crash) keeps its message.
+        // rustup's stand-in, when the rustfmt component isn't installed.
         Ok(code) if code.is_empty() && err.contains("is not installed") => Rustfmt::Missing,
+        // rustfmt exits with 1 for a fault in the code. Anything else (a
+        // panic's 101, a signal) is rustfmt going wrong, not the code.
+        _ if status.code() != Some(1) => Rustfmt::Failed { message: err },
         _ => Rustfmt::Unreadable { line: line_in(&err), message: err },
     }
 }

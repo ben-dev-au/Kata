@@ -58,7 +58,7 @@ fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
     );
     assert_eq!(
         rustfmt::run(&crash, "fn main() {}", 60, LIMIT),
-        Rustfmt::Unreadable { line: None, message: "thread 'main' panicked at src/x.rs:1:1\n".into() }
+        Rustfmt::Failed { message: "thread 'main' panicked at src/x.rs:1:1\n".into() }
     );
     // A fault in the code names where it is.
     let picky = program(

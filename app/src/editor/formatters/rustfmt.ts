@@ -18,6 +18,8 @@ export function rust(rustfmt: Rustfmt): Run {
         throw new Unavailable("rustfmt isn't installed on this Mac.");
       case "timedOut":
         throw new Unavailable("rustfmt took too long.");
+      case "failed":
+        throw new Unavailable("rustfmt stopped unexpectedly, so this block wasn't formatted.");
     }
   };
 }

@@ -217,7 +217,8 @@ export type RustfmtOutcome =
   | { kind: "formatted"; code: string }
   | { kind: "unreadable"; line: number | null; message: string }
   | { kind: "missing" }
-  | { kind: "timedOut" };
+  | { kind: "timedOut" }
+  | { kind: "failed"; message: string };
 
 /** A card being written, as it will be studied: each field as the core renders it. */
 export interface CardPreview {
