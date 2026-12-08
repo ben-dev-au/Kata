@@ -399,3 +399,151 @@ fn a_session_asks_todays_offer_page_by_page() {
     assert_eq!(prompts, new[..30], "a deck's part of today");
     assert_eq!(page.total, Some(30));
 }
+
+/// The local day `days` from now.
+fn local(days: i64) -> i32 {
+    i32::try_from(NOW.div_euclid(DAY_MS) + days).unwrap()
+}
+
+/// Holidays from and to these days from now.
+fn holidays(d: &mut Day, spans: &[(i64, i64)]) {
+    let list: Vec<String> = spans
+        .iter()
+        .map(|&(from, to)| format!(r#"{{"from":"{}","to":"{}"}}"#, date_in(from), date_in(to)))
+        .collect();
+    d.lib.set_setting(Setting::Holidays, &format!("[{}]", list.join(","))).unwrap();
+}
+
+fn flip_session(d: &Day, day: DayInfo) -> Vec<PromptRef> {
+    let query = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None };
+    d.lib.study(&query, None, 100).unwrap().prompts.iter().map(|p| p.view.prompt).collect()
+}
+
+#[test]
+fn an_easy_day_gets_half() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 100, 30);
+    d.minutes(15);
+    let weekday = LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS)).unwrap().weekday();
+    d.lib.set_setting(Setting::EasyDays, &format!("[{weekday}]")).unwrap();
+    let today = d.today();
+    // Half of 15 minutes, rounded down to whole minutes: 420 s, 42 at 10 s.
+    assert_eq!(today.budget_ms, Some(420_000));
+    assert_eq!(today.minutes_left, Some(7));
+    assert_eq!(today.offered, due[..42]);
+    // Easy days need a daily time to halve.
+    d.lib.set_setting(Setting::DailyMinutes, "null").unwrap();
+    assert_eq!(d.today().offered, due);
+}
+
+#[test]
+fn a_holiday_offers_nothing() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 50, 30);
+    let fresh = d.new_cards(deck, 10, 1);
+    d.mark_nice(&fresh[..5]);
+    holidays(&mut d, &[(0, 6)]);
+    for minutes in [None, Some(20)] {
+        if let Some(m) = minutes {
+            d.minutes(m);
+        }
+        let today = d.today();
+        assert_eq!(today.offered, [], "{minutes:?}");
+        assert_eq!(today.holiday_until, Some(local(6)));
+        assert_eq!((today.catching_up_days, today.nice_waiting), (None, 0), "nothing counts as waiting");
+        assert_eq!(today.early, []);
+        assert_eq!(flip_session(&d, day_of(NOW)), [], "a session asks nothing either");
+    }
+    assert_eq!(d.today().budget_ms, Some(0));
+    assert_eq!(d.today().minutes_left, Some(0));
+}
+
+#[test]
+fn a_holiday_that_started_yesterday() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 20, 30);
+    d.minutes(20);
+    holidays(&mut d, &[(-1, 1)]);
+    assert_eq!(d.today().offered, []);
+    assert_eq!(d.today().holiday_until, Some(local(1)));
+    d.clock.set(NOW + 2 * DAY_MS);
+    let back = d.lib.today(&day_of(NOW + 2 * DAY_MS)).unwrap();
+    assert_eq!((back.offered, back.holiday_until), (due, None));
+}
+
+#[test]
+fn a_holiday_a_year_long() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 20, 30);
+    d.minutes(20);
+    holidays(&mut d, &[(-3, 362)]);
+    let today = d.today();
+    assert_eq!(
+        (today.offered.len(), today.holiday_until, today.catching_up_days),
+        (0, Some(local(362)), None)
+    );
+    d.clock.set(NOW + 363 * DAY_MS);
+    let back = d.lib.today(&day_of(NOW + 363 * DAY_MS)).unwrap();
+    assert_eq!((back.offered.len(), back.holiday_until), (20, None));
+}
+
+#[test]
+fn overlapping_holidays_merge() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 20, 30);
+    d.minutes(20);
+    // 0 to 3 and 2 to 8 overlap; 9 to 10 follows on; 20 to 25 is apart.
+    holidays(&mut d, &[(0, 3), (2, 8), (9, 10), (20, 25)]);
+    assert_eq!(d.today().holiday_until, Some(local(10)));
+    let later = |days: i64| d.lib.today(&day_of(NOW + days * DAY_MS)).unwrap().holiday_until;
+    assert_eq!(later(5), Some(local(10)));
+    assert_eq!(later(11), None);
+    assert_eq!(later(22), Some(local(25)));
+}
+
+#[test]
+fn a_holiday_removed_while_away_brings_catching_up() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 300, 30);
+    d.minutes(10);
+    holidays(&mut d, &[(-10, 2)]);
+    assert_eq!((d.today().offered.len(), d.today().catching_up_days), (0, None));
+    holidays(&mut d, &[]);
+    let today = d.today();
+    // The work waited: 3,000 s of it, 600 s a day.
+    assert_eq!(today.offered, due[..60]);
+    assert_eq!((today.holiday_until, today.catching_up_days), (None, Some(5)));
+}
+
+#[test]
+fn study_early_offers_what_falls_due_while_away() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let overdue = d.due_cards(deck, 10, 30);
+    // Answered yesterday: due in a day or two, during the holiday.
+    let soon = d.due_cards(deck, 10, 1);
+    d.minutes(20);
+    holidays(&mut d, &[(1, 14)]);
+    let today = d.today();
+    assert_eq!((today.offered, today.holiday_until), (overdue.clone(), None));
+    assert_eq!(today.early, soon, "the holiday's prompts, soonest first");
+    // The same with no daily time.
+    d.lib.set_setting(Setting::DailyMinutes, "null").unwrap();
+    assert_eq!(d.today().early, soon);
+    // Three days before, not yet: early is 2 days by default, then a setting.
+    assert_eq!(d.lib.today(&day_of(NOW - 2 * DAY_MS)).unwrap().early, []);
+    d.lib.set_setting(Setting::EarlyDays, "3").unwrap();
+    assert_eq!(d.lib.today(&day_of(NOW - 2 * DAY_MS)).unwrap().early, soon);
+    d.lib.set_setting(Setting::EarlyDays, "0").unwrap();
+    assert_eq!(d.today().early, []);
+    d.lib.set_setting(Setting::EarlyDays, "2").unwrap();
+    // One studied early leaves the list.
+    d.answer(soon[0], 10_000);
+    assert_eq!(d.today().early, soon[1..]);
+}

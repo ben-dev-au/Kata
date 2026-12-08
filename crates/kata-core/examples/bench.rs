@@ -140,6 +140,17 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
     gate.check("today() no limit", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
     lib.set_setting(Setting::DailyMinutes, "60").unwrap();
     gate.check("today() 60 minutes", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
+    // A year's holiday from tomorrow: what falls due in it is listed to study
+    // early, up to the list's most.
+    let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date(1), date(366));
+    lib.set_setting(Setting::Holidays, &holiday).unwrap();
+    let early = lib.today(&day).unwrap().early.len();
+    println!("{:<34} {early} prompts to study early", "");
+    gate.check(
+        "today() before a year away",
+        median(|| assert_ne!(lib.today(&day).unwrap().early.len(), 0)),
+        5.0,
+    );
 }
 
 /// One card with 4,000 clozes, its most a 256 KB field allows in practice:

@@ -41,6 +41,8 @@ pub struct Day {
     pub answered: u32,
     /// Prompts answered for the first time.
     pub new_answered: u32,
+    /// Prompts studied early, before a holiday.
+    pub early_answered: u32,
     /// What the day said catching up would take, if anything.
     pub catching_up_days: Option<u32>,
 }
@@ -110,7 +112,11 @@ pub fn run_with(scenario: &Scenario, seed: u64, order: Order) -> Outcome {
         let away = scenario.away.iter().any(|&(from, to)| (from..=to).contains(&day));
         let local_day = i32::try_from(first.days_since_1970() + i64::from(day)).expect("a date");
         let info = DayInfo { day_start_ms: day_start, next_day_start_ms: day_start + DAY_MS, local_day };
-        outcome.per_day.push(if away { Day::default() } else { run.study(&info, order) });
+        outcome.per_day.push(if away {
+            Day::default()
+        } else {
+            run.study(&info, order, scenario.study_early)
+        });
     }
     outcome
 }
@@ -182,7 +188,7 @@ impl Run {
 
     /// A day's study as the app asks it: today's offer, a page at a time,
     /// read again after each page, until it offers nothing.
-    fn study(&mut self, day: &DayInfo, order: Order) -> Day {
+    fn study(&mut self, day: &DayInfo, order: Order, study_early: bool) -> Day {
         let mut result = Day::default();
         let mut spent_ms: u64 = 0;
         let mut first_read = true;
@@ -194,7 +200,22 @@ impl Run {
                 first_read = false;
             }
             if today.offered.is_empty() {
-                break;
+                // What's left of the day's time can go to studying early.
+                let left = today.budget_ms.map_or(0, |b| b.saturating_sub(today.used_ms));
+                if !study_early || left == 0 || today.early.is_empty() {
+                    break;
+                }
+                let mut early_ms = 0;
+                for prompt in today.early {
+                    if early_ms >= left {
+                        break;
+                    }
+                    let ms = u64::from(self.answer(prompt));
+                    (early_ms, spent_ms) = (early_ms + ms, spent_ms + ms);
+                    result.answered += 1;
+                    result.early_answered += 1;
+                }
+                continue;
             }
             let take = today.offered.len().div_ceil(READ_AGAIN_AFTER);
             for prompt in today.offered.into_iter().take(take) {

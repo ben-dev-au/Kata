@@ -45,7 +45,7 @@ import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } fr
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
-import { offer, todayPage, workloadOf, type TodaySource, type Workload } from "./fake-today";
+import { holidayEnd, offer, todayPage, workloadOf, type TodaySource, type Workload } from "./fake-today";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -729,7 +729,8 @@ export class FakeCore implements CoreApi {
         throw new CoreError({ kind: "failed", message: "database is locked" });
       }
       checkDayInfo(query.day);
-      if (query.mode === "flip" && this.#workload().dailyMinutes !== null) {
+      const workload = this.#workload();
+      if (query.mode === "flip" && (workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null)) {
         return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
       }
       return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);

@@ -343,8 +343,13 @@ impl Library {
         if query.cards == Some(0) {
             return Err(CoreError::InvalidInput("a session asks 1 card or more".into()));
         }
-        if query.mode == StudyMode::Flip && workload_of(&self.conn)?.daily_minutes.is_some() {
-            return self.study_today(query, after, limit);
+        if query.mode == StudyMode::Flip {
+            // With a daily time, or on a holiday, Flip asks today's offer.
+            let workload = workload_of(&self.conn)?;
+            if workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
+            {
+                return self.study_today(query, after, limit);
+            }
         }
         let cursor = after.map(Cursor::decode).transpose()?;
         let snapshot = self.read_snapshot()?;

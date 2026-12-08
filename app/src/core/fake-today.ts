@@ -25,12 +25,15 @@ export interface Workload {
   easyDays: readonly number[];
   holidays: readonly { from: string; to: string }[];
   newPerDay: number;
+  earlyDays: number;
   currentShare: number;
   currentDays: number;
   nearDays: number;
 }
 
-const DEFAULTS: Workload = { dailyMinutes: null, easyDays: [], holidays: [], newPerDay: 20, currentShare: 50, currentDays: 14, nearDays: 5 };
+const DEFAULTS: Workload = { dailyMinutes: null, easyDays: [], holidays: [], newPerDay: 20, earlyDays: 2, currentShare: 50, currentDays: 14, nearDays: 5 };
+/** The most prompts listed to study early. */
+const MOST_EARLY = 2_000;
 
 /** The workload settings by name, each its default until set; a value that doesn't fit is ignored. */
 export function workloadOf(settings: ReadonlyMap<string, string>): Workload {
@@ -52,6 +55,7 @@ export function workloadOf(settings: ReadonlyMap<string, string>): Workload {
     easyDays: Array.isArray(easy) ? easy.filter((d): d is number => typeof d === "number") : [],
     holidays: Array.isArray(holidays) ? (holidays as { from: string; to: string }[]) : [],
     newPerDay: whole(read("new_per_day"), DEFAULTS.newPerDay),
+    earlyDays: whole(read("early_days"), DEFAULTS.earlyDays),
     currentShare: whole(read("current_share"), DEFAULTS.currentShare),
     currentDays: whole(read("current_days"), DEFAULTS.currentDays),
     nearDays: whole(read("near_days"), DEFAULTS.nearDays),
@@ -152,13 +156,52 @@ export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; 
   };
 }
 
-/** The time a day gives: none on a holiday, half on an easy day, `null` with no daily time. */
+/** `YYYY-MM-DD` as a local day. */
+function dayOf(date: string): number {
+  return Math.floor(Date.parse(`${date}T00:00:00Z`) / DAY_MS);
+}
+
+/** The time a day gives: none on a holiday, half on an easy day (rounded down to whole minutes), `null` with no daily time. */
 function dayBudget(workload: Workload, localDay: number): number | null {
   const date = dateOf(localDay);
   if (workload.holidays.some((h) => h.from <= date && date <= h.to)) return 0;
   if (workload.dailyMinutes === null) return null;
-  const full = workload.dailyMinutes * 60_000;
-  return workload.easyDays.includes(weekdayOf(localDay)) ? Math.floor(full / 2) : full;
+  const minutes = workload.easyDays.includes(weekdayOf(localDay)) ? Math.floor(workload.dailyMinutes / 2) : workload.dailyMinutes;
+  return minutes * 60_000;
+}
+
+/** The holidays as runs of local days: those that overlap or follow on joined, in date order. */
+function holidayRuns(workload: Workload): [number, number][] {
+  const spans = workload.holidays.map((h): [number, number] => [dayOf(h.from), dayOf(h.to)]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const runs: [number, number][] = [];
+  for (const [from, to] of spans) {
+    const last = runs[runs.length - 1];
+    if (last && from <= last[1] + 1) last[1] = Math.max(last[1], to);
+    else runs.push([from, to]);
+  }
+  return runs;
+}
+
+/** The last local day of the holiday `localDay` falls in, or `null`. */
+export function holidayEnd(workload: Workload, localDay: number): number | null {
+  return holidayRuns(workload).find(([from, to]) => from <= localDay && localDay <= to)?.[1] ?? null;
+}
+
+/** From `earlyDays` before a holiday, the prompts that fall due during it, soonest first, leaving out those `taken` today. */
+function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): PromptRef[] {
+  const next = holidayRuns(source.workload).find(([from]) => from > day.localDay);
+  if (!next) return [];
+  const ahead = next[0] - day.localDay;
+  if (ahead > source.workload.earlyDays) return [];
+  const start = day.nextDayStart + (ahead - 1) * DAY_MS;
+  const end = day.nextDayStart + (next[1] - day.localDay) * DAY_MS;
+  const given = new Set(taken.map((o) => `${o.prompt.card}/${o.prompt.key}`));
+  return source.prompts
+    .filter((p) => p.due !== null && p.due >= start && p.due < end && !given.has(`${p.card}/${p.key}`))
+    .map((p) => offered(p, 0))
+    .sort((a, b) => compare(a.at, b.at))
+    .slice(0, MOST_EARLY)
+    .map((o) => o.prompt);
 }
 
 function byDeck(places: readonly Offered[]): [string, number][] {
@@ -176,6 +219,19 @@ function offered(p: TodayPrompt, group: number): Offered {
 export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[] } {
   const length = day.nextDayStart - day.dayStart;
   if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000)) throw badInput(`a day can't last ${String(length)} ms`);
+  const end = holidayEnd(source.workload, day.localDay);
+  if (end !== null) {
+    const limited = source.workload.dailyMinutes !== null;
+    const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
+    const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [] };
+    return { today, places: [] };
+  }
+  const found = offerOn(source, day, dueBy);
+  found.today.early = early(source, day, found.places);
+  return found;
+}
+
+function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[] } {
   const { workload } = source;
   const prompts = source.prompts;
   const isDue = (p: TodayPrompt) => p.due !== null && p.due <= dueBy;
@@ -187,9 +243,12 @@ export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today
     const fresh = prompts.filter((p) => p.due === null && allowed.has(p.card)).map((p) => offered(p, 0));
     const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
     const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
-    return { today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0 }, places };
+    return {
+      today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [] },
+      places,
+    };
   }
-  const budget = workload.dailyMinutes * 60_000;
+  const budget = dayBudget(workload, day.localDay) ?? 0;
   const times = answerTimes(source.answers);
   const today = dateOf(day.localDay);
   const lastNear = dateOf(day.localDay + workload.nearDays);
@@ -287,6 +346,8 @@ export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today
       minutesLeft: Math.ceil(left / 60_000),
       catchingUpDays,
       niceWaiting: Math.max(0, niceAll - niceOffered),
+      holidayUntil: null,
+      early: [],
     },
     places,
   };

@@ -106,3 +106,30 @@ fn the_course_keeps_must_learn_near_the_research_figure() {
     let mean = recall.iter().sum::<f64>() / recall.len() as f64;
     assert!(mean >= 0.85, "mean must-learn recall on assessment days {mean:.3}; the research found 0.91");
 }
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn a_holiday_with_study_early_has_no_wall_after() {
+    let holiday = scenario::holiday();
+    let (from, to) = holiday.holidays[0];
+    let back = to as usize + 1;
+    for seed in 1..=4 {
+        let outcome = run(&holiday, seed);
+        for day in from..=to {
+            assert_eq!(outcome.per_day[day as usize].answered, 0, "seed {seed}: a holiday offers nothing");
+        }
+        let before = &outcome.per_day[from as usize - 2..from as usize];
+        assert!(before.iter().any(|d| d.early_answered > 0), "seed {seed}: {before:?}");
+        let day_back = &outcome.per_day[back];
+        assert_eq!(day_back.catching_up_days, None, "seed {seed}: {day_back:?}");
+        // The wall: the week's reviews held over to the day back, crowding out
+        // its new cards. Studying early takes most of them before.
+        let skipped = run(&Scenario { study_early: false, ..holiday.clone() }, seed);
+        let reviews = |d: &kata_sim::Day| d.answered - d.new_answered;
+        assert!(
+            2 * reviews(day_back) < reviews(&skipped.per_day[back]),
+            "seed {seed}: {day_back:?} against {:?}",
+            skipped.per_day[back]
+        );
+    }
+}

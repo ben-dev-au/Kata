@@ -88,6 +88,12 @@ pub struct Today {
     pub catching_up_days: Option<u32>,
     /// Nice-to-learn prompts due or new that today leaves out.
     pub nice_waiting: u32,
+    /// On a holiday, its last local day (holidays that overlap or follow on
+    /// count as one).
+    pub holiday_until: Option<i32>,
+    /// In the days before a holiday, the prompts that fall due during it,
+    /// soonest first, to study early if you like (decision 87).
+    pub early: Vec<PromptRef>,
 }
 
 /// The order older due prompts are taken in (decision 57).
@@ -168,12 +174,30 @@ pub(super) fn offer(
 ) -> Result<Offer> {
     let date = day.date()?;
     let workload = workload_of(conn)?;
-    let Some(minutes) = workload.daily_minutes else {
-        return no_limit(conn, day, &workload, due_by);
+    if let Some(end) = holiday_end(&workload, date) {
+        return on_holiday(conn, day, &workload, end);
+    }
+    let mut offer = match day_budget(&workload, Some(date)) {
+        None => no_limit(conn, day, &workload, due_by)?,
+        Some(budget) => limited(conn, scheduler, day, order, due_by, &workload, budget)?,
     };
-    let budget = u64::from(minutes) * 60_000;
+    offer.today.early = early(conn, day, date, &workload, &offer.places)?;
+    Ok(offer)
+}
+
+/// The day's offer with `budget` ms to fill.
+fn limited(
+    conn: &Connection,
+    scheduler: &Scheduler,
+    day: &DayInfo,
+    order: Order,
+    due_by: i64,
+    workload: &Workload,
+    budget: u64,
+) -> Result<Offer> {
+    let date = day.date()?;
     let times = answer_times_of(conn)?;
-    let courses = Courses::read(conn, date, &workload)?;
+    let courses = Courses::read(conn, date, workload)?;
     let cut = day.day_start_ms - i64::from(workload.current_days) * DAY_MS;
     let (used_current, used_older) =
         used_today(conn, day, |added, deck| courses.is_current(added, deck, cut))?;
@@ -216,7 +240,7 @@ pub(super) fn offer(
     let catching_up_days = (due_all > due_offered as u64).then(|| {
         let older_share = if current.is_empty() { 100 } else { 100 - workload.current_share.min(100) };
         catching_up(due_all, due_offered as u64, times, |n| {
-            day_budget(&workload, date.add_days(i64::from(n))).map_or(0, |b| b * u64::from(older_share) / 100)
+            day_budget(workload, date.add_days(i64::from(n))).map_or(0, |b| b * u64::from(older_share) / 100)
         })
     });
     let nice_all = count(conn, "prompts_for_today", "p.nice = 1 AND p.due <= ?1", due_by)?
@@ -230,6 +254,8 @@ pub(super) fn offer(
         minutes_left: Some(u32::try_from(left.div_ceil(60_000)).unwrap_or(u32::MAX)),
         catching_up_days,
         nice_waiting: u32::try_from(nice_all.saturating_sub(nice_offered)).unwrap_or(u32::MAX),
+        holiday_until: None,
+        early: Vec::new(),
     };
     Ok(Offer { today, places })
 }
@@ -294,15 +320,100 @@ fn catching_up(due_all: u64, due_offered: u64, times: AnswerTimes, budget: impl 
     days
 }
 
-/// The time a day gives: none on a holiday, half on an easy day, `None`
-/// with no daily time.
+/// The time a day gives: none on a holiday, half on an easy day (rounded
+/// down to whole minutes), `None` with no daily time.
 pub(super) fn day_budget(workload: &Workload, date: Option<LocalDate>) -> Option<u64> {
     let date = date?;
     if workload.holidays.iter().any(|h| h.from <= date && date <= h.to) {
         return Some(0);
     }
-    let full = u64::from(workload.daily_minutes?) * 60_000;
-    Some(if workload.easy_days.contains(&date.weekday()) { full / 2 } else { full })
+    let minutes = workload.daily_minutes?;
+    let minutes = if workload.easy_days.contains(&date.weekday()) { minutes / 2 } else { minutes };
+    Some(u64::from(minutes) * 60_000)
+}
+
+/// The holidays as runs of days: those that overlap or follow on joined,
+/// in date order.
+fn holiday_runs(workload: &Workload) -> Vec<(LocalDate, LocalDate)> {
+    let mut spans: Vec<(LocalDate, LocalDate)> = workload.holidays.iter().map(|h| (h.from, h.to)).collect();
+    spans.sort_unstable();
+    let mut runs: Vec<(LocalDate, LocalDate)> = Vec::with_capacity(spans.len());
+    for (from, to) in spans {
+        match runs.last_mut() {
+            Some(last) if last.1.add_days(1).is_none_or(|next| from <= next) => last.1 = last.1.max(to),
+            _ => runs.push((from, to)),
+        }
+    }
+    runs
+}
+
+/// The last day of the holiday `date` falls in, if it falls in one.
+pub(super) fn holiday_end(workload: &Workload, date: LocalDate) -> Option<LocalDate> {
+    holiday_runs(workload).into_iter().find(|&(from, to)| from <= date && date <= to).map(|(_, to)| to)
+}
+
+/// A local day as the number the app is given.
+fn local_day(date: LocalDate) -> i32 {
+    i32::try_from(date.days_since_1970()).unwrap_or(i32::MAX)
+}
+
+/// A holiday's day: nothing offered, nothing waiting (decision 88).
+fn on_holiday(conn: &Connection, day: &DayInfo, workload: &Workload, end: LocalDate) -> Result<Offer> {
+    let limited = workload.daily_minutes.is_some();
+    let today = Today {
+        budget_ms: limited.then_some(0),
+        used_ms: used_today(conn, day, |_, _| false)?.1,
+        offered: Vec::new(),
+        by_deck: Vec::new(),
+        minutes_left: limited.then_some(0),
+        catching_up_days: None,
+        nice_waiting: 0,
+        holiday_until: Some(local_day(end)),
+        early: Vec::new(),
+    };
+    Ok(Offer { today, places: Vec::new() })
+}
+
+/// The most prompts listed to study early: more than any days before a
+/// holiday could hold, and a bound on the read for a long holiday.
+const MOST_EARLY: u32 = 2_000;
+
+/// From `early_days` before a holiday, the prompts that fall due during it,
+/// soonest first, leaving out any `offered` already.
+fn early(
+    conn: &Connection,
+    day: &DayInfo,
+    date: LocalDate,
+    workload: &Workload,
+    offered: &[Candidate],
+) -> Result<Vec<PromptRef>> {
+    let Some((from, to)) = holiday_runs(workload).into_iter().find(|&(from, _)| from > date) else {
+        return Ok(Vec::new());
+    };
+    let ahead = from.days_since_1970() - date.days_since_1970();
+    if ahead > i64::from(workload.early_days) {
+        return Ok(Vec::new());
+    }
+    // Local days after today, counted in whole days from tomorrow's start: a
+    // clock change on the way moves the edges by an hour.
+    let start = day.next_day_start_ms.saturating_add((ahead - 1).saturating_mul(DAY_MS));
+    let end = day
+        .next_day_start_ms
+        .saturating_add((to.days_since_1970() - date.days_since_1970()).saturating_mul(DAY_MS));
+    let sql = "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p INDEXED BY prompts_to_study
+               WHERE p.active = 1 AND p.studyable = 1 AND p.due >= ?1 AND p.due < ?2
+               ORDER BY p.due, p.card, p.ord LIMIT ?3";
+    let given: HashSet<PromptRef> = offered.iter().map(|c| c.prompt).collect();
+    let mut stmt = conn.prepare_cached(sql)?;
+    let rows = stmt.query_map(params![start, end, MOST_EARLY], |r| candidate(r, 0, false, None))?;
+    let mut early = Vec::new();
+    for row in rows {
+        let prompt = row??.prompt;
+        if !given.contains(&prompt) {
+            early.push(prompt);
+        }
+    }
+    Ok(early)
 }
 
 /// Phase 6's rule: everything due, most overdue first, then new prompts of
@@ -346,6 +457,8 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
         minutes_left: None,
         catching_up_days: None,
         nice_waiting: 0,
+        holiday_until: None,
+        early: Vec::new(),
     };
     Ok(Offer { today, places })
 }

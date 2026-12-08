@@ -88,7 +88,9 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         if ("budgetMs" in arg) expect(today.budgetMs, `${at}: budget`).toBe(arg["budgetMs"]);
         if ("catchingUpDays" in arg) expect(today.catchingUpDays, `${at}: catching up`).toBe(arg["catchingUpDays"]);
         if ("niceWaiting" in arg) expect(today.niceWaiting, `${at}: nice waiting`).toBe(arg["niceWaiting"]);
-        const known = new Set(["offered", "budgetMs", "catchingUpDays", "niceWaiting"]);
+        if ("holidayUntil" in arg) expect(today.holidayUntil, `${at}: holiday until`).toBe(arg["holidayUntil"]);
+        if ("early" in arg) expect(today.early.map((p) => cards.indexOf(p.card)), `${at}: early`).toEqual(arg["early"]);
+        const known = new Set(["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil"]);
         for (const key of Object.keys(arg)) {
           if (!known.has(key)) throw new Error(`${at}: no today key ${key}`);
         }

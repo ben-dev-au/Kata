@@ -13,6 +13,8 @@ pub struct Scenario {
     pub easy_days: Vec<u8>,
     /// Days set as holidays in the app.
     pub holidays: Vec<(u32, u32)>,
+    /// Before a holiday, the learner studies early with the day's time left.
+    pub study_early: bool,
     pub course: Option<Course>,
 }
 
@@ -58,6 +60,7 @@ pub fn steady() -> Scenario {
         away: vec![],
         easy_days: vec![],
         holidays: vec![],
+        study_early: true,
         course: Some(weekly(52)),
     }
 }
@@ -91,6 +94,7 @@ pub fn course_150_away_10() -> Scenario {
         away: vec![(30, 39)],
         easy_days: vec![],
         holidays: vec![],
+        study_early: true,
         course: Some(Course { weeks: 12, per_topic: 150, must_share: 0.7, assess_after: Some(13) }),
     }
 }

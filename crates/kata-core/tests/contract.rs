@@ -177,17 +177,23 @@ impl Story {
     /// Today's view says what `arg` says.
     fn today(&self, arg: &Value, at: &str) {
         let today = self.lib.today(&common::day_from(self.day_start())).unwrap();
-        let offered: Vec<usize> =
-            today.offered.iter().map(|p| self.cards.iter().position(|c| *c == p.card).unwrap()).collect();
+        let numbers = |prompts: &[PromptRef]| -> Vec<usize> {
+            prompts.iter().map(|p| self.cards.iter().position(|c| *c == p.card).unwrap()).collect()
+        };
         let expected: Vec<usize> = serde_json::from_value(arg["offered"].clone()).unwrap();
-        assert_eq!(offered, expected, "{at}: offered");
+        assert_eq!(numbers(&today.offered), expected, "{at}: offered");
+        if let Some(early) = arg.get("early") {
+            let expected: Vec<usize> = serde_json::from_value(early.clone()).unwrap();
+            assert_eq!(numbers(&today.early), expected, "{at}: early");
+        }
         let today = serde_json::to_value(&today).unwrap();
         for (field, value) in arg.as_object().unwrap() {
             assert!(
-                ["offered", "budgetMs", "catchingUpDays", "niceWaiting"].contains(&field.as_str()),
+                ["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil"]
+                    .contains(&field.as_str()),
                 "{at}: no today key {field}"
             );
-            if field != "offered" {
+            if field != "offered" && field != "early" {
                 assert_eq!(&today[field], value, "{at}: {field}");
             }
         }

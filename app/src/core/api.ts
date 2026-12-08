@@ -127,6 +127,10 @@ export interface Today {
   catchingUpDays: number | null;
   /** Nice-to-learn prompts, due or new, today leaves out. */
   niceWaiting: number;
+  /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
+  holidayUntil: number | null;
+  /** In the days before a holiday, the prompts that fall due during it, soonest first, to study early. */
+  early: PromptRef[];
 }
 
 /** One prompt: a card and what of it is asked (`front`, `back`, or a cloze, `c1`...). */

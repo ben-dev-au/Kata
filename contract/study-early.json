@@ -1,0 +1,18 @@
+{
+  "about": "In the 2 days before a holiday, today lists the prompts that fall due during it, soonest first, to study early (decision 87).",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 6}},
+    {"wait": 1728000000},
+    {"answer": {"card": 0, "key": "front", "grade": "good"}},
+    {"wait": 1000},
+    {"answer": {"card": 1, "key": "front", "grade": "good"}},
+    {"wait": 1000},
+    {"answer": {"card": 2, "key": "front", "grade": "good"}},
+    {"setting": {"name": "daily_minutes", "value": 5}},
+    {"setting": {"name": "holidays", "value": [{"from": "2025-12-24", "to": "2026-01-02"}]}},
+    {"today": {"offered": [3, 4, 5], "early": [0, 1, 2], "holidayUntil": null}},
+    {"setting": {"name": "early_days", "value": 0}},
+    {"today": {"offered": [3, 4, 5], "early": []}}
+  ]
+}

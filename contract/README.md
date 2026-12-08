@@ -26,4 +26,4 @@ before the clock, wherever the clock is.
 | `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
 | `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |
-| `{"today": {"offered": [3, 0], "budgetMs": 300000, "catchingUpDays": null, "niceWaiting": 2}}` | Today's view offers these cards' prompts, in order. The other keys are optional checks of the same view. |
+| `{"today": {"offered": [3, 0], "early": [1], "budgetMs": 300000, "catchingUpDays": null, "niceWaiting": 2, "holidayUntil": null}}` | Today's view offers these cards' prompts, in order. The other keys are optional checks of the same view: `early` as card numbers, `holidayUntil` as a day count from 1970. |
