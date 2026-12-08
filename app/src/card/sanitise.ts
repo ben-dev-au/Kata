@@ -87,6 +87,10 @@ function judge(tag: string, name: string, value: string): string | undefined {
       return /^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535 ? value : undefined;
     case "data-first":
       return "";
+    case "data-hint":
+      // Kept percent-encoded: DOMPurify drops any attribute holding `-->`,
+      // `]>` or `</style`, which a hint may well say. `hintText` reads it.
+      return encodeURIComponent(value);
     default:
       return value;
   }
@@ -129,6 +133,15 @@ const CONFIG: Config = {
   FORBID_CONTENTS: ["script", "style", "template", "textarea", "title", "noscript"],
   KEEP_CONTENT: true,
 };
+
+/** A cloze hint as written, from the `data-hint` that `sanitise` kept. */
+export function hintText(kept: string): string {
+  try {
+    return decodeURIComponent(kept);
+  } catch {
+    return kept;
+  }
+}
 
 /** Card HTML, made safe to insert. */
 export function sanitise(html: string): string {
