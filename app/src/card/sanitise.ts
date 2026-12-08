@@ -2,10 +2,12 @@
 // The webview's own sanitiser, run on every card's HTML before it is shown,
 // though the core's (ammonia) already ran: a second wall, allowing no more
 // than the first (crates/kata-render/src/sanitise.rs). Keep the two lists
-// the same. The core adds its cloze wrappers after ammonia runs (removing
-// any a card wrote itself), so their class and three attributes are allowed
-// here.
+// the same. One thing more here: an image shows only from the library's own
+// (`media/<name>`, turned into the `kata-media` address); any other goes.
+// The core adds its cloze wrappers after ammonia runs (removing any a card
+// wrote itself), so their class and three attributes are allowed here.
 import createDOMPurify, { type Config, type UponSanitizeAttributeHookEvent } from "dompurify";
+import { imageAddress } from "./media";
 
 const TAGS = ["a", "abbr", "b", "blockquote", "br", "code", "dd", "del", "details", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "input", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "section", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul", "var"];
 
@@ -85,6 +87,16 @@ function judge(tag: string, name: string, value: string): string | undefined {
       return /^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535 ? value : undefined;
     case "data-first":
       return "";
+    case "data-hint":
+      // Kept percent-encoded: DOMPurify drops any attribute holding `-->`,
+      // `]>` or `</style`, or reading as an address with an unknown scheme
+      // (`note: river`), which a hint may well say. `hintText` reads it. Half
+      // a character (only script can make one) can't be encoded: no hint.
+      try {
+        return encodeURIComponent(value);
+      } catch {
+        return undefined;
+      }
     default:
       return value;
   }
@@ -109,6 +121,14 @@ purify.addHook("afterSanitizeAttributes", (node: Element) => {
   if (node.localName === "input") {
     node.setAttribute("type", "checkbox");
   }
+  if (node.localName === "img") {
+    const address = imageAddress(node.getAttribute("src") ?? "");
+    if (address === undefined) {
+      node.removeAttribute("src");
+    } else {
+      node.setAttribute("src", address);
+    }
+  }
 });
 
 const CONFIG: Config = {
@@ -120,7 +140,19 @@ const CONFIG: Config = {
   KEEP_CONTENT: true,
 };
 
-/** Card HTML, made safe to insert. */
+/** A cloze hint as written, from the `data-hint` that `sanitise` kept. */
+export function hintText(kept: string): string {
+  try {
+    return decodeURIComponent(kept);
+  } catch {
+    return kept;
+  }
+}
+
+/**
+ * Card HTML, made safe to insert. Sanitise once: a second pass would encode
+ * each hint again.
+ */
 export function sanitise(html: string): string {
   return purify.sanitize(html, CONFIG);
 }

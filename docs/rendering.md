@@ -37,7 +37,7 @@ Each run of answer text sits in its own span:
 - **Inline elements are wrapped whole.** An image, link, checkbox, bold word or code token that sits wholly inside a cloze is inside its span, so its address, alt text or tick hides with it.
 - **Wrappers nest around maths.** A cloze inside a formula wraps the whole formula. Two clozes in one formula give two nested wrappers; hiding either hides the formula. Around display maths (a `div`) the wrapper is a `div` too, so select on the class, `.kata-cloze`, never on `span`.
 - **An empty answer** still gets an empty first span, to mark its place.
-- **In the app,** `app/src/card/ask.ts` does this for review: the asked cloze's first span shows `[hint]` (or `[…]`), its other spans go, and once the answer shows they are marked. The webview's sanitiser keeps the wrapper's class and its three attributes, and only a number from 1 to 65535 in `data-cloze`.
+- **In the app,** `app/src/card/ask.ts` does this for review and the editor's preview: the asked cloze's first span shows `[hint]` (or `[…]`), its other spans go, and once the answer shows they are marked. The webview's sanitiser keeps the wrapper's class and its three attributes, and only a number from 1 to 65535 in `data-cloze`.
 
 **Rules for what counts as a cloze:**
 - A cloze ends at the end of the first run of two or more `}`.

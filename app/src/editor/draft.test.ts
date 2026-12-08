@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A card as the editor holds it while it's written: its type's labels, the
+// wrong options one per line, and only what changed going to the core.
+import { expect, test } from "vitest";
+import type { EditableCard } from "../core/api";
+import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd } from "./draft";
+
+test("each_type_has_its_names", () => {
+  expect(KINDS.map((k) => k.name)).toEqual(["Basic", "Reversed", "Cloze", "Typed", "Multiple choice"]);
+  expect(kindOf("cloze").front).toBe("Text");
+  expect(kindOf("multiple_choice").back).toBe("Right answer");
+  expect(kindOf("typed").back).toBe("Answer");
+});
+
+test("wrong_options_are_one_per_line_up_to_eight", () => {
+  expect(choicesOf(" Quito \n\n  La Paz\n")).toEqual(["Quito", "La Paz"]);
+  const ten = Array.from({ length: 10 }, (_, i) => `Option ${String(i + 1)}`).join("\n");
+  expect(choicesOf(ten)).toHaveLength(MAX_CHOICES);
+  expect(MAX_CHOICES).toBe(8);
+  expect(overChoices(ten)).toBe(true);
+  expect(overChoices(ten.split("\n").slice(0, 8).join("\n\n"))).toBe(false);
+});
+
+test("only_a_multiple_choice_card_keeps_its_options", () => {
+  const draft = { ...EMPTY, kind: "basic" as const, front: "F", back: "B", choices: "x\ny" };
+  expect(inputOf(draft)).toEqual({ kind: "basic", front: "F", back: "B", extra: "", choices: [] });
+  expect(inputOf({ ...draft, kind: "multiple_choice" }).choices).toEqual(["x", "y"]);
+});
+
+test("a_card_read_back_is_a_draft_again", () => {
+  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], seen: "s" };
+  expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny" });
+});
+
+test("only_what_changed_is_sent", () => {
+  const before = { kind: "multiple_choice" as const, front: "Q", back: "A", extra: "", choices: "x\ny" };
+  expect(changesFrom(before, before)).toEqual({});
+  expect(changesFrom(before, { ...before, back: "B" })).toEqual({ back: "B" });
+  expect(changesFrom(before, { ...before, kind: "basic" })).toEqual({ kind: "basic", choices: [] });
+  // Blank lines are not a change to the options.
+  expect(changesFrom(before, { ...before, choices: "x\n\ny\n" })).toEqual({});
+  expect(changesFrom(before, { ...before, choices: "x\nz" })).toEqual({ choices: ["x", "z"] });
+});
+
+test("a_card_can_be_added_once_it_asks_something", () => {
+  expect(readyToAdd({ ...EMPTY, front: "  " })).toBe(false);
+  expect(readyToAdd({ ...EMPTY, front: "Q" })).toBe(true);
+  expect(readyToAdd({ ...EMPTY, kind: "cloze", front: "No cloze here" })).toBe(false);
+  expect(readyToAdd({ ...EMPTY, kind: "cloze", front: "{{c1::Yes}}" })).toBe(true);
+});
+
+test("typed after Add is kept as the next card's start; the rest clears", () => {
+  const sent = { ...EMPTY, kind: "reversed" as const, front: "Perro", back: "Dog" };
+  expect(afterAdding(sent, sent)).toEqual({ ...EMPTY, kind: "reversed" });
+  expect(afterAdding(sent, { ...sent, front: "PerroGa" })).toEqual({ ...EMPTY, kind: "reversed", front: "Ga" });
+  // Changed some other way (a selection typed over): kept whole.
+  expect(afterAdding(sent, { ...sent, back: "Cat" })).toEqual({ ...EMPTY, kind: "reversed", back: "Cat" });
+});
+
+test("after_adding_only_what_was_typed_is_kept_wherever_the_cursor_was", () => {
+  const sent = { ...EMPTY, kind: "basic" as const, front: "Perro", back: "Dog" };
+  // Typed before the text, in the middle, and at the end of a field.
+  expect(afterAdding(sent, { ...sent, front: "GatoPerro" }).front).toBe("Gato");
+  expect(afterAdding(sent, { ...sent, front: "PeXrro" }).front).toBe("X");
+  expect(afterAdding(sent, { ...sent, front: "PPerro" }).front).toBe("P");
+  expect(afterAdding(sent, { ...sent, front: "Perroo" }).front).toBe("o");
+  // Only deleted: nothing of the last card stays.
+  expect(afterAdding(sent, { ...sent, front: "Perr" }).front).toBe("");
+  // Typed over (selected, then a new word): kept whole, even sharing letters.
+  expect(afterAdding(sent, { ...sent, front: "Gato" }).front).toBe("Gato");
+  expect(afterAdding(sent, { ...sent, front: "Pato" }).front).toBe("Pato");
+  expect(afterAdding(sent, { ...sent, back: "Dig" }).back).toBe("Dig");
+  // An emoji typed before another is never split in half.
+  const smile = { ...sent, front: "\u{1F600}" };
+  expect(afterAdding(smile, { ...smile, front: "\u{1F603}\u{1F600}" }).front).toBe("\u{1F603}");
+});

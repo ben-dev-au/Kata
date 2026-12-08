@@ -176,6 +176,53 @@ fn each_new_command_matches_the_library() {
     assert_eq!(deck_named(&lib, "Kanji 2").id.to_string(), filed);
 }
 
+/// A deck or collection deleted on another device while its dialog was
+/// open: the screen is told it's gone, not to try again.
+#[test]
+fn naming_or_moving_a_deleted_deck_is_gone() {
+    let mut lib = library();
+    let deck = commands::create_deck(&mut lib, "Kanji", None).unwrap();
+    let collection = commands::create_collection(&mut lib, "Japanese").unwrap();
+    let gone = |r: Result<_, CommandError>| matches!(r, Err(CommandError::Gone));
+    lib.delete(EntityRef::Collection(collection.parse().unwrap())).unwrap();
+    assert!(gone(commands::move_deck(&mut lib, &deck, Some(&collection))));
+    assert!(gone(commands::create_deck(&mut lib, "Kana", Some(&collection)).map(|_| ())));
+    lib.delete(EntityRef::Deck(deck.parse().unwrap())).unwrap();
+    assert!(gone(commands::rename_deck(&mut lib, &deck, "Kana")));
+    assert!(gone(commands::move_deck(&mut lib, &deck, None)));
+    assert!(gone(commands::set_deck_language(&mut lib, &deck, "rust")));
+}
+
+/// Adding to, or moving a card into, a deck deleted since it was shown is
+/// `Gone`, so the editor can say which thing went.
+#[test]
+fn adding_to_or_moving_into_a_deleted_deck_is_gone() {
+    let mut lib = library();
+    let gone = |r: Result<_, CommandError>| matches!(r, Err(CommandError::Gone));
+    let home = commands::create_deck(&mut lib, "Home", None).unwrap();
+    let away = commands::create_deck(&mut lib, "Away", None).unwrap();
+    let input = || commands::CardInput {
+        kind: CardKind::Basic,
+        front: "Q".into(),
+        back: "A".into(),
+        extra: String::new(),
+        choices: vec![],
+    };
+    let card = commands::add_cards(&mut lib, &home, vec![input()]).unwrap().remove(0);
+    let seen = commands::card_for_edit(&lib, &card).unwrap().unwrap().seen;
+    lib.delete(EntityRef::Deck(away.parse().unwrap())).unwrap();
+    assert!(gone(commands::add_cards(&mut lib, &away, vec![input()]).map(|_| ())));
+    let edit = commands::CardEdit {
+        deck: Some(away.clone()),
+        kind: None,
+        front: None,
+        back: None,
+        extra: None,
+        choices: None,
+    };
+    assert!(gone(commands::edit_card(&mut lib, &card, &seen, edit).map(|_| ())));
+}
+
 #[test]
 fn bad_ids_cursors_and_days_are_errors() {
     let mut lib = library();

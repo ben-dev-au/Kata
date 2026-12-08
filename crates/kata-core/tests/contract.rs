@@ -11,7 +11,7 @@ use common::{HOUR_MS, T0, device_at};
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{Library, Scope, StudyQuery};
+use kata_core::store::{EditOutcome, Library, Scope, StudyQuery};
 use serde_json::Value;
 
 /// A page holds this many prompts, so every story reads several.
@@ -97,6 +97,22 @@ impl Story {
                 let n = usize::try_from(arg.as_u64().unwrap()).unwrap();
                 let review = *self.answers.get(n).unwrap_or_else(|| panic!("{at}: no answer {n}"));
                 self.lib.retract(review).unwrap();
+            }
+            "edit" => {
+                let card = self.card(&arg["card"]);
+                let mut fields = Vec::new();
+                if let Some(kind) = arg.get("kind") {
+                    fields.push(CardField::Kind(serde_json::from_value(kind.clone()).unwrap()));
+                }
+                if let Some(front) = arg.get("front") {
+                    fields.push(CardField::Front(front.as_str().unwrap().to_owned()));
+                }
+                if let Some(back) = arg.get("back") {
+                    fields.push(CardField::Back(back.as_str().unwrap().to_owned()));
+                }
+                let seen = self.lib.card_for_edit(card).unwrap().unwrap().seen;
+                let saved = self.lib.edit_card_if(card, &seen, fields).unwrap();
+                assert!(matches!(saved, EditOutcome::Saved { .. }), "{at}: not saved");
             }
             "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
             "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),

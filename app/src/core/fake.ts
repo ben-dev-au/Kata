@@ -12,12 +12,18 @@ import {
   type BrowsePage,
   type BrowseQuery,
   type BrowseRow,
+  type CardEdit,
+  type CardInput,
+  type CardPreview,
+  type RustfmtOutcome,
   type CardKind,
   type CardState,
   type CardView,
   type CollectionSummary,
   type CoreApi,
   type DeckSummary,
+  type EditableCard,
+  type EditOutcome,
   type Grade,
   type OpenFailure,
   type PromptRef,
@@ -25,12 +31,15 @@ import {
   type Scope,
   type StudyMode,
   type StudyPage,
+  type StudyPrompt,
   type StudyQuery,
   type TypedVerdict,
 } from "./api";
-import { answerOf, clozeNumbers, typedMatches } from "./fake-answers";
-import { fold } from "./fake-fold";
-import { NEW_PER_DAY, studyPage, type Schedule } from "./fake-study";
+import { clozeNumbers } from "../editor/cloze";
+import { answerOf, typedMatches } from "./fake-answers";
+import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
+import { fold, sortKey } from "./fake-fold";
+import { NEW_PER_DAY, cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -153,6 +162,10 @@ interface FakeCard {
   front: string;
   back: string;
   extra: string;
+  /** A multiple-choice card's own wrong options. */
+  choices: string[];
+  /** The change that last set its deck, kind or text: edits read before it aren't saved. */
+  changed: number;
   /** How far along once reviewed; a card with no prompt reviewed is new whatever this says. */
   progress: Progress;
   /** Each prompt the card asks, in card order. */
@@ -181,6 +194,7 @@ interface FakeDeck {
   name: string;
   collection: string | null;
   reviewedToday: number;
+  codeLanguage: string;
 }
 
 /** A stable made-up id for `n` in `space`, spelled as the core spells ids. */
@@ -189,9 +203,9 @@ function id(space: number, n: number): string {
   return `00000000-0000-4000-8000-${hex}`;
 }
 
-/** The deck order the core uses: name with ASCII case folded, then id. */
+/** The deck order the core uses: name with case and marks folded (its `sort_key`), then id. */
 function deckKey(deck: FakeDeck): string {
-  return `${deck.name.replace(/[A-Z]/g, (c) => c.toLowerCase())}\u0000${deck.id}`;
+  return `${sortKey(deck.name)}\u0000${deck.id}`;
 }
 
 function compare(a: string, b: string): number {
@@ -208,9 +222,11 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** A field as HTML; each cloze a span the review screen hides by number, as the core marks it. */
+/** A field as HTML; each cloze a span the review screen hides by number, and each image of the library's own an `img`, as the core marks them. */
 function html(text: string): string {
-  const marked = escapeHtml(text).replace(/\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs, (_, n: string, answer: string, hint?: string) => {
+  const marked = escapeHtml(text)
+    .replace(/!\[([^\]\n]*)\]\((media\/[0-9a-f]{64}\.(?:png|jpg|gif|webp))\)/g, '<img src="$2" alt="$1">')
+    .replace(/\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs, (_, n: string, answer: string, hint?: string) => {
     const hinted = hint === undefined ? "" : ` data-hint="${hint}"`;
     return `<span class="kata-cloze" data-cloze="${n}" data-first=""${hinted}>${answer}</span>`;
   });
@@ -262,6 +278,8 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     front,
     back,
     extra,
+    choices: [],
+    changed: 0,
     progress,
     prompts: schedules(kind, front, progress, due, n, born),
     folded: fold(`${front}\n${back}\n${extra}`),
@@ -344,6 +362,12 @@ function checkedName(text: string): string {
   return trimmedName(text);
 }
 
+/** A card as the editor shows it. */
+function editable(card: FakeCard): EditableCard {
+  const { id: cardId, deck, kind, front, back, extra, choices } = card;
+  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], seen: seenOf(card.changed) };
+}
+
 export class FakeCore implements CoreApi {
   readonly #decks: FakeDeck[] = [];
   readonly #collections: CollectionSummary[];
@@ -353,6 +377,7 @@ export class FakeCore implements CoreApi {
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
+  #listsFail = false;
   /** How long each answer takes to save, in ms, as on a busy library. */
   #writeDelay = 0;
   #checkDelay = 0;
@@ -364,6 +389,8 @@ export class FakeCore implements CoreApi {
   readonly #history = new Map<string, string[]>();
   #made = 0;
   #seq = 0;
+  /** Counts changes to cards' decks, kinds and text, for seen stamps. */
+  #changes = 0;
 
   constructor(options: FakeOptions = SCREENSHOT) {
     const decks = options.decks ?? 0;
@@ -371,6 +398,7 @@ export class FakeCore implements CoreApi {
     this.#failure = options.failure;
     this.#broken = options.broken ?? false;
     this.#collections = (options.collections ?? COLLECTIONS).map((name, i) => ({ id: id(1, i), name }));
+    this.#sortCollections();
     if (options.specs) {
       this.#drawn(options.specs);
       return;
@@ -385,6 +413,7 @@ export class FakeCore implements CoreApi {
         name: i < NAMES.length ? name : `${name} ${String(Math.floor(i / NAMES.length) + 1)}`,
         collection: i % 4 === 3 ? null : (this.#collections[i % this.#collections.length]?.id ?? null),
         reviewedToday: Math.floor(total / 9),
+        codeLanguage: "",
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < total; k += 1, n += 1) {
@@ -408,6 +437,7 @@ export class FakeCore implements CoreApi {
         name: s.name,
         collection: s.collection === null ? null : (this.#collections[s.collection]?.id ?? null),
         reviewedToday: s.reviewedToday,
+        codeLanguage: "",
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < s.cards; k += 1, n += 1) {
@@ -423,12 +453,13 @@ export class FakeCore implements CoreApi {
   }
 
   appInfo(): Promise<AppInfo> {
-    return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 5 });
+    return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 6 });
   }
 
   decks(dayStart: number): Promise<DeckSummary[]> {
     return this.#answer(() => {
       checkDay(dayStart);
+      this.#listsReadable();
       const begun = this.#begun(dayStart);
       const slots = Math.max(0, NEW_PER_DAY - begun.size);
       // The slots go to the library's oldest cards that need one, as Review all
@@ -442,7 +473,10 @@ export class FakeCore implements CoreApi {
   }
 
   collections(): Promise<CollectionSummary[]> {
-    return this.#answer(() => this.#collections.map((c) => ({ ...c })));
+    return this.#answer(() => {
+      this.#listsReadable();
+      return this.#collections.map((c) => ({ ...c }));
+    });
   }
 
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
@@ -536,9 +570,9 @@ export class FakeCore implements CoreApi {
   createDeck(name: string, collection: string | null): Promise<string> {
     return this.#answer(() => {
       const checked = checkedName(name);
-      const into = collection === null ? null : this.#liveCollection(collection);
+      const into = collection === null ? null : this.#liveCollection(collection, true);
       this.#made += 1;
-      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0 };
+      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "" };
       this.#decks.push(deck);
       this.#cards.set(deck.id, []);
       this.#sortDecks();
@@ -552,23 +586,33 @@ export class FakeCore implements CoreApi {
       this.#made += 1;
       const collection = { id: id(5, this.#made), name: checked };
       this.#collections.push(collection);
-      this.#collections.sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));
+      this.#sortCollections();
       return collection.id;
     });
   }
 
   renameDeck(deckId: string, name: string): Promise<void> {
     return this.#answer(() => {
-      const deck = this.#liveDeck(deckId);
-      deck.name = checkedName(name);
+      // As in the core: the id, then the name, then whether the deck is there.
+      parsedId(deckId);
+      const checked = checkedName(name);
+      this.#liveDeck(deckId, true).name = checked;
       this.#sortDecks();
     });
   }
 
   moveDeck(deckId: string, collection: string | null): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#moveDeck(deckId, collection));
+    }
+    return this.#moveDeck(deckId, collection);
+  }
+
+  #moveDeck(deckId: string, collection: string | null): Promise<void> {
     return this.#answer(() => {
-      const deck = this.#liveDeck(deckId);
-      deck.collection = collection === null ? null : this.#liveCollection(collection);
+      const deck = this.#liveDeck(deckId, true);
+      deck.collection = collection === null ? null : this.#liveCollection(collection, true);
     });
   }
 
@@ -586,17 +630,7 @@ export class FakeCore implements CoreApi {
         throw new CoreError({ kind: "failed", message: "database is locked" });
       }
       checkDay(query.dayStart);
-      const source = {
-        cards: this.#inScope(query.scope),
-        begun: this.#begun(query.dayStart),
-        now: Date.now(),
-        state: (card: { id: string }) => {
-          const found = this.#cardsById.get(card.id);
-          return found ? this.#state(found) : "new";
-        },
-        html: (card: { front: string; back: string; extra: string }) => ({ frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra) }),
-      };
-      return studyPage(source, query, after, limit);
+      return studyPage(this.#source(this.#inScope(query.scope), query.dayStart), query, after, limit);
     });
   }
 
@@ -610,9 +644,7 @@ export class FakeCore implements CoreApi {
 
   #review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
     return this.#answer(() => {
-      if (this.#writesFail) {
-        throw new CoreError({ kind: "failed", message: "database is locked" });
-      }
+      this.#writable();
       const { card, key, schedule } = this.#asked(prompt);
       const now = Date.now();
       const at = schedule.last === null ? now : Math.max(now, schedule.last + 1);
@@ -693,6 +725,135 @@ export class FakeCore implements CoreApi {
     return Promise.resolve();
   }
 
+  addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#addCards(deckId, cards));
+    }
+    return this.#addCards(deckId, cards);
+  }
+
+  #addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
+    return this.#answer(() => {
+      // As in the core: the id, the cards, the deck (a read), then the write.
+      parsedId(deckId);
+      cards.forEach(checkCard);
+      const deck = this.#liveDeck(deckId, true);
+      this.#writable();
+      const list = this.#cards.get(deck.id) ?? [];
+      this.#changes += 1;
+      return cards.map((input) => {
+        this.#made += 1;
+        const card: FakeCard = {
+          id: id(7, this.#made),
+          deck: deck.id,
+          kind: input.kind,
+          front: input.front,
+          back: input.back,
+          extra: input.extra,
+          choices: [...input.choices],
+          changed: this.#changes,
+          progress: "new",
+          prompts: schedules(input.kind, input.front, "new", false, 0, Date.now()),
+          folded: fold(`${input.front}\n${input.back}\n${input.extra}`),
+        };
+        list.push(card);
+        this.#cardsById.set(card.id, card);
+        return card.id;
+      });
+    });
+  }
+
+  cardForEdit(cardId: string): Promise<EditableCard | null> {
+    return this.#answer(() => {
+      const card = this.#cardsById.get(parsedId(cardId));
+      return card ? editable(card) : null;
+    });
+  }
+
+  editCard(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
+    return this.#answer(() => {
+      const wanted = parsedId(cardId);
+      const read = parsedSeen(seen);
+      const deck = edit.deck === undefined ? undefined : parsedId(edit.deck);
+      checkEdit(edit);
+      this.#writable();
+      const card = this.#cardsById.get(wanted);
+      if (!card) {
+        return { kind: "gone" };
+      }
+      if (card.changed > read) {
+        return { kind: "changedElsewhere", card: editable(card) };
+      }
+      if (deck !== undefined) {
+        this.#liveDeck(deck, true);
+      }
+      this.#set(card, deck === undefined ? edit : { ...edit, deck });
+      return { kind: "saved", seen: seenOf(card.changed) };
+    });
+  }
+
+  addMedia(bytes: Uint8Array): Promise<string> {
+    const kept = () => this.#answer(() => null).then(() => mediaPath(bytes));
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(kept);
+    }
+    return kept();
+  }
+
+  setDeckLanguage(deckId: string, language: string): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setDeckLanguage(deckId, language));
+    }
+    return this.#setDeckLanguage(deckId, language);
+  }
+
+  #setDeckLanguage(deckId: string, language: string): Promise<void> {
+    return this.#answer(() => {
+      parsedId(deckId);
+      checkLanguage(language);
+      this.#liveDeck(deckId, true).codeLanguage = language;
+    });
+  }
+
+  studyCard(cardId: string, mode: StudyMode): Promise<StudyPrompt[]> {
+    return this.#answer(() => {
+      const card = this.#cardsById.get(parsedId(cardId));
+      if (!card || card.suspended) {
+        return [];
+      }
+      const deckCards = (this.#cards.get(card.deck) ?? []).filter((c) => !c.suspended);
+      const now = Date.now();
+      return cardPrompts(this.#source(deckCards, now), card, mode, deckCards);
+    });
+  }
+
+  #clang: Uint8Array | null = null;
+
+  /** Kept in memory: the download's own check is the browser tests' to make. */
+  clangFormat(): Promise<Uint8Array | null> {
+    return Promise.resolve(this.#clang);
+  }
+
+  keepClangFormat(bytes: Uint8Array): Promise<void> {
+    this.#clang = bytes;
+    return Promise.resolve();
+  }
+
+  /** No computer to run rustfmt on, as on a phone or the web. */
+  rustfmt(): Promise<RustfmtOutcome> {
+    return Promise.resolve({ kind: "missing" });
+  }
+
+  previewCard(card: CardInput): Promise<CardPreview> {
+    return this.#answer(() => {
+      checkCard(card);
+      return { frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra), choicesHtml: card.choices.map(html) };
+    });
+  }
+
   /** For tests: add a new card to a deck, as another device would; its id. */
   addCard(deckId: string, kind: CardKind, front: string, back: string): string {
     const list = this.#cards.get(deckId);
@@ -707,6 +868,8 @@ export class FakeCore implements CoreApi {
       front,
       back,
       extra: "",
+      choices: [],
+      changed: 0,
       progress: "new",
       prompts: schedules(kind, front, "new", false, 0, Date.now()),
       folded: fold(`${front}\n${back}`),
@@ -725,16 +888,27 @@ export class FakeCore implements CoreApi {
   editBack(cardId: string, back: string): void {
     const card = this.#cardsById.get(cardId);
     if (card) {
-      card.back = back;
+      this.#set(card, { back });
     }
   }
 
-  /** For tests: make answers fail to save (as a locked library would), or save again. */
+  /** For tests: make reading the deck and collection lists fail, or work again. */
+  failLists(fail: boolean): void {
+    this.#listsFail = fail;
+  }
+
+  #listsReadable(): void {
+    if (this.#listsFail) {
+      throw new CoreError({ kind: "failed", message: "database is locked" });
+    }
+  }
+
+  /** For tests: make answers and card changes fail to save (as a locked library would), or save again. */
   failWrites(fail: boolean): void {
     this.#writesFail = fail;
   }
 
-  /** For tests: make each answer take `ms` to save (or fail to). */
+  /** For tests: make each answer, each Add, each image, each deck move and each deck language take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
   }
@@ -791,6 +965,70 @@ export class FakeCore implements CoreApi {
     this.#cards.delete(deckId);
   }
 
+  /** For tests: delete a collection, as another device would; its decks are left in none. */
+  deleteCollection(collectionId: string): void {
+    const at = this.#collections.findIndex((c) => c.id === collectionId);
+    if (at >= 0) {
+      this.#collections.splice(at, 1);
+    }
+    for (const deck of this.#decks) {
+      if (deck.collection === collectionId) {
+        deck.collection = null;
+      }
+    }
+  }
+
+  /** Change a card's deck, kind or text as an edit does: only what differs, as one change. */
+  #set(card: FakeCard, edit: CardEdit): void {
+    const next = {
+      deck: edit.deck ?? card.deck,
+      kind: edit.kind ?? card.kind,
+      front: edit.front ?? card.front,
+      back: edit.back ?? card.back,
+      extra: edit.extra ?? card.extra,
+      choices: edit.choices ?? card.choices,
+    };
+    const same =
+      next.deck === card.deck &&
+      next.kind === card.kind &&
+      next.front === card.front &&
+      next.back === card.back &&
+      next.extra === card.extra &&
+      next.choices.length === card.choices.length &&
+      next.choices.every((c, i) => c === card.choices[i]);
+    if (same) {
+      return;
+    }
+    if (next.deck !== card.deck) {
+      const from = this.#cards.get(card.deck) ?? [];
+      from.splice(from.indexOf(card), 1);
+      const to = this.#cards.get(next.deck) ?? [];
+      to.splice(firstAfter(to, card.id), 0, card);
+    }
+    // A prompt still asked keeps its schedule; a new one starts new.
+    const prompts = new Map<string, PromptSchedule>();
+    for (const key of keysOf(next.kind, next.front)) {
+      prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
+    }
+    this.#changes += 1;
+    Object.assign(card, next, { choices: [...next.choices], prompts, changed: this.#changes, folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    card.progress = progressNow(card);
+  }
+
+  /** What a session reads, over `cards`. */
+  #source(cards: readonly FakeCard[], dayStart: number): StudySource {
+    return {
+      cards,
+      begun: this.#begun(dayStart),
+      now: Date.now(),
+      state: (card: { id: string }) => {
+        const found = this.#cardsById.get(card.id);
+        return found ? this.#state(found) : "new";
+      },
+      html: (card) => ({ frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra), choicesHtml: card.choices.map(html) }),
+    };
+  }
+
   /** Due wins; then new until a prompt is reviewed; then how far along. */
   #state(card: FakeCard): CardState {
     const now = Date.now();
@@ -835,6 +1073,7 @@ export class FakeCore implements CoreApi {
       startedCards: count((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due"),
       newTaken: day.taken.get(deck.id) ?? 0,
       newLeft: day.slots,
+      codeLanguage: deck.codeLanguage,
     };
   }
 
@@ -883,29 +1122,41 @@ export class FakeCore implements CoreApi {
     return { card, key: prompt.key, schedule };
   }
 
+  #sortCollections(): void {
+    this.#collections.sort((a, b) => compare(sortKey(a.name), sortKey(b.name)) || compare(a.id, b.id));
+  }
+
   #sortDecks(): void {
     this.#decks.sort((a, b) => compare(deckKey(a), deckKey(b)));
   }
 
-  #liveDeck(text: string): FakeDeck {
+  /** The live deck; one deleted is `gone` to the commands that name or use a deck (`named`), `failed` elsewhere, as in the core. */
+  #liveDeck(text: string, named = false): FakeDeck {
     const wanted = parsedId(text);
     const deck = this.#decks.find((d) => d.id === wanted);
     if (!deck) {
-      throw new CoreError({ kind: "failed", message: "no such deck" });
+      throw named ? gone() : new CoreError({ kind: "failed", message: "no such deck" });
     }
     return deck;
   }
 
-  #liveCollection(text: string): string {
+  /** The live collection; one deleted is `gone` to the naming commands (`named`), `failed` elsewhere. */
+  #liveCollection(text: string, named = false): string {
     const wanted = parsedId(text);
     const collection = this.#collections.find((c) => c.id === wanted);
     if (!collection) {
-      throw new CoreError({ kind: "failed", message: "no such collection" });
+      throw named ? gone() : new CoreError({ kind: "failed", message: "no such collection" });
     }
     return collection.id;
   }
 
   /** Answer as the core would: failing as opening failed, or with `make`'s value or error. */
+  #writable(): void {
+    if (this.#writesFail) {
+      throw new CoreError({ kind: "failed", message: "database is locked" });
+    }
+  }
+
   #answer<T>(make: () => T): Promise<T> {
     if (this.#failure) {
       return Promise.reject(new CoreError({ kind: "openFailed", reason: this.#failure, folder: "/Users/someone/Library/Application Support/au.ben-dev.kata" }));

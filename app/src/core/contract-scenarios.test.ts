@@ -2,7 +2,7 @@
 // The contract scenarios in `contract/`, told to the made-up library. The
 // core's tests tell the same stories to the Rust core, so the two count alike.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CardKind, Grade, Scope, StudyMode } from "./api";
+import type { CardEdit, CardKind, Grade, Scope, StudyMode } from "./api";
 import { FakeCore } from "./fake";
 
 /** The time each story starts, as the core's tests start it. */
@@ -77,6 +77,17 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const review = answers[Number(arg)];
         if (review === undefined) throw new Error(`${at}: no answer ${String(arg)}`);
         await core.retract(review);
+        break;
+      }
+      case "edit": {
+        const id = cardId(arg["card"]);
+        const edit: CardEdit = {};
+        for (const field of ["kind", "front", "back"] as const) {
+          if (field in arg) Object.assign(edit, { [field]: arg[field] });
+        }
+        const seen = (await core.cardForEdit(id))?.seen ?? "";
+        const saved = await core.editCard(id, seen, edit);
+        if (saved.kind !== "saved") throw new Error(`${at}: not saved`);
         break;
       }
       case "suspend": {

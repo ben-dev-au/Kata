@@ -1,10 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Review: a full page that grows out of the button pressed. A card at a
      time on its pile; grading shows the next at once while the answer is
-     written behind. Escape shrinks it back into the button. -->
+     written behind. Escape shrinks it back into the button. "Edit this
+     card" opens the editor in its place, and Done shows the card changed. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import type { Grade, StudyPrompt } from "../core/api";
+  import type { EditableCard, Grade, StudyPrompt } from "../core/api";
+  import CardEditor from "../editor/CardEditor.svelte";
   import { growFrom, shrinkInto } from "../motion/grow";
   import "./acts.css";
   import { useApp } from "../nav/context";
@@ -49,6 +51,10 @@
   let card: HTMLElement | undefined = $state();
   let closer: HTMLButtonElement;
   let closing = false;
+  /** The card being edited, in the editor shown instead of the pile. */
+  let editing = $state.raw<EditableCard | null>(null);
+  let editor = $state<ReturnType<typeof CardEditor>>();
+  let editProblem = $state("");
   let opened = $state<"opening" | "open" | "failed">("opening");
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
@@ -301,8 +307,54 @@
     return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
   }
 
+  /** Open the card on screen in the editor; a card deleted elsewhere is set aside. */
+  async function editCurrent() {
+    const shown = current;
+    if (!shown) {
+      return;
+    }
+    editProblem = "";
+    try {
+      const card = await library.core.cardForEdit(shown.view.prompt.card);
+      if (card) {
+        editing = card;
+      } else {
+        session.drop(shown);
+      }
+    } catch {
+      editProblem = "Kata couldn't open this card. Try again.";
+    }
+  }
+
+  /** Done: save the edit, then ask the card as it now is. Unsaved work stays until a choice is made. */
+  async function doneEditing(anyway = false) {
+    const card = editing;
+    if (!card) {
+      return;
+    }
+    if (!anyway && editor && !(await editor.finish(() => void doneEditing(true)))) {
+      return;
+    }
+    editing = null;
+    try {
+      session.refreshCard(card.id, await library.core.studyCard(card.id, mode));
+    } catch {
+      // Asked as it was: the edit is saved and shows next session.
+    }
+    await tick();
+    stage.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+  }
+
   function onkeydown(event: KeyboardEvent) {
     const command = event.metaKey || event.ctrlKey;
+    // The editor takes every key; Escape it didn't use (to drop a selection or leave a field) is Done.
+    if (editing) {
+      if (event.key === "Escape" && !command && !event.defaultPrevented) {
+        event.preventDefault();
+        void doneEditing();
+      }
+      return;
+    }
     if (event.key === "Escape" && !command) {
       event.preventDefault();
       void close();
@@ -355,7 +407,7 @@
 <div class="review" data-review role="dialog" aria-modal="true" aria-labelledby="review-title" bind:this={layer}>
   <Peeks decks={library.decks.filter((d) => scope.kind === "all" || d.id !== scope.deck)} />
   <div class="content" bind:this={content}>
-    <header class="top">
+    <header class="top" inert={editing !== null}>
       <button class="round" data-review-close aria-label="Close" bind:this={closer} onclick={() => void close()}><Icon name="close" /></button>
       <div class="title">
         <p class="what" data-review-what dir="auto">{what}</p>
@@ -379,6 +431,14 @@
               hide(false);
               undo();
             }}>Undo</button
+          >
+          <button
+            role="menuitem"
+            disabled={!inTurn || waiting || !current}
+            onclick={() => {
+              hide(false);
+              void editCurrent();
+            }}>Edit this card</button
           >
           {#if mode === "typed"}
             <button
@@ -404,7 +464,16 @@
       </Menu>
     </header>
 
-    <div class="stage" class:matching inert={waiting} bind:this={stage}>
+    {#if editing}
+      <section class="sheet" data-review-editor aria-labelledby="edit-card">
+        <div class="sheet-head">
+          <h2 id="edit-card">Edit card</h2>
+          <button class="btn primary" onclick={() => void doneEditing()}>Done</button>
+        </div>
+        <CardEditor bind:this={editor} deck={editing.deck} card={editing} />
+      </section>
+    {/if}
+    <div class="stage" class:away={editing} class:matching inert={waiting} bind:this={stage}>
       {#if opened === "failed"}
         <div class="note" role="alert">
           <p>Your cards couldn't be read.</p>
@@ -436,9 +505,10 @@
       {/if}
     </div>
 
-    <div class="acts">
+    <div class="acts" class:away={editing}>
       <!-- Always here, so what comes into it is heard; words only, so its buttons aren't read out with it. -->
       <p class="unseen" role="status" data-review-status>{savingWords}</p>
+      {#if editProblem}<p class="saving" role="alert" data-edit-failed>{editProblem}</p>{/if}
       {#if waiting}
         <p class="saving" data-closing>
           <span aria-hidden="true">{savingWords}</span>
@@ -583,7 +653,7 @@
 
   /* A match board taller than the room left scrolls inside the stage, which
      gives up its own height to make that room. */
-  .stage.matching {
+  .stage.matching:not(.away) {
     display: flex;
     flex-direction: column;
     flex-shrink: 1;
@@ -629,6 +699,27 @@
     text-align: center;
   }
 
+  .sheet {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0.625rem 1rem 1.375rem;
+  }
+
+  .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    max-width: 44rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .sheet-head h2 {
+    margin: 0;
+    font-size: 1.125rem;
+  }
+
   .saving {
     margin: 0;
     color: var(--muted);
@@ -669,5 +760,10 @@
       margin: 0 auto;
       padding: 1.25rem 0;
     }
+  }
+
+  /* Kept, not removed, while the editor is open: the card on screen stays as it was. */
+  .away {
+    display: none;
   }
 </style>

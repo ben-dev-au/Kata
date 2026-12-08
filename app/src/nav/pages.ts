@@ -7,6 +7,7 @@ import Card from "../pages/Card.svelte";
 import Collection from "../pages/Collection.svelte";
 import Deck from "../pages/Deck.svelte";
 import DeckSettings from "../pages/DeckSettings.svelte";
+import Editor from "../pages/Editor.svelte";
 import Home from "../pages/Home.svelte";
 import Stats from "../pages/Stats.svelte";
 import You from "../pages/You.svelte";
@@ -22,6 +23,7 @@ export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: 
   collection: Collection,
   "deck-settings": DeckSettings,
   card: Card,
+  editor: Editor,
 };
 
 export function isOpened(page: PageName): page is Opened {

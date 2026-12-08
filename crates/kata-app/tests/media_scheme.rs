@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The `kata-media` scheme serves the library's own images and nothing else.
+
+use std::sync::Arc;
+
+use kata_app::media_scheme::respond;
+use kata_app::state::{Shared, open_library};
+
+/// The smallest valid PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
+    0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+    0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn the_scheme_serves_only_named_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = open_library(&dir.path().join("library.kata")).unwrap();
+    let stored = lib.add_media(PNG).unwrap();
+    let name = stored.strip_prefix("media/").unwrap().to_owned();
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(lib));
+
+    let found = respond(&shared, &format!("/{name}"));
+    assert_eq!(found.status(), 200);
+    assert_eq!(found.body(), PNG);
+    assert_eq!(found.headers()["content-type"], "image/png");
+    assert_eq!(found.headers()["x-content-type-options"], "nosniff");
+
+    let hex = name.strip_suffix(".png").unwrap();
+    for path in [
+        "/../library.kata".to_owned(),
+        "/library.kata".to_owned(),
+        format!("/..%2F{name}"),
+        format!("/media%2F{name}"),
+        format!("/{}.png", hex.to_uppercase()),
+        format!("/{name}?x=1"),
+        format!("//{name}"),
+        format!("/{}.png", "0".repeat(64)),
+        "/".to_owned(),
+        String::new(),
+    ] {
+        let response = respond(&shared, &path);
+        assert_eq!(response.status(), 404, "{path}");
+        assert!(response.body().is_empty(), "{path}");
+    }
+}

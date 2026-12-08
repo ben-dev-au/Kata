@@ -6,29 +6,36 @@ import {
   type AppInfo,
   type BrowsePage,
   type BrowseQuery,
+  type CardEdit,
+  type CardInput,
+  type CardPreview,
+  type RustfmtOutcome,
   type CardView,
   type CollectionSummary,
   type CoreApi,
   type CoreErrorDetail,
   type DeckSummary,
+  type EditableCard,
+  type EditOutcome,
   type Grade,
   type PromptRef,
   type Reviewed,
   type Scope,
   type StudyMode,
   type StudyPage,
+  type StudyPrompt,
   type StudyQuery,
   type TypedVerdict,
 } from "./api";
 
-const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "gone", "failed"]);
+const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "gone", "tooLarge", "notAnImage", "failed"]);
 
 function isDetail(value: unknown): value is CoreErrorDetail {
   return typeof value === "object" && value !== null && KINDS.has(String((value as { kind?: unknown }).kind));
 }
 
 /** Call a command, turning the core's errors into `CoreError`. */
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function call<T>(command: string, args?: Record<string, unknown> | Uint8Array): Promise<T> {
   try {
     return await invoke<T>(command, args);
   } catch (error) {
@@ -99,5 +106,47 @@ export class TauriCore implements CoreApi {
 
   launched(): Promise<void> {
     return call("launched");
+  }
+
+  addCards(deck: string, cards: CardInput[]): Promise<string[]> {
+    return call("add_cards", { deck, cards });
+  }
+
+  cardForEdit(id: string): Promise<EditableCard | null> {
+    return call("card_for_edit", { id });
+  }
+
+  editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
+    return call("edit_card", { id, seen, edit });
+  }
+
+  /** The image goes as the raw body: as JSON, 20 MB would be a list of 20 million numbers. */
+  addMedia(bytes: Uint8Array): Promise<string> {
+    return call("add_media", bytes);
+  }
+
+  setDeckLanguage(deck: string, language: string): Promise<void> {
+    return call("set_deck_language", { deck, language });
+  }
+
+  studyCard(id: string, mode: StudyMode): Promise<StudyPrompt[]> {
+    return call("study_card", { id, mode });
+  }
+
+  async clangFormat(): Promise<Uint8Array | null> {
+    const bytes = new Uint8Array(await call<ArrayBuffer>("clang_format"));
+    return bytes.length === 0 ? null : bytes;
+  }
+
+  keepClangFormat(bytes: Uint8Array): Promise<void> {
+    return call("keep_clang_format", bytes);
+  }
+
+  rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome> {
+    return call("rustfmt", { code, width });
+  }
+
+  previewCard(card: CardInput): Promise<CardPreview> {
+    return call("preview_card", { card });
   }
 }

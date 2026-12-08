@@ -11,6 +11,10 @@ use crate::ids::CardId;
 /// A prompt is strong once its stability (in days) reaches this: it would
 /// still be recalled 9 times in 10 three weeks on. A card is mastered when
 /// every prompt it asks is strong (decision 40).
+///
+/// The progress triggers hold this number in their SQL, written when a
+/// library's schema is upgraded: changing it needs a new schema version
+/// that writes the triggers again, or existing libraries keep the old one.
 pub const MASTERED_DAYS: f64 = 21.0;
 
 /// Where a card stands, as a list shows it. Due wins over the others: a

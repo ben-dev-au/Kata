@@ -102,3 +102,19 @@ test("a_prompt_key_names_its_cloze", () => {
   expect(askedCloze("c65535")).toBe(65535);
   for (const key of ["front", "back", "c0", "c", "c02", "x2", "c65536", "c123456"]) expect(askedCloze(key), key).toBeNull();
 });
+
+test("a_hint_that_looks_like_the_end_of_markup_still_shows", () => {
+  // DOMPurify drops any attribute holding these, whatever the tag.
+  // It also drops one that reads as an address with an unknown scheme.
+  for (const hint of ["x --> y", "a ]> b", "--!>", "</style>", "</textarea>", "100% & 5%", "note: river", "javascript:x"]) {
+    const escaped = hint.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const card = show(`<p><span class="kata-cloze" data-cloze="1" data-first="" data-hint="${escaped}">x</span></p>`, { cloze: 1, shown: false });
+    expect(card.textContent).toBe(`[${hint}]`);
+  }
+});
+
+test("a_broken_character_in_a_hint_never_stops_the_card_showing", () => {
+  // Only a string built in script can hold half a character; the core can't.
+  const kept = sanitise('<span class="kata-cloze" data-cloze="1" data-first="" data-hint="a\uD800b">x</span><p>rest</p>');
+  expect(kept).toContain("rest");
+});

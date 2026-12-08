@@ -4,7 +4,7 @@
 // read: a prompt due by then, or reviewed before then, or never reviewed.
 // A card answered since sits in none of those, so it never comes round.
 import { CoreError, MAX_PAGE, type CardKind, type CardState, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "./api";
-import { answerKey, answerOf, type Answer } from "./fake-answers";
+import { answerKey, answerOf, shortAnswer, type Answer } from "./fake-answers";
 
 /** New cards Flip asks a day, across the library. */
 export const NEW_PER_DAY = 20;
@@ -24,6 +24,8 @@ export interface StudyCard {
   front: string;
   back: string;
   extra: string;
+  /** A multiple-choice card's own wrong options. */
+  choices: readonly string[];
   prompts: ReadonlyMap<string, Schedule>;
 }
 
@@ -36,7 +38,7 @@ export interface StudySource {
   now: number;
   state(card: StudyCard): CardState;
   /** The prompt's fields as safe HTML. */
-  html(card: StudyCard, key: string): { frontHtml: string; backHtml: string; extraHtml: string };
+  html(card: StudyCard, key: string): { frontHtml: string; backHtml: string; extraHtml: string; choicesHtml: string[] };
 }
 
 /** Due, then reviewed before the session, then never reviewed. */
@@ -128,11 +130,20 @@ function seedOf(card: string, key: string): number {
   return hash;
 }
 
-/** The right answer and three wrong ones from the deck, or `null` when there aren't three. */
+/** The right answer and three wrong ones, the card's own options first, then the deck's; `null` when there aren't three. */
 function options(item: Item, right: Answer, deckCards: readonly StudyCard[]): string[] | null {
   const seed = seedOf(item.card.id, item.key);
   const keys = new Set([answerKey(right)]);
   const wrong: string[] = [];
+  const own = item.card.kind === "multiple_choice" ? item.card.choices : [];
+  const first = own.length === 0 ? 0 : seed % own.length;
+  for (const choice of [...own.slice(first), ...own.slice(0, first)]) {
+    const answer = shortAnswer([choice]);
+    if (answer && wrong.length < WRONG_OPTIONS && !keys.has(answerKey(answer))) {
+      keys.add(answerKey(answer));
+      wrong.push(answer.text);
+    }
+  }
   const from = deckCards.length === 0 ? 0 : seed % deckCards.length;
   for (let i = 0; i < deckCards.length && wrong.length < WRONG_OPTIONS; i += 1) {
     const other = deckCards[(from + i) % deckCards.length];
@@ -257,8 +268,22 @@ function view(source: StudySource, item: Item): StudyPrompt["view"] {
     front: card.front,
     back: card.back,
     extra: card.extra,
-    choices: [],
+    choices: [...card.choices],
     ...source.html(card, key),
-    choicesHtml: [],
   };
+}
+
+/** What `mode` asks of one card now, each prompt as a session shows it; `deckCards` are its deck's live cards. */
+export function cardPrompts(source: StudySource, card: StudyCard, mode: StudyMode, deckCards: readonly StudyCard[]): StudyPrompt[] {
+  const prompts: StudyPrompt[] = [];
+  let ord = 0;
+  for (const key of card.prompts.keys()) {
+    const item: Item = { at: { part: 0, sort: 0, card: card.id, ord }, card, key };
+    ord += 1;
+    const ask = asked(item, mode, deckCards);
+    if (ask) {
+      prompts.push({ view: view(source, item), state: source.state(card), ...ask });
+    }
+  }
+  return prompts;
 }

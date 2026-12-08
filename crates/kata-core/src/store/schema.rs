@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -159,6 +159,16 @@ CREATE TABLE retracted (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// Version 6: each deck's code language, for new code blocks (a file from
+/// before has no deck with one, so every deck starts with none); and a card
+/// that synced before its deck is no longer studyable until the deck arrives
+/// (apply keeps this from now on; this sets the cards already stored).
+const V6: &str = "
+ALTER TABLE decks ADD COLUMN code_language TEXT NOT NULL DEFAULT '';
+UPDATE prompts SET studyable = 0
+  WHERE studyable = 1 AND NOT EXISTS (SELECT 1 FROM decks d WHERE d.id = prompts.deck);
+";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -252,8 +262,9 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 /// rendered table empty; its cards render on read until re-rendered. A
 /// version 2 file gains the sync counts table empty. A version 3 file
 /// gains each card's progress, worked out from its prompts. A version 4
-/// file gains the empty table of retractions. Take
-/// the write lock first and read the version again: another program opening
+/// file gains the empty table of retractions. A version 5 file gains each
+/// deck's code language, empty, and stops offering cards still waiting for
+/// their deck. Take the write lock first and read the version again: another program opening
 /// the file at the same moment may have upgraded it, perhaps further than
 /// this build knows.
 fn upgrade(conn: &mut Connection) -> Result<()> {
@@ -284,6 +295,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 5 {
         tx.execute_batch(V5)?;
+    }
+    if found < 6 {
+        tx.execute_batch(V6)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

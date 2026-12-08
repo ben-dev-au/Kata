@@ -3,6 +3,7 @@
 // only: the app always asks the core. Both run the cases in
 // `typed-cases.json`, so they agree on those. Plain text here covers what
 // the fake's cards hold (plain lines, or one code span), not all Markdown.
+import { scanClozes } from "../editor/cloze";
 import type { Accents, CardKind } from "./api";
 import { fold } from "./fake-fold";
 
@@ -15,28 +16,19 @@ export interface Answer {
   code: boolean;
 }
 
-const CLOZE = /\{\{c([1-9]\d*)::(.*?)\}\}/gs;
 const CODE = /^`([^`]+)`$/;
-
-/** The cloze numbers a front asks, in order, once each. */
-export function clozeNumbers(front: string): number[] {
-  const numbers = [...front.matchAll(CLOZE)].map((m) => Number(m[1]));
-  return [...new Set(numbers)].sort((a, b) => a - b);
-}
 
 /**
  * Each place cloze `n` hides, its hint (after the last `::`) left out. In
  * code or maths the card shows every `::` as written, so it is all answer;
  * here a cloze opening straight after a backtick or `$` is taken as one.
  */
-function clozeAnswers(front: string, n: number): string[] {
-  return [...front.matchAll(CLOZE)]
-    .filter((m) => Number(m[1]) === n)
-    .map((m) => {
-      const content = m[2] ?? "";
-      const literal = ["`", "$"].includes(front[m.index - 1] ?? "");
-      const hint = content.lastIndexOf("::");
-      return literal || hint < 0 ? content : content.slice(0, hint);
+function answersOf(front: string, n: number): string[] {
+  return scanClozes(front)
+    .filter((c) => c.number === n)
+    .map((c) => {
+      const literal = ["`", "$"].includes(front[c.from - 1] ?? "");
+      return front.slice(c.contentFrom, literal ? c.closeFrom : (c.hintFrom ?? c.closeFrom));
     });
 }
 
@@ -55,7 +47,7 @@ function plain(field: string): Answer {
 }
 
 /** The answer `fields` make (a cloze's places joined with " … "), if short enough to ask. */
-function shortAnswer(fields: string[]): Answer | null {
+export function shortAnswer(fields: string[]): Answer | null {
   const parts = fields.map(plain);
   if (parts.length === 0 || parts.some((p) => p.text === "")) {
     return null;
@@ -78,7 +70,7 @@ export function answerOf(kind: CardKind, key: string, front: string, back: strin
   }
   const cloze = /^c([1-9]\d*)$/.exec(key);
   if (cloze && kind === "cloze") {
-    return shortAnswer(clozeAnswers(front, Number(cloze[1])));
+    return shortAnswer(answersOf(front, Number(cloze[1])));
   }
   return null;
 }

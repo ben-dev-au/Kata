@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Reading a card to edit it, and saving an edit only if nothing changed the
+//! card since it was read: another window, or another device through sync,
+//! may have changed it meanwhile, and an edit must never overwrite that
+//! unseen.
+
+use std::num::NonZeroU16;
+
+use rusqlite::{OptionalExtension, params};
+use uuid::Uuid;
+
+use super::Library;
+use super::codec::{HLC_KEY_LEN, hlc_from_key, hlc_key, kind_from_text, list_from_json};
+use super::render::{self, CardText};
+use super::search::{from_hex, to_hex};
+use crate::clock::Hlc;
+use crate::event::CardField;
+use crate::ids::{CardId, DeckId};
+use crate::model::CardKind;
+use crate::{CoreError, Result};
+
+/// The fields an editor shows and writes. A change to any of them since a
+/// read means an edit from that read would overwrite something unseen;
+/// suspending, tags and reviews don't count.
+const EDITED: &str = "('deck', 'kind', 'front', 'back', 'extra', 'choices')";
+/// The same fields, in the order a stamp holds their clocks.
+const EDITED_ORDER: [&str; 6] = ["deck", "kind", "front", "back", "extra", "choices"];
+
+/// What an edit started from: the clock of each field the editor writes.
+/// Any of them differing later means the card changed unseen, even by a
+/// change older than the read (sync can bring one late, and it may win its
+/// field), which the newest clock alone would miss.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct EditStamp(Vec<Option<Hlc>>);
+
+/// A card as the editor shows it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct EditableCard {
+    pub id: CardId,
+    pub deck: DeckId,
+    pub kind: CardKind,
+    pub front: String,
+    pub back: String,
+    pub extra: String,
+    pub choices: Vec<String>,
+    /// Each edited field's clock at this read: save from here.
+    pub seen: EditStamp,
+}
+
+/// What saving an edit did.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum EditOutcome {
+    /// Saved (or there was nothing to change). The next save starts from
+    /// `seen`.
+    Saved { seen: EditStamp },
+    /// The card changed since it was read; nothing was written. This is
+    /// the card now, to show beside the edit.
+    ChangedElsewhere(EditableCard),
+    /// The card was deleted since it was read; nothing was written.
+    Gone,
+}
+
+/// A card's fields as HTML, rendered as they would be stored.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CardPreview {
+    pub front: String,
+    pub back: String,
+    pub extra: String,
+    pub choices: Vec<String>,
+    /// Cloze numbers on the front that sit where they can't be hidden.
+    pub unhideable_clozes: Vec<NonZeroU16>,
+}
+
+impl Library {
+    /// Render a card that need not be stored, such as one being written,
+    /// exactly as a stored one renders. Nothing is written.
+    #[must_use]
+    pub fn preview_card(
+        &self,
+        kind: CardKind,
+        front: &str,
+        back: &str,
+        extra: &str,
+        choices: &[String],
+    ) -> CardPreview {
+        let (html, _) = render::render(&self.renderer, &CardText { kind, front, back, extra, choices });
+        CardPreview {
+            front: html.front,
+            back: html.back,
+            extra: html.extra,
+            choices: html.choices,
+            unhideable_clozes: html.unhideable,
+        }
+    }
+}
+
+impl EditStamp {
+    /// The stamp as text the webview can hold and send back unchanged:
+    /// lower-case hex, a presence byte and a clock for each field.
+    #[must_use]
+    pub fn token(&self) -> String {
+        let mut bytes = Vec::with_capacity(self.0.len() * (1 + HLC_KEY_LEN));
+        for clock in &self.0 {
+            match clock {
+                Some(hlc) => {
+                    bytes.push(1);
+                    bytes.extend_from_slice(&hlc_key(hlc));
+                }
+                None => bytes.extend_from_slice(&[0; 1 + HLC_KEY_LEN]),
+            }
+        }
+        to_hex(bytes)
+    }
+
+    /// A stamp from `token`.
+    ///
+    /// # Errors
+    /// `InvalidInput` for text `token` never gave.
+    pub fn from_token(token: &str) -> Result<Self> {
+        let bad = || CoreError::InvalidInput("not an edit stamp".into());
+        let bytes = from_hex(token).ok_or_else(bad)?;
+        if bytes.len() != EDITED_ORDER.len() * (1 + HLC_KEY_LEN) {
+            return Err(bad());
+        }
+        let clocks = bytes
+            .chunks(1 + HLC_KEY_LEN)
+            .map(|chunk| match chunk.split_first() {
+                Some((1, key)) => hlc_from_key(key).map(Some).map_err(|_| bad()),
+                Some((0, key)) if key.iter().all(|b| *b == 0) => Ok(None),
+                _ => Err(bad()),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self(clocks))
+    }
+}
+
+impl Library {
+    /// A live, complete card as the editor shows it, or `None`.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn card_for_edit(&self, id: CardId) -> Result<Option<EditableCard>> {
+        // The fields and their clocks from one moment of the file, so a
+        // change committed between the two reads can't pair old text with
+        // a new stamp.
+        let snapshot = self.read_snapshot()?;
+        let card = self.editable(id);
+        drop(snapshot);
+        card
+    }
+
+    /// The card as `card_for_edit` gives it, read through whatever
+    /// transaction the caller holds.
+    fn editable(&self, id: CardId) -> Result<Option<EditableCard>> {
+        let row = self
+            .conn
+            .prepare_cached(
+                "SELECT deck, kind, front, back, extra, choices
+                 FROM cards c WHERE id = ?1 AND live = 1 AND deck IS NOT NULL AND kind IS NOT NULL",
+            )?
+            .query_row(params![id.as_uuid()], |r| {
+                Ok((
+                    r.get::<_, Uuid>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .optional()?;
+        let Some((deck, kind, front, back, extra, choices)) = row else {
+            return Ok(None);
+        };
+        let seen = self.edit_stamp(id)?;
+        Ok(Some(EditableCard {
+            id,
+            deck: DeckId::from_uuid(deck),
+            kind: kind_from_text(&kind)?,
+            front,
+            back,
+            extra,
+            choices: list_from_json(&choices)?,
+            seen,
+        }))
+    }
+
+    /// Each edited field's clock now.
+    fn edit_stamp(&self, id: CardId) -> Result<EditStamp> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT field, hlc FROM field_clocks WHERE entity = ?1 AND field IN {EDITED}"
+        ))?;
+        let rows =
+            stmt.query_map(params![id.as_uuid()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        let mut clocks = vec![None; EDITED_ORDER.len()];
+        for row in rows {
+            let (field, key) = row?;
+            if let Some(at) = EDITED_ORDER.iter().position(|f| *f == field) {
+                clocks[at] = Some(hlc_from_key(&key)?);
+            }
+        }
+        Ok(EditStamp(clocks))
+    }
+
+    /// Save `fields` to card `id` if none of its edited fields changed
+    /// since the read that gave `seen`.
+    /// `edit_card` stays for importers, which have no read to start from.
+    ///
+    /// # Errors
+    /// `FieldTooLarge` past 256 KB, `NotFound` for a deck it is moved to
+    /// that isn't live; database errors.
+    pub fn edit_card_if(
+        &mut self,
+        id: CardId,
+        seen: &EditStamp,
+        fields: Vec<CardField>,
+    ) -> Result<EditOutcome> {
+        // The check, the write and the new stamp in one write transaction:
+        // a change another program commits can't land between them.
+        self.in_write(|lib| {
+            let Some(now) = lib.editable(id)? else {
+                return Ok(EditOutcome::Gone);
+            };
+            if now.seen != *seen {
+                return Ok(EditOutcome::ChangedElsewhere(now));
+            }
+            lib.edit_card(id, fields)?;
+            let seen = lib.edit_stamp(id)?;
+            Ok(EditOutcome::Saved { seen })
+        })
+    }
+}
