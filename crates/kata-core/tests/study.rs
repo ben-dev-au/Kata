@@ -357,3 +357,27 @@ fn a_card_whose_deck_has_not_arrived_is_not_offered() {
     local.apply_remote(&from_a).unwrap();
     assert!(local.next_prompt(Scope::All).unwrap().is_some());
 }
+
+/// A deck row first made by its delete still lets a card that was waiting
+/// for it be offered: a card added on another device as the deck was
+/// deleted brings the deck back, as `DECK_IS_LIVE` says.
+#[test]
+fn a_waiting_card_is_offered_once_its_deck_arrives_by_a_delete() {
+    let none = kata_core::version_vector::VersionVector::default();
+    let (mut a, _) = library();
+    let deck = a.create_deck("D", None).unwrap();
+    let (mut b, _) = library();
+    b.apply_remote(&a.events_since(&none).unwrap()).unwrap();
+    b.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let made = a.events_since(&none).unwrap();
+    a.delete(EntityRef::Deck(deck)).unwrap();
+    let deleted: Vec<_> = a.events_since(&none).unwrap().into_iter().filter(|e| !made.contains(e)).collect();
+    let from_b: Vec<_> =
+        b.events_since(&none).unwrap().into_iter().filter(|e| e.id.device == b.device()).collect();
+    let (mut local, _) = library();
+    local.apply_remote(&from_b).unwrap();
+    assert_eq!(local.next_prompt(Scope::All).unwrap(), None);
+    // Only the delete has come: the row it makes is enough.
+    local.apply_remote(&deleted).unwrap();
+    assert!(local.next_prompt(Scope::All).unwrap().is_some());
+}
