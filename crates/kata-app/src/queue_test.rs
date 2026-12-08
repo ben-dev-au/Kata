@@ -62,6 +62,7 @@ pub fn start(shared: &Arc<Shared>) {
             back: None,
             extra: None,
             choices: None,
+            nice: None,
         };
         if let Err(e) = shared.edit_card_later(&card, &seen, typed(0)) {
             eprintln!("kata: the queue test couldn't queue its edit: {e:?}");

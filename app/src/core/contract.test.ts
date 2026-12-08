@@ -16,6 +16,7 @@ import {
   type CardState,
   type CoreApi,
   type CoreErrorDetail,
+  type DayInfo,
   type Grade,
   type PromptRef,
   type Scope,
@@ -100,6 +101,18 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.addMedia(args as Uint8Array);
         case "set_deck_language":
           return await fake.setDeckLanguage(text("deck"), text("language"));
+        case "today":
+          return await fake.today(a["day"] as DayInfo);
+        case "workload":
+          return await fake.workload();
+        case "set_setting":
+          return await fake.setSetting(text("name"), text("value"));
+        case "set_deck_course": {
+          const change: { assessments?: string[]; nice?: boolean } = {};
+          if (a["assessments"] !== null) change.assessments = a["assessments"] as string[];
+          if (a["nice"] !== null) change.nice = a["nice"] as boolean;
+          return await fake.setDeckCourse(text("deck"), change);
+        }
         case "study_card":
           return await fake.studyCard(text("id"), a["mode"] as StudyMode);
         case "preview_card":
@@ -483,6 +496,9 @@ test("each argument reaches its command by name", async () => {
   const prompt: PromptRef = { card: "i", key: "front" };
   await core.study(query, "c", 9);
   await core.today(query.day);
+  await core.workload();
+  await core.setSetting("daily_minutes", "20");
+  await core.setDeckCourse("d", { nice: true });
   await core.review(prompt, "good", "typed", 1_200);
   await core.retract("r");
   await core.settleWrites();
@@ -514,6 +530,9 @@ test("each argument reaches its command by name", async () => {
     ["move_deck", { id: "i", collection: null }],
     ["study", { query, after: "c", limit: 9 }],
     ["today", { day: query.day }],
+    ["workload", {}],
+    ["set_setting", { name: "daily_minutes", value: "20" }],
+    ["set_deck_course", { deck: "d", assessments: null, nice: true }],
     ["review", { prompt, grade: "good", mode: "typed", durationMs: 1_200 }],
     ["retract", { ticket: "r" }],
     ["settle_writes", {}],
@@ -588,6 +607,62 @@ async function session(core: CoreApi, query: StudyQuery, limit: number): Promise
 const promptId = (p: StudyPrompt) => `${p.view.prompt.card}/${p.view.prompt.key}`;
 
 describe.each(studyCores)("%s study", (_, over) => {
+  test("the workload reads each setting and sets one", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    expect(await core.workload()).toEqual({ dailyMinutes: null, easyDays: [], holidays: [], newPerDay: 20, earlyDays: 2, currentShare: 50, currentDays: 14, nearDays: 5 });
+    await core.setSetting("daily_minutes", "20");
+    await core.setSetting("easy_days", "[7,6,6]");
+    await core.setSetting("holidays", JSON.stringify([{ from: "2027-01-04", to: "2027-01-08" }]));
+    const set = await core.workload();
+    expect([set.dailyMinutes, set.easyDays, set.holidays]).toEqual([20, [6, 7], [{ from: "2027-01-04", to: "2027-01-08" }]]);
+    const bad = [
+      ["daily_minutes", "-5"],
+      ["daily_minutes", "7"],
+      ["daily_minutes", "x"],
+      ["easy_days", "[8]"],
+      ["holidays", '[{"from":"2027-01-09","to":"2027-01-08"}]'],
+      ["new_per_day", "1001"],
+      ["no_such", "1"],
+    ] as const;
+    for (const [name, value] of bad) {
+      expect((await failure(core.setSetting(name, value))).kind, `${name} = ${value}`).toBe("badInput");
+    }
+    expect((await core.workload()).dailyMinutes).toBe(20);
+  });
+
+  test("a deck's assessments and nice mark are set", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const [deck] = await core.decks(today());
+    if (!deck) throw new Error("no deck");
+    await core.setDeckCourse(deck.id, { assessments: ["2027-03-01", "2027-02-01"], nice: true });
+    const row = (await core.decks(today())).find((d) => d.id === deck.id);
+    expect([row?.assessments, row?.nice]).toEqual([["2027-02-01", "2027-03-01"], true]);
+    await core.setDeckCourse(deck.id, { nice: false });
+    const kept = (await core.decks(today())).find((d) => d.id === deck.id);
+    expect([kept?.assessments.length, kept?.nice]).toEqual([2, false]);
+    expect((await failure(core.setDeckCourse(deck.id, { assessments: ["2027-02-30"] }))).kind).toBe("badInput");
+    expect((await failure(core.setDeckCourse("x", {}))).kind).toBe("badId");
+  });
+
+  test("a card's nice mark is an edit", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const [deck] = await core.decks(today());
+    const [id] = await core.addCards(deck?.id ?? "", [{ kind: "basic", front: "f", back: "b", extra: "", choices: [] }]);
+    const card = await core.cardForEdit(id ?? "");
+    await core.editCard(id ?? "", card?.seen ?? "", { nice: true });
+    expect((await core.cardForEdit(id ?? ""))?.nice).toBe(true);
+  });
+
+  test("all due asks everything due, with a daily time set", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    await core.setSetting("daily_minutes", "5");
+    const share = await session(core, flip(), 50);
+    const all = await session(core, { ...flip(), ask: "allDue" }, 50);
+    const [deck] = await core.decks(today());
+    expect(all.total).toBe((deck?.due ?? 0) + (deck?.new ?? 0));
+    expect(share.total).toBeLessThan(all.total ?? 0);
+  });
+
   test("study pages ask due then new", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
     const [deck] = await core.decks(today());

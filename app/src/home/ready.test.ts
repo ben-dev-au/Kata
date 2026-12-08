@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { DeckSummary } from "../core/api";
-import { allSuspended, deckLine, readyAll, readyIn, reviewDueLine } from "./ready";
+import type { Today } from "../core/api";
+import { allSuspended, catchingUpLine, deckLine, holidayLine, niceLine, readyAll, readyIn, reviewDueLine, todayMinutes, todayReady } from "./ready";
 
 const deck = (dueCards: number, newCards: number, newLeft: number, more: Partial<DeckSummary> = {}): DeckSummary => ({
   id: "d",
@@ -61,4 +62,54 @@ test("a deck is all suspended only when it has cards and none counts", () => {
   expect(allSuspended(deck(0, 0, 20))).toBe(false);
   expect(allSuspended(deck(0, 0, 20, { total: 3, mastered: 1 }))).toBe(false);
   expect(allSuspended(deck(1, 0, 20, { total: 3 }))).toBe(false);
+});
+
+const DAY = 20_445; // Tuesday 23 December 2025
+
+const day = (more: Partial<Today> = {}): Today => ({
+  budgetMs: 900_000,
+  usedMs: 0,
+  offered: [],
+  byDeck: [],
+  minutesLeft: 15,
+  catchingUpDays: null,
+  niceWaiting: 0,
+  holidayUntil: null,
+  early: [],
+  ...more,
+});
+
+test("a holiday says the day it ends, by name within the week", () => {
+  expect(holidayLine(DAY, DAY)).toBe("On holiday today");
+  expect(holidayLine(DAY + 3, DAY)).toBe("On holiday until Friday");
+  expect(holidayLine(DAY + 6, DAY)).toBe("On holiday until Monday");
+  expect(holidayLine(DAY + 7, DAY)).toBe("On holiday until 30 December");
+});
+
+test("catching up says the days and the daily time", () => {
+  expect(catchingUpLine(day({ catchingUpDays: 4 }))).toBe("Catching up: about 4 days at 15 minutes");
+  expect(catchingUpLine(day({ catchingUpDays: 1, budgetMs: 300_000 }))).toBe("Catching up: about 1 day at 5 minutes");
+  expect(catchingUpLine(day())).toBeNull();
+});
+
+test("nice-to-learn cards waiting are counted plainly", () => {
+  expect(niceLine(12)).toBe("12 nice-to-learn cards are waiting");
+  expect(niceLine(1)).toBe("1 nice-to-learn card is waiting");
+  expect(niceLine(0)).toBeNull();
+});
+
+test("today's cards are counted once each, from each deck", () => {
+  const offered = [
+    { card: "a", key: "front" },
+    { card: "a", key: "back" },
+    { card: "b", key: "front" },
+  ];
+  expect(todayReady(day({ offered, byDeck: [["d1", 2], ["d2", 1]] }))).toEqual({ cards: 2, prompts: 3, from: 2 });
+});
+
+test("today's time is the offer's, never more than is left", () => {
+  const offered = Array.from({ length: 90 }, (_, i) => ({ card: String(i), key: "front" }));
+  expect(todayMinutes(day({ offered }))).toBe(15);
+  expect(todayMinutes(day({ offered: offered.slice(0, 12) }))).toBe(4);
+  expect(todayMinutes(day({ offered: offered.slice(0, 1) }))).toBe(1);
 });

@@ -15,9 +15,11 @@ export interface Draft {
   extra: string;
   /** Wrong options, one per line. */
   choices: string;
+  /** Nice to learn by its own mark: can wait when the day is full. */
+  nice: boolean;
 }
 
-export const EMPTY: Readonly<Draft> = { kind: "basic", front: "", back: "", extra: "", choices: "" };
+export const EMPTY: Readonly<Draft> = { kind: "basic", front: "", back: "", extra: "", choices: "", nice: false };
 
 export interface KindLabels {
   kind: CardKind;
@@ -63,7 +65,7 @@ export function inputOf(draft: Draft): CardInput {
 }
 
 export function draftOf(card: EditableCard): Draft {
-  return { kind: card.kind, front: card.front, back: card.back, extra: card.extra, choices: card.choices.join("\n") };
+  return { kind: card.kind, front: card.front, back: card.back, extra: card.extra, choices: card.choices.join("\n"), nice: card.nice };
 }
 
 /** What changed from `before` to `now`, as an edit: a field left out is left as it is. */
@@ -81,6 +83,9 @@ export function changesFrom(before: Draft, now: Draft): CardEdit {
   }
   if (is.choices.join("\n") !== was.choices.join("\n")) {
     edit.choices = is.choices;
+  }
+  if (now.nice !== before.nice) {
+    edit.nice = now.nice;
   }
   return edit;
 }

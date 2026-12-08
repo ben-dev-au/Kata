@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- A deck's settings: its name, its collection (decision 43), and the
-     language its new code blocks start in. -->
+<!-- A deck's settings: its name, its collection (decision 43), the
+     language its new code blocks start in, and its course: assessment dates
+     and whether its cards are nice to learn (decisions 82 and 83). -->
 <script module lang="ts">
   /**
    * The moves asked for, from every settings page, saved one after another
@@ -17,6 +18,7 @@
   import NameDialog from "../names/NameDialog.svelte";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
+  import { longDate } from "../settings/time";
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
@@ -54,6 +56,42 @@
   }
 
   const DECK_GONE = "This deck has been deleted, perhaps on another device.";
+
+  /** The course as chosen and not yet read back, so a save landing meanwhile doesn't flick it back. */
+  let chosenDates = $state.raw<string[] | null>(null);
+  let chosenNice = $state<boolean | null>(null);
+  const dates = $derived(chosenDates ?? deck?.assessments ?? []);
+  const nice = $derived(chosenNice ?? deck?.nice ?? false);
+  let newDate = $state("");
+  let courseProblem = $state("");
+  /** Course saves, one after another, so the last one chosen lands last. */
+  let courseSaves = Promise.resolve();
+
+  function saveCourse(change: { assessments?: string[]; nice?: boolean }) {
+    courseProblem = "";
+    if (change.assessments) chosenDates = change.assessments;
+    if (change.nice !== undefined) chosenNice = change.nice;
+    courseSaves = courseSaves.then(async () => {
+      try {
+        await library.core.setDeckCourse(id, change);
+      } catch (error) {
+        courseProblem = isGone(error) ? DECK_GONE : "Kata couldn't save that. Try again.";
+      }
+      await library.settle();
+      // Shown from the library once every save chosen has been read back.
+      if (change.assessments === chosenDates) chosenDates = null;
+      if (change.nice === chosenNice) chosenNice = null;
+    });
+  }
+
+  function addDate() {
+    if (newDate === "") {
+      courseProblem = "Choose a date first.";
+      return;
+    }
+    saveCourse({ assessments: [...new Set([...dates, newDate])].sort() });
+    newDate = "";
+  }
 
   /**
    * What a move that found something deleted says, after reading again. A
@@ -191,6 +229,37 @@
       >{/key}
     {#if languageProblem}<p class="problem" role="alert">{languageProblem}</p>{/if}
   </section>
+  <section data-course aria-labelledby="course-{id}">
+    <h2 class="head" id="course-{id}">Course</h2>
+    <div class="panel course">
+      <p class="label" id="dates-{id}">Assessment dates</p>
+      {#if dates.length > 0}
+        <ul class="dates" aria-labelledby="dates-{id}">
+          {#each dates as date (date)}
+            <li data-assessment>
+              <span>{longDate(date)}</span>
+              <button class="btn small" aria-label="Remove {longDate(date)}" onclick={() => saveCourse({ assessments: dates.filter((d) => d !== date) })}>Remove</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <form
+        class="add-date"
+        onsubmit={(e) => {
+          e.preventDefault();
+          addDate();
+        }}
+      >
+        <label>Assessment date <input type="date" bind:value={newDate} /></label>
+        <button class="btn small" type="submit">Add date</button>
+      </form>
+      <div class="nice">
+        <button class="btn toggle" aria-pressed={nice} onclick={() => saveCourse({ nice: !nice })}>Nice to learn</button>
+        <p class="note">Cards in this deck can wait when your day is full.</p>
+      </div>
+    </div>
+    {#if courseProblem}<p class="problem" role="alert">{courseProblem}</p>{/if}
+  </section>
   {#if renaming}
     <NameDialog
       title="Rename deck"
@@ -290,6 +359,82 @@
     height: 1.125rem;
     margin: 0;
     accent-color: var(--action);
+  }
+
+  .course {
+    gap: 0.5rem;
+    padding: 0.75rem 0.875rem;
+  }
+
+  .label {
+    margin: 0;
+    font-weight: 600;
+  }
+
+  .dates {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .dates li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .add-date {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .add-date label {
+    display: grid;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .add-date input {
+    min-height: 2.25rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+  }
+
+  .small {
+    min-height: 2.25rem;
+    padding: 0 0.875rem;
+    font-size: 0.875rem;
+  }
+
+  .nice {
+    display: grid;
+    justify-items: start;
+    gap: 0.25rem;
+    padding-top: 0.5rem;
+    box-shadow: inset 0 1px 0 var(--rule);
+  }
+
+  .toggle[aria-pressed="true"] {
+    background: var(--action);
+    box-shadow: none;
+    color: var(--action-ink);
+  }
+
+  .note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.8125rem;
   }
 
   .problem {

@@ -66,6 +66,16 @@ test("flush_saves_at_once_and_nothing_unchanged_is_sent", async () => {
   expect(edit).toHaveBeenCalledTimes(1);
 });
 
+test("the_nice_mark_is_saved_and_a_later_edit_keeps_it_set", async () => {
+  const { core, card, saver } = await opened();
+  const edit = vi.spyOn(core, "editCardLater");
+  saver.change(typed(card, { nice: true }), card.deck);
+  saver.change(typed(card, { nice: true, back: "Paris, France" }), card.deck);
+  await saver.flush();
+  expect(edit.mock.calls.at(-1)?.[2]).toEqual({ back: "Paris, France", nice: true });
+  expect((await core.cardForEdit(card.id))?.nice).toBe(true);
+});
+
 test("a_move_to_another_deck_is_saved", async () => {
   const { core, card, saver } = await opened();
   const other = await core.createDeck("Rivers", null);

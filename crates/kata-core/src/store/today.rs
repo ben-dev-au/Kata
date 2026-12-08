@@ -142,6 +142,8 @@ pub(super) struct Candidate {
 pub(super) struct Offer {
     pub today: Today,
     pub places: Vec<Candidate>,
+    /// `today.early`, each with its place in that list.
+    pub early: Vec<Candidate>,
 }
 
 impl Library {
@@ -181,7 +183,8 @@ pub(super) fn offer(
         None => no_limit(conn, day, &workload, due_by)?,
         Some(budget) => limited(conn, scheduler, day, order, due_by, &workload, budget)?,
     };
-    offer.today.early = early(conn, day, date, &workload, &offer.places)?;
+    offer.early = early(conn, day, date, &workload, &offer.places)?;
+    offer.today.early = offer.early.iter().map(|c| c.prompt).collect();
     Ok(offer)
 }
 
@@ -257,7 +260,7 @@ fn limited(
         holiday_until: None,
         early: Vec::new(),
     };
-    Ok(Offer { today, places })
+    Ok(Offer { today, places, early: Vec::new() })
 }
 
 /// How many of current and older (`behind`) to take, in order: current up
@@ -371,7 +374,7 @@ fn on_holiday(conn: &Connection, day: &DayInfo, workload: &Workload, end: LocalD
         holiday_until: Some(local_day(end)),
         early: Vec::new(),
     };
-    Ok(Offer { today, places: Vec::new() })
+    Ok(Offer { today, places: Vec::new(), early: Vec::new() })
 }
 
 /// The most prompts listed to study early: more than any days before a
@@ -386,7 +389,7 @@ fn early(
     date: LocalDate,
     workload: &Workload,
     offered: &[Candidate],
-) -> Result<Vec<PromptRef>> {
+) -> Result<Vec<Candidate>> {
     let Some((from, to)) = holiday_runs(workload).into_iter().find(|&(from, _)| from > date) else {
         return Ok(Vec::new());
     };
@@ -408,9 +411,9 @@ fn early(
     let rows = stmt.query_map(params![start, end, MOST_EARLY], |r| candidate(r, 0, false, None))?;
     let mut early = Vec::new();
     for row in rows {
-        let prompt = row??.prompt;
-        if !given.contains(&prompt) {
-            early.push(prompt);
+        let candidate = row??;
+        if !given.contains(&candidate.prompt) {
+            early.push(candidate);
         }
     }
     Ok(early)
@@ -460,7 +463,7 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
         holiday_until: None,
         early: Vec::new(),
     };
-    Ok(Offer { today, places })
+    Ok(Offer { today, places, early: Vec::new() })
 }
 
 /// A candidate from a row of card, key, ord, due, deck (and memory and

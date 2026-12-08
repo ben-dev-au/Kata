@@ -8,7 +8,7 @@ use common::{HOUR_MS, T0, UNDO_V6, UNDO_V7, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
 use kata_core::model::{CardKind, NewCard};
-use kata_core::store::{EditOutcome, EditStamp, Library};
+use kata_core::store::{Ask, EditOutcome, EditStamp, Library};
 use kata_core::version_vector::VersionVector;
 
 fn add(lib: &mut Library) -> kata_core::ids::CardId {
@@ -242,7 +242,13 @@ fn one_card_reads_as_a_session_shows_it() {
     for mode in
         [StudyMode::Flip, StudyMode::Cram, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match]
     {
-        let query = StudyQuery { scope: Scope::Deck(deck), mode, day: common::day_from(T0), cards: None };
+        let query = StudyQuery {
+            scope: Scope::Deck(deck),
+            mode,
+            day: common::day_from(T0),
+            cards: None,
+            ask: Ask::Today,
+        };
         let page = lib.study(&query, None, 100).unwrap();
         for &card in &cards {
             let session: Vec<_> =

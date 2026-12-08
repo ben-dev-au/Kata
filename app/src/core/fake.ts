@@ -38,6 +38,7 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type Workload,
 } from "./api";
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
@@ -45,7 +46,8 @@ import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } fr
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
-import { holidayEnd, offer, todayPage, workloadOf, type TodaySource, type Workload } from "./fake-today";
+import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
+import { normalisedSetting, workloadOf } from "./fake-workload";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -730,7 +732,8 @@ export class FakeCore implements CoreApi {
       }
       checkDayInfo(query.day);
       const workload = this.#workload();
-      if (query.mode === "flip" && (workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null)) {
+      const ask = query.mode === "flip" ? (query.ask ?? "today") : null;
+      if (ask === "early" || (ask === "today" && (workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null))) {
         return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
       }
       return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);
@@ -1064,21 +1067,37 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests, until a screen sets them: a deck's assessment dates (kept sorted and once; a bad one is refused) or its nice-to-learn mark. */
-  setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): void {
-    const deck = this.#liveDeck(deckId, false);
-    const dates = change.assessments === undefined ? deck.assessments : sortedDates(change.assessments);
-    deck.assessments = dates;
-    if (change.nice !== undefined) deck.nice = change.nice;
+  setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): Promise<void> {
+    return this.#write(() =>
+      this.#answer(() => {
+        parsedId(deckId);
+        const dates = change.assessments === undefined ? undefined : sortedDates(change.assessments);
+        const deck = this.#liveDeck(deckId, true);
+        if (dates !== undefined) deck.assessments = dates;
+        if (change.nice !== undefined) deck.nice = change.nice;
+      }),
+    );
   }
 
-  /** For tests, until a screen sets them: a setting that syncs, by name, its value JSON text. */
-  setSetting(name: string, value: string): void {
-    try {
-      JSON.parse(value);
-    } catch {
-      throw badInput(`${value} is not JSON`);
+  workload(): Promise<Workload> {
+    return this.#afterWrites(() => this.#answer(() => this.#workload()));
+  }
+
+  setSetting(name: string, value: string): Promise<void> {
+    return this.#write(() =>
+      this.#answer(() => {
+        this.#settings.set(name, normalisedSetting(name, value));
+      }),
+    );
+  }
+
+  /** `act` after the write delay tests set, if any. */
+  #write(act: () => Promise<void>): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(act);
     }
-    this.#settings.set(name, value);
+    return act();
   }
 
   /** For tests: an answer from another device, given at `at`, that took `durationMs`. */
@@ -1188,6 +1207,7 @@ export class FakeCore implements CoreApi {
       back: edit.back ?? card.back,
       extra: edit.extra ?? card.extra,
       choices: edit.choices ?? card.choices,
+      nice: edit.nice ?? Boolean(card.nice),
     };
     const same =
       next.deck === card.deck &&
@@ -1196,7 +1216,8 @@ export class FakeCore implements CoreApi {
       next.back === card.back &&
       next.extra === card.extra &&
       next.choices.length === card.choices.length &&
-      next.choices.every((c, i) => c === card.choices[i]);
+      next.choices.every((c, i) => c === card.choices[i]) &&
+      next.nice === Boolean(card.nice);
     if (same) {
       return;
     }

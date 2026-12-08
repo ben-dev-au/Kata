@@ -30,6 +30,7 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type Workload,
 } from "./api";
 
 const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "gone", "tooLarge", "notAnImage", "failed"]);
@@ -94,6 +95,18 @@ export class TauriCore implements CoreApi {
 
   today(day: DayInfo): Promise<Today> {
     return call("today", { day });
+  }
+
+  workload(): Promise<Workload> {
+    return call("workload", {});
+  }
+
+  setSetting(name: string, value: string): Promise<void> {
+    return call("set_setting", { name, value });
+  }
+
+  setDeckCourse(deck: string, change: { assessments?: string[]; nice?: boolean }): Promise<void> {
+    return call("set_deck_course", { deck, assessments: change.assessments ?? null, nice: change.nice ?? null });
   }
 
 

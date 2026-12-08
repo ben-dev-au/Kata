@@ -15,7 +15,7 @@ use kata_core::ids::{CardId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
 use kata_core::settings::Setting;
-use kata_core::store::{DayInfo, Library, Scope, StudyQuery};
+use kata_core::store::{Ask, DayInfo, Library, Scope, StudyQuery};
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 20;
@@ -181,7 +181,7 @@ fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
         next_day_start_ms: day_start + DAY_MS,
         local_day: i32::try_from(day_start / DAY_MS).unwrap(),
     };
-    let flip = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None };
+    let flip = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None, ask: Ask::Today };
     let first = lib.study(&flip, None, 50).unwrap();
     println!("{:<34} {} prompts in the session", "", first.total.unwrap());
     gate.check(
@@ -199,14 +199,16 @@ fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
         3.0,
     );
     for mode in [StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match] {
-        let practice = StudyQuery { scope: Scope::Deck(decks[7]), mode, day, cards: Some(20) };
+        let practice =
+            StudyQuery { scope: Scope::Deck(decks[7]), mode, day, cards: Some(20), ask: Ask::Today };
         gate.check(
             &format!("study({mode:?}) practice page"),
             median(|| assert_eq!(lib.study(&practice, None, 20).unwrap().prompts.len(), 20)),
             30.0,
         );
     }
-    let every = StudyQuery { scope: Scope::All, mode: StudyMode::MultipleChoice, day, cards: None };
+    let every =
+        StudyQuery { scope: Scope::All, mode: StudyMode::MultipleChoice, day, cards: None, ask: Ask::Today };
     let start = Instant::now();
     let total = lib.study(&every, None, 20).unwrap().total.unwrap();
     println!(

@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Your time's choices, and its dates in words.
+import type { Holiday } from "../core/api";
+
+export { DAILY_MINUTES } from "../core/api";
+
+/** The weekdays as the core numbers them (1 Monday to 7 Sunday): short and full names. */
+export const WEEKDAYS: readonly (readonly [number, string, string])[] = [
+  [1, "Mon", "Monday"],
+  [2, "Tue", "Tuesday"],
+  [3, "Wed", "Wednesday"],
+  [4, "Thu", "Thursday"],
+  [5, "Fri", "Friday"],
+  [6, "Sat", "Saturday"],
+  [7, "Sun", "Sunday"],
+];
+
+const DAY_MONTH = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "long", timeZone: "UTC" });
+const FULL = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+function dateOf(text: string): Date {
+  return new Date(`${text}T00:00:00Z`);
+}
+
+/** `YYYY-MM-DD` as "1 February 2027". */
+export function longDate(text: string): string {
+  return FULL.format(dateOf(text));
+}
+
+/** A holiday's days: "4 January to 8 January 2027", the year once when it's the same. */
+export function holidayDates(holiday: Holiday): string {
+  if (holiday.from === holiday.to) {
+    return longDate(holiday.from);
+  }
+  const sameYear = holiday.from.slice(0, 4) === holiday.to.slice(0, 4);
+  const start = sameYear ? DAY_MONTH.format(dateOf(holiday.from)) : longDate(holiday.from);
+  return `${start} to ${longDate(holiday.to)}`;
+}

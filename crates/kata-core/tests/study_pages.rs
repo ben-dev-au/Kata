@@ -10,7 +10,7 @@ use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{CardState, Library, NEW_PER_DAY, Scope, StudyPrompt, StudyQuery};
+use kata_core::store::{Ask, CardState, Library, NEW_PER_DAY, Scope, StudyPrompt, StudyQuery};
 use proptest::prelude::*;
 
 const DAY_START: i64 = T0 - HOUR_MS;
@@ -24,7 +24,7 @@ fn basic(n: usize) -> Vec<NewCard> {
 }
 
 fn query(scope: Scope, mode: StudyMode) -> StudyQuery {
-    StudyQuery { scope, mode, day: common::day_from(DAY_START), cards: None }
+    StudyQuery { scope, mode, day: common::day_from(DAY_START), cards: None, ask: Ask::Today }
 }
 
 /// Every prompt the query asks, in pages of `size`.

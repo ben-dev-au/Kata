@@ -11,7 +11,7 @@ use common::{HOUR_MS, T0, device_at, send};
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{EditOutcome, Library, Scope, StudyQuery};
+use kata_core::store::{Ask, EditOutcome, Library, Scope, StudyQuery};
 use serde_json::Value;
 
 /// A page holds this many prompts, so every story reads several.
@@ -202,14 +202,15 @@ impl Story {
     fn study(&self, arg: &Value, at: &str) {
         for key in arg.as_object().unwrap().keys() {
             assert!(
-                ["deck", "mode", "cards", "asks", "cardsAsked"].contains(&key.as_str()),
+                ["deck", "mode", "cards", "ask", "asks", "cardsAsked"].contains(&key.as_str()),
                 "{at}: no study key {key}"
             );
         }
         let scope = arg["deck"].as_str().map_or(Scope::All, |name| Scope::Deck(self.deck(name)));
         let mode: StudyMode = serde_json::from_value(arg["mode"].clone()).unwrap();
         let cards = arg["cards"].as_u64().map(|n| u32::try_from(n).unwrap());
-        let query = StudyQuery { scope, mode, day: common::day_from(self.day_start()), cards };
+        let ask: Ask = arg.get("ask").map_or(Ask::Today, |a| serde_json::from_value(a.clone()).unwrap());
+        let query = StudyQuery { scope, mode, day: common::day_from(self.day_start()), cards, ask };
         let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
         let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");

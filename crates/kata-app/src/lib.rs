@@ -196,6 +196,36 @@ async fn today(
     after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
 }
 
+/// The workload settings, once queued writes have landed.
+#[tauri::command]
+async fn workload(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<commands::WorkloadView, CommandError> {
+    after_writes(shared, timing, |lib| commands::workload(lib)).await
+}
+
+#[tauri::command]
+async fn set_setting(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    name: String,
+    value: String,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::set_setting(lib, &name, &value)).await
+}
+
+#[tauri::command]
+async fn set_deck_course(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    deck: String,
+    assessments: Option<Vec<String>>,
+    nice: Option<bool>,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::set_deck_course(lib, &deck, assessments, nice)).await
+}
+
 /// Queue an answer; it is written behind the page.
 #[tauri::command]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
@@ -335,6 +365,9 @@ pub fn run() {
             move_deck,
             study,
             today,
+            workload,
+            set_setting,
+            set_deck_course,
             review,
             retract,
             settle_writes,

@@ -512,3 +512,39 @@ test("a skipped card changes where it waits", async () => {
   session.answer("good");
   expect(session.current?.view.front).toBe("One, changed");
 });
+
+test("past the daily time the session says so once and keeps asking what's due", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  const [deck] = await core.decks(today());
+  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
+  if (!deck || !first) throw new Error("no deck");
+  // Another device used the day's five minutes.
+  core.answerElsewhere(first.view.prompt, "good", 5 * 60_000, Date.now());
+  const session = new Session(core);
+  await session.start(query());
+  await vi.waitFor(() => expect(session.current).not.toBeNull());
+  expect(session.note).toBe("That's your 5 minutes. Keep going if you like.");
+  session.answer("good");
+  expect(session.note).toBeNull();
+  expect(session.done).toBe(false);
+});
+
+test("an offer done inside the daily time ends the session", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "60");
+  const session = new Session(core);
+  await session.start(query());
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) session.answer("good");
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(session.done).toBe(true);
+  expect(session.note).toBeNull();
+});
+
+test("with no daily time there is nothing to say", async () => {
+  const session = new Session(new FakeCore({ specs: SPECS }));
+  await session.start(query());
+  expect(session.note).toBeNull();
+});

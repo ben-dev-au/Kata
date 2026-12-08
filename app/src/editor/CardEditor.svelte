@@ -134,6 +134,11 @@
     saver?.change(draft, deck);
   }
 
+  function setNice(nice: boolean) {
+    draft = { ...draft, nice };
+    saver?.change(draft, deck);
+  }
+
   function setKind(kind: Draft["kind"]) {
     draft = { ...draft, kind };
     saver?.change(draft, deck);
@@ -382,6 +387,12 @@
             onfocus={(f) => (active = f)}
             onrefused={() => (note = PAST_LIMIT)}
           />
+          {#if saver}
+            <div class="nice">
+              <button class="nice-toggle" aria-pressed={draft.nice} onclick={() => setNice(!draft.nice)}>Nice to learn</button>
+              <span class="nice-note">This card can wait when your day is full.</span>
+            </div>
+          {/if}
         </details>
       {/key}
       {#if labels.note}<p class="kind-note">{labels.note}</p>{/if}
@@ -492,6 +503,39 @@
 
   .more {
     margin-top: 0.75rem;
+  }
+
+  .nice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.75rem;
+    margin-top: 0.75rem;
+  }
+
+  .nice-toggle {
+    min-height: 2.25rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    font-size: 0.875rem;
+    cursor: pointer;
+  }
+
+  .nice-toggle[aria-pressed="true"] {
+    background: var(--action);
+    box-shadow: none;
+    color: var(--action-ink);
+  }
+
+  .nice-note {
+    color: var(--muted);
+    font-size: 0.8125rem;
   }
 
   .more summary {

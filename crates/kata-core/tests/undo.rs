@@ -8,7 +8,7 @@ use kata_core::CoreError;
 use kata_core::event::Op;
 use kata_core::ids::{CardId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
-use kata_core::store::{CardState, Library, Scope, StudyQuery};
+use kata_core::store::{Ask, CardState, Library, Scope, StudyQuery};
 use kata_core::version_vector::VersionVector;
 use rusqlite::Connection;
 
@@ -120,6 +120,7 @@ fn a_retracted_first_review_makes_the_card_new_again() {
         mode: StudyMode::Flip,
         day: common::day_from(T0 - HOUR_MS),
         cards: None,
+        ask: Ask::Today,
     };
     let reviewed = lib.review(front(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
     clock.advance(1_000);

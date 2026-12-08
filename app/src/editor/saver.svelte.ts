@@ -163,7 +163,7 @@ export class CardSaver {
     if (this.#deck !== this.#savedDeck || this.#touched.has("deck")) {
       edit.deck = this.#deck;
     }
-    const now = inputOf(this.#draft);
+    const now: Required<Omit<CardEdit, "deck">> = { ...inputOf(this.#draft), nice: this.#draft.nice };
     for (const field of this.#touched) {
       if (field !== "deck" && !(field in edit)) {
         Object.assign(edit, { [field]: now[field] });

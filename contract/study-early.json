@@ -12,6 +12,8 @@
     {"setting": {"name": "daily_minutes", "value": 5}},
     {"setting": {"name": "holidays", "value": [{"from": "2025-12-24", "to": "2026-01-02"}]}},
     {"today": {"offered": [3, 4, 5], "early": [0, 1, 2], "holidayUntil": null}},
+    {"study": {"deck": null, "mode": "flip", "cards": null, "ask": "early", "asks": 3, "cardsAsked": [0, 1, 2]}},
+    {"study": {"deck": null, "mode": "flip", "cards": 2, "ask": "early", "asks": 2, "cardsAsked": [0, 1]}},
     {"setting": {"name": "early_days", "value": 0}},
     {"today": {"offered": [3, 4, 5], "early": []}}
   ]

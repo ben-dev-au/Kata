@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension as _, Transaction, params, params_from_iter};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::Library;
@@ -50,6 +50,24 @@ pub struct StudyQuery {
     pub mode: StudyMode,
     pub day: DayInfo,
     pub cards: Option<u32>,
+    /// What Flip asks; the other modes ask as they always do.
+    pub ask: Ask,
+}
+
+/// What a Flip session asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Ask {
+    /// Today's offer with a daily time or on a holiday; otherwise
+    /// everything due and the day's new cards (Phase 6's rule).
+    #[default]
+    Today,
+    /// Phase 6's rule whatever the daily time: a deck's "due in all", and
+    /// "Keep going" once today's offer is done (decision 94).
+    AllDue,
+    /// Before a holiday, what falls due while away, soonest first
+    /// (decision 87).
+    Early,
 }
 
 /// One prompt to ask.
@@ -343,7 +361,10 @@ impl Library {
         if query.cards == Some(0) {
             return Err(CoreError::InvalidInput("a session asks 1 card or more".into()));
         }
-        if query.mode == StudyMode::Flip {
+        if query.mode == StudyMode::Flip && query.ask == Ask::Early {
+            return self.study_today(query, after, limit);
+        }
+        if query.mode == StudyMode::Flip && query.ask == Ask::Today {
             // With a daily time, or on a holiday, Flip asks today's offer.
             let workload = workload_of(&self.conn)?;
             if workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
@@ -421,7 +442,7 @@ impl Library {
     }
 
     /// Flip with a daily time: today's offer in `query`'s scope, in the day's
-    /// order. Each page reads the offer again as of the session's start, so
+    /// order; or, asked early, the early list, soonest first. Each page reads the offer again as of the session's start, so
     /// answers given since leave it and the rest keep their places; the
     /// cursor is the last place given.
     fn study_today(&self, query: &StudyQuery, after: Option<&str>, limit: u32) -> Result<StudyPage> {
@@ -431,8 +452,8 @@ impl Library {
         let offer = today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms)?;
         let given = cursor.map_or(0, |c| c.given);
         let room = query.cards.unwrap_or(u32::MAX).saturating_sub(given);
-        let rest: Vec<&today::Candidate> = offer
-            .places
+        let asked = if query.ask == Ask::Early { &offer.early } else { &offer.places };
+        let rest: Vec<&today::Candidate> = asked
             .iter()
             .filter(|c| match query.scope {
                 Scope::All => true,
@@ -494,6 +515,7 @@ impl Library {
             mode,
             day: DayInfo::utc(now),
             cards: None,
+            ask: Ask::Today,
         };
         let session = Session {
             snapshot: &snapshot,
@@ -947,6 +969,7 @@ mod tests {
             mode: StudyMode::MultipleChoice,
             day: DayInfo::utc(0),
             cards: None,
+            ask: Ask::Today,
         };
         let looked_up = all_options(&lib, &query, 0);
         let read_once = all_options(&lib, &query, POOL_AFTER);

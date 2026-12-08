@@ -5,7 +5,7 @@
 // three quarters while an assessment within days has must-learn cards
 // unseen), older cards the rest, must-learn first on each side, each prompt
 // costing the time recent answers took.
-import { CoreError, MAX_PAGE, type DayInfo, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today } from "./api";
+import { CoreError, MAX_PAGE, type DayInfo, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
 
 const DAY_MS = 86_400_000;
 const NOT_NEAR = 63;
@@ -20,47 +20,8 @@ const SEEN = { last: 500, enough: 50, default: 10_000 };
 /** New prompts: the last 100 first answers, once there are 20; 25 s until then. */
 const NEW = { last: 100, enough: 20, default: 25_000 };
 
-export interface Workload {
-  dailyMinutes: number | null;
-  easyDays: readonly number[];
-  holidays: readonly { from: string; to: string }[];
-  newPerDay: number;
-  earlyDays: number;
-  currentShare: number;
-  currentDays: number;
-  nearDays: number;
-}
-
-const DEFAULTS: Workload = { dailyMinutes: null, easyDays: [], holidays: [], newPerDay: 20, earlyDays: 2, currentShare: 50, currentDays: 14, nearDays: 5 };
 /** The most prompts listed to study early. */
 const MOST_EARLY = 2_000;
-
-/** The workload settings by name, each its default until set; a value that doesn't fit is ignored. */
-export function workloadOf(settings: ReadonlyMap<string, string>): Workload {
-  const read = (name: string): unknown => {
-    const text = settings.get(name);
-    if (text === undefined) return undefined;
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      return undefined;
-    }
-  };
-  const whole = (value: unknown, fallback: number) => (typeof value === "number" && Number.isInteger(value) ? value : fallback);
-  const minutes = read("daily_minutes");
-  const easy = read("easy_days");
-  const holidays = read("holidays");
-  return {
-    dailyMinutes: typeof minutes === "number" ? minutes : null,
-    easyDays: Array.isArray(easy) ? easy.filter((d): d is number => typeof d === "number") : [],
-    holidays: Array.isArray(holidays) ? (holidays as { from: string; to: string }[]) : [],
-    newPerDay: whole(read("new_per_day"), DEFAULTS.newPerDay),
-    earlyDays: whole(read("early_days"), DEFAULTS.earlyDays),
-    currentShare: whole(read("current_share"), DEFAULTS.currentShare),
-    currentDays: whole(read("current_days"), DEFAULTS.currentDays),
-    nearDays: whole(read("near_days"), DEFAULTS.nearDays),
-  };
-}
 
 /** A prompt that can be studied (its card live, not suspended, in a deck). */
 export interface TodayPrompt {
@@ -188,7 +149,7 @@ export function holidayEnd(workload: Workload, localDay: number): number | null 
 }
 
 /** From `earlyDays` before a holiday, the prompts that fall due during it, soonest first, leaving out those `taken` today. */
-function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): PromptRef[] {
+function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): Offered[] {
   const next = holidayRuns(source.workload).find(([from]) => from > day.localDay);
   if (!next) return [];
   const ahead = next[0] - day.localDay;
@@ -200,8 +161,7 @@ function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): Pr
     .filter((p) => p.due !== null && p.due >= start && p.due < end && !given.has(`${p.card}/${p.key}`))
     .map((p) => offered(p, 0))
     .sort((a, b) => compare(a.at, b.at))
-    .slice(0, MOST_EARLY)
-    .map((o) => o.prompt);
+    .slice(0, MOST_EARLY);
 }
 
 function byDeck(places: readonly Offered[]): [string, number][] {
@@ -216,7 +176,7 @@ function offered(p: TodayPrompt, group: number): Offered {
 }
 
 /** What the day offers, with each prompt's place, for prompts due by `dueBy`. */
-export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[] } {
+export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[]; early: Offered[] } {
   const length = day.nextDayStart - day.dayStart;
   if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000)) throw badInput(`a day can't last ${String(length)} ms`);
   const end = holidayEnd(source.workload, day.localDay);
@@ -224,11 +184,12 @@ export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today
     const limited = source.workload.dailyMinutes !== null;
     const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
     const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [] };
-    return { today, places: [] };
+    return { today, places: [], early: [] };
   }
   const found = offerOn(source, day, dueBy);
-  found.today.early = early(source, day, found.places);
-  return found;
+  const listed = early(source, day, found.places);
+  found.today.early = listed.map((o) => o.prompt);
+  return { ...found, early: listed };
 }
 
 function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[] } {
@@ -383,7 +344,8 @@ export function todayPage(
   const start = cursor?.start ?? now;
   const given = cursor?.given ?? 0;
   const room = Math.max(0, (query.cards ?? Number.MAX_SAFE_INTEGER) - given);
-  const { places } = offer(source, query.day, start);
+  const found = offer(source, query.day, start);
+  const places = query.ask === "early" ? found.early : found.places;
   const scope = query.scope;
   const rest = places.filter((p) => (scope.kind === "all" || p.deck === scope.deck) && (cursor === null || compare(p.at, cursor.at) > 0));
   const total = Math.min(rest.length, room);

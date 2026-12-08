@@ -329,3 +329,65 @@ test("a_new_deck_into_a_collection_deleted_elsewhere_says_so", async ({ page }) 
   await expect(dialog).toBeHidden();
 });
 
+
+interface WorkloadFake {
+  setSetting(name: string, value: string): Promise<void>;
+  setDeckCourse(deck: string, change: { nice?: boolean }): Promise<void>;
+  decks(day: number): Promise<{ id: string }[]>;
+}
+
+interface Change {
+  dailyMinutes?: number;
+  /** Mark the first deck nice to learn. */
+  niceFirst?: boolean;
+  /** A holiday, in days from today: 0 is today. */
+  holiday?: [number, number];
+}
+
+/** Change the made-up library as another window would, then come back to Home. */
+async function elsewhere(page: Page, change: Change): Promise<void> {
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async (change) => {
+    const fake = (window as unknown as { kataFake: WorkloadFake }).kataFake;
+    const local = (days: number) => {
+      const d = new Date();
+      d.setDate(d.getDate() + days);
+      return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+    };
+    if (change.dailyMinutes !== undefined) await fake.setSetting("daily_minutes", String(change.dailyMinutes));
+    if (change.niceFirst) {
+      const [first] = await fake.decks(Date.now());
+      await fake.setDeckCourse(first?.id ?? "", { nice: true });
+    }
+    if (change.holiday) {
+      await fake.setSetting("holidays", JSON.stringify([{ from: local(change.holiday[0]), to: local(change.holiday[1]) }]));
+    }
+    window.dispatchEvent(new Event("focus"));
+  }, change);
+}
+
+test("with_a_daily_time_the_ready_bar_says_about_how_long_and_what_waits", async ({ page }) => {
+  await page.goto("/");
+  await expect(home(page).locator("[data-ready] .more")).toHaveText(/^About \d+ min, from/);
+  await elsewhere(page, { dailyMinutes: 5, niceFirst: true });
+  await expect(home(page).locator("[data-ready-time]")).toHaveText(/^About [1-5] minutes?, from \d+ decks?$/);
+  await expect(home(page).locator("[data-catching-up-line]")).toHaveText(/^Catching up: about \d+ days? at 5 minutes$/);
+  await expect(home(page).locator("[data-nice-waiting]")).toHaveText(/^\d+ nice-to-learn cards? (is|are) waiting$/);
+});
+
+test("a_holiday_says_until_when_and_asks_nothing", async ({ page }) => {
+  await page.goto("/");
+  await elsewhere(page, { holiday: [0, 3] });
+  await expect(home(page).locator("[data-holiday]")).toContainText(/^On holiday until (Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)/);
+  await expect(home(page).locator("[data-review-open]")).toHaveCount(0);
+  await expect(home(page).locator("[data-catching-up]")).toHaveCount(0);
+});
+
+test("before_a_holiday_cards_can_be_studied_early", async ({ page }) => {
+  await page.goto("/");
+  await elsewhere(page, { holiday: [1, 14] });
+  const early = home(page).locator("[data-catching-up]");
+  await expect(early).toContainText(/\d+ cards? falls? due while you're away\./);
+  await early.getByRole("button", { name: "Study early" }).click();
+  await expect(page.locator("[data-review] [data-review-card]")).toBeVisible();
+});

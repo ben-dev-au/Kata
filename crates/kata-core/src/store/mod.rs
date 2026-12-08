@@ -53,7 +53,7 @@ pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
-pub use self::study::{NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
+pub use self::study::{Ask, NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
 pub use self::times::AnswerTimes;
 pub use self::today::{DayInfo, ORDER, Order, Today};
 

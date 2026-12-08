@@ -13,7 +13,7 @@ use kata_core::ids::{DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::scheduler::DAY_MS;
 use kata_core::settings::Setting;
-use kata_core::store::{DayInfo, Library, Scope, StudyQuery, Today};
+use kata_core::store::{Ask, DayInfo, Library, Scope, StudyQuery, Today};
 
 /// Nine in the morning, 60 days after T0's day.
 const NOW: i64 = (T0 / DAY_MS + 60) * DAY_MS + 9 * HOUR_MS;
@@ -109,7 +109,13 @@ fn no_daily_time_keeps_phase_6s_rule() {
     let expected: Vec<PromptRef> = due.iter().chain(&fresh[3..20]).copied().collect();
     assert_eq!(today.offered, expected);
     assert_eq!(today.by_deck, [(deck, 47)]);
-    let query = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day: day_of(NOW), cards: None };
+    let query = StudyQuery {
+        scope: Scope::All,
+        mode: StudyMode::Flip,
+        day: day_of(NOW),
+        cards: None,
+        ask: Ask::Today,
+    };
     let page = d.lib.study(&query, None, 100).unwrap();
     let studied: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
     assert_eq!(studied, expected, "a session asks the same");
@@ -371,7 +377,8 @@ fn a_session_asks_todays_offer_page_by_page() {
     d.due_cards(current, 100, 10);
     d.minutes(10);
     let offer = d.today().offered;
-    let query = |scope| StudyQuery { scope, mode: StudyMode::Flip, day: day_of(NOW), cards: None };
+    let query =
+        |scope| StudyQuery { scope, mode: StudyMode::Flip, day: day_of(NOW), cards: None, ask: Ask::Today };
     // Read a page ahead while the one before is still being answered.
     let mut asked = Vec::new();
     let mut page = d.lib.study(&query(Scope::All), None, 20).unwrap();
@@ -415,7 +422,7 @@ fn holidays(d: &mut Day, spans: &[(i64, i64)]) {
 }
 
 fn flip_session(d: &Day, day: DayInfo) -> Vec<PromptRef> {
-    let query = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None };
+    let query = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None, ask: Ask::Today };
     d.lib.study(&query, None, 100).unwrap().prompts.iter().map(|p| p.view.prompt).collect()
 }
 
@@ -546,4 +553,56 @@ fn study_early_offers_what_falls_due_while_away() {
     // One studied early leaves the list.
     d.answer(soon[0], 10_000);
     assert_eq!(d.today().early, soon[1..]);
+}
+
+#[test]
+fn all_due_asks_phase_6s_rule_with_a_daily_time() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 100, 30);
+    let fresh = d.new_cards(deck, 30, 30);
+    d.minutes(5);
+    assert_eq!(flip_session(&d, day_of(NOW)), due[..30], "today's share: 300 s");
+    let query = StudyQuery {
+        scope: Scope::Deck(deck),
+        mode: StudyMode::Flip,
+        day: day_of(NOW),
+        cards: None,
+        ask: Ask::AllDue,
+    };
+    let page = d.lib.study(&query, None, 200).unwrap();
+    let asked: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
+    let expected: Vec<PromptRef> = due.iter().chain(&fresh[..20]).copied().collect();
+    assert_eq!(asked, expected, "everything due, then the day's new cards");
+}
+
+#[test]
+fn studying_early_asks_the_early_list_page_by_page() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 10, 30);
+    let soon = d.due_cards(deck, 10, 1);
+    d.minutes(20);
+    holidays(&mut d, &[(1, 14)]);
+    let query = StudyQuery {
+        scope: Scope::All,
+        mode: StudyMode::Flip,
+        day: day_of(NOW),
+        cards: None,
+        ask: Ask::Early,
+    };
+    let first = d.lib.study(&query, None, 4).unwrap();
+    assert_eq!(first.total, Some(10));
+    let mut asked: Vec<PromptRef> = first.prompts.iter().map(|p| p.view.prompt).collect();
+    // One studied early meanwhile doesn't move the rest along.
+    d.answer(asked[0], 10_000);
+    let mut next = first.next;
+    while let Some(after) = next {
+        let page = d.lib.study(&query, Some(&after), 4).unwrap();
+        asked.extend(page.prompts.iter().map(|p| p.view.prompt));
+        next = page.next;
+    }
+    assert_eq!(asked, soon, "soonest first, each once");
+    let other = StudyQuery { scope: Scope::Deck(d.deck("Other")), ..query };
+    assert_eq!(d.lib.study(&other, None, 4).unwrap().prompts, []);
 }

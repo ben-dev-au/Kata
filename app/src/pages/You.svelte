@@ -5,6 +5,8 @@
   import { useApp } from "../nav/context";
   import { WIDTHS } from "../editor/settings.svelte";
   import { CARD_CHOICES } from "../review/settings.svelte";
+  import { DAILY_MINUTES, WEEKDAYS, holidayDates } from "../settings/time";
+  import { WorkloadSettings } from "../settings/workload.svelte";
   import PageHead from "./PageHead.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
@@ -13,7 +15,27 @@
     ["dark", "Dark"],
   ];
 
-  const { motion, study, editor } = useApp();
+  const { motion, study, editor, library } = useApp();
+  const time = new WorkloadSettings(library.core);
+  let readFailed = $state(false);
+  void time.load().catch(() => (readFailed = true));
+  let from = $state("");
+  let to = $state("");
+  let holidayProblem = $state("");
+
+  async function addHoliday() {
+    holidayProblem = "";
+    if (from === "" || to === "") {
+      holidayProblem = "Choose the first and last day.";
+      return;
+    }
+    if (!(await time.addHoliday(from, to))) {
+      holidayProblem = "A holiday ends on or after the day it starts.";
+      return;
+    }
+    from = "";
+    to = "";
+  }
 
   /** The Markdown markers each button and shortcut can insert; every one renders the same. */
   const STYLES = [
@@ -40,6 +62,54 @@
 </script>
 
 <PageHead title="You" />
+<section aria-labelledby="your-time">
+  <h2 id="your-time" class="section">Your time</h2>
+  {#if readFailed}
+    <p class="note" role="alert">Your time couldn't be read.</p>
+  {:else if time.workload}
+    {@const w = time.workload}
+    <p class="label" id="daily">Daily time</p>
+    <div class="choices" role="group" aria-labelledby="daily">
+      {#each [null, ...DAILY_MINUTES] as minutes (minutes)}
+        <button aria-pressed={w.dailyMinutes === minutes} onclick={() => void time.setDailyMinutes(minutes)}>{minutes === null ? "No limit" : minutes}</button>
+      {/each}
+    </div>
+    <p class="note">{w.dailyMinutes === null ? "Everything due is ready each day." : "Minutes a day. Cards beyond that wait and come back over the next few days."}</p>
+    <p class="label" id="easy">Easy days</p>
+    <div class="choices" role="group" aria-labelledby="easy">
+      {#each WEEKDAYS as [day, short, long] (day)}
+        <button class="day" aria-label={long} aria-pressed={w.easyDays.includes(day)} onclick={() => void time.toggleEasyDay(day)}>{short}</button>
+      {/each}
+    </div>
+    <p class="note">Half your daily time on these days.</p>
+    <p class="label" id="holidays">Holidays</p>
+    {#if w.holidays.length > 0}
+      <ul class="holidays" aria-labelledby="holidays">
+        {#each w.holidays as holiday (`${holiday.from}/${holiday.to}`)}
+          {@const dates = holidayDates(holiday)}
+          <li data-holiday>
+            <span>{dates}</span>
+            <button class="remove" aria-label="Remove holiday {dates}" onclick={() => void time.removeHoliday(holiday)}>Remove</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <form
+      class="add-holiday"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void addHoliday();
+      }}
+    >
+      <label>From <input type="date" bind:value={from} /></label>
+      <label>To <input type="date" bind:value={to} /></label>
+      <button class="toggle" type="submit">Add holiday</button>
+    </form>
+    {#if holidayProblem}<p class="note" role="alert" data-holiday-problem>{holidayProblem}</p>{/if}
+    <p class="note">Nothing is asked on a holiday.</p>
+    {#if time.problem}<p class="note" role="alert">{time.problem}</p>{/if}
+  {/if}
+</section>
 <section aria-labelledby="appearance">
   <h2 id="appearance" class="section">Appearance</h2>
   <div class="choices" role="group" aria-labelledby="appearance">
@@ -158,6 +228,63 @@
 
   .toggle {
     background: var(--sunk);
+  }
+
+  .day {
+    min-width: 2.75rem;
+    padding: 0 0.625rem;
+  }
+
+  .holidays {
+    display: grid;
+    gap: 0.25rem;
+    max-width: 30rem;
+    margin: 0 0 0.5rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.875rem;
+  }
+
+  .holidays li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .remove {
+    min-height: 2rem;
+    padding: 0 0.75rem;
+    color: var(--ink);
+  }
+
+  .add-holiday {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+  }
+
+  .add-holiday label {
+    display: grid;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .add-holiday input {
+    min-height: 2.25rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+  }
+
+  .add-holiday .toggle {
+    color: var(--ink);
   }
 
   .marker {

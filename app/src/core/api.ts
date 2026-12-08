@@ -109,6 +109,42 @@ export interface StudyQuery {
   day: DayInfo;
   /** The most cards the session asks, or `null` for every one the mode asks. */
   cards: number | null;
+  /** What Flip asks; today's offer when left out. */
+  ask?: Ask;
+}
+
+/**
+ * What a Flip session asks: today's offer (with a daily time or on a
+ * holiday, else everything due and the day's new cards); everything due
+ * and the day's new cards whatever the daily time (a deck's "due in all",
+ * and "Keep going"); or, before a holiday, what falls due while away.
+ */
+export type Ask = "today" | "allDue" | "early";
+
+/** The daily times a person can choose, in minutes. */
+export const DAILY_MINUTES: readonly number[] = [5, 10, 15, 20, 30, 45, 60];
+
+/** A setting that syncs, by its stored name. */
+export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days";
+
+/** Days off, `from` to `to` inclusive, as `YYYY-MM-DD`. */
+export interface Holiday {
+  from: string;
+  to: string;
+}
+
+/** The workload settings, each its value or its default. */
+export interface Workload {
+  /** Minutes a day, one of 5, 10, 15, 20, 30, 45 or 60, or `null` for no limit. */
+  dailyMinutes: number | null;
+  /** Easy weekdays, 1 Monday to 7 Sunday, sorted. */
+  easyDays: number[];
+  holidays: Holiday[];
+  newPerDay: number;
+  earlyDays: number;
+  currentShare: number;
+  currentDays: number;
+  nearDays: number;
 }
 
 /** What today offers, and what Home says about it. */
@@ -265,6 +301,8 @@ export interface CardEdit {
   back?: string;
   extra?: string;
   choices?: string[];
+  /** Nice to learn by its own mark. */
+  nice?: boolean;
 }
 
 /** What the computer's rustfmt gave. */
@@ -359,6 +397,12 @@ export interface CoreApi {
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
   /** What today offers on the user's day, once queued writes have landed. */
   today(day: DayInfo): Promise<Today>;
+  /** The workload settings, once queued writes have landed. */
+  workload(): Promise<Workload>;
+  /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */
+  setSetting(name: string, value: string): Promise<void>;
+  /** Set a deck's assessment dates (`YYYY-MM-DD`), its nice-to-learn mark, or both; one left out is left as it is. */
+  setDeckCourse(deck: string, change: { assessments?: string[]; nice?: boolean }): Promise<void>;
   /**
    * Queue an answer, timed now; it is written behind the page, in order. One
    * whose card was deleted, or no longer asks the prompt, by then is dropped

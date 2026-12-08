@@ -56,7 +56,15 @@ fn front(card: &str) -> PromptInput {
 }
 
 fn edit_front(text: &str) -> CardEdit {
-    CardEdit { deck: None, kind: None, front: Some(text.into()), back: None, extra: None, choices: None }
+    CardEdit {
+        deck: None,
+        kind: None,
+        front: Some(text.into()),
+        back: None,
+        extra: None,
+        choices: None,
+        nice: None,
+    }
 }
 
 /// Every review stored, in the order written: (card, grade as text, its time, retracted).
