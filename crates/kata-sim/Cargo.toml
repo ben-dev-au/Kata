@@ -1,0 +1,16 @@
+[package]
+name = "kata-sim"
+description = "A made-up learner, for measuring how a day's study is chosen. Dev only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fsrs.workspace = true
+# Seeded ids, so a run repeats exactly. This crate never ships.
+kata-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

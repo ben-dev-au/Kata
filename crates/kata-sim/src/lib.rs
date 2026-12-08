@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A made-up learner studying with a real library, day by day, to measure
+//! how a day's study is chosen: minutes a day, days catching up, recall on
+//! assessment days. Dev only; never part of the app.
+
+pub mod learner;
+pub mod scenario;
+
+use std::collections::HashMap;
+
+use kata_core::clock::{ManualClock, WallClock as _};
+use kata_core::date::LocalDate;
+use kata_core::event::{CardField, DeckField};
+use kata_core::ids::{DeckId, PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
+use kata_core::scheduler::{DAY_MS, PromptSchedule};
+use kata_core::settings::Setting;
+use kata_core::store::{Library, Scope, StudyQuery};
+
+use crate::learner::Learner;
+use crate::scenario::{Course, Scenario};
+
+/// Day 0, a Monday. Days run midnight to midnight, UTC.
+const FIRST_DAY: &str = "2027-01-04";
+/// The learner studies at 9 in the morning; assessments are earlier.
+const STUDY_AT_MS: i64 = 9 * 3_600_000;
+/// Prompts read at a time.
+const PAGE: u32 = 50;
+/// No day answers more, whatever is offered: a guard, never reached by the
+/// built-in scenarios.
+const MOST_A_DAY: u32 = 5_000;
+
+/// One simulated day.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Day {
+    pub minutes: f64,
+    /// Prompts the day offered when the learner opened it.
+    pub offered: u32,
+    pub answered: u32,
+    /// What the day said catching up would take, if anything.
+    pub catching_up_days: Option<u32>,
+}
+
+/// One topic's assessment: the mean predicted recall of its must-learn
+/// prompts that morning, 0 for one never answered.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Assessed {
+    pub topic: u32,
+    pub day: u32,
+    pub must_recall: f64,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Outcome {
+    pub per_day: Vec<Day>,
+    pub assessments: Vec<Assessed>,
+}
+
+/// A course topic: its deck and must-learn prompts.
+struct Topic {
+    must: Vec<PromptRef>,
+    assessed_on: Option<u32>,
+}
+
+struct Run {
+    lib: Library,
+    clock: ManualClock,
+    learner: Learner,
+    /// Each prompt's schedule after its latest answer: the learner is the
+    /// library's only device, so its answers are every change.
+    known: HashMap<PromptRef, PromptSchedule>,
+    topics: Vec<Topic>,
+}
+
+/// Runs `scenario` for a learner `seed` makes. The same seed gives the same
+/// run.
+///
+/// # Panics
+/// If the library refuses something the run does, which is a bug.
+#[must_use]
+pub fn run(scenario: &Scenario, seed: u64) -> Outcome {
+    kata_core::ids::seed_ids(seed);
+    let first: LocalDate = FIRST_DAY.parse().expect("a date");
+    let midnight = first.days_since_1970() * DAY_MS;
+    let clock = ManualClock::new(midnight);
+    let lib = Library::open_in_memory(Box::new(clock.clone())).expect("an in-memory library opens");
+    let mut run = Run { lib, clock, learner: Learner::new(seed), known: HashMap::new(), topics: Vec::new() };
+    run.settings(scenario, first);
+    let mut outcome = Outcome { per_day: Vec::new(), assessments: Vec::new() };
+    for day in 0..scenario.days {
+        let day_start = midnight + i64::from(day) * DAY_MS;
+        run.clock.set(day_start + STUDY_AT_MS);
+        if let Some(course) = &scenario.course {
+            run.arrive(course, day, first);
+        }
+        outcome.assessments.extend(run.assess(day));
+        let away = scenario.away.iter().any(|&(from, to)| (from..=to).contains(&day));
+        outcome.per_day.push(if away { Day::default() } else { run.study(day_start) });
+    }
+    outcome
+}
+
+impl Run {
+    fn settings(&mut self, scenario: &Scenario, first: LocalDate) {
+        let minutes = scenario.daily_minutes.map_or_else(|| "null".to_owned(), |m| m.to_string());
+        self.lib.set_setting(Setting::DailyMinutes, &minutes).expect("a daily time");
+        let easy: Vec<String> = scenario.easy_days.iter().map(ToString::to_string).collect();
+        self.lib.set_setting(Setting::EasyDays, &format!("[{}]", easy.join(","))).expect("easy days");
+        let date = |day: u32| first.add_days(i64::from(day)).expect("within the calendar");
+        let holidays: Vec<String> = scenario
+            .holidays
+            .iter()
+            .map(|&(from, to)| format!(r#"{{"from":"{}","to":"{}"}}"#, date(from), date(to)))
+            .collect();
+        self.lib.set_setting(Setting::Holidays, &format!("[{}]", holidays.join(","))).expect("holidays");
+    }
+
+    /// A course's new topic arrives on each week's first day.
+    fn arrive(&mut self, course: &Course, day: u32, first: LocalDate) {
+        let topic = day / 7;
+        if !day.is_multiple_of(7) || topic >= course.weeks {
+            return;
+        }
+        let deck: DeckId = self.lib.create_deck(&format!("Topic {topic}"), None).expect("a deck");
+        let cards = (0..course.per_topic)
+            .map(|k| NewCard {
+                kind: CardKind::Basic,
+                front: format!("Topic {topic}, question {k}"),
+                back: format!("Answer {k}"),
+                extra: String::new(),
+                tags: vec![],
+            })
+            .collect();
+        let ids = self.lib.add_cards(deck, cards).expect("the topic's cards");
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a share of a few hundred cards"
+        )]
+        let must = (course.must_share * course.per_topic as f32).round() as usize;
+        for &id in &ids[must.min(ids.len())..] {
+            self.lib.edit_card(id, vec![CardField::Nice(true)]).expect("a nice-to-learn mark");
+        }
+        let assessed_on = course.assess_after.map(|after| day + after);
+        if let Some(on) = assessed_on {
+            let date = first.add_days(i64::from(on)).expect("within the calendar").to_string();
+            self.lib.set_deck(deck, vec![DeckField::Assessments(vec![date])]).expect("an assessment date");
+        }
+        let must = ids[..must.min(ids.len())].iter().map(|&card| PromptRef { card, key: PromptKey::Front });
+        self.topics.push(Topic { must: must.collect(), assessed_on });
+    }
+
+    /// Topics assessed this morning, before the day's study.
+    fn assess(&self, day: u32) -> Vec<Assessed> {
+        let now = self.clock.now_ms();
+        let topics = self.topics.iter().zip(0u32..).filter(|(t, _)| t.assessed_on == Some(day));
+        topics
+            .map(|(t, topic)| {
+                let total: f64 = t.must.iter().map(|p| self.learner.recall(self.known.get(p), now)).sum();
+                #[allow(clippy::cast_precision_loss, reason = "a count of cards")]
+                let must_recall = if t.must.is_empty() { 0.0 } else { total / t.must.len() as f64 };
+                Assessed { topic, day, must_recall }
+            })
+            .collect()
+    }
+
+    /// A day's study as Phase 6 asks it: Flip over every deck, everything
+    /// due and the day's new cards, read a page at a time until none is left.
+    fn study(&mut self, day_start: i64) -> Day {
+        let query =
+            StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day_start_ms: day_start, cards: None };
+        let mut day = Day::default();
+        let mut spent_ms: u64 = 0;
+        let mut first_page = true;
+        while day.answered < MOST_A_DAY {
+            let page = self.lib.study(&query, None, PAGE).expect("a study page");
+            if first_page {
+                day.offered = page.total.unwrap_or(0);
+                first_page = false;
+            }
+            if page.prompts.is_empty() {
+                break;
+            }
+            for asked in page.prompts {
+                spent_ms += u64::from(self.answer(asked.view.prompt));
+                day.answered += 1;
+            }
+        }
+        #[allow(clippy::cast_precision_loss, reason = "minutes in a day")]
+        let minutes = spent_ms as f64 / 60_000.0;
+        day.minutes = minutes;
+        day
+    }
+
+    /// The learner answers one prompt; gives the time it took.
+    fn answer(&mut self, prompt: PromptRef) -> u32 {
+        let now = self.clock.now_ms();
+        let schedule = self.known.get(&prompt);
+        let new = schedule.is_none_or(|s| s.memory.is_none());
+        let again = !self.learner.remembers(schedule, now);
+        let ms = Learner::time_ms(new, again);
+        self.clock.advance(i64::from(ms));
+        let grade = if again { Grade::Again } else { Grade::Good };
+        let done = self.lib.review(prompt, grade, StudyMode::Flip, ms).expect("an answer");
+        self.known.insert(prompt, done.schedule);
+        ms
+    }
+}

@@ -1971,6 +1971,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-sim"
+version = "0.1.0"
+dependencies = [
+ "fsrs",
+ "kata-core",
+]
+
+[[package]]
 name = "kata-sync"
 version = "0.1.0"
 dependencies = [

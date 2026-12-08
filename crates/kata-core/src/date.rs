@@ -32,6 +32,52 @@ impl LocalDate {
     pub const fn day(self) -> u8 {
         self.day
     }
+
+    /// Days from 1970-01-01, negative before it.
+    #[must_use]
+    pub fn days_since_1970(self) -> i64 {
+        // Counted from 1 March, so the leap day ends a year.
+        let (month, day) = (i64::from(self.month), i64::from(self.day));
+        let year = i64::from(self.year) - i64::from(month <= 2);
+        let era = year.div_euclid(400);
+        let of_era = year - era * 400;
+        let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+        let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+        era * 146_097 + of_cycle - 719_468
+    }
+
+    /// The date `days` after 1970-01-01, or `None` outside years 1 to 9999.
+    #[must_use]
+    pub fn from_days_since_1970(days: i64) -> Option<Self> {
+        let z = days.checked_add(719_468)?;
+        let era = z.div_euclid(146_097);
+        let of_cycle = z - era * 146_097;
+        let of_era = (of_cycle - of_cycle / 1_460 + of_cycle / 36_524 - of_cycle / 146_096) / 365;
+        let of_year = of_cycle - (365 * of_era + of_era / 4 - of_era / 100);
+        let shifted = (5 * of_year + 2) / 153;
+        let day = of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+        let year = of_era + era * 400 + i64::from(month <= 2);
+        Some(Self {
+            year: u16::try_from(year).ok().filter(|y| (1..=9999).contains(y))?,
+            month: u8::try_from(month).ok()?,
+            day: u8::try_from(day).ok()?,
+        })
+    }
+
+    /// The date `days` later (earlier when negative), or `None` outside
+    /// years 1 to 9999.
+    #[must_use]
+    pub fn add_days(self, days: i64) -> Option<Self> {
+        Self::from_days_since_1970(self.days_since_1970().checked_add(days)?)
+    }
+
+    /// 1 Monday to 7 Sunday.
+    #[must_use]
+    pub fn weekday(self) -> u8 {
+        // 1970-01-01 was a Thursday.
+        u8::try_from((self.days_since_1970() + 3).rem_euclid(7) + 1).unwrap_or(1)
+    }
 }
 
 const fn days_in_month(year: u16, month: u8) -> u8 {
@@ -117,6 +163,38 @@ mod tests {
         {
             assert!(text.parse::<LocalDate>().is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn days_count_from_1970() {
+        let day = |t: &str| t.parse::<LocalDate>().unwrap().days_since_1970();
+        assert_eq!(day("1970-01-01"), 0);
+        assert_eq!(day("1969-12-31"), -1);
+        assert_eq!(day("2000-03-01"), 11_017);
+        assert_eq!(day("2026-12-09"), 20_796);
+        for days in [-719_162, -1, 0, 59, 11_016, 20_796, 2_932_896] {
+            assert_eq!(LocalDate::from_days_since_1970(days).unwrap().days_since_1970(), days);
+        }
+        assert_eq!(LocalDate::from_days_since_1970(-719_163), None, "before year 1");
+        assert_eq!(LocalDate::from_days_since_1970(2_932_897), None, "after 9999");
+    }
+
+    #[test]
+    fn days_add_across_months_and_years() {
+        let date = |t: &str| t.parse::<LocalDate>().unwrap();
+        assert_eq!(date("2028-02-28").add_days(1), Some(date("2028-02-29")));
+        assert_eq!(date("2026-12-31").add_days(1), Some(date("2027-01-01")));
+        assert_eq!(date("2027-01-01").add_days(-1), Some(date("2026-12-31")));
+        assert_eq!(date("9999-12-31").add_days(1), None);
+    }
+
+    #[test]
+    fn weekdays_run_monday_1_to_sunday_7() {
+        let weekday = |t: &str| t.parse::<LocalDate>().unwrap().weekday();
+        assert_eq!(weekday("2026-12-07"), 1, "a Monday");
+        assert_eq!(weekday("2026-12-09"), 3);
+        assert_eq!(weekday("2026-12-13"), 7);
+        assert_eq!(weekday("1970-01-01"), 4, "a Thursday");
     }
 
     #[test]
