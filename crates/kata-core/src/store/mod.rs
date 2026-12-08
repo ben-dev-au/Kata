@@ -20,6 +20,7 @@ mod snapshot;
 mod state;
 mod study;
 mod sync_counts;
+mod times;
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
@@ -52,6 +53,7 @@ use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
 pub use self::study::{NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
+pub use self::times::AnswerTimes;
 
 /// A review just recorded: its event, to undo it by, and its prompt's new
 /// schedule.

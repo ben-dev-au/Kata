@@ -351,6 +351,20 @@ fn mark_added(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
     Ok(())
 }
 
+/// For a file from before version 7: each prompt's first answer, as
+/// folding marks it (its earliest review not undone, by time then id).
+pub(super) fn mark_first_answers(conn: &Connection) -> Result<()> {
+    conn.execute_batch(&format!(
+        "UPDATE reviews SET first = 1 WHERE (device, seq) IN (
+           SELECT device, seq FROM (
+             SELECT r.device, r.seq,
+                    ROW_NUMBER() OVER (PARTITION BY r.card, r.key ORDER BY r.at, r.device, r.seq) AS n
+             FROM reviews r WHERE {NOT_RETRACTED})
+           WHERE n = 1)"
+    ))?;
+    Ok(())
+}
+
 /// For a file from before version 7: each card's added time from the
 /// changes stored, as applying them would set it, copied onto its prompts.
 pub(super) fn work_out_added(conn: &Connection) -> Result<()> {
@@ -421,6 +435,17 @@ fn refold(conn: &Connection, scheduler: &Scheduler, card: CardId, key: PromptKey
     }
     let schedule = scheduler.fold(&entries)?;
     write_schedule(conn, card.as_uuid(), key, &schedule)?;
+    // The fold's own order: its first review is the prompt's first answer.
+    let first = entries.iter().map(|e| (e.reviewed_at_ms, e.id)).min().map(|(_, id)| id);
+    let (device, seq) = match first {
+        Some(id) => (Some(id.device.as_uuid()), Some(seq_value(id.seq)?)),
+        None => (None, None),
+    };
+    conn.prepare_cached(
+        "UPDATE reviews SET first = (device IS ?3 AND seq IS ?4)
+         WHERE card = ?1 AND key = ?2 AND first IS NOT (device IS ?3 AND seq IS ?4)",
+    )?
+    .execute(params![card.as_uuid(), key_text, device, seq])?;
     // With every review undone, a prompt the card doesn't ask keeps no row,
     // as one never reviewed doesn't (`refresh_prompts`).
     conn.prepare_cached("DELETE FROM prompts WHERE card = ?1 AND key = ?2 AND active = 0 AND reps = 0")?

@@ -176,7 +176,9 @@ UPDATE prompts SET studyable = 0
 /// added time and whether it is nice to learn (its card's mark or its
 /// deck's), so today's reads take each side's due prompts in due order from
 /// one covering index and stop at a limit. And the settings that sync,
-/// by name, each value JSON text (projection, rebuilt with it).
+/// by name, each value JSON text (projection, rebuilt with it). And each
+/// prompt's first answer marked (its earliest review not undone), so how
+/// long new prompts take reads from a small index.
 const V7: &str = "
 ALTER TABLE decks ADD COLUMN assessments TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE decks ADD COLUMN nice INTEGER NOT NULL DEFAULT 0;
@@ -189,6 +191,8 @@ CREATE TABLE settings (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
 ) STRICT;
+ALTER TABLE reviews ADD COLUMN first INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX first_answers ON reviews (at) WHERE first = 1;
 ";
 
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
@@ -323,6 +327,7 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(V7)?;
         if found >= 1 {
             super::apply::work_out_added(&tx)?;
+            super::apply::mark_first_answers(&tx)?;
         }
     }
     // Last, on the whole schema: refreshing prompts writes every column a

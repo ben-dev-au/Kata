@@ -251,6 +251,11 @@ fn main() -> ExitCode {
 
     // The reviews just made fall due later.
     gate.check("next_due(All)", median(|| assert!(lib.next_due(Scope::All).unwrap().is_some())), 1.0);
+    gate.check(
+        "answer_times()",
+        median(|| assert!(lib.answer_times().unwrap().seen_ms >= 2_000)),
+        1.0,
+    );
     let ahead = lib.next_prompt(Scope::Deck(decks[7])).unwrap().unwrap();
     lib.review(ahead.prompt, Grade::Good, StudyMode::Flip, 3_000).unwrap();
     gate.check(

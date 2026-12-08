@@ -15,7 +15,9 @@ pub const UNDO_V5: &str = "DROP TABLE retracted;";
 /// Turns a version 6 file back into version 5. Run it before `UNDO_V5`.
 pub const UNDO_V6: &str = "ALTER TABLE decks DROP COLUMN code_language;";
 /// Turns a version 7 file back into version 6. Run it before `UNDO_V6`.
-pub const UNDO_V7: &str = "DROP TABLE settings;
+pub const UNDO_V7: &str = "DROP INDEX first_answers;
+    ALTER TABLE reviews DROP COLUMN first;
+    DROP TABLE settings;
     DROP INDEX prompts_for_today;
     ALTER TABLE prompts DROP COLUMN nice;
     ALTER TABLE prompts DROP COLUMN added;
