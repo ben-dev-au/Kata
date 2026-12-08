@@ -15,7 +15,7 @@
 //! a raw `<`. It only adds spans it builds itself and removes marker
 //! characters; it never removes anything else.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::cloze::{self, CLOSE, HINT, Marker, OPEN};
@@ -31,6 +31,8 @@ enum Piece<'a> {
 /// What the first pass learns about each opener that has a close.
 struct Cloze {
     number: u16,
+    /// Its place among the field's clozes, from 1.
+    occurrence: u32,
     /// The marker index of its close.
     close: usize,
     /// The index of the piece that holds its close.
@@ -38,6 +40,14 @@ struct Cloze {
     /// The marker index of its hint separator and the hint text, if the text
     /// after it becomes a `data-hint`.
     hint: Option<(usize, String)>,
+}
+
+/// The occurrences of the clozes in `html` whose hint the card shows, by
+/// the same pairing `segment` uses.
+pub(crate) fn kept_hints(html: &str, numbers: &[u16]) -> BTreeSet<u32> {
+    let pieces = split(html);
+    let ends = element_ends(&pieces);
+    pair(&pieces, &ends, numbers).into_values().filter(|c| c.hint.is_some()).map(|c| c.occurrence).collect()
 }
 
 /// The HTML with clozes as spans, and how many times each cloze number was
@@ -395,7 +405,7 @@ fn pair<'a>(pieces: &[Piece<'a>], ends: &[usize], numbers: &[u16]) -> HashMap<us
                     };
                     Some((h, text))
                 });
-                clozes.insert(at, Cloze { number, close: i, close_piece: s.piece, hint });
+                clozes.insert(at, Cloze { number, occurrence, close: i, close_piece: s.piece, hint });
             }
             Marker::Stray => {}
         }

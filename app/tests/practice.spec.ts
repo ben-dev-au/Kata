@@ -255,6 +255,20 @@ test("match_shows_a_long_prompt_in_full", async ({ page }) => {
   expect(cut).toEqual([0, 0]);
 });
 
+test("match_tiles_taller_than_the_screen_can_all_be_reached", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const tail = ", a prompt written out at length so that its tile has to grow to several lines to hold it all";
+  const deck = await decks(page, { Words: WORDS.map(([front, back]): [string, string] => [`${front}${tail}`, back]) });
+  await practise(page, deck, "match");
+  const tiles = layer(page).locator("[data-tile]");
+  await expect(tiles.first()).toBeVisible();
+  for (const shown of await tiles.all()) {
+    await shown.scrollIntoViewIfNeeded();
+    const box = await shown.boundingBox();
+    expect(box !== null && box.y >= 0 && box.y + box.height <= 640).toBe(true);
+  }
+});
+
 test("a_wrong_pair_counts_both_as_again", async ({ page }) => {
   const deck = await decks(page, { Words: WORDS });
   await practise(page, deck, "match");

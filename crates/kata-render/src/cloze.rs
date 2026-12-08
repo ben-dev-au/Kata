@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
-use comrak::Arena;
-use comrak::nodes::NodeValue;
-
-use crate::markdown;
+use crate::highlight::Highlighter;
+use crate::markdown::{self, Raw};
+use crate::sanitise::Sanitiser;
+use crate::segment;
 
 // The sentinels stand in for cloze markers while the text is rendered. They
 // are symbols (Unicode category So), as `{` and `:` are punctuation, so
@@ -45,59 +45,41 @@ pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
 }
 
 /// The hidden text of each cloze `number` in a field, in order, without
-/// its hint: what the prompt for that number asks for.
+/// its hint where the card shows one: what the prompt for that number asks
+/// for. Where the card shows no hint (the `::` sits in code or maths, or
+/// the hint can't stand on its own), the `::` and what follows are part of
+/// what the card shows, so they are part of the answer.
 #[must_use]
 pub fn cloze_answers(text: &str, number: NonZeroU16) -> Vec<&str> {
     let clozes = scan(text);
-    let hinted = clozes.iter().filter(|c| c.hint.is_some()).count();
-    let whole = if hinted > 0 { literal_hints(text, hinted) } else { Vec::new() };
-    let mut nth = 0;
+    let kept = if clozes.iter().any(|c| c.hint.is_some()) { kept_hints(text) } else { BTreeSet::new() };
     clozes
         .into_iter()
-        .filter_map(|c| {
+        .zip(1u32..)
+        .filter(|(c, _)| c.number == number)
+        .map(|(c, occurrence)| {
             let end = match c.hint {
-                Some(hint) => {
-                    nth += 1;
-                    if whole.get(nth - 1) == Some(&true) { c.close_start } else { hint }
-                }
-                None => c.close_start,
+                Some(hint) if kept.contains(&occurrence) => hint,
+                _ => c.close_start,
             };
-            (c.number == number).then(|| &text[c.content_start..end])
+            &text[c.content_start..end]
         })
         .collect()
 }
 
-/// For each cloze with a hint, in order: whether its `::` sits in code or
-/// maths, where the card shows it as written (the renderer's rule), so it
-/// is part of the answer. Empty, so every hint counts as before, when the
-/// marked field doesn't read back as `hinted` hints in order (a footnote
-/// moves its text to the end; a hint in a link's address isn't text).
-fn literal_hints(text: &str, hinted: usize) -> Vec<bool> {
-    // Code and maths need a backtick, a dollar, a tilde fence or an indented
-    // line: without one, every hint is in prose, with no parse.
-    let indented = text.lines().any(|line| line.starts_with("    ") || line.starts_with('\t'));
-    if !indented && !text.contains(['`', '$', '~']) {
-        return vec![false; hinted];
-    }
+thread_local! {
+    static SANITISER: Sanitiser = Sanitiser::new();
+}
+
+/// The occurrences (from 1, in field order) whose hint the card shows,
+/// decided by the renderer itself on the field's HTML. Highlighting is left
+/// out: it only colours code where it stands. The sanitiser runs only on
+/// raw HTML, the one case where it changes the tags.
+fn kept_hints(text: &str) -> BTreeSet<u32> {
     let marked = mark(text);
-    let arena = Arena::new();
-    let root = comrak::parse_document(&arena, &marked.text, &markdown::options());
-    let mut found = Vec::with_capacity(hinted);
-    for node in root.descendants() {
-        let data = node.data();
-        let (literal, words): (bool, &str) = match &data.value {
-            NodeValue::FootnoteDefinition(_) | NodeValue::FootnoteReference(_) => return Vec::new(),
-            NodeValue::Text(t) => (false, t),
-            NodeValue::HtmlInline(t) => (false, t),
-            NodeValue::HtmlBlock(b) => (false, &b.literal),
-            NodeValue::Code(c) => (true, &c.literal),
-            NodeValue::CodeBlock(c) => (true, &c.literal),
-            NodeValue::Math(m) => (true, &m.literal),
-            _ => continue,
-        };
-        found.extend(std::iter::repeat_n(literal, words.matches(HINT).count()));
-    }
-    if found.len() == hinted { found } else { Vec::new() }
+    let written = markdown::to_html(&marked.text, &markdown::options(), Raw::Html, &Highlighter::spent());
+    let html = if written.has_raw_html { SANITISER.with(|s| s.clean(&written.html)) } else { written.html };
+    segment::kept_hints(&html, &marked.numbers)
 }
 
 /// How many times each cloze number occurs in a field.

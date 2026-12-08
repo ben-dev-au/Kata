@@ -154,10 +154,16 @@
 </div>
 
 <style>
+  /* Tiles grow to show their whole prompt, so a board taller than the
+     stage scrolls; the padding keeps tile shadows inside it. */
   .board {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 0.625rem;
+    max-height: 100%;
+    overflow-y: auto;
+    padding: 0.25rem;
+    margin: -0.25rem;
   }
 
   .column {
@@ -203,7 +209,6 @@
   .tile[data-wrong] {
     box-shadow: inset 0 0 0 2px var(--danger);
   }
-
 
   .tile[data-matched] {
     opacity: 0;

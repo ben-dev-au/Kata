@@ -173,7 +173,6 @@ interface FakeReview {
   mode: StudyMode;
   durationMs: number;
   before: PromptSchedule;
-  beforeProgress: Progress;
   live: boolean;
 }
 
@@ -189,7 +188,6 @@ function id(space: number, n: number): string {
   const hex = (space * 1_000_003 + n).toString(16).padStart(12, "0");
   return `00000000-0000-4000-8000-${hex}`;
 }
-
 
 /** The deck order the core uses: name with ASCII case folded, then id. */
 function deckKey(deck: FakeDeck): string {
@@ -327,6 +325,11 @@ function checkDay(dayStart: number): void {
 }
 
 /** New until a prompt is reviewed; then how far along. */
+/** Mastered when every prompt the card asks is strong; otherwise learning (`progressOf` reads an unreviewed card as new). */
+function progressNow(card: FakeCard): Progress {
+  return keysOf(card.kind, card.front).every((k) => card.prompts.get(k)?.strong === true) ? "mastered" : "learning";
+}
+
 function progressOf(card: FakeCard): Progress {
   const reviewed = [...card.prompts.values()].some((s) => s.due !== null);
   return !reviewed ? "new" : card.progress === "new" ? "learning" : card.progress;
@@ -616,13 +619,13 @@ export class FakeCore implements CoreApi {
       const interval = grade === "again" ? INTERVAL_MS.again : INTERVAL_MS[grade] * 2 ** schedule.reps;
       this.#seq += 1;
       const review = `${DEVICE}:${String(this.#seq)}`;
-      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, grade, mode, durationMs, before: schedule, beforeProgress: card.progress, live: true });
+      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, grade, mode, durationMs, before: schedule, live: true });
       const history = this.#history.get(`${card.id}/${key}`) ?? [];
       history.push(review);
       this.#history.set(`${card.id}/${key}`, history);
       const due = at + interval;
       card.prompts.set(key, { due, last: at, reps: schedule.reps + 1, strong: interval >= MASTERED_MS });
-      card.progress = keysOf(card.kind, card.front).every((k) => card.prompts.get(k)?.strong === true) ? "mastered" : "learning";
+      card.progress = progressNow(card);
       return { review, dueMs: due };
     });
   }
@@ -646,7 +649,7 @@ export class FakeCore implements CoreApi {
       // as the fake can't work a schedule out again.
       if (history.at(-1) === review && card) {
         card.prompts.set(record.key, record.before);
-        card.progress = record.beforeProgress;
+        card.progress = progressNow(card);
       }
       history.splice(history.indexOf(review), 1);
     });

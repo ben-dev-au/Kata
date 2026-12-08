@@ -37,3 +37,21 @@ test("a reversed card is mastered only when both sides are", async () => {
   }
   expect(await mastered()).toBe(1);
 });
+
+test("undoing one side of a reversed card keeps it unmastered while the other side is weak", async () => {
+  const core = new FakeCore({ specs: [] });
+  const deck = await core.createDeck("Words", null);
+  const card = core.addCard(deck, "reversed", "chat", "cat");
+  const mastered = async () => (await core.decks(today())).find((d) => d.id === deck)?.mastered;
+  for (const key of ["front", "back"]) {
+    for (let i = 0; i < 4; i += 1) {
+      await core.review({ card, key }, "easy", "flip", 1_000);
+    }
+  }
+  expect(await mastered()).toBe(1);
+  const { review } = await core.review({ card, key: "front" }, "again", "flip", 1_000);
+  await core.review({ card, key: "back" }, "again", "flip", 1_000);
+  await core.retract(review);
+  // The front is strong again; the back is still weak.
+  expect(await mastered()).toBe(0);
+});
