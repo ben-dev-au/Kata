@@ -36,6 +36,17 @@ test("clozes_survive_formatting", async () => {
   expect(await formatCode("sql", sql)).toEqual({ ok: true, code: "SELECT\n  {{c1::name::a column}}\nFROM\n  t\n  {{c2::where a = 1\nand b = 2}}" });
 });
 
+test("a_cloze_in_a_string_keeps_its_quotes_working", async () => {
+  // Prettier picks the quotes from what the string holds, and the placeholder holds none.
+  expect(await formatCode("javascript", `const s = '{{c1::a"b}}'`)).toEqual({
+    ok: false,
+    line: null,
+    reason: "A cloze in a string would have changed the string's quotes, so nothing changed.",
+  });
+  // Quotes the cloze doesn't hold can change as usual.
+  expect(await formatCode("javascript", "const s = '{{c1::ab}}'")).toEqual({ ok: true, code: 'const s = "{{c1::ab}}";' });
+});
+
 test("a_cloze_inside_a_token_refuses", async () => {
   const code = "const a = 1;\nprint{{c1::Line}}(a)";
   expect(await formatCode("javascript", code)).toEqual({

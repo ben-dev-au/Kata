@@ -95,5 +95,12 @@ export async function formatCode(language: string, code: string, width: Width = 
     return { ok: false, line: null, reason: `The ${known.name} formatter stopped, so nothing changed.` };
   }
   const back = kept.restore(formatted.replace(/\n+$/, ""));
-  return back === null ? { ok: false, line: null, reason: "A cloze would have moved, so nothing changed." } : { ok: true, code: back };
+  if ("code" in back) {
+    return { ok: true, code: back.code };
+  }
+  return {
+    ok: false,
+    line: null,
+    reason: back.refused === "moved" ? "A cloze would have moved, so nothing changed." : "A cloze in a string would have changed the string's quotes, so nothing changed.",
+  };
 }

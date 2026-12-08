@@ -6,6 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import { readSetting } from "../settings/stored";
 import { nextClozeNumber } from "./cloze";
 import { fieldHooks } from "./hooks";
+import { touchedLines } from "./lines";
 
 export const STYLE_KEY = "kata.editor.style";
 
@@ -86,19 +87,10 @@ function wrap(view: EditorView, before: string, after = before): boolean {
 /** Start each selected line with `add`, or take off a start matching `has`. */
 function linePrefix(view: EditorView, has: RegExp, add: string): boolean {
   const { state } = view;
-  const changes: { from: number; to?: number; insert?: string }[] = [];
-  let last = -1;
-  for (const r of state.selection.ranges) {
-    for (let pos = r.from; pos <= r.to; ) {
-      const line = state.doc.lineAt(pos);
-      if (line.number !== last) {
-        last = line.number;
-        const found = has.exec(line.text);
-        changes.push(found ? { from: line.from, to: line.from + found[0].length } : { from: line.from, insert: add });
-      }
-      pos = line.to + 1;
-    }
-  }
+  const changes = touchedLines(state).map((line) => {
+    const found = has.exec(line.text);
+    return found ? { from: line.from, to: line.from + found[0].length } : { from: line.from, insert: add };
+  });
   view.dispatch({ changes, userEvent: "input" });
   return true;
 }
@@ -135,8 +127,9 @@ export const commands = {
     const { state } = view;
     const r = state.selection.main;
     const lang = state.facet(fieldHooks).defaultLanguage?.() ?? "";
-    const first = state.doc.lineAt(r.from);
-    const last = state.doc.lineAt(r.to);
+    const lines = touchedLines(state, [r]);
+    const first = lines[0] ?? state.doc.lineAt(r.from);
+    const last = lines.at(-1) ?? first;
     if (!r.empty) {
       const body = state.sliceDoc(first.from, last.to);
       view.dispatch({ changes: { from: first.from, to: last.to, insert: `\`\`\`${lang}\n${body}\n\`\`\`` }, selection: { anchor: first.from + 4 + lang.length }, userEvent: "input" });

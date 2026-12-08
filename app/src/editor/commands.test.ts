@@ -33,6 +33,26 @@ test("bold_uses_the_chosen_marker", async () => {
   expect(chosen.text).toBe("* a ___word___ here");
 });
 
+test("a_selection_ending_at_a_line_start_leaves_that_line_alone", async () => {
+  // Selecting whole lines (Shift+Down, a triple click) ends at the next line's start.
+  const listed = await field("one\ntwo");
+  listed.view.dispatch({ selection: { anchor: 0, head: 4 } });
+  commands.list(listed.view);
+  expect(listed.text).toBe("- one\ntwo");
+  const quoted = await field("one\ntwo");
+  quoted.view.dispatch({ selection: { anchor: 4, head: 0 } });
+  commands.quote(quoted.view);
+  expect(quoted.text).toBe("> one\ntwo");
+  const fenced = await field("one\ntwo");
+  fenced.view.dispatch({ selection: { anchor: 0, head: 4 } });
+  commands.codeBlock(fenced.view);
+  expect(fenced.text).toBe("```\none\n```\ntwo");
+  // An empty selection at a line's start is still that line.
+  const here = await field("one\ntwo", {}, 4);
+  commands.list(here.view);
+  expect(here.text).toBe("one\n- two");
+});
+
 test("a style setting that can't be read is the usual one", async () => {
   writeSetting(STYLE_KEY, "{not json");
   const handle = await select("a word", "word");

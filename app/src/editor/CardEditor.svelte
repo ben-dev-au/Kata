@@ -203,12 +203,15 @@
     return "Kata couldn't add this card. Try again.";
   }
 
+  /** An "add it as a new card" on its way: a second press waits for it. */
+  let addingAgain = false;
+
   async function addAgain() {
-    if (guard.released) {
+    if (guard.released || addingAgain) {
       return;
     }
-    // Stop asking now, so a second press can't add it twice.
-    guard.released = true;
+    // Leaving stays held until the card is in: an add that fails keeps what was typed.
+    addingAgain = true;
     try {
       await core.addCards(deck, [inputOf(draft)]);
       guard.release();
@@ -216,8 +219,9 @@
       void library.reload().catch(() => undefined);
       onreadded?.();
     } catch (error) {
-      guard.released = false;
       note = couldntAdd(error);
+    } finally {
+      addingAgain = false;
     }
   }
 

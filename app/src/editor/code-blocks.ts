@@ -8,6 +8,7 @@ import { indentLess, indentMore } from "@codemirror/commands";
 import { WidgetType, type EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { fieldHooks } from "./hooks";
+import { touchedLines } from "./lines";
 
 export interface CodeLanguage {
   id: string;
@@ -133,23 +134,6 @@ function inList(state: EditorState): boolean {
   return false;
 }
 
-/** The lines the selection touches, once each. */
-function selectedLines(state: EditorState): { from: number; text: string }[] {
-  const seen = new Set<number>();
-  const lines: { from: number; text: string }[] = [];
-  for (const range of state.selection.ranges) {
-    for (let pos = range.from; pos <= range.to; ) {
-      const line = state.doc.lineAt(pos);
-      if (!seen.has(line.number)) {
-        seen.add(line.number);
-        lines.push(line);
-      }
-      pos = line.to + 1;
-    }
-  }
-  return lines;
-}
-
 /** Tab: indent code by its unit, or a list item a level; anything else is left for the field's owner. */
 export function indent(view: EditorView): boolean {
   const { state } = view;
@@ -158,7 +142,7 @@ export function indent(view: EditorView): boolean {
     if (state.selection.ranges.every((r) => r.empty)) {
       view.dispatch(state.replaceSelection(unit), { userEvent: "input.indent" });
     } else {
-      view.dispatch({ changes: selectedLines(state).map((line) => ({ from: line.from, insert: unit })), userEvent: "input.indent" });
+      view.dispatch({ changes: touchedLines(state).map((line) => ({ from: line.from, insert: unit })), userEvent: "input.indent" });
     }
     return true;
   }
@@ -171,7 +155,7 @@ export function outdent(view: EditorView): boolean {
   if (blockAt(state)?.inCode) {
     const unit = indentUnitAt(state);
     const lead = unit === "\t" ? /^\t/ : new RegExp(`^ {1,${String(unit.length)}}`);
-    const changes = selectedLines(state).flatMap((line) => {
+    const changes = touchedLines(state).flatMap((line) => {
       const found = lead.exec(line.text);
       return found ? [{ from: line.from, to: line.from + found[0].length }] : [];
     });

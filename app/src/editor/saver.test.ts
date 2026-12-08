@@ -153,6 +153,44 @@ test("typing_while_a_move_into_a_gone_deck_is_sent_sends_nothing_more", async ()
   expect(edit).toHaveBeenCalledTimes(1);
 });
 
+/** `core`'s edits, each taking `ms`; what the spy counts. */
+function slowEdits(core: FakeCore, ms: number) {
+  const real = core.editCard.bind(core);
+  return vi.spyOn(core, "editCard").mockImplementation((...args) => new Promise((done) => setTimeout(done, ms)).then(() => real(...args)));
+}
+
+test("a_save_queued_behind_a_move_into_a_gone_deck_sends_nothing_more", async () => {
+  const { core, card } = await opened();
+  const rivers = await core.createDeck("Rivers", null);
+  core.deleteDeck(rivers);
+  const edit = slowEdits(core, SAVE_DELAY_MS * 4);
+  const saver = new CardSaver(core, card);
+  saver.change(typed(card, { back: "Mine" }), rivers);
+  void saver.flush();
+  await vi.advanceTimersByTimeAsync(0);
+  // Typed while the move is slow to answer: its own save queues behind it.
+  saver.change(typed(card, { back: "Mine, more" }), rivers);
+  await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 12);
+  expect(saver.state).toBe("deckGone");
+  expect(edit).toHaveBeenCalledTimes(1);
+});
+
+test("a_move_into_a_gone_deck_already_taken_back_leaves_the_card_saved", async () => {
+  const { core, card } = await opened();
+  const rivers = await core.createDeck("Rivers", null);
+  core.deleteDeck(rivers);
+  slowEdits(core, SAVE_DELAY_MS * 4);
+  const saver = new CardSaver(core, card);
+  saver.change(draftOf(card), rivers);
+  void saver.flush();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(saver.state).toBe("saving");
+  // The card's own deck chosen again before the move is refused: nothing is left to save.
+  saver.change(draftOf(card), card.deck);
+  await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 12);
+  expect(saver.state).toBe("saved");
+});
+
 test("a_failed_save_says_so_and_the_next_change_tries_again", async () => {
   const { core, card, saver } = await opened();
   core.failWrites(true);

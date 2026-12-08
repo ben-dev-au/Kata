@@ -59,11 +59,16 @@ export class CardSaver {
     return this.state === "changedElsewhere" || this.state === "gone";
   }
 
+  /** Still aimed at the deck found deleted: nothing is sent until another is chosen. */
+  get #atGoneDeck(): boolean {
+    return this.state === "deckGone" && this.#deck === this.#goneDeck;
+  }
+
   /** The card now reads `draft`, in `deck`: save it after a pause. */
   change(draft: Draft, deck: string): void {
     this.#draft = draft;
     this.#deck = deck;
-    if (this.#stopped || (this.state === "deckGone" && deck === this.#goneDeck)) {
+    if (this.#stopped || this.#atGoneDeck) {
       return;
     }
     if (this.#edit() === null) {
@@ -128,7 +133,8 @@ export class CardSaver {
 
   async #save(): Promise<void> {
     const edit = this.#edit();
-    if (this.#stopped || edit === null) {
+    // A save queued behind a move found refused waits with it.
+    if (this.#stopped || this.#atGoneDeck || edit === null) {
       return;
     }
     const draft = this.#draft;
@@ -155,10 +161,16 @@ export class CardSaver {
     } catch (error) {
       if (isGone(error)) {
         this.#goneDeck = deck;
-        this.state = "deckGone";
-        // Typing meanwhile still names that deck: it waits for another.
         if (this.#deck === deck) {
+          // Typing meanwhile still names that deck: it waits for another.
+          this.state = "deckGone";
           this.#clear();
+        } else if (this.#edit() === null) {
+          // Another deck was chosen meanwhile, and nothing is left to save.
+          this.state = "saved";
+        } else {
+          this.state = "waiting";
+          this.#schedule();
         }
         this.#ondeckgone();
       } else {

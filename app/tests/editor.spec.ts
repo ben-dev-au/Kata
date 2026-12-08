@@ -763,6 +763,29 @@ test("a_card_deleted_elsewhere_is_added_again_once", async ({ page }) => {
   expect(fronts).toEqual(["France (mine)"]);
 });
 
+test("leaving_while_a_card_is_added_again_waits_until_it_is_in", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.deleteCard(id), id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (mine)");
+  const gone = top(page).locator("[data-card-gone]");
+  await expect(gone).toBeVisible();
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { slowWrites(ms: number): void; failWrites(f: boolean): void } }).kataFake;
+    fake.slowWrites(1_000);
+    fake.failWrites(true);
+  });
+  await gone.getByRole("button", { name: "Add it as a new card" }).click();
+  // Left while the add is on its way, and the add then fails: what was typed is still here.
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page).getByText("Kata couldn't add this card. Try again.")).toBeVisible();
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  await expect(field(page, "front")).toContainText("France (mine)");
+});
+
 test("an_edit_is_saved_at_once_when_the_app_goes_to_the_background", async ({ page }) => {
   const { ids } = await library(page, [["France", "Paris"]]);
   const id = ids[0] ?? "";

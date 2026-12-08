@@ -24,6 +24,18 @@ test("enter_in_code_keeps_the_indent", async () => {
   expect(handle.text).toBe("```python\ndef f():\n    x = 1\n    \n```");
 });
 
+test("tab_leaves_the_line_a_selection_ends_before", async () => {
+  await languageFor("python")?.load();
+  const doc = "```python\na\nb\n```";
+  const handle = await field(doc);
+  const a = doc.indexOf("a");
+  handle.view.dispatch({ selection: { anchor: a + 2, head: a } });
+  expect(press(handle.view, "Tab")).toBe(true);
+  expect(handle.text).toBe("```python\n    a\nb\n```");
+  expect(press(handle.view, "Shift-Tab")).toBe(true);
+  expect(handle.text).toBe(doc);
+});
+
 test("tab_indents_only_in_code", async () => {
   await languageFor("python")?.load();
   const prose = await field("hello");
