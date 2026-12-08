@@ -263,8 +263,8 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 /// version 2 file gains the sync counts table empty. A version 3 file
 /// gains each card's progress, worked out from its prompts. A version 4
 /// file gains the empty table of retractions. A version 5 file gains each
-/// deck's code language, empty. Take
-/// the write lock first and read the version again: another program opening
+/// deck's code language, empty, and stops offering cards still waiting for
+/// their deck. Take the write lock first and read the version again: another program opening
 /// the file at the same moment may have upgraded it, perhaps further than
 /// this build knows.
 fn upgrade(conn: &mut Connection) -> Result<()> {

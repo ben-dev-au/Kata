@@ -208,6 +208,20 @@ test("the_no_matches_note_follows_the_search_not_the_typing", async ({ page }) =
   await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try fewer words.");
 });
 
+test("an_empty_library_says_so_until_the_typing_is_searched", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.keyboard.press("ControlOrMeta+2");
+  await expect(top(page)).toHaveAttribute("data-page", "browse");
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards yet. Cards you add will show here.");
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await field(page).fill("a");
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards yet. Cards you add will show here.");
+  await page.clock.runFor(1_000);
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try fewer words.");
+});
+
 test("no_matches_says_so", async ({ page }) => {
   await openBrowse(page);
   await field(page).fill("zzqqxx");

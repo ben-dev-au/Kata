@@ -238,5 +238,6 @@ test("long_names_in_the_sidebar_show_two_lines_at_most", async ({ page }) => {
   expect(await heading.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThanOrEqual(2.05);
   // Pointing at a cut-short name shows the whole of it.
   await expect(deck.locator(".name")).toHaveAttribute("title", long);
-  await expect(heading).toHaveAttribute("title", long);
+  // A heading's title would be read twice by VoiceOver; Home shows it in full.
+  await expect(heading).not.toHaveAttribute("title");
 });
