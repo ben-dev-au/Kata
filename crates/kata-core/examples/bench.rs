@@ -218,7 +218,8 @@ fn main() -> ExitCode {
     println!("{:<34} {today} reviews today", "");
     let due: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "state");
-    gate.check("decks()", median(|| assert_eq!(lib.decks(day_start).unwrap().len(), DECKS)), 5.0);
+    // 7 ms (decision 81): over half is two counts that visit every card and new prompt.
+    gate.check("decks()", median(|| assert_eq!(lib.decks(day_start).unwrap().len(), DECKS)), 7.0);
     gate.check("next_prompt(All)", median(|| assert!(lib.next_prompt(Scope::All).unwrap().is_some())), 1.0);
     gate.check(
         "next_prompt(Deck)",

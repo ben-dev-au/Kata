@@ -284,3 +284,19 @@ fn review_after_one_dated_at_the_end_of_time_is_refused() {
     let result = local.review(front(id), Grade::Again, StudyMode::Flip, 0);
     assert!(matches!(result, Err(CoreError::InvalidInput(_))), "{result:?}");
 }
+
+/// Decision 79: a card suspended on another device while it's in a session
+/// keeps both: the answer given is recorded, and the card stays suspended.
+#[test]
+fn answering_a_card_suspended_meanwhile_keeps_the_answer_and_the_suspension() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    // Loaded into the session, then suspended elsewhere.
+    let asked = front(id);
+    lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
+    lib.review(asked, Grade::Good, StudyMode::Flip, 3_000).unwrap();
+    assert_eq!(summary(&lib, "D").reviewed_today, 1);
+    assert!(lib.card(id).unwrap().unwrap().suspended);
+    assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
+}
