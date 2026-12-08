@@ -179,6 +179,39 @@ fn a_version_5_file_gains_an_empty_language() {
     assert_eq!(lib.decks(T0).unwrap()[0].code_language, "sql");
 }
 
+/// Before version 6 a card that synced before its deck could be studied.
+/// The upgrade applies today's rule to cards already stored that way.
+#[test]
+fn a_version_5_file_stops_offering_a_card_whose_deck_has_not_arrived() {
+    use kata_core::store::Scope;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        let deck = lib.create_deck("Old", None).unwrap();
+        lib.add_card(
+            deck,
+            NewCard {
+                kind: CardKind::Basic,
+                front: "Q".into(),
+                back: "A".into(),
+                extra: String::new(),
+                tags: vec![],
+            },
+        )
+        .unwrap();
+    }
+    // As a version 5 file holds it: the deck not yet arrived, the card studyable.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "{UNDO_V6} DELETE FROM decks; UPDATE prompts SET studyable = 1; PRAGMA user_version = 5;"
+        ))
+        .unwrap();
+    let lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
+}
+
 /// One card reads as a session would show it, in every mode: the editor
 /// refreshes the card on screen with it after an edit.
 #[test]

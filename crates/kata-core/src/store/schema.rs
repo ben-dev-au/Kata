@@ -159,9 +159,15 @@ CREATE TABLE retracted (
 ) STRICT, WITHOUT ROWID;
 ";
 
-/// Version 6: each deck's code language, for new code blocks. A file from
-/// before has no deck with one, so every deck starts with none.
-const V6: &str = "ALTER TABLE decks ADD COLUMN code_language TEXT NOT NULL DEFAULT '';";
+/// Version 6: each deck's code language, for new code blocks (a file from
+/// before has no deck with one, so every deck starts with none); and a card
+/// that synced before its deck is no longer studyable until the deck arrives
+/// (apply keeps this from now on; this sets the cards already stored).
+const V6: &str = "
+ALTER TABLE decks ADD COLUMN code_language TEXT NOT NULL DEFAULT '';
+UPDATE prompts SET studyable = 0
+  WHERE studyable = 1 AND NOT EXISTS (SELECT 1 FROM decks d WHERE d.id = prompts.deck);
+";
 
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
