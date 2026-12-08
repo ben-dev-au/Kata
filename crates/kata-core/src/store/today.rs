@@ -214,14 +214,16 @@ fn limited(
         left / u64::from(times.new_ms.max(SHORTEST_MS)) + 1,
     );
     let reads = Reads { conn, scheduler, due_by, cut, limits, order };
+    // A near deck's rank is its place among all near decks, learned ones
+    // too, so ranks hold still while a session answers a deck's last card.
     let mut near = Vec::new();
+    let mut ranks = Vec::new();
     let mut current = Vec::new();
-    for &deck in &courses.near {
-        // Ranked among the decks kept, so a learned deck leaves no gap.
-        let Ok(rank @ 0..NOT_NEAR) = u8::try_from(near.len()) else { break };
+    for (rank, &deck) in (0u8..NOT_NEAR).zip(&courses.near) {
         let found = reads.deck(deck, rank)?;
         if found.iter().any(|c| c.at.new && c.at.group & NICE == 0) {
             near.push(deck);
+            ranks.push(rank);
             current.extend(found);
         }
     }
@@ -244,7 +246,7 @@ fn limited(
     let due_offered = places.iter().filter(|c| !c.at.new).count();
     let due_all = count(conn, "prompts_to_study", "p.due <= ?1", due_by)?;
     let waits = if due_all > due_offered as u64 {
-        Some(waiting(conn, cut, due_by, &courses.coming, &near)?)
+        Some(waiting(conn, cut, due_by, &courses.coming, &near, &ranks)?)
     } else {
         None
     };
@@ -261,13 +263,8 @@ fn limited(
                 *n = n.saturating_sub(1);
             }
         }
-        let (mut current_work, mut older_work): (Vec<Work>, Vec<Work>) = (Vec::new(), Vec::new());
-        for ((group, new), n) in left {
-            let cost = u64::from(if new { times.new_ms } else { times.seen_ms }).max(1);
-            let side = if group & OLDER == 0 { &mut current_work } else { &mut older_work };
-            side.push(Work { n, cost, due: !new });
-        }
-        Some(catching_up(&mut current_work, &mut older_work, u64::from(share), |n| {
+        let cost = |new: bool| u64::from(if new { times.new_ms } else { times.seen_ms }).max(1);
+        Some(catching_up(left, cost, u64::from(workload.current_share), |n| {
             day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0)
         }))
     } else {
@@ -335,47 +332,72 @@ fn fill(
     taken
 }
 
-/// One group's prompts of one kind (due or new) that today's offer
-/// leaves: how many, and the ms each takes.
-struct Work {
-    n: u64,
-    cost: u64,
-    due: bool,
-}
+/// What waits: how many prompts of each group in the day's order and kind
+/// (due or new).
+type Waiting = BTreeMap<(u8, bool), u64>;
 
-/// Takes whole prompts from `list` in order while they fit in `room` ms,
-/// stopping at the first that doesn't, as [`fill`] does; the ms taken.
-fn take_in_order(list: &mut [Work], room: u64) -> u64 {
+/// Takes whole prompts of one side (older or current) in the day's order
+/// while they fit in `room` ms, stopping at the first that doesn't, as
+/// [`fill`] does; the ms taken.
+fn take_in_order(left: &mut Waiting, older: bool, room: u64, cost: &impl Fn(bool) -> u64) -> u64 {
     let mut used = 0;
-    for work in list.iter_mut().filter(|w| w.n > 0) {
-        let k = work.n.min((room - used) / work.cost);
-        work.n -= k;
-        used += k * work.cost;
-        if work.n > 0 {
+    for (&(_, new), n) in left.iter_mut().filter(|((group, _), n)| (group & OLDER != 0) == older && **n > 0) {
+        let each = cost(new);
+        let k = (*n).min((room - used) / each);
+        *n -= k;
+        used += k * each;
+        if *n > 0 {
             break;
         }
     }
     used
 }
 
+/// A near deck with no must-learn card left to learn is near no more: its
+/// prompts join the other current ones.
+fn end_learned_near(left: &mut Waiting) {
+    let learned: Vec<(u8, bool)> = left
+        .keys()
+        .copied()
+        .filter(|&(group, _)| {
+            let rank = group & !NICE;
+            rank < NOT_NEAR && left.get(&(rank, true)).is_none_or(|&n| n == 0)
+        })
+        .collect();
+    for (group, new) in learned {
+        let n = left.remove(&(group, new)).unwrap_or(0);
+        *left.entry((NOT_NEAR | (group & NICE), new)).or_insert(0) += n;
+    }
+}
+
 /// Days until the due work today leaves is done, today counting as the
 /// first. Each later day is shared as [`fill`] shares one, over what waits
-/// in the day's order: current up to its share, older up to the day's
-/// time, then current again, in whole prompts, and one prompt on a day
-/// with time too short for any; so new cards that come before due ones
-/// hold them back here too.
-fn catching_up(current: &mut [Work], older: &mut [Work], share: u64, budget: impl Fn(u32) -> u64) -> u32 {
+/// in the day's order: current up to its share (three quarters while a
+/// near deck has must-learn cards to learn), older up to the day's time,
+/// then current again, in whole prompts, and one prompt on a day with time
+/// too short for any; so new cards that come before due ones hold them
+/// back here too.
+fn catching_up(
+    mut left: Waiting,
+    cost: impl Fn(bool) -> u64,
+    own_share: u64,
+    budget: impl Fn(u32) -> u64,
+) -> u32 {
     let mut days = 1;
-    while current.iter().chain(older.iter()).any(|w| w.due && w.n > 0) && days < MOST_DAYS {
+    while left.iter().any(|(&(_, new), &n)| !new && n > 0) && days < MOST_DAYS {
+        end_learned_near(&mut left);
+        let near = left.iter().any(|(&(group, new), &n)| group < NOT_NEAR && new && n > 0);
+        let share = if near { 75 } else { own_share.min(100) };
         let day = budget(days);
-        let mut used = take_in_order(current, day * share.min(100) / 100);
-        used += take_in_order(older, day - used);
-        used += take_in_order(current, day - used);
+        let mut used = take_in_order(&mut left, false, day * share / 100, &cost);
+        used += take_in_order(&mut left, true, day - used, &cost);
+        used += take_in_order(&mut left, false, day - used, &cost);
+        // Current sorts before older, so this is the offer's one prompt.
         if used == 0
             && day > 0
-            && let Some(w) = current.iter_mut().chain(older.iter_mut()).find(|w| w.n > 0)
+            && let Some(n) = left.values_mut().find(|n| **n > 0)
         {
-            w.n -= 1;
+            *n -= 1;
         }
         days += 1;
     }
@@ -391,7 +413,8 @@ fn waiting(
     due_by: i64,
     coming: &HashSet<Uuid>,
     near: &[Uuid],
-) -> Result<BTreeMap<(u8, bool), u64>> {
+    ranks: &[u8],
+) -> Result<Waiting> {
     let mut args = vec![Value::Integer(0), Value::Integer(cut)];
     let coming = list(coming.iter().copied(), &mut args)
         .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
@@ -425,10 +448,10 @@ fn waiting(
             let mut add = |group: u8, n: i64| {
                 *counts.entry((group, new)).or_insert(0) += u64::try_from(n).unwrap_or(0);
             };
-            for rank in 0..near.len() {
-                let n = r.get::<_, Option<i64>>(2 + rank)?.unwrap_or(0);
+            for (i, &rank) in ranks.iter().enumerate() {
+                let n = r.get::<_, Option<i64>>(2 + i)?.unwrap_or(0);
                 current -= n;
-                add(u8::try_from(rank).unwrap_or(NOT_NEAR) | bit, n);
+                add(rank | bit, n);
             }
             add(NOT_NEAR | bit, current);
             add(OLDER | bit, older);

@@ -235,9 +235,11 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   }
   const used = usedCurrent + usedOlder;
   const asked = prompts.filter((p) => isDue(p) || p.due === null);
+  // A near deck's rank is its place among all near decks, learned ones too,
+  // so ranks hold still while a session answers a deck's last card.
   const near = new Map<string, number>();
-  for (const [, deck] of nearDates) {
-    if (near.size < NOT_NEAR && asked.some((p) => p.deck === deck && p.due === null && !p.nice)) near.set(deck, near.size);
+  for (const [rank, [, deck]] of nearDates.slice(0, NOT_NEAR).entries()) {
+    if (asked.some((p) => p.deck === deck && p.due === null && !p.nice)) near.set(deck, rank);
   }
   const share = near.size > 0 ? 75 : workload.currentShare;
   const current: Offered[] = [];
@@ -286,39 +288,56 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   let catchingUpDays: number | null = null;
   if (dueAll > dueOffered) {
     // Each later day shared as the offer shares one, over what waits in the
-    // day's order, as in the core: current up to its share, older up to the
-    // day's time, then current again, in whole prompts that stop at the first
-    // that doesn't fit (so what is taken is a prefix of each list). New cards
-    // that come before due ones hold them back here too.
-    type Side = { list: Offered[]; at: number };
-    const currentSide: Side = { list: current, at: takenCurrent };
-    const olderSide: Side = { list: older, at: takenOlder };
-    let dueLeft = [currentSide, olderSide].reduce(
-      (sum, side) => sum + side.list.slice(side.at).filter((o) => !o.at.isNew).length,
-      0,
-    );
-    /** Takes the side's next prompt if it fits in `room` ms; the ms it took, or null. */
-    const takeNext = (side: Side, room: number): number | null => {
-      const next = side.list[side.at];
-      if (next === undefined || cost(next) > room) return null;
-      if (!next.at.isNew) dueLeft -= 1;
-      side.at += 1;
-      return cost(next);
-    };
-    const takeInOrder = (side: Side, room: number): number => {
+    // day's order, as in the core: current up to its share (three quarters
+    // while a near deck has must-learn cards to learn), older up to the
+    // day's time, then current again, in whole prompts that stop at the
+    // first that doesn't fit. New cards that come before due ones hold them
+    // back here too. What waits is counted by group and kind, keyed
+    // `group * 2 + (new ? 1 : 0)` so the keys sort in the day's order.
+    const left = new Map<number, number>();
+    for (const o of [...current.slice(takenCurrent), ...older.slice(takenOlder)]) {
+      const key = o.at.group * 2 + (o.at.isNew ? 1 : 0);
+      left.set(key, (left.get(key) ?? 0) + 1);
+    }
+    const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
+    const each = (key: number) => Math.max(1, key % 2 === 1 ? times.newMs : times.seenMs);
+    const takeInOrder = (isOlder: boolean, room: number): number => {
       let used = 0;
-      for (let t = takeNext(side, room); t !== null; t = takeNext(side, room - used)) used += t;
+      for (const [key, n] of inOrder()) {
+        if ((((key >> 1) & OLDER) !== 0) !== isOlder || n === 0) continue;
+        const k = Math.min(n, Math.floor((room - used) / each(key)));
+        left.set(key, n - k);
+        used += k * each(key);
+        if (n > k) break;
+      }
       return used;
     };
+    /** A near deck with no must-learn card left to learn is near no more. */
+    const endLearnedNear = () => {
+      const learned = inOrder().filter(([key]) => {
+        const rank = (key >> 1) & ~NICE;
+        return rank < NOT_NEAR && (left.get(rank * 2 + 1) ?? 0) === 0;
+      });
+      for (const [key, n] of learned) {
+        left.delete(key);
+        const to = (NOT_NEAR | ((key >> 1) & NICE)) * 2 + (key % 2);
+        left.set(to, (left.get(to) ?? 0) + n);
+      }
+    };
+    const dueWaits = () => inOrder().some(([key, n]) => key % 2 === 0 && n > 0);
     let days = 1;
-    while (dueLeft > 0 && days < MOST_DAYS) {
+    while (dueWaits() && days < MOST_DAYS) {
+      endLearnedNear();
+      const isNear = inOrder().some(([key, n]) => key >> 1 < NOT_NEAR && key % 2 === 1 && n > 0);
+      const dayShare = isNear ? 75 : Math.min(100, workload.currentShare);
       const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
-      let used = takeInOrder(currentSide, Math.floor((dayMs * Math.min(100, share)) / 100));
-      used += takeInOrder(olderSide, dayMs - used);
-      used += takeInOrder(currentSide, dayMs - used);
+      let used = takeInOrder(false, Math.floor((dayMs * dayShare) / 100));
+      used += takeInOrder(true, dayMs - used);
+      used += takeInOrder(false, dayMs - used);
       if (used === 0 && dayMs > 0) {
-        // A day too short for any prompt still offers one.
-        if (takeNext(currentSide, Infinity) === null) takeNext(olderSide, Infinity);
+        // A day too short for any prompt still offers one: current sorts first.
+        const first = inOrder().find(([, n]) => n > 0);
+        if (first) left.set(first[0], first[1] - 1);
       }
       days += 1;
     }

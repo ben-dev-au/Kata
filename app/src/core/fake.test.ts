@@ -158,3 +158,36 @@ test("a session keeps its own kind of page when the settings change under it, as
   await core.setSetting("holidays", JSON.stringify([{ from: date, to: date }]));
   expect(await secondPage(core, dayInfo(tomorrow), () => Promise.resolve())).toHaveLength(5);
 });
+
+/** The local date `days` from today, as YYYY-MM-DD. */
+function dateIn(days: number): string {
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+test("a session keeps the next near deck's cards once the nearest is learned, as in the core", async () => {
+  const core = new FakeCore({ specs: [] });
+  const a = await core.createDeck("A", null);
+  const b = await core.createDeck("B", null);
+  for (let i = 0; i < 3; i += 1) core.addCard(a, "basic", `A ${String(i)}`, "?");
+  for (let i = 0; i < 30; i += 1) core.addCard(b, "basic", `B ${String(i)}`, "?");
+  await core.setSetting("near_days", "30");
+  await core.setDeckCourse(a, { assessments: [dateIn(5)] });
+  await core.setDeckCourse(b, { assessments: [dateIn(10)] });
+  await core.setSetting("daily_minutes", "60");
+  const offered = (await core.today(todayInfo())).offered.map((p) => p.card);
+  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "today" as const };
+  const asked: string[] = [];
+  let page = await core.study(query, null, 20);
+  for (;;) {
+    const prompts = page.prompts.map((p) => p.view.prompt);
+    // The next page is read once 15 of this one are answered.
+    for (const p of prompts.slice(0, 15)) await core.review(p, "good", "flip", 25_000);
+    asked.push(...prompts.map((p) => p.card));
+    if (page.next === null) break;
+    page = await core.study(query, page.next, 20);
+  }
+  expect(asked).toHaveLength(offered.length);
+  expect(asked).toEqual(offered);
+});

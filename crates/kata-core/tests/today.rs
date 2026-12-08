@@ -818,3 +818,61 @@ fn catching_up_counts_whole_prompts() {
     let (promised, normal) = promise_and_normal(&mut d);
     assert!(normal <= i64::from(promised), "promised {promised}, normal on day {normal}");
 }
+
+/// Once the nearest deck's last must-learn card is answered mid-session, the
+/// next near deck keeps its rank, so the session's later pages still ask it.
+#[test]
+fn a_session_keeps_the_next_near_decks_cards() {
+    let mut d = Day::new();
+    let a = d.deck("A");
+    let b = d.deck("B");
+    d.new_cards(a, 3, 60);
+    d.new_cards(b, 30, 60);
+    d.clock.set(NOW);
+    d.lib.set_setting(Setting::NearDays, "30").unwrap();
+    d.lib.set_deck(a, vec![DeckField::Assessments(vec![date_in(5)])]).unwrap();
+    d.lib.set_deck(b, vec![DeckField::Assessments(vec![date_in(10)])]).unwrap();
+    d.minutes(60);
+    let offer = d.today().offered;
+    let query = flip_query(day_of(NOW));
+    let mut asked = Vec::new();
+    let mut page = d.lib.study(&query, None, 20).unwrap();
+    loop {
+        let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
+        // The next page is read once 15 of this one are answered.
+        for &p in prompts.iter().take(15) {
+            d.answer(p, 25_000);
+        }
+        asked.extend(prompts);
+        let Some(after) = page.next.clone() else { break };
+        page = d.lib.study(&query, Some(&after), 20).unwrap();
+    }
+    assert_eq!(asked.len(), offer.len(), "as many asked as offered");
+    assert_eq!(asked, offer, "each of today's offer once, in order");
+}
+
+/// A near deck whose last must-learn card today's offer takes is not near
+/// tomorrow, so the estimate gives current its own share from then on.
+#[test]
+fn the_estimate_ends_a_near_share_once_its_deck_is_learned() {
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    d.new_cards(older, 1000, 60);
+    let current = d.deck("Current");
+    d.due_cards(current, 300, 12);
+    let course = d.deck("Course");
+    d.new_cards(course, 1, 5);
+    d.clock.set(NOW);
+    d.lib.set_setting(Setting::NearDays, "30").unwrap();
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(20)])]).unwrap();
+    d.minutes(10);
+    let today = d.today();
+    let promised = today.catching_up_days.expect("work waits");
+    let seen = d.lib.answer_times().unwrap().seen_ms;
+    for p in today.offered {
+        d.answer(p, seen);
+    }
+    d.clock.set(NOW + DAY_MS);
+    let tomorrow = d.today().catching_up_days.expect("work still waits");
+    assert_eq!(promised, tomorrow + 1, "today's estimate counted tomorrow as tomorrow counts itself");
+}
