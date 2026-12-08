@@ -63,6 +63,11 @@ export class ImagesInFlight {
     return work;
   }
 
+  /** Whether an image is still being kept. */
+  get busy(): boolean {
+    return this.#pending.size > 0;
+  }
+
   /** Resolves once every image started so far has gone in (or been refused). */
   async settled(): Promise<void> {
     while (this.#pending.size > 0) {

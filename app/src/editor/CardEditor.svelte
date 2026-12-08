@@ -169,6 +169,9 @@
     const sent = draft;
     try {
       await core.addCards(deck, [inputOf(sent)]);
+      // An image pasted while the card was written lands before the fields are drawn
+      // again, so it starts the next card rather than going nowhere.
+      await inFlight.settled();
       note = `Added to ${deckName}.`;
       draft = afterAdding(sent, draft);
       // Closed again, unless Extra keeps what was typed after Add.
@@ -255,7 +258,7 @@
     await tick();
   }
 
-  const guard = new LeaveGuard(saver);
+  const guard = new LeaveGuard(saver, inFlight);
   $effect(() => guard.attach(router));
 
   /**

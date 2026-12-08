@@ -3,6 +3,7 @@
 // made elsewhere waits for a choice, or a save failed, leaving is held and
 // the editor says why; a phone that hides the app saves at once.
 import type { Router } from "../nav/router.svelte";
+import type { ImagesInFlight } from "./images";
 import type { CardSaver, SaveState } from "./saver.svelte";
 
 const NEXT_STEP: Partial<Record<SaveState, string>> = {
@@ -13,13 +14,16 @@ const NEXT_STEP: Partial<Record<SaveState, string>> = {
 
 export class LeaveGuard {
   readonly #saver: CardSaver | null;
+  readonly #images: ImagesInFlight | null;
+  #attached = false;
   /** Leaving was refused; `retry` leaves anyway. */
   #asked = $state.raw<{ retry: () => void } | null>(null);
   /** Left without saving, or added again as a new card: the card is written no more. */
   released = $state(false);
 
-  constructor(saver: CardSaver | null) {
+  constructor(saver: CardSaver | null, images: ImagesInFlight | null = null) {
     this.#saver = saver;
+    this.#images = images;
   }
 
   /** Whether leaving now would lose what was typed. */
@@ -42,8 +46,10 @@ export class LeaveGuard {
       }
     };
     document.addEventListener("visibilitychange", hidden);
+    this.#attached = true;
     const release = router.hold((retry) => this.#allow(retry));
-    // Once the save resolves, the refused leave is dropped for good: a later failure asks afresh.
+    // Once the save is no longer stuck (saved, or being tried again as you type or retry), the
+    // refused leave is dropped for good: a later failure asks afresh, never replaying an old move.
     const settle = $effect.root(() => {
       $effect(() => {
         if (this.#asked && !this.unsaved) {
@@ -52,6 +58,7 @@ export class LeaveGuard {
       });
     });
     return () => {
+      this.#attached = false;
       document.removeEventListener("visibilitychange", hidden);
       release();
       settle();
@@ -60,6 +67,8 @@ export class LeaveGuard {
 
   /** Save what's waiting; `true` once written, `false` (and the editor says why) if it can't be yet. */
   async finish(retry: () => void): Promise<boolean> {
+    // An image still being kept goes in first, so it's saved with the rest.
+    await this.#images?.settled();
     await this.#saver?.flush();
     return this.#allow(retry);
   }
@@ -79,6 +88,15 @@ export class LeaveGuard {
   }
 
   #allow(retry: () => void): boolean {
+    if (this.#images?.busy && !this.released) {
+      // An image is still being kept: leave once it has gone in (a moment), not before.
+      void this.#images.settled().then(() => {
+        if (this.#attached) {
+          retry();
+        }
+      });
+      return false;
+    }
     if (!this.unsaved) {
       return true;
     }

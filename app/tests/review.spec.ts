@@ -1152,3 +1152,41 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
   await editor.getByRole("button", { name: "Done" }).click();
   await expect(editor).toHaveCount(0);
 });
+
+test("done_in_review_waits_for_an_image_still_being_kept", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Capitals", null);
+    fake.addCard(id, "basic", "Capital of Australia?", "Canberra");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page).locator("[data-front]")).toHaveText("Capital of Australia?");
+  await still(page);
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  const editor = layer(page).locator("[data-review-editor]");
+  await expect(editor.getByRole("heading", { name: "Edit card" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(300));
+  const back = editor.locator("[data-field=back] .cm-content");
+  await back.click();
+  await back.evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  // Done straight away, before the image is kept.
+  await editor.getByRole("button", { name: "Done" }).click();
+  await expect(editor).toHaveCount(0);
+  const stored = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { browse(q: object, a: null, n: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ back: string } | null> } }).kataFake;
+    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    return (await fake.cardForEdit(rows[0]?.id ?? ""))?.back;
+  });
+  expect(stored).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
+});

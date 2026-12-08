@@ -773,3 +773,42 @@ test("an_image_pasted_just_before_add_goes_in_the_card", async ({ page }) => {
   // Nothing of it is left for the next card.
   await expect(field(page, "back")).toHaveText("");
 });
+
+test("an_image_pasted_while_a_card_is_added_starts_the_next_card", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Chart");
+  await write(page, "back", "See:");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(300));
+  await field(page, "back").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  // After Add, while the card is being written: lands once the fields have cleared.
+  await paste(page, "back", { files: [{ name: "chart.png", type: "image/png", bytes: PNG }] });
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  await write(page, "front", "Chart 2");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const cards = () =>
+    page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: Fake }).kataFake;
+      const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+      return (await Promise.all(rows.map((r) => fake.cardForEdit(r.id)))).map((c) => `${c?.front ?? ""} / ${c?.back ?? ""}`).sort();
+    });
+  await expect.poll(async () => (await cards()).length).toBe(2);
+  const backs = await cards();
+  expect(backs[0]).toBe("Chart / See:");
+  expect(backs[1]).toMatch(/^Chart 2 \/ !\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+});
+
+test("leaving_waits_for_an_image_still_being_kept", async ({ page }) => {
+  const { ids } = await library(page, [["Chart", "See:"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(300));
+  await field(page, "back").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await paste(page, "back", { files: [{ name: "chart.png", type: "image/png", bytes: PNG }] });
+  // Straight away, before the image is kept.
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  await expect.poll(async () => (await stored(page, id))?.back, { timeout: 5000 }).toMatch(/^See:!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+});
