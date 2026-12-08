@@ -47,6 +47,18 @@ test("a bad name, language or card is refused before a deleted deck is found, as
   expect(await kind(core.renameDeck("x", " "))).toBe("badId");
 });
 
+test("a bad id or card is refused before a locked library is found, as in the core", async () => {
+  const core = new FakeCore(SCREENSHOT);
+  const [deck] = await core.decks(today());
+  if (!deck) throw new Error("no deck");
+  core.failWrites(true);
+  const kind = (p: Promise<unknown>) => p.then(() => "saved", (e: { detail?: { kind?: string } }) => e.detail?.kind);
+  const card = { kind: "basic" as const, front: "a", back: "b", extra: "", choices: [] };
+  expect(await kind(core.addCards("x", [card]))).toBe("badId");
+  expect(await kind(core.addCards(deck.id, [{ ...card, front: "x".repeat(300_000) }]))).toBe("tooLarge");
+  expect(await kind(core.addCards(deck.id, [card]))).toBe("failed");
+});
+
 test("collections sort by name ignoring case, as in the core", async () => {
   const core = new FakeCore({ collections: ["Zebra", "apple"] });
   expect((await core.collections()).map((c) => c.name)).toEqual(["apple", "Zebra"]);

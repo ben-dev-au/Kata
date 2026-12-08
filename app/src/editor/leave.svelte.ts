@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Leaving a card being edited never drops what was typed. While a change
-// made elsewhere waits for a choice, or a save failed, leaving is held and
-// the editor says why; a phone that hides the app saves at once.
+// made elsewhere waits for a choice, a save failed, or the deck chosen was
+// deleted elsewhere, leaving is held and the editor says why; a phone that
+// hides the app saves at once.
 import type { Router } from "../nav/router.svelte";
 import type { ImagesInFlight } from "./images";
 import type { CardSaver, SaveState } from "./saver.svelte";
@@ -10,6 +11,7 @@ const NEXT_STEP: Partial<Record<SaveState, string>> = {
   changedElsewhere: "choose which version to keep first",
   failed: "try saving again first",
   gone: "add it as a new card first",
+  deckGone: "choose another deck first",
 };
 
 export class LeaveGuard {

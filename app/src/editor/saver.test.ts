@@ -113,6 +113,30 @@ test("a_card_deleted_elsewhere_is_gone", async () => {
   expect(saver.state).toBe("gone");
 });
 
+test("typing_while_the_chosen_deck_is_gone_waits_for_another_deck", async () => {
+  const { core, card } = await opened();
+  const rivers = await core.createDeck("Rivers", null);
+  core.deleteDeck(rivers);
+  let reads = 0;
+  const gone = new CardSaver(core, card, () => (reads += 1));
+  const edit = vi.spyOn(core, "editCard");
+  gone.change(typed(card, { back: "Mine" }), rivers);
+  await gone.flush();
+  expect(gone.state).toBe("deckGone");
+  expect(edit).toHaveBeenCalledTimes(1);
+  // More typing can't save into that deck: nothing is sent, nothing read again.
+  gone.change(typed(card, { back: "Mine, more" }), rivers);
+  await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 3);
+  expect(edit).toHaveBeenCalledTimes(1);
+  expect(reads).toBe(1);
+  expect(gone.state).toBe("deckGone");
+  // Another deck saves the move and the typing together.
+  gone.change(typed(card, { back: "Mine, more" }), card.deck);
+  await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+  expect(await backOf(core, card.id)).toBe("Mine, more");
+  expect(gone.state).toBe("saved");
+});
+
 test("a_failed_save_says_so_and_the_next_change_tries_again", async () => {
   const { core, card, saver } = await opened();
   core.failWrites(true);

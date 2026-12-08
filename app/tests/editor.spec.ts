@@ -644,6 +644,29 @@ test("code_in_a_field_takes_the_colours_a_card_gives_it", async ({ page }) => {
   expect(await keyword.evaluate(colour)).not.toBe(await line.evaluate(colour));
 });
 
+test("leaving_with_a_move_into_a_deleted_deck_unsaved_asks_first", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: Fake }).kataFake.createDeck("Rivers", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await editCard(page, id);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; deleteDeck(id: string): void } }).kataFake;
+    fake.deleteDeck(fake.deckNamed("Rivers"));
+  });
+  await field(page, "back").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (capital)");
+  await top(page).getByLabel("Deck").selectOption({ label: "Rivers" });
+  await expect(top(page).getByRole("alert")).toContainText("That deck has been deleted");
+  await top(page).getByRole("button", { name: "Back" }).click();
+  // The typing isn't saved either: the page stays and says why.
+  await expect(top(page).locator("[data-leave-held]")).toContainText("isn't saved: choose another deck first.");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
+});
+
 test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) => {
   const { ids } = await library(page, [["France", "Paris"]]);
   const id = ids[0] ?? "";

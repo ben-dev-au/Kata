@@ -181,6 +181,7 @@ test("a_bad_name_is_refused_in_one_line", async ({ page }) => {
     const lines = await alert.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
     expect(lines).toBe(1);
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
   }
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
@@ -285,6 +286,11 @@ test("a_chosen_collection_deleted_elsewhere_says_so_when_read", async ({ page })
   // The choice falls back, and says why.
   await expect(dialog.getByRole("radio", { name: "No collection" })).toBeChecked();
   await expect(dialog.getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
+  // It's about the collection, not the name typed.
+  await expect(dialog.getByLabel("Name")).not.toHaveAttribute("aria-invalid", "true");
+  // Picking another answers it.
+  await dialog.getByRole("radio", { name: "Medicine" }).check();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
 });
 
 test("a_new_deck_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {

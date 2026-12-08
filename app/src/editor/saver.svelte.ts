@@ -8,14 +8,15 @@ import { changesFrom, draftOf, type Draft } from "./draft";
 
 export const SAVE_DELAY_MS = 500;
 
-/**
- * `waiting`: a change is due to save; `changedElsewhere` and `gone` stop
- * saving until resolved; `failed` tries again on the next change.
- */
 /** What adding to, or moving a card into, a deck deleted elsewhere says. */
 export const DECK_GONE = "That deck has been deleted, perhaps on another device. Choose another deck.";
 
-/** `deckGone`: the deck it was moving to was deleted; choosing another saves again. */
+/**
+ * `waiting`: a change is due to save; `changedElsewhere` and `gone` stop
+ * saving until resolved; `failed` tries again on the next change;
+ * `deckGone`: the deck it was moving to was deleted, and saving waits for
+ * another deck to be chosen.
+ */
 export type SaveState = "saved" | "waiting" | "saving" | "changedElsewhere" | "gone" | "deckGone" | "failed";
 
 export class CardSaver {
@@ -29,6 +30,8 @@ export class CardSaver {
   #savedDeck: string;
   #draft: Draft;
   #deck: string;
+  /** The deck found deleted, while `deckGone`. */
+  #goneDeck: string | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** The save under way, or the last one; saves run one after another. */
   #running: Promise<void> = Promise.resolve();
@@ -60,7 +63,7 @@ export class CardSaver {
   change(draft: Draft, deck: string): void {
     this.#draft = draft;
     this.#deck = deck;
-    if (this.#stopped) {
+    if (this.#stopped || (this.state === "deckGone" && deck === this.#goneDeck)) {
       return;
     }
     if (this.#edit() === null) {
@@ -151,6 +154,7 @@ export class CardSaver {
       }
     } catch (error) {
       if (isGone(error)) {
+        this.#goneDeck = deck;
         this.state = "deckGone";
         this.#ondeckgone();
       } else {

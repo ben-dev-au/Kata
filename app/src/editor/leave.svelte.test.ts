@@ -17,6 +17,7 @@ test("leaving is held, saying what to do, only while work isn't saved", async ()
     ["changedElsewhere", "choose which version to keep first"],
     ["failed", "try saving again first"],
     ["gone", "add it as a new card first"],
+    ["deckGone", "choose another deck first"],
   ] as const) {
     const guard = new LeaveGuard(saverIn(state));
     expect(await guard.finish(() => left.push(state))).toBe(false);

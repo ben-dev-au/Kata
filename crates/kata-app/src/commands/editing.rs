@@ -167,8 +167,8 @@ pub fn card_for_edit(lib: &Library, id: &str) -> Result<Option<EditableCardView>
 ///
 /// # Errors
 /// `BadId`; `BadInput` for a `seen` no read gave; `TooLarge` naming a
-/// field past 256 KB; the library's own errors (a deck moved to that is
-/// deleted).
+/// field past 256 KB; `Gone` for a deck it is moved to that was deleted
+/// since it was shown; the library's own errors.
 pub fn edit_card(
     lib: &mut Library,
     id: &str,

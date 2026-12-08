@@ -285,8 +285,11 @@ test("an_earlier_move_landing_leaves_the_newer_choice_shown", async ({ page }) =
 });
 
 test("a_collection_choice_is_sent_at_once_when_the_app_is_hidden", async ({ page }) => {
+  await page.clock.install();
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);
+  // Time stands still, so only the hiding can send the choice.
+  await page.clock.pauseAt(Date.now() + 60_000);
   await top(page).getByRole("radio", { name: "Programming" }).check();
   // A phone closes an app from the background: the choice can't wait.
   await page.evaluate(() => {
@@ -299,7 +302,7 @@ test("a_collection_choice_is_sent_at_once_when_the_app_is_hidden", async ({ page
       const deck = (await fake.decks(new Date().setHours(0, 0, 0, 0))).find((d) => d.id === fake.deckNamed("Anatomy"));
       return (await fake.collections()).find((c) => c.id === deck?.collection)?.name ?? null;
     });
-  await expect.poll(collectionOf, { timeout: 250, intervals: [25] }).toBe("Programming");
+  await expect.poll(collectionOf).toBe("Programming");
 });
 
 test("moving_a_deck_deleted_elsewhere_shows_it_gone", async ({ page }) => {

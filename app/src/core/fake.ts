@@ -738,9 +738,10 @@ export class FakeCore implements CoreApi {
 
   #addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
     return this.#answer(() => {
-      this.#writable();
+      // As in the core: the id, the cards, the write, then the deck.
       parsedId(deckId);
       cards.forEach(checkCard);
+      this.#writable();
       const deck = this.#liveDeck(deckId, true);
       const list = this.#cards.get(deck.id) ?? [];
       this.#changes += 1;
