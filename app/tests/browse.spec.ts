@@ -177,6 +177,19 @@ test("the_sidebar_search_carries_its_text", async ({ page }) => {
   await expect(field(page)).toHaveValue("enzyme");
 });
 
+test("no_matches_with_only_a_chip_doesnt_ask_for_fewer_words", async ({ page }) => {
+  await openBrowse(page);
+  // Nothing is mastered, as far as this page can tell.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const real = fake.browse.bind(fake);
+    fake.browse = (query, after, limit) => real(query.state === "mastered" ? { ...query, text: "zzqqxx" } : query, after, limit);
+  });
+  await top(page).getByRole("radio", { name: "Mastered" }).check();
+  await expect(heading(page)).toHaveText("0 cards");
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try another filter.");
+});
+
 test("no_matches_says_so", async ({ page }) => {
   await openBrowse(page);
   await field(page).fill("zzqqxx");
