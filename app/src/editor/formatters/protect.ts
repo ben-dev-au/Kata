@@ -19,16 +19,24 @@ export type Protected =
        * The formatted text with the clozes back; `moved` if one moved or was
        * lost, `quotes` if a string around one may now end inside it.
        * `strings` reads a text and gives, for a place in it, the quote mark
-       * of the innermost string there, or `null` outside any.
+       * of the innermost string there, or `null` outside any; used only
+       * when `quotes`.
        */
       restore(formatted: string, strings: Strings): { code: string } | { refused: "moved" | "quotes" };
+      /** Whether some cloze's answer holds a quote mark, so `restore` reads strings. */
+      quotes: boolean;
       /** A line of `text` as a line of the code given. */
       lineOf(line: number): number;
     }
   | { ok: false; line: number };
 
-/** Reads `text`; the result gives the quote mark of the innermost string at a place in it, or `null`. */
-export type Strings = (text: string) => (at: number) => string | null;
+/**
+ * Reads `text`: `clean` if it read without a mistake, and `at` gives the
+ * quote mark of the innermost string at a place in it, or `null`.
+ */
+export type Strings = (text: string) => { clean: boolean; at(at: number): string | null };
+
+const QUOTING = /['"`]/;
 
 const WORD = /[\p{L}\p{N}_$]/u;
 /** A prefix no name in `code` starts with, so a placeholder can't be confused with the code's own. */
@@ -88,23 +96,28 @@ export function protect(code: string, wholeLines: (name: string) => string): Pro
     at = cloze.to;
   }
   text += code.slice(at);
+  const quoting = swaps.filter(({ answer }) => QUOTING.test(answer));
   return {
     ok: true,
     text,
+    quotes: quoting.length > 0,
     restore(formatted, strings) {
       if (swaps.some(({ placeholder }) => formatted.split(placeholder).length !== 2)) {
         return { refused: "moved" };
       }
       // Read before any cloze goes back, so no answer is read as code; only
       // for answers holding a quote mark, so other formats parse nothing more.
-      const quoting = swaps.filter(({ answer }) => /['"`]/.test(answer));
       if (quoting.length > 0) {
         const was = strings(text);
         const now = strings(formatted);
+        // What the parser misread (a string it doesn't know) can't be checked.
+        if (!was.clean || !now.clean) {
+          return { refused: "quotes" };
+        }
         for (const { placeholder, answer, at } of quoting) {
-          const mark = now(formatted.indexOf(placeholder));
+          const mark = now.at(formatted.indexOf(placeholder));
           // A string around the cloze turned to a quote mark its answer holds would end inside it.
-          if (mark !== null && mark !== was(at) && answer.includes(mark)) {
+          if (mark !== null && mark !== was.at(at) && answer.includes(mark)) {
             return { refused: "quotes" };
           }
         }

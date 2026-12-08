@@ -63,13 +63,21 @@ test("a_string_around_a_cloze_is_found_past_comments_templates_and_other_clozes"
   expect(await formatCode("javascript", `const s = /* it's */\n  'a {{c1::"x"}} b';`)).toEqual(refused);
   // A string inside a template literal.
   expect(await formatCode("javascript", "const t = `${'a {{c1::\"x\"}} b'}`;")).toEqual(refused);
+  // A JSX attribute's value, and a JSON key in single quotes (not JSON, but Prettier reads it).
+  expect(await formatCode("javascript", `const a = <a title='say {{c1::"hi"}}' />;`)).toEqual(refused);
+  expect(await formatCode("json", `{'a {{c1::"x"}}': 1}`)).toEqual(refused);
   // An earlier cloze's answer isn't read as code.
   expect(await formatCode("javascript", `f({{c1::it's}}, 'b {{c2::"c"}} d');`)).toEqual(refused);
 });
 
+test("a_key_that_is_a_cloze_keeps_its_quotes", async () => {
+  expect(await formatCode("javascript", `const o = { '{{c1::a-b}}': 1 };`)).toEqual({ ok: true, code: `const o = { "{{c1::a-b}}": 1 };` });
+  expect(await formatCode("typescript", `type T = { "{{c1::a-b}}": number };`)).toEqual({ ok: true, code: `type T = { "{{c1::a-b}}": number };` });
+});
+
 test("a_cloze_outside_a_string_formats_whatever_quotes_change_elsewhere", async () => {
   expect(await formatCode("javascript", "// {{c1::don't}} do this\nconst y = 'a'")).toEqual({ ok: true, code: "// {{c1::don't}} do this\nconst y = \"a\";" });
-  expect(await formatCode("javascript", `const o = { "a": {{c1::"x"}} }`)).toEqual({ ok: true, code: `const o = { a: {{c1::"x"}} };` });
+  expect(await formatCode("javascript", `const o = { "a": {{c1::"x"}} }`)).toEqual({ ok: true, code: `const o = { "a": {{c1::"x"}} };` });
   expect(await formatCode("javascript", `f('a', {{c1::"x"}}, 'b')`)).toEqual({ ok: true, code: `f("a", {{c1::"x"}}, "b");` });
   expect(await formatCode("css", `p { font-family: {{c1::"Helvetica Neue"}}, 'Arial' }`)).toMatchObject({ ok: true });
 });

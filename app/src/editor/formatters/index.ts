@@ -61,15 +61,24 @@ const FORMATTERS: Readonly<Record<string, Formatter>> = {
 /**
  * Strings read by the language's own parser, so comments, regexes, template
  * literals and strings over several lines are told apart as the language
- * does. A string node's first mark, after any prefix (`f`, `r`, `b`, `R`,
- * `u8`), is its quote.
+ * does. A string node (or a JSX attribute's value) has its quote as its
+ * first mark, after any prefix (`f`, `r`, `b`, `R`, `u8`).
  */
 export function stringsBy(parser: Parser): Strings {
   return (text) => {
     const tree = parser.parse(text);
-    return (at) => {
+    let clean = true;
+    tree.iterate({
+      enter: (node) => {
+        if (node.type.isError) {
+          clean = false;
+        }
+        return clean;
+      },
+    });
+    const at = (at: number): string | null => {
       for (let node: SyntaxNode | null = tree.resolveInner(at, 1); node; node = node.parent) {
-        if (/string|textblock/i.test(node.type.name)) {
+        if (/string|textblock|jsxattributevalue/i.test(node.type.name)) {
           const mark = /^[A-Za-z0-9_]*(['"`])/.exec(text.slice(node.from, node.to))?.[1];
           if (mark) {
             return mark;
@@ -78,6 +87,7 @@ export function stringsBy(parser: Parser): Strings {
       }
       return null;
     };
+    return { clean, at };
   };
 }
 
@@ -118,7 +128,15 @@ export async function formatCode(language: string, code: string, width: Width = 
     }
     return { ok: false, line: null, reason: `The ${known.name} formatter stopped, so nothing changed.` };
   }
-  const back = kept.restore(formatted.replace(/\n+$/, ""), stringsBy((await known.description.load()).language.parser));
+  let strings: Strings = () => ({ clean: true, at: () => null });
+  if (kept.quotes) {
+    try {
+      strings = stringsBy((await known.description.load()).language.parser);
+    } catch {
+      return { ok: false, line: null, reason: `${known.name} couldn't be read to check its strings, so nothing changed.` };
+    }
+  }
+  const back = kept.restore(formatted.replace(/\n+$/, ""), strings);
   if ("code" in back) {
     return { ok: true, code: back.code };
   }
