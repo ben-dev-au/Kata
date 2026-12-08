@@ -3,7 +3,8 @@
 // formatter loads the first time it's used; clozes are kept safe through it.
 
 import { languageFor } from "../code-blocks";
-import { protect } from "./protect";
+import type { Parser, SyntaxNode } from "@lezer/common";
+import { protect, type Strings } from "./protect";
 import { rust, type Rustfmt } from "./rustfmt";
 import { DEFAULT_WIDTH, type FormatOptions, type Run, Unavailable, Unreadable, type Width } from "./types";
 
@@ -57,6 +58,29 @@ const FORMATTERS: Readonly<Record<string, Formatter>> = {
   java: { load: clangFor("main.java"), wholeLines: slashes },
 };
 
+/**
+ * Strings read by the language's own parser, so comments, regexes, template
+ * literals and strings over several lines are told apart as the language
+ * does. A string node's first mark, after any prefix (`f`, `r`, `b`, `R`,
+ * `u8`), is its quote.
+ */
+export function stringsBy(parser: Parser): Strings {
+  return (text) => {
+    const tree = parser.parse(text);
+    return (at) => {
+      for (let node: SyntaxNode | null = tree.resolveInner(at, 1); node; node = node.parent) {
+        if (/string|textblock/i.test(node.type.name)) {
+          const mark = /^[A-Za-z0-9_]*(['"`])/.exec(text.slice(node.from, node.to))?.[1];
+          if (mark) {
+            return mark;
+          }
+        }
+      }
+      return null;
+    };
+  };
+}
+
 /** Whether `language` (a language's id) has a formatter that runs here. */
 export function canFormat(language: string): boolean {
   return Object.hasOwn(FORMATTERS, language);
@@ -94,7 +118,7 @@ export async function formatCode(language: string, code: string, width: Width = 
     }
     return { ok: false, line: null, reason: `The ${known.name} formatter stopped, so nothing changed.` };
   }
-  const back = kept.restore(formatted.replace(/\n+$/, ""));
+  const back = kept.restore(formatted.replace(/\n+$/, ""), stringsBy((await known.description.load()).language.parser));
   if ("code" in back) {
     return { ok: true, code: back.code };
   }

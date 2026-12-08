@@ -53,6 +53,20 @@ test("a_cloze_in_a_string_keeps_its_quotes_working", async () => {
   expect(await formatCode("javascript", "const s = '{{c1::ab}}'")).toEqual({ ok: true, code: 'const s = "{{c1::ab}}";' });
 });
 
+test("a_string_around_a_cloze_is_found_past_comments_templates_and_other_clozes", async () => {
+  const refused = { ok: false, line: null, reason: "A cloze in a string would have changed the string's quotes, so nothing changed." };
+  // An apostrophe earlier on the line, in a comment, a regex or text.
+  expect(await formatCode("javascript", `/* it's */ const s = 'a {{c1::"x"}} b';`)).toEqual(refused);
+  expect(await formatCode("javascript", `/'/.test(t) && t === 'a {{c1::"x"}} b'`)).toEqual(refused);
+  expect(await formatCode("css", `/* it's */ a::after { content: 'q {{c1::"x"}} r' }`)).toEqual(refused);
+  // Lines joined by the formatter.
+  expect(await formatCode("javascript", `const s = /* it's */\n  'a {{c1::"x"}} b';`)).toEqual(refused);
+  // A string inside a template literal.
+  expect(await formatCode("javascript", "const t = `${'a {{c1::\"x\"}} b'}`;")).toEqual(refused);
+  // An earlier cloze's answer isn't read as code.
+  expect(await formatCode("javascript", `f({{c1::it's}}, 'b {{c2::"c"}} d');`)).toEqual(refused);
+});
+
 test("a_cloze_outside_a_string_formats_whatever_quotes_change_elsewhere", async () => {
   expect(await formatCode("javascript", "// {{c1::don't}} do this\nconst y = 'a'")).toEqual({ ok: true, code: "// {{c1::don't}} do this\nconst y = \"a\";" });
   expect(await formatCode("javascript", `const o = { "a": {{c1::"x"}} }`)).toEqual({ ok: true, code: `const o = { a: {{c1::"x"}} };` });
