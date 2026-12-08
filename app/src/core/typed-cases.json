@@ -28,5 +28,8 @@
   { "answer": "`x.len()`", "given": "X.len()", "count": false, "ignore": false },
   { "answer": "`x.len()`", "given": "x.len( )", "count": false, "ignore": false },
   { "answer": "`x.len()`", "given": "x.len().", "count": false, "ignore": false },
-  { "answer": "`x.len()`", "given": "``", "count": false, "ignore": false }
+  { "answer": "`x.len()`", "given": "``", "count": false, "ignore": false },
+  { "answer": "が", "given": "か", "count": false, "ignore": false },
+  { "answer": "й", "given": "и", "count": false, "ignore": false },
+  { "answer": "ǘ", "given": "u", "count": false, "ignore": true }
 ]

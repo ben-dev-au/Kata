@@ -154,10 +154,19 @@
 </div>
 
 <style>
+  /* Tiles grow to show their whole prompt, so a board taller than the
+     stage scrolls (the stage lets it shrink). The padding keeps tile
+     shadows and the shake inside it; a wide line is cut in its tile, never
+     scrolled sideways. */
   .board {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 0.625rem;
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: hidden auto;
+    padding: 0.5rem;
+    margin: -0.5rem;
   }
 
   .column {
@@ -187,17 +196,20 @@
       box-shadow 120ms;
   }
 
+  /* The whole prompt shows, however long: the tile grows to hold it. */
   .tile :global(.card-html) {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
     pointer-events: none;
   }
 
   .tile :global(.card-html p) {
     margin: 0;
+  }
+
+  /* A tile can't be scrolled, so code wraps in it rather than running past
+     its edge. */
+  .tile :global(.card-html pre) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .tile[aria-pressed="true"] {
@@ -207,7 +219,6 @@
   .tile[data-wrong] {
     box-shadow: inset 0 0 0 2px var(--danger);
   }
-
 
   .tile[data-matched] {
     opacity: 0;

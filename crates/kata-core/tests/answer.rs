@@ -34,6 +34,16 @@ fn the_answer_is_the_other_side() {
 }
 
 #[test]
+fn a_cloze_in_code_or_maths_keeps_its_double_colons() {
+    // Shown whole on the card, so typed whole too.
+    assert_eq!(
+        answer_of(CardKind::Cloze, cloze(1), "`{{c1::std::io::Read}}`", ""),
+        Some(text("std::io::Read"))
+    );
+    assert_eq!(answer_of(CardKind::Cloze, cloze(1), "$${{c1::a::b}}$$", ""), Some(text("a::b")));
+}
+
+#[test]
 fn a_cloze_answer_is_its_hidden_text() {
     let front = "The capital of France is {{c2::Paris::city}}.";
     assert_eq!(answer_of(CardKind::Cloze, cloze(2), front, ""), Some(text("Paris")));

@@ -2,7 +2,7 @@
 <!-- A deck on Home: its stack, name, how far along it is, and what's due. -->
 <script lang="ts">
   import type { DeckSummary } from "../core/api";
-  import { deckLine } from "./ready";
+  import { deckLine, readyIn } from "./ready";
   import Stack from "./Stack.svelte";
   import { stackOf } from "./stack";
 
@@ -33,7 +33,7 @@
     <span class="sub">{sub}</span>
     {#if deck.dueCards > 0}
       <span class="end"><b>{n(deck.dueCards)}</b><small>due</small></span>
-    {:else if deck.reviewedToday > 0}
+    {:else if deck.reviewedToday > 0 && readyIn(deck) === 0}
       <span class="end">
         <svg class="tick" data-tick viewBox="0 0 24 20" aria-hidden="true">
           <path d="M2.4 11 Q5.8 13.2 9.1 18.4 Q13.9 7.2 22.6 1.2" class="stroke" />

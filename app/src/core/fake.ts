@@ -38,6 +38,7 @@ import {
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
+import { fold, sortKey } from "./fake-fold";
 import { NEW_PER_DAY, cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { nameProblem, trimmedName } from "./names";
 
@@ -140,6 +141,8 @@ type Progress = "new" | "learning" | "mastered";
 
 interface PromptSchedule extends Schedule {
   reps: number;
+  /** Its last interval reached mastery; a card is mastered when every prompt it asks is. */
+  strong: boolean;
 }
 
 /** Whether a prompt of `card` was never reviewed. */
@@ -183,7 +186,6 @@ interface FakeReview {
   mode: StudyMode;
   durationMs: number;
   before: PromptSchedule;
-  beforeProgress: Progress;
   live: boolean;
 }
 
@@ -201,14 +203,9 @@ function id(space: number, n: number): string {
   return `00000000-0000-4000-8000-${hex}`;
 }
 
-/** Case and accents folded away, as the core's search index does. */
-function fold(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-}
-
 /** The deck order the core uses: name with case and marks folded (its `sort_key`), then id. */
 function deckKey(deck: FakeDeck): string {
-  return `${fold(deck.name)}\u0000${deck.id}`;
+  return `${sortKey(deck.name)}\u0000${deck.id}`;
 }
 
 function compare(a: string, b: string): number {
@@ -249,14 +246,14 @@ function schedules(kind: CardKind, front: string, progress: Progress, due: boole
   const map = new Map<string, PromptSchedule>();
   for (const key of keysOf(kind, front)) {
     if (progress === "new") {
-      map.set(key, { due: null, last: null, reps: 0 });
+      map.set(key, { due: null, last: null, reps: 0, strong: false });
     } else if (due) {
       const at = born - ((n % 48) + 1) * HOUR_MS;
       // A mastered card that is due has been reviewed as often as any mastered card.
-      map.set(key, { due: at, last: at - 2 * DAY_MS, reps: progress === "mastered" ? 6 : 2 });
+      map.set(key, { due: at, last: at - 2 * DAY_MS, reps: progress === "mastered" ? 6 : 2, strong: progress === "mastered" });
     } else {
       const days = ((n % 30) + 1) * DAY_MS;
-      map.set(key, { due: born + days, last: born - days, reps: progress === "mastered" ? 6 : 2 });
+      map.set(key, { due: born + days, last: born - days, reps: progress === "mastered" ? 6 : 2, strong: progress === "mastered" });
     }
   }
   return map;
@@ -343,6 +340,11 @@ function checkDay(dayStart: number): void {
   if (!(Math.abs(dayStart - Date.now()) <= DAY_WINDOW_MS)) {
     throw badInput(`the day can't start at ${String(dayStart)}`);
   }
+}
+
+/** Mastered when every prompt the card asks is strong; otherwise learning (`progressOf` reads an unreviewed card as new). */
+function progressNow(card: FakeCard): Progress {
+  return keysOf(card.kind, card.front).every((k) => card.prompts.get(k)?.strong === true) ? "mastered" : "learning";
 }
 
 /** New until a prompt is reviewed; then how far along. */
@@ -649,13 +651,13 @@ export class FakeCore implements CoreApi {
       const interval = grade === "again" ? INTERVAL_MS.again : INTERVAL_MS[grade] * 2 ** schedule.reps;
       this.#seq += 1;
       const review = `${DEVICE}:${String(this.#seq)}`;
-      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, grade, mode, durationMs, before: schedule, beforeProgress: card.progress, live: true });
+      this.#reviews.set(review, { card: card.id, deck: card.deck, key, at, grade, mode, durationMs, before: schedule, live: true });
       const history = this.#history.get(`${card.id}/${key}`) ?? [];
       history.push(review);
       this.#history.set(`${card.id}/${key}`, history);
       const due = at + interval;
-      card.prompts.set(key, { due, last: at, reps: schedule.reps + 1 });
-      card.progress = interval >= MASTERED_MS ? "mastered" : "learning";
+      card.prompts.set(key, { due, last: at, reps: schedule.reps + 1, strong: interval >= MASTERED_MS });
+      card.progress = progressNow(card);
       return { review, dueMs: due };
     });
   }
@@ -679,7 +681,7 @@ export class FakeCore implements CoreApi {
       // as the fake can't work a schedule out again.
       if (history.at(-1) === review && card) {
         card.prompts.set(record.key, record.before);
-        card.progress = record.beforeProgress;
+        card.progress = progressNow(card);
       }
       history.splice(history.indexOf(review), 1);
     });
@@ -1006,10 +1008,11 @@ export class FakeCore implements CoreApi {
     // A prompt still asked keeps its schedule; a new one starts new.
     const prompts = new Map<string, PromptSchedule>();
     for (const key of keysOf(next.kind, next.front)) {
-      prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0 });
+      prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
     this.#changes += 1;
     Object.assign(card, next, { choices: [...next.choices], prompts, changed: this.#changes, folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    card.progress = progressNow(card);
   }
 
   /** What a session reads, over `cards`. */
@@ -1120,7 +1123,7 @@ export class FakeCore implements CoreApi {
   }
 
   #sortCollections(): void {
-    this.#collections.sort((a, b) => compare(fold(a.name), fold(b.name)) || compare(a.id, b.id));
+    this.#collections.sort((a, b) => compare(sortKey(a.name), sortKey(b.name)) || compare(a.id, b.id));
   }
 
   #sortDecks(): void {

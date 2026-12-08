@@ -679,10 +679,10 @@ const OTHER_CARDS: &str = "SELECT k.id, k.kind, k.front, k.back FROM cards k WHE
 /// prompt `key`: its own answer to the same side, or its clozes'.
 fn answers_like(key: PromptKey, kind: CardKind, front: &str, back: &str) -> Vec<Answer> {
     match (key, kind) {
-        (PromptKey::Cloze(_), CardKind::Cloze) => kata_render::cloze_numbers(front)
-            .into_iter()
+        (PromptKey::Cloze(_), CardKind::Cloze) => kata_render::all_cloze_answers(front)
+            .values()
             .take(CLOZES_LOOKED_AT)
-            .filter_map(|n| answer_of(kind, PromptKey::Cloze(n), front, back))
+            .filter_map(|fields| short_answer(fields))
             .collect(),
         (PromptKey::Cloze(_), _) => Vec::new(),
         (key, kind) => answer_of(kind, key, front, back).into_iter().collect(),

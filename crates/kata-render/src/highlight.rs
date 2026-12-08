@@ -240,6 +240,11 @@ impl Highlighter {
         Self { allowance: AtomicUsize::new(HIGHLIGHT_ALLOWANCE) }
     }
 
+    /// One with no allowance: code is written plain, where it stands.
+    pub(crate) const fn spent() -> Self {
+        Self { allowance: AtomicUsize::new(0) }
+    }
+
     /// Return the allowance left, to give back with `restore` when a render
     /// is thrown away.
     pub(crate) fn checkpoint(&self) -> usize {

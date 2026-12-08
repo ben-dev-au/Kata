@@ -100,6 +100,8 @@
 
   /** The match board in play; empty between boards. */
   let board = $state.raw<readonly StudyPrompt[]>([]);
+  /** A match board is showing: the stage then lets it scroll. */
+  const matching = $derived(opened === "open" && mode === "match" && board.length > 0);
 
   // A new board once the last is done and there are cards to ask.
   $effect(() => {
@@ -471,13 +473,13 @@
         <CardEditor bind:this={editor} deck={editing.deck} card={editing} />
       </section>
     {/if}
-    <div class="stage" class:away={editing} inert={waiting} bind:this={stage}>
+    <div class="stage" class:away={editing} class:matching inert={waiting} bind:this={stage}>
       {#if opened === "failed"}
         <div class="note" role="alert">
           <p>Your cards couldn't be read.</p>
           <button class="btn" onclick={begin}>Try again</button>
         </div>
-      {:else if opened === "open" && mode === "match" && board.length > 0}
+      {:else if matching}
         {#key board}
           <MatchBoard prompts={board} reduced={motion.reduced} onmatch={matched} onsay={say} ondone={() => (board = [])} />
         {/key}
@@ -647,6 +649,14 @@
     display: grid;
     gap: 0.5rem;
     padding: 0.625rem 1rem 1.375rem;
+  }
+
+  /* A match board taller than the room left scrolls inside the stage, which
+     gives up its own height to make that room. */
+  .stage.matching:not(.away) {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 1;
   }
 
   .note {

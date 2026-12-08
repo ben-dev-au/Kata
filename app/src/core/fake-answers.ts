@@ -3,8 +3,9 @@
 // only: the app always asks the core. Both run the cases in
 // `typed-cases.json`, so they agree on those. Plain text here covers what
 // the fake's cards hold (plain lines, or one code span), not all Markdown.
-import { clozeAnswers } from "../editor/cloze";
+import { scanClozes } from "../editor/cloze";
 import type { Accents, CardKind } from "./api";
+import { fold } from "./fake-fold";
 
 /** The longest answer asked, in characters. */
 export const ANSWER_CHARS = 60;
@@ -17,6 +18,19 @@ export interface Answer {
 
 const CODE = /^`([^`]+)`$/;
 
+/**
+ * Each place cloze `n` hides, its hint (after the last `::`) left out. In
+ * code or maths the card shows every `::` as written, so it is all answer;
+ * here a cloze opening straight after a backtick or `$` is taken as one.
+ */
+function answersOf(front: string, n: number): string[] {
+  return scanClozes(front)
+    .filter((c) => c.number === n)
+    .map((c) => {
+      const literal = ["`", "$"].includes(front[c.from - 1] ?? "");
+      return front.slice(c.contentFrom, literal ? c.closeFrom : (c.hintFrom ?? c.closeFrom));
+    });
+}
 
 /** A field as plain text: its lines trimmed, empty ones dropped; a lone code span as its code. */
 function plain(field: string): Answer {
@@ -56,14 +70,9 @@ export function answerOf(kind: CardKind, key: string, front: string, back: strin
   }
   const cloze = /^c([1-9]\d*)$/.exec(key);
   if (cloze && kind === "cloze") {
-    return shortAnswer(clozeAnswers(front, Number(cloze[1])));
+    return shortAnswer(answersOf(front, Number(cloze[1])));
   }
   return null;
-}
-
-/** Case and accents folded away, as search folds them. */
-function folded(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
 /** `text` as typed answers are compared. */
@@ -83,7 +92,7 @@ function normalised(text: string, accents: Accents): string {
     }
   }
   if (accents === "ignore") {
-    out = folded(out);
+    out = fold(out);
   }
   let words = out
     .split(/\s+/)

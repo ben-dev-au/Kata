@@ -342,7 +342,8 @@ test("the_next_review_date_shows", async ({ page }) => {
 });
 
 test("home_shows_the_tick_after_a_finished_deck", async ({ page }) => {
-  await tenFromOneDue(page);
+  // Finished means nothing is left for today: the session takes it all.
+  await review(page, "/?library=stacks", "One due");
   await finish(page, "2");
   await layer(page).getByRole("button", { name: "Back to the deck" }).click();
   await expect(layer(page)).toHaveCount(0);

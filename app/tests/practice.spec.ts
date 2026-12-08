@@ -241,6 +241,63 @@ test("matching_a_pair_clears_it", async ({ page }) => {
   expect(await answers(page)).toEqual([expect.objectContaining({ grade: "good", mode: "match" })]);
 });
 
+test("match_shows_a_long_prompt_in_full", async ({ page }) => {
+  const long = "Which French word names the drink made by pouring hot water through ground roasted beans, served small and strong in the morning";
+  const deck = await decks(page, { Words: [[long, "café"], ...WORDS.slice(1)] });
+  await practise(page, deck, "match");
+  const shown = layer(page).locator("[data-tile=question]").filter({ hasText: "ground roasted beans" });
+  await expect(shown).toBeVisible();
+  // The whole prompt shows: nothing is cut off inside the tile.
+  const cut = await shown.evaluate((el) => {
+    const html = el.querySelector(".card-html") ?? el;
+    return [html.scrollHeight - html.clientHeight, el.scrollHeight - el.clientHeight];
+  });
+  expect(cut).toEqual([0, 0]);
+});
+
+test("match_shows_a_long_code_line_in_full", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "match");
+  const shown = layer(page).locator("[data-tile=question]").first();
+  await expect(shown).toBeVisible();
+  // The made-up core writes no code blocks, so the tile is given what the
+  // core writes for one: a code line far wider than a phone's tile.
+  const cut = await shown.evaluate((el) => {
+    const html = el.querySelector(".card-html");
+    if (!html) return null;
+    html.innerHTML = '<pre><code class="language-rust">let total = items.iter().map(|item| item.price * item.count).sum::&lt;u32&gt;();</code></pre>';
+    const pre = html.querySelector("pre");
+    return pre ? [pre.scrollWidth - pre.clientWidth, el.scrollWidth - el.clientWidth] : null;
+  });
+  // Every character shows: nothing runs past the tile's edge.
+  expect(cut).toEqual([0, 0]);
+});
+
+const SIZES: [number, number][] = [
+  [360, 640],
+  [1024, 600],
+];
+
+for (const [width, height] of SIZES) {
+  test(`match_tiles_taller_than_the_screen_can_all_be_reached_at_${String(width)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const tail = ", a prompt written out at length so that its tile has to grow to several lines to hold it all".repeat(width > 760 ? 3 : 1);
+    const deck = await decks(page, { Words: WORDS.map(([front, back]): [string, string] => [`${front}${tail}`, back]) });
+    await practise(page, deck, "match");
+    const tiles = layer(page).locator("[data-tile]");
+    await expect(tiles.first()).toBeVisible();
+    // The board is taller than the room it has, so it must scroll.
+    const board = layer(page).locator("[data-match-board]");
+    expect(await board.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    for (const shown of await tiles.all()) {
+      await shown.scrollIntoViewIfNeeded();
+      const box = await shown.boundingBox();
+      expect(box !== null && box.y >= 0 && box.y + box.height <= height).toBe(true);
+    }
+  });
+}
+
 test("a_wrong_pair_counts_both_as_again", async ({ page }) => {
   const deck = await decks(page, { Words: WORDS });
   await practise(page, deck, "match");
