@@ -1,0 +1,17 @@
+{
+  "about": "Current topics (added in the last 14 days) get half the day and older cards the rest, current first (decision 82); a side's answers today come off its own half.",
+  "steps": [
+    {"deck": "Older"},
+    {"add": {"deck": "Older", "kind": "basic", "count": 12}},
+    {"wait": 1728000000},
+    {"deck": "Current"},
+    {"add": {"deck": "Current", "kind": "basic", "count": 12}},
+    {"setting": {"name": "daily_minutes", "value": 5}},
+    {"today": {"offered": [12, 13, 14, 15, 16, 17, 0, 1, 2, 3, 4, 5]}},
+    {"answer": {"card": 12, "key": "front", "grade": "good", "durationMs": 25000}},
+    {"answer": {"card": 13, "key": "front", "grade": "good", "durationMs": 25000}},
+    {"answer": {"card": 14, "key": "front", "grade": "good", "durationMs": 25000}},
+    {"answer": {"card": 15, "key": "front", "grade": "good", "durationMs": 25000}},
+    {"today": {"offered": [16, 17, 0, 1, 2, 3, 4, 5]}}
+  ]
+}

@@ -41,6 +41,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
   const cards: string[] = [];
   const answers: string[] = [];
   const dayStart = () => Date.now() - HOUR_MS;
+  const day = () => ({ dayStart: dayStart(), nextDayStart: dayStart() + 24 * HOUR_MS, localDay: Math.floor(dayStart() / (24 * HOUR_MS)) });
   const deckId = (deck: unknown) => {
     const found = decks.get(String(deck));
     if (found === undefined) throw new Error(`${name}: no deck ${String(deck)}`);
@@ -69,8 +70,28 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "answer": {
-        const done = await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", 1_000);
+        const ms = typeof arg["durationMs"] === "number" ? arg["durationMs"] : 10_000;
+        const done = await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", ms);
         answers.push(done.ticket);
+        break;
+      }
+      case "answerElsewhere": {
+        const ms = typeof arg["durationMs"] === "number" ? arg["durationMs"] : 10_000;
+        const when = Date.now() + (typeof arg["at"] === "number" ? arg["at"] : 0);
+        core.answerElsewhere({ card: cardId(arg["card"]), key: String(arg["key"] ?? "front") }, arg["grade"] as Grade, ms, when);
+        break;
+      }
+      case "today": {
+        const today = await core.today(day());
+        const offered = today.offered.map((p) => cards.indexOf(p.card));
+        expect(offered, `${at}: offered`).toEqual(arg["offered"]);
+        if ("budgetMs" in arg) expect(today.budgetMs, `${at}: budget`).toBe(arg["budgetMs"]);
+        if ("catchingUpDays" in arg) expect(today.catchingUpDays, `${at}: catching up`).toBe(arg["catchingUpDays"]);
+        if ("niceWaiting" in arg) expect(today.niceWaiting, `${at}: nice waiting`).toBe(arg["niceWaiting"]);
+        const known = new Set(["offered", "budgetMs", "catchingUpDays", "niceWaiting"]);
+        for (const key of Object.keys(arg)) {
+          if (!known.has(key)) throw new Error(`${at}: no today key ${key}`);
+        }
         break;
       }
       case "undo": {
@@ -129,7 +150,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const scope: Scope = typeof deck === "string" ? { kind: "deck", deck: deckId(deck) } : { kind: "all" };
         const mode = arg["mode"] as StudyMode;
         const limit = typeof arg["cards"] === "number" ? arg["cards"] : null;
-        const query = { scope, mode, dayStart: dayStart(), cards: limit };
+        const query = { scope, mode, day: day(), cards: limit };
         const asks = Number(arg["asks"]);
         let page = await core.study(query, null, PAGE);
         expect(page.total, `${at}: the first page's count`).toBe(asks);

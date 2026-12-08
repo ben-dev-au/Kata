@@ -2,8 +2,8 @@
 // A study session: the pile of prompts to ask, read a page ahead, and every
 // answer handed to the core's write queue, one after another, so grading
 // never waits on the disk.
-import { today } from "../nav/day";
-import { type CoreApi, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { todayInfo } from "../nav/day";
+import { type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -60,8 +60,8 @@ function mastered(decks: readonly DeckSummary[], scope: Scope): number {
 
 export class Session {
   readonly #core: CoreApi;
-  /** The start of the user's day now, in ms. */
-  readonly #day: () => number;
+  /** The user's day now. */
+  readonly #day: () => DayInfo;
   #began = 0;
   #query: StudyQuery | null = null;
   /** What will be asked, the card on screen first. */
@@ -94,8 +94,8 @@ export class Session {
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
   #shownAt = 0;
 
-  /** `day` gives the start of today as the clock says now: later pages follow a day that turns mid-session. */
-  constructor(core: CoreApi, day: () => number = () => today().getTime()) {
+  /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
+  constructor(core: CoreApi, day: () => DayInfo = todayInfo) {
     this.#core = core;
     this.#day = day;
   }
@@ -162,7 +162,7 @@ export class Session {
     this.#readFailed = false;
     this.#last = null;
     this.#seen.clear();
-    const [page, decks] = await Promise.all([this.#core.study(query, null, PAGE), this.#core.decks(query.dayStart)]);
+    const [page, decks] = await Promise.all([this.#core.study(query, null, PAGE), this.#core.decks(query.day.dayStart)]);
     const before = mastered(decks, query.scope);
     this.#summary = { answered: 0, rightFirstTime: 0, startMastered: before, nowMastered: before };
     this.#query = query;
@@ -486,7 +486,7 @@ export class Session {
     const generation = this.#generation;
     this.#readFailed = false;
     this.#reading = this.#core
-      .study({ ...query, dayStart: this.#day() }, after, PAGE)
+      .study({ ...query, day: this.#day() }, after, PAGE)
       .then((page) => {
         if (generation !== this.#generation) {
           return;
@@ -522,7 +522,7 @@ export class Session {
     this.#finishing = (async () => {
       await this.#pumped;
       await this.#watching;
-      const decks = await this.#core.decks(this.#day()).catch(() => null);
+      const decks = await this.#core.decks(this.#day().dayStart).catch(() => null);
       if (decks && generation === this.#generation) {
         this.#summary.nowMastered = mastered(decks, query.scope);
       }

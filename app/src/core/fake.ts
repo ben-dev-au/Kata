@@ -21,6 +21,7 @@ import {
   type CardView,
   type CollectionSummary,
   type CoreApi,
+  type DayInfo,
   type DeckSummary,
   type EditableCard,
   type EditOutcome,
@@ -35,6 +36,7 @@ import {
   type StudyPage,
   type StudyPrompt,
   type StudyQuery,
+  type Today,
   type TypedVerdict,
 } from "./api";
 import { clozeNumbers } from "../editor/cloze";
@@ -42,7 +44,8 @@ import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites } from "./fake-writes";
-import { NEW_PER_DAY, cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
+import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
+import { offer, todayPage, workloadOf, type TodaySource, type Workload } from "./fake-today";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -178,6 +181,8 @@ interface FakeCard {
   suspended?: boolean;
   /** Nice to learn by its own mark. */
   nice?: boolean;
+  /** When it was made (ms). */
+  added: number;
 }
 
 /** One answer the fake recorded, with what it replaced, so it can be undone. */
@@ -290,6 +295,7 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     progress,
     prompts: schedules(kind, front, progress, due, n, born),
     folded: fold(`${front}\n${back}\n${extra}`),
+    added: born,
   };
 }
 
@@ -343,6 +349,15 @@ function parsedId(text: string): string {
 }
 
 /** A day start within 36 hours of now, or a `badInput` error. */
+/** `day`, when it starts near now, lasts 23 to 25 hours and has a date. */
+function checkDayInfo(day: DayInfo): void {
+  checkDay(day.dayStart);
+  const length = day.nextDayStart - day.dayStart;
+  if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000) || !Number.isInteger(day.localDay) || Math.abs(day.localDay) > 2_932_896) {
+    throw badInput("not a day");
+  }
+}
+
 function checkDay(dayStart: number): void {
   if (!(Math.abs(dayStart - Date.now()) <= DAY_WINDOW_MS)) {
     throw badInput(`the day can't start at ${String(dayStart)}`);
@@ -533,7 +548,7 @@ export class FakeCore implements CoreApi {
       checkDay(dayStart);
       this.#listsReadable();
       const begun = this.#begun(dayStart);
-      const slots = Math.max(0, NEW_PER_DAY - begun.size);
+      const slots = Math.max(0, this.#workload().newPerDay - begun.size);
       // The slots go to the library's oldest cards that need one, as Review all
       // takes them; one that is due counts as due, not new.
       const taken = new Map<string, number>();
@@ -713,9 +728,21 @@ export class FakeCore implements CoreApi {
       if (after !== null && this.#readsFail) {
         throw new CoreError({ kind: "failed", message: "database is locked" });
       }
-      checkDay(query.dayStart);
-      return studyPage(this.#source(this.#inScope(query.scope), query.dayStart), query, after, limit);
+      checkDayInfo(query.day);
+      if (query.mode === "flip" && this.#workload().dailyMinutes !== null) {
+        return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
+      }
+      return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);
     });
+  }
+
+  today(day: DayInfo): Promise<Today> {
+    return this.#afterWrites(() =>
+      this.#answer(() => {
+        checkDayInfo(day);
+        return offer(this.#todaySource(day.dayStart), day, Date.now()).today;
+      }),
+    );
   }
 
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
@@ -859,6 +886,7 @@ export class FakeCore implements CoreApi {
           progress: "new",
           prompts: schedules(input.kind, input.front, "new", false, 0, Date.now()),
           folded: fold(`${input.front}\n${input.back}\n${input.extra}`),
+          added: Date.now(),
         };
         list.push(card);
         this.#cardsById.set(card.id, card);
@@ -1008,6 +1036,7 @@ export class FakeCore implements CoreApi {
       progress: "new",
       prompts: schedules(kind, front, "new", false, 0, Date.now()),
       folded: fold(`${front}\n${back}`),
+      added: Date.now(),
     };
     list.push(card);
     this.#cardsById.set(card.id, card);
@@ -1049,6 +1078,11 @@ export class FakeCore implements CoreApi {
       throw badInput(`${value} is not JSON`);
     }
     this.#settings.set(name, value);
+  }
+
+  /** For tests: an answer from another device, given at `at`, that took `durationMs`. */
+  answerElsewhere(prompt: PromptRef, grade: Grade, durationMs: number, at: number): void {
+    this.#reviewNow(prompt, grade, "flip", durationMs, at);
   }
 
   /** For tests, until a screen sets it: mark a card nice to learn, or not. */
@@ -1181,11 +1215,42 @@ export class FakeCore implements CoreApi {
     card.progress = progressNow(card);
   }
 
+  #workload(): Workload {
+    return workloadOf(this.#settings);
+  }
+
+  /** What today's view reads: every prompt that can be studied, every answer. */
+  #todaySource(dayStart: number): TodaySource {
+    const decks = new Map(this.#decks.map((d) => [d.id, d]));
+    const prompts: TodaySource["prompts"][number][] = [];
+    for (const card of this.#cardsById.values()) {
+      const deck = decks.get(card.deck);
+      if (card.suspended || !deck) continue;
+      let ord = 0;
+      for (const [key, schedule] of card.prompts) {
+        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, added: card.added, nice: Boolean(card.nice) || deck.nice });
+        ord += 1;
+      }
+    }
+    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, live: r.live }));
+    const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
+    return { prompts, answers, assessments, begun: this.#begun(dayStart), workload: this.#workload() };
+  }
+
+  /** `prompt` as Flip asks it. */
+  #flipPrompt(prompt: PromptRef): StudyPrompt {
+    const card = this.#cardsById.get(prompt.card);
+    const asked = card ? cardPrompts(this.#source([card], 0), card, "flip", []).find((p) => p.view.prompt.key === prompt.key) : undefined;
+    if (!asked) throw gone();
+    return asked;
+  }
+
   /** What a session reads, over `cards`. */
   #source(cards: readonly FakeCard[], dayStart: number): StudySource {
     return {
       cards,
       begun: this.#begun(dayStart),
+      newPerDay: this.#workload().newPerDay,
       now: Date.now(),
       state: (card: { id: string }) => {
         const found = this.#cardsById.get(card.id);

@@ -77,7 +77,7 @@ pub struct DeckSummary {
     /// library's oldest cards, so this is the deck's share of them.
     pub new_taken: u32,
     /// New cards Review due may still begin today, across the library
-    /// (the same for every deck): `NEW_PER_DAY` less those begun today.
+    /// (the same for every deck): the new cards a day less those begun today.
     pub new_left: u32,
     /// The language new code blocks start in, or empty for none.
     pub code_language: String,
@@ -321,7 +321,8 @@ impl Library {
              ORDER BY COALESCE(kata_sort_key(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
+        let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
+        let rows = stmt.query_map(params![now, day_start_ms, new_per_day], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,

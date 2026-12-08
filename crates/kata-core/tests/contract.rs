@@ -7,7 +7,7 @@ mod common;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use common::{HOUR_MS, T0, device_at};
+use common::{HOUR_MS, T0, device_at, send};
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -42,6 +42,8 @@ struct Story {
     cards: Vec<CardId>,
     /// Every answer given, in order, for `undo`.
     answers: Vec<kata_core::ids::EventId>,
+    /// A second device, made when a story first answers on one.
+    elsewhere: Option<(Library, kata_core::clock::ManualClock)>,
 }
 
 impl Story {
@@ -90,9 +92,12 @@ impl Story {
                 };
                 let grade: Grade = serde_json::from_value(arg["grade"].clone()).unwrap();
                 let prompt = PromptRef { card: self.card(&arg["card"]), key };
-                let done = self.lib.review(prompt, grade, StudyMode::Flip, 1_000).unwrap();
+                let ms = arg["durationMs"].as_u64().map_or(10_000, |ms| u32::try_from(ms).unwrap());
+                let done = self.lib.review(prompt, grade, StudyMode::Flip, ms).unwrap();
                 self.answers.push(done.review);
             }
+            "answerElsewhere" => self.answer_elsewhere(arg),
+            "today" => self.today(arg, at),
             "undo" => {
                 let n = usize::try_from(arg.as_u64().unwrap()).unwrap();
                 let review = *self.answers.get(n).unwrap_or_else(|| panic!("{at}: no answer {n}"));
@@ -154,6 +159,40 @@ impl Story {
         }
     }
 
+    /// An answer from a second device, `at` ms from now, synced each way.
+    fn answer_elsewhere(&mut self, arg: &Value) {
+        use kata_core::clock::WallClock as _;
+        let grade: Grade = serde_json::from_value(arg["grade"].clone()).unwrap();
+        let key = arg["key"].as_str().unwrap_or("front").parse().unwrap();
+        let prompt = PromptRef { card: self.card(&arg["card"]), key };
+        let ms = arg["durationMs"].as_u64().map_or(10_000, |ms| u32::try_from(ms).unwrap());
+        let when = self.clock.now_ms() + arg["at"].as_i64().unwrap_or(0);
+        let (other, clock) = self.elsewhere.get_or_insert_with(|| device_at(when));
+        clock.set(when);
+        send(&self.lib, other);
+        other.review(prompt, grade, StudyMode::Flip, ms).unwrap();
+        send(other, &mut self.lib);
+    }
+
+    /// Today's view says what `arg` says.
+    fn today(&self, arg: &Value, at: &str) {
+        let today = self.lib.today(&common::day_from(self.day_start())).unwrap();
+        let offered: Vec<usize> =
+            today.offered.iter().map(|p| self.cards.iter().position(|c| *c == p.card).unwrap()).collect();
+        let expected: Vec<usize> = serde_json::from_value(arg["offered"].clone()).unwrap();
+        assert_eq!(offered, expected, "{at}: offered");
+        let today = serde_json::to_value(&today).unwrap();
+        for (field, value) in arg.as_object().unwrap() {
+            assert!(
+                ["offered", "budgetMs", "catchingUpDays", "niceWaiting"].contains(&field.as_str()),
+                "{at}: no today key {field}"
+            );
+            if field != "offered" {
+                assert_eq!(&today[field], value, "{at}: {field}");
+            }
+        }
+    }
+
     fn study(&self, arg: &Value, at: &str) {
         for key in arg.as_object().unwrap().keys() {
             assert!(
@@ -164,7 +203,7 @@ impl Story {
         let scope = arg["deck"].as_str().map_or(Scope::All, |name| Scope::Deck(self.deck(name)));
         let mode: StudyMode = serde_json::from_value(arg["mode"].clone()).unwrap();
         let cards = arg["cards"].as_u64().map(|n| u32::try_from(n).unwrap());
-        let query = StudyQuery { scope, mode, day_start_ms: self.day_start(), cards };
+        let query = StudyQuery { scope, mode, day: common::day_from(self.day_start()), cards };
         let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
         let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");
@@ -202,7 +241,14 @@ fn the_core_keeps_every_contract_scenario() {
     assert!(all.len() >= 5, "the scenarios are found");
     for (name, scenario) in all {
         let (lib, clock) = device_at(T0);
-        let mut story = Story { lib, clock, decks: HashMap::new(), cards: Vec::new(), answers: Vec::new() };
+        let mut story = Story {
+            lib,
+            clock,
+            decks: HashMap::new(),
+            cards: Vec::new(),
+            answers: Vec::new(),
+            elsewhere: None,
+        };
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             story.step(step, &format!("{name} step {i}"));
         }

@@ -115,8 +115,12 @@ fn a_retracted_first_review_makes_the_card_new_again() {
     let deck = lib.create_deck("D", None).unwrap();
     let ids =
         lib.add_cards(deck, (0..25).map(|i| card(CardKind::Basic, &format!("Q{i}"))).collect()).unwrap();
-    let flip =
-        StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day_start_ms: T0 - HOUR_MS, cards: None };
+    let flip = StudyQuery {
+        scope: Scope::All,
+        mode: StudyMode::Flip,
+        day: common::day_from(T0 - HOUR_MS),
+        cards: None,
+    };
     let reviewed = lib.review(front(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
     clock.advance(1_000);
     let summary = |lib: &Library| lib.decks(T0 - HOUR_MS).unwrap().remove(0);

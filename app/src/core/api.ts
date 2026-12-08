@@ -91,14 +91,42 @@ export type Grade = "again" | "hard" | "good" | "easy";
 /** Where to study: every deck, or one. */
 export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
 
+/** The user's day, in the device's own time zone. */
+export interface DayInfo {
+  /** When it starts (ms), within 36 hours of now. */
+  dayStart: number;
+  /** When the next day starts (ms): 23 to 25 hours on. */
+  nextDayStart: number;
+  /** Its date, as days since 1970-01-01. */
+  localDay: number;
+}
+
 /** What a study session asks. */
 export interface StudyQuery {
   scope: Scope;
   mode: StudyMode;
-  /** The start of the user's day (ms), within 36 hours of now: new cards are counted from it. */
-  dayStart: number;
+  /** The user's day: new cards are counted from its start, and with a daily time Flip asks today's cards. */
+  day: DayInfo;
   /** The most cards the session asks, or `null` for every one the mode asks. */
   cards: number | null;
+}
+
+/** What today offers, and what Home says about it. */
+export interface Today {
+  /** The day's time (ms), or `null` with no daily time set. */
+  budgetMs: number | null;
+  /** Time today's answers took, every device's, undone ones left out. */
+  usedMs: number;
+  /** The prompts to ask, in order. */
+  offered: PromptRef[];
+  /** How many of the offered each deck has: deck id and count, by deck id. */
+  byDeck: [string, number][];
+  /** Whole minutes left, rounded up; `null` with no daily time. */
+  minutesLeft: number | null;
+  /** When due prompts are left out: the days, today first, their work takes. */
+  catchingUpDays: number | null;
+  /** Nice-to-learn prompts, due or new, today leaves out. */
+  niceWaiting: number;
 }
 
 /** One prompt: a card and what of it is asked (`front`, `back`, or a cloze, `c1`...). */
@@ -325,6 +353,8 @@ export interface CoreApi {
    * The session is fixed when its first page is read: a card answered since never comes round again.
    */
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
+  /** What today offers on the user's day, once queued writes have landed. */
+  today(day: DayInfo): Promise<Today>;
   /**
    * Queue an answer, timed now; it is written behind the page, in order. One
    * whose card was deleted, or no longer asks the prompt, by then is dropped

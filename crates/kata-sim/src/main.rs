@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The simulator's report: each built-in scenario (or the one named) over
-//! several seeds, one thread each. Run with
+//! The simulator's report: each built-in scenario (or the one named) in each
+//! order older prompts can take, over several seeds, one thread each. Run with
 //! `cargo run --release -p kata-sim [scenario] [seeds]`.
 
 use std::process::ExitCode;
 
+use kata_core::store::Order;
 use kata_sim::scenario::{self, NAMES};
-use kata_sim::{Outcome, run};
+use kata_sim::{Outcome, run_with};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -21,23 +22,25 @@ fn main() -> ExitCode {
     };
     let seeds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8);
     println!(
-        "| Scenario | Minutes a day (mean / most) | Days over the time | Answers a day | Assessments (mean / worst) |"
+        "| Scenario | Order | Minutes a day (mean / most) | Days over the time | Answers a day | Assessments (mean / worst) |"
     );
-    println!("|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|");
     for name in names {
         let scenario = scenario::named(name).expect("a built-in scenario");
-        let outcomes: Vec<Outcome> = std::thread::scope(|s| {
-            let runs: Vec<_> = (1..=seeds)
-                .map(|seed| {
-                    s.spawn({
-                        let scenario = &scenario;
-                        move || run(scenario, seed)
+        for order in [Order::MostOverdue, Order::MostAtRisk, Order::LeastAtRisk] {
+            let outcomes: Vec<Outcome> = std::thread::scope(|s| {
+                let runs: Vec<_> = (1..=seeds)
+                    .map(|seed| {
+                        s.spawn({
+                            let scenario = &scenario;
+                            move || run_with(scenario, seed, order)
+                        })
                     })
-                })
-                .collect();
-            runs.into_iter().map(|r| r.join().expect("a run")).collect()
-        });
-        println!("| {name} | {} |", summary(&outcomes, scenario.daily_minutes));
+                    .collect();
+                runs.into_iter().map(|r| r.join().expect("a run")).collect()
+            });
+            println!("| {name} | {order:?} | {} |", summary(&outcomes, scenario.daily_minutes));
+        }
     }
     ExitCode::SUCCESS
 }

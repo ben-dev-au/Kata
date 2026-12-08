@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kata_app::commands::{self, BrowseInput, CardEdit, PromptInput, ScopeInput, StudyInput};
+use kata_app::commands::{self, BrowseInput, CardEdit, DayInput, PromptInput, ScopeInput, StudyInput};
 use kata_app::state::Shared;
 use kata_core::clock::ManualClock;
 use kata_core::ids::PromptRef;
@@ -146,7 +146,16 @@ fn main() -> ExitCode {
     );
     // An answer and the page after it, as a session asks them: each run
     // answers a different card, as the one answered leaves the session.
-    let flip = StudyInput { scope: ScopeInput::All, mode: StudyMode::Flip, day_start: day, cards: None };
+    let flip = StudyInput {
+        scope: ScopeInput::All,
+        mode: StudyMode::Flip,
+        day: DayInput {
+            day_start: day,
+            next_day_start: day + DAY_MS,
+            local_day: i32::try_from(day.div_euclid(DAY_MS)).unwrap(),
+        },
+        cards: None,
+    };
     gate.check(
         "review then study",
         median(|| {

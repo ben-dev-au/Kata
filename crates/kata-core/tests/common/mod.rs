@@ -65,3 +65,12 @@ pub fn exchange(a: &mut Library, b: &mut Library) {
     a.apply_remote(&to_a).unwrap();
     b.apply_remote(&to_b).unwrap();
 }
+
+/// A 24-hour day from `start`, its date the UTC one holding `start`.
+pub fn day_from(start: i64) -> kata_core::store::DayInfo {
+    kata_core::store::DayInfo {
+        day_start_ms: start,
+        next_day_start_ms: start + 24 * HOUR_MS,
+        local_day: i32::try_from(start.div_euclid(24 * HOUR_MS)).unwrap(),
+    }
+}

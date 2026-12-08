@@ -14,7 +14,8 @@ before the clock, wherever the clock is.
 |---|---|
 | `{"deck": "A"}` | Make deck A. |
 | `{"add": {"deck": "A", "kind": "basic", "count": 3, "back": "..."}}` | Add cards, numbered from 0 across the story; fronts `Q0`, `Q1`, ...; backs `a0`, `a1`, ... unless `back` is given. |
-| `{"answer": {"card": 0, "key": "front", "grade": "good"}}` | Answer one prompt in Flip. |
+| `{"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 25000}}` | Answer one prompt in Flip; the answer took `durationMs` (10,000 unless given). |
+| `{"answerElsewhere": {"card": 0, "grade": "good", "durationMs": 50000, "at": 0}}` | Answer a card's front on another device, `at` ms from now (0 unless given), and sync both ways. |
 | `{"edit": {"card": 0, "kind": "cloze", "front": "..."}}` | Edit a card from a fresh read, as the editor saves: any of `kind`, `front` and `back`. The save must go through. |
 | `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
 | `{"deckField": {"deck": "A", "assessments": ["2027-03-01"], "nice": true}}` | Set deck A's assessment dates (`YYYY-MM-DD`, kept sorted and once) or its nice-to-learn mark, or both. |
@@ -25,3 +26,4 @@ before the clock, wherever the clock is.
 | `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
 | `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |
+| `{"today": {"offered": [3, 0], "budgetMs": 300000, "catchingUpDays": null, "niceWaiting": 2}}` | Today's view offers these cards' prompts, in order. The other keys are optional checks of the same view. |

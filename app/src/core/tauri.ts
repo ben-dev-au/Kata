@@ -14,6 +14,7 @@ import {
   type CollectionSummary,
   type CoreApi,
   type CoreErrorDetail,
+  type DayInfo,
   type DeckSummary,
   type EditableCard,
   type EditOutcome,
@@ -27,6 +28,7 @@ import {
   type StudyPage,
   type StudyPrompt,
   type StudyQuery,
+  type Today,
   type TypedVerdict,
 } from "./api";
 
@@ -89,6 +91,11 @@ export class TauriCore implements CoreApi {
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
     return call("study", { query, after, limit });
   }
+
+  today(day: DayInfo): Promise<Today> {
+    return call("today", { day });
+  }
+
 
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
     return call("review", { prompt, grade, mode, durationMs });

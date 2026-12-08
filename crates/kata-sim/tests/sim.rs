@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The simulator itself: runs repeat exactly, and a year is quick enough to
-//! run on every change.
-
-use std::time::{Duration, Instant};
+//! The simulator itself (runs repeat exactly), and the day it runs: within
+//! the time, back to normal when it said, must-learn kept near the research.
 
 use kata_sim::run;
 use kata_sim::scenario::{self, Scenario};
@@ -40,12 +38,71 @@ fn each_topic_is_assessed() {
     assert!(outcome.assessments.iter().all(|a| (0.0..=1.0).contains(&a.must_recall)));
 }
 
+/// Days over the daily time, with the minute the research allowed for the
+/// last answer running on.
+fn days_over(outcome: &kata_sim::Outcome, minutes: u32) -> Vec<usize> {
+    let limit = f64::from(minutes) + 1.0;
+    outcome.per_day.iter().enumerate().filter(|(_, d)| d.minutes > limit).map(|(n, _)| n).collect()
+}
+
 #[test]
-#[cfg_attr(debug_assertions, ignore = "timed in release only")]
-fn a_year_runs_in_under_10_seconds() {
-    let start = Instant::now();
-    let outcome = run(&scenario::steady(), 1);
-    let took = start.elapsed();
-    assert_eq!(outcome.per_day.len(), 365);
-    assert!(took < Duration::from_secs(10), "{took:?}");
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn a_missed_fortnight_has_no_day_over_the_time() {
+    let scenario = scenario::missed_fortnight();
+    for seed in 1..=4 {
+        let outcome = run(&scenario, seed);
+        assert_eq!(days_over(&outcome, 20), Vec::<usize>::new(), "seed {seed}");
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn it_is_back_to_normal_within_the_days_promised() {
+    let scenario = scenario::missed_fortnight();
+    let back = scenario.away[0].1 as usize + 1;
+    for seed in 1..=4 {
+        let outcome = run(&scenario, seed);
+        let promised = outcome.per_day[back].catching_up_days.expect("work waits after two weeks away");
+        let normal = (back..outcome.per_day.len()).find(|&d| outcome.per_day[d].catching_up_days.is_none());
+        let normal = normal.expect("normal again");
+        assert!(
+            normal <= back + promised as usize,
+            "seed {seed}: promised {promised} days, normal on day {normal}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn current_new_cards_keep_coming_while_older_catch_up() {
+    let scenario = scenario::missed_fortnight();
+    let back = scenario.away[0].1 as usize + 1;
+    let outcome = run(&scenario, 1);
+    let catching_up: Vec<&kata_sim::Day> =
+        outcome.per_day[back..].iter().take_while(|d| d.catching_up_days.is_some()).collect();
+    assert!(catching_up.len() > 1, "{catching_up:?}");
+    let first_answers: u32 = catching_up.iter().map(|d| d.new_answered).sum();
+    assert!(first_answers > 0, "new cards wait for nothing: {catching_up:?}");
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn the_course_keeps_must_learn_near_the_research_figure() {
+    let course = scenario::course_150_away_10();
+    let outcomes: Vec<kata_sim::Outcome> = std::thread::scope(|s| {
+        let runs: Vec<_> = (1..=20)
+            .map(|seed| {
+                s.spawn({
+                    let course = &course;
+                    move || run(course, seed)
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let recall: Vec<f64> =
+        outcomes.iter().flat_map(|o| o.assessments.iter().map(|a| a.must_recall)).collect();
+    #[allow(clippy::cast_precision_loss, reason = "a few hundred assessments")]
+    let mean = recall.iter().sum::<f64>() / recall.len() as f64;
+    assert!(mean >= 0.85, "mean must-learn recall on assessment days {mean:.3}; the research found 0.91");
 }

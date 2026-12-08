@@ -24,7 +24,7 @@ fn basic(n: usize) -> Vec<NewCard> {
 }
 
 fn query(scope: Scope, mode: StudyMode) -> StudyQuery {
-    StudyQuery { scope, mode, day_start_ms: DAY_START, cards: None }
+    StudyQuery { scope, mode, day: common::day_from(DAY_START), cards: None }
 }
 
 /// Every prompt the query asks, in pages of `size`.
@@ -70,7 +70,7 @@ fn flip_asks_the_most_overdue_first() {
     }
     clock.set(T0 + 365 * 24 * HOUR_MS);
     let mut q = query(Scope::Deck(deck), StudyMode::Flip);
-    q.day_start_ms = T0 + 364 * 24 * HOUR_MS;
+    q.day = common::day_from(T0 + 364 * 24 * HOUR_MS);
     let asked = walk(&lib, &q, 50);
     assert_eq!(cards_of(&asked), [ids[2], ids[0], ids[1], ids[3]], "due ones by due, then new");
     assert_eq!(asked[0].state, CardState::Due);
@@ -93,7 +93,7 @@ fn flip_adds_new_cards_up_to_the_days_limit() {
     assert!(walk(&lib, &q, 7).is_empty(), "the day's new cards are used up");
     assert_eq!(lib.study(&q, None, 7).unwrap().total, Some(0));
     // A new day: twenty more.
-    let next_day = StudyQuery { day_start_ms: T0 + 30_000, ..q };
+    let next_day = StudyQuery { day: common::day_from(T0 + 30_000), ..q };
     assert_eq!(cards_of(&walk(&lib, &next_day, 7)), ids[20..40]);
 }
 
@@ -142,7 +142,8 @@ fn a_due_card_with_a_new_side_takes_one_slot() {
     let ids = lib.add_cards(deck, basic(25)).unwrap();
     lib.review(front(both), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 90 * 24 * HOUR_MS);
-    let q = StudyQuery { day_start_ms: T0 + 89 * 24 * HOUR_MS, ..query(Scope::All, StudyMode::Flip) };
+    let q =
+        StudyQuery { day: common::day_from(T0 + 89 * 24 * HOUR_MS), ..query(Scope::All, StudyMode::Flip) };
     let asked = walk(&lib, &q, 9);
     let cards = distinct_cards(&asked);
     // The due card with both its sides, its new side in one of the day's
@@ -190,10 +191,12 @@ fn the_deck_list_counts_what_review_due_asks() {
     lib.review(front(passed), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 90 * 24 * HOUR_MS + HOUR_MS);
     for (scope, d) in [(Scope::Deck(deck), deck), (Scope::Deck(other), other)] {
-        let asked = walk(&lib, &StudyQuery { day_start_ms: day, ..query(scope, StudyMode::Flip) }, 9);
+        let asked =
+            walk(&lib, &StudyQuery { day: common::day_from(day), ..query(scope, StudyMode::Flip) }, 9);
         assert_eq!(ready_in(&lib, day, d), distinct_cards(&asked).len(), "deck {d:?}");
     }
-    let asked = walk(&lib, &StudyQuery { day_start_ms: day, ..query(Scope::All, StudyMode::Flip) }, 9);
+    let asked =
+        walk(&lib, &StudyQuery { day: common::day_from(day), ..query(Scope::All, StudyMode::Flip) }, 9);
     let cards = distinct_cards(&asked);
     let all = ready_all(&lib, day);
     assert_eq!(all.iter().map(|(_, n)| n).sum::<usize>(), cards.len());
@@ -226,7 +229,7 @@ fn a_page_after_the_day_turns_follows_the_new_day() {
     let first = lib.study(&q, None, 2).unwrap();
     assert_eq!(first.total, Some(5));
     assert_eq!(cards_of(&first.prompts), ids[15..17]);
-    let midnight = StudyQuery { day_start_ms: T0 + 1, ..q };
+    let midnight = StudyQuery { day: common::day_from(T0 + 1), ..q };
     let rest = lib.study(&midnight, first.next.as_deref(), 50).unwrap();
     assert_eq!(cards_of(&rest.prompts), ids[17..30], "a new day's twenty, less the two already asked");
 }

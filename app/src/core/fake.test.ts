@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The fake's own made-up data behaves as a real library would.
 import { expect, test } from "vitest";
+import { todayInfo } from "../nav/day";
 import { FakeCore, SCREENSHOT } from "./fake";
 
 function today(): number {
@@ -13,7 +14,7 @@ test("good on every card asked never loses mastered ones", async () => {
   const core = new FakeCore(SCREENSHOT);
   const [deck] = await core.decks(today());
   if (!deck) throw new Error("no deck");
-  const page = await core.study({ scope: { kind: "deck", deck: deck.id }, mode: "flip", dayStart: today(), cards: null }, null, 500);
+  const page = await core.study({ scope: { kind: "deck", deck: deck.id }, mode: "flip", day: todayInfo(), cards: null }, null, 500);
   expect(page.prompts.length).toBeGreaterThan(0);
   for (const asked of page.prompts) {
     await core.review(asked.view.prompt, "good", "flip", 1_000);

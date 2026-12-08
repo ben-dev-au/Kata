@@ -4,6 +4,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
 import { FakeCore, type DeckSpec } from "../core/fake";
+import { dayInfo, todayInfo } from "../nav/day";
 import { PAGE, practiceGrade, Session } from "./session.svelte";
 
 /** A page is read once this many are left. */
@@ -23,7 +24,7 @@ function today(): number {
 }
 
 function query(mode: StudyMode = "flip", cards: number | null = null): StudyQuery {
-  return { scope: { kind: "all" }, mode, dayStart: today(), cards };
+  return { scope: { kind: "all" }, mode, day: todayInfo(), cards };
 }
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
@@ -342,12 +343,12 @@ test("later pages follow the new day", async () => {
   const days: number[] = [];
   class DayCore extends FakeCore {
     override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
-      days.push(q.dayStart);
+      days.push(q.day.dayStart);
       return super.study(q, after, limit);
     }
   }
   let day = today();
-  const session = new Session(new DayCore({ specs: SPECS }), () => day);
+  const session = new Session(new DayCore({ specs: SPECS }), () => dayInfo(new Date(day)));
   await session.start(query());
   day += 24 * 3_600_000;
   await answerAll(session, "good", PAGE - AHEAD_AT);

@@ -1,0 +1,13 @@
+{
+  "about": "Time used today on another device counts here; an answer from a device whose clock is a day fast counts on that day, not today.",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 20}},
+    {"wait": 1728000000},
+    {"setting": {"name": "daily_minutes", "value": 5}},
+    {"answerElsewhere": {"card": 0, "grade": "good", "durationMs": 50000, "at": 0}},
+    {"today": {"offered": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}},
+    {"answerElsewhere": {"card": 1, "grade": "good", "durationMs": 100000, "at": 86400000}},
+    {"today": {"offered": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}}
+  ]
+}

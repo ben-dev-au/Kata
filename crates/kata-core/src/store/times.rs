@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! How long answers take, for fitting a day's prompts into its time.
 
+use rusqlite::Connection;
+
 use super::Library;
 use super::apply::NOT_RETRACTED;
 use crate::error::Result;
@@ -16,7 +18,7 @@ pub struct AnswerTimes {
 
 /// Each answer counts as at least 2 s and at most 60 s, so a stray long
 /// one (the app left open) or a slip can't move the estimate far.
-const SHORTEST_MS: u32 = 2_000;
+pub(super) const SHORTEST_MS: u32 = 2_000;
 const LONGEST_MS: u32 = 60_000;
 /// Seen prompts: the last 500 answers, once there are 50; 10 s until then.
 const SEEN: (u32, usize, u32) = (500, 50, 10_000);
@@ -30,25 +32,34 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn answer_times(&self) -> Result<AnswerTimes> {
-        let seen = self.recent_times(
-            &format!("SELECT r.duration FROM reviews r INDEXED BY reviews_by_time WHERE r.first = 0 AND {NOT_RETRACTED}"),
-            SEEN.0,
-        )?;
-        let new = self.recent_times(
-            "SELECT r.duration FROM reviews r INDEXED BY first_answers WHERE r.first = 1",
-            NEW.0,
-        )?;
-        Ok(AnswerTimes { seen_ms: estimate(seen, SEEN.1, SEEN.2), new_ms: estimate(new, NEW.1, NEW.2) })
+        answer_times_of(&self.conn)
     }
+}
 
-    /// The newest `limit` durations `select` gives, newest first.
-    fn recent_times(&self, select: &str, limit: u32) -> Result<Vec<u32>> {
-        let sql = format!("{select} ORDER BY r.at DESC, r.device DESC, r.seq DESC LIMIT ?1");
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map([limit], |r| r.get::<_, i64>(0))?;
-        rows.map(|d| Ok(u32::try_from(d?.clamp(SHORTEST_MS.into(), LONGEST_MS.into())).unwrap_or(LONGEST_MS)))
-            .collect()
-    }
+/// [`Library::answer_times`], read through `conn`.
+pub(super) fn answer_times_of(conn: &Connection) -> Result<AnswerTimes> {
+    let seen = recent_times(
+        conn,
+        &format!(
+            "SELECT r.duration FROM reviews r INDEXED BY reviews_by_time WHERE r.first = 0 AND {NOT_RETRACTED}"
+        ),
+        SEEN.0,
+    )?;
+    let new = recent_times(
+        conn,
+        "SELECT r.duration FROM reviews r INDEXED BY first_answers WHERE r.first = 1",
+        NEW.0,
+    )?;
+    Ok(AnswerTimes { seen_ms: estimate(seen, SEEN.1, SEEN.2), new_ms: estimate(new, NEW.1, NEW.2) })
+}
+
+/// The newest `limit` durations `select` gives, newest first.
+fn recent_times(conn: &Connection, select: &str, limit: u32) -> Result<Vec<u32>> {
+    let sql = format!("{select} ORDER BY r.at DESC, r.device DESC, r.seq DESC LIMIT ?1");
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map([limit], |r| r.get::<_, i64>(0))?;
+    rows.map(|d| Ok(u32::try_from(d?.clamp(SHORTEST_MS.into(), LONGEST_MS.into())).unwrap_or(LONGEST_MS)))
+        .collect()
 }
 
 /// The median of `times`, or `default` with fewer than `enough`. An even

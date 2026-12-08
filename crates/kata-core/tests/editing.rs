@@ -242,7 +242,7 @@ fn one_card_reads_as_a_session_shows_it() {
     for mode in
         [StudyMode::Flip, StudyMode::Cram, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match]
     {
-        let query = StudyQuery { scope: Scope::Deck(deck), mode, day_start_ms: T0, cards: None };
+        let query = StudyQuery { scope: Scope::Deck(deck), mode, day: common::day_from(T0), cards: None };
         let page = lib.study(&query, None, 100).unwrap();
         for &card in &cards {
             let session: Vec<_> =

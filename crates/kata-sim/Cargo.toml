@@ -12,5 +12,10 @@ fsrs.workspace = true
 # Seeded ids, so a run repeats exactly. This crate never ships.
 kata-core = { workspace = true, features = ["testing"] }
 
+# The year's timing counts this thread's own CPU time, which other tests
+# running alongside don't stretch.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))'.dev-dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

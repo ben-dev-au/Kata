@@ -10,11 +10,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kata_core::clock::ManualClock;
-use kata_core::event::CardField;
+use kata_core::event::{CardField, DeckField};
 use kata_core::ids::{CardId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
-use kata_core::store::{Library, Scope, StudyQuery};
+use kata_core::settings::Setting;
+use kata_core::store::{DayInfo, Library, Scope, StudyQuery};
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 20;
@@ -111,6 +112,36 @@ fn build(path: &Path, clock: &ManualClock, gate: &mut Gate) -> Vec<DeckId> {
     decks
 }
 
+/// Today's view with over 10,000 due: 6,000 more cards answered once, two
+/// decks with an assessment coming (one within days) and one nice to learn.
+fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
+    for (n, deck) in decks.iter().enumerate() {
+        let page = lib.cards_page(*deck, None, u32::MAX).unwrap();
+        for (i, card) in page.iter().skip(REVIEWED / DECKS).take(6_000 / DECKS).enumerate() {
+            clock.set(T0 + i64::try_from(n * 1_000 + i).unwrap() * 1_000);
+            let key = lib.card(card.id).unwrap().unwrap().prompts[0].0;
+            lib.review(PromptRef { card: card.id, key }, Grade::Good, StudyMode::Flip, 4_000).unwrap();
+        }
+    }
+    let day = DayInfo {
+        day_start_ms: day_start,
+        next_day_start_ms: day_start + DAY_MS,
+        local_day: i32::try_from(day_start / DAY_MS).unwrap(),
+    };
+    let date = |days: i64| {
+        kata_core::date::LocalDate::from_days_since_1970(day_start / DAY_MS + days).unwrap().to_string()
+    };
+    clock.set(day_start + 9 * 3_600_000);
+    lib.set_deck(decks[2], vec![DeckField::Assessments(vec![date(3)])]).unwrap();
+    lib.set_deck(decks[5], vec![DeckField::Assessments(vec![date(20)])]).unwrap();
+    lib.set_deck(decks[9], vec![DeckField::Nice(true)]).unwrap();
+    let due: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.due).sum();
+    println!("{:<34} {due} prompts due", "today's view");
+    gate.check("today() no limit", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
+    lib.set_setting(Setting::DailyMinutes, "60").unwrap();
+    gate.check("today() 60 minutes", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
+}
+
 /// One card with 4,000 clozes, its most a 256 KB field allows in practice:
 /// adding it and changing it stay in step with its size, not its square.
 fn many_clozes(clock: &ManualClock, gate: &mut Gate) {
@@ -134,7 +165,12 @@ fn many_clozes(clock: &ManualClock, gate: &mut Gate) {
 /// Study pages: the first of a session with thousands due, a page deep
 /// into it, practice pages, and when the next review falls due.
 fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
-    let flip = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day_start_ms: day_start, cards: None };
+    let day = DayInfo {
+        day_start_ms: day_start,
+        next_day_start_ms: day_start + DAY_MS,
+        local_day: i32::try_from(day_start / DAY_MS).unwrap(),
+    };
+    let flip = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None };
     let first = lib.study(&flip, None, 50).unwrap();
     println!("{:<34} {} prompts in the session", "", first.total.unwrap());
     gate.check(
@@ -152,20 +188,14 @@ fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
         3.0,
     );
     for mode in [StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match] {
-        let practice =
-            StudyQuery { scope: Scope::Deck(decks[7]), mode, day_start_ms: day_start, cards: Some(20) };
+        let practice = StudyQuery { scope: Scope::Deck(decks[7]), mode, day, cards: Some(20) };
         gate.check(
             &format!("study({mode:?}) practice page"),
             median(|| assert_eq!(lib.study(&practice, None, 20).unwrap().prompts.len(), 20)),
             30.0,
         );
     }
-    let every = StudyQuery {
-        scope: Scope::All,
-        mode: StudyMode::MultipleChoice,
-        day_start_ms: day_start,
-        cards: None,
-    };
+    let every = StudyQuery { scope: Scope::All, mode: StudyMode::MultipleChoice, day, cards: None };
     let start = Instant::now();
     let total = lib.study(&every, None, 20).unwrap().total.unwrap();
     println!(
@@ -276,6 +306,7 @@ fn main() -> ExitCode {
     drop(fresh);
 
     many_clozes(&clock, &mut gate);
+    today_view(&mut lib, &clock, &decks, day_start, &mut gate);
 
     if gate.missed {
         println!("A budget was missed.");

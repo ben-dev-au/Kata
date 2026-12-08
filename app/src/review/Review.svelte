@@ -10,7 +10,7 @@
   import { growFrom, shrinkInto } from "../motion/grow";
   import "./acts.css";
   import { useApp } from "../nav/context";
-  import { today } from "../nav/day";
+  import { todayInfo } from "../nav/day";
   import Icon from "../nav/Icon.svelte";
   import Menu from "../nav/Menu.svelte";
   import type { Feel } from "./drag";
@@ -131,7 +131,7 @@
   async function begin() {
     opened = "opening";
     try {
-      await session.start({ scope, mode, dayStart: today().getTime(), cards: study.cards[mode] });
+      await session.start({ scope, mode, day: todayInfo(), cards: study.cards[mode] });
       opened = "open";
       await tick();
       focusAct();

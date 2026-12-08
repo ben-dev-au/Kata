@@ -24,6 +24,7 @@ import {
   type StudyQuery,
 } from "./api";
 import { readyAll, readyIn } from "../home/ready";
+import { dayInfo, todayInfo } from "../nav/day";
 import { FakeCore, LARGE, SCREENSHOT, type DeckSpec } from "./fake";
 import { TauriCore } from "./tauri";
 import typedCases from "./typed-cases.json";
@@ -478,9 +479,10 @@ test("each argument reaches its command by name", async () => {
   await core.createCollection("n");
   await core.renameDeck("i", "n");
   await core.moveDeck("i", null);
-  const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", dayStart: 5, cards: null };
+  const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", day: { dayStart: 5, nextDayStart: 6, localDay: 7 }, cards: null };
   const prompt: PromptRef = { card: "i", key: "front" };
   await core.study(query, "c", 9);
+  await core.today(query.day);
   await core.review(prompt, "good", "typed", 1_200);
   await core.retract("r");
   await core.settleWrites();
@@ -511,6 +513,7 @@ test("each argument reaches its command by name", async () => {
     ["rename_deck", { id: "i", name: "n" }],
     ["move_deck", { id: "i", collection: null }],
     ["study", { query, after: "c", limit: 9 }],
+    ["today", { day: query.day }],
     ["review", { prompt, grade: "good", mode: "typed", durationMs: 1_200 }],
     ["retract", { ticket: "r" }],
     ["settle_writes", {}],
@@ -556,7 +559,7 @@ const studyCores: [string, (fake: FakeCore) => CoreApi][] = [
 ];
 
 function flip(scope: Scope = { kind: "all" }): StudyQuery {
-  return { scope, mode: "flip", dayStart: today(), cards: null };
+  return { scope, mode: "flip", day: todayInfo(), cards: null };
 }
 
 /** Every prompt a session asks, page by page. */
@@ -877,7 +880,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     const fake = new FakeCore({ specs: STUDY });
     const core = over(fake);
     const [deck] = await core.decks(today());
-    const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, dayStart: today(), cards: null };
+    const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, day: todayInfo(), cards: null };
     const { prompts } = await session(core, query, MAX_PAGE);
     const cards = [...new Set(prompts.map((p) => p.view.prompt.card))];
     expect(cards.length).toBeGreaterThan(0);
@@ -892,7 +895,7 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a bad study query is refused", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    expect((await failure(core.study({ ...flip(), dayStart: Date.now() - 37 * HOUR_MS }, null, 10))).kind).toBe("badInput");
+    expect((await failure(core.study({ ...flip(), day: dayInfo(new Date(Date.now() - 37 * HOUR_MS)) }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.study({ ...flip(), cards: 0 }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), "garbage", 10))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), null, 0))).kind).toBe("badInput");
@@ -905,7 +908,7 @@ describe.each(studyCores)("%s study", (_, over) => {
 test("the large library's first study page comes quickly", async () => {
   const core = new FakeCore(LARGE);
   const started = performance.now();
-  const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", dayStart: today(), cards: 20 }, null, 20);
+  const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", day: todayInfo(), cards: 20 }, null, 20);
   expect(page.prompts).toHaveLength(20);
   expect(performance.now() - started).toBeLessThan(2_000);
 });

@@ -186,6 +186,16 @@ async fn study(
     after_writes(shared, timing, move |lib| commands::study(lib, &query, after.as_deref(), limit)).await
 }
 
+/// What today offers, once queued writes have landed.
+#[tauri::command]
+async fn today(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<kata_core::store::Today, CommandError> {
+    after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
+}
+
 /// Queue an answer; it is written behind the page.
 #[tauri::command]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
@@ -324,6 +334,7 @@ pub fn run() {
             rename_deck,
             move_deck,
             study,
+            today,
             review,
             retract,
             settle_writes,

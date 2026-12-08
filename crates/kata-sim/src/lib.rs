@@ -15,7 +15,7 @@ use kata_core::ids::{DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::{DAY_MS, PromptSchedule};
 use kata_core::settings::Setting;
-use kata_core::store::{Library, Scope, StudyQuery};
+use kata_core::store::{DayInfo, Library, ORDER, Order};
 
 use crate::learner::Learner;
 use crate::scenario::{Course, Scenario};
@@ -24,8 +24,10 @@ use crate::scenario::{Course, Scenario};
 const FIRST_DAY: &str = "2027-01-04";
 /// The learner studies at 9 in the morning; assessments are earlier.
 const STUDY_AT_MS: i64 = 9 * 3_600_000;
-/// Prompts read at a time.
-const PAGE: u32 = 50;
+/// The share of each read answered before reading the day again: a quarter,
+/// so reads come closer together as the time runs out, and the learner stops
+/// within an answer or two of it, as the research's learner did.
+const READ_AGAIN_AFTER: usize = 4;
 /// No day answers more, whatever is offered: a guard, never reached by the
 /// built-in scenarios.
 const MOST_A_DAY: u32 = 5_000;
@@ -37,6 +39,8 @@ pub struct Day {
     /// Prompts the day offered when the learner opened it.
     pub offered: u32,
     pub answered: u32,
+    /// Prompts answered for the first time.
+    pub new_answered: u32,
     /// What the day said catching up would take, if anything.
     pub catching_up_days: Option<u32>,
 }
@@ -72,13 +76,22 @@ struct Run {
     topics: Vec<Topic>,
 }
 
-/// Runs `scenario` for a learner `seed` makes. The same seed gives the same
-/// run.
+/// Runs `scenario` for a learner `seed` makes, with today's order. The same
+/// seed gives the same run.
 ///
 /// # Panics
 /// If the library refuses something the run does, which is a bug.
 #[must_use]
 pub fn run(scenario: &Scenario, seed: u64) -> Outcome {
+    run_with(scenario, seed, ORDER)
+}
+
+/// [`run`] with older prompts taken in `order`.
+///
+/// # Panics
+/// As [`run`].
+#[must_use]
+pub fn run_with(scenario: &Scenario, seed: u64, order: Order) -> Outcome {
     kata_core::ids::seed_ids(seed);
     let first: LocalDate = FIRST_DAY.parse().expect("a date");
     let midnight = first.days_since_1970() * DAY_MS;
@@ -95,7 +108,9 @@ pub fn run(scenario: &Scenario, seed: u64) -> Outcome {
         }
         outcome.assessments.extend(run.assess(day));
         let away = scenario.away.iter().any(|&(from, to)| (from..=to).contains(&day));
-        outcome.per_day.push(if away { Day::default() } else { run.study(day_start) });
+        let local_day = i32::try_from(first.days_since_1970() + i64::from(day)).expect("a date");
+        let info = DayInfo { day_start_ms: day_start, next_day_start_ms: day_start + DAY_MS, local_day };
+        outcome.per_day.push(if away { Day::default() } else { run.study(&info, order) });
     }
     outcome
 }
@@ -165,32 +180,34 @@ impl Run {
             .collect()
     }
 
-    /// A day's study as Phase 6 asks it: Flip over every deck, everything
-    /// due and the day's new cards, read a page at a time until none is left.
-    fn study(&mut self, day_start: i64) -> Day {
-        let query =
-            StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day_start_ms: day_start, cards: None };
-        let mut day = Day::default();
+    /// A day's study as the app asks it: today's offer, a page at a time,
+    /// read again after each page, until it offers nothing.
+    fn study(&mut self, day: &DayInfo, order: Order) -> Day {
+        let mut result = Day::default();
         let mut spent_ms: u64 = 0;
-        let mut first_page = true;
-        while day.answered < MOST_A_DAY {
-            let page = self.lib.study(&query, None, PAGE).expect("a study page");
-            if first_page {
-                day.offered = page.total.unwrap_or(0);
-                first_page = false;
+        let mut first_read = true;
+        while result.answered < MOST_A_DAY {
+            let today = self.lib.today_with(day, order).expect("today's view");
+            if first_read {
+                result.offered = u32::try_from(today.offered.len()).unwrap_or(u32::MAX);
+                result.catching_up_days = today.catching_up_days;
+                first_read = false;
             }
-            if page.prompts.is_empty() {
+            if today.offered.is_empty() {
                 break;
             }
-            for asked in page.prompts {
-                spent_ms += u64::from(self.answer(asked.view.prompt));
-                day.answered += 1;
+            let take = today.offered.len().div_ceil(READ_AGAIN_AFTER);
+            for prompt in today.offered.into_iter().take(take) {
+                let new = !self.known.contains_key(&prompt);
+                spent_ms += u64::from(self.answer(prompt));
+                result.answered += 1;
+                result.new_answered += u32::from(new);
             }
         }
         #[allow(clippy::cast_precision_loss, reason = "minutes in a day")]
         let minutes = spent_ms as f64 / 60_000.0;
-        day.minutes = minutes;
-        day
+        result.minutes = minutes;
+        result
     }
 
     /// The learner answers one prompt; gives the time it took.
