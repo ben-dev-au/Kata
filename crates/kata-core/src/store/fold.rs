@@ -7,7 +7,8 @@ use std::cell::RefCell;
 use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
-use unicode_normalization::char::decompose_canonical;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 /// Whether the index drops the combining mark `c` (the trigram tokenizer's
 /// `remove_diacritics 1`): SQLite's own list, a few marks between U+0300
@@ -203,11 +204,25 @@ fn ascii_holds(text: &[u8], word: &[u8]) -> bool {
         .any(|i| text[i + 1..i + word.len()].eq_ignore_ascii_case(rest))
 }
 
+/// A name's place in a sorted list: every combining mark dropped and the
+/// rest lower-cased, so `Ébène` sorts by `e`, not after `z`. Simpler than
+/// search's folding, so the made-up core can key its lists the same way.
+pub(crate) fn sort_key(text: &str) -> String {
+    text.nfd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
+}
+
 /// Adds `kata_has(word, front, back, extra)` to `conn`: whether any of the
-/// three fields holds `word`, which must already be folded.
+/// three fields holds `word`, which must already be folded; and
+/// `kata_sort_key(name)`, [`sort_key`] (NULL stays NULL).
 pub(super) fn register(conn: &Connection) -> rusqlite::Result<()> {
     let flags =
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
+    conn.create_scalar_function("kata_sort_key", 1, flags, |ctx| {
+        Ok(match ctx.get_raw(0) {
+            ValueRef::Text(bytes) => Some(sort_key(&String::from_utf8_lossy(bytes))),
+            _ => None,
+        })
+    })?;
     conn.create_scalar_function("kata_has", 4, flags, |ctx| {
         let text = |i| match ctx.get_raw(i) {
             ValueRef::Text(bytes) => bytes,

@@ -242,7 +242,11 @@ fn main() -> ExitCode {
     std::fs::copy(&path, &bare).unwrap();
     {
         let conn = Connection::open(&bare).unwrap();
-        conn.execute_batch(&format!("DROP TABLE retracted; {UNDO_V4} PRAGMA user_version = 3; VACUUM;"))
+        // Back to version 3: undo version 6's column, version 5's table and
+        // version 4's index, so the upgrade below runs each step again.
+        conn.execute_batch(&format!(
+            "ALTER TABLE decks DROP COLUMN code_language; DROP TABLE retracted; {UNDO_V4} PRAGMA user_version = 3; VACUUM;"
+        ))
             .unwrap();
     }
     let without = size(&bare);

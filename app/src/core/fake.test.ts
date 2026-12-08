@@ -59,6 +59,15 @@ test("a bad id or card is refused before a locked library is found, as in the co
   expect(await kind(core.addCards(deck.id, [card]))).toBe("failed");
 });
 
+test("names sort with accents and capitals ignored, as in the core", async () => {
+  const core = new FakeCore({ specs: [], collections: ["zebra", "Ébène", "apple", "Öl"] });
+  for (const name of ["zebra", "Ébène", "apple", "Öl"]) {
+    await core.createDeck(name, null);
+  }
+  expect((await core.collections()).map((c) => c.name)).toEqual(["apple", "Ébène", "Öl", "zebra"]);
+  expect((await core.decks(today())).map((d) => d.name)).toEqual(["apple", "Ébène", "Öl", "zebra"]);
+});
+
 test("collections sort by name ignoring case, as in the core", async () => {
   const core = new FakeCore({ collections: ["Zebra", "apple"] });
   expect((await core.collections()).map((c) => c.name)).toEqual(["apple", "Zebra"]);

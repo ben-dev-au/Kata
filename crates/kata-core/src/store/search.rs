@@ -340,7 +340,7 @@ fn rest_of_deck(
 }
 
 /// The cards of the decks after the cursor's deck (or of every deck), in
-/// order: deck name case-folded, deck, card.
+/// order: deck name as the deck list sorts it, deck, card.
 fn later_decks(
     snapshot: &Transaction<'_>,
     filter: &Filter,
@@ -353,7 +353,7 @@ fn later_decks(
         Some(c) => {
             let name = filter.value(Value::Text(c.name.clone()));
             let deck = filter.value(Value::Blob(c.deck.as_bytes().to_vec()));
-            format!("WHERE (COALESCE(lower(name), ''), id) > ({name}, {deck})")
+            format!("WHERE (COALESCE(kata_sort_key(name), ''), id) > ({name}, {deck})")
         }
     };
     let fetch = filter.value(Value::Integer(fetch.into()));
@@ -366,7 +366,7 @@ fn later_decks(
     // deck of 35,000 cards).
     let sql = format!(
         "WITH dk AS MATERIALIZED (
-           SELECT id, COALESCE(lower(name), '') AS fname FROM decks {after} ORDER BY 2, 1
+           SELECT id, COALESCE(kata_sort_key(name), '') AS fname FROM decks {after} ORDER BY 2, 1
          ),
          page AS MATERIALIZED (
            SELECT k.id AS card, dk.id AS deck, dk.fname AS fname
@@ -398,7 +398,7 @@ fn key_of_row(snapshot: &Transaction<'_>, filter: &Filter, index: u32) -> Result
     };
     let sql = format!(
         "WITH dk AS MATERIALIZED (
-           SELECT id, COALESCE(lower(name), '') AS fname FROM decks ORDER BY 2, 1
+           SELECT id, COALESCE(kata_sort_key(name), '') AS fname FROM decks ORDER BY 2, 1
          )
          SELECT dk.fname, dk.id, k.id
          FROM {join}

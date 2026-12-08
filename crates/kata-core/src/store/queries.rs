@@ -314,7 +314,7 @@ impl Library {
                LEFT JOIN started s ON s.deck = d.id
                LEFT JOIN taken n ON n.deck = d.id
              WHERE {DECK_IS_LIVE}
-             ORDER BY COALESCE(lower(d.name), ''), d.id"
+             ORDER BY COALESCE(kata_sort_key(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
@@ -345,9 +345,9 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT id, name FROM collections WHERE live = 1 ORDER BY lower(name), id")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, name FROM collections WHERE live = 1 ORDER BY kata_sort_key(name), id",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(CollectionSummary { id: CollectionId::from_uuid(r.get(0)?), name: r.get(1)? })
         })?;

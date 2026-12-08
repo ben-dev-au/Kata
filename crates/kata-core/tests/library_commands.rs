@@ -341,6 +341,21 @@ fn collections_sort_by_name_ignoring_case() {
     assert_eq!(names, ["apple", "Zebra"]);
 }
 
+/// Accents and capitals are ignored beyond A to Z, so a name sorts with its
+/// letters: `Ébène` by `e`, not after `z`.
+#[test]
+fn names_sort_with_accents_and_capitals_ignored() {
+    let (mut lib, _) = library();
+    for name in ["zebra", "Ébène", "apple", "Öl"] {
+        lib.create_collection(name).unwrap();
+        lib.create_deck(name, None).unwrap();
+    }
+    let collections: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(collections, ["apple", "Ébène", "Öl", "zebra"]);
+    let decks: Vec<_> = lib.decks(T0).unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(decks, ["apple", "Ébène", "Öl", "zebra"]);
+}
+
 #[test]
 fn naming_one_field_twice_in_one_edit_is_refused() {
     let (mut lib, _) = library();

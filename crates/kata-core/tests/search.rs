@@ -384,6 +384,30 @@ fn a_card_added_mid_scroll_is_neither_lost_nor_repeated() {
     assert!(!unique.contains(&in_b[10]));
 }
 
+/// Browse lists decks in the deck list's order, accents ignored, and its
+/// pages still join across a deck with an accented name.
+#[test]
+fn browse_orders_accented_decks_with_their_letters() {
+    let (mut lib, _) = library();
+    let mut expected = Vec::new();
+    for name in ["zebra", "Ébène", "apple"] {
+        let deck = lib.create_deck(name, None).unwrap();
+        let cards: Vec<_> =
+            (0..3).map(|i| lib.add_card(deck, note(&format!("{name} {i}"), "b", "")).unwrap()).collect();
+        expected.push((name, cards));
+    }
+    let query = BrowseQuery { text: String::new(), state: None, deck: None };
+    let order: Vec<_> = ["apple", "Ébène", "zebra"]
+        .iter()
+        .flat_map(|n| {
+            let mut ids = expected.iter().find(|(name, _)| name == n).unwrap().1.clone();
+            ids.sort();
+            ids
+        })
+        .collect();
+    assert_eq!(all(&lib, &query, 2), order);
+}
+
 #[test]
 fn a_bad_cursor_is_an_error() {
     let (mut lib, _) = library();

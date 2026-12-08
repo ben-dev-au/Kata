@@ -206,14 +206,9 @@ function fold(text: string): string {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
-/** The deck order the core uses: name with ASCII case folded, then id. */
+/** The deck order the core uses: name with case and marks folded (its `sort_key`), then id. */
 function deckKey(deck: FakeDeck): string {
-  return `${lower(deck.name)}\u0000${deck.id}`;
-}
-
-/** ASCII letters lower-cased, as SQLite's `lower` does. */
-function lower(text: string): string {
-  return text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return `${fold(deck.name)}\u0000${deck.id}`;
 }
 
 function compare(a: string, b: string): number {
@@ -1117,7 +1112,7 @@ export class FakeCore implements CoreApi {
   }
 
   #sortCollections(): void {
-    this.#collections.sort((a, b) => compare(lower(a.name), lower(b.name)) || compare(a.id, b.id));
+    this.#collections.sort((a, b) => compare(fold(a.name), fold(b.name)) || compare(a.id, b.id));
   }
 
   #sortDecks(): void {
