@@ -1,0 +1,17 @@
+{
+  "about": "Changing a card's type changes what it asks: a prompt no longer asked stops being due, a new one is new, and a card begun today needs no slot for it.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 3 } },
+    { "answer": { "card": 0, "key": "front", "grade": "again" } },
+    { "answer": { "card": 1, "key": "front", "grade": "good" } },
+    { "wait": 3600000 },
+    { "decks": { "Words": { "due": 1, "dueCards": 1, "new": 1, "newCards": 1, "startedCards": 0, "newLeft": 18 } } },
+    { "edit": { "card": 0, "kind": "cloze", "front": "Q0 {{c1::a0}}" } },
+    { "decks": { "Words": { "due": 0, "dueCards": 0, "new": 2, "newCards": 1, "startedCards": 1, "newLeft": 18 } } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 2, "cardsAsked": [0, 2] } },
+    { "edit": { "card": 1, "kind": "reversed" } },
+    { "decks": { "Words": { "due": 0, "new": 3, "newCards": 1, "startedCards": 2, "newLeft": 18 } } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 3, "cardsAsked": [0, 1, 2] } }
+  ]
+}

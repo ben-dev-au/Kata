@@ -57,6 +57,8 @@
   });
 
   const searching = $derived(browse.text.trim() !== "" || browse.state !== null || browse.deck !== null);
+  // The note describes the list shown, so it follows the search, not the typing.
+  const filtered = $derived(browse.state !== null || browse.deck !== null);
   const deckName = (id: string) => library.deck(id)?.name ?? "";
   const filterDeck = $derived(browse.deck === null ? null : (library.deck(browse.deck)?.name ?? "Deleted deck"));
 
@@ -109,7 +111,7 @@
 {#if failed}
   <p class="note" data-search-failed role="alert">Kata couldn't search. Try again.</p>
 {:else if count === 0}
-  <p class="note" data-no-matches>{searching ? "No cards match. Try fewer words." : "No cards yet. Cards you add will show here."}</p>
+  <p class="note" data-no-matches>{searched.trim() !== "" ? "No cards match. Try fewer words." : filtered ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
 {/if}
 <CardList {source} changes={library.changes} label="Cards" {deckName} onopen={openCard} bind:count bind:failed />
 

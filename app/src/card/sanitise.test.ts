@@ -28,12 +28,8 @@ function assertSafe(html: string): Element[] {
         expect([undefined, "https", "http", "mailto"].includes(scheme(value)), `href ${value}`).toBe(true);
         if (value.startsWith("#")) expect(value.startsWith("#kata-"), `href ${value}`).toBe(true);
       }
-      if (attr === "src") {
-        // eslint-disable-next-line no-control-regex
-        expect(/[\0-\x1f\x7f]/.test(value), `src ${JSON.stringify(value)}`).toBe(false);
-        expect(scheme(value), `src ${value}`).toBeUndefined();
-        expect(value.trim().replace(/[\t\n\r]/g, "").replace(/\\/g, "/").startsWith("//"), `src ${value}`).toBe(false);
-      }
+      // Only the library's own image, by its exact name.
+      if (attr === "src") expect(/^http:\/\/kata-media\.localhost\/[0-9a-f]{64}\.(png|jpg|gif|webp)$/.test(value), `src ${JSON.stringify(value)}`).toBe(true);
       if (attr === "type") expect(value).toBe("checkbox");
     }
   }
@@ -83,7 +79,7 @@ test("what cards need is kept", () => {
       '<pre><code class="language-rust"><span class="tok-keyword">fn</span> <span class="tok-function">main</span>()</code></pre>',
       '<span class="kata-math" data-math-style="inline">x^2</span><div class="kata-math" data-math-style="display">y</div>',
       '<a href="https://example.com/a">site</a> <a href="mailto:a@example.com">mail</a> <a href="#kata-fn1" id="kata-ref1">1</a>',
-      '<img src="media/chart.png" alt="chart" width="10" height="20">',
+      `<img src="media/${"ab".repeat(32)}.png" alt="chart" width="10" height="20">`,
       '<input type="checkbox" checked disabled>',
       '<table><thead><tr><th align="left">h</th></tr></thead><tbody><tr><td align="right">d</td></tr></tbody></table>',
     ].join(""),
@@ -98,7 +94,7 @@ test("what cards need is kept", () => {
   expect(q('a[href="https://example.com/a"]')?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
   expect(q('a[href="mailto:a@example.com"]')).not.toBeNull();
   expect(q('a[href="#kata-fn1"][id="kata-ref1"]')).not.toBeNull();
-  expect(q('img[src="media/chart.png"][alt="chart"][width="10"]')).not.toBeNull();
+  expect(q(`img[src="http://kata-media.localhost/${"ab".repeat(32)}.png"][alt="chart"][width="10"]`)).not.toBeNull();
   expect(q('input[type="checkbox"][checked][disabled]')).not.toBeNull();
   expect(q('th[align="left"]')).not.toBeNull();
 });

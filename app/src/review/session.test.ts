@@ -422,3 +422,76 @@ test("undo doesn't bring back a card set aside", async () => {
   // Undo now would ask the card set aside again: it has nothing to undo instead.
   expect(session.canUndo).toBe(false);
 });
+
+/** A session over one deck of the cards given, every one new. */
+async function sessionOf(cards: { kind: "basic" | "cloze"; front: string }[]): Promise<{ core: FakeCore; session: Session; ids: string[] }> {
+  const core = new FakeCore({ specs: [] });
+  const deck = await core.createDeck("Rivers", null);
+  const ids = await core.addCards(
+    deck,
+    cards.map(({ kind, front }) => ({ kind, front, back: "", extra: "", choices: [] })),
+  );
+  return { core, session: await started(core), ids };
+}
+
+/** Edit card `id`'s front, and give the session what it now asks. */
+async function editFront(core: FakeCore, session: Session, id: string, front: string): Promise<void> {
+  const before = await core.cardForEdit(id);
+  await core.editCard(id, before?.seen ?? "", { front });
+  session.refreshCard(id, await core.studyCard(id, "flip"));
+}
+
+test("an edited card shows as changed where it waits", async () => {
+  const { core, session, ids } = await sessionOf([
+    { kind: "basic", front: "Longest river?" },
+    { kind: "basic", front: "Widest river?" },
+  ]);
+  const [first, second] = ids as [string, string];
+  expect(current(session)).toBe(`${first}/front`);
+  const left = session.left;
+  await editFront(core, session, first, "Longest river in Asia?");
+  expect(session.current?.view.front).toBe("Longest river in Asia?");
+  expect(session.left).toBe(left);
+  // One not on screen changes too.
+  await editFront(core, session, second, "Widest river in Asia?");
+  session.answer("good");
+  expect(session.current?.view.front).toBe("Widest river in Asia?");
+});
+
+test("a forgotten copy changes too, and undo still takes it back", async () => {
+  const { core, session, ids } = await sessionOf([
+    { kind: "basic", front: "One" },
+    { kind: "basic", front: "Two" },
+  ]);
+  const [first] = ids as [string, string];
+  const left = session.left;
+  session.answer("again");
+  expect(session.left).toBe(left);
+  await editFront(core, session, first, "One, changed");
+  expect(session.upcoming(2).map((p) => p.view.front)).toEqual(["Two", "One, changed"]);
+  session.undo();
+  expect(session.left).toBe(left);
+  expect(session.upcoming(2).map((p) => p.view.front)).toEqual(["One, changed", "Two"]);
+});
+
+test("a prompt the edit removed is set aside", async () => {
+  const { core, session, ids } = await sessionOf([{ kind: "cloze", front: "{{c1::Nile}} and {{c2::Amazon}}" }]);
+  const [card] = ids as [string];
+  expect(session.left).toBe(2);
+  await editFront(core, session, card, "{{c1::Nile}} and the Amazon");
+  expect(session.left).toBe(1);
+  expect(current(session)).toBe(`${card}/c1`);
+  expect(session.current?.view.front).toBe("{{c1::Nile}} and the Amazon");
+});
+
+test("a skipped card changes where it waits", async () => {
+  const { core, session, ids } = await sessionOf([
+    { kind: "basic", front: "One" },
+    { kind: "basic", front: "Two" },
+  ]);
+  const [first] = ids as [string, string];
+  session.skip();
+  await editFront(core, session, first, "One, changed");
+  session.answer("good");
+  expect(session.current?.view.front).toBe("One, changed");
+});

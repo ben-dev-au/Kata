@@ -186,6 +186,198 @@ test("a_bad_rename_is_refused_and_escape_stays_on_the_page", async ({ page }) =>
   await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
 });
 
+test("arrowing_through_collections_moves_the_deck_once", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { moveDeck(id: string, c: string | null): Promise<void>; moves?: number } }).kataFake;
+    const real = fake.moveDeck.bind(fake);
+    fake.moves = 0;
+    fake.moveDeck = (id, c) => {
+      fake.moves = (fake.moves ?? 0) + 1;
+      return real(id, c);
+    };
+  });
+  await top(page).getByRole("radio", { name: "Medicine" }).focus();
+  // Through Programming and No collection, and back (WebKit doesn't wrap round).
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
+    await page.keyboard.press(key);
+  }
+  await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page).locator("[data-deck-collection]")).toHaveText("Programming");
+  expect(await page.evaluate(() => (window as unknown as { kataFake: { moves: number } }).kataFake.moves)).toBe(1);
+});
+
+type Deleting = {
+  deckNamed(n: string): string;
+  deleteDeck(id: string): void;
+  collections(): Promise<{ id: string; name: string }[]>;
+  deleteCollection(id: string): void;
+};
+
+test("moving_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  // Deleted on another device, and not yet read here.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Deleting }).kataFake;
+    const programming = (await fake.collections()).find((c) => c.name === "Programming");
+    fake.deleteCollection(programming?.id ?? "");
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await expect(top(page).getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
+  await expect(top(page).getByRole("radio", { name: "Programming" })).toHaveCount(0);
+});
+
+/** Delete the deck as another device would, and make the read after fail. */
+async function deleteAndBlockReads(page: Page, name: string): Promise<void> {
+  await page.evaluate((deck) => {
+    const fake = (window as unknown as { kataFake: Deleting & { failLists(fail: boolean): void } }).kataFake;
+    fake.deleteDeck(fake.deckNamed(deck));
+    fake.failLists(true);
+  }, name);
+}
+
+test("moving_to_no_collection_blames_the_deck_when_the_read_after_fails", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await deleteAndBlockReads(page, "Anatomy");
+  await top(page).getByRole("radio", { name: "No collection" }).check();
+  await expect(top(page).getByRole("alert")).toHaveText("This deck has been deleted, perhaps on another device.");
+});
+
+test("moving_into_a_collection_names_both_when_the_read_after_fails", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await deleteAndBlockReads(page, "Anatomy");
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await expect(top(page).getByRole("alert")).toHaveText("This deck or that collection has been deleted, perhaps on another device.");
+});
+
+test("a_language_change_on_a_deleted_deck_says_so_when_the_read_after_fails", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  const select = top(page).getByRole("combobox", { name: "New code blocks" });
+  const before = await select.inputValue();
+  await deleteAndBlockReads(page, "Anatomy");
+  await select.selectOption("rust");
+  await expect(top(page).getByRole("alert")).toHaveText("This deck has been deleted, perhaps on another device.");
+  await expect(select).toHaveValue(before);
+});
+
+test("two_quick_language_choices_save_the_last", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  const slow = (ms: number) => page.evaluate((ms) => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(ms), ms);
+  const select = top(page).getByRole("combobox", { name: "New code blocks" });
+  // The first choice is slow to save; the second is quick, and must still land last.
+  await slow(1_000);
+  await select.selectOption("python");
+  await slow(0);
+  await select.selectOption("rust");
+  await page.waitForTimeout(1_500);
+  const saved = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: number): Promise<{ id: string; codeLanguage: string }[]> } }).kataFake;
+    return (await fake.decks(new Date().setHours(0, 0, 0, 0))).find((d) => d.id === fake.deckNamed("Anatomy"))?.codeLanguage;
+  });
+  expect(saved).toBe("rust");
+});
+
+test("an_earlier_move_landing_leaves_the_newer_choice_shown", async ({ page }) => {
+  await page.clock.install();
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(800));
+  await page.clock.pauseAt(Date.now() + 60_000);
+  const radio = (name: string) => top(page).getByRole("radio", { name });
+  await radio("Programming").check();
+  // It stays, so it is sent; the next choice waits behind it.
+  await page.clock.runFor(700);
+  await radio("No collection").check();
+  // The first move lands and the library is read again.
+  await page.clock.runFor(900);
+  await expect(radio("No collection")).toBeChecked();
+  await page.clock.runFor(1_000);
+  await expect(radio("No collection")).toBeChecked();
+});
+
+test("a_move_from_a_closed_settings_page_lands_before_a_newer_one", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  const fake = (ms: number) => page.evaluate((ms) => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(ms), ms);
+  // The first move is slow, and is sent as the page closes.
+  await fake(3_000);
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await fake(0);
+  await openSettings(page);
+  await top(page).getByRole("radio", { name: "No collection" }).check();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // Once both have landed, the newer choice holds.
+  await page.waitForTimeout(3_500);
+  const collection = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: number): Promise<{ id: string; collection: string | null }[]> } }).kataFake;
+    return (await fake.decks(new Date().setHours(0, 0, 0, 0))).find((d) => d.id === fake.deckNamed("Anatomy"))?.collection;
+  });
+  expect(collection).toBeNull();
+});
+
+test("a_collection_choice_is_sent_at_once_when_the_app_is_hidden", async ({ page }) => {
+  await page.clock.install();
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  // Time stands still, so only the hiding can send the choice.
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  // A phone closes an app from the background: the choice can't wait.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const collectionOf = () =>
+    page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: number): Promise<{ id: string; collection: string | null }[]>; collections(): Promise<{ id: string; name: string }[]> } }).kataFake;
+      const deck = (await fake.decks(new Date().setHours(0, 0, 0, 0))).find((d) => d.id === fake.deckNamed("Anatomy"));
+      return (await fake.collections()).find((c) => c.id === deck?.collection)?.name ?? null;
+    });
+  await expect.poll(collectionOf).toBe("Programming");
+});
+
+test("moving_a_deck_deleted_elsewhere_shows_it_gone", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: Deleting }).kataFake;
+    fake.deleteDeck(fake.deckNamed("Anatomy"));
+  });
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Deck not found");
+});
+
+test("renaming_a_deck_deleted_elsewhere_says_it_has_gone", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await top(page).getByRole("button", { name: "Rename" }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename deck" });
+  // Deleted on another device, and not yet read here.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; deleteDeck(id: string): void } }).kataFake;
+    fake.deleteDeck(fake.deckNamed("Anatomy"));
+  });
+  await dialog.getByLabel("Name").fill("Gross anatomy");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("This has been deleted, perhaps on another device.");
+  // Closing the dialog reads again, and the page shows the deck gone.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Deck not found");
+});
+
 test("a_deck_deleted_elsewhere_says_so", async ({ page }) => {
   const deck = await openDeck(page, "/", "Anatomy");
   const id = await page.evaluate(() => (window as unknown as { kataFake: { deckNamed(n: string): string } }).kataFake.deckNamed("Anatomy"));

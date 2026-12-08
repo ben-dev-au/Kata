@@ -259,6 +259,21 @@ fn main() -> ExitCode {
         1.0,
     );
 
+    // A new device takes in the whole library, as sync does: cards and every
+    // answer, applied in one call. Not budgeted; it shows the cost of folding
+    // a prompt again for each answer that arrives (Phase 9's history spike).
+    let everything = lib.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let mut fresh = Library::open(&dir.path().join("new-device.kata"), Box::new(clock.clone())).unwrap();
+    let start = Instant::now();
+    fresh.apply_remote(&everything).unwrap();
+    println!(
+        "{:<34} {:>10.0} ms   (not budgeted; {} events)",
+        "a new device takes in everything",
+        start.elapsed().as_secs_f64() * 1e3,
+        everything.len()
+    );
+    drop(fresh);
+
     many_clozes(&clock, &mut gate);
 
     if gate.missed {

@@ -79,6 +79,8 @@ pub struct DeckSummary {
     /// New cards Review due may still begin today, across the library
     /// (the same for every deck): `NEW_PER_DAY` less those begun today.
     pub new_left: u32,
+    /// The language new code blocks start in, or empty for none.
+    pub code_language: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -305,14 +307,14 @@ impl Library {
                   ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
                COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0), (SELECT n FROM slots)
+               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
                LEFT JOIN started s ON s.deck = d.id
                LEFT JOIN taken n ON n.deck = d.id
              WHERE {DECK_IS_LIVE}
-             ORDER BY COALESCE(lower(d.name), ''), d.id"
+             ORDER BY COALESCE(kata_sort_key(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
@@ -332,18 +334,20 @@ impl Library {
                 unreviewed: r.get(12)?,
                 reviewed_today: r.get(13)?,
                 new_left: r.get(14)?,
+                code_language: r.get(15)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Live collections by name.
+    /// Live collections by name, ignoring case as decks do.
     ///
     /// # Errors
     /// Database errors.
     pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
-        let mut stmt =
-            self.conn.prepare_cached("SELECT id, name FROM collections WHERE live = 1 ORDER BY name, id")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, name FROM collections WHERE live = 1 ORDER BY kata_sort_key(name), id",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(CollectionSummary { id: CollectionId::from_uuid(r.get(0)?), name: r.get(1)? })
         })?;

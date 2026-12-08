@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, UNDO_V5, card, device_at, send};
+use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, card, device_at, send};
 use kata_core::CoreError;
 use kata_core::event::Op;
 use kata_core::ids::{CardId, EventId, PromptKey, PromptRef};
@@ -143,7 +143,10 @@ fn a_version_4_file_gains_the_retraction_table() {
         lib.review(front(id), Grade::Good, StudyMode::Flip, 1_000).unwrap();
         id
     };
-    Connection::open(&path).unwrap().execute_batch(&format!("{UNDO_V5} PRAGMA user_version = 4;")).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"))
+        .unwrap();
     let mut lib = Library::open(&path, Box::new(clock)).unwrap();
     let version: u32 =
         Connection::open(&path).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();

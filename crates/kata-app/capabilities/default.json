@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "What Kata's own window may call: Kata's commands only, none of Tauri's own, so nothing that reaches files, menus, windows, the shell or the network.",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "allow-app-info",
     "allow-decks",
@@ -19,6 +21,16 @@
     "allow-retract",
     "allow-check-typed",
     "allow-next-due",
-    "allow-launched"
+    "allow-launched",
+    "allow-add-cards",
+    "allow-card-for-edit",
+    "allow-edit-card",
+    "allow-add-media",
+    "allow-set-deck-language",
+    "allow-study-card",
+    "allow-preview-card",
+    "allow-rustfmt",
+    "allow-clang-format",
+    "allow-keep-clang-format"
   ]
 }

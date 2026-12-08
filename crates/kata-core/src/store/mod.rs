@@ -7,8 +7,10 @@
 
 mod apply;
 mod codec;
+mod edit;
 mod export;
 pub(crate) mod fold;
+pub mod media;
 mod queries;
 mod render;
 mod schema;
@@ -38,7 +40,9 @@ use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
+pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
+pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
 pub use self::schema::SCHEMA_VERSION;
@@ -87,6 +91,37 @@ pub struct Library {
     /// Cards whose render ran out of time, tried again at the next launch;
     /// an edit to one renders it again sooner.
     render_later: HashSet<uuid::Uuid>,
+    /// The folder of images beside the library file; none for one in memory.
+    media_dir: Option<std::path::PathBuf>,
+    /// Cards changed inside `in_write`, rendered once it commits: rendering
+    /// writes in its own transaction, which can't open inside that one.
+    render_after_write: BTreeSet<uuid::Uuid>,
+}
+
+/// Where `commit` writes: its own transaction, or a savepoint inside the
+/// one `in_write` holds.
+enum Write<'c> {
+    Own(rusqlite::Transaction<'c>),
+    Within(rusqlite::Savepoint<'c>),
+}
+
+impl std::ops::Deref for Write<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Own(tx) => tx,
+            Self::Within(savepoint) => savepoint,
+        }
+    }
+}
+
+impl Write<'_> {
+    fn commit(self) -> rusqlite::Result<()> {
+        match self {
+            Self::Own(tx) => tx.commit(),
+            Self::Within(savepoint) => savepoint.commit(),
+        }
+    }
 }
 
 impl Library {
@@ -95,7 +130,11 @@ impl Library {
     /// # Errors
     /// `NewerSchema` for a file from a newer Kata; database errors otherwise.
     pub fn open(path: &Path, wall: Box<dyn WallClock>) -> Result<Self> {
-        Self::init(Connection::open(path)?, wall)
+        let mut lib = Self::init(Connection::open(path)?, wall)?;
+        let dir = path.parent().unwrap_or_else(|| Path::new("")).join(media::MEDIA_DIR);
+        media::tidy(&dir);
+        lib.media_dir = Some(dir);
+        Ok(lib)
     }
 
     /// A library that lives only in memory, for tests and the web demo.
@@ -131,6 +170,8 @@ impl Library {
             render_from: None,
             render_skipped: HashSet::new(),
             render_later: HashSet::new(),
+            media_dir: None,
+            render_after_write: BTreeSet::new(),
         })
     }
 
@@ -230,11 +271,24 @@ impl Library {
     /// # Errors
     /// `NotFound` if the deck isn't live.
     pub fn add_cards(&mut self, deck: DeckId, cards: Vec<NewCard>) -> Result<Vec<CardId>> {
+        self.add_cards_with_choices(deck, cards.into_iter().map(|card| (card, Vec::new())).collect())
+    }
+
+    /// As `add_cards`, each card with its multiple-choice options (empty
+    /// for none), written in the card's one event. The editor's path.
+    ///
+    /// # Errors
+    /// `NotFound` if the deck isn't live; `FieldTooLarge` past 256 KB.
+    pub fn add_cards_with_choices(
+        &mut self,
+        deck: DeckId,
+        cards: Vec<(NewCard, Vec<String>)>,
+    ) -> Result<Vec<CardId>> {
         self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
         let mut ids = Vec::with_capacity(cards.len());
         let ops = cards
             .into_iter()
-            .map(|card| {
+            .map(|(card, choices)| {
                 let id = CardId::new();
                 ids.push(id);
                 Op::SetCard {
@@ -247,7 +301,7 @@ impl Library {
                         CardField::Extra(card.extra),
                         CardField::Tags(card.tags),
                         CardField::Suspended(false),
-                        CardField::Choices(vec![]),
+                        CardField::Choices(choices),
                     ],
                 }
             })
@@ -674,7 +728,12 @@ impl Library {
             }
         }
         let now = self.wall.now_ms();
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let within = !self.conn.is_autocommit();
+        let tx = if within {
+            Write::Within(self.conn.savepoint()?)
+        } else {
+            Write::Own(self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
+        };
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
@@ -696,8 +755,31 @@ impl Library {
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
         tx.commit()?;
-        self.render_soon(&changed);
+        if within {
+            self.render_after_write.extend(changed);
+        } else {
+            self.render_soon(&changed);
+        }
         Ok(events)
+    }
+
+    /// Run `f` holding the write lock, so what it reads stays true until
+    /// what it writes is committed: another program on the file waits.
+    /// A `commit` inside joins this transaction; nothing is kept if `f` fails.
+    fn in_write<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let done = f(self).and_then(|value| {
+            self.conn.execute_batch("COMMIT")?;
+            Ok(value)
+        });
+        if done.is_err() && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        let changed = std::mem::take(&mut self.render_after_write);
+        if done.is_ok() {
+            self.render_soon(&changed);
+        }
+        done
     }
 
     /// Render a small change's cards now, after its transaction has
@@ -734,8 +816,14 @@ impl Library {
         column: impl Fn(&F) -> Result<(&'static str, Value)>,
     ) -> Result<Vec<F>> {
         let mut kept = Vec::with_capacity(fields.len());
+        let mut named = std::collections::HashSet::with_capacity(fields.len());
         for field in fields {
             let (name, value) = column(&field)?;
+            // Applied in order at one clock, a second value for a field would
+            // lose to the first; refuse the edit rather than drop it quietly.
+            if !named.insert(name) {
+                return Err(CoreError::InvalidInput(format!("the field {name} is named twice in one edit")));
+            }
             // `name` is one of the fixed names from the field enums, never user input.
             let sql = format!("SELECT {name} FROM {} WHERE id = ?1", table.name());
             let stored: Value = self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0))?;

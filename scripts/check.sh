@@ -32,4 +32,8 @@ echo "==> cargo deny (vulnerabilities, licences, sources)"
 cargo deny check
 echo "==> no long dashes"
 scripts/no-dashes.sh
+echo "==> a licence line in every source file"
+scripts/spdx.sh
+echo "==> no raw invisible characters"
+scripts/no-invisibles.sh
 echo "All checks passed."

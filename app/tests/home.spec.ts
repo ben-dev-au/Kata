@@ -195,6 +195,7 @@ test("a_bad_name_is_refused_in_one_line", async ({ page }) => {
     const lines = await alert.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
     expect(lines).toBe(1);
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
   }
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
@@ -284,3 +285,47 @@ test("clicking_new_again_closes_the_menu_and_keeps_focus_on_it", async ({ page }
   await expect(button).toBeFocused();
   await expect(button).toHaveAttribute("aria-expanded", "false");
 });
+
+test("a_chosen_collection_deleted_elsewhere_says_so_when_read", async ({ page }) => {
+  await page.goto("/");
+  const dialog = await openNew(page, "New deck");
+  await dialog.getByRole("radio", { name: "Programming" }).check();
+  // A name refused first; the collection's message then takes its place.
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string): void } }).kataFake;
+    const programming = (await fake.collections()).find((c) => c.name === "Programming");
+    fake.deleteCollection(programming?.id ?? "");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(dialog.getByRole("radio", { name: "Programming" })).toHaveCount(0);
+  // The choice falls back, and says why.
+  await expect(dialog.getByRole("radio", { name: "No collection" })).toBeChecked();
+  await expect(dialog.getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
+  // It's about the collection, not the name typed.
+  await expect(dialog.getByLabel("Name")).not.toHaveAttribute("aria-invalid", "true");
+  // Picking another answers it.
+  await dialog.getByRole("radio", { name: "Medicine" }).check();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+});
+
+test("a_new_deck_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {
+  await page.goto("/");
+  const dialog = await openNew(page, "New deck");
+  await dialog.getByLabel("Name").fill("Kanji");
+  await dialog.getByRole("radio", { name: "Programming" }).check();
+  // Deleted on another device, and not yet read here.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string): void } }).kataFake;
+    const programming = (await fake.collections()).find((c) => c.name === "Programming");
+    fake.deleteCollection(programming?.id ?? "");
+  });
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
+  await expect(dialog.getByRole("radio", { name: "Programming" })).toHaveCount(0);
+  await expect(dialog.getByRole("radio", { name: "No collection" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog).toBeHidden();
+});
+

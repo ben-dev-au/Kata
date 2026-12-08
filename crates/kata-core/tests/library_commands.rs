@@ -309,11 +309,10 @@ fn a_change_over_the_limit_is_refused() {
     let card = lib.add_card(deck, basic("Q", "A")).unwrap();
     let before = event_count(&lib);
     let copies = MAX_CHANGE_BYTES / MAX_FIELD_BYTES + 1;
+    // Repeating one field is now refused before its size is weighed.
     let fields = vec![CardField::Front("x".repeat(MAX_FIELD_BYTES)); copies];
-    assert!(matches!(
-        lib.edit_card(card, fields),
-        Err(CoreError::ChangeTooLarge { limit: MAX_CHANGE_BYTES })
-    ));
+    assert!(matches!(lib.edit_card(card, fields), Err(CoreError::InvalidInput(_))));
+    assert_eq!(event_count(&lib), before);
     let empties = vec![String::new(); MAX_CHANGE_BYTES / 2];
     assert!(matches!(
         lib.edit_card(card, vec![CardField::Tags(empties)]),
@@ -331,4 +330,68 @@ fn a_change_over_the_limit_is_refused() {
     lib.edit_card(card, vec![CardField::Front("Q2".into())]).unwrap();
     let events = lib.events_since(&VersionVector::default()).unwrap();
     assert_eq!(events.last().unwrap().id.seq, u64::try_from(before).unwrap() + 1);
+}
+
+#[test]
+fn collections_sort_by_name_ignoring_case() {
+    let (mut lib, _) = library();
+    lib.create_collection("Zebra").unwrap();
+    lib.create_collection("apple").unwrap();
+    let names: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["apple", "Zebra"]);
+}
+
+/// Accents and capitals are ignored beyond A to Z, so a name sorts with its
+/// letters: `Ébène` by `e`, not after `z`.
+#[test]
+fn names_sort_with_accents_and_capitals_ignored() {
+    let (mut lib, _) = library();
+    for name in ["zebra", "Ébène", "apple", "Öl"] {
+        lib.create_collection(name).unwrap();
+        lib.create_deck(name, None).unwrap();
+    }
+    let collections: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(collections, ["apple", "Ébène", "Öl", "zebra"]);
+    let decks: Vec<_> = lib.decks(T0).unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(decks, ["apple", "Ébène", "Öl", "zebra"]);
+}
+
+#[test]
+fn naming_one_field_twice_in_one_edit_is_refused() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("Maths", None).unwrap();
+    let card = lib.add_card(deck, basic("Q", "A")).unwrap();
+    let err =
+        lib.edit_card(card, vec![CardField::Front("a".into()), CardField::Front("b".into())]).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidInput(_)), "{err:?}");
+    assert_eq!(lib.card(card).unwrap().unwrap().front, "Q");
+    let err = lib.set_deck(deck, vec![DeckField::Name("a".into()), DeckField::Name("b".into())]).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidInput(_)), "{err:?}");
+}
+
+/// A file from a newer Kata with changes still in its write-ahead log (the
+/// newer app stopped without folding them in) is refused, and what the newer
+/// app wrote is all still there afterwards.
+#[test]
+fn refusing_a_newer_file_loses_nothing_in_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live.kata");
+    let left = dir.path().join("left.kata");
+    let newer = rusqlite::Connection::open(&live).unwrap();
+    newer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    newer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    newer.execute_batch("CREATE TABLE future (v TEXT); INSERT INTO future VALUES ('kept');").unwrap();
+    newer.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+    // Copied while the newer app holds it open: a file and a log not yet folded in.
+    for (from, to) in [("live.kata", "left.kata"), ("live.kata-wal", "left.kata-wal")] {
+        std::fs::copy(dir.path().join(from), dir.path().join(to)).unwrap();
+    }
+    assert!(std::fs::metadata(dir.path().join("left.kata-wal")).unwrap().len() > 0);
+    let refused = Library::open(&left, Box::new(ManualClock::new(0)));
+    assert!(matches!(refused, Err(CoreError::NewerSchema { .. })), "{:?}", refused.err());
+    let after = rusqlite::Connection::open(&left).unwrap();
+    let version: u32 = after.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION + 1);
+    let kept: String = after.query_row("SELECT v FROM future", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "kept");
 }

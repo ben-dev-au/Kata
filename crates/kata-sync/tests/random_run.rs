@@ -8,7 +8,7 @@
 //! nothing changes, every device holds the same library and every event any
 //! device made, a new device gets them all from the folder alone, every
 //! backup restores, and the folder holds nothing outside the sync format's
-//! layout.
+//! layout. Images added on any device reach every device, and a new one.
 
 mod sim;
 
@@ -31,6 +31,8 @@ use sim::{Faults, Sim, SimFolder};
 const FRONTS: [&str; 4] = ["a", "b", "{{c1::x}}", "{{c1::x}} {{c2::y}}"];
 const KINDS: [CardKind; 3] = [CardKind::Basic, CardKind::Reversed, CardKind::Cloze];
 const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
+/// How many different images the run adds: a PNG with 0 to 3 bytes after its end.
+const IMAGES: usize = 4;
 /// The most devices at once, counting copies.
 const MAX_DEVICES: usize = 6;
 const DAY_MS: i64 = 86_400_000;
@@ -57,6 +59,11 @@ enum Step {
         device: usize,
         prompt: usize,
         grade: usize,
+    },
+    /// Add an image, as a card's picture would be.
+    Image {
+        device: usize,
+        which: usize,
     },
     Sync {
         device: usize,
@@ -87,6 +94,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (d(), i(), 0..FRONTS.len()).prop_map(|(device, card, front)| Step::Edit { device, card, front }),
         1 => (d(), i()).prop_map(|(device, card)| Step::Delete { device, card }),
         3 => (d(), i(), 0..GRADES.len()).prop_map(|(device, prompt, grade)| Step::Review { device, prompt, grade }),
+        1 => (d(), 0..IMAGES).prop_map(|(device, which)| Step::Image { device, which }),
         6 => d().prop_map(|device| Step::Sync { device }),
         4 => Just(Step::Tick),
         1 => d().prop_map(|device| Step::Restart { device }),
@@ -174,6 +182,10 @@ impl Device {
         self.lib.events_since(&VersionVector::default()).unwrap().into_iter().map(|e| e.id).collect()
     }
 
+    fn media(&self) -> BTreeSet<String> {
+        self.lib.media_names().unwrap().into_iter().collect()
+    }
+
     /// The events this session has made.
     fn made(&self) -> Vec<EventId> {
         self.lib
@@ -183,6 +195,18 @@ impl Device {
             .map(|e| e.id)
             .collect()
     }
+}
+
+/// Image `which`: the smallest PNG, with `which` bytes after its end.
+fn image(which: usize) -> Vec<u8> {
+    let mut bytes = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
+        0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+        0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    bytes.resize(bytes.len() + which, 0);
+    bytes
 }
 
 fn new_card(kind: usize, front: usize) -> NewCard {
@@ -218,6 +242,7 @@ fn in_layout(path: &str) -> bool {
         ["wanted", requester, file] => {
             format::parse_writer(requester).is_some() && format::parse_wanted_name(file).is_some()
         }
+        ["media", file] => kata_core::store::media::is_media_name(file),
         ["backups", file] => {
             let day = file.strip_suffix(".jsonl.gz").map(|f| f.strip_suffix(" partial").unwrap_or(f));
             let day = day.map(|f| f.strip_suffix(" fresh").unwrap_or(f));
@@ -247,6 +272,7 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) -> BTreeSet<String> {
     let deck = devices[0].lib.create_deck("Shared", None).unwrap();
     devices[0].lib.add_cards(deck, (0..3).map(|i| new_card(i, i)).collect()).unwrap();
     let mut made: HashSet<EventId> = HashSet::new();
+    let mut images: BTreeSet<String> = BTreeSet::new();
     for step in steps {
         let n = devices.len();
         match *step {
@@ -282,6 +308,10 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) -> BTreeSet<String> {
                         .unwrap();
                 }
             }
+            Step::Image { device, which } => {
+                let stored = devices[device % n].lib.add_media(&image(which)).unwrap();
+                images.insert(stored.trim_start_matches("media/").to_owned());
+            }
             Step::Sync { device } => {
                 busy_round(&mut devices[device % n]);
             }
@@ -311,7 +341,7 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) -> BTreeSet<String> {
     }
     check_layout(&sim);
 
-    settle_and_check(&sim, &mut devices, &made);
+    settle_and_check(&sim, &mut devices, &made, &images);
     sim.paths()
 }
 
@@ -324,7 +354,7 @@ fn check_layout(sim: &Sim) {
 
 /// Calm the folder, settle every device, and check they all hold the same
 /// library and every event made, as does the folder alone and each backup.
-fn settle_and_check(sim: &Sim, devices: &mut [Device], made: &HashSet<EventId>) {
+fn settle_and_check(sim: &Sim, devices: &mut [Device], made: &HashSet<EventId>, images: &BTreeSet<String>) {
     sim.calm();
     let mut settled = false;
     for _ in 0..1000 {
@@ -347,6 +377,7 @@ fn settle_and_check(sim: &Sim, devices: &mut [Device], made: &HashSet<EventId>) 
         let held = d.held();
         let missing = made.iter().filter(|id| !held.contains(id)).count();
         assert_eq!(missing, 0, "device {i} lacks {missing} events");
+        assert_eq!(&d.media(), images, "device {i}'s images");
     }
     // The folder alone holds every event: a new device gets them all.
     let mut fresh = Device::new(sim, 0);
@@ -354,6 +385,7 @@ fn settle_and_check(sim: &Sim, devices: &mut [Device], made: &HashSet<EventId>) 
     let held = fresh.held();
     let missing = made.iter().filter(|id| !held.contains(id)).count();
     assert_eq!(missing, 0, "the folder lacks {missing} events");
+    assert_eq!(&fresh.media(), images, "the folder's images");
     backups_restore(sim, &devices[0].held());
 }
 

@@ -5,6 +5,12 @@
 
 use std::str::FromStr;
 
+mod editing;
+pub use editing::{
+    CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
+    add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
+};
+
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
 use kata_core::event::DeckField;
@@ -41,15 +47,21 @@ pub enum CommandError {
     /// Something else the webview sent that can't be used (a list position,
     /// a page size, a day), in words for the log.
     BadInput { message: String },
-    /// The card or review asked about is gone (deleted, or no longer asks
-    /// that prompt) since it was shown. Only the study commands say this.
+    /// The card, review, deck or collection asked about is gone (deleted,
+    /// or no longer asks that prompt) since it was shown. The study and
+    /// naming commands say this.
     Gone,
+    /// A field past 256 KB, or an image past 20 MB, by name.
+    TooLarge { field: FieldName },
+    /// Bytes that aren't a PNG, JPEG, GIF or WebP image.
+    NotAnImage,
     /// Anything else, in words for the log; the screen shows its own.
     Failed { message: String },
 }
 
 impl CommandError {
-    /// The library's error, with a missing card or review as `Gone`.
+    /// The library's error, with a missing card, review, deck or
+    /// collection as `Gone`.
     fn or_gone(e: CoreError) -> Self {
         match e {
             CoreError::NotFound(_) => Self::Gone,
@@ -237,7 +249,7 @@ pub fn card(lib: &Library, id: &str) -> Result<Option<CardView>, CommandError> {
 pub fn create_deck(lib: &mut Library, name: &str, collection: Option<&str>) -> Result<String, CommandError> {
     let name = checked_name(name)?;
     let collection = collection.map(collection_id).transpose()?;
-    Ok(lib.create_deck(&name, collection)?.to_string())
+    lib.create_deck(&name, collection).map(|id| id.to_string()).map_err(CommandError::or_gone)
 }
 
 /// Make a collection with a checked name; its id.
@@ -256,7 +268,7 @@ pub fn create_collection(lib: &mut Library, name: &str) -> Result<String, Comman
 pub fn rename_deck(lib: &mut Library, id: &str, name: &str) -> Result<(), CommandError> {
     let id = deck_id(id)?;
     let name = checked_name(name)?;
-    Ok(lib.set_deck(id, vec![DeckField::Name(name)])?)
+    lib.set_deck(id, vec![DeckField::Name(name)]).map_err(CommandError::or_gone)
 }
 
 /// Put the deck in `collection`, or in none.
@@ -266,7 +278,7 @@ pub fn rename_deck(lib: &mut Library, id: &str, name: &str) -> Result<(), Comman
 pub fn move_deck(lib: &mut Library, id: &str, collection: Option<&str>) -> Result<(), CommandError> {
     let id = deck_id(id)?;
     let collection = collection.map(collection_id).transpose()?;
-    Ok(lib.set_deck(id, vec![DeckField::Collection(collection)])?)
+    lib.set_deck(id, vec![DeckField::Collection(collection)]).map_err(CommandError::or_gone)
 }
 
 /// A page of the prompts a study session asks, after `after` (a page's

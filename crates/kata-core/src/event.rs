@@ -73,6 +73,9 @@ pub enum CollectionField {
 pub enum DeckField {
     Name(String),
     Collection(Option<CollectionId>),
+    /// The language new code blocks in the deck's cards start in (`rust`,
+    /// `python`), or empty for none.
+    CodeLanguage(String),
 }
 
 /// A field of a card. Each field is its own last-write-wins value.
@@ -132,7 +135,7 @@ impl DeckField {
     #[must_use]
     pub fn bytes(&self) -> usize {
         match self {
-            Self::Name(s) => s.len(),
+            Self::Name(s) | Self::CodeLanguage(s) => s.len(),
             Self::Collection(_) => 0,
         }
     }
@@ -143,6 +146,7 @@ impl DeckField {
         match self {
             Self::Name(_) => "name",
             Self::Collection(_) => "collection",
+            Self::CodeLanguage(_) => "code_language",
         }
     }
 }

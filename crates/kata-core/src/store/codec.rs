@@ -110,7 +110,7 @@ pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
 
 pub(crate) fn deck_field_value(field: &DeckField) -> Value {
     match field {
-        DeckField::Name(name) => Value::Text(name.clone()),
+        DeckField::Name(name) | DeckField::CodeLanguage(name) => Value::Text(name.clone()),
         DeckField::Collection(Some(c)) => Value::Blob(c.as_uuid().as_bytes().to_vec()),
         DeckField::Collection(None) => Value::Null,
     }

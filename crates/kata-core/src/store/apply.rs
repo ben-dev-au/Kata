@@ -89,11 +89,13 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
         }
         Op::SetDeck { id, fields } => {
             let id = id.as_uuid();
+            let arrived = !has_row(conn, Table::Decks, id)?;
             touch(conn, Table::Decks, id, &hlc)?;
             for field in fields {
                 set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field), &hlc)?;
             }
-            refresh_live(conn, Table::Decks, id)
+            refresh_live(conn, Table::Decks, id)?;
+            if arrived { deck_arrived(conn, id) } else { Ok(()) }
         }
         Op::SetCard { id, fields } => {
             let id = id.as_uuid();
@@ -106,8 +108,12 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
         }
         Op::Delete { target } => {
             let (table, id) = Table::of(*target);
+            let arrived = matches!(table, Table::Decks) && !has_row(conn, table, id)?;
             mark_deleted(conn, table, id, &hlc)?;
             refresh_live(conn, table, id)?;
+            if arrived {
+                deck_arrived(conn, id)?;
+            }
             if let Table::Cards = table { copy_card_to_prompts(conn, id) } else { Ok(()) }
         }
         Op::Review(review) => {
@@ -147,6 +153,26 @@ fn touch(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
         t = table.name()
     );
     conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
+    Ok(())
+}
+
+/// Whether the entity has a row yet. Rows are never removed, so once there
+/// it stays.
+fn has_row(conn: &Connection, table: Table, id: Uuid) -> Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM {} WHERE id = ?1)", table.name());
+    Ok(conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0))?)
+}
+
+/// A deck's first change has arrived: cards that synced before it can now
+/// be studied.
+fn deck_arrived(conn: &Connection, deck: Uuid) -> Result<()> {
+    let cards: Vec<Uuid> = conn
+        .prepare_cached("SELECT id FROM cards WHERE deck = ?1 AND live = 1")?
+        .query_map(params![deck], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for card in cards {
+        copy_card_to_prompts(conn, card)?;
+    }
     Ok(())
 }
 
@@ -249,10 +275,15 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
 }
 
 /// Copies the card's deck, and whether it can be studied, onto its prompts.
-/// Runs after every change to the card, so the copies always match it.
+/// Runs after every change to the card, so the copies always match it. A
+/// card can sync before its deck; until the deck's row exists the card is in
+/// no deck the app lists, so it can't be studied either.
 fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     let (deck, studyable): (Option<Uuid>, bool) = conn
-        .prepare_cached("SELECT deck, live = 1 AND suspended = 0 FROM cards WHERE id = ?1")?
+        .prepare_cached(
+            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck)
+             FROM cards k WHERE k.id = ?1",
+        )?
         .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))?;
     conn.prepare_cached(
         "UPDATE prompts SET deck = ?2, studyable = ?3

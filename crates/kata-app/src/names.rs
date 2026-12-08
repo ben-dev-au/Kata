@@ -12,11 +12,13 @@ pub const MAX_NAME_CHARS: usize = 120;
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum NameProblem {
-    /// Nothing left once trimmed.
+    /// Nothing left once trimmed, or only spaces and characters that show
+    /// nothing.
     Empty,
     /// Over [`MAX_NAME_CHARS`] characters once trimmed.
     Long,
-    /// A control character (a tab, a new line), one that reorders the
+    /// A control character (a tab, a new line, a line or paragraph
+    /// separator), one that reorders the
     /// text around it (a bidirectional override or isolate), or an
     /// invisible one (U+FEFF), which can make a name show as something
     /// other than what it holds.
@@ -29,10 +31,10 @@ pub enum NameProblem {
 /// The first problem found, in the order: empty, control, long.
 pub fn checked_name(text: &str) -> Result<String, NameProblem> {
     let name = text.trim();
-    if name.is_empty() {
+    if name.chars().all(|c| unseen(c) || c.is_whitespace()) {
         return Err(NameProblem::Empty);
     }
-    if name.chars().any(|c| c.is_control() || hides(c)) {
+    if name.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || hides(c)) {
         return Err(NameProblem::Control);
     }
     if name.chars().count() > MAX_NAME_CHARS {
@@ -46,6 +48,33 @@ pub fn checked_name(text: &str) -> Result<String, NameProblem> {
 /// Right-to-left letters, and the plain direction marks, are fine.
 const fn hides(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Characters that show nothing (Unicode's default ignorables, less those
+/// [`hides`] refuses). Fine inside a name (joiners make emoji and Persian
+/// words), but a name of only these looks empty. The form holds the same
+/// list.
+const fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFA0}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 #[cfg(test)]

@@ -300,3 +300,84 @@ fn answering_a_card_suspended_meanwhile_keeps_the_answer_and_the_suspension() {
     assert!(lib.card(id).unwrap().unwrap().suspended);
     assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
 }
+
+/// Each device takes in everything the other has written.
+fn exchange(a: &mut Library, b: &mut Library) {
+    let none = kata_core::version_vector::VersionVector::default();
+    let from_a = a.events_since(&none).unwrap();
+    let from_b = b.events_since(&none).unwrap();
+    b.apply_remote(&from_a).unwrap();
+    a.apply_remote(&from_b).unwrap();
+}
+
+/// Decision 79 across two real devices: the session device answers a card
+/// the other device suspended, before or after the suspension arrives. Both
+/// end with the answer and the suspension.
+#[test]
+fn a_card_suspended_on_another_device_keeps_the_answer_and_the_suspension_on_both() {
+    for suspension_arrives_first in [true, false] {
+        let (mut session, _) = library();
+        let (mut other, _) = library();
+        let deck = session.create_deck("D", None).unwrap();
+        let id = session.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+        exchange(&mut session, &mut other);
+        let asked = front(id);
+        other.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
+        if suspension_arrives_first {
+            exchange(&mut session, &mut other);
+        }
+        session.review(asked, Grade::Good, StudyMode::Flip, 3_000).unwrap();
+        exchange(&mut session, &mut other);
+        for (name, lib) in [("session", &session), ("other", &other)] {
+            let at = format!("{name}, suspension first: {suspension_arrives_first}");
+            assert_eq!(summary(lib, "D").reviewed_today, 1, "{at}");
+            assert!(lib.card(id).unwrap().unwrap().suspended, "{at}");
+            assert_eq!(lib.next_prompt(Scope::All).unwrap(), None, "{at}");
+        }
+    }
+}
+
+/// A card can arrive before its deck (another device's file synced first).
+/// Until the deck arrives the card is in no deck the app lists, so study
+/// doesn't offer it either.
+#[test]
+fn a_card_whose_deck_has_not_arrived_is_not_offered() {
+    let none = kata_core::version_vector::VersionVector::default();
+    let (mut a, _) = library();
+    let deck = a.create_deck("D", None).unwrap();
+    let (mut b, _) = library();
+    b.apply_remote(&a.events_since(&none).unwrap()).unwrap();
+    b.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let all = b.events_since(&none).unwrap();
+    let (from_a, from_b): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.id.device == a.device());
+    let (mut local, _) = library();
+    local.apply_remote(&from_b).unwrap();
+    assert_eq!(local.decks(T0).unwrap(), vec![]);
+    assert_eq!(local.next_prompt(Scope::All).unwrap(), None);
+    local.apply_remote(&from_a).unwrap();
+    assert!(local.next_prompt(Scope::All).unwrap().is_some());
+}
+
+/// A deck row first made by its delete still lets a card that was waiting
+/// for it be offered: a card added on another device as the deck was
+/// deleted brings the deck back, as `DECK_IS_LIVE` says.
+#[test]
+fn a_waiting_card_is_offered_once_its_deck_arrives_by_a_delete() {
+    let none = kata_core::version_vector::VersionVector::default();
+    let (mut a, _) = library();
+    let deck = a.create_deck("D", None).unwrap();
+    let (mut b, _) = library();
+    b.apply_remote(&a.events_since(&none).unwrap()).unwrap();
+    b.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let made = a.events_since(&none).unwrap();
+    a.delete(EntityRef::Deck(deck)).unwrap();
+    let deleted: Vec<_> = a.events_since(&none).unwrap().into_iter().filter(|e| !made.contains(e)).collect();
+    let from_b: Vec<_> =
+        b.events_since(&none).unwrap().into_iter().filter(|e| e.id.device == b.device()).collect();
+    let (mut local, _) = library();
+    local.apply_remote(&from_b).unwrap();
+    assert_eq!(local.next_prompt(Scope::All).unwrap(), None);
+    // Only the delete has come: the row it makes is enough.
+    local.apply_remote(&deleted).unwrap();
+    assert!(local.next_prompt(Scope::All).unwrap().is_some());
+}
