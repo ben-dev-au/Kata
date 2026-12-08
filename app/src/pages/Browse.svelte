@@ -109,7 +109,7 @@
 {#if failed}
   <p class="note" data-search-failed role="alert">Kata couldn't search. Try again.</p>
 {:else if count === 0}
-  <p class="note" data-no-matches>{browse.text.trim() !== "" ? "No cards match. Try fewer words." : searching ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
+  <p class="note" data-no-matches>{searched.trim() !== "" ? "No cards match. Try fewer words." : searching ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
 {/if}
 <CardList {source} changes={library.changes} label="Cards" {deckName} onopen={openCard} bind:count bind:failed />
 

@@ -190,6 +190,24 @@ test("no_matches_with_only_a_chip_doesnt_ask_for_fewer_words", async ({ page }) 
   await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try another filter.");
 });
 
+test("the_no_matches_note_follows_the_search_not_the_typing", async ({ page }) => {
+  await page.clock.install();
+  await openBrowse(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const real = fake.browse.bind(fake);
+    fake.browse = (query, after, limit) => real(query.state === "mastered" ? { ...query, text: "zzqqxx" } : query, after, limit);
+  });
+  await top(page).getByRole("radio", { name: "Mastered" }).check();
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try another filter.");
+  // Typed, not yet searched: the note still describes what is shown.
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await field(page).fill("heart");
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try another filter.");
+  await page.clock.runFor(1_000);
+  await expect(top(page).locator("[data-no-matches]")).toHaveText("No cards match. Try fewer words.");
+});
+
 test("no_matches_says_so", async ({ page }) => {
   await openBrowse(page);
   await field(page).fill("zzqqxx");

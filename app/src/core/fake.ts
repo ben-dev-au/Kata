@@ -380,6 +380,7 @@ export class FakeCore implements CoreApi {
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
+  #listsFail = false;
   /** How long each answer takes to save, in ms, as on a busy library. */
   #writeDelay = 0;
   #checkDelay = 0;
@@ -461,6 +462,7 @@ export class FakeCore implements CoreApi {
   decks(dayStart: number): Promise<DeckSummary[]> {
     return this.#answer(() => {
       checkDay(dayStart);
+      this.#listsReadable();
       const begun = this.#begun(dayStart);
       const slots = Math.max(0, NEW_PER_DAY - begun.size);
       // The slots go to the library's oldest cards that need one, as Review all
@@ -474,7 +476,10 @@ export class FakeCore implements CoreApi {
   }
 
   collections(): Promise<CollectionSummary[]> {
-    return this.#answer(() => this.#collections.map((c) => ({ ...c })));
+    return this.#answer(() => {
+      this.#listsReadable();
+      return this.#collections.map((c) => ({ ...c }));
+    });
   }
 
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
@@ -867,6 +872,17 @@ export class FakeCore implements CoreApi {
     const card = this.#cardsById.get(cardId);
     if (card) {
       this.#set(card, { back });
+    }
+  }
+
+  /** For tests: make reading the deck and collection lists fail, or work again. */
+  failLists(fail: boolean): void {
+    this.#listsFail = fail;
+  }
+
+  #listsReadable(): void {
+    if (this.#listsFail) {
+      throw new CoreError({ kind: "failed", message: "database is locked" });
     }
   }
 

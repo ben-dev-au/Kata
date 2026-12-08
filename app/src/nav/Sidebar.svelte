@@ -75,10 +75,10 @@
   {/if}
   <h2 class="head">Collections</h2>
   {#each groups as group (group.key)}
-    <p class="collection">{group.name}</p>
+    <p class="collection" title={group.name}>{group.name}</p>
     {#each group.decks as d (d.id)}
       <button class="deck" class:on={openDeck === d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
-        <span class="name">{d.name}</span>
+        <span class="name" title={d.name}>{d.name}</span>
         {#if d.dueCards > 0}<span class="due">{d.dueCards.toLocaleString("en-AU")}</span>{/if}
       </button>
     {/each}

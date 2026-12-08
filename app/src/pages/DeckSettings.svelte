@@ -30,8 +30,13 @@
       await library.core.setDeckLanguage(id, language);
     } catch (error) {
       if (isGone(error)) {
-        // The deck was deleted elsewhere: read again, and the page says so.
+        // The deck was deleted elsewhere: read again, and the page shows it
+        // gone; if that read fails, say so here.
         await library.settle();
+        if (library.deck(id)) {
+          languageProblem = DECK_GONE;
+          attempt += 1;
+        }
         return;
       }
       languageProblem = "Kata couldn't change the language. Try again.";
@@ -39,6 +44,25 @@
       return;
     }
     await library.settle();
+  }
+
+  const DECK_GONE = "This deck has been deleted, perhaps on another device.";
+
+  /**
+   * What a move that found something deleted says, after reading again. A
+   * deck shown as gone needs no words; a move to no collection can only
+   * find the deck gone; and after a failed read, either may be.
+   */
+  function goneSays(collection: string | null): string {
+    if (!library.deck(id)) {
+      return "";
+    }
+    if (collection === null) {
+      return DECK_GONE;
+    }
+    return library.unread
+      ? "This deck or that collection has been deleted, perhaps on another device."
+      : "That collection has been deleted, perhaps on another device.";
   }
 
   function isGone(error: unknown): boolean {
@@ -94,7 +118,7 @@
         // The deck or that collection was deleted elsewhere: read again, so
         // a deleted deck shows as gone and a deleted collection leaves the list.
         await library.settle();
-        problem = library.deck(id) ? "That collection has been deleted, perhaps on another device." : "";
+        problem = goneSays(collection);
         attempt += 1;
         return;
       }

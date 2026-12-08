@@ -230,6 +230,42 @@ test("moving_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {
   await expect(top(page).getByRole("radio", { name: "Programming" })).toHaveCount(0);
 });
 
+/** Delete the deck as another device would, and make the read after fail. */
+async function deleteAndBlockReads(page: Page, name: string): Promise<void> {
+  await page.evaluate((deck) => {
+    const fake = (window as unknown as { kataFake: Deleting & { failLists(fail: boolean): void } }).kataFake;
+    fake.deleteDeck(fake.deckNamed(deck));
+    fake.failLists(true);
+  }, name);
+}
+
+test("moving_to_no_collection_blames_the_deck_when_the_read_after_fails", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await deleteAndBlockReads(page, "Anatomy");
+  await top(page).getByRole("radio", { name: "No collection" }).check();
+  await expect(top(page).getByRole("alert")).toHaveText("This deck has been deleted, perhaps on another device.");
+});
+
+test("moving_into_a_collection_names_both_when_the_read_after_fails", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  await deleteAndBlockReads(page, "Anatomy");
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await expect(top(page).getByRole("alert")).toHaveText("This deck or that collection has been deleted, perhaps on another device.");
+});
+
+test("a_language_change_on_a_deleted_deck_says_so_when_the_read_after_fails", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  const select = top(page).getByRole("combobox", { name: "New code blocks" });
+  const before = await select.inputValue();
+  await deleteAndBlockReads(page, "Anatomy");
+  await select.selectOption("rust");
+  await expect(top(page).getByRole("alert")).toHaveText("This deck has been deleted, perhaps on another device.");
+  await expect(select).toHaveValue(before);
+});
+
 test("moving_a_deck_deleted_elsewhere_shows_it_gone", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);
