@@ -1190,3 +1190,38 @@ test("done_in_review_waits_for_an_image_still_being_kept", async ({ page }) => {
   });
   expect(stored).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
 });
+
+test("done_in_review_with_an_image_still_being_kept_never_closes_on_a_failed_save", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Capitals", null);
+    fake.addCard(id, "basic", "Capital of Australia?", "Canberra");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page).locator("[data-front]")).toHaveText("Capital of Australia?");
+  await still(page);
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  const editor = layer(page).locator("[data-review-editor]");
+  await expect(editor.getByRole("heading", { name: "Edit card" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(300));
+  const back = editor.locator("[data-field=back] .cm-content");
+  await back.click();
+  await back.evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  // The image is kept, but the card can't be saved: Done must say so, not close.
+  await page.evaluate(() => (window as unknown as { kataFake: { failWrites(fail: boolean): void } }).kataFake.failWrites(true));
+  await editor.getByRole("button", { name: "Done" }).click();
+  await page.waitForTimeout(1_000);
+  await expect(editor).toBeVisible();
+  await expect(layer(page)).toContainText("saved");
+});
