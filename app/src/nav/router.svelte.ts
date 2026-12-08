@@ -8,7 +8,7 @@ export const PLACES = ["home", "browse", "stats", "you"] as const;
 export type Place = (typeof PLACES)[number];
 
 /** Every page the stack can hold: the four places, and what they open. */
-export type PageName = Place | "deck" | "collection" | "deck-settings" | "card";
+export type PageName = Place | "deck" | "collection" | "deck-settings" | "card" | "editor";
 
 export type Params = Readonly<Record<string, string>>;
 
@@ -28,8 +28,16 @@ function focused(): HTMLElement | null {
   return active instanceof HTMLElement && active !== document.body ? active : null;
 }
 
+/**
+ * Asked before a page is left: `false` refuses, and `retry` makes the same
+ * move once the holder lets go (an editor with work not yet saved).
+ */
+export type Hold = (retry: () => void) => boolean;
+
 export class Router {
   #next = 0;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- asked, never drawn: nothing on screen reads it.
+  #holds = new Set<Hold>();
   #place = $state<Place>("home");
   // Raw: entries are replaced whole, never changed in place.
   #entries = $state.raw<readonly Entry[]>([]);
@@ -73,15 +81,42 @@ export class Router {
     return this.#lastMove;
   }
 
+  /** Ask `hold` before leaving a page; call what it returns to stop asking. */
+  hold(hold: Hold): () => void {
+    this.#holds.add(hold);
+    return () => this.#holds.delete(hold);
+  }
+
+  /** Whether a hold refuses this move. */
+  #held(retry: () => void): boolean {
+    return [...this.#holds].some((hold) => !hold(retry));
+  }
+
   /** Show `place` from its own page. Already there at the bottom: nothing changes. */
   go(place: Place): void {
     if (place === this.#place && this.depth === 0) {
+      return;
+    }
+    if (this.#held(() => this.go(place))) {
       return;
     }
     this.#place = place;
     this.#entries = [this.#entry(place, {}, null)];
     this.#leaving = [];
     this.#lastMove = "go";
+  }
+
+  /** Show `place` with `page` open over it, as one move: a hold refuses both, and its retry does both. */
+  open(place: Place, page: PageName, params: Params = {}, opener: HTMLElement | null = focused()): void {
+    if (this.#held(() => this.open(place, page, params, opener))) {
+      return;
+    }
+    // Already at the place's root, as `go` keeps it: its page isn't drawn again.
+    const root = place === this.#place && this.depth === 0 ? this.#entries[0] : undefined;
+    this.#place = place;
+    this.#entries = [root ?? this.#entry(place, {}, null), this.#entry(page, params, opener)];
+    this.#leaving = [];
+    this.#lastMove = "push";
   }
 
   /** Open `page` over the current one. */
@@ -92,7 +127,7 @@ export class Router {
 
   /** Close the top page, if one is open over the place's own; give focus back to its opener. */
   back(): boolean {
-    if (this.depth === 0) {
+    if (this.depth === 0 || this.#held(() => void this.back())) {
       return false;
     }
     const leaving = this.current;

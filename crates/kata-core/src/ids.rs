@@ -196,7 +196,9 @@ impl FromStr for PromptKey {
             "back" => Ok(Self::Back),
             _ => {
                 let digits = s.strip_prefix('c').ok_or_else(bad)?;
-                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                // One spelling per key: "c01" would name the same prompt as "c1".
+                if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit())
+                {
                     return Err(bad());
                 }
                 digits.parse::<NonZeroU16>().map(Self::Cloze).map_err(|_| bad())
@@ -321,7 +323,7 @@ mod tests {
 
     #[test]
     fn prompt_key_rejects_bad_input() {
-        for text in ["c0", "c", "cx", "C1", "", "c-1", "c70000", "front "] {
+        for text in ["c0", "c", "cx", "C1", "", "c-1", "c70000", "front ", "c01", "c007", "c+1"] {
             assert!(text.parse::<PromptKey>().is_err(), "accepted {text:?}");
         }
     }

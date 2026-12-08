@@ -3,7 +3,7 @@
 // answer written behind the screen, one after another, so grading never
 // waits on the disk.
 import { today } from "../nav/day";
-import { CoreError, type CoreApi, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { isGone, type CoreApi, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -56,10 +56,6 @@ const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
 
 function mastered(decks: readonly DeckSummary[], scope: Scope): number {
   return decks.filter((d) => scope.kind === "all" || d.id === scope.deck).reduce((sum, d) => sum + d.mastered, 0);
-}
-
-function isGone(error: unknown): boolean {
-  return error instanceof CoreError && error.detail.kind === "gone";
 }
 
 export class Session {
@@ -289,6 +285,44 @@ export class Session {
     this.#readAhead();
     this.#bringBackSkipped();
     this.#finishIfDone();
+  }
+
+  /**
+   * Card `card` was edited: each of its prompts still to come shows as
+   * `fresh` has it, where it waits (the queue, the skipped and a forgotten
+   * copy alike), and one the edit removed is set aside.
+   */
+  refreshCard(card: string, fresh: readonly StudyPrompt[]): void {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- lives for this call, never shown
+    const byKey = new Map(fresh.map((p) => [p.view.prompt.key, p]));
+    // Each old prompt's new one: undo finds a forgotten copy by identity.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- lives for this call, never shown
+    const now = new Map<StudyPrompt, StudyPrompt>();
+    const gone: StudyPrompt[] = [];
+    const update = (p: StudyPrompt): StudyPrompt => {
+      if (p.view.prompt.card !== card) {
+        return p;
+      }
+      const found = byKey.get(p.view.prompt.key);
+      if (!found) {
+        gone.push(p);
+        return p;
+      }
+      const next = { ...found };
+      now.set(p, next);
+      return next;
+    };
+    this.#queue = this.#queue.map(update);
+    this.#skipped = this.#skipped.map(update);
+    const last = this.#last;
+    if (last && last.shown.view.prompt.card === card) {
+      const found = byKey.get(last.shown.view.prompt.key);
+      last.shown = found ? { ...found } : last.shown;
+      last.again = last.again ? (now.get(last.again) ?? last.again) : null;
+    }
+    for (const p of gone) {
+      this.drop(p);
+    }
   }
 
   /** "Try again": write what failed, and read a page that failed. Resolves once that page is read (or fails again). */

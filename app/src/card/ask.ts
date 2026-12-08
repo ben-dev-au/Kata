@@ -10,6 +10,8 @@ export interface Ask {
   readonly shown: boolean;
 }
 
+import { hintText } from "./sanitise";
+
 const KEY = /^c([1-9]\d{0,4})$/;
 const MAX_CLOZE = 65535;
 
@@ -29,7 +31,8 @@ export function askCloze(html: string, ask: Ask): string {
     if (ask.shown) {
       run.classList.add("kata-cloze-shown");
     } else if (run.hasAttribute("data-first")) {
-      run.replaceChildren(blank(run.dataset["hint"]));
+      const hint = run.dataset["hint"];
+      run.replaceChildren(blank(hint === undefined ? undefined : hintText(hint)));
     } else {
       run.remove();
     }

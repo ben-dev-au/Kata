@@ -80,3 +80,8 @@ export function fold(text: string): string {
   }
   return out;
 }
+
+/** The core's `sort_key`: every combining mark dropped and lower-cased, for ordering names (unlike `fold`, which drops only the index's marks). */
+export function sortKey(text: string): string {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}

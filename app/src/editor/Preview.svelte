@@ -1,0 +1,168 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- The card being written, as it will be studied: the core renders it,
+     and it is asked as review asks it, one prompt at a time. -->
+<script lang="ts">
+  import { untrack } from "svelte";
+  import CardHtml from "../card/CardHtml.svelte";
+  import type { CardInput, CardPreview } from "../core/api";
+  import { useApp } from "../nav/context";
+  import { clozeNumbers } from "./cloze";
+
+  const { card }: { card: CardInput } = $props();
+  const { library } = useApp();
+  let html = $state.raw<CardPreview | null>(null);
+  let failed = $state(false);
+  let shown = $state(false);
+  let asked = $state(0);
+
+  interface Prompt {
+    label: string;
+    /** The cloze it asks, on a cloze card. */
+    cloze: number | null;
+    /** Asked from the back, on a reversed card's second prompt. */
+    flipped: boolean;
+  }
+
+  const prompts = $derived.by((): Prompt[] => {
+    if (card.kind === "cloze") {
+      return clozeNumbers(card.front).map((n) => ({ label: `Card ${String(n)}`, cloze: n, flipped: false }));
+    }
+    const first = { label: "Card 1", cloze: null, flipped: false };
+    return card.kind === "reversed" ? [first, { label: "Card 2", cloze: null, flipped: true }] : [first];
+  });
+  const prompt = $derived(prompts[asked] ?? prompts[0]);
+
+  // The card can't change while it's previewed: read it once.
+  $effect(() => {
+    untrack(() => library.core.previewCard(card)).then(
+      (read) => (html = read),
+      () => (failed = true),
+    );
+  });
+
+  const front = $derived(html ? (prompt?.flipped ? html.backHtml : html.frontHtml) : "");
+  const answer = $derived.by(() => {
+    if (!html) {
+      return "";
+    }
+    const side = card.kind === "cloze" ? "" : prompt?.flipped ? html.frontHtml : html.backHtml;
+    return [card.kind === "multiple_choice" ? "" : side, card.kind === "cloze" ? html.backHtml : "", html.extraHtml].join("");
+  });
+  /** The right answer among the wrong ones, in an order that doesn't give it away. */
+  const options = $derived.by(() => {
+    if (!html || card.kind !== "multiple_choice") {
+      return [];
+    }
+    const all = [{ html: html.backHtml, right: true }, ...html.choicesHtml.map((h) => ({ html: h, right: false }))];
+    const turn = card.front.length % all.length;
+    return [...all.slice(turn), ...all.slice(0, turn)];
+  });
+
+  function ask(i: number) {
+    asked = i;
+    shown = false;
+  }
+</script>
+
+<div class="preview" data-preview>
+  {#if failed}
+    <p class="failed" role="alert">Kata couldn't show this card. Go back to writing and try again.</p>
+  {:else if html}
+    {#if prompts.length > 1}
+      <div class="prompts" role="group" aria-label="Which card">
+        {#each prompts as p, i (p.label)}
+          <button aria-pressed={i === asked} onclick={() => ask(i)}>{p.label}</button>
+        {/each}
+      </div>
+    {/if}
+    <div class="front" data-preview-front>
+      <CardHtml html={front} ask={prompt?.cloze == null ? null : { cloze: prompt.cloze, shown }} />
+    </div>
+    {#if card.kind === "typed"}
+      <p class="typed" aria-hidden="true">Type the answer</p>
+    {/if}
+    {#if options.length > 0}
+      <ul class="options">
+        {#each options as option, i (i)}
+          <li data-right={shown && option.right ? "" : undefined}><CardHtml html={option.html} /></li>
+        {/each}
+      </ul>
+    {/if}
+    {#if shown && answer !== ""}
+      <div class="answer" data-preview-answer><CardHtml html={answer} /></div>
+    {/if}
+    <button class="show" onclick={() => (shown = !shown)}>{shown ? "Hide answer" : "Show answer"}</button>
+  {/if}
+</div>
+
+<style>
+  .preview {
+    display: grid;
+    gap: 0.875rem;
+  }
+
+  .prompts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+
+  .prompts button,
+  .show {
+    min-height: 2.25rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .prompts [aria-pressed="true"],
+  .show {
+    background: var(--action);
+    color: var(--action-ink);
+  }
+
+  .show {
+    justify-self: start;
+  }
+
+  .answer {
+    padding-top: 0.875rem;
+    box-shadow: inset 0 1.5px 0 var(--danger);
+  }
+
+  .typed {
+    margin: 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: 8px;
+    background: var(--sunk);
+    color: var(--muted);
+  }
+
+  .options {
+    display: grid;
+    gap: 0.375rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .options li {
+    padding: 0.5rem 0.75rem;
+    border-radius: 8px;
+    background: var(--sunk);
+  }
+
+  .options [data-right] {
+    background: var(--highlight);
+    color: var(--highlight-ink);
+    box-shadow: inset 0 0 0 1.5px var(--highlight-edge);
+  }
+
+  .failed {
+    margin: 0;
+    color: var(--danger);
+  }
+</style>

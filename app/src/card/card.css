@@ -54,30 +54,6 @@
   box-shadow: none;
 }
 
-.card-html .tok-keyword,
-.card-html .tok-tag {
-  color: var(--code-keyword);
-}
-
-.card-html .tok-string {
-  color: var(--code-string);
-}
-
-.card-html .tok-function,
-.card-html .tok-property {
-  color: var(--code-function);
-}
-
-.card-html .tok-type,
-.card-html .tok-number {
-  color: var(--code-type);
-}
-
-.card-html .tok-comment,
-.card-html .tok-punctuation {
-  color: var(--muted);
-}
-
 /* The cloze being asked: a blank (with its hint) until the answer shows,
    then the answer, marked. Its edge says which it is without colour alone. */
 .card-html .kata-cloze-blank {

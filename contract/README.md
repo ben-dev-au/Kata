@@ -15,6 +15,7 @@ before the clock, wherever the clock is.
 | `{"deck": "A"}` | Make deck A. |
 | `{"add": {"deck": "A", "kind": "basic", "count": 3, "back": "..."}}` | Add cards, numbered from 0 across the story; fronts `Q0`, `Q1`, ...; backs `a0`, `a1`, ... unless `back` is given. |
 | `{"answer": {"card": 0, "key": "front", "grade": "good"}}` | Answer one prompt in Flip. |
+| `{"edit": {"card": 0, "kind": "cloze", "front": "..."}}` | Edit a card from a fresh read, as the editor saves: any of `kind`, `front` and `back`. The save must go through. |
 | `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
 | `{"undo": 0}` | Undo the story's first answer (answers count from 0, in the order given). |
 | `{"wait": 3600000}` | Move the clock on, in milliseconds. |

@@ -3,7 +3,9 @@
 // deck; Browse with everything, a search and no matches; a card; Stats,
 // You and the error screen; review before and after the answer shows, a
 // drag past the line, typed answer wrong and right, multiple choice after
-// a pick, match, and the done card after review and after practice),
+// a pick, match, and the done card after review and after practice; the
+// card editor: basic, cloze in code, maths, multiple choice, preview, the
+// size meter, many cards, and the code tools),
 // light and dark, at the phone and desktop sizes, in WebKit as on the Mac
 // and iPhone. Saved only when KATA_SCREENS
 // names a folder:
@@ -89,6 +91,53 @@ async function typed(page: Page): Promise<void> {
   await expect(card(page)).toBeVisible();
   await still(page);
 }
+
+/** A deck called Rust, then New card; `many` switches to Many cards. */
+async function newCard(page: Page, many = false): Promise<void> {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string> } }).kataFake.createDeck("Rust", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").first().click();
+  await still(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("New card");
+  await still(page);
+  if (many) {
+    await top(page).getByRole("button", { name: "Many cards" }).click();
+  }
+}
+
+/** Put `text` in the editor in use, as a paste would. */
+async function pasteIn(content: Locator, text: string): Promise<void> {
+  await content.click();
+  await content.evaluate((el, text) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [], types: ["text/plain"], getData: (type: string) => (type === "text/plain" ? text : "") } });
+    el.dispatchEvent(event);
+  }, text);
+}
+
+/** A card written out: its type, then each field; the cursor leaves so the preview shows. */
+async function write(page: Page, kind: string, fields: Record<string, string>): Promise<void> {
+  await newCard(page);
+  await top(page).getByRole("combobox", { name: "Card type" }).selectOption(kind);
+  for (const [name, text] of Object.entries(fields)) {
+    await pasteIn(top(page).locator(`[data-field=${name}] .cm-content`), text);
+    if (text.includes("```")) {
+      // The block's language loads on first use; shoot it coloured.
+      await expect(top(page).locator(`[data-field=${name}] .tok-keyword`).first()).toBeVisible();
+    }
+  }
+  // Out of the fields, so the Markdown shows as it reads.
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+  });
+}
+
+const CLOZE_CODE = "Make a vector with room for eight:\n```rust\nlet v: Vec<u8> = Vec::{{c1::with_capacity}}(8);\nassert!(v.capacity() >= 8);\n```";
 
 async function answer(page: Page, text: string): Promise<void> {
   const field = layer(page).getByRole("textbox", { name: "Your answer" });
@@ -217,6 +266,59 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
         await layer(page).locator("[data-continue]").click();
       }
       await expect(layer(page).locator("[data-review-done]")).toBeVisible();
+    },
+  },
+  {
+    name: "editor-basic",
+    show: (page) =>
+      write(page, "basic", { front: "What does `Vec::with_capacity` do?", back: "Makes an empty vector with room for **n** items, so pushing up to *n* never reallocates." }),
+  },
+  { name: "editor-cloze-code", show: (page) => write(page, "cloze", { front: CLOZE_CODE }) },
+  {
+    name: "editor-maths",
+    show: (page) => write(page, "basic", { front: "Area and circumference of a circle?", back: "Area $A = \\pi r^2$, and around it\n$$C = 2\\pi r$$" }),
+  },
+  {
+    name: "editor-choice",
+    show: (page) => write(page, "multiple_choice", { front: "Which keyword makes a binding mutable?", back: "`mut`", choices: "`let`\n`const`\n`static`" }),
+  },
+  {
+    name: "editor-preview",
+    show: async (page) => {
+      await write(page, "basic", { front: "What does `Vec::with_capacity` do?", back: "Makes an empty vector with room for **n** items." });
+      await top(page).getByRole("button", { name: "Preview" }).click();
+      await expect(top(page).locator("[data-preview]")).toBeVisible();
+    },
+  },
+  {
+    name: "editor-meter",
+    show: async (page) => {
+      await write(page, "basic", { front: "A long log", back: "line of a long log, repeated\n".repeat(7500) });
+      await expect(top(page).locator("[data-size-meter]")).toBeVisible();
+      await top(page).locator("[data-size-meter]").first().scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "many-cards",
+    show: async (page) => {
+      await newCard(page, true);
+      await top(page).locator('[data-row="0"] [data-cell="front"] [data-value]').click();
+      await pasteIn(
+        top(page).locator("[data-cell] .cm-content"),
+        "What does `push` do?\tAdds an item at the end\nWhat does `pop` give?\tThe last item, if any\nWhat does `len` count?\t\nWhat does `clear` do?\tRemoves every item\n",
+      );
+      await top(page).locator("[data-paste-offer]").getByRole("button", { name: "Add as 4 rows" }).click();
+      await expect(top(page).getByRole("button", { name: /^Add 3 cards/ })).toBeVisible();
+      // The pasted rows, one being written; the one with no answer is marked once Add is pressed.
+      await top(page).locator('[data-row="2"] [data-cell="back"] [data-value]').click();
+    },
+  },
+  {
+    name: "editor-code-tools",
+    show: async (page) => {
+      await write(page, "cloze", { front: CLOZE_CODE });
+      await top(page).locator("[data-field=front] .cm-line", { hasText: "assert" }).click();
+      await page.keyboard.press("End");
     },
   },
   {

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- A card on its own, to read: front and back as the core renders them.
-     Editing comes with the editor (decision 44). -->
+<!-- A card on its own, to read: front and back as the core renders them,
+     and Edit to change it. -->
 <script lang="ts">
   import CardHtml from "../card/CardHtml.svelte";
   import type { CardView } from "../core/api";
@@ -11,7 +11,7 @@
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
-  const { library } = useApp();
+  const { library, router } = useApp();
   const id = (() => params["id"] ?? "")();
   let view = $state<CardView | null | undefined>(undefined);
   let failed = $state(false);
@@ -47,6 +47,9 @@
   <PageHead title="Card not found" sub="It may have been deleted on another device." back />
 {:else if view}
   <PageHead title="Card" back />
+  <div class="actions">
+    <button class="edit" onclick={(e) => router.push("editor", { id }, e.currentTarget)}>Edit</button>
+  </div>
   <p class="about">
     <span class="state"><StateMark state={view.state} /><span data-card-state>{STATE_NAMES[view.state]}</span></span>
     <span class="deck" data-card-deck dir="auto">{deckName}</span>
@@ -65,6 +68,23 @@
 {/if}
 
 <style>
+  .actions {
+    display: flex;
+    margin: -0.5rem 0 1rem;
+  }
+
+  .edit {
+    min-height: 2.5rem;
+    padding: 0 1.125rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--action);
+    color: var(--action-ink);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
   .about {
     display: flex;
     flex-wrap: wrap;

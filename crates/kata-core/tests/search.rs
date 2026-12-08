@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashSet;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5};
+use common::{UNDO_V4, UNDO_V5, UNDO_V6};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, EntityRef};
@@ -227,7 +227,7 @@ fn rebuild_and_upgrade_fill_the_index() {
     // What a Phase 4 build left: no search index, schema version 3.
     Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"))
+        .execute_batch(&format!("{UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"))
         .unwrap();
     let mut lib = open(&path, &clock);
     assert_eq!(found(&lib, "shared"), live);
@@ -382,6 +382,30 @@ fn a_card_added_mid_scroll_is_neither_lost_nor_repeated() {
     }
     assert!(unique.contains(&late_a) && unique.contains(&late_b));
     assert!(!unique.contains(&in_b[10]));
+}
+
+/// Browse lists decks in the deck list's order, accents ignored, and its
+/// pages still join across a deck with an accented name.
+#[test]
+fn browse_orders_accented_decks_with_their_letters() {
+    let (mut lib, _) = library();
+    let mut expected = Vec::new();
+    for name in ["zebra", "Ébène", "apple"] {
+        let deck = lib.create_deck(name, None).unwrap();
+        let cards: Vec<_> =
+            (0..3).map(|i| lib.add_card(deck, note(&format!("{name} {i}"), "b", "")).unwrap()).collect();
+        expected.push((name, cards));
+    }
+    let query = BrowseQuery { text: String::new(), state: None, deck: None };
+    let order: Vec<_> = ["apple", "Ébène", "zebra"]
+        .iter()
+        .flat_map(|n| {
+            let mut ids = expected.iter().find(|(name, _)| name == n).unwrap().1.clone();
+            ids.sort();
+            ids
+        })
+        .collect();
+    assert_eq!(all(&lib, &query, 2), order);
 }
 
 #[test]

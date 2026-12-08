@@ -34,6 +34,8 @@ export interface DeckSummary {
   newTaken: number;
   /** New cards Review due may still begin today, across the library (the same for every deck). */
   newLeft: number;
+  /** The language new code blocks in the deck start in, as a short lower-case name; empty for none. */
+  codeLanguage: string;
 }
 
 /** Where a card stands. Due wins: a mastered card that is due is due. */
@@ -166,6 +168,74 @@ export const MAX_NAME = 120;
 /** The most characters of search text the core takes. */
 export const MAX_SEARCH = 200;
 
+/** The most a card field holds, in UTF-8 bytes; a card's options count together. */
+export const MAX_FIELD_BYTES = 256 * 1024;
+
+/** The largest image kept, in bytes. */
+export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+
+/** The longest deck code language name, in characters. */
+export const MAX_LANGUAGE = 32;
+
+/** A field the editor writes, named when it is too large. */
+export type FieldName = "front" | "back" | "extra" | "choices" | "image";
+
+/** A card to add. */
+export interface CardInput {
+  kind: CardKind;
+  front: string;
+  back: string;
+  extra: string;
+  /** A multiple-choice card's own wrong options. */
+  choices: string[];
+}
+
+/** A card as the editor shows it. `seen` goes back with the next edit. */
+export interface EditableCard {
+  id: string;
+  deck: string;
+  kind: CardKind;
+  front: string;
+  back: string;
+  extra: string;
+  choices: string[];
+  seen: string;
+}
+
+/** What an edit changes; a field left out is left as it is. */
+export interface CardEdit {
+  deck?: string;
+  kind?: CardKind;
+  front?: string;
+  back?: string;
+  extra?: string;
+  choices?: string[];
+}
+
+/** What the computer's rustfmt gave. */
+export type RustfmtOutcome =
+  | { kind: "formatted"; code: string }
+  | { kind: "unreadable"; line: number | null; message: string }
+  | { kind: "missing" }
+  | { kind: "timedOut" }
+  | { kind: "failed"; message: string };
+
+/** A card being written, as it will be studied: each field as the core renders it. */
+export interface CardPreview {
+  frontHtml: string;
+  backHtml: string;
+  extraHtml: string;
+  choicesHtml: string[];
+}
+
+/** What saving an edit did. Nothing is written unless it is `saved`. */
+export type EditOutcome =
+  | { kind: "saved"; seen: string }
+  /** Changed since it was read (here or on another device): the card now. */
+  | { kind: "changedElsewhere"; card: EditableCard }
+  /** Deleted since it was read. */
+  | { kind: "gone" };
+
 /** Why a name was refused. */
 export type NameProblem = "empty" | "long" | "control";
 
@@ -183,8 +253,12 @@ export type CoreErrorDetail =
   | { kind: "badId"; id: string }
   | { kind: "badName"; reason: NameProblem }
   | { kind: "badInput"; message: string }
-  /** The card or review is gone since it was shown (study commands only). */
+  /** The card, review, deck or collection is gone since it was shown (study and naming commands). */
   | { kind: "gone" }
+  /** A field past `MAX_FIELD_BYTES`, or an image past `MAX_MEDIA_BYTES`. */
+  | { kind: "tooLarge"; field: FieldName }
+  /** Bytes that aren't a PNG, JPEG, GIF or WebP image. */
+  | { kind: "notAnImage" }
   | { kind: "failed"; message: string };
 
 export class CoreError extends Error {
@@ -195,6 +269,11 @@ export class CoreError extends Error {
     this.name = "CoreError";
     this.detail = detail;
   }
+}
+
+/** Whether `error` says the thing named was deleted, perhaps on another device. */
+export function isGone(error: unknown): boolean {
+  return error instanceof CoreError && error.detail.kind === "gone";
 }
 
 export interface CoreApi {
@@ -233,4 +312,24 @@ export interface CoreApi {
   nextDue(scope: Scope): Promise<number | null>;
   /** Tell the core the first screen has painted, for launch timing. Only the first call counts. */
   launched(): Promise<void>;
+  /** Add cards to the deck in one change; their ids. */
+  addCards(deck: string, cards: CardInput[]): Promise<string[]>;
+  /** The card as the editor shows it, or `null` when it is missing or deleted. */
+  cardForEdit(id: string): Promise<EditableCard | null>;
+  /** Save `edit` if nothing changed the card since the read that gave `seen`. */
+  editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
+  /** Keep an image; the path a card names it by, `media/<name>`. */
+  addMedia(bytes: Uint8Array): Promise<string>;
+  /** Set the language new code blocks in the deck start in; empty for none. */
+  setDeckLanguage(deck: string, language: string): Promise<void>;
+  /** What `mode` asks of one card now, as a session shows it; none when it is suspended, missing or deleted. */
+  studyCard(id: string, mode: StudyMode): Promise<StudyPrompt[]>;
+  /** Render a card as it will be studied, storing nothing; `tooLarge` as on saving. */
+  previewCard(card: CardInput): Promise<CardPreview>;
+  /** Format Rust with the computer's rustfmt (desktop only), stopped after 5 s. */
+  rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome>;
+  /** The downloaded clang-format, or `null` until it is kept (and if it changed on disk since). */
+  clangFormat(): Promise<Uint8Array | null>;
+  /** Keep a downloaded clang-format; `badInput` unless it is exactly the pinned file. */
+  keepClangFormat(bytes: Uint8Array): Promise<void>;
 }

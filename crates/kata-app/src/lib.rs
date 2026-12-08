@@ -3,10 +3,14 @@
 //! each command calls `kata-core`.
 
 pub mod commands;
+mod editor_commands;
+pub mod formatter_store;
 pub mod launch;
 pub mod logging;
+pub mod media_scheme;
 pub mod names;
 pub mod navigation;
+pub mod rustfmt;
 pub mod state;
 
 use std::sync::Arc;
@@ -227,7 +231,7 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
 pub fn run() {
     let started = SteadyClock::default();
     let shared = Arc::new(Shared::default());
-    tauri::Builder::default()
+    media_scheme::register(tauri::Builder::default(), &shared)
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
         .setup(move |app| {
@@ -258,8 +262,24 @@ pub fn run() {
             retract,
             check_typed,
             next_due,
-            launched
+            launched,
+            editor_commands::add_cards,
+            editor_commands::card_for_edit,
+            editor_commands::edit_card,
+            editor_commands::add_media,
+            editor_commands::set_deck_language,
+            editor_commands::study_card,
+            editor_commands::preview_card,
+            editor_commands::rustfmt,
+            editor_commands::clang_format,
+            editor_commands::keep_clang_format
         ])
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("the app runs");
+}
+
+/// The app's config, icons and capabilities, built in. Made in one place:
+/// on macOS it embeds the bundle's Info.plist, which a crate may do once.
+fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
 }

@@ -6,7 +6,7 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{T0, UNDO_V4, UNDO_V5, card, device_at, send};
+use common::{T0, UNDO_V4, UNDO_V5, UNDO_V6, card, device_at, send};
 use kata_core::clock::ManualClock;
 use kata_core::event::CardField;
 use kata_core::model::CardKind;
@@ -116,7 +116,9 @@ fn version_one_file_opens_and_renders_on_the_fly() {
     // What a Phase 1 build left: no rendered table, schema version 1.
     raw(
         &path,
-        &format!("{UNDO_V5} {UNDO_V4} DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"),
+        &format!(
+            "{UNDO_V6} {UNDO_V5} {UNDO_V4} DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"
+        ),
     );
     let lib = open(&path);
     assert_eq!(lib.card(id).unwrap().unwrap().front_html, "<p><em>hi</em></p>\n");
@@ -243,7 +245,7 @@ fn two_programs_can_upgrade_a_file_at_once() {
             raw(
                 &path,
                 &format!(
-                    "{UNDO_V5} {UNDO_V4} DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"
+                    "{UNDO_V6} {UNDO_V5} {UNDO_V4} DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"
                 ),
             );
         }
@@ -674,7 +676,7 @@ fn an_upgrade_drops_prompts_from_the_old_cloze_rules() {
     raw(
         &path,
         &format!(
-            "{UNDO_V5} {UNDO_V4}
+            "{UNDO_V6} {UNDO_V5} {UNDO_V4}
              INSERT INTO prompts (card, key, ord, active, deck, studyable)
              SELECT card, 'c1', 2, 1, deck, studyable FROM prompts WHERE card = {card_hex};
              DROP TABLE rendered; DROP TABLE sync_counts; PRAGMA user_version = 1;"

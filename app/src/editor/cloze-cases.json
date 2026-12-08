@@ -1,0 +1,25 @@
+{
+  "about": "Cloze numbers a field asks, sorted and once each. The core's renderer (crates/kata-render/tests/clozes.rs) and the editor (app/src/editor/cloze.test.ts) both read this table, so they agree.",
+  "cases": [
+    { "text": "", "numbers": [] },
+    { "text": "The {{c1::sun}} is hot.", "numbers": [1] },
+    { "text": "{{c2::a}} and {{c1::b}} and {{c2::c}}", "numbers": [1, 2] },
+    { "text": "{{c2::std::io::Read}}", "numbers": [2] },
+    { "text": "{{c1::fn f() { x }}}", "numbers": [1] },
+    { "text": "{{c0::zero}}", "numbers": [] },
+    { "text": "{{c01::leading zero}}", "numbers": [1] },
+    { "text": "{{c65535::top}}", "numbers": [65535] },
+    { "text": "{{c65536::past the top}}", "numbers": [] },
+    { "text": "{{c1:one colon}}", "numbers": [] },
+    { "text": "{{c1::never closed", "numbers": [] },
+    { "text": "{{c1::open {{c2::inner}} after", "numbers": [2] },
+    { "text": "{{{c3::three braces}}}", "numbers": [3] },
+    { "text": "}} {{c4::after a stray close}}", "numbers": [4] },
+    { "text": "{{C1::capital}}", "numbers": [] },
+    { "text": "{{c1::line one\nline two}}", "numbers": [1] },
+    { "text": "`{{c5::in code}}`", "numbers": [5] },
+    { "text": "{{c7::é}} {{c3::日本}}", "numbers": [3, 7] },
+    { "text": "{{c1::}}", "numbers": [1] },
+    { "text": "{{c2::a::}}", "numbers": [2] }
+  ]
+}

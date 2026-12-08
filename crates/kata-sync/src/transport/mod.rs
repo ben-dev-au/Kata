@@ -6,6 +6,7 @@
 
 mod compact;
 mod coverage;
+mod media;
 mod requests;
 mod survey;
 
@@ -593,6 +594,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
         }
         let (known, wants) = self.pull(library, &survey.found, &mut report, &mut round)?;
         let coverage = Coverage::of(survey.found.iter());
+        self.media(library, format == Format::Ready, &mut report, &mut round)?;
         if format == Format::Ready {
             self.push(library, &survey, &coverage, &mut report)?;
             self.ask(me, &known, &wants, &survey, &coverage, &mut report)?;
