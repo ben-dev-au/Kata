@@ -99,10 +99,17 @@ pub fn run(program: &Path, code: &str, width: u16, limit: Duration) -> Rustfmt {
         Ok(code) if status.success() => Rustfmt::Formatted { code },
         // rustup's stand-in, when the rustfmt component isn't installed.
         Ok(code) if code.is_empty() && err.contains("is not installed") => Rustfmt::Missing,
-        // rustfmt exits with 1 for a fault in the code. Anything else (a
-        // panic's 101, a signal) is rustfmt going wrong, not the code.
-        _ if status.code() != Some(1) => Rustfmt::Failed { message: err },
-        _ => Rustfmt::Unreadable { line: line_in(&err), message: err },
+        _ => {
+            // A fault in the code names its place in it, whatever the exit
+            // code (an unclosed string exits with 101, as a panic does).
+            // Without one, a signal or a panic is rustfmt going wrong.
+            let line = line_in(&err);
+            if line.is_none() && (status.code().is_none() || err.contains("panicked at")) {
+                Rustfmt::Failed { message: err }
+            } else {
+                Rustfmt::Unreadable { line, message: err }
+            }
+        }
     }
 }
 

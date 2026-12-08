@@ -90,6 +90,18 @@ fn formats_a_messy_block_and_names_a_bad_line() {
         Rustfmt::Unreadable { line, .. } => assert_eq!(line, Some(2)),
         other => panic!("{other:?}"),
     }
+    // Some faults in the code make rustfmt exit with 101, as a panic does;
+    // they still name their line, and are the code's, not rustfmt's.
+    for bad in [
+        "fn main() {\n    let s = \"abc;\n}\n",
+        "fn main() {}\n/* never closed\n",
+        "fn main() {\n    let s = r#\"abc;\n}\n",
+    ] {
+        match rustfmt::run(&found, bad, 60, limit) {
+            Rustfmt::Unreadable { line, .. } => assert!(line.is_some(), "{bad}"),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
     // The width given is the width used.
     let long = "fn f() { call(argument_number_one, argument_number_two, argument_three); }";
     let Rustfmt::Formatted { code } = rustfmt::run(&found, long, 60, limit) else { panic!() };
