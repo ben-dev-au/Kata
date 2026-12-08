@@ -266,6 +266,24 @@ test("a_language_change_on_a_deleted_deck_says_so_when_the_read_after_fails", as
   await expect(select).toHaveValue(before);
 });
 
+test("two_quick_language_choices_save_the_last", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  const slow = (ms: number) => page.evaluate((ms) => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(ms), ms);
+  const select = top(page).getByRole("combobox", { name: "New code blocks" });
+  // The first choice is slow to save; the second is quick, and must still land last.
+  await slow(1_000);
+  await select.selectOption("python");
+  await slow(0);
+  await select.selectOption("rust");
+  await page.waitForTimeout(1_500);
+  const saved = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: number): Promise<{ id: string; codeLanguage: string }[]> } }).kataFake;
+    return (await fake.decks(new Date().setHours(0, 0, 0, 0))).find((d) => d.id === fake.deckNamed("Anatomy"))?.codeLanguage;
+  });
+  expect(saved).toBe("rust");
+});
+
 test("an_earlier_move_landing_leaves_the_newer_choice_shown", async ({ page }) => {
   await page.clock.install();
   await openDeck(page, "/", "Anatomy");

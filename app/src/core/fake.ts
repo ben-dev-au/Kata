@@ -801,6 +801,14 @@ export class FakeCore implements CoreApi {
   }
 
   setDeckLanguage(deckId: string, language: string): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setDeckLanguage(deckId, language));
+    }
+    return this.#setDeckLanguage(deckId, language);
+  }
+
+  #setDeckLanguage(deckId: string, language: string): Promise<void> {
     return this.#answer(() => {
       parsedId(deckId);
       checkLanguage(language);
@@ -898,7 +906,7 @@ export class FakeCore implements CoreApi {
     this.#writesFail = fail;
   }
 
-  /** For tests: make each answer, each Add, each image and each deck move take `ms` to save (or fail to). */
+  /** For tests: make each answer, each Add, each image, each deck move and each deck language take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
   }

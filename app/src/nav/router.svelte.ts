@@ -106,6 +106,17 @@ export class Router {
     this.#lastMove = "go";
   }
 
+  /** Show `place` with `page` open over it, as one move: a hold refuses both, and its retry does both. */
+  open(place: Place, page: PageName, params: Params = {}, opener: HTMLElement | null = focused()): void {
+    if (this.#held(() => this.open(place, page, params, opener))) {
+      return;
+    }
+    this.#place = place;
+    this.#entries = [this.#entry(place, {}, null), this.#entry(page, params, opener)];
+    this.#leaving = [];
+    this.#lastMove = "push";
+  }
+
   /** Open `page` over the current one. */
   push(page: PageName, params: Params = {}, opener: HTMLElement | null = focused()): void {
     this.#entries = [...this.#entries, this.#entry(page, params, opener)];

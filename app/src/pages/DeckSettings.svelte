@@ -122,6 +122,11 @@
     }
   }
 
+  /** A language chosen waits behind the saves before it, so the last one chosen lands last. */
+  function chooseLanguage(language: string) {
+    moves = moves.then(() => setLanguage(language));
+  }
+
   function move(collection: string | null) {
     const asked = shown;
     moves = moves.then(async () => {
@@ -180,7 +185,7 @@
     <h2 class="head" id="code-{id}">Code</h2>
     {#key attempt}<label class="panel name language"
         ><span>New code blocks</span>
-        <select value={deck.codeLanguage} onchange={(e) => void setLanguage(e.currentTarget.value)}>
+        <select value={deck.codeLanguage} onchange={(e) => chooseLanguage(e.currentTarget.value)}>
           {#each LANGUAGE_CHOICES as choice (choice.id)}<option value={choice.id}>{choice.name}</option>{/each}
         </select></label
       >{/key}

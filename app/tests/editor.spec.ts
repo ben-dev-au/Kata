@@ -714,6 +714,27 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   expect(await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere" });
 });
 
+test("a_deck_from_the_sidebar_waits_while_an_edit_is_held", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "the sidebar is on wide screens");
+  const { ids } = await library(page, [["France", "Paris"]]);
+  const id = ids[0] ?? "";
+  await editCard(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
+  await field(page, "front").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (mine)");
+  await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
+  await page.locator("[data-sidebar]").locator("button.deck", { hasText: "Capitals" }).click();
+  // Nothing opens over the editor: it stays on top and says why.
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  const held = top(page).locator("[data-leave-held]");
+  await expect(held).toContainText("isn't saved");
+  // Leaving anyway ends on the deck asked for.
+  await held.getByRole("button", { name: "Leave without saving" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Capitals");
+});
+
 test("undo_survives_preview_and_a_type_change", async ({ page }) => {
   await newCard(page);
   await write(page, "front", "Typed before Preview");

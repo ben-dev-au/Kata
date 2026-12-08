@@ -41,8 +41,7 @@
   }
 
   function deck(id: string, from: HTMLElement) {
-    router.go("home");
-    router.push("deck", { id }, from);
+    router.open("home", "deck", { id }, from);
   }
 </script>
 
