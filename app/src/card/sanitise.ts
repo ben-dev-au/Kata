@@ -89,8 +89,14 @@ function judge(tag: string, name: string, value: string): string | undefined {
       return "";
     case "data-hint":
       // Kept percent-encoded: DOMPurify drops any attribute holding `-->`,
-      // `]>` or `</style`, which a hint may well say. `hintText` reads it.
-      return encodeURIComponent(value);
+      // `]>` or `</style`, or reading as an address with an unknown scheme
+      // (`note: river`), which a hint may well say. `hintText` reads it. Half
+      // a character (only script can make one) can't be encoded: no hint.
+      try {
+        return encodeURIComponent(value);
+      } catch {
+        return undefined;
+      }
     default:
       return value;
   }
@@ -143,7 +149,10 @@ export function hintText(kept: string): string {
   }
 }
 
-/** Card HTML, made safe to insert. */
+/**
+ * Card HTML, made safe to insert. Sanitise once: a second pass would encode
+ * each hint again.
+ */
 export function sanitise(html: string): string {
   return purify.sanitize(html, CONFIG);
 }
