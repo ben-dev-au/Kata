@@ -8,7 +8,7 @@ mod common;
 use common::{HOUR_MS, T0, card, device_at, send};
 use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::date::LocalDate;
-use kata_core::event::{CardField, DeckField};
+use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::scheduler::DAY_MS;
@@ -732,10 +732,12 @@ fn promise_and_normal(d: &mut Day) -> (u32, i64) {
     panic!("never normal again");
 }
 
-/// Home's promise is kept however the day is shared: new cards that come
-/// before due work in the offer hold it back in the estimate too.
+/// The estimate takes what waits today in the offer's order, so new cards
+/// that come before due work hold it back there too. It counts only what
+/// waits today (nothing newly due is added), so these cases have nothing
+/// coming back due before they are done.
 #[test]
-fn catching_up_keeps_its_promise() {
+fn catching_up_counts_what_waits_in_the_days_order() {
     // Older new cards take what current leaves, so current's due work gets
     // only its share.
     let mut d = Day::new();
@@ -768,4 +770,51 @@ fn catching_up_keeps_its_promise() {
     d.minutes(10);
     let (promised, normal) = promise_and_normal(&mut d);
     assert!(normal <= i64::from(promised), "nice due: promised {promised}, normal on day {normal}");
+}
+
+/// A near deck with no must-learn cards left is passed over; the decks after
+/// it are estimated as the offer ranks them, as if it were not there.
+#[test]
+fn a_learned_nearest_deck_leaves_the_estimate_alone() {
+    let estimate = |with_learned: bool| {
+        let mut d = Day::new();
+        let learned = d.deck("Learned");
+        let b = d.deck("B");
+        let c = d.deck("C");
+        d.due_cards(b, 5, 30);
+        d.new_cards(b, 400, 60);
+        d.due_cards(c, 3, 30);
+        d.new_cards(c, 1, 60);
+        d.clock.set(NOW);
+        d.lib.set_setting(Setting::NearDays, "60").unwrap();
+        if with_learned {
+            d.lib.set_deck(learned, vec![DeckField::Assessments(vec![date_in(10)])]).unwrap();
+        }
+        d.lib.set_deck(b, vec![DeckField::Assessments(vec![date_in(40)])]).unwrap();
+        d.lib.set_deck(c, vec![DeckField::Assessments(vec![date_in(50)])]).unwrap();
+        d.minutes(10);
+        d.today().catching_up_days
+    };
+    assert_eq!(estimate(true), estimate(false));
+}
+
+/// The offer takes whole prompts, so a day's last few seconds go unused;
+/// the estimate counts them the same way.
+#[test]
+fn catching_up_counts_whole_prompts() {
+    let mut d = Day::new();
+    // Fifty answers of 7 s make 7 s the time for a seen prompt.
+    let warm = d.deck("Warm");
+    let w = d.due_cards(warm, 60, 200);
+    d.clock.set(NOW - 150 * DAY_MS);
+    for &p in &w {
+        d.answer(p, 7_000);
+    }
+    d.lib.delete(EntityRef::Deck(warm)).unwrap();
+    let older = d.deck("Older");
+    d.due_cards(older, 598, 30);
+    d.minutes(10);
+    assert_eq!(d.lib.answer_times().unwrap().seen_ms, 7_000);
+    let (promised, normal) = promise_and_normal(&mut d);
+    assert!(normal <= i64::from(promised), "promised {promised}, normal on day {normal}");
 }

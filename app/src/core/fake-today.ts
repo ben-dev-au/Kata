@@ -287,29 +287,39 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   if (dueAll > dueOffered) {
     // Each later day shared as the offer shares one, over what waits in the
     // day's order, as in the core: current up to its share, older up to the
-    // day's time, then current again; so new cards that come before due ones
-    // hold them back here too.
-    const work = (list: Offered[], taken: number) => list.slice(taken).map((o) => ({ ms: cost(o), due: !o.at.isNew }));
-    const currentWork = work(current, takenCurrent);
-    const olderWork = work(older, takenOlder);
-    let dueLeft = [...currentWork, ...olderWork].reduce((sum, w) => sum + (w.due ? w.ms : 0), 0);
-    const takeInOrder = (list: { ms: number; due: boolean }[], room: number): number => {
+    // day's time, then current again, in whole prompts that stop at the first
+    // that doesn't fit (so what is taken is a prefix of each list). New cards
+    // that come before due ones hold them back here too.
+    type Side = { list: Offered[]; at: number };
+    const currentSide: Side = { list: current, at: takenCurrent };
+    const olderSide: Side = { list: older, at: takenOlder };
+    let dueLeft = [currentSide, olderSide].reduce(
+      (sum, side) => sum + side.list.slice(side.at).filter((o) => !o.at.isNew).length,
+      0,
+    );
+    /** Takes the side's next prompt if it fits in `room` ms; the ms it took, or null. */
+    const takeNext = (side: Side, room: number): number | null => {
+      const next = side.list[side.at];
+      if (next === undefined || cost(next) > room) return null;
+      if (!next.at.isNew) dueLeft -= 1;
+      side.at += 1;
+      return cost(next);
+    };
+    const takeInOrder = (side: Side, room: number): number => {
       let used = 0;
-      for (const w of list) {
-        if (used === room) break;
-        const t = Math.min(w.ms, room - used);
-        w.ms -= t;
-        used += t;
-        if (w.due) dueLeft -= t;
-      }
+      for (let t = takeNext(side, room); t !== null; t = takeNext(side, room - used)) used += t;
       return used;
     };
     let days = 1;
     while (dueLeft > 0 && days < MOST_DAYS) {
       const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
-      let used = takeInOrder(currentWork, Math.floor((dayMs * Math.min(100, share)) / 100));
-      used += takeInOrder(olderWork, dayMs - used);
-      takeInOrder(currentWork, dayMs - used);
+      let used = takeInOrder(currentSide, Math.floor((dayMs * Math.min(100, share)) / 100));
+      used += takeInOrder(olderSide, dayMs - used);
+      used += takeInOrder(currentSide, dayMs - used);
+      if (used === 0 && dayMs > 0) {
+        // A day too short for any prompt still offers one.
+        if (takeNext(currentSide, Infinity) === null) takeNext(olderSide, Infinity);
+      }
       days += 1;
     }
     catchingUpDays = days;
