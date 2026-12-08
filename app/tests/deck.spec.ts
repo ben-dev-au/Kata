@@ -284,6 +284,31 @@ test("an_earlier_move_landing_leaves_the_newer_choice_shown", async ({ page }) =
   await expect(radio("No collection")).toBeChecked();
 });
 
+test("a_move_from_a_closed_settings_page_lands_before_a_newer_one", async ({ page }) => {
+  await openDeck(page, "/", "Anatomy");
+  await openSettings(page);
+  const fake = (ms: number) => page.evaluate((ms) => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(ms), ms);
+  // The first move is slow, and is sent as the page closes.
+  await fake(3_000);
+  await top(page).getByRole("radio", { name: "Programming" }).check();
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await fake(0);
+  await openSettings(page);
+  await top(page).getByRole("radio", { name: "No collection" }).check();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // Once both have landed, the newer choice holds.
+  await page.waitForTimeout(3_500);
+  const collection = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: number): Promise<{ id: string; collection: string | null }[]> } }).kataFake;
+    return (await fake.decks(new Date().setHours(0, 0, 0, 0))).find((d) => d.id === fake.deckNamed("Anatomy"))?.collection;
+  });
+  expect(collection).toBeNull();
+});
+
 test("a_collection_choice_is_sent_at_once_when_the_app_is_hidden", async ({ page }) => {
   await page.clock.install();
   await openDeck(page, "/", "Anatomy");

@@ -1,6 +1,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck's settings: its name, its collection (decision 43), and the
      language its new code blocks start in. -->
+<script module lang="ts">
+  /**
+   * The moves asked for, from every settings page, saved one after another
+   * so the last one chosen lands last: a page that closes sends its choice
+   * as it goes, and the next page's must wait for it.
+   */
+  let moves = Promise.resolve();
+</script>
+
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { isGone } from "../core/api";
@@ -19,8 +28,6 @@
   let problem = $state("");
   /** Bumped when a move fails, to draw the choices again from what is saved. */
   let attempt = $state(0);
-  /** The moves asked for, saved one after another so the last one chosen lands last. */
-  let moves = Promise.resolve();
 
   let languageProblem = $state("");
 
