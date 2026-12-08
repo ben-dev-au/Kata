@@ -402,7 +402,7 @@
       </Menu>
     </header>
 
-    <div class="stage" inert={waiting} bind:this={stage}>
+    <div class="stage" class:matching={opened === "open" && mode === "match" && board.length > 0} inert={waiting} bind:this={stage}>
       {#if opened === "failed"}
         <div class="note" role="alert">
           <p>Your cards couldn't be read.</p>
@@ -577,6 +577,15 @@
     display: grid;
     gap: 0.5rem;
     padding: 0.625rem 1rem 1.375rem;
+  }
+
+  /* A match board taller than the room left scrolls inside the stage, which
+     gives up its own height to make that room. */
+  .stage.matching {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 1;
+    min-height: 0;
   }
 
   .note {

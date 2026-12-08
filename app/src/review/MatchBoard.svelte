@@ -155,15 +155,18 @@
 
 <style>
   /* Tiles grow to show their whole prompt, so a board taller than the
-     stage scrolls; the padding keeps tile shadows inside it. */
+     stage scrolls (the stage lets it shrink). The padding keeps tile
+     shadows and the shake inside it; a wide line is cut in its tile, never
+     scrolled sideways. */
   .board {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 0.625rem;
-    max-height: 100%;
-    overflow-y: auto;
-    padding: 0.25rem;
-    margin: -0.25rem;
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: hidden auto;
+    padding: 0.5rem;
+    margin: -0.5rem;
   }
 
   .column {

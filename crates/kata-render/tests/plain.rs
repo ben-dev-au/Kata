@@ -97,3 +97,14 @@ fn a_cloze_answer_keeps_its_hint_exactly_when_the_card_shows_one() {
         assert_eq!(cloze_answers(field, one), [answer], "{field:?}");
     }
 }
+
+#[test]
+fn a_field_shown_another_way_judges_its_hint_the_way_it_is_shown() {
+    // Raw HTML too heavy to keep is shown as text, so `<code>` is no longer
+    // code there and the hint stands.
+    let one = NonZeroU16::new(1).unwrap();
+    let field = format!("{{{{c1::<code>a::b</code>}}}}\n\n{}", "<div>".repeat(20_000));
+    let card = Renderer::new().render(&field, true);
+    assert!(card.contains("data-hint"), "the card shows a hint");
+    assert_eq!(cloze_answers(&field, one), ["<code>a"]);
+}

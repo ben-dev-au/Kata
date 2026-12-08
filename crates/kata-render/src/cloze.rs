@@ -8,9 +8,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
-use crate::highlight::Highlighter;
-use crate::markdown::{self, Raw};
-use crate::sanitise::Sanitiser;
 use crate::segment;
 
 // The sentinels stand in for cloze markers while the text is rendered. They
@@ -51,35 +48,39 @@ pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
 /// what the card shows, so they are part of the answer.
 #[must_use]
 pub fn cloze_answers(text: &str, number: NonZeroU16) -> Vec<&str> {
-    let clozes = scan(text);
-    let kept = if clozes.iter().any(|c| c.hint.is_some()) { kept_hints(text) } else { BTreeSet::new() };
-    clozes
-        .into_iter()
-        .zip(1u32..)
-        .filter(|(c, _)| c.number == number)
-        .map(|(c, occurrence)| {
-            let end = match c.hint {
-                Some(hint) if kept.contains(&occurrence) => hint,
-                _ => c.close_start,
-            };
-            &text[c.content_start..end]
-        })
-        .collect()
+    answers(text, Some(number)).remove(&number).unwrap_or_default()
 }
 
-thread_local! {
-    static SANITISER: Sanitiser = Sanitiser::new();
+/// [`cloze_answers`] for every cloze number in a field, by number, from
+/// one render of it.
+#[must_use]
+pub fn all_cloze_answers(text: &str) -> BTreeMap<NonZeroU16, Vec<&str>> {
+    answers(text, None)
+}
+
+/// The answers of cloze `only`, or of every cloze. The field is rendered
+/// only when an answer asked has a hint to judge.
+fn answers(text: &str, only: Option<NonZeroU16>) -> BTreeMap<NonZeroU16, Vec<&str>> {
+    let clozes = scan(text);
+    let asked = |c: &Found| only.is_none_or(|n| c.number == n);
+    let judge = clozes.iter().any(|c| asked(c) && c.hint.is_some());
+    let kept = if judge { kept_hints(text) } else { BTreeSet::new() };
+    let mut out: BTreeMap<NonZeroU16, Vec<&str>> = BTreeMap::new();
+    for (c, occurrence) in clozes.iter().zip(1u32..).filter(|(c, _)| asked(c)) {
+        let end = match c.hint {
+            Some(hint) if kept.contains(&occurrence) => hint,
+            _ => c.close_start,
+        };
+        out.entry(c.number).or_default().push(&text[c.content_start..end]);
+    }
+    out
 }
 
 /// The occurrences (from 1, in field order) whose hint the card shows,
-/// decided by the renderer itself on the field's HTML. Highlighting is left
-/// out: it only colours code where it stands. The sanitiser runs only on
-/// raw HTML, the one case where it changes the tags.
+/// decided by the renderer itself on the field's HTML.
 fn kept_hints(text: &str) -> BTreeSet<u32> {
     let marked = mark(text);
-    let written = markdown::to_html(&marked.text, &markdown::options(), Raw::Html, &Highlighter::spent());
-    let html = if written.has_raw_html { SANITISER.with(|s| s.clean(&written.html)) } else { written.html };
-    segment::kept_hints(&html, &marked.numbers)
+    segment::kept_hints(&crate::marked_html(&marked.text), &marked.numbers)
 }
 
 /// How many times each cloze number occurs in a field.

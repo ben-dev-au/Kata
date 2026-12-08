@@ -324,12 +324,12 @@ function checkDay(dayStart: number): void {
   }
 }
 
-/** New until a prompt is reviewed; then how far along. */
 /** Mastered when every prompt the card asks is strong; otherwise learning (`progressOf` reads an unreviewed card as new). */
 function progressNow(card: FakeCard): Progress {
   return keysOf(card.kind, card.front).every((k) => card.prompts.get(k)?.strong === true) ? "mastered" : "learning";
 }
 
+/** New until a prompt is reviewed; then how far along. */
 function progressOf(card: FakeCard): Progress {
   const reviewed = [...card.prompts.values()].some((s) => s.due !== null);
   return !reviewed ? "new" : card.progress === "new" ? "learning" : card.progress;

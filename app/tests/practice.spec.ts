@@ -255,19 +255,29 @@ test("match_shows_a_long_prompt_in_full", async ({ page }) => {
   expect(cut).toEqual([0, 0]);
 });
 
-test("match_tiles_taller_than_the_screen_can_all_be_reached", async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 640 });
-  const tail = ", a prompt written out at length so that its tile has to grow to several lines to hold it all";
-  const deck = await decks(page, { Words: WORDS.map(([front, back]): [string, string] => [`${front}${tail}`, back]) });
-  await practise(page, deck, "match");
-  const tiles = layer(page).locator("[data-tile]");
-  await expect(tiles.first()).toBeVisible();
-  for (const shown of await tiles.all()) {
-    await shown.scrollIntoViewIfNeeded();
-    const box = await shown.boundingBox();
-    expect(box !== null && box.y >= 0 && box.y + box.height <= 640).toBe(true);
-  }
-});
+const SIZES: [number, number][] = [
+  [360, 640],
+  [1024, 600],
+];
+
+for (const [width, height] of SIZES) {
+  test(`match_tiles_taller_than_the_screen_can_all_be_reached_at_${String(width)}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const tail = ", a prompt written out at length so that its tile has to grow to several lines to hold it all".repeat(width > 760 ? 3 : 1);
+    const deck = await decks(page, { Words: WORDS.map(([front, back]): [string, string] => [`${front}${tail}`, back]) });
+    await practise(page, deck, "match");
+    const tiles = layer(page).locator("[data-tile]");
+    await expect(tiles.first()).toBeVisible();
+    // The board is taller than the room it has, so it must scroll.
+    const board = layer(page).locator("[data-match-board]");
+    expect(await board.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    for (const shown of await tiles.all()) {
+      await shown.scrollIntoViewIfNeeded();
+      const box = await shown.boundingBox();
+      expect(box !== null && box.y >= 0 && box.y + box.height <= height).toBe(true);
+    }
+  });
+}
 
 test("a_wrong_pair_counts_both_as_again", async ({ page }) => {
   const deck = await decks(page, { Words: WORDS });
