@@ -61,6 +61,16 @@ async function pasteText(page: Page, text: string): Promise<void> {
   }, text);
 }
 
+/** Paste a small PNG into the cell being edited. */
+async function pasteImage(page: Page): Promise<void> {
+  await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+}
+
 test("enter_goes_down_the_questions", async ({ page }) => {
   await manyCards(page);
   await cell(page, 0, "front").click();
@@ -197,12 +207,7 @@ test("switching_between_one_and_many_keeps_both", async ({ page }) => {
 test("an_image_pasted_into_a_cell_goes_in_it", async ({ page }) => {
   await manyCards(page);
   await cell(page, 0, "back").click();
-  await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
-    content.dispatchEvent(event);
-  });
+  await pasteImage(page);
   await expect(cell(page, 0, "back").locator(".cm-content")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
   // One the card can't take says why.
   await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
@@ -238,13 +243,41 @@ test("an_image_still_being_kept_when_its_cell_is_left_still_goes_in", async ({ p
   await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(500));
   await cell(page, 0, "back").click();
   await page.keyboard.type("See:");
-  await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
-    content.dispatchEvent(event);
-  });
+  await pasteImage(page);
   // On to the next question before the image is kept.
   await cell(page, 1, "front").click();
   await expect(cell(page, 0, "back")).toHaveText(/^See:\s*!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+});
+
+test("an_image_still_being_kept_when_its_cell_is_opened_again_goes_in_the_open_cell", async ({ page }) => {
+  await manyCards(page);
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(500));
+  await cell(page, 0, "back").click();
+  await page.keyboard.type("See:");
+  await pasteImage(page);
+  // Away and straight back before the image is kept.
+  await cell(page, 0, "front").click();
+  await cell(page, 0, "back").click();
+  await expect(cell(page, 0, "back").locator(".cm-content")).toHaveText(/^See:\s*!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+  // Typing on keeps it.
+  await page.keyboard.type("!");
+  await cell(page, 1, "front").click();
+  await expect(cell(page, 0, "back")).toHaveText(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
+});
+
+test("an_image_pasted_just_before_add_goes_in_the_card", async ({ page }) => {
+  await manyCards(page);
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(300));
+  await cell(page, 0, "front").click();
+  await page.keyboard.type("Chart");
+  await cell(page, 0, "back").click();
+  await page.keyboard.type("See:");
+  await pasteImage(page);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-many-note]")).toHaveText("Added 1 card to Capitals.");
+  const cards = await stored(page);
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toMatch(/^Chart \/ See:\s*!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+  // The row went with it.
+  await expect(cell(page, 0, "front")).toHaveText("");
 });

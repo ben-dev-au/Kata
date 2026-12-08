@@ -67,7 +67,7 @@ test("text_appended_by_row_id_finds_its_row_after_rows_move", () => {
   many.paste([]);
   many.set(0, "front", "");
   expect(many.append(id, "back", "![](media/x.png)")).toBe(true);
-  expect(many.rows.find((r) => r.id === id)?.draft.back).toBe("See: ![](media/x.png)");
+  expect(many.rows.find((r) => r.id === id)?.draft.back).toBe("See:\n![](media/x.png)");
   // Into an empty cell, no space first; a row that's gone says so.
   const tail = many.rows.at(-1)?.id ?? -1;
   expect(many.append(tail, "front", "![](media/y.png)")).toBe(true);

@@ -95,18 +95,26 @@ export function readyToAdd(draft: Draft): boolean {
 
 const TEXTS = ["front", "back", "extra", "choices"] as const;
 
-/** What was typed into `was` to make `is`: `is` less the start and end the two share. */
+/**
+ * What was typed into `was` to make `is`, when all of `was` is still there
+ * around it; "" when text was only deleted; all of `is` when it was typed over.
+ * Compared by code point, so an emoji is never split.
+ */
 function typedInto(was: string, is: string): string {
-  const most = Math.min(was.length, is.length);
+  const [a, b] = [Array.from(was), Array.from(is)];
+  const most = Math.min(a.length, b.length);
   let start = 0;
-  while (start < most && was[start] === is[start]) {
+  while (start < most && a[start] === b[start]) {
     start += 1;
   }
   let end = 0;
-  while (end < most - start && was[was.length - 1 - end] === is[is.length - 1 - end]) {
+  while (end < most - start && a[a.length - 1 - end] === b[b.length - 1 - end]) {
     end += 1;
   }
-  return is.slice(start, is.length - end);
+  if (start + end === a.length) {
+    return b.slice(start, b.length - end).join("");
+  }
+  return start + end === b.length ? "" : is;
 }
 
 /**

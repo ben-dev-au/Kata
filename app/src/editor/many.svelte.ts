@@ -60,14 +60,15 @@ export class ManyRows {
     }
   }
 
-  /** Adds `text` to the end of a cell, found by row id; false if the row has gone. */
+  /** Adds `text` on a new line at the end of a cell, found by row id; false if the row has gone. */
   append(id: number, key: CellKey, text: string): boolean {
     const index = this.rows.findIndex((row) => row.id === id);
     const was = this.rows[index]?.draft[key];
     if (was === undefined) {
       return false;
     }
-    this.set(index, key, was === "" || /\s$/.test(was) ? was + text : `${was} ${text}`);
+    // On a line of its own, so it can't land on a code fence's closing line.
+    this.set(index, key, was === "" || was.endsWith("\n") ? was + text : `${was}\n${text}`);
     return true;
   }
 

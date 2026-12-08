@@ -37,10 +37,10 @@ export async function keepImage(core: CoreApi, file: File): Promise<Kept> {
   }
 }
 
-/** Keep each of `files` and put it in at the cursor; `refused` hears why one can't go in a card. */
 /** Where a kept image's Markdown goes: at the cursor, unless the caller says otherwise. */
 export type Place = (markdown: string) => void;
 
+/** Keep each of `files` and put it in at the cursor; `refused` hears why one can't go in a card. */
 export async function insertImages(core: CoreApi, view: EditorView, files: File[], refused: (why: string) => void, place?: Place): Promise<void> {
   for (const file of files) {
     const kept = await keepImage(core, file);
@@ -48,6 +48,25 @@ export async function insertImages(core: CoreApi, view: EditorView, files: File[
       (place ?? ((markdown) => commands.insert(view, markdown)))(kept.markdown);
     } else {
       refused(kept.why);
+    }
+  }
+}
+
+/** Images still being kept, so Add can wait for them before it reads the fields. */
+export class ImagesInFlight {
+  #pending = new Set<Promise<void>>();
+
+  track(work: Promise<void>): Promise<void> {
+    const settled = work.catch(() => undefined);
+    this.#pending.add(settled);
+    void settled.then(() => this.#pending.delete(settled));
+    return work;
+  }
+
+  /** Resolves once every image started so far has gone in (or been refused). */
+  async settled(): Promise<void> {
+    while (this.#pending.size > 0) {
+      await Promise.all(this.#pending);
     }
   }
 }

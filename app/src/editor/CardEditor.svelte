@@ -19,7 +19,7 @@
   import type { FieldHandle } from "./field";
   import FieldEditor from "./FieldEditor.svelte";
   import type { FieldHooks } from "./hooks";
-  import { insertImages } from "./images";
+  import { ImagesInFlight, insertImages } from "./images";
   import LanguageMenu from "./LanguageMenu.svelte";
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
@@ -157,6 +157,10 @@
     if (adding) {
       return;
     }
+    // An image pasted just before Add goes in this card, not the next.
+    adding = true;
+    await inFlight.settled();
+    adding = false;
     if (!readyToAdd(draft)) {
       note = draft.front.trim() === "" ? `Write the ${labels.front.toLowerCase()} first.` : "Add a cloze first: select words, then press Cloze.";
       return;
@@ -206,8 +210,10 @@
     }
   }
 
+  const inFlight = new ImagesInFlight();
+
   function addImages(view: FieldHandle["view"], files: File[]): Promise<void> {
-    return insertImages(core, view, files, (why) => (note = why));
+    return inFlight.track(insertImages(core, view, files, (why) => (note = why)));
   }
 
   async function picked() {

@@ -752,3 +752,24 @@ test("typing_on_in_back_while_a_card_is_added_stays_in_back", async ({ page }) =
   await expect(field(page, "back")).toHaveText("Cat");
   await expect(field(page, "front")).toHaveText("");
 });
+
+test("an_image_pasted_just_before_add_goes_in_the_card", async ({ page }) => {
+  await newCard(page);
+  await write(page, "front", "Chart");
+  await write(page, "back", "See:");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(300));
+  await field(page, "back").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await paste(page, "back", { files: [{ name: "chart.png", type: "image/png", bytes: PNG }] });
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  const backs = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.back));
+  });
+  expect(backs).toHaveLength(1);
+  expect(backs[0]).toMatch(/^See:!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+  // Nothing of it is left for the next card.
+  await expect(field(page, "back")).toHaveText("");
+});

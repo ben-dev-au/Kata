@@ -15,7 +15,7 @@
   import ToolRow from "./ToolRow.svelte";
   import type { FieldHooks } from "./hooks";
   import { commands } from "./commands";
-  import { insertImages } from "./images";
+  import { ImagesInFlight, insertImages } from "./images";
   import { ManyRows, type CellKey } from "./many.svelte";
   import { parseRows } from "./rows";
 
@@ -58,6 +58,8 @@
     return true;
   }
 
+  const inFlight = new ImagesInFlight();
+
   const hooks: FieldHooks = {
     enter: () => down(),
     cursor: (view) => {
@@ -75,13 +77,17 @@
       // is gone, so the Markdown goes onto the end of that cell's text instead.
       const row = at ? many.rows[at.row]?.id : undefined;
       const key = at?.key;
-      void insertImages(library.core, view, files, (why) => (note = why), (markdown) => {
-        if (view.dom.isConnected) {
-          commands.insert(view, markdown);
-        } else if (row === undefined || key === undefined || !many.append(row, key, markdown)) {
-          note = "That row was added before its picture was ready. Paste the picture again.";
-        }
-      });
+      void inFlight.track(
+        insertImages(library.core, view, files, (why) => (note = why), (markdown) => {
+          // The cell may have been closed and opened again: use the editor open on it now.
+          const open = at && at.key === key && many.rows[at.row]?.id === row && field?.view.dom.isConnected ? field.view : null;
+          if (view.dom.isConnected || open) {
+            commands.insert(open ?? view, markdown);
+          } else if (row === undefined || key === undefined || !many.append(row, key, markdown)) {
+            note = "That picture's row has gone. Paste the picture again.";
+          }
+        }),
+      );
       return true;
     },
     paste: (_view, text) => {
@@ -130,6 +136,10 @@
     if (adding) {
       return;
     }
+    // An image pasted just before Add goes in its card, not left in the row.
+    adding = true;
+    await inFlight.settled();
+    adding = false;
     const batch = many.readyToAdd();
     if (batch.drafts.length === 0) {
       note = "No row is ready: each needs both sides.";

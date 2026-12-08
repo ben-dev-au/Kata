@@ -66,4 +66,11 @@ test("after_adding_only_what_was_typed_is_kept_wherever_the_cursor_was", () => {
   expect(afterAdding(sent, { ...sent, front: "Perroo" }).front).toBe("o");
   // Only deleted: nothing of the last card stays.
   expect(afterAdding(sent, { ...sent, front: "Perr" }).front).toBe("");
+  // Typed over (selected, then a new word): kept whole, even sharing letters.
+  expect(afterAdding(sent, { ...sent, front: "Gato" }).front).toBe("Gato");
+  expect(afterAdding(sent, { ...sent, front: "Pato" }).front).toBe("Pato");
+  expect(afterAdding(sent, { ...sent, back: "Dig" }).back).toBe("Dig");
+  // An emoji typed before another is never split in half.
+  const smile = { ...sent, front: "\u{1F600}" };
+  expect(afterAdding(smile, { ...smile, front: "\u{1F603}\u{1F600}" }).front).toBe("\u{1F603}");
 });
