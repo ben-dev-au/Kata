@@ -205,6 +205,13 @@
     margin: 0;
   }
 
+  /* A tile can't be scrolled, so code wraps in it rather than running past
+     its edge. */
+  .tile :global(.card-html pre) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .tile[aria-pressed="true"] {
     box-shadow: inset 0 0 0 2px var(--ink);
   }

@@ -255,6 +255,25 @@ test("match_shows_a_long_prompt_in_full", async ({ page }) => {
   expect(cut).toEqual([0, 0]);
 });
 
+test("match_shows_a_long_code_line_in_full", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const deck = await decks(page, { Words: WORDS });
+  await practise(page, deck, "match");
+  const shown = layer(page).locator("[data-tile=question]").first();
+  await expect(shown).toBeVisible();
+  // The made-up core writes no code blocks, so the tile is given what the
+  // core writes for one: a code line far wider than a phone's tile.
+  const cut = await shown.evaluate((el) => {
+    const html = el.querySelector(".card-html");
+    if (!html) return null;
+    html.innerHTML = '<pre><code class="language-rust">let total = items.iter().map(|item| item.price * item.count).sum::&lt;u32&gt;();</code></pre>';
+    const pre = html.querySelector("pre");
+    return pre ? [pre.scrollWidth - pre.clientWidth, el.scrollWidth - el.clientWidth] : null;
+  });
+  // Every character shows: nothing runs past the tile's edge.
+  expect(cut).toEqual([0, 0]);
+});
+
 const SIZES: [number, number][] = [
   [360, 640],
   [1024, 600],
