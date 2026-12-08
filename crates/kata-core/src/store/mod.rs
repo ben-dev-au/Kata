@@ -378,6 +378,24 @@ impl Library {
         mode: StudyMode,
         duration_ms: u32,
     ) -> Result<Reviewed> {
+        let now = self.wall.now_ms();
+        self.review_at(prompt, grade, mode, duration_ms, now)
+    }
+
+    /// As [`Library::review`], for an answer given at `at_ms` (it may have
+    /// waited to be written): the review keeps that time, or just after the
+    /// prompt's last review if that is later.
+    ///
+    /// # Errors
+    /// As [`Library::review`].
+    pub fn review_at(
+        &mut self,
+        prompt: PromptRef,
+        grade: Grade,
+        mode: StudyMode,
+        duration_ms: u32,
+        at_ms: i64,
+    ) -> Result<Reviewed> {
         self.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
         if !self.prompt_active(prompt)? {
             return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
@@ -385,11 +403,10 @@ impl Library {
         // Strictly after this prompt's last review, even if the wall clock is
         // behind it: the schedule is worked out in review-time order, and a
         // tie would be settled by writer id, not by which answer came later.
-        let now = self.wall.now_ms();
         let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
         let reviewed_at_ms = match last {
-            None => now,
-            Some(last) => now.max(last.checked_add(1).ok_or_else(|| {
+            None => at_ms,
+            Some(last) => at_ms.max(last.checked_add(1).ok_or_else(|| {
                 CoreError::InvalidInput(
                     "this prompt's last review is dated at the largest possible time".into(),
                 )

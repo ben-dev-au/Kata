@@ -8,13 +8,14 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kata_core::CoreError;
-use kata_core::clock::SystemClock;
+use kata_core::clock::{SystemClock, WallClock};
 use kata_core::store::Library;
 use rusqlite::ErrorCode;
 use serde::Serialize;
 
 use crate::commands::CommandError;
 use crate::logging;
+use crate::writes::Writes;
 
 /// The library's file name in the app's data folder.
 pub const LIBRARY_FILE: &str = "library.kata";
@@ -93,19 +94,29 @@ enum Opening {
     Failed(OpenFailed),
 }
 
-/// The library, once opened, shared by every command.
+/// The library, once opened, shared by every command, and the queue of
+/// writes waiting for it.
 pub struct Shared {
     opening: Mutex<Opening>,
     opened: Condvar,
+    pub(crate) writes: Writes,
+    /// When a queued answer was given.
+    pub(crate) clock: Box<dyn WallClock + Sync>,
 }
 
 impl Default for Shared {
     fn default() -> Self {
-        Self { opening: Mutex::new(Opening::Pending), opened: Condvar::new() }
+        Self::with_clock(Box::new(SystemClock))
     }
 }
 
 impl Shared {
+    /// Queued answers are timed by `clock`.
+    #[must_use]
+    pub fn with_clock(clock: Box<dyn WallClock + Sync>) -> Self {
+        Self { opening: Mutex::new(Opening::Pending), opened: Condvar::new(), writes: Writes::default(), clock }
+    }
+
     /// The one way to settle the library: whoever opens it holds this, and
     /// a fault that drops it unfinished still settles it as failed, so no
     /// command waits for ever.

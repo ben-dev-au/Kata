@@ -103,9 +103,9 @@ test("undoing one side of a reversed card keeps it unmastered while the other si
     }
   }
   expect(await mastered()).toBe(1);
-  const { review } = await core.review({ card, key: "front" }, "again", "flip", 1_000);
+  const { ticket } = await core.review({ card, key: "front" }, "again", "flip", 1_000);
   await core.review({ card, key: "back" }, "again", "flip", 1_000);
-  await core.retract(review);
+  await core.retract(ticket);
   // The front is strong again; the back is still weak.
   expect(await mastered()).toBe(0);
 });

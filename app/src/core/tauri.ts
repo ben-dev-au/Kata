@@ -19,7 +19,9 @@ import {
   type EditOutcome,
   type Grade,
   type PromptRef,
-  type Reviewed,
+  type Queued,
+  type SettledEdit,
+  type WriteState,
   type Scope,
   type StudyMode,
   type StudyPage,
@@ -88,12 +90,20 @@ export class TauriCore implements CoreApi {
     return call("study", { query, after, limit });
   }
 
-  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
+  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
     return call("review", { prompt, grade, mode, durationMs });
   }
 
-  retract(review: string): Promise<void> {
-    return call("retract", { review });
+  retract(ticket: string): Promise<void> {
+    return call("retract", { ticket });
+  }
+
+  settleWrites(): Promise<WriteState> {
+    return call("settle_writes");
+  }
+
+  retryWrites(): Promise<void> {
+    return call("retry_writes");
   }
 
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {
@@ -118,6 +128,18 @@ export class TauriCore implements CoreApi {
 
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
     return call("edit_card", { id, seen, edit });
+  }
+
+  editCardLater(id: string, seen: string, edit: CardEdit): Promise<number> {
+    return call("edit_card_later", { id, seen, edit });
+  }
+
+  settleEdit(id: string): Promise<SettledEdit | null> {
+    return call("settle_edit", { id });
+  }
+
+  flushEdit(id: string): Promise<SettledEdit | null> {
+    return call("flush_edit", { id });
   }
 
   /** The image goes as the raw body: as JSON, 20 MB would be a list of 20 million numbers. */

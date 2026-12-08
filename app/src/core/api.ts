@@ -139,13 +139,30 @@ export interface StudyPage {
   total: number | null;
 }
 
-/** An answer just recorded. */
-export interface Reviewed {
+/** An answer queued; it is written behind the page. */
+export interface Queued {
   /** Pass to `retract` to undo it. */
-  review: string;
-  /** When the prompt is next due (ms). */
-  dueMs: number | null;
+  ticket: string;
 }
+
+/** How the write queue stands. */
+export interface WriteState {
+  /** Answers or undos still to be written. */
+  saving: boolean;
+  /** Why the write at the head of the queue failed; it waits for `retryWrites`. */
+  failed: string | null;
+  /** Answers dropped since last asked (their card was deleted, or no longer asks that prompt), each told once. */
+  gone: string[];
+}
+
+/** What became of a card's last queued edit; `edit` is the number `editCardLater` gave it. */
+export interface SettledEdit {
+  edit: number;
+  outcome: EditOutcome;
+}
+
+/** How long a queued edit waits after its last change before it is written. */
+export const EDIT_DELAY_MS = 500;
 
 /** Whether accents count when a typed answer is checked. */
 export type Accents = "count" | "ignore";
@@ -302,10 +319,18 @@ export interface CoreApi {
    * The session is fixed when its first page is read: a card answered since never comes round again.
    */
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
-  /** Record an answer. A card deleted, or a prompt no longer asked, since it was shown is `gone`. */
-  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed>;
-  /** Undo an answer on every device; undoing one already undone does nothing. An unknown review is `gone`. */
-  retract(review: string): Promise<void>;
+  /**
+   * Queue an answer, timed now; it is written behind the page, in order. One
+   * whose card was deleted, or no longer asks the prompt, by then is dropped
+   * and named in `settleWrites`' `gone`.
+   */
+  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued>;
+  /** Queue undoing the answer `ticket` names, on every device; one never written does nothing. */
+  retract(ticket: string): Promise<void>;
+  /** Once no answer or undo is left to write, a write has failed, or 5 s have passed: how the queue stands. */
+  settleWrites(): Promise<WriteState>;
+  /** Try the failed write at the head of the queue again. */
+  retryWrites(): Promise<void>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
   /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */
@@ -318,6 +343,16 @@ export interface CoreApi {
   cardForEdit(id: string): Promise<EditableCard | null>;
   /** Save `edit` if nothing changed the card since the read that gave `seen`. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
+  /**
+   * Queue `edit`, written `EDIT_DELAY_MS` after the card's last change, as
+   * `editCard` would; its number. A newer edit of the card replaces one
+   * still waiting. Checked now: `badId`, `badInput`, `tooLarge`.
+   */
+  editCardLater(id: string, seen: string, edit: CardEdit): Promise<number>;
+  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry. */
+  settleEdit(id: string): Promise<SettledEdit | null>;
+  /** Write the card's waiting edit now, then as `settleEdit`. */
+  flushEdit(id: string): Promise<SettledEdit | null>;
   /** Keep an image; the path a card names it by, `media/<name>`. */
   addMedia(bytes: Uint8Array): Promise<string>;
   /** Set the language new code blocks in the deck start in; empty for none. */

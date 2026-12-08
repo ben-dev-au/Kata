@@ -10,6 +10,7 @@ pub use editing::{
     CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
     add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
 };
+pub(crate) use editing::{checked_edit, write_edit};
 
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
@@ -322,6 +323,23 @@ pub fn review(
     Ok(Reviewed { review: reviewed.review.to_string(), due_ms: reviewed.schedule.due_ms })
 }
 
+/// Record an answer given at `at_ms` (it waited in the write queue); the
+/// review, to undo it by.
+///
+/// # Errors
+/// `Gone` when the card is deleted or no longer asks the prompt; the
+/// library's own errors.
+pub(crate) fn review_at(
+    lib: &mut Library,
+    prompt: PromptRef,
+    grade: Grade,
+    mode: StudyMode,
+    duration_ms: u32,
+    at_ms: i64,
+) -> Result<EventId, CommandError> {
+    Ok(lib.review_at(prompt, grade, mode, duration_ms, at_ms).map_err(CommandError::or_gone)?.review)
+}
+
 /// Undo an answer on every device. Undoing one already undone does
 /// nothing.
 ///
@@ -329,7 +347,14 @@ pub fn review(
 /// `BadId` for a review that isn't one as `review` writes it; `Gone` when
 /// no such review is stored; the library's own errors.
 pub fn retract(lib: &mut Library, review: &str) -> Result<(), CommandError> {
-    let review: EventId = parse_id(review)?;
+    retract_event(lib, parse_id(review)?)
+}
+
+/// Undo the answer `review` on every device.
+///
+/// # Errors
+/// `Gone` when no such review is stored; the library's own errors.
+pub(crate) fn retract_event(lib: &mut Library, review: EventId) -> Result<(), CommandError> {
     lib.retract(review).map_err(CommandError::or_gone)?;
     Ok(())
 }
@@ -385,7 +410,7 @@ fn scope(input: &ScopeInput) -> Result<Scope, CommandError> {
     })
 }
 
-fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
+pub(crate) fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
     let key: PromptKey = input.key.parse().map_err(|_| CommandError::BadInput {
         message: format!("not a prompt key: {:?}", input.key.chars().take(16).collect::<String>()),
     })?;

@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Saving a card that's open to edit: half a second after typing stops, or
-// at once on leaving. Each save goes from the stamp of the last read or
-// save, so a change made elsewhere meanwhile is never overwritten: the
-// saver stops, holds their card, and waits to be told which to keep.
-import { isGone, type CardEdit, type CoreApi, type EditableCard } from "../core/api";
-import { changesFrom, draftOf, type Draft } from "./draft";
-
-export const SAVE_DELAY_MS = 500;
+// Saving a card that's open to edit: each change goes to the core's write
+// queue at once, which writes it half a second after typing stops, or at
+// once when asked (on leaving), and before the app quits. Each save goes
+// from the stamp of the last read or save, so a change made elsewhere
+// meanwhile is never overwritten: the saver stops, holds their card, and
+// waits to be told which to keep.
+import { isGone, type CardEdit, type CoreApi, type EditableCard, type SettledEdit } from "../core/api";
+import { changesFrom, draftOf, inputOf, type Draft } from "./draft";
 
 /** What adding to, or moving a card into, a deck deleted elsewhere says. */
 export const DECK_GONE = "That deck has been deleted, perhaps on another device. Choose another deck.";
 
 /**
- * `waiting`: a change is due to save; `changedElsewhere` and `gone` stop
- * saving until resolved; `failed` tries again on the next change;
- * `deckGone`: the deck it was moving to was deleted, and saving waits for
- * another deck to be chosen.
+ * `waiting`: a change is queued to save; `saving`: being written now, on
+ * leaving; `changedElsewhere` and `gone` stop saving until resolved;
+ * `failed` tries again on the next change; `deckGone`: the deck it was
+ * moving to was deleted, and saving waits for another deck to be chosen.
  */
 export type SaveState = "saved" | "waiting" | "saving" | "changedElsewhere" | "gone" | "deckGone" | "failed";
+
+interface Sent {
+  draft: Draft;
+  deck: string;
+}
 
 export class CardSaver {
   state = $state<SaveState>("saved");
@@ -32,9 +37,25 @@ export class CardSaver {
   #deck: string;
   /** The deck found deleted, while `deckGone`. */
   #goneDeck: string | null = null;
-  #timer: ReturnType<typeof setTimeout> | undefined;
-  /** The save under way, or the last one; saves run one after another. */
-  #running: Promise<void> = Promise.resolve();
+  /** What each edit queued and not yet known written held, by the number queueing gave it. Bookkeeping only, never shown. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
+  readonly #sent = new Map<number, Sent>();
+  /** The last edit handed to the core. */
+  #lastSent: Sent | null = null;
+  /**
+   * Fields the edits since the last known save set: each later edit sets
+   * them all, so a change taken back before it is known written is taken
+   * back on disk too. Bookkeeping only, never shown.
+   */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
+  readonly #touched = new Set<keyof CardEdit>();
+  /** Calls to the core, one after another, so they arrive in order. */
+  #chain: Promise<void> = Promise.resolve();
+  #queuing = 0;
+  /** Asking the core what became of the edits queued. */
+  #settling: Promise<void> | null = null;
+  /** The last edit whose outcome has been taken in. */
+  #handled = -1;
 
   readonly #ondeckgone: () => void;
 
@@ -64,36 +85,46 @@ export class CardSaver {
     return this.state === "deckGone" && this.#deck === this.#goneDeck;
   }
 
-  /** The card now reads `draft`, in `deck`: save it after a pause. */
+  /** The card now reads `draft`, in `deck`: queue it, to save after a pause. */
   change(draft: Draft, deck: string): void {
     this.#draft = draft;
     this.#deck = deck;
     if (this.#stopped || this.#atGoneDeck) {
       return;
     }
-    if (this.#edit() === null) {
-      this.#clear();
+    const edit = this.#edit();
+    if (edit === null) {
       if (this.state === "waiting" || this.state === "failed" || this.state === "deckGone") {
         this.state = "saved";
       }
       return;
     }
-    this.state = "waiting";
-    this.#schedule();
+    this.#send(edit);
   }
 
-  /** Save now whatever is waiting, after any save under way. */
-  flush(): Promise<void> {
-    this.#clear();
-    this.#running = this.#running.then(() => this.#save());
-    return this.#running;
+  /** Save now whatever is waiting; resolves once it is written (or refused). */
+  async flush(): Promise<void> {
+    const edit = this.#stopped || this.#atGoneDeck ? null : this.#edit();
+    if (edit !== null && (this.#lastSent?.draft !== this.#draft || this.#lastSent.deck !== this.#deck)) {
+      this.#send(edit);
+    }
+    await this.#chain;
+    if (this.#sent.size === 0) {
+      return;
+    }
+    this.state = "saving";
+    try {
+      this.#took(await this.#core.flushEdit(this.#id));
+    } catch (error) {
+      this.#refused(error);
+    }
   }
 
   /** Save this window's card over the one changed elsewhere. */
   keepMine(): Promise<void> {
     const theirs = this.theirs;
     if (theirs === null) {
-      return this.#running;
+      return this.flush();
     }
     this.#from(theirs);
     return this.flush();
@@ -110,82 +141,158 @@ export class CardSaver {
     return this.#draft;
   }
 
-  /** Stop the pending timer; a save under way still finishes. */
+  /** Nothing to stop: what was queued is written by the core, even after the window goes. */
   dispose(): void {
-    this.#clear();
+    // The core's queue owns every change handed to it.
   }
 
   #from(card: EditableCard): void {
     this.#seen = card.seen;
     this.#saved = draftOf(card);
     this.#savedDeck = card.deck;
+    this.#sent.clear();
+    this.#touched.clear();
+    this.#lastSent = null;
     this.theirs = null;
     this.state = "saved";
   }
 
+  /** What to send: what changed since the last known save, and every field an edit since has set. */
   #edit(): CardEdit | null {
     const edit = changesFrom(this.#saved, this.#draft);
-    if (this.#deck !== this.#savedDeck) {
+    if (this.#deck !== this.#savedDeck || this.#touched.has("deck")) {
       edit.deck = this.#deck;
+    }
+    const now = inputOf(this.#draft);
+    for (const field of this.#touched) {
+      if (field !== "deck" && !(field in edit)) {
+        Object.assign(edit, { [field]: now[field] });
+      }
     }
     return Object.keys(edit).length === 0 ? null : edit;
   }
 
-  async #save(): Promise<void> {
-    const edit = this.#edit();
-    // A save queued behind a move found refused waits with it.
-    if (this.#stopped || this.#atGoneDeck || edit === null) {
+  #send(edit: CardEdit): void {
+    const retry = this.state === "failed";
+    this.state = "waiting";
+    const sent: Sent = { draft: this.#draft, deck: this.#deck };
+    this.#lastSent = sent;
+    for (const field of Object.keys(edit) as (keyof CardEdit)[]) {
+      this.#touched.add(field);
+    }
+    this.#queuing += 1;
+    this.#chain = this.#chain.then(async () => {
+      try {
+        if (retry) {
+          await this.#core.retryWrites();
+        }
+        this.#sent.set(await this.#core.editCardLater(this.#id, this.#seen, edit), sent);
+      } catch {
+        this.state = "failed";
+      } finally {
+        this.#queuing -= 1;
+      }
+    });
+    this.#watch();
+  }
+
+  /** Ask what became of the edits queued, until each is known. */
+  #watch(): void {
+    if (this.#settling) {
       return;
     }
-    const draft = this.#draft;
-    const deck = this.#deck;
-    this.state = "saving";
-    try {
-      const outcome = await this.#core.editCard(this.#id, this.#seen, edit);
-      if (outcome.kind === "saved") {
-        this.#seen = outcome.seen;
-        this.#saved = draft;
-        this.#savedDeck = deck;
-        if (this.#edit() === null) {
-          this.state = "saved";
-        } else {
-          this.state = "waiting";
-          this.#schedule();
+    this.#settling = (async () => {
+      for (;;) {
+        await this.#chain;
+        if (this.#sent.size === 0 || this.#stopped) {
+          return;
         }
-      } else if (outcome.kind === "changedElsewhere") {
-        this.theirs = outcome.card;
-        this.state = "changedElsewhere";
-      } else {
-        this.state = "gone";
-      }
-    } catch (error) {
-      if (isGone(error)) {
-        this.#goneDeck = deck;
-        if (this.#deck === deck) {
-          // Typing meanwhile still names that deck: it waits for another.
-          this.state = "deckGone";
-          this.#clear();
-        } else if (this.#edit() === null) {
-          // Another deck was chosen meanwhile, and nothing is left to save.
-          this.state = "saved";
-        } else {
-          this.state = "waiting";
-          this.#schedule();
+        try {
+          this.#took(await this.#core.settleEdit(this.#id));
+        } catch (error) {
+          this.#refused(error);
+          return;
         }
-        this.#ondeckgone();
-      } else {
-        this.state = "failed";
       }
+    })().finally(() => {
+      this.#settling = null;
+      // An edit queued as this watch ended is watched afresh.
+      if ((this.#sent.size > 0 || this.#queuing > 0) && !this.#stopped) {
+        this.#watch();
+      }
+    });
+  }
+
+  /** Take in what became of the card's last edit written. */
+  #took(settled: SettledEdit | null): void {
+    if (settled === null || settled.edit <= this.#handled) {
+      return;
+    }
+    this.#handled = settled.edit;
+    const sent = this.#sent.get(settled.edit);
+    for (const number of [...this.#sent.keys()]) {
+      if (number <= settled.edit) {
+        this.#sent.delete(number);
+      }
+    }
+    const { outcome } = settled;
+    if (outcome.kind === "changedElsewhere") {
+      this.#sent.clear();
+      this.theirs = outcome.card;
+      this.state = "changedElsewhere";
+      return;
+    }
+    if (outcome.kind === "gone") {
+      this.#sent.clear();
+      this.state = "gone";
+      return;
+    }
+    this.#seen = outcome.seen;
+    if (sent) {
+      this.#saved = sent.draft;
+      this.#savedDeck = sent.deck;
+    }
+    if (this.#sent.size > 0 || this.#queuing > 0) {
+      this.state = "waiting";
+      return;
+    }
+    this.#touched.clear();
+    const edit = this.#edit();
+    if (edit === null) {
+      this.state = "saved";
+    } else {
+      this.#send(edit);
     }
   }
 
-  #schedule(): void {
-    this.#clear();
-    this.#timer = setTimeout(() => void this.flush(), SAVE_DELAY_MS);
-  }
-
-  #clear(): void {
-    clearTimeout(this.#timer);
-    this.#timer = undefined;
+  /** An edit the core refused: a deck deleted since it was shown, or a fault. */
+  #refused(error: unknown): void {
+    if (this.#sent.size === 0 && this.#queuing === 0) {
+      // Already taken in.
+      return;
+    }
+    const numbers = [...this.#sent.keys()];
+    const last = numbers.length > 0 ? this.#sent.get(Math.max(...numbers)) : undefined;
+    this.#handled = Math.max(this.#handled, ...numbers);
+    this.#sent.clear();
+    if (!isGone(error)) {
+      this.state = "failed";
+      return;
+    }
+    const deck = last?.deck ?? this.#deck;
+    this.#goneDeck = deck;
+    if (this.#deck === deck) {
+      // Typing meanwhile still names that deck: it waits for another.
+      this.state = "deckGone";
+    } else {
+      const edit = this.#edit();
+      if (edit === null) {
+        // Another deck was chosen meanwhile, and nothing is left to save.
+        this.state = "saved";
+      } else {
+        this.#send(edit);
+      }
+    }
+    this.#ondeckgone();
   }
 }

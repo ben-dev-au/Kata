@@ -70,7 +70,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
       }
       case "answer": {
         const done = await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", 1_000);
-        answers.push(done.review);
+        answers.push(done.ticket);
         break;
       }
       case "undo": {

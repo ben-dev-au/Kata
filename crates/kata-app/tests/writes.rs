@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The write queue: answers, retractions and edits leave the page at once
+//! and are written in order behind it, an edit half a second after the last
+//! change, and everything left is written when the app quits.
+
+use std::path::Path;
+use std::sync::mpsc;
+use std::sync::{Arc, Barrier};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kata_app::commands::{self, CardEdit, CardInput, CommandError, EditOutcomeView, PromptInput};
+use kata_app::state::{Shared, open_library};
+use kata_app::writes::{EDIT_DELAY_MS, SettledEdit, WriteState};
+use kata_core::clock::ManualClock;
+use kata_core::event::{EntityRef, Op};
+use kata_core::ids::{CardId, EventId};
+use kata_core::version_vector::VersionVector;
+use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::store::Library;
+
+const T0: i64 = 1_764_800_000_000;
+const SETTLE: Duration = Duration::from_secs(20);
+
+/// A library in memory with one deck of `cards` basic cards; the shared
+/// state over it, the clock, and the cards' ids.
+fn shared_with(cards: usize) -> (Arc<Shared>, ManualClock, Vec<String>) {
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(clock.clone())).unwrap();
+    let ids = add(&mut lib, cards);
+    (opened(lib, &clock), clock, ids)
+}
+
+fn add(lib: &mut Library, cards: usize) -> Vec<String> {
+    let deck = commands::create_deck(lib, "Capitals", None).unwrap();
+    let inputs = (0..cards)
+        .map(|i| CardInput {
+            kind: CardKind::Basic,
+            front: format!("Country {i}"),
+            back: format!("City {i}"),
+            extra: String::new(),
+            choices: vec![],
+        })
+        .collect();
+    commands::add_cards(lib, &deck, inputs).unwrap()
+}
+
+fn opened(lib: Library, clock: &ManualClock) -> Arc<Shared> {
+    let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
+    shared.opener().finish(Ok(lib));
+    shared
+}
+
+fn front(card: &str) -> PromptInput {
+    PromptInput { card: card.into(), key: "front".into() }
+}
+
+fn edit_front(text: &str) -> CardEdit {
+    CardEdit { deck: None, kind: None, front: Some(text.into()), back: None, extra: None, choices: None }
+}
+
+/// Every review stored, in the order written: (card, grade as text, its time, retracted).
+fn reviews(shared: &Arc<Shared>) -> Vec<(String, String, i64, bool)> {
+    shared.after_writes(|lib| Ok(reviews_in(lib))).unwrap()
+}
+
+fn reviews_in(lib: &Library) -> Vec<(String, String, i64, bool)> {
+    let events = lib.events_since(&VersionVector::default()).unwrap();
+    let retracted: Vec<EventId> = events
+        .iter()
+        .filter_map(|e| match e.op {
+            Op::Retract { review } => Some(review),
+            _ => None,
+        })
+        .collect();
+    events
+        .iter()
+        .filter_map(|e| match &e.op {
+            Op::Review(r) => Some((
+                r.prompt.card.to_string(),
+                format!("{:?}", r.grade),
+                r.reviewed_at_ms,
+                retracted.contains(&e.id),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn event_count(lib: &Library) -> usize {
+    lib.events_since(&VersionVector::default()).unwrap().len()
+}
+
+fn delete(shared: &Arc<Shared>, card: &str) {
+    let id: CardId = card.parse().unwrap();
+    shared.after_writes(|lib| lib.delete(EntityRef::Card(id)).map_err(CommandError::from)).unwrap();
+}
+
+fn settled(shared: &Arc<Shared>) -> WriteState {
+    shared.settle_writes(SETTLE)
+}
+
+/// Hold the library busy until the returned sender is dropped or sent to.
+fn hold(shared: &Arc<Shared>) -> (mpsc::Sender<()>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel::<()>();
+    let started = Arc::new(Barrier::new(2));
+    let held = Arc::clone(shared);
+    let go = Arc::clone(&started);
+    let handle = thread::spawn(move || {
+        held.with(|_| {
+            go.wait();
+            let _ = rx.recv();
+            Ok(())
+        })
+        .unwrap();
+    });
+    started.wait();
+    (tx, handle)
+}
+
+#[test]
+fn answers_are_written_in_the_order_queued() {
+    let (shared, _, cards) = shared_with(3);
+    let (release, holder) = hold(&shared);
+    for (card, grade) in cards.iter().zip([Grade::Good, Grade::Again, Grade::Easy]) {
+        shared.review_later(&front(card), grade, StudyMode::Flip, 4_000).unwrap();
+    }
+    drop(release);
+    holder.join().unwrap();
+    let state = settled(&shared);
+    assert_eq!(state, WriteState { saving: false, failed: None, gone: vec![] });
+    let written: Vec<_> = reviews(&shared).into_iter().map(|(card, grade, _, _)| (card, grade)).collect();
+    assert_eq!(
+        written,
+        [(cards[0].clone(), "Good".into()), (cards[1].clone(), "Again".into()), (cards[2].clone(), "Easy".into())]
+    );
+}
+
+#[test]
+fn a_retraction_follows_its_review() {
+    let (shared, _, cards) = shared_with(1);
+    let (release, holder) = hold(&shared);
+    let ticket = shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    // Queued before its review is written: it still finds it.
+    shared.retract_later(&ticket.to_string()).unwrap();
+    drop(release);
+    holder.join().unwrap();
+    settled(&shared);
+    let written = reviews(&shared);
+    assert_eq!(written.len(), 1);
+    assert!(written[0].3, "the review is retracted: {written:?}");
+}
+
+#[test]
+fn a_retraction_of_an_answer_never_written_does_nothing() {
+    let (shared, _, cards) = shared_with(1);
+    delete(&shared, &cards[0]);
+    let ticket = shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    shared.retract_later(&ticket.to_string()).unwrap();
+    let state = settled(&shared);
+    assert_eq!(state, WriteState { saving: false, failed: None, gone: vec![ticket] });
+    assert_eq!(reviews(&shared), []);
+}
+
+#[test]
+fn an_edit_waits_half_a_second_then_writes_once() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let events_before = shared.after_writes(|lib| Ok(event_count(lib))).unwrap();
+    let started = Instant::now();
+    for text in ["Fra", "Franc", "France"] {
+        shared.edit_card_later(card, &seen, edit_front(text)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+    }
+    // Nothing yet: the last change was under half a second ago.
+    let not_yet = shared.with(|lib| Ok(event_count(lib))).unwrap();
+    assert_eq!(not_yet, events_before);
+    let SettledEdit { outcome, .. } = shared.settle_edit(card).unwrap().expect("an edit was queued");
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    assert!(started.elapsed() >= Duration::from_millis(200 + EDIT_DELAY_MS));
+    let events_after = shared.after_writes(|lib| Ok(event_count(lib))).unwrap();
+    assert_eq!(events_after, events_before + 1, "three changes, one event");
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "France");
+}
+
+#[test]
+fn drain_writes_a_waiting_edit_at_once() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
+    shared.review_later(&front(card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    let started = Instant::now();
+    shared.drain();
+    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS / 2), "{:?}", started.elapsed());
+    let now = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "France");
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())).unwrap(), 1);
+}
+
+#[test]
+fn a_gone_card_drops_its_answer_quietly() {
+    let (shared, _, cards) = shared_with(2);
+    delete(&shared, &cards[0]);
+    let gone = shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    let state = settled(&shared);
+    assert_eq!(state, WriteState { saving: false, failed: None, gone: vec![gone] });
+    let written: Vec<_> = reviews(&shared).into_iter().map(|r| r.0).collect();
+    assert_eq!(written, [cards[1].clone()]);
+    // Told once.
+    assert_eq!(settled(&shared).gone, []);
+}
+
+#[test]
+fn bad_input_is_refused_when_queued() {
+    let (shared, _, cards) = shared_with(1);
+    let bad_card = PromptInput { card: "nope".into(), key: "front".into() };
+    assert!(matches!(
+        shared.review_later(&bad_card, Grade::Good, StudyMode::Flip, 1),
+        Err(CommandError::BadId { .. })
+    ));
+    let bad_key = PromptInput { card: cards[0].clone(), key: "sideways".into() };
+    assert!(matches!(
+        shared.review_later(&bad_key, Grade::Good, StudyMode::Flip, 1),
+        Err(CommandError::BadInput { .. })
+    ));
+    assert!(matches!(shared.retract_later("nope"), Err(CommandError::BadInput { .. })));
+    assert!(matches!(
+        shared.edit_card_later(&cards[0], "not a stamp", edit_front("x")),
+        Err(CommandError::BadInput { .. })
+    ));
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    let huge = "x".repeat(kata_core::event::MAX_FIELD_BYTES + 1);
+    assert!(matches!(
+        shared.edit_card_later(&cards[0], &seen, edit_front(&huge)),
+        Err(CommandError::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn queueing_returns_before_the_write() {
+    let (shared, _, cards) = shared_with(1);
+    let (release, holder) = hold(&shared);
+    let seen = "00".repeat(6 * 29);
+    let started = Instant::now();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    shared.edit_card_later(&cards[0], &seen, edit_front("France")).unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(1), "queueing took {took:?}");
+    drop(release);
+    holder.join().unwrap();
+}
+
+#[test]
+fn an_answer_keeps_the_time_it_was_given() {
+    let (shared, clock, cards) = shared_with(1);
+    let (release, holder) = hold(&shared);
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    clock.advance(60_000);
+    drop(release);
+    holder.join().unwrap();
+    settled(&shared);
+    assert_eq!(reviews(&shared)[0].2, T0);
+}
+
+#[test]
+fn a_read_waits_for_writes_queued_before_it() {
+    let (shared, _, cards) = shared_with(1);
+    let (release, holder) = hold(&shared);
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    let reader = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || shared.after_writes(|lib| Ok(reviews_in(lib).len())).unwrap())
+    };
+    drop(release);
+    holder.join().unwrap();
+    assert_eq!(reader.join().unwrap(), 1);
+}
+
+#[test]
+fn a_read_brings_a_waiting_edit_forward() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
+    let started = Instant::now();
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "France");
+    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS / 2), "{:?}", started.elapsed());
+}
+
+#[test]
+fn typing_after_a_write_is_not_a_change_elsewhere() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, &seen, edit_front("Fran")).unwrap();
+    let first = shared.flush_edit(card).unwrap().unwrap();
+    assert!(matches!(first.outcome, EditOutcomeView::Saved { .. }));
+    // The page hadn't heard of that save when it sent this, so it sends the old stamp.
+    let later = shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
+    let second = shared.flush_edit(card).unwrap().unwrap();
+    assert_eq!(second.edit, later);
+    assert!(matches!(second.outcome, EditOutcomeView::Saved { .. }), "{:?}", second.outcome);
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "France");
+}
+
+#[test]
+fn a_change_made_elsewhere_is_still_found() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.after_writes(|lib| commands::edit_card(lib, card, &seen, edit_front("Elsewhere"))).unwrap();
+    shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    let settled = shared.flush_edit(card).unwrap().unwrap();
+    let EditOutcomeView::ChangedElsewhere { card: theirs } = settled.outcome else {
+        panic!("{:?}", settled.outcome)
+    };
+    assert_eq!(theirs.front, "Elsewhere");
+}
+
+#[test]
+fn a_fault_that_always_fails_does_not_block_the_queue() {
+    let (shared, _, cards) = shared_with(2);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    // A move into a deck deleted meanwhile: refused when written, every time.
+    let gone_deck = shared
+        .after_writes(|lib| {
+            let deck = commands::create_deck(lib, "Old", None)?;
+            lib.delete(EntityRef::Deck(deck.parse().unwrap()))?;
+            Ok(deck)
+        })
+        .unwrap();
+    let bad = CardEdit { deck: Some(gone_deck), ..edit_front("Which?") };
+    shared.edit_card_later(card, &seen, bad).unwrap();
+    assert_eq!(shared.flush_edit(card), Err(CommandError::Gone));
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    assert_eq!(reviews(&shared).len(), 1);
+}
+
+/// A library in a file, and a second connection to it.
+fn on_disk(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection) {
+    let clock = ManualClock::new(T0);
+    let path = dir.join("library.kata");
+    let mut lib = open_library(&path).unwrap();
+    let cards = add(&mut lib, 2);
+    drop(lib);
+    let lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    (opened(lib, &clock), cards, other)
+}
+
+#[test]
+fn a_failing_write_is_reported_and_kept_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    // Another program holds the library: every write waits, then fails.
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    let state = settled(&shared);
+    assert!(state.saving && state.failed.is_some(), "{state:?}");
+    other.execute_batch("COMMIT").unwrap();
+    // Kept: nothing is tried again until asked.
+    thread::sleep(Duration::from_millis(100));
+    assert!(settled(&shared).failed.is_some());
+    shared.retry_writes();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    assert_eq!(reviews(&shared).len(), 2);
+}
+
+#[test]
+fn drain_returns_when_the_disk_is_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    let started = Instant::now();
+    shared.drain();
+    // One try, at the database's own patience, and no more.
+    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    other.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn nothing_is_queued_once_the_app_is_quitting() {
+    let (shared, _, cards) = shared_with(1);
+    shared.drain();
+    assert!(matches!(
+        shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000),
+        Err(CommandError::Failed { .. })
+    ));
+    assert!(matches!(shared.retract_later("0"), Err(CommandError::Failed { .. })));
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    assert!(matches!(shared.edit_card_later(&cards[0], &seen, edit_front("x")), Err(CommandError::Failed { .. })));
+}
