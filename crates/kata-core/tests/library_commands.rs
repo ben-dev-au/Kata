@@ -353,3 +353,30 @@ fn naming_one_field_twice_in_one_edit_is_refused() {
     let err = lib.set_deck(deck, vec![DeckField::Name("a".into()), DeckField::Name("b".into())]).unwrap_err();
     assert!(matches!(err, CoreError::InvalidInput(_)), "{err:?}");
 }
+
+/// A file from a newer Kata with changes still in its write-ahead log (the
+/// newer app stopped without folding them in) is refused, and what the newer
+/// app wrote is all still there afterwards.
+#[test]
+fn refusing_a_newer_file_loses_nothing_in_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live.kata");
+    let left = dir.path().join("left.kata");
+    let newer = rusqlite::Connection::open(&live).unwrap();
+    newer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    newer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    newer.execute_batch("CREATE TABLE future (v TEXT); INSERT INTO future VALUES ('kept');").unwrap();
+    newer.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+    // Copied while the newer app holds it open: a file and a log not yet folded in.
+    for (from, to) in [("live.kata", "left.kata"), ("live.kata-wal", "left.kata-wal")] {
+        std::fs::copy(dir.path().join(from), dir.path().join(to)).unwrap();
+    }
+    assert!(std::fs::metadata(dir.path().join("left.kata-wal")).unwrap().len() > 0);
+    let refused = Library::open(&left, Box::new(ManualClock::new(0)));
+    assert!(matches!(refused, Err(CoreError::NewerSchema { .. })), "{:?}", refused.err());
+    let after = rusqlite::Connection::open(&left).unwrap();
+    let version: u32 = after.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(version, SCHEMA_VERSION + 1);
+    let kept: String = after.query_row("SELECT v FROM future", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "kept");
+}
