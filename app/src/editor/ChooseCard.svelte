@@ -14,7 +14,8 @@
 
   const { kind, deck, onkind, ondeck }: Props = $props();
   const { library } = useApp();
-  const decks = $derived([...library.decks].sort((a, b) => a.name.localeCompare(b.name)));
+  // In the core's order, as Home lists them.
+  const decks = $derived(library.decks);
 </script>
 
 <label class="pick"

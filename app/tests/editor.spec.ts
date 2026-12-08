@@ -179,6 +179,33 @@ test("a_cloze_on_another_type_offers_to_make_it_a_cloze_card", async ({ page }) 
   await expect(top(page).locator("[data-field=front] .cm-editor")).toHaveClass(/cm-focused/);
 });
 
+test("add_card_from_the_sidebar_on_home_goes_to_homes_first_deck", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "the sidebar is on wide screens");
+  await library(page);
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: Fake }).kataFake.createDeck("~Notes", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator("[data-page=home] [data-deck]")).toHaveCount(2);
+  const first = (await page.locator("[data-page=home] [data-deck] [data-name]").first().textContent()) ?? "";
+  await page.locator("[data-sidebar]").getByRole("button", { name: "Add card" }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("New card");
+  await expect(top(page).getByLabel("Deck").locator("option:checked")).toHaveText(first);
+});
+
+test("the_deck_menu_lists_decks_as_home_does", async ({ page }) => {
+  await library(page);
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: Fake }).kataFake.createDeck("~Notes", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator("[data-page=home] [data-deck]")).toHaveCount(2);
+  const home = await page.locator("[data-page=home] [data-deck] [data-name]").allTextContents();
+  await newCardHere(page);
+  const menu = await top(page).getByLabel("Deck").locator("option").allTextContents();
+  expect(menu).toEqual(home);
+});
+
 test("cmd_enter_adds_and_keeps_the_type", async ({ page }) => {
   await newCard(page);
   await top(page).getByLabel("Card type").selectOption("reversed");

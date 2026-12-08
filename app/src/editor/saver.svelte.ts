@@ -156,6 +156,10 @@ export class CardSaver {
       if (isGone(error)) {
         this.#goneDeck = deck;
         this.state = "deckGone";
+        // Typing meanwhile still names that deck: it waits for another.
+        if (this.#deck === deck) {
+          this.#clear();
+        }
         this.#ondeckgone();
       } else {
         this.state = "failed";

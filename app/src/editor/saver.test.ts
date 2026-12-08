@@ -137,6 +137,22 @@ test("typing_while_the_chosen_deck_is_gone_waits_for_another_deck", async () => 
   expect(gone.state).toBe("saved");
 });
 
+test("typing_while_a_move_into_a_gone_deck_is_sent_sends_nothing_more", async () => {
+  const { core, card } = await opened();
+  const rivers = await core.createDeck("Rivers", null);
+  core.deleteDeck(rivers);
+  const saver = new CardSaver(core, card);
+  const edit = vi.spyOn(core, "editCard");
+  saver.change(typed(card, { back: "Mine" }), rivers);
+  const sent = saver.flush();
+  // Typed while that save is on its way.
+  saver.change(typed(card, { back: "Mine, more" }), rivers);
+  await sent;
+  await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 3);
+  expect(saver.state).toBe("deckGone");
+  expect(edit).toHaveBeenCalledTimes(1);
+});
+
 test("a_failed_save_says_so_and_the_next_change_tries_again", async () => {
   const { core, card, saver } = await opened();
   core.failWrites(true);

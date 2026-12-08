@@ -31,10 +31,10 @@
 
   const openDeck = $derived(router.current.page === "deck" ? router.current.params["id"] : undefined);
 
-  /** New cards go in the deck on screen, else the first by name. */
+  /** New cards go in the deck on screen, else the first in the deck list (the core's order, as Home shows it). */
   function addCard(from: HTMLElement) {
     const here = router.current.page === "deck" || router.current.page === "editor" ? (router.current.params["id"] ?? router.current.params["deck"]) : undefined;
-    const into = here !== undefined && library.deck(here) ? here : [...library.decks].sort((a, b) => a.name.localeCompare(b.name))[0]?.id;
+    const into = here !== undefined && library.deck(here) ? here : library.decks[0]?.id;
     if (into !== undefined) {
       router.push("editor", { deck: into }, from);
     }

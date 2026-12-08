@@ -276,6 +276,9 @@ test("a_chosen_collection_deleted_elsewhere_says_so_when_read", async ({ page })
   await page.goto("/");
   const dialog = await openNew(page, "New deck");
   await dialog.getByRole("radio", { name: "Programming" }).check();
+  // A name refused first; the collection's message then takes its place.
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string): void } }).kataFake;
     const programming = (await fake.collections()).find((c) => c.name === "Programming");

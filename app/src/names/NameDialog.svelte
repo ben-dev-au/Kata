@@ -52,6 +52,7 @@
     if (collections && chosen !== null && !collections.some((c) => c.id === chosen)) {
       chosen = null;
       problem = goneSays;
+      nameProblem = false;
     }
   });
   let saving = $state(false);
