@@ -61,6 +61,7 @@ pub struct EditableCardView {
     pub back: String,
     pub extra: String,
     pub choices: Vec<String>,
+    pub nice: bool,
     pub seen: String,
 }
 
@@ -74,6 +75,7 @@ impl From<EditableCard> for EditableCardView {
             back: card.back,
             extra: card.extra,
             choices: card.choices,
+            nice: card.nice,
             seen: card.seen.token(),
         }
     }

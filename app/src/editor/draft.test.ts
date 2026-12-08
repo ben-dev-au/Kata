@@ -28,7 +28,7 @@ test("only_a_multiple_choice_card_keeps_its_options", () => {
 });
 
 test("a_card_read_back_is_a_draft_again", () => {
-  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], seen: "s" };
+  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, seen: "s" };
   expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny" });
 });
 

@@ -94,6 +94,17 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         core.suspendCard(cardId(arg));
         break;
       }
+      case "deckField": {
+        const change: { assessments?: string[]; nice?: boolean } = {};
+        if ("assessments" in arg) change.assessments = arg["assessments"] as string[];
+        if ("nice" in arg) change.nice = Boolean(arg["nice"]);
+        core.setDeckCourse(deckId(arg["deck"]), change);
+        break;
+      }
+      case "nice": {
+        core.markNice(cardId(arg["card"]), Boolean(arg["value"]));
+        break;
+      }
       case "delete": {
         core.deleteCard(cardId(arg));
         break;

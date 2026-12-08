@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use common::{HOUR_MS, T0, device_at};
-use kata_core::event::{CardField, EntityRef};
+use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::{EditOutcome, Library, Scope, StudyQuery};
@@ -115,6 +115,21 @@ impl Story {
                 assert!(matches!(saved, EditOutcome::Saved { .. }), "{at}: not saved");
             }
             "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
+            "deckField" => {
+                let deck = self.deck(arg["deck"].as_str().unwrap());
+                let mut fields = Vec::new();
+                if let Some(dates) = arg.get("assessments") {
+                    fields.push(DeckField::Assessments(serde_json::from_value(dates.clone()).unwrap()));
+                }
+                if let Some(nice) = arg.get("nice") {
+                    fields.push(DeckField::Nice(nice.as_bool().unwrap()));
+                }
+                self.lib.set_deck(deck, fields).unwrap();
+            }
+            "nice" => {
+                let value = arg["value"].as_bool().unwrap();
+                self.lib.edit_card(self.card(&arg["card"]), vec![CardField::Nice(value)]).unwrap();
+            }
             "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),
             "wait" => self.clock.advance(arg.as_i64().unwrap()),
             "decks" => {

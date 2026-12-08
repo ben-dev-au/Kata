@@ -176,6 +176,8 @@ interface FakeCard {
   folded: string;
   /** Set aside: never studied, and left out of every count but the deck's total. */
   suspended?: boolean;
+  /** Nice to learn by its own mark. */
+  nice?: boolean;
 }
 
 /** One answer the fake recorded, with what it replaced, so it can be undone. */
@@ -197,6 +199,9 @@ interface FakeDeck {
   collection: string | null;
   reviewedToday: number;
   codeLanguage: string;
+  /** Assessment dates, `YYYY-MM-DD`, sorted and each once. */
+  assessments: string[];
+  nice: boolean;
 }
 
 /** A stable made-up id for `n` in `space`, spelled as the core spells ids. */
@@ -365,9 +370,26 @@ function checkedName(text: string): string {
 }
 
 /** A card as the editor shows it. */
+/** A real date written exactly `YYYY-MM-DD`, from year 1. */
+function isDate(text: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+  return year >= 1 && day >= 1 && day <= days;
+}
+
+/** As the core keeps assessment dates: sorted, each once; a bad one is `badInput`. */
+function sortedDates(list: readonly string[]): string[] {
+  const bad = list.find((d) => !isDate(d));
+  if (bad !== undefined) throw badInput(`${JSON.stringify(bad)} is not a date written YYYY-MM-DD`);
+  return [...new Set(list)].sort();
+}
+
 function editable(card: FakeCard): EditableCard {
   const { id: cardId, deck, kind, front, back, extra, choices } = card;
-  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], seen: seenOf(card.changed) };
+  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], nice: card.nice ?? false, seen: seenOf(card.changed) };
 }
 
 /** `make`'s value, or its error, as a promise. */
@@ -454,6 +476,8 @@ export class FakeCore implements CoreApi {
         collection: i % 4 === 3 ? null : (this.#collections[i % this.#collections.length]?.id ?? null),
         reviewedToday: Math.floor(total / 9),
         codeLanguage: "",
+        assessments: [],
+        nice: false,
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < total; k += 1, n += 1) {
@@ -478,6 +502,8 @@ export class FakeCore implements CoreApi {
         collection: s.collection === null ? null : (this.#collections[s.collection]?.id ?? null),
         reviewedToday: s.reviewedToday,
         codeLanguage: "",
+        assessments: [],
+        nice: false,
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < s.cards; k += 1, n += 1) {
@@ -624,7 +650,7 @@ export class FakeCore implements CoreApi {
       const checked = checkedName(name);
       const into = collection === null ? null : this.#liveCollection(collection, true);
       this.#made += 1;
-      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "" };
+      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "", assessments: [], nice: false };
       this.#decks.push(deck);
       this.#cards.set(deck.id, []);
       this.#sortDecks();
@@ -1005,7 +1031,22 @@ export class FakeCore implements CoreApi {
     }
   }
 
-  /** For tests: make reading the deck and collection lists fail, or work again. */
+  /** For tests, until a screen sets them: a deck's assessment dates (kept sorted and once; a bad one is refused) or its nice-to-learn mark. */
+  setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): void {
+    const deck = this.#liveDeck(deckId, false);
+    const dates = change.assessments === undefined ? deck.assessments : sortedDates(change.assessments);
+    deck.assessments = dates;
+    if (change.nice !== undefined) deck.nice = change.nice;
+  }
+
+  /** For tests, until a screen sets it: mark a card nice to learn, or not. */
+  markNice(cardId: string, value: boolean): void {
+    const card = this.#cardsById.get(cardId);
+    if (!card) throw new Error(`no card ${cardId}`);
+    card.nice = value;
+  }
+
+    /** For tests: make reading the deck and collection lists fail, or work again. */
   failLists(fail: boolean): void {
     this.#listsFail = fail;
   }
@@ -1187,6 +1228,8 @@ export class FakeCore implements CoreApi {
       newTaken: day.taken.get(deck.id) ?? 0,
       newLeft: day.slots,
       codeLanguage: deck.codeLanguage,
+      assessments: [...deck.assessments],
+      nice: deck.nice,
     };
   }
 

@@ -17,6 +17,8 @@ before the clock, wherever the clock is.
 | `{"answer": {"card": 0, "key": "front", "grade": "good"}}` | Answer one prompt in Flip. |
 | `{"edit": {"card": 0, "kind": "cloze", "front": "..."}}` | Edit a card from a fresh read, as the editor saves: any of `kind`, `front` and `back`. The save must go through. |
 | `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
+| `{"deckField": {"deck": "A", "assessments": ["2027-03-01"], "nice": true}}` | Set deck A's assessment dates (`YYYY-MM-DD`, kept sorted and once) or its nice-to-learn mark, or both. |
+| `{"nice": {"card": 0, "value": true}}` | Mark a card nice to learn, or not. |
 | `{"undo": 0}` | Undo the story's first answer (answers count from 0, in the order given). |
 | `{"wait": 3600000}` | Move the clock on, in milliseconds. |
 | `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |

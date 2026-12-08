@@ -104,16 +104,18 @@ pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
         CardField::Kind(kind) => Value::Text(kind_text(*kind).into()),
         CardField::Front(text) | CardField::Back(text) | CardField::Extra(text) => Value::Text(text.clone()),
         CardField::Tags(items) | CardField::Choices(items) => json_list(items)?,
-        CardField::Suspended(on) => Value::Integer(i64::from(*on)),
+        CardField::Suspended(on) | CardField::Nice(on) => Value::Integer(i64::from(*on)),
     })
 }
 
-pub(crate) fn deck_field_value(field: &DeckField) -> Value {
-    match field {
+pub(crate) fn deck_field_value(field: &DeckField) -> Result<Value> {
+    Ok(match field {
         DeckField::Name(name) | DeckField::CodeLanguage(name) => Value::Text(name.clone()),
         DeckField::Collection(Some(c)) => Value::Blob(c.as_uuid().as_bytes().to_vec()),
         DeckField::Collection(None) => Value::Null,
-    }
+        DeckField::Assessments(dates) => json_list(dates)?,
+        DeckField::Nice(on) => Value::Integer(i64::from(*on)),
+    })
 }
 
 pub(crate) fn collection_field_value(field: &CollectionField) -> Value {

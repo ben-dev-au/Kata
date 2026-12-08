@@ -24,6 +24,10 @@ const FRONTS: [&str; 6] = ["a", "b", "", "{{c1::x}}", "{{c2::y}}", "{{c1::x}} {{
 const KINDS: [CardKind; 5] =
     [CardKind::Basic, CardKind::Reversed, CardKind::Cloze, CardKind::Typed, CardKind::MultipleChoice];
 const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
+/// Assessment date lists, given unsorted and with a repeat: each is kept
+/// sorted and once.
+const DATES: [&[&str]; 4] =
+    [&[], &["2027-01-10"], &["2027-02-01", "2027-01-10"], &["2027-01-10", "2027-01-10"]];
 
 #[derive(Clone, Debug)]
 enum Local {
@@ -80,6 +84,19 @@ enum Local {
     DeleteCollection {
         collection: usize,
     },
+    /// Sets a deck's assessment dates to one of `DATES`' lists.
+    Assess {
+        deck: usize,
+        dates: usize,
+    },
+    MarkDeckNice {
+        deck: usize,
+        on: bool,
+    },
+    MarkNice {
+        card: usize,
+        on: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +150,9 @@ fn local() -> impl Strategy<Value = Local> {
         1 => (i(), prop::option::of(i())).prop_map(|(deck, collection)| Local::MoveDeck { deck, collection }),
         1 => (i(), 0..3usize).prop_map(|(deck, name)| Local::RenameDeck { deck, name }),
         1 => i().prop_map(|collection| Local::DeleteCollection { collection }),
+        1 => (i(), 0..DATES.len()).prop_map(|(deck, dates)| Local::Assess { deck, dates }),
+        1 => (i(), any::<bool>()).prop_map(|(deck, on)| Local::MarkDeckNice { deck, on }),
+        1 => (i(), any::<bool>()).prop_map(|(card, on)| Local::MarkNice { card, on }),
     ]
 }
 
@@ -288,6 +308,20 @@ impl Device {
                     self.lib.delete(EntityRef::Collection(collections[i])).unwrap();
                 }
             }
+            Local::Assess { deck, dates } => {
+                let decks = self.decks();
+                if let Some(i) = pick(deck, decks.len()) {
+                    let list = DATES[dates].iter().map(|d| (*d).to_owned()).collect();
+                    self.lib.set_deck(decks[i], vec![DeckField::Assessments(list)]).unwrap();
+                }
+            }
+            Local::MarkDeckNice { deck, on } => {
+                let decks = self.decks();
+                if let Some(i) = pick(deck, decks.len()) {
+                    self.lib.set_deck(decks[i], vec![DeckField::Nice(on)]).unwrap();
+                }
+            }
+            Local::MarkNice { card, on } => self.edit(card, CardField::Nice(on)),
         }
     }
 

@@ -36,6 +36,10 @@ export interface DeckSummary {
   newLeft: number;
   /** The language new code blocks in the deck start in, as a short lower-case name; empty for none. */
   codeLanguage: string;
+  /** Assessment dates, `YYYY-MM-DD`, in order. */
+  assessments: string[];
+  /** Every card in the deck is nice to learn, not must-learn. */
+  nice: boolean;
 }
 
 /** Where a card stands. Due wins: a mastered card that is due is due. */
@@ -216,6 +220,8 @@ export interface EditableCard {
   back: string;
   extra: string;
   choices: string[];
+  /** Nice to learn by its own mark (not its deck's). */
+  nice: boolean;
   seen: string;
 }
 

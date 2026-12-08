@@ -240,14 +240,26 @@ impl Library {
         Ok(id)
     }
 
+    /// Assessment dates are kept sorted, each once.
+    ///
     /// # Errors
-    /// `NotFound` if the deck, or a collection it is moved to, isn't live.
+    /// `NotFound` if the deck, or a collection it is moved to, isn't live;
+    /// `InvalidInput` for an assessment date not written `YYYY-MM-DD`.
     pub fn set_deck(&mut self, id: DeckId, fields: Vec<DeckField>) -> Result<()> {
         self.require_live(Table::Decks, id.as_uuid(), "deck")?;
+        let fields = fields
+            .into_iter()
+            .map(|f| match f {
+                DeckField::Assessments(dates) => {
+                    Ok(DeckField::Assessments(crate::date::sorted_dates(&dates)?))
+                }
+                f => Ok(f),
+            })
+            .collect::<Result<Vec<_>>>()?;
         // Unchanged fields go first, so resending a deck's current (deleted)
         // collection is a no-op rather than an error.
         let fields =
-            self.changed(Table::Decks, id.as_uuid(), fields, |f| Ok((f.name(), deck_field_value(f))))?;
+            self.changed(Table::Decks, id.as_uuid(), fields, |f| Ok((f.name(), deck_field_value(f)?)))?;
         if fields.is_empty() {
             return Ok(());
         }

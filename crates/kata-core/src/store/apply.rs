@@ -16,7 +16,7 @@ use super::codec::{
 };
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
-use crate::event::{EntityRef, Event, Op, Review};
+use crate::event::{DeckField, EntityRef, Event, Op, Review};
 use crate::ids::{CardId, DeviceId, EventId, PromptKey};
 use crate::prompts::prompt_keys;
 use crate::scheduler::{PromptSchedule, ReviewEntry, Scheduler};
@@ -92,7 +92,10 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             let arrived = !has_row(conn, Table::Decks, id)?;
             touch(conn, Table::Decks, id, &hlc)?;
             for field in fields {
-                set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field), &hlc)?;
+                set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field)?, &hlc)?;
+            }
+            if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
+                copy_deck_mark(conn, id)?;
             }
             refresh_live(conn, Table::Decks, id)?;
             if arrived { deck_arrived(conn, id) } else { Ok(()) }
@@ -103,6 +106,7 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             for field in fields {
                 set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
+            mark_added(conn, id, event.hlc.wall_ms)?;
             refresh_live(conn, Table::Cards, id)?;
             refresh_card_prompts(conn, id)
         }
@@ -274,22 +278,68 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// Copies the card's deck, and whether it can be studied, onto its prompts.
-/// Runs after every change to the card, so the copies always match it. A
-/// card can sync before its deck; until the deck's row exists the card is in
-/// no deck the app lists, so it can't be studied either.
+/// Copies the card's deck, whether it can be studied, whether it is nice
+/// to learn (its own mark or its deck's) and when it was added onto its
+/// prompts. Runs after every change to the card, so the copies always match
+/// it. A card can sync before its deck; until the deck's row exists the card
+/// is in no deck the app lists, so it can't be studied either.
 fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
-    let (deck, studyable): (Option<Uuid>, bool) = conn
+    let (deck, studyable, nice, added): (Option<Uuid>, bool, bool, i64) = conn
         .prepare_cached(
-            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck)
+            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck),
+                    k.nice OR COALESCE((SELECT d.nice FROM decks d WHERE d.id = k.deck), 0), k.added
              FROM cards k WHERE k.id = ?1",
         )?
-        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     conn.prepare_cached(
-        "UPDATE prompts SET deck = ?2, studyable = ?3
-         WHERE card = ?1 AND (deck IS NOT ?2 OR studyable IS NOT ?3)",
+        "UPDATE prompts SET deck = ?2, studyable = ?3, nice = ?4, added = ?5
+         WHERE card = ?1 AND (deck IS NOT ?2 OR studyable IS NOT ?3 OR nice IS NOT ?4 OR added IS NOT ?5)",
     )?
-    .execute(params![card, deck, studyable])?;
+    .execute(params![card, deck, studyable, nice, added])?;
+    Ok(())
+}
+
+/// A deck's nice-to-learn mark changed: copy it onto every prompt in the
+/// deck, live or not, as `copy_card_to_prompts` would, so the order changes
+/// arrive in never matters.
+fn copy_deck_mark(conn: &Connection, deck: Uuid) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE prompts SET nice = c.nice
+         FROM (SELECT k.id AS card, k.nice OR d.nice AS nice FROM cards k JOIN decks d ON d.id = k.deck
+               WHERE k.deck = ?1) AS c
+         WHERE prompts.card = c.card AND prompts.nice IS NOT c.nice",
+    )?
+    .execute(params![deck])?;
+    Ok(())
+}
+
+/// A card was added when its first change was made: keep the smallest wall
+/// time any of its changes carries, whatever order they arrive in. 0 is
+/// none yet.
+fn mark_added(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
+    conn.prepare_cached("UPDATE cards SET added = ?2 WHERE id = ?1 AND (added = 0 OR added > ?2)")?
+        .execute(params![card, wall_ms])?;
+    Ok(())
+}
+
+/// For a file from before version 7: each card's added time from the
+/// changes stored, as applying them would set it, copied onto its prompts.
+pub(super) fn work_out_added(conn: &Connection) -> Result<()> {
+    let mut first: std::collections::HashMap<Uuid, i64> = std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT body FROM events")?;
+        for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let event: Event = serde_json::from_str(&body?)?;
+            if let Op::SetCard { id, .. } = event.op {
+                let at = first.entry(id.as_uuid()).or_insert(event.hlc.wall_ms);
+                *at = (*at).min(event.hlc.wall_ms);
+            }
+        }
+    }
+    for (card, wall_ms) in first {
+        mark_added(conn, card, wall_ms)?;
+    }
+    conn.execute_batch("UPDATE prompts SET added = (SELECT k.added FROM cards k WHERE k.id = prompts.card)")?;
     Ok(())
 }
 

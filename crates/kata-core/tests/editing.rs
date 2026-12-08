@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, UNDO_V6, device_at, exchange};
+use common::{HOUR_MS, T0, UNDO_V6, UNDO_V7, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
 use kata_core::model::{CardKind, NewCard};
@@ -170,7 +170,7 @@ fn a_version_5_file_gains_an_empty_language() {
     };
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V6} PRAGMA user_version = 5;"))
+        .execute_batch(&format!("{UNDO_V7} {UNDO_V6} PRAGMA user_version = 5;"))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
     let decks = lib.decks(T0).unwrap();
@@ -205,7 +205,7 @@ fn a_version_5_file_stops_offering_a_card_whose_deck_has_not_arrived() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V6} DELETE FROM decks; UPDATE prompts SET studyable = 1; PRAGMA user_version = 5;"
+            "{UNDO_V7} {UNDO_V6} DELETE FROM decks; UPDATE prompts SET studyable = 1; PRAGMA user_version = 5;"
         ))
         .unwrap();
     let lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();

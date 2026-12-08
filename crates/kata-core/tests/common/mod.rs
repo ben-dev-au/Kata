@@ -14,6 +14,14 @@ pub const HOUR_MS: i64 = 3_600_000;
 pub const UNDO_V5: &str = "DROP TABLE retracted;";
 /// Turns a version 6 file back into version 5. Run it before `UNDO_V5`.
 pub const UNDO_V6: &str = "ALTER TABLE decks DROP COLUMN code_language;";
+/// Turns a version 7 file back into version 6. Run it before `UNDO_V6`.
+pub const UNDO_V7: &str = "DROP INDEX prompts_for_today;
+    ALTER TABLE prompts DROP COLUMN nice;
+    ALTER TABLE prompts DROP COLUMN added;
+    ALTER TABLE cards DROP COLUMN nice;
+    ALTER TABLE cards DROP COLUMN added;
+    ALTER TABLE decks DROP COLUMN assessments;
+    ALTER TABLE decks DROP COLUMN nice;";
 
 /// SQL that takes away what schema version 4 added, so a test can make the
 /// file an older build left. Run it before setting the older version.

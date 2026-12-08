@@ -43,6 +43,8 @@ pub struct EditableCard {
     pub back: String,
     pub extra: String,
     pub choices: Vec<String>,
+    /// Nice to learn by its own mark (not its deck's).
+    pub nice: bool,
     /// Each edited field's clock at this read: save from here.
     pub seen: EditStamp,
 }
@@ -155,7 +157,7 @@ impl Library {
         let row = self
             .conn
             .prepare_cached(
-                "SELECT deck, kind, front, back, extra, choices
+                "SELECT deck, kind, front, back, extra, choices, nice
                  FROM cards c WHERE id = ?1 AND live = 1 AND deck IS NOT NULL AND kind IS NOT NULL",
             )?
             .query_row(params![id.as_uuid()], |r| {
@@ -166,10 +168,11 @@ impl Library {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
+                    r.get::<_, bool>(6)?,
                 ))
             })
             .optional()?;
-        let Some((deck, kind, front, back, extra, choices)) = row else {
+        let Some((deck, kind, front, back, extra, choices, nice)) = row else {
             return Ok(None);
         };
         let seen = self.edit_stamp(id)?;
@@ -181,6 +184,7 @@ impl Library {
             back,
             extra,
             choices: list_from_json(&choices)?,
+            nice,
             seen,
         }))
     }

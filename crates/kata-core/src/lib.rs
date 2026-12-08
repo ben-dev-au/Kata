@@ -4,6 +4,7 @@
 
 pub mod answer;
 pub mod clock;
+pub mod date;
 mod error;
 pub mod event;
 pub mod ids;
