@@ -300,3 +300,39 @@ fn answering_a_card_suspended_meanwhile_keeps_the_answer_and_the_suspension() {
     assert!(lib.card(id).unwrap().unwrap().suspended);
     assert_eq!(lib.next_prompt(Scope::All).unwrap(), None);
 }
+
+/// Each device takes in everything the other has written.
+fn exchange(a: &mut Library, b: &mut Library) {
+    let none = kata_core::version_vector::VersionVector::default();
+    let from_a = a.events_since(&none).unwrap();
+    let from_b = b.events_since(&none).unwrap();
+    b.apply_remote(&from_a).unwrap();
+    a.apply_remote(&from_b).unwrap();
+}
+
+/// Decision 79 across two real devices: the session device answers a card
+/// the other device suspended, before or after the suspension arrives. Both
+/// end with the answer and the suspension.
+#[test]
+fn a_card_suspended_on_another_device_keeps_the_answer_and_the_suspension_on_both() {
+    for suspension_arrives_first in [true, false] {
+        let (mut session, _) = library();
+        let (mut other, _) = library();
+        let deck = session.create_deck("D", None).unwrap();
+        let id = session.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+        exchange(&mut session, &mut other);
+        let asked = front(id);
+        other.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
+        if suspension_arrives_first {
+            exchange(&mut session, &mut other);
+        }
+        session.review(asked, Grade::Good, StudyMode::Flip, 3_000).unwrap();
+        exchange(&mut session, &mut other);
+        for (name, lib) in [("session", &session), ("other", &other)] {
+            let at = format!("{name}, suspension first: {suspension_arrives_first}");
+            assert_eq!(summary(lib, "D").reviewed_today, 1, "{at}");
+            assert!(lib.card(id).unwrap().unwrap().suspended, "{at}");
+            assert_eq!(lib.next_prompt(Scope::All).unwrap(), None, "{at}");
+        }
+    }
+}
