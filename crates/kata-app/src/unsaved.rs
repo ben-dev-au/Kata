@@ -75,6 +75,16 @@ struct UnsavedFile {
     /// Set while the head is being written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     writing: Option<Mark>,
+    /// Files of kept writes set aside while keeping these, by name in the
+    /// folder: told at the next open, once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    set_aside: Vec<String>,
+}
+
+impl UnsavedFile {
+    fn begun() -> Self {
+        Self { version: UNSAVED_VERSION, items: VecDeque::new(), writing: None, set_aside: vec![] }
+    }
 }
 
 /// What the next open tells the person about writes kept from quitting.
@@ -290,10 +300,11 @@ pub fn keep(folder: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
     let folder = folder.path();
     let mut file = match read(folder) {
         Read::Kept(file) => file,
-        Read::Missing => UnsavedFile { version: UNSAVED_VERSION, items: VecDeque::new(), writing: None },
+        Read::Missing => UnsavedFile::begun(),
         Read::Unreadable(why) => {
-            set_aside(folder, UNSAVED_FILE, &why)?;
-            UnsavedFile { version: UNSAVED_VERSION, items: VecDeque::new(), writing: None }
+            let aside = set_aside(folder, UNSAVED_FILE, &why)?;
+            let name = aside.file_name().map(|n| n.to_string_lossy().into_owned());
+            UnsavedFile { set_aside: name.into_iter().collect(), ..UnsavedFile::begun() }
         }
     };
     fs::create_dir_all(folder)?;
@@ -340,6 +351,10 @@ pub fn replay_with(
             };
         }
     };
+    // Told once: the file says so no more from its next update.
+    for name in std::mem::take(&mut file.set_aside) {
+        notices.push(Notice::SetAside { file: folder.join(name).display().to_string() });
+    }
     if let Err(e) = settle_mark(lib, &mut file) {
         return Replayed::Stopped(message(&e));
     }

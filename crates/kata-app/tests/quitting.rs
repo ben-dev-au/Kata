@@ -616,3 +616,25 @@ fn what_this_kata_doesnt_know_in_the_file_of_edits_not_applied_is_kept() {
     assert_eq!(kept["edits"][0], serde_json::json!({"card": "x", "somethingNew": 1}));
     assert_eq!(kept["edits"].as_array().unwrap().len(), 2, "{kept}");
 }
+
+#[test]
+fn a_file_set_aside_while_quitting_is_told_once_at_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    // Quitting anyway meets a kept file it can't read.
+    fs::write(file(dir.path()), b"not json").unwrap();
+    three_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    // The next open can't write yet, but tells of it.
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let mut notices = Vec::new();
+    assert!(matches!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Stopped(_)));
+    other.execute_batch("COMMIT").unwrap();
+    let [Notice::SetAside { file: aside }] = notices.as_slice() else { panic!("{notices:?}") };
+    assert_eq!(fs::read(dir.path().join(aside)).unwrap(), b"not json");
+    // Told once: trying again writes what was kept, and says nothing more.
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(notices, []);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}
