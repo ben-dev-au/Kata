@@ -119,8 +119,11 @@ export class FakeWrites {
   }
 
   async settleEdit(card: string): Promise<SettledEdit | null> {
-    await this.#until(() => this.#failed !== null || !this.#items.some((i) => i.kind === "edit" && i.card === card));
-    if (this.#failed !== null) {
+    const queued = () => this.#items.some((i) => i.kind === "edit" && i.card === card);
+    await this.#until(() => this.#failed !== null || !queued());
+    // The card's own state first: a write failing after its edits were
+    // written is no fault of theirs.
+    if (this.#failed !== null && queued()) {
       throw new CoreError({ kind: "failed", message: this.#failed });
     }
     const settled = this.#cards.get(card)?.settled ?? null;

@@ -454,7 +454,7 @@ export interface CoreApi {
    * still waiting. Checked now: `badId`, `badInput`, `tooLarge`.
    */
   editCardLater(id: string, seen: string, edit: CardEdit): Promise<number>;
-  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry. */
+  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry with one of the card's edits still queued. */
   settleEdit(id: string): Promise<SettledEdit | null>;
   /** Write the card's waiting edit now, then as `settleEdit`. */
   flushEdit(id: string): Promise<SettledEdit | null>;

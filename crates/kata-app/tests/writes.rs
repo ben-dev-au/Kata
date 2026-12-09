@@ -517,6 +517,34 @@ fn a_direct_write_waits_for_a_failed_answer_before_it() {
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
 }
 
+/// An edit written before a later write fails settles as written: what the
+/// queue met after it is no fault of this card's.
+#[test]
+fn an_edit_written_before_a_later_failure_is_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card), Ok(Some(_))), "the edit is written");
+    // An answer queued after it fails before the edit's page asks again.
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    assert!(settled(&shared).failed.is_some());
+    let settled_edit = shared.settle_edit(card);
+    other.execute_batch("COMMIT").unwrap();
+    let Ok(Some(SettledEdit { edit, outcome: EditOutcomeView::Saved { .. } })) = settled_edit else {
+        panic!("settled as written: {settled_edit:?}")
+    };
+    assert_eq!(edit, mine);
+    // The card's own edit held behind the failure still reports it.
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.edit_card_later(card, &seen, edit_front("Again")).unwrap();
+    assert!(matches!(shared.settle_edit(card), Err(CommandError::Failed { .. })));
+    other.execute_batch("COMMIT").unwrap();
+}
+
 #[test]
 fn a_discarded_edit_is_never_written() {
     let dir = tempfile::tempdir().unwrap();

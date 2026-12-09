@@ -437,20 +437,23 @@ impl Shared {
     ///
     /// # Errors
     /// `BadId`; the edit's own error (`Gone` for a deck deleted since it
-    /// was shown); `Failed` while the queue's head has failed.
+    /// was shown); `Failed` while the queue's head has failed with one of
+    /// the card's edits still queued.
     pub fn settle_edit(&self, id: &str) -> Result<Option<SettledEdit>, CommandError> {
         let card = commands::card_id(id)?;
         let writes = self.writes();
         let mut queue = writes.lock();
         loop {
-            if let Some(failed) = &queue.failed {
-                return Err(CommandError::Failed { message: failed.clone() });
-            }
+            // The card's own state first: a write failing after its edits
+            // were written is no fault of theirs.
             if !queue.items.iter().any(|q| q.item.edits(card)) {
                 return match queue.cards.get(&card).and_then(|r| r.settled.clone()) {
                     None => Ok(None),
                     Some((edit, outcome)) => outcome.map(|outcome| Some(SettledEdit { edit, outcome })),
                 };
+            }
+            if let Some(failed) = &queue.failed {
+                return Err(CommandError::Failed { message: failed.clone() });
             }
             queue = writes.wait(queue);
         }

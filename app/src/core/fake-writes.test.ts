@@ -123,6 +123,23 @@ test("discarding a failed edit lets the answer behind it write", async () => {
   expect(core.stored(a)?.front).toBe("Country 0");
 });
 
+test("an edit written before a later failure settles as written", async () => {
+  const { core, cards } = await withCards(2);
+  const [a = "", b = ""] = cards;
+  const mine = await core.editCardLater(a, await seenOf(core, a), { front: "Mine" });
+  const written = core.flushEdit(a);
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await written)?.outcome.kind).toBe("saved");
+  // An answer queued after it fails before the edit's page asks again.
+  core.failWrites(true);
+  await core.review({ card: b, key: "front" }, "good", "flip", 4_000);
+  expect((await core.settleWrites()).failed).not.toBeNull();
+  expect(await core.settleEdit(a)).toMatchObject({ edit: mine, outcome: { kind: "saved" } });
+  // The card's own edit held behind the failure still reports it.
+  await core.editCardLater(a, await seenOf(core, a), { front: "Again" });
+  await expect(core.settleEdit(a)).rejects.toMatchObject({ detail: { kind: "failed" } });
+});
+
 test("discarding keeps another window's edits of the card", async () => {
   const { core, cards } = await withCards(1);
   const card = cards[0] ?? "";
