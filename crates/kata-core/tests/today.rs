@@ -491,6 +491,29 @@ fn catching_up_shares_each_day_as_the_offer_does() {
     d.minutes(10);
     // 1,200 s of older due work, 300 s a day: 4 days.
     assert_eq!(d.today().catching_up_days, Some(4));
+
+    // Current's share at 100% with 31 current cards due and 300 s a day:
+    // 30 today, the last tomorrow.
+    let mut d = Day::new();
+    let current = d.deck("Current");
+    d.due_cards(current, 31, 10);
+    d.minutes(5);
+    d.lib.set_setting(Setting::CurrentShare, "100").unwrap();
+    assert_eq!(d.today().offered.len(), 30);
+    assert_eq!(d.today().catching_up_days, Some(2));
+
+    // Current's share at 100% with one current new card: 57 of 101 older
+    // due today beside it (25 s and 570 s), the other 44 tomorrow.
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    let due = d.due_cards(older, 101, 30);
+    let fresh = d.new_cards(current, 1, 5);
+    d.minutes(10);
+    d.lib.set_setting(Setting::CurrentShare, "100").unwrap();
+    let expected: Vec<PromptRef> = fresh.iter().chain(&due[..57]).copied().collect();
+    assert_eq!(d.today().offered, expected);
+    assert_eq!(d.today().catching_up_days, Some(2));
 }
 
 #[test]
