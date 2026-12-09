@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, EditOutcomeView, PromptInput};
 use kata_app::state::{Shared, open_library};
-use kata_app::writes::{EDIT_DELAY_MS, Settled, SettledEdit, WriteState};
+use kata_app::writes::{EDIT_DELAY_MS, Settled, SettledEdit, Unsaved, WriteState};
 use kata_core::clock::ManualClock;
 use kata_core::event::{EntityRef, Op};
 use kata_core::ids::{CardId, EventId};
@@ -713,4 +713,34 @@ fn discarding_drops_only_that_editors_edits() {
     assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
     assert_eq!(sides(&shared, card), ("Country 0".into(), "Kept".into()));
     assert_eq!(shared.settle_edit(card, B), Ok(None));
+}
+
+/// Three answers queued while another program holds the library, left to
+/// the drain on quitting: how long it took, and what it left.
+fn drain_three_held_answers(dir: &Path) -> (Arc<Shared>, Duration, Unsaved) {
+    let (shared, cards, other) = on_disk(dir);
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    for grade in [Grade::Again, Grade::Good, Grade::Easy] {
+        shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
+    }
+    let started = Instant::now();
+    let unsaved = shared.drain();
+    let took = started.elapsed();
+    other.execute_batch("COMMIT").unwrap();
+    eprintln!("the drain over 3 answers it couldn't write took {took:?}");
+    (shared, took, unsaved)
+}
+
+#[test]
+fn the_drain_stops_at_the_first_failure_and_keeps_the_rest_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, took, unsaved) = drain_three_held_answers(dir.path());
+    // One try, at the database's own patience (5 s), not one per answer.
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert_eq!(unsaved, Unsaved { answers: 3, edits: 0, undos: 0 });
+    // All three kept: once the library is free they are written, in order.
+    assert_eq!(shared.drain(), Unsaved::default());
+    let grades: Vec<_> = shared.with(|lib| Ok(reviews_in(lib))).unwrap().into_iter().map(|r| r.1).collect();
+    assert_eq!(grades, ["Again", "Good", "Easy"]);
 }

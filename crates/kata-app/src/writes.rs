@@ -296,6 +296,36 @@ impl Writes {
     }
 }
 
+/// What is still queued, by kind: what quitting now would leave unsaved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unsaved {
+    pub answers: u32,
+    pub edits: u32,
+    pub undos: u32,
+}
+
+impl Unsaved {
+    /// Nothing is left.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn of<'a>(items: impl Iterator<Item = &'a Item>) -> Self {
+        let mut unsaved = Self::default();
+        for item in items {
+            let count = match item {
+                Item::Review { .. } => &mut unsaved.answers,
+                Item::Edit { .. } => &mut unsaved.edits,
+                Item::Retract { .. } => &mut unsaved.undos,
+            };
+            *count = count.saturating_add(1);
+        }
+        unsaved
+    }
+}
+
 /// One item, ready to write: a retraction knows its review by now.
 enum Job {
     Review { prompt: PromptRef, grade: Grade, mode: StudyMode, duration_ms: u32, at_ms: i64 },
@@ -659,31 +689,31 @@ impl Shared {
         Err(CommandError::Failed { message })
     }
 
-    /// Try everything queued once, waiting edits included, and return:
-    /// what fails is logged and left. For quitting; the writer stops.
-    pub fn drain(&self) {
+    /// Write everything queued, in order, waiting edits included, until a
+    /// write fails as a busy or full disk does: it and everything after it
+    /// are kept, in order, and counted. For quitting; the writer stops, and
+    /// nothing more is queued. Draining again tries the failed write again.
+    pub fn drain(&self) -> Unsaved {
         let writes = self.writes();
         let mut queue = writes.lock();
         queue.closed = true;
+        queue.failed = None;
         writes.changed.notify_all();
         while queue.in_flight {
             queue = writes.wait(queue);
         }
-        while let Some(head) = queue.items.pop_front() {
-            let job = Job::of(&queue, &head.item);
+        while let Some(head) = queue.items.front() {
+            let (item, job) = (head.item.clone(), Job::of(&queue, &head.item));
             drop(queue);
             let result = self.with(|lib| job.write(lib));
             queue = writes.lock();
-            if let Err(e) = &result
-                && !lasting(e)
-            {
-                eprintln!("kata: a write was lost on quitting: {}", message(e));
-                continue;
+            if !settle(&mut queue, &item, result) {
+                break;
             }
-            settle(&mut queue, &head.item, result);
+            queue.items.pop_front();
         }
-        queue.failed = None;
         writes.changed.notify_all();
+        Unsaved::of(queue.items.iter().map(|q| &q.item))
     }
 
     /// Start the writer if it isn't running, and wake it.
