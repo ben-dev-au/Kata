@@ -202,11 +202,13 @@ fn drain_writes_a_waiting_edit_at_once() {
     let (shared, _, cards) = shared_with(1);
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let started = Instant::now();
     shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
     shared.review_later(&front(card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
-    let started = Instant::now();
     shared.drain();
-    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS / 2), "{:?}", started.elapsed());
+    // Left to wait, the edit could not be written before its half second
+    // from queueing: that is the only bound, so a slow machine can't fail it.
+    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS), "{:?}", started.elapsed());
     let now = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "France");
     assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())).unwrap(), 1);
@@ -257,13 +259,23 @@ fn queueing_returns_before_the_write() {
     let (shared, _, cards) = shared_with(1);
     let (release, holder) = hold(&shared);
     let seen = "00".repeat(7 * 29);
-    let started = Instant::now();
-    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
-    shared.edit_card_later(&cards[0], &seen, edit_front("France")).unwrap();
-    let took = started.elapsed();
-    assert!(took < Duration::from_millis(1), "queueing took {took:?}");
+    let (queued, done) = mpsc::channel();
+    let queueing = {
+        let shared = Arc::clone(&shared);
+        let card = cards[0].clone();
+        thread::spawn(move || {
+            shared.review_later(&front(&card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+            shared.edit_card_later(&card, &seen, edit_front("France")).unwrap();
+            queued.send(()).unwrap();
+        })
+    };
+    // Both return while the library is still held: neither waits on it.
+    // The wait is long only so a slow machine can't fail it.
+    let returned = done.recv_timeout(Duration::from_secs(10));
     drop(release);
     holder.join().unwrap();
+    queueing.join().unwrap();
+    assert_eq!(returned, Ok(()), "queueing waited for the library");
 }
 
 #[test]
@@ -297,11 +309,12 @@ fn a_read_brings_a_waiting_edit_forward() {
     let (shared, _, cards) = shared_with(1);
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
-    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
     let started = Instant::now();
+    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "France");
-    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS / 2), "{:?}", started.elapsed());
+    // As in the drain: the half second from queueing is the only bound.
+    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS), "{:?}", started.elapsed());
 }
 
 #[test]
@@ -387,17 +400,38 @@ fn a_failing_write_is_reported_and_kept_for_retry() {
     assert_eq!(reviews(&shared).len(), 2);
 }
 
-#[test]
-fn drain_returns_when_the_disk_is_full() {
+/// How long the drain takes over one answer the library never lets it
+/// write, the writer having tried it first or not.
+fn drain_while_held(writer_tries_first: bool) -> Duration {
     let dir = tempfile::tempdir().unwrap();
     let (shared, cards, other) = on_disk(dir.path());
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    if !writer_tries_first {
+        shared.hold_writer();
+    }
     shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    // Either the writer's try has failed, or it took nothing.
+    let state = if writer_tries_first { settled(&shared) } else { settle_briefly(&shared) };
+    assert_eq!(state.failed.is_some(), writer_tries_first, "{state:?}");
     let started = Instant::now();
     shared.drain();
-    // One try, at the database's own patience, and no more.
-    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    let took = started.elapsed();
     other.execute_batch("COMMIT").unwrap();
+    took
+}
+
+#[test]
+fn drain_tries_an_answer_never_started_once() {
+    // One try, at the database's own patience (5 s), and no more.
+    let took = drain_while_held(false);
+    assert!(took >= Duration::from_secs(4) && took < Duration::from_secs(8), "{took:?}");
+}
+
+#[test]
+fn drain_tries_an_answer_that_failed_once_more() {
+    // The writer's failed try doesn't count: the drain gives it one more.
+    let took = drain_while_held(true);
+    assert!(took >= Duration::from_secs(4) && took < Duration::from_secs(8), "{took:?}");
 }
 
 #[test]
