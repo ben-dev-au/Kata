@@ -588,7 +588,8 @@ async function session(core: CoreApi, query: StudyQuery, limit: number): Promise
   let next = first.next;
   const later: { at: number; total: number | null }[] = [];
   for (let pages = 0; next !== null && pages < 1_000; pages += 1) {
-    const page = await core.study(query, next, limit);
+    // Nothing is answered, so the session holds every prompt read.
+    const page = await core.study({ ...query, holding: prompts.map((p) => p.view.prompt) }, next, limit);
     later.push({ at: prompts.length, total: page.total });
     expect(page.prompts.length).toBeLessThanOrEqual(limit);
     prompts.push(...page.prompts);

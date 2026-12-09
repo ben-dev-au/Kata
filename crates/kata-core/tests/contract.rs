@@ -215,11 +215,14 @@ impl Story {
         let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");
         let mut seen = u32::try_from(page.prompts.len()).unwrap();
+        // Nothing is answered, so the session holds every prompt read.
+        let mut held: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
         let mut asked: Vec<CardId> = page.prompts.iter().map(|p| p.view.prompt.card).collect();
         let counted = matches!(mode, StudyMode::Flip | StudyMode::Cram) || cards.is_some();
         for _ in 0..1_000 {
             let Some(next) = page.next.clone() else { break };
-            page = self.lib.study(&query, Some(&next), PAGE).unwrap();
+            page = self.lib.study_holding(&query, Some(&next), PAGE, &held).unwrap();
+            held.extend(page.prompts.iter().map(|p| p.view.prompt));
             let left = counted.then_some(asks - seen);
             assert_eq!(page.total, left, "{at}: a later page's count, {seen} in");
             seen += u32::try_from(page.prompts.len()).unwrap();

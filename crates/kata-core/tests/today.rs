@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::collections::HashSet;
+
 use common::{HOUR_MS, T0, card, device_at, send};
 use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::date::LocalDate;
@@ -440,17 +442,19 @@ fn a_session_asks_todays_offer_page_by_page() {
         |scope| StudyQuery { scope, mode: StudyMode::Flip, day: day_of(NOW), cards: None, ask: Ask::Today };
     // Read a page ahead while the one before is still being answered.
     let mut asked = Vec::new();
+    let mut held: Vec<PromptRef> = Vec::new();
     let mut page = d.lib.study(&query(Scope::All), None, 20).unwrap();
     assert_eq!(page.total, Some(60));
     loop {
         let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
         let next = page.next.clone();
-        for &p in &prompts[..prompts.len() / 2] {
+        held.extend(&prompts);
+        for p in held.drain(..prompts.len() / 2).collect::<Vec<_>>() {
             d.answer(p, 10_000);
         }
         asked.extend(prompts);
         let Some(after) = next else { break };
-        page = d.lib.study(&query(Scope::All), Some(&after), 20).unwrap();
+        page = d.lib.study_holding(&query(Scope::All), Some(&after), 20, &held).unwrap();
     }
     assert_eq!(asked, offer, "each once, in the day's order");
 
@@ -657,7 +661,8 @@ fn studying_early_asks_the_early_list_page_by_page() {
     d.answer(asked[0], 10_000);
     let mut next = first.next;
     while let Some(after) = next {
-        let page = d.lib.study(&query, Some(&after), 4).unwrap();
+        let held = &asked[1..];
+        let page = d.lib.study_holding(&query, Some(&after), 4, held).unwrap();
         asked.extend(page.prompts.iter().map(|p| p.view.prompt));
         next = page.next;
     }
@@ -677,9 +682,12 @@ fn second_page(
     day: DayInfo,
     between: impl FnOnce(&mut Day),
 ) -> kata_core::Result<Vec<PromptRef>> {
-    let next = d.lib.study(&flip_query(day_of(NOW)), None, 20).unwrap().next.expect("more to ask");
+    let first = d.lib.study(&flip_query(day_of(NOW)), None, 20).unwrap();
+    let held: Vec<PromptRef> = first.prompts.iter().map(|p| p.view.prompt).collect();
+    let next = first.next.expect("more to ask");
     between(d);
-    Ok(d.lib.study(&flip_query(day), Some(&next), 20)?.prompts.iter().map(|p| p.view.prompt).collect())
+    let page = d.lib.study_holding(&flip_query(day), Some(&next), 20, &held)?;
+    Ok(page.prompts.iter().map(|p| p.view.prompt).collect())
 }
 
 /// A session keeps its own kind of page when a holiday begins at midnight.
@@ -836,16 +844,18 @@ fn a_session_keeps_the_next_near_decks_cards() {
     let offer = d.today().offered;
     let query = flip_query(day_of(NOW));
     let mut asked = Vec::new();
+    let mut held: Vec<PromptRef> = Vec::new();
     let mut page = d.lib.study(&query, None, 20).unwrap();
     loop {
         let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
-        // The next page is read once 15 of this one are answered.
-        for &p in prompts.iter().take(15) {
-            d.answer(p, 25_000);
+        held.extend(&prompts);
+        // The next page is read once 5 are left to answer.
+        while held.len() > 5 {
+            d.answer(held.remove(0), 25_000);
         }
         asked.extend(prompts);
         let Some(after) = page.next.clone() else { break };
-        page = d.lib.study(&query, Some(&after), 20).unwrap();
+        page = d.lib.study_holding(&query, Some(&after), 20, &held).unwrap();
     }
     assert_eq!(asked.len(), offer.len(), "as many asked as offered");
     assert_eq!(asked, offer, "each of today's offer once, in order");
@@ -875,4 +885,116 @@ fn the_estimate_ends_a_near_share_once_its_deck_is_learned() {
     d.clock.set(NOW + DAY_MS);
     let tomorrow = d.today().catching_up_days.expect("work still waits");
     assert_eq!(promised, tomorrow + 1, "today's estimate counted tomorrow as tomorrow counts itself");
+}
+
+/// A Flip session on today's offer as the review screen runs one: pages of
+/// 20, the next read once 5 are left to answer, the rest answered at the
+/// end. `between` runs once, after the first page's first answers. Gives
+/// what was answered, in order.
+fn run_session(d: &mut Day, mut between: impl FnMut(&mut Day)) -> Vec<PromptRef> {
+    let query = flip_query(day_of(NOW));
+    let mut held: Vec<PromptRef> = Vec::new();
+    let mut answered = Vec::new();
+    let mut next: Option<String> = None;
+    let mut first = true;
+    loop {
+        let page = d.lib.study_holding(&query, next.as_deref(), 20, &held).unwrap();
+        held.extend(page.prompts.iter().map(|p| p.view.prompt));
+        next = page.next;
+        let keep = if next.is_some() { 5 } else { 0 };
+        while held.len() > keep {
+            let p = held.remove(0);
+            d.answer(p, 25_000);
+            answered.push(p);
+            if first {
+                between(d);
+                first = false;
+            }
+        }
+        if next.is_none() {
+            return answered;
+        }
+    }
+}
+
+/// How many prompts were answered twice, and how many of today's offer
+/// were left unasked: both 0 for a whole session.
+fn twice_and_left(d: &Day, answered: &[PromptRef]) -> (usize, usize) {
+    let mut seen = HashSet::new();
+    let twice = answered.iter().filter(|p| !seen.insert(**p)).count();
+    (twice, d.today().offered.len())
+}
+
+/// Two near decks, A nearer than B; A's must-learn cards are `a_new`.
+fn two_near_decks(a_new: usize, b_new: usize) -> (Day, DeckId, DeckId) {
+    let mut d = Day::new();
+    let a = d.deck("A");
+    let b = d.deck("B");
+    d.new_cards(a, a_new, 60);
+    d.new_cards(b, b_new, 60);
+    d.clock.set(NOW);
+    d.lib.set_setting(Setting::NearDays, "30").unwrap();
+    d.lib.set_deck(a, vec![DeckField::Assessments(vec![date_in(5)])]).unwrap();
+    d.lib.set_deck(b, vec![DeckField::Assessments(vec![date_in(10)])]).unwrap();
+    d.minutes(60);
+    (d, a, b)
+}
+
+/// Whatever changes the near decks mid-session, a session asks each of
+/// today's prompts once.
+#[test]
+fn a_session_holds_still_when_near_decks_change() {
+    let mut found = Vec::new();
+    // The nearest deck's last must-learn card is answered.
+    let (mut d, _, _) = two_near_decks(3, 30);
+    let answered = run_session(&mut d, |_| {});
+    found.push(twice_and_left(&d, &answered));
+
+    // The nearest deck's assessment is removed.
+    let (mut d, a, _) = two_near_decks(3, 30);
+    let answered = run_session(&mut d, |d| d.lib.set_deck(a, vec![DeckField::Assessments(vec![])]).unwrap());
+    found.push(twice_and_left(&d, &answered));
+
+    // A deck with nothing to learn is given a nearer assessment.
+    let (mut d, _, _) = two_near_decks(0, 30);
+    let x = d.deck("X");
+    let answered = run_session(&mut d, |d| {
+        d.lib.set_deck(x, vec![DeckField::Assessments(vec![date_in(3)])]).unwrap();
+    });
+    found.push(twice_and_left(&d, &answered));
+
+    // A learned deck (only due cards) loses its assessment.
+    let (mut d, a, _) = two_near_decks(0, 30);
+    d.due_cards(a, 2, 30);
+    d.clock.set(NOW);
+    let answered = run_session(&mut d, |d| d.lib.set_deck(a, vec![DeckField::Assessments(vec![])]).unwrap());
+    found.push(twice_and_left(&d, &answered));
+
+    // The near days are raised, so another deck turns near.
+    let (mut d, _, _) = two_near_decks(10, 0);
+    let c = d.deck("C");
+    d.new_cards(c, 20, 2);
+    d.clock.set(NOW);
+    d.lib.set_deck(c, vec![DeckField::Assessments(vec![date_in(20)])]).unwrap();
+    d.lib.set_setting(Setting::NearDays, "10").unwrap();
+    let answered = run_session(&mut d, |d| d.lib.set_setting(Setting::NearDays, "30").unwrap());
+    found.push(twice_and_left(&d, &answered));
+
+    // The nearest deck is learned while its nice cards wait.
+    let (mut d, a, _) = two_near_decks(1, 14);
+    let nice = d.new_cards(a, 10, 60);
+    d.mark_nice(&nice);
+    d.clock.set(NOW);
+    let answered = run_session(&mut d, |_| {});
+    found.push(twice_and_left(&d, &answered));
+
+    // A learned deck's nice card is unmarked, so it is near again.
+    let (mut d, a, _) = two_near_decks(2, 30);
+    let nice = d.new_cards(a, 1, 60);
+    d.mark_nice(&nice);
+    d.clock.set(NOW);
+    let answered =
+        run_session(&mut d, |d| d.lib.edit_card(nice[0].card, vec![CardField::Nice(false)]).unwrap());
+    found.push(twice_and_left(&d, &answered));
+    assert_eq!(found, vec![(0, 0); 7], "(asked twice, left unasked) for each change");
 }

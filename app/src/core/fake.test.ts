@@ -2,6 +2,7 @@
 // The fake's own made-up data behaves as a real library would.
 import { expect, test } from "vitest";
 import { dayInfo, todayInfo } from "../nav/day";
+import type { PromptRef } from "./api";
 import { FakeCore, SCREENSHOT } from "./fake";
 
 function today(): number {
@@ -133,7 +134,8 @@ async function secondPage(core: FakeCore, day: ReturnType<typeof todayInfo>, bet
   if (first.next === null) throw new Error("more to ask");
   await between();
   const asked = new Set(first.prompts.map((p) => p.view.prompt.card));
-  const rest = (await core.study(query(day), first.next, 5)).prompts.map((p) => p.view.prompt.card);
+  const holding = first.prompts.map((p) => p.view.prompt);
+  const rest = (await core.study({ ...query(day), holding }, first.next, 5)).prompts.map((p) => p.view.prompt.card);
   expect(rest.filter((c) => asked.has(c))).toEqual([]);
   return rest;
 }
@@ -166,28 +168,105 @@ function dateIn(days: number): string {
   return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-test("a session keeps the next near deck's cards once the nearest is learned, as in the core", async () => {
+/**
+ * A Flip session on today's offer as the review screen runs one: pages of
+ * 20, the next read once 5 are left to answer, the rest answered at the
+ * end; `between` runs once, after the first answer. What was answered twice,
+ * and how many of today's offer were left unasked.
+ */
+async function runSession(core: FakeCore, between: () => Promise<void> = () => Promise.resolve()): Promise<[number, number]> {
+  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "today" as const };
+  const held: PromptRef[] = [];
+  const answered = new Set<string>();
+  let twice = 0;
+  let next: string | null = null;
+  let first = true;
+  for (;;) {
+    const page = await core.study({ ...query, holding: [...held] }, next, 20);
+    held.push(...page.prompts.map((p) => p.view.prompt));
+    next = page.next;
+    while (held.length > (next === null ? 0 : 5)) {
+      const p = held.shift() as PromptRef;
+      await core.review(p, "good", "flip", 25_000);
+      const id = `${p.card}/${p.key}`;
+      if (answered.has(id)) twice += 1;
+      answered.add(id);
+      if (first) {
+        first = false;
+        await between();
+      }
+    }
+    if (next === null) return [twice, (await core.today(todayInfo())).offered.length];
+  }
+}
+
+/** Two near decks, A nearer than B, with `aNew` and `bNew` must-learn cards. */
+async function twoNearDecks(aNew: number, bNew: number): Promise<{ core: FakeCore; a: string; b: string }> {
   const core = new FakeCore({ specs: [] });
   const a = await core.createDeck("A", null);
   const b = await core.createDeck("B", null);
-  for (let i = 0; i < 3; i += 1) core.addCard(a, "basic", `A ${String(i)}`, "?");
-  for (let i = 0; i < 30; i += 1) core.addCard(b, "basic", `B ${String(i)}`, "?");
+  for (let i = 0; i < aNew; i += 1) core.addCard(a, "basic", `A ${String(i)}`, "?");
+  for (let i = 0; i < bNew; i += 1) core.addCard(b, "basic", `B ${String(i)}`, "?");
   await core.setSetting("near_days", "30");
   await core.setDeckCourse(a, { assessments: [dateIn(5)] });
   await core.setDeckCourse(b, { assessments: [dateIn(10)] });
   await core.setSetting("daily_minutes", "60");
-  const offered = (await core.today(todayInfo())).offered.map((p) => p.card);
-  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "today" as const };
-  const asked: string[] = [];
-  let page = await core.study(query, null, 20);
-  for (;;) {
-    const prompts = page.prompts.map((p) => p.view.prompt);
-    // The next page is read once 15 of this one are answered.
-    for (const p of prompts.slice(0, 15)) await core.review(p, "good", "flip", 25_000);
-    asked.push(...prompts.map((p) => p.card));
-    if (page.next === null) break;
-    page = await core.study(query, page.next, 20);
+  return { core, a, b };
+}
+
+/** `n` nice-to-learn cards in `deck`. */
+function addNice(core: FakeCore, deck: string, n: number): string[] {
+  const cards = Array.from({ length: n }, (_, i) => core.addCard(deck, "basic", `Nice ${String(i)}`, "?"));
+  for (const card of cards) core.markNice(card, true);
+  return cards;
+}
+
+test("a session holds still when near decks change, as in the core", async () => {
+  const found: [number, number][] = [];
+  // The nearest deck's last must-learn card is answered.
+  found.push(await runSession((await twoNearDecks(3, 30)).core));
+  // The nearest deck's assessment is removed.
+  {
+    const { core, a } = await twoNearDecks(3, 30);
+    found.push(await runSession(core, () => core.setDeckCourse(a, { assessments: [] })));
   }
-  expect(asked).toHaveLength(offered.length);
-  expect(asked).toEqual(offered);
+  // A deck with nothing to learn is given a nearer assessment.
+  {
+    const { core } = await twoNearDecks(0, 30);
+    const x = await core.createDeck("X", null);
+    found.push(await runSession(core, () => core.setDeckCourse(x, { assessments: [dateIn(3)] })));
+  }
+  // A learned deck (only nice cards) loses its assessment.
+  {
+    const { core, a } = await twoNearDecks(0, 30);
+    addNice(core, a, 2);
+    found.push(await runSession(core, () => core.setDeckCourse(a, { assessments: [] })));
+  }
+  // The near days are raised, so another deck turns near.
+  {
+    const { core } = await twoNearDecks(10, 0);
+    const c = await core.createDeck("C", null);
+    for (let i = 0; i < 20; i += 1) core.addCard(c, "basic", `C ${String(i)}`, "?");
+    await core.setDeckCourse(c, { assessments: [dateIn(20)] });
+    await core.setSetting("near_days", "10");
+    found.push(await runSession(core, () => core.setSetting("near_days", "30")));
+  }
+  // The nearest deck is learned while its nice cards wait.
+  {
+    const { core, a } = await twoNearDecks(1, 14);
+    addNice(core, a, 10);
+    found.push(await runSession(core));
+  }
+  // A learned deck's nice card is unmarked, so it is near again.
+  {
+    const { core, a } = await twoNearDecks(2, 30);
+    const [nice] = addNice(core, a, 1);
+    found.push(
+      await runSession(core, () => {
+        core.markNice(nice ?? "", false);
+        return Promise.resolve();
+      }),
+    );
+  }
+  expect(found, "(answered twice, left unasked) for each change").toEqual(Array.from({ length: 7 }, () => [0, 0]));
 });

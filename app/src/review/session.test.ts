@@ -548,3 +548,17 @@ test("with no daily time there is nothing to say", async () => {
   await session.start(query());
   expect(session.note).toBeNull();
 });
+
+test("on today's offer every card is asked once, a skipped one included, as later pages leave out what the session holds", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "60");
+  const offered = (await core.today(todayInfo())).offered.map(idOf);
+  expect(offered.length).toBeGreaterThan(PAGE);
+  const session = await started(core);
+  const skipped = current(session);
+  session.skip();
+  const shown = await answerAll(session, "good");
+  expect([...shown].sort()).toEqual([...offered].sort());
+  expect(shown.at(-1)).toBe(skipped);
+  expect((await core.today(todayInfo())).offered).toEqual([]);
+});

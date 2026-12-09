@@ -128,6 +128,10 @@ pub struct StudyInput {
     /// What Flip asks: today's offer unless told otherwise.
     #[serde(default)]
     pub ask: Ask,
+    /// The prompts the session has read and not yet answered; a later page
+    /// of today's offer leaves them out.
+    #[serde(default)]
+    pub holding: Vec<PromptInput>,
 }
 
 /// One prompt, as the webview sends it: the card's id and the prompt's key
@@ -307,18 +311,19 @@ pub fn move_deck(lib: &mut Library, id: &str, collection: Option<&str>) -> Resul
 /// own errors.
 pub fn study(
     lib: &Library,
-    query: &StudyInput,
+    input: &StudyInput,
     after: Option<&str>,
     limit: u32,
 ) -> Result<StudyPage, CommandError> {
     let query = StudyQuery {
-        scope: scope(&query.scope)?,
-        mode: query.mode,
-        day: checked_day_info(lib, &query.day)?,
-        cards: query.cards,
-        ask: query.ask,
+        scope: scope(&input.scope)?,
+        mode: input.mode,
+        day: checked_day_info(lib, &input.day)?,
+        cards: input.cards,
+        ask: input.ask,
     };
-    Ok(lib.study(&query, after, limit)?)
+    let holding = input.holding.iter().map(prompt_ref).collect::<Result<Vec<_>, _>>()?;
+    Ok(lib.study_holding(&query, after, limit, &holding)?)
 }
 
 /// The workload settings, each its value or its default.

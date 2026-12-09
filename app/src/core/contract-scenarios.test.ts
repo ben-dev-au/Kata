@@ -159,8 +159,11 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         let seen = page.prompts.length;
         const asked = page.prompts.map((p) => p.view.prompt.card);
         const counted = mode === "flip" || mode === "cram" || limit !== null;
+        // Nothing is answered, so the session holds every prompt read.
+        const holding = page.prompts.map((p) => p.view.prompt);
         for (let pages = 0; page.next !== null && pages < 1_000; pages += 1) {
-          page = await core.study(query, page.next, PAGE);
+          page = await core.study({ ...query, holding }, page.next, PAGE);
+          holding.push(...page.prompts.map((p) => p.view.prompt));
           expect(page.total, `${at}: a later page's count, ${String(seen)} in`).toBe(counted ? asks - seen : null);
           seen += page.prompts.length;
           asked.push(...page.prompts.map((p) => p.view.prompt.card));

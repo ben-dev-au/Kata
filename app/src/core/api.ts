@@ -111,6 +111,8 @@ export interface StudyQuery {
   cards: number | null;
   /** What Flip asks; today's offer when left out. */
   ask?: Ask;
+  /** The prompts the session has read and not yet answered (read ahead, or skipped): a later page of today's offer leaves them out. */
+  holding?: PromptRef[];
 }
 
 /**

@@ -90,7 +90,7 @@ export class Session {
   #last = $state.raw<Write | null>(null);
   /** Each prompt answered this session, by id. Bookkeeping only, never shown, so not reactive. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
-  #seen = new Set<string>();
+  #seen = new Map<string, PromptRef>();
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
   #shownAt = 0;
   /** Whether today's time has been checked once today's offer ran out; set from the start with no daily time. */
@@ -210,7 +210,7 @@ export class Session {
     const first = !this.#seen.has(id);
     const rightFirst = first && grade !== "again";
     if (first) {
-      this.#seen.add(id);
+      this.#seen.set(id, shown.view.prompt);
       this.#count(1, rightFirst);
     }
     const rest = this.#queue.filter((_, i) => i !== at);
@@ -503,8 +503,11 @@ export class Session {
     }
     const generation = this.#generation;
     this.#readFailed = false;
+    // What the session holds, so today's next page leaves it out: what waits
+    // here, and what it answered (an answer may not have reached the core yet).
+    const holding = [...[...this.#queue, ...this.#skipped].map((p) => p.view.prompt), ...this.#seen.values()];
     this.#reading = this.#core
-      .study({ ...query, day: this.#day() }, after, PAGE)
+      .study({ ...query, day: this.#day(), holding }, after, PAGE)
       .then((page) => {
         if (generation !== this.#generation) {
           return;

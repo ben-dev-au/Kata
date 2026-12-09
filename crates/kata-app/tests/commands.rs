@@ -338,6 +338,7 @@ fn flip(day_start: i64) -> StudyInput {
         day: day(day_start),
         cards: None,
         ask: Ask::Today,
+        holding: vec![],
     }
 }
 
@@ -398,6 +399,16 @@ fn a_study_input_reads_from_the_webview() {
     assert_eq!(input.scope, ScopeInput::Deck { deck: deck.into() });
     assert_eq!((input.mode, input.day.day_start, input.cards), (StudyMode::MultipleChoice, T0, Some(20)));
     assert_eq!((input.day.next_day_start, input.day.local_day), (T0 + 24 * HOUR_MS, 20_426));
+    assert_eq!(input.holding, [], "holding nothing when left out");
+    let json = serde_json::json!({
+        "scope": { "kind": "all" },
+        "mode": "flip",
+        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_426 },
+        "cards": null,
+        "holding": [{ "card": deck, "key": "c2" }],
+    });
+    let input: StudyInput = serde_json::from_value(json).unwrap();
+    assert_eq!(input.holding, [PromptInput { card: deck.into(), key: "c2".into() }]);
     let all: ScopeInput = serde_json::from_value(serde_json::json!({ "kind": "all" })).unwrap();
     assert_eq!(all, ScopeInput::All);
     for bad in [
@@ -420,6 +431,21 @@ fn a_bad_study_query_is_refused() {
     assert!(bad_input(commands::study(&lib, &flip(T0), None, 501)));
     let deck = StudyInput { scope: ScopeInput::Deck { deck: "x".into() }, ..flip(T0) };
     assert!(matches!(commands::study(&lib, &deck, None, 10), Err(CommandError::BadId { .. })));
+    let held =
+        StudyInput { holding: vec![PromptInput { card: "x".into(), key: "front".into() }], ..flip(T0) };
+    assert!(commands::study(&lib, &held, None, 10).is_err(), "a held prompt is checked");
+}
+
+#[test]
+fn a_later_page_of_today_leaves_out_what_the_session_holds() {
+    let (mut lib, _, ids) = study_library(3);
+    commands::set_setting(&mut lib, "daily_minutes", "20").unwrap();
+    let first = commands::study(&lib, &flip(T0), None, 1).unwrap();
+    assert_eq!(asked(&first), [ids[0]]);
+    let held = StudyInput { holding: vec![front_of(ids[0])], ..flip(T0) };
+    let second = commands::study(&lib, &held, first.next.as_deref(), 1).unwrap();
+    assert_eq!(asked(&second), [ids[1]], "the held prompt isn't given again");
+    assert_eq!(second.total, Some(2));
 }
 
 #[test]

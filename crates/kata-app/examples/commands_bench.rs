@@ -156,6 +156,7 @@ fn main() -> ExitCode {
         },
         cards: None,
         ask: Ask::Today,
+        holding: vec![],
     };
     gate.check(
         "review then study",

@@ -362,7 +362,9 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   };
 }
 
-const CURSOR = /^t\.(-?\d+)\.(\d+)\.(\d+)\.([01])\.(-?\d+)\.([0-9a-f-]{36})\.(\d+)$/;
+// When the session began and how many it has given: no place in the day's
+// order, as a near deck's rank moves when an assessment or a nice mark changes.
+const CURSOR = /^t\.(-?\d+)\.(\d+)$/;
 
 /**
  * A page of Flip with a daily time: today's offer in `query`'s scope, in
@@ -379,29 +381,23 @@ export function todayPage(
 ): StudyPage {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) throw badInput(`a page holds 1 to ${String(MAX_PAGE)} prompts`);
   if (query.cards !== null && (!Number.isInteger(query.cards) || query.cards < 1)) throw badInput("a session asks 1 card or more");
-  let cursor: { start: number; given: number; at: Place } | null = null;
+  let cursor: { start: number; given: number } | null = null;
   if (after !== null) {
     const m = CURSOR.exec(after);
     if (!m) throw badInput("that study position is not one a page gave");
-    cursor = {
-      start: Number(m[1]),
-      given: Number(m[2]),
-      at: { group: Number(m[3]), isNew: m[4] === "1", sort: Number(m[5]), card: m[6] ?? "", ord: Number(m[7]) },
-    };
+    cursor = { start: Number(m[1]), given: Number(m[2]) };
   }
+  // What the session holds unanswered is left out, as what it answered is.
+  const holding = new Set((query.holding ?? []).map((p) => `${p.card}/${p.key}`));
   const start = cursor?.start ?? now;
   const given = cursor?.given ?? 0;
   const room = Math.max(0, (query.cards ?? Number.MAX_SAFE_INTEGER) - given);
   const found = offer(source, query.day, start);
   const places = query.ask === "early" ? found.early : found.places;
   const scope = query.scope;
-  const rest = places.filter((p) => (scope.kind === "all" || p.deck === scope.deck) && (cursor === null || compare(p.at, cursor.at) > 0));
+  const rest = places.filter((p) => (scope.kind === "all" || p.deck === scope.deck) && !holding.has(`${p.prompt.card}/${p.prompt.key}`));
   const total = Math.min(rest.length, room);
   const take = Math.min(limit, total);
-  const last = rest[take - 1];
-  const next =
-    last && take < rest.length && take < room
-      ? ["t", start, given + take, last.at.group, last.at.isNew ? 1 : 0, last.at.sort, last.at.card, last.at.ord].join(".")
-      : null;
+  const next = take > 0 && take < rest.length && take < room ? ["t", start, given + take].join(".") : null;
   return { prompts: rest.slice(0, take).map((p) => prompt(p.prompt)), next, total };
 }
