@@ -116,6 +116,17 @@ test("undoing one side of a reversed card keeps it unmastered while the other si
   expect(await mastered()).toBe(1);
 });
 
+test("a nice mark set elsewhere is not overwritten by an edit from before it, as in the core", async () => {
+  const core = new FakeCore({ specs: [] });
+  const deck = await core.createDeck("Words", null);
+  const card = core.addCard(deck, "basic", "chat", "cat");
+  const read = await core.cardForEdit(card);
+  core.markNice(card, true);
+  const outcome = await core.editCard(card, read?.seen ?? "", { nice: false });
+  expect(outcome.kind).toBe("changedElsewhere");
+  expect((await core.cardForEdit(card))?.nice).toBe(true);
+});
+
 test("a mastered card given a new cloze is mastered again only once that cloze is", async () => {
   const core = new FakeCore({ specs: [] });
   const deck = await core.createDeck("Words", null);

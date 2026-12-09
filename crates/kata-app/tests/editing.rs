@@ -49,7 +49,7 @@ fn cards_added_read_back_for_editing() {
         (CardKind::MultipleChoice, "Capital of Peru?", "Lima")
     );
     assert_eq!(card.choices, ["Quito", "La Paz"]);
-    assert_eq!(card.seen.len(), 2 * 6 * 29, "each edited field's clock, as hex");
+    assert_eq!(card.seen.len(), 2 * 7 * 29, "each edited field's clock, as hex");
     assert_eq!(commands::card_for_edit(&lib, "0193a4f0-1c2d-7e3f-8a9b-0c1d2e3f4a5b").unwrap(), None);
     assert!(matches!(commands::card_for_edit(&lib, "nope"), Err(CommandError::BadId { .. })));
     assert!(matches!(

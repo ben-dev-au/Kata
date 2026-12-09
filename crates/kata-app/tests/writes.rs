@@ -256,7 +256,7 @@ fn bad_input_is_refused_when_queued() {
 fn queueing_returns_before_the_write() {
     let (shared, _, cards) = shared_with(1);
     let (release, holder) = hold(&shared);
-    let seen = "00".repeat(6 * 29);
+    let seen = "00".repeat(7 * 29);
     let started = Instant::now();
     shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
     shared.edit_card_later(&cards[0], &seen, edit_front("France")).unwrap();

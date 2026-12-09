@@ -457,7 +457,7 @@ export class FakeCore implements CoreApi {
   readonly #history = new Map<string, string[]>();
   #made = 0;
   #seq = 0;
-  /** Counts changes to cards' decks, kinds and text, for seen stamps. */
+  /** Counts changes to cards' decks, kinds, text and nice marks, for seen stamps. */
   #changes = 0;
   /** Answers and edits, written behind the page as the core writes them. */
   /** Settings that sync, by name, each value JSON text; read by today's view. */
@@ -1107,10 +1107,15 @@ export class FakeCore implements CoreApi {
     this.#reviewNow(prompt, grade, "flip", durationMs, at);
   }
 
-  /** For tests, until a screen sets it: mark a card nice to learn, or not. */
+  /** For tests, until a screen sets it: mark a card nice to learn, or not, as an edit elsewhere would. */
   markNice(cardId: string, value: boolean): void {
     const card = this.#cardsById.get(cardId);
     if (!card) throw new Error(`no card ${cardId}`);
+    // The mark is one of the fields an edit's stamp covers.
+    if (Boolean(card.nice) !== value) {
+      this.#changes += 1;
+      card.changed = this.#changes;
+    }
     card.nice = value;
   }
 

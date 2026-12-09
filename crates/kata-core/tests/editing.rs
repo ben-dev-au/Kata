@@ -79,6 +79,21 @@ fn an_edit_from_an_older_read_is_not_saved() {
 }
 
 #[test]
+fn a_nice_mark_set_elsewhere_is_not_overwritten() {
+    let (mut lib, clock) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    clock.advance(1_000);
+    // Another window marks it nice to learn meanwhile; this one, which
+    // never saw that, saves it unmarked.
+    lib.edit_card(id, vec![CardField::Nice(true)]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Nice(false)]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
+    assert!(newer.nice);
+    assert!(lib.card_for_edit(id).unwrap().unwrap().nice, "nothing of mine was written");
+}
+
+#[test]
 fn a_change_from_another_device_counts_too() {
     let (mut a, _) = device_at(T0);
     let (mut b, _) = device_at(T0 + HOUR_MS);
