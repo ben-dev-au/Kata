@@ -104,3 +104,21 @@ test("a direct write waits for a failed answer before it, and is refused while i
   expect(core.stored(added)?.front).toBe("Spain");
   expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
 });
+
+test("discarding a failed edit lets the answer behind it write", async () => {
+  const { core, cards } = await withCards(2);
+  const [a = "", b = ""] = cards;
+  const seen = await seenOf(core, a);
+  core.failWrites(true);
+  await core.editCardLater(a, seen, { front: "Mine" });
+  await expect(core.flushEdit(a)).rejects.toMatchObject({ detail: { kind: "failed" } });
+  await core.review({ card: b, key: "front" }, "good", "flip", 4_000);
+  core.failWrites(false);
+  // The failed head goes, and the answer behind it is written with no retry.
+  await core.discardEdit(a);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+  expect(core.answersWritten).toEqual([`${b}/front:good`]);
+  expect(await core.settleEdit(b)).toBeNull();
+  expect(core.stored(a)?.front).toBe("Country 0");
+});

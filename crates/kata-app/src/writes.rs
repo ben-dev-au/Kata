@@ -466,8 +466,8 @@ impl Shared {
     }
 
     /// Drop card `id`'s queued edits, for leaving without saving; one
-    /// being written now is not stopped. A failed head dropped with
-    /// nothing left behind it leaves nothing failed.
+    /// being written now is not stopped. A failed head dropped leaves
+    /// nothing failed, and the writer goes on to what was behind it.
     ///
     /// # Errors
     /// `BadId`.
@@ -475,13 +475,14 @@ impl Shared {
         let card = commands::card_id(id)?;
         let mut queue = self.writes().lock();
         let in_flight = queue.in_flight;
+        let head = queue.items.front().map(|q| q.seq);
         let mut at = 0;
         queue.items.retain(|q| {
             let keep = !q.item.edits(card) || (at == 0 && in_flight);
             at += 1;
             keep
         });
-        if queue.items.is_empty() {
+        if queue.items.front().map(|q| q.seq) != head {
             queue.failed = None;
         }
         drop(queue);

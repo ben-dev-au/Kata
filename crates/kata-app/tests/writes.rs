@@ -538,6 +538,24 @@ fn a_discarded_edit_is_never_written() {
 }
 
 #[test]
+fn discarding_a_failed_edit_lets_the_answer_behind_it_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    other.execute_batch("COMMIT").unwrap();
+    // The failed head goes, and the answer behind it is written with no retry.
+    shared.discard_edit(card).unwrap();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(1));
+    assert_eq!(shared.settle_edit(&cards[1]), Ok(None), "no stale fault for another card");
+}
+
+#[test]
 fn a_held_writer_leaves_every_answer_to_the_drain() {
     let (shared, _, cards) = shared_with(1);
     shared.hold_writer();
