@@ -780,3 +780,29 @@ fn the_folder_is_synced_after_each_change_to_its_names() {
     fs::write(file(dir.path()), b"not json").unwrap();
     assert_eq!(steps_replaying(dir.path()), [Syncing]);
 }
+
+#[test]
+fn a_mark_whose_store_failed_never_passes_for_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    // The first mark reaches the file, but the folder's sync fails: it may
+    // stand, so the replay stops before writing the answer it marks.
+    let mut first = true;
+    let stopped = unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+        if step == Step::Syncing && std::mem::take(&mut first) {
+            return Err(std::io::Error::other("the disk is full"));
+        }
+        Ok(())
+    });
+    assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
+    // This session goes on writing, as a deck renamed or a setting set does.
+    commands::review(&mut lib, &front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    drop(lib);
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let of = |card: &str| -> Vec<String> {
+        reviews_in(&lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect()
+    };
+    assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
+}

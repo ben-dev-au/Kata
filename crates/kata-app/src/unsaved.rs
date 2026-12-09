@@ -422,14 +422,17 @@ pub fn replay_with(
         return Replayed::Stopped(message(&e));
     }
     let mut n = 0;
+    // Once a mark may stand in the file, a stop leaves it there.
+    let mut marked = false;
     while let Some(head) = file.items.front().cloned() {
         let reached = match lib.written_by(lib.device()) {
             Ok(seq) => seq,
-            Err(e) => return Replayed::Stopped(e.to_string()),
+            Err(e) => return stopped(lib, marked, e.to_string()),
         };
         file.writing = Some(Mark { device: lib.device(), seq: reached });
+        marked = true;
         if let Err(e) = store(folder, &file, &mut |dir| synced(&mut step, dir)) {
-            return Replayed::Stopped(format!("{UNSAVED_FILE} couldn't be updated: {e}"));
+            return stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be updated: {e}"));
         }
         let _ = step(Step::Marked(n));
         match write_kept(lib, &head) {
@@ -440,13 +443,8 @@ pub fn replay_with(
                 // new writer id, which leaves the mark's writer where it
                 // stopped: the mark then always reads as not written.
                 file.writing = None;
-                if let Err(disk) = store(folder, &file, &mut |dir| synced(&mut step, dir)) {
-                    eprintln!(
-                        "kata: {UNSAVED_FILE} couldn't be updated ({disk}); writing on as a new writer"
-                    );
-                    lib.new_writer();
-                }
-                return Replayed::Stopped(message(&e));
+                let cleared = store(folder, &file, &mut |dir| synced(&mut step, dir));
+                return stopped(lib, cleared.is_err(), message(&e));
             }
             done => match (not_applied(lib, &head, &done), &head) {
                 (Some((why, front)), Kept::Edit { card, fields, .. }) => {
@@ -470,8 +468,20 @@ pub fn replay_with(
         Ok(()) => Replayed::Written,
         // Every item is written and marked done but the head's: the next
         // replay finds it written by its mark, and removes the file then.
-        Err(e) => Replayed::Stopped(format!("{UNSAVED_FILE} couldn't be removed: {e}")),
+        Err(e) => stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be removed: {e}")),
     }
+}
+
+/// Stop a replay for `why`. If a mark may stand in the file (`marked`),
+/// this session writes on under a new writer id: its later writes would
+/// otherwise pass the mark, and an unwritten head be taken as written. The
+/// mark's writer then wrote nothing after the head it marks.
+fn stopped(lib: &mut Library, marked: bool, why: String) -> Replayed {
+    if marked {
+        eprintln!("kata: {UNSAVED_FILE} may still mark a write; writing on as a new writer");
+        lib.new_writer();
+    }
+    Replayed::Stopped(why)
 }
 
 /// Why a kept edit wasn't written, if it wasn't, and the card's front to
