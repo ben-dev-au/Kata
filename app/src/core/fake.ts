@@ -85,6 +85,8 @@ export interface FakeOptions {
   unsaved?: readonly KeptWrite[] | "unreadable";
   /** Cards another device changed since the last made-up library closed, by id: their front now. */
   changedElsewhere?: Readonly<Record<string, string>>;
+  /** Cards or decks another device deleted since the last made-up library closed. */
+  deletedElsewhere?: readonly string[];
 }
 
 /** The made-up library's folder, as the core would name the app's data folder. */
@@ -506,6 +508,8 @@ export class FakeCore implements CoreApi {
   #quit: "running" | "finishing" | { held: Unsaved } | "gone" = "running";
   /** Waiting for a held quit. */
   readonly #heldWaiters = new Set<(left: Unsaved) => void>();
+  /** Deleted cards' fronts as they last read, as the core keeps them, to name them by. */
+  readonly #lastFronts = new Map<string, string>();
   /** What opening found of the writes kept last time, not yet told. */
   #notices: OpeningNotice[] = [];
   /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
@@ -529,9 +533,13 @@ export class FakeCore implements CoreApi {
         this.#set(card, { front });
       }
     }
+    for (const deleted of options.deletedElsewhere ?? []) {
+      this.deleteCard(deleted);
+      this.deleteDeck(deleted);
+    }
     const unsaved = options.unsaved ?? [];
     this.#notices =
-      unsaved === "unreadable" ? [{ kind: "setAside", file: `${FOLDER}/unsaved-writes.unreadable-${String(Date.now())}.json` }] : this.#writes.replay(unsaved, FOLDER);
+      unsaved === "unreadable" ? [{ kind: "setAside", file: `${FOLDER}/unsaved-writes.unreadable-${String(Date.now())}.json` }] : this.#writes.replay(unsaved, FOLDER, (card) => this.#cardsById.get(card)?.front ?? this.#lastFronts.get(card) ?? "");
   }
 
   /** `decks` made-up decks sharing `cards` cards. */
@@ -1298,6 +1306,7 @@ export class FakeCore implements CoreApi {
       return;
     }
     this.#cardsById.delete(cardId);
+    this.#lastFronts.set(cardId, card.front);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
   }
@@ -1316,6 +1325,7 @@ export class FakeCore implements CoreApi {
     this.#decks.splice(at, 1);
     for (const card of this.#cards.get(deckId) ?? []) {
       this.#cardsById.delete(card.id);
+      this.#lastFronts.set(card.id, card.front);
     }
     this.#cards.delete(deckId);
   }

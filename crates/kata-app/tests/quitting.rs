@@ -11,10 +11,10 @@ use std::sync::Arc;
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, PromptInput};
 use kata_app::quitting::QuitStep;
 use kata_app::state::{Shared, open_library};
-use kata_app::unsaved::{self, Kept, Notice, Replayed, UNSAVED_FILE};
+use kata_app::unsaved::{self, Kept, NotAppliedWhy, Notice, Replayed, UNSAVED_FILE};
 use kata_app::writes::Unsaved;
 use kata_core::clock::ManualClock;
-use kata_core::event::Op;
+use kata_core::event::{EntityRef, Op};
 use kata_core::ids::EventId;
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::Library;
@@ -361,15 +361,29 @@ fn a_kept_item_reads_back_as_written() {
 
 /// Kept on quitting anyway: an edit of card 0 to "La France".
 fn edit_kept(dir: &Path) -> Vec<String> {
+    edit_kept_as(dir, |_| edit_front("La France"))
+}
+
+/// Kept on quitting anyway: card 0's edit as `edit` makes it, before saving is blocked.
+fn edit_kept_as(dir: &Path, edit: impl FnOnce(&Shared) -> CardEdit) -> Vec<String> {
     let (shared, cards, other, _) = on_disk(dir);
     let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    let edit = edit(&shared);
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
     shared.hold_writer();
-    shared.edit_card_later(&cards[0], EDITOR, &seen, edit_front("La France")).unwrap();
+    shared.edit_card_later(&cards[0], EDITOR, &seen, edit).unwrap();
     assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
     assert_eq!(shared.quit_anyway(), Ok(()));
     other.execute_batch("COMMIT").unwrap();
     cards
+}
+
+/// The one edit not written, its file read back.
+fn one_not_applied(notices: &[Notice]) -> (&str, NotAppliedWhy, String) {
+    let [Notice::EditNotApplied { front, why, kept_in: Some(kept_in) }] = notices else {
+        panic!("{notices:?}")
+    };
+    (front, *why, fs::read_to_string(kept_in).unwrap())
 }
 
 #[test]
@@ -384,12 +398,44 @@ fn a_kept_edit_meeting_a_change_made_elsewhere_is_told_and_kept_aside() {
     assert_eq!(unsaved::replay(dir.path(), &mut lib, &mut notices), Replayed::Written);
     // Their change stands; this one is told of, and kept where it can be found.
     assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "Francia");
-    let [Notice::EditNotApplied { front, kept_in: Some(kept_in) }] = notices.as_slice() else {
-        panic!("{notices:?}")
-    };
-    assert_eq!(front, "Francia");
-    let kept = fs::read_to_string(kept_in).unwrap();
+    let (front, why, kept) = one_not_applied(&notices);
+    assert_eq!((front, why), ("Francia", NotAppliedWhy::ChangedElsewhere));
     assert!(kept.contains("La France") && kept.contains(&cards[0]), "{kept}");
+}
+
+#[test]
+fn a_kept_edit_of_a_card_deleted_elsewhere_is_told_by_its_last_front_and_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let before = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front;
+    lib.delete(EntityRef::Card(cards[0].parse().unwrap())).unwrap();
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(dir.path(), &mut lib, &mut notices), Replayed::Written);
+    assert!(commands::card_for_edit(&lib, &cards[0]).unwrap().is_none(), "still deleted");
+    let (front, why, kept) = one_not_applied(&notices);
+    assert_eq!((front, why), (before.as_str(), NotAppliedWhy::CardDeleted));
+    assert!(kept.contains("La France") && kept.contains(&cards[0]), "{kept}");
+}
+
+#[test]
+fn a_kept_edit_moving_a_card_to_a_deck_deleted_elsewhere_is_told_and_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut deck = String::new();
+    let cards = edit_kept_as(dir.path(), |shared| {
+        deck = shared.with(|lib| commands::create_deck(lib, "Old", None)).unwrap();
+        CardEdit { deck: Some(deck.clone()), ..edit_front("La France") }
+    });
+    let mut lib = reopened(dir.path());
+    lib.delete(EntityRef::Deck(deck.parse().unwrap())).unwrap();
+    let before = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(dir.path(), &mut lib, &mut notices), Replayed::Written);
+    // The card is left as it was.
+    assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap(), before);
+    let (front, why, kept) = one_not_applied(&notices);
+    assert_eq!((front, why), (before.front.as_str(), NotAppliedWhy::DeckDeleted));
+    assert!(kept.contains("La France") && kept.contains(&deck), "{kept}");
 }
 
 #[test]

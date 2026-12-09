@@ -15,7 +15,12 @@ export function told(notice: OpeningNotice): Told {
   if (notice.kind === "setAside") {
     return { words: "Some changes from last time couldn't be read, so Kata set them aside in", file: notice.file };
   }
-  const words = `“${notice.front}” was changed elsewhere, so Kata kept that change rather than your edit from last time.`;
+  const card = notice.front === "" ? null : `“${notice.front}”`;
+  const words = {
+    changedElsewhere: `${card ?? "A card"} was changed elsewhere, so Kata kept that change rather than your edit from last time.`,
+    cardDeleted: `${card ?? "A card"} was deleted elsewhere, so your edit to it from last time wasn't applied.`,
+    deckDeleted: `Your edit to ${card ?? "a card"} from last time moved it to a deck that was deleted elsewhere, so Kata left the card as it was.`,
+  }[notice.why];
   return notice.keptIn === null ? { words, file: null } : { words: `${words} Your edit is saved in`, file: notice.keptIn };
 }
 

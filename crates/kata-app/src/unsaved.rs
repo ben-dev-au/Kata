@@ -77,10 +77,23 @@ struct UnsavedFile {
 pub enum Notice {
     /// A file of kept writes couldn't be read: set aside, whole, as `file`.
     SetAside { file: String },
-    /// A kept edit wasn't written: the card had changed elsewhere, and that
-    /// change stands. `front` names the card as it reads now; `kept_in` is
-    /// the file the edit is kept in, if it could be written.
-    EditNotApplied { front: String, kept_in: Option<String> },
+    /// A kept edit wasn't written, for `why`. `front` names the card as it
+    /// reads now, or last read; `kept_in` is the file the edit is kept in,
+    /// if it could be written.
+    EditNotApplied { front: String, why: NotAppliedWhy, kept_in: Option<String> },
+}
+
+/// Why a kept edit wasn't written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotAppliedWhy {
+    /// The card had changed elsewhere, and that change stands.
+    ChangedElsewhere,
+    /// The card was deleted elsewhere.
+    CardDeleted,
+    /// The edit moved the card to a deck deleted elsewhere; the card is left
+    /// as it was.
+    DeckDeleted,
 }
 
 /// What replaying found.
@@ -148,7 +161,8 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[serde(rename_all = "camelCase")]
 struct NotApplied {
     card: CardId,
-    /// The card's front as it reads now, with the change that stands.
+    why: NotAppliedWhy,
+    /// The card's front as it reads now, or last read if it was deleted.
     card_reads_now: String,
     /// What the edit set.
     your_edit: Vec<CardField>,
@@ -171,15 +185,21 @@ fn named(front: &str) -> String {
     name
 }
 
-/// Keep an edit the card's other change stood against, beside the others,
-/// and say so. Kept once, however often a replay meets it.
-fn keep_not_applied(folder: &Path, card: CardId, front: &str, fields: &[CardField]) -> Notice {
+/// Keep an edit that wasn't written, for `why`, beside the others, and say
+/// so. Kept once, however often a replay meets it.
+fn keep_not_applied(
+    folder: &Path,
+    why: NotAppliedWhy,
+    card: CardId,
+    front: &str,
+    fields: &[CardField],
+) -> Notice {
     let path = folder.join(NOT_APPLIED_FILE);
     let mut file: NotAppliedFile = fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(NotAppliedFile { version: UNSAVED_VERSION, edits: vec![] });
-    let edit = NotApplied { card, card_reads_now: front.to_owned(), your_edit: fields.to_vec() };
+    let edit = NotApplied { card, why, card_reads_now: front.to_owned(), your_edit: fields.to_vec() };
     if !file.edits.contains(&edit) {
         file.edits.push(edit);
     }
@@ -189,7 +209,11 @@ fn keep_not_applied(folder: &Path, card: CardId, front: &str, fields: &[CardFiel
     if let Err(e) = &kept {
         eprintln!("kata: an edit kept from quitting couldn't be kept aside: {e}");
     }
-    Notice::EditNotApplied { front: named(front), kept_in: kept.ok().map(|()| path.display().to_string()) }
+    Notice::EditNotApplied {
+        front: named(front),
+        why,
+        kept_in: kept.ok().map(|()| path.display().to_string()),
+    }
 }
 
 /// Move an unreadable file out of the way, kept beside under a name of its own.
@@ -274,13 +298,17 @@ pub fn replay_with(
                 }
                 return Replayed::Stopped(message(&e));
             }
-            Err(e) => eprintln!("kata: a write kept from quitting was dropped: {}", message(&e)),
-            Ok(Done::Edit(EditOutcomeView::ChangedElsewhere { card: now })) => {
-                if let Kept::Edit { card, fields, .. } = &head {
-                    notices.push(keep_not_applied(folder, *card, &now.front, fields));
+            done => match (not_applied(lib, &head, &done), &head) {
+                (Some((why, front)), Kept::Edit { card, fields, .. }) => {
+                    notices.push(keep_not_applied(folder, why, *card, &front, fields));
                 }
-            }
-            Ok(done) => follow(&mut file.items, &head, &done),
+                // An answer for a card deleted since, or an undo of an answer
+                // never stored, is dropped as the queue drops it while open.
+                (_, _) => match done {
+                    Err(e) => eprintln!("kata: a write kept from quitting was dropped: {}", message(&e)),
+                    Ok(done) => follow(&mut file.items, &head, &done),
+                },
+            },
         }
         written(n);
         n += 1;
@@ -291,6 +319,26 @@ pub fn replay_with(
         // Every item is written and marked done but the head's: the next
         // replay finds it written by its mark, and removes the file then.
         Err(e) => Replayed::Stopped(format!("{UNSAVED_FILE} couldn't be removed: {e}")),
+    }
+}
+
+/// Why a kept edit wasn't written, if it wasn't, and the card's front to
+/// name it by: as it reads now, or as it last read if it was deleted.
+fn not_applied(
+    lib: &Library,
+    head: &Kept,
+    done: &Result<Done, CommandError>,
+) -> Option<(NotAppliedWhy, String)> {
+    let Kept::Edit { card, .. } = head else { return None };
+    let last_front = || lib.last_front(*card).ok().flatten().unwrap_or_default();
+    match done {
+        Ok(Done::Edit(EditOutcomeView::ChangedElsewhere { card: now })) => {
+            Some((NotAppliedWhy::ChangedElsewhere, now.front.clone()))
+        }
+        Ok(Done::Edit(EditOutcomeView::Gone)) => Some((NotAppliedWhy::CardDeleted, last_front())),
+        // For an edit, `Gone` is the deck it moves the card to.
+        Err(CommandError::Gone) => Some((NotAppliedWhy::DeckDeleted, last_front())),
+        _ => None,
     }
 }
 

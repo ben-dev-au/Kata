@@ -272,11 +272,18 @@ export type OpeningNotice =
   /** A file of kept writes couldn't be read: set aside, whole, as `file`. */
   | { kind: "setAside"; file: string }
   /**
-   * A kept edit wasn't written: the card had changed elsewhere, and that
-   * change stands. `front` names the card as it reads now; `keptIn` is the
-   * file the edit is kept in, or `null` if it couldn't be kept.
+   * A kept edit wasn't written, for `why`. `front` names the card as it
+   * reads now, or last read if it was deleted; `keptIn` is the file the edit
+   * is kept in, or `null` if it couldn't be kept.
    */
-  | { kind: "editNotApplied"; front: string; keptIn: string | null };
+  | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null };
+
+/**
+ * Why a kept edit wasn't written: the card had changed elsewhere and that
+ * change stands; the card was deleted elsewhere; or the edit moved it to a
+ * deck deleted elsewhere, so the card is left as it was.
+ */
+export type NotAppliedWhy = "changedElsewhere" | "cardDeleted" | "deckDeleted";
 
 /** How long a queued edit waits after its last change before it is written. */
 export const EDIT_DELAY_MS = 500;

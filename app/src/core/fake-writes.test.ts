@@ -279,7 +279,7 @@ test("a kept edit meeting a change made elsewhere is told once the library opens
   const next = new FakeCore({ specs, unsaved: core.kept ?? [], changedElsewhere: { [a]: "Francia" } });
   expect(next.stored(a)?.front).toBe("Francia");
   const told = await next.openingNotices();
-  expect(told).toEqual([{ kind: "editNotApplied", front: "Francia", keptIn: expect.stringMatching(/unsaved-writes\.not-applied\.json$/) as unknown }]);
+  expect(told).toEqual([{ kind: "editNotApplied", front: "Francia", why: "changedElsewhere", keptIn: expect.stringMatching(/unsaved-writes\.not-applied\.json$/) as unknown }]);
   expect(await next.openingNotices()).toEqual([]);
 });
 
@@ -288,4 +288,36 @@ test("a kept file that can't be read is told as set aside, naming the file", asy
   const [told] = await core.openingNotices();
   expect(told).toEqual({ kind: "setAside", file: expect.stringMatching(/unsaved-writes\.unreadable-\d+\.json$/) as unknown });
   expect(await new FakeCore({ decks: 1, cards: 1 }).openingNotices()).toEqual([]);
+});
+
+test("a kept edit of a card deleted elsewhere is told by its last front", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs });
+  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const before = core.stored(a)?.front;
+  const seen = await seenOf(core, a);
+  core.failWrites(true);
+  await core.editCardLater(a, A, seen, { front: "La France" });
+  await core.requestQuit();
+  await core.quitAnyway();
+  const next = new FakeCore({ specs, unsaved: core.kept ?? [], deletedElsewhere: [a] });
+  expect(next.stored(a)).toBeNull();
+  expect(await next.openingNotices()).toEqual([{ kind: "editNotApplied", front: before?.split("\n")[0], why: "cardDeleted", keptIn: expect.stringMatching(/not-applied\.json$/) as unknown }]);
+});
+
+test("a kept edit moving a card to a deck deleted elsewhere leaves the card as it was, and is told", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs });
+  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const before = core.stored(a);
+  const old = await core.createDeck("Old", null);
+  const seen = await seenOf(core, a);
+  core.failWrites(true);
+  await core.editCardLater(a, A, seen, { front: "La France", deck: old });
+  await core.requestQuit();
+  await core.quitAnyway();
+  // Drawn alike, the next made-up library has no "Old": deleted elsewhere.
+  const next = new FakeCore({ specs, unsaved: core.kept ?? [] });
+  expect(next.stored(a)).toEqual(before);
+  expect(await next.openingNotices()).toEqual([{ kind: "editNotApplied", front: before?.front.split("\n")[0], why: "deckDeleted", keptIn: expect.stringMatching(/not-applied\.json$/) as unknown }]);
 });

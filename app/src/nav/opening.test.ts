@@ -4,26 +4,39 @@
 // against.
 import { flushSync, mount, unmount } from "svelte";
 import { expect, test } from "vitest";
-import type { OpeningNotice } from "../core/api";
+import type { NotAppliedWhy, OpeningNotice } from "../core/api";
 import { FakeCore } from "../core/fake";
 import { Library } from "./library.svelte";
 import OpeningNoticeView from "./OpeningNotice.svelte";
 import { OpeningNotices, told } from "./opening.svelte";
+
+const FILE = "/made-up/unsaved-writes.not-applied.json";
 
 test("a file set aside is named", () => {
   const notice: OpeningNotice = { kind: "setAside", file: "/made-up/unsaved-writes.unreadable-1.json" };
   expect(told(notice)).toEqual({ words: "Some changes from last time couldn't be read, so Kata set them aside in", file: notice.file });
 });
 
-test("an edit not written names the card, says the other change was kept, and where the edit is", () => {
-  expect(told({ kind: "editNotApplied", front: "Francia", keptIn: "/made-up/unsaved-writes.not-applied.json" })).toEqual({
+test("an edit not written names the card, says why, and where the edit is", () => {
+  const notice = (why: NotAppliedWhy, front = "Francia", keptIn: string | null = FILE): OpeningNotice => ({ kind: "editNotApplied", front, why, keptIn });
+  expect(told(notice("changedElsewhere"))).toEqual({
     words: "“Francia” was changed elsewhere, so Kata kept that change rather than your edit from last time. Your edit is saved in",
-    file: "/made-up/unsaved-writes.not-applied.json",
+    file: FILE,
   });
-  expect(told({ kind: "editNotApplied", front: "Francia", keptIn: null })).toEqual({
+  expect(told(notice("changedElsewhere", "Francia", null))).toEqual({
     words: "“Francia” was changed elsewhere, so Kata kept that change rather than your edit from last time.",
     file: null,
   });
+  expect(told(notice("cardDeleted"))).toEqual({
+    words: "“Francia” was deleted elsewhere, so your edit to it from last time wasn't applied. Your edit is saved in",
+    file: FILE,
+  });
+  expect(told(notice("deckDeleted"))).toEqual({
+    words: "Your edit to “Francia” from last time moved it to a deck that was deleted elsewhere, so Kata left the card as it was. Your edit is saved in",
+    file: FILE,
+  });
+  // A card with no front to name it by.
+  expect(told(notice("cardDeleted", "")).words).toMatch(/^A card was deleted elsewhere, so your edit to it/);
 });
 
 test("what opening found is read once, and goes when put away", async () => {
