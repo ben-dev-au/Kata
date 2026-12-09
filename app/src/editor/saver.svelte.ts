@@ -5,11 +5,22 @@
 // from the stamp of the last read or save, so a change made elsewhere
 // meanwhile is never overwritten: the saver stops, holds their card, and
 // waits to be told which to keep.
-import { isGone, type CardEdit, type CoreApi, type EditableCard, type SettledEdit } from "../core/api";
+import { CoreError, isGone, type CardEdit, type CoreApi, type EditableCard, type SettledEdit } from "../core/api";
 import { changesFrom, draftOf, inputOf, type Draft } from "./draft";
 
 /** What adding to, or moving a card into, a deck deleted elsewhere says. */
 export const DECK_GONE = "That deck has been deleted, perhaps on another device. Choose another deck.";
+
+/**
+ * How long a saver whose edits wait behind a failed write waits before
+ * asking after them again: another window may let the queue go on.
+ */
+export const RECHECK_MS = 2_000;
+
+/** The core's queue waits for a retry: what it holds is kept, to be written once it goes on. */
+function stalled(error: unknown): boolean {
+  return error instanceof CoreError && error.detail.kind === "failed";
+}
 
 /**
  * `waiting`: a change is queued to save; `saving`: being written now, on
@@ -66,6 +77,10 @@ export class CardSaver {
   readonly #queued = new Set<number>();
   /** Left without saving: nothing more is sent. */
   #discarded = false;
+  /** Nobody shows the state any more: a stalled queue is not asked after again. */
+  #disposed = false;
+  /** Ends the watch's pause behind a stalled queue early, for an edit just sent. */
+  #wake: (() => void) | null = null;
 
   readonly #ondeckgone: () => void;
 
@@ -153,14 +168,16 @@ export class CardSaver {
     return this.#draft;
   }
 
-  /** Nothing to stop: what was queued is written by the core, even after the window goes. */
+  /** What was queued is written by the core, even after the window goes; a stalled queue is no longer asked after. */
   dispose(): void {
-    // The core's queue owns every change handed to it.
+    this.#disposed = true;
+    this.#wake?.();
   }
 
   /** Leave without saving: the core drops what is still queued, and nothing more is sent. */
   discard(): Promise<void> {
     this.#discarded = true;
+    this.#wake?.();
     this.#chain = this.#chain.then(() => this.#core.discardEdit(this.#id, [...this.#queued])).catch(() => undefined);
     return this.#chain;
   }
@@ -214,6 +231,7 @@ export class CardSaver {
         this.#queuing -= 1;
       }
     });
+    this.#wake?.();
     this.#watch();
   }
 
@@ -222,6 +240,8 @@ export class CardSaver {
     if (this.#settling) {
       return;
     }
+    /** Left behind a stalled queue with nobody to show it: not watched afresh. */
+    let parked = false;
     this.#settling = (async () => {
       for (;;) {
         await this.#chain;
@@ -233,16 +253,40 @@ export class CardSaver {
           this.#took(await this.#core.settleEdit(this.#id));
         } catch (error) {
           this.#refused(error);
-          return;
+          if (!stalled(error)) {
+            return;
+          }
+          // Still queued behind a failed write: ask again in a while, while shown.
+          if (!this.#disposed) {
+            await this.#pause();
+          }
+          if (this.#disposed) {
+            parked = true;
+            return;
+          }
+          continue;
         }
         this.#dropped(asked);
       }
     })().finally(() => {
       this.#settling = null;
       // An edit queued as this watch ended is watched afresh.
-      if ((this.#sent.size > 0 || this.#queuing > 0) && !this.#stopped) {
+      if ((this.#sent.size > 0 || this.#queuing > 0) && !this.#stopped && !parked) {
         this.#watch();
       }
+    });
+  }
+
+  /** Wait `RECHECK_MS`, or less if an edit is sent, or the saver is left or disposed, meanwhile. */
+  #pause(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, RECHECK_MS);
+      this.#wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    }).finally(() => {
+      this.#wake = null;
     });
   }
 
@@ -319,10 +363,19 @@ export class CardSaver {
     }
   }
 
-  /** An edit the core refused: a deck deleted since it was shown, or a fault. */
+  /**
+   * An edit the core refused: a deck deleted since it was shown, or a fault.
+   * A queue stalled on a failed write still holds the edits: they stay
+   * watched, as they are written once it goes on.
+   */
   #refused(error: unknown): void {
     if (this.#sent.size === 0 && this.#queuing === 0) {
       // Already taken in.
+      return;
+    }
+    if (stalled(error)) {
+      this.state = "failed";
+      this.#watch();
       return;
     }
     const numbers = [...this.#sent.keys()];

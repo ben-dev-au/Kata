@@ -7,7 +7,7 @@ import { EDIT_DELAY_MS, type EditableCard } from "../core/api";
 import { FakeCore } from "../core/fake";
 import { draftOf, type Draft } from "./draft";
 import { LeaveGuard } from "./leave.svelte";
-import { CardSaver } from "./saver.svelte";
+import { CardSaver, RECHECK_MS } from "./saver.svelte";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -315,4 +315,42 @@ test("a_window_whose_queued_edit_another_dropped_sends_it_again", async () => {
   expect(asked.mock.calls.length).toBeLessThanOrEqual(5);
   expect(theirs.state).toBe("saved");
   expect(core.stored(card.id)).toMatchObject({ front: "Theirs", back: "Paris" });
+});
+
+test("a_save_refused_while_another_cards_failed_edit_held_the_queue_shows_saved_once_that_edit_is_dropped", async () => {
+  const { core, card, saver: mine } = await opened();
+  const [otherId] = await core.addCards(card.deck, [{ kind: "basic", front: "Spain", back: "Madrid", extra: "", choices: [] }]);
+  const other = await core.cardForEdit(otherId ?? "");
+  if (!other) throw new Error("no card");
+  // Another window edits another card, queued behind this one's failed edit.
+  const theirs = new CardSaver(core, other);
+  core.failWrites(true);
+  mine.change(typed(card, { back: "Mine" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  theirs.change(typed(other, { back: "Theirs" }), other.deck);
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(mine.state).toBe("failed");
+  expect(theirs.state).toBe("failed");
+  core.failWrites(false);
+  // Leaving without saving drops the failed head, and the queue goes on.
+  await mine.discard();
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS + RECHECK_MS);
+  expect(backOf(core, other.id)).toBe("Theirs");
+  expect(theirs.state).toBe("saved");
+});
+
+test("a_saver_left_while_the_queue_waits_on_a_failed_write_stops_asking_after_it", async () => {
+  const { core, card, saver } = await opened();
+  core.failWrites(true);
+  saver.change(typed(card, { back: "Mine" }), card.deck);
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(saver.state).toBe("failed");
+  const asked = vi.spyOn(core, "settleEdit");
+  await vi.advanceTimersByTimeAsync(RECHECK_MS * 3);
+  // Still watched while shown, in case another window lets the queue go on.
+  expect(asked.mock.calls.length).toBeGreaterThanOrEqual(2);
+  saver.dispose();
+  asked.mockClear();
+  await vi.advanceTimersByTimeAsync(RECHECK_MS * 5);
+  expect(asked).not.toHaveBeenCalled();
 });
