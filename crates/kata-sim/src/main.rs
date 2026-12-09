@@ -20,7 +20,15 @@ fn main() -> ExitCode {
     } else {
         NAMES.to_vec()
     };
-    let seeds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8);
+    // Eight seeds unless given; a count that gives no runs has no report.
+    let seeds: u64 = match args.next().map(|s| s.parse::<u64>()) {
+        None => 8,
+        Some(Ok(n)) if n > 0 => n,
+        Some(_) => {
+            eprintln!("seeds must be a whole number of 1 or more");
+            return ExitCode::FAILURE;
+        }
+    };
     println!(
         "| Scenario | Order | Minutes a day (mean / most) | Days over the time | Answers a day | Assessments (mean / worst) |"
     );
