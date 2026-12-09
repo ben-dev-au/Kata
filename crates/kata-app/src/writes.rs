@@ -461,6 +461,30 @@ impl Shared {
         self.settle_edit(id)
     }
 
+    /// Drop card `id`'s queued edits, for leaving without saving; one
+    /// being written now is not stopped. A failed head dropped with
+    /// nothing left behind it leaves nothing failed.
+    ///
+    /// # Errors
+    /// `BadId`.
+    pub fn discard_edit(&self, id: &str) -> Result<(), CommandError> {
+        let card = commands::card_id(id)?;
+        let mut queue = self.writes().lock();
+        let in_flight = queue.in_flight;
+        let mut at = 0;
+        queue.items.retain(|q| {
+            let keep = !q.item.edits(card) || (at == 0 && in_flight);
+            at += 1;
+            keep
+        });
+        if queue.items.is_empty() {
+            queue.failed = None;
+        }
+        drop(queue);
+        self.writes().changed.notify_all();
+        Ok(())
+    }
+
     /// Try the failed write at the head of the queue again.
     pub fn retry_writes(&self) {
         let mut queue = self.writes().lock();

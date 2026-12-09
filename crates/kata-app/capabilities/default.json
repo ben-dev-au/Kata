@@ -34,6 +34,7 @@
     "allow-edit-card-later",
     "allow-settle-edit",
     "allow-flush-edit",
+    "allow-discard-edit",
     "allow-add-media",
     "allow-set-deck-language",
     "allow-study-card",

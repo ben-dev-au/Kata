@@ -57,6 +57,13 @@ pub fn edit_card_later(
     shared.edit_card_later(&id, &seen, edit)
 }
 
+/// Drop the card's queued edits: left without saving.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
+pub fn discard_edit(shared: tauri::State<'_, Arc<Shared>>, id: String) -> Result<(), CommandError> {
+    shared.discard_edit(&id)
+}
+
 /// Once the card's edits are written: what came of the last.
 #[tauri::command]
 pub async fn settle_edit(

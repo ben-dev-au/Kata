@@ -938,6 +938,12 @@ export class FakeCore implements CoreApi {
     return queued(() => parsedId(cardId)).then((id) => this.#writes.flushEdit(id));
   }
 
+  discardEdit(cardId: string): Promise<void> {
+    return queued(() => {
+      this.#writes.discardEdit(parsedId(cardId));
+    });
+  }
+
   /** Write a checked edit if nothing changed the card since `seen`. */
   #editNow(cardId: string, seen: string, edit: CardEdit): EditOutcome {
     this.#usable();

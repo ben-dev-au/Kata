@@ -482,3 +482,23 @@ fn a_direct_write_waits_for_a_failed_answer_before_it() {
     assert_eq!(added, Ok(1));
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
 }
+
+#[test]
+fn a_discarded_edit_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
+    other.execute_batch("COMMIT").unwrap();
+    // Left without saving: what an answer's retry writes no longer has it.
+    shared.discard_edit(card).unwrap();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    shared.retry_writes();
+    shared.drain();
+    let now = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "Country 0");
+    assert_eq!(shared.settle_edit(card), Ok(None));
+}

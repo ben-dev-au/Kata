@@ -399,6 +399,7 @@ pub fn run() {
             editor_commands::edit_card_later,
             editor_commands::settle_edit,
             editor_commands::flush_edit,
+            editor_commands::discard_edit,
             editor_commands::add_media,
             editor_commands::set_deck_language,
             editor_commands::study_card,

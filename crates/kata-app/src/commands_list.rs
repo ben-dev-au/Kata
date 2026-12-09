@@ -32,6 +32,7 @@ pub const COMMANDS: &[&str] = &[
     "edit_card_later",
     "settle_edit",
     "flush_edit",
+    "discard_edit",
     "add_media",
     "set_deck_language",
     "study_card",

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EDIT_DELAY_MS, type EditableCard } from "../core/api";
 import { FakeCore } from "../core/fake";
 import { draftOf, type Draft } from "./draft";
+import { LeaveGuard } from "./leave.svelte";
 import { CardSaver } from "./saver.svelte";
 
 beforeEach(() => {
@@ -224,6 +225,22 @@ test("try_again_after_a_failed_save_saves_with_no_new_change", async () => {
   await saver.flush();
   expect(backOf(core, card.id)).toBe("Mine");
   expect(saver.state).toBe("saved");
+});
+
+test("leaving_without_saving_drops_the_change_the_core_still_holds", async () => {
+  const { core, card, saver } = await opened();
+  core.failWrites(true);
+  saver.change(typed(card, { back: "Mine" }), card.deck);
+  await saver.flush();
+  expect(saver.state).toBe("failed");
+  new LeaveGuard(saver).leaveAnyway();
+  await vi.advanceTimersByTimeAsync(0);
+  core.failWrites(false);
+  // Trying an answer again, or quitting, writes whatever is still queued.
+  await core.retryWrites();
+  await core.drain();
+  expect(backOf(core, card.id)).toBe("Paris");
+  expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
 });
 
 test("typing_while_a_save_runs_is_saved_after_it", async () => {

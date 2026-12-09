@@ -56,6 +56,8 @@ export class CardSaver {
   #settling: Promise<void> | null = null;
   /** The last edit whose outcome has been taken in. */
   #handled = -1;
+  /** Left without saving: nothing more is sent. */
+  #discarded = false;
 
   readonly #ondeckgone: () => void;
 
@@ -77,7 +79,7 @@ export class CardSaver {
   }
 
   get #stopped(): boolean {
-    return this.state === "changedElsewhere" || this.state === "gone";
+    return this.#discarded || this.state === "changedElsewhere" || this.state === "gone";
   }
 
   /** Still aimed at the deck found deleted: nothing is sent until another is chosen. */
@@ -146,6 +148,13 @@ export class CardSaver {
   /** Nothing to stop: what was queued is written by the core, even after the window goes. */
   dispose(): void {
     // The core's queue owns every change handed to it.
+  }
+
+  /** Leave without saving: the core drops what is still queued, and nothing more is sent. */
+  discard(): Promise<void> {
+    this.#discarded = true;
+    this.#chain = this.#chain.then(() => this.#core.discardEdit(this.#id)).catch(() => undefined);
+    return this.#chain;
   }
 
   #from(card: EditableCard): void {

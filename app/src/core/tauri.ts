@@ -162,6 +162,10 @@ export class TauriCore implements CoreApi {
     return call("flush_edit", { id });
   }
 
+  discardEdit(id: string): Promise<void> {
+    return call("discard_edit", { id });
+  }
+
   /** The image goes as the raw body: as JSON, 20 MB would be a list of 20 million numbers. */
   addMedia(bytes: Uint8Array): Promise<string> {
     return call("add_media", bytes);

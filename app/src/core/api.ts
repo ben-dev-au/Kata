@@ -458,6 +458,8 @@ export interface CoreApi {
   settleEdit(id: string): Promise<SettledEdit | null>;
   /** Write the card's waiting edit now, then as `settleEdit`. */
   flushEdit(id: string): Promise<SettledEdit | null>;
+  /** Drop the card's queued edits, for leaving without saving; one being written now still is. */
+  discardEdit(id: string): Promise<void>;
   /** Keep an image; the path a card names it by, `media/<name>`. */
   addMedia(bytes: Uint8Array): Promise<string>;
   /** Set the language new code blocks in the deck start in; empty for none. */
