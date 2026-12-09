@@ -78,8 +78,10 @@ fn a_bad_date_is_refused() {
     assert_eq!(assessments(&lib, deck), ["2026-12-20"], "nothing was written");
 }
 
-/// A date list from elsewhere, sync or import, is kept sorted and checked
-/// as one made here is, so the next date is always the first to come.
+/// A date list from elsewhere, sync or import, is kept sorted as one made
+/// here is, so the next date is always the first to come. A date that isn't
+/// one is dropped rather than refused: refusing would stop the whole batch,
+/// and the file it came from, for good.
 #[test]
 fn assessment_dates_from_elsewhere_are_kept_sorted() {
     let (mut a, _) = device_at(T0);
@@ -88,16 +90,70 @@ fn assessment_dates_from_elsewhere_are_kept_sorted() {
     let device = kata_core::ids::DeviceId::from_uuid(uuid::Uuid::from_u128(0xfeed));
     let from_elsewhere = |seq, list: &[&str]| kata_core::event::Event {
         id: kata_core::ids::EventId { device, seq },
-        hlc: kata_core::clock::Hlc { wall_ms: T0 + HOUR_MS, counter: 0, device },
+        hlc: kata_core::clock::Hlc {
+            wall_ms: T0 + i64::try_from(seq).unwrap() * HOUR_MS,
+            counter: 0,
+            device,
+        },
         op: kata_core::event::Op::SetDeck { id: deck, fields: vec![dates(list)] },
     };
     let (mut b, _) = device_at(T0);
     events.push(from_elsewhere(1, &["2027-03-01", "2026-12-20", "2027-03-01"]));
     b.apply_remote(&events).unwrap();
     assert_eq!(assessments(&b, deck), ["2026-12-20", "2027-03-01"]);
-    let refused = b.apply_remote(&[from_elsewhere(2, &["2027-02-30"])]);
-    assert!(matches!(refused, Err(CoreError::InvalidInput(_))), "{refused:?}");
-    assert_eq!(assessments(&b, deck), ["2026-12-20", "2027-03-01"], "nothing was written");
+    b.apply_remote(&[from_elsewhere(2, &["2027-04-01", "2027-02-30", "2027-01-05"])]).unwrap();
+    assert_eq!(assessments(&b, deck), ["2027-01-05", "2027-04-01"], "the bad date is dropped");
+}
+
+/// A bad date list that loses last-write-wins anyway must not stop the
+/// changes that come with it.
+#[test]
+fn a_bad_date_from_elsewhere_never_blocks_the_batch() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    let events = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let device = kata_core::ids::DeviceId::from_uuid(uuid::Uuid::from_u128(0xfeed));
+    let from_elsewhere = |seq, wall_ms, fields| kata_core::event::Event {
+        id: kata_core::ids::EventId { device, seq },
+        hlc: kata_core::clock::Hlc { wall_ms, counter: 0, device },
+        op: kata_core::event::Op::SetDeck { id: deck, fields },
+    };
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&events).unwrap();
+    // Older than the list here, so it loses whatever it holds.
+    let bad = from_elsewhere(1, 1, vec![dates(&["2026-13-01"])]);
+    let rename = from_elsewhere(2, T0 + HOUR_MS, vec![DeckField::Name("Renamed".into())]);
+    let report = b.apply_remote(&[bad, rename]).unwrap();
+    assert_eq!(report.applied, 2);
+    assert_eq!(assessments(&b, deck), ["2026-12-20"]);
+    let name = b.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().name;
+    assert_eq!(name, "Renamed");
+}
+
+/// A bad date already stored, from a file written before dates were
+/// checked, is dropped on a rebuild rather than failing it.
+#[test]
+fn a_stored_bad_date_does_not_stop_a_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let deck = {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        let deck = lib.create_deck("Course", None).unwrap();
+        lib.set_deck(deck, vec![dates(&["2027-01-10", "2026-12-20"])]).unwrap();
+        deck
+    };
+    let changed = rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE events SET body = replace(body, '2026-12-20', '2026-13-01') WHERE instr(body, '2026-12-20')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "one stored list now holds a bad date");
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    lib.rebuild_projection().unwrap();
+    assert_eq!(assessments(&lib, deck), ["2027-01-10"]);
 }
 
 #[test]
