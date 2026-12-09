@@ -128,7 +128,7 @@ fn a_retracted_first_answer_hands_on() {
     let id = a.lib.add_card(a.deck, card(CardKind::Basic, "Undone")).unwrap();
     let prompt = PromptRef { card: id, key: PromptKey::Front };
     let first = a.answer(prompt, 50_000);
-    a.answer(prompt, 6_000);
+    let second = a.answer(prompt, 6_000);
     // 21 first answers (with the setup's 25 s) and the 50 s one makes the
     // median 6 s either way; undo it and the 6 s answer is that prompt's first.
     a.lib.retract(first).unwrap();
@@ -140,6 +140,27 @@ fn a_retracted_first_answer_hands_on() {
         reviews.rows.iter().filter(|r| r[at] == kata_core::store::Cell::Integer(1)).count()
     };
     assert_eq!(firsts(&a.lib), cards.len() + 2, "one first answer a prompt");
+    // The median and the count hold either way; the flag itself has moved.
+    let flagged = |lib: &Library| {
+        let snapshot = lib.snapshot().unwrap();
+        let reviews = snapshot.tables.into_iter().find(|t| t.name == "reviews").unwrap();
+        let col = |name: &str| reviews.columns.iter().position(|c| c == name).unwrap();
+        let (device, seq, card, first) = (col("device"), col("seq"), col("card"), col("first"));
+        let of_card = kata_core::store::Cell::Blob(id.as_uuid().as_bytes().to_vec());
+        reviews
+            .rows
+            .iter()
+            .filter(|r| r[card] == of_card && r[first] == kata_core::store::Cell::Integer(1))
+            .map(|r| (r[device].clone(), r[seq].clone()))
+            .collect::<Vec<_>>()
+    };
+    let cell = |e: kata_core::ids::EventId| {
+        (
+            kata_core::store::Cell::Blob(e.device.as_uuid().as_bytes().to_vec()),
+            kata_core::store::Cell::Integer(i64::try_from(e.seq).unwrap()),
+        )
+    };
+    assert_eq!(flagged(&a.lib), [cell(second)], "the second answer alone is the first");
     let before = a.lib.snapshot().unwrap();
     a.lib.rebuild_projection().unwrap();
     assert_eq!(a.lib.snapshot().unwrap(), before);
