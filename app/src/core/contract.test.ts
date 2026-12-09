@@ -642,6 +642,8 @@ describe.each(studyCores)("%s study", (_, over) => {
       ["easy_days", "[8]"],
       ["holidays", '[{"from":"2027-01-09","to":"2027-01-08"}]'],
       ["new_per_day", "1001"],
+      ["new_per_day", "-1"],
+      ["holidays", "[null]"],
       ["final_days", "15"],
       ["final_cards", '"all"'],
       ["final_cards", "1"],
