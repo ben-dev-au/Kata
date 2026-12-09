@@ -571,6 +571,45 @@ test("the daily time is read once the session's last answers are queued", async 
   expect(session.current).not.toBeNull();
 });
 
+test("a card put back while the rest of what's due is read stays in the session", async () => {
+  let go: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  class HeldMore extends FakeCore {
+    holding = false;
+
+    // The page is read at once, but arrives only once let go.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      const page = await super.study(q, after, limit);
+      if (this.holding && q.ask === "allDue") await held;
+      return page;
+    }
+  }
+  const core = new HeldMore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
+  if (!first) throw new Error("no deck");
+  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  core.holding = true;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = new Session(core);
+  await session.start(query());
+  let last = "";
+  while (session.current) {
+    last = current(session);
+    now += 40_000;
+    session.answer("good");
+  }
+  // The day's time is used, and the rest of what's due is being read: put the last one back.
+  await new Promise((done) => setTimeout(done, 20));
+  session.undo();
+  expect(current(session)).toBe(last);
+  go();
+  await vi.waitFor(() => expect(session.note).not.toBeNull());
+  expect(current(session)).toBe(last);
+  expect(session.upcoming(PAGE + 1).filter((p) => idOf(p.view.prompt) === last)).toHaveLength(1);
+});
+
 test("an offer done inside the daily time ends the session", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "60");

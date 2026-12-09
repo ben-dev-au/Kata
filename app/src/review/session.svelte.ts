@@ -576,11 +576,16 @@ export class Session {
         return;
       }
       this.#query = more;
-      this.#queue = page.prompts;
+      // A card put back by Undo while this was read stays first, and once.
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
+      const kept = new Set(this.#queue.map((p) => idOf(p.view.prompt)));
+      this.#queue = [...this.#queue, ...page.prompts.filter((p) => !kept.has(idOf(p.view.prompt)))];
       this.#next = page.next;
       this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
       this.#note = `That's your ${String(Math.round(today.budgetMs / 60_000))} minutes. Keep going if you like.`;
-      this.#shownAt = performance.now();
+      if (kept.size === 0) {
+        this.#shownAt = performance.now();
+      }
     })()
       // A read that fails leaves the session done, as today's offer is.
       .catch(() => undefined)
