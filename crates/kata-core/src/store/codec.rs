@@ -108,12 +108,15 @@ pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
     })
 }
 
+/// Assessment dates are written sorted, each once, here where every change
+/// passes, local or from elsewhere; a list holding anything but a date is
+/// refused.
 pub(crate) fn deck_field_value(field: &DeckField) -> Result<Value> {
     Ok(match field {
         DeckField::Name(name) | DeckField::CodeLanguage(name) => Value::Text(name.clone()),
         DeckField::Collection(Some(c)) => Value::Blob(c.as_uuid().as_bytes().to_vec()),
         DeckField::Collection(None) => Value::Null,
-        DeckField::Assessments(dates) => json_list(dates)?,
+        DeckField::Assessments(dates) => json_list(&crate::date::sorted_dates(dates)?)?,
         DeckField::Nice(on) => Value::Integer(i64::from(*on)),
     })
 }

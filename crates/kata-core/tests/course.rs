@@ -78,6 +78,28 @@ fn a_bad_date_is_refused() {
     assert_eq!(assessments(&lib, deck), ["2026-12-20"], "nothing was written");
 }
 
+/// A date list from elsewhere, sync or import, is kept sorted and checked
+/// as one made here is, so the next date is always the first to come.
+#[test]
+fn assessment_dates_from_elsewhere_are_kept_sorted() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    let mut events = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let device = kata_core::ids::DeviceId::from_uuid(uuid::Uuid::from_u128(0xfeed));
+    let from_elsewhere = |seq, list: &[&str]| kata_core::event::Event {
+        id: kata_core::ids::EventId { device, seq },
+        hlc: kata_core::clock::Hlc { wall_ms: T0 + HOUR_MS, counter: 0, device },
+        op: kata_core::event::Op::SetDeck { id: deck, fields: vec![dates(list)] },
+    };
+    let (mut b, _) = device_at(T0);
+    events.push(from_elsewhere(1, &["2027-03-01", "2026-12-20", "2027-03-01"]));
+    b.apply_remote(&events).unwrap();
+    assert_eq!(assessments(&b, deck), ["2026-12-20", "2027-03-01"]);
+    let refused = b.apply_remote(&[from_elsewhere(2, &["2027-02-30"])]);
+    assert!(matches!(refused, Err(CoreError::InvalidInput(_))), "{refused:?}");
+    assert_eq!(assessments(&b, deck), ["2026-12-20", "2027-03-01"], "nothing was written");
+}
+
 #[test]
 fn the_later_date_list_wins_on_every_device() {
     let (mut a, clock_a) = device_at(T0);
