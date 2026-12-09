@@ -2,7 +2,7 @@
 // The contract scenarios in `contract/`, told to the made-up library. The
 // core's tests tell the same stories to the Rust core, so the two count alike.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CardEdit, CardKind, Grade, Scope, StudyMode } from "./api";
+import type { Ask, CardEdit, CardKind, Grade, Scope, StudyMode, StudyQuery } from "./api";
 import { FakeCore } from "./fake";
 
 /** The time each story starts, as the core's tests start it. */
@@ -90,7 +90,12 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         if ("niceWaiting" in arg) expect(today.niceWaiting, `${at}: nice waiting`).toBe(arg["niceWaiting"]);
         if ("holidayUntil" in arg) expect(today.holidayUntil, `${at}: holiday until`).toBe(arg["holidayUntil"]);
         if ("early" in arg) expect(today.early.map((p) => cards.indexOf(p.card)), `${at}: early`).toEqual(arg["early"]);
-        const known = new Set(["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil"]);
+        if ("plans" in arg) {
+          // Each plan's deck by name.
+          const expected = (arg["plans"] as Record<string, unknown>[]).map((p) => ({ ...p, deck: deckId(p["deck"]) }));
+          expect(today.plans, `${at}: plans`).toEqual(expected);
+        }
+        const known = new Set(["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil", "plans"]);
         for (const key of Object.keys(arg)) {
           if (!known.has(key)) throw new Error(`${at}: no today key ${key}`);
         }
@@ -121,11 +126,11 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const change: { assessments?: string[]; nice?: boolean } = {};
         if ("assessments" in arg) change.assessments = arg["assessments"] as string[];
         if ("nice" in arg) change.nice = Boolean(arg["nice"]);
-        core.setDeckCourse(deckId(arg["deck"]), change);
+        await core.setDeckCourse(deckId(arg["deck"]), change);
         break;
       }
       case "setting": {
-        core.setSetting(String(arg["name"]), JSON.stringify(arg["value"]));
+        await core.setSetting(String(arg["name"]), JSON.stringify(arg["value"]));
         break;
       }
       case "nice": {
@@ -152,22 +157,25 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const scope: Scope = typeof deck === "string" ? { kind: "deck", deck: deckId(deck) } : { kind: "all" };
         const mode = arg["mode"] as StudyMode;
         const limit = typeof arg["cards"] === "number" ? arg["cards"] : null;
-        const query = { scope, mode, day: day(), cards: limit };
+        const query: StudyQuery = { scope, mode, day: day(), cards: limit, ask: (arg["ask"] as Ask | undefined) ?? "today" };
         const asks = Number(arg["asks"]);
         let page = await core.study(query, null, PAGE);
         expect(page.total, `${at}: the first page's count`).toBe(asks);
         let seen = page.prompts.length;
         const asked = page.prompts.map((p) => p.view.prompt.card);
         const counted = mode === "flip" || mode === "cram" || limit !== null;
+        // Nothing is answered, so the session holds every prompt read.
+        const holding = page.prompts.map((p) => p.view.prompt);
         for (let pages = 0; page.next !== null && pages < 1_000; pages += 1) {
-          page = await core.study(query, page.next, PAGE);
+          page = await core.study({ ...query, holding }, page.next, PAGE);
+          holding.push(...page.prompts.map((p) => p.view.prompt));
           expect(page.total, `${at}: a later page's count, ${String(seen)} in`).toBe(counted ? asks - seen : null);
           seen += page.prompts.length;
           asked.push(...page.prompts.map((p) => p.view.prompt.card));
         }
         expect(page.next, `${at}: the pages end`).toBeNull();
         expect(seen, `${at}: prompts asked`).toBe(asks);
-        const known = new Set(["deck", "mode", "cards", "asks", "cardsAsked"]);
+        const known = new Set(["deck", "mode", "cards", "ask", "asks", "cardsAsked"]);
         for (const key of Object.keys(arg)) {
           if (!known.has(key)) throw new Error(`${at}: no study key ${key}`);
         }

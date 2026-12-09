@@ -9,15 +9,17 @@
     sub?: string;
     /** Show back: the page was opened over another. */
     back?: boolean;
+    /** What back does, when not closing the page (Settings going back to where it was chosen from). */
+    onback?: () => void;
   }
 
-  const { title, sub, back = false }: Props = $props();
+  const { title, sub, back = false, onback }: Props = $props();
   const { router } = useApp();
 </script>
 
 {#if back}
   <div class="nav">
-    <button class="back" onclick={() => router.back()}><Icon name="back" />Back</button>
+    <button class="back" onclick={() => (onback ? onback() : router.back())}><Icon name="back" />Back</button>
   </div>
 {/if}
 <header>

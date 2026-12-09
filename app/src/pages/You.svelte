@@ -5,6 +5,8 @@
   import { useApp } from "../nav/context";
   import { WIDTHS } from "../editor/settings.svelte";
   import { CARD_CHOICES } from "../review/settings.svelte";
+  import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, FINAL_CARDS, FINAL_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, holidayDates, type NumberChoice } from "../settings/time";
+  import { WorkloadSettings, type NumberSetting } from "../settings/workload.svelte";
   import PageHead from "./PageHead.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
@@ -13,7 +15,27 @@
     ["dark", "Dark"],
   ];
 
-  const { motion, study, editor } = useApp();
+  const { motion, study, editor, library, router } = useApp();
+  const time = new WorkloadSettings(library.core, () => library.settle());
+  let readFailed = $state(false);
+  void time.load().catch(() => (readFailed = true));
+  let from = $state("");
+  let to = $state("");
+  let holidayProblem = $state("");
+
+  async function addHoliday() {
+    holidayProblem = "";
+    if (from === "" || to === "") {
+      holidayProblem = "Choose the first and last day.";
+      return;
+    }
+    if (!(await time.addHoliday(from, to))) {
+      holidayProblem = "A holiday ends on or after the day it starts.";
+      return;
+    }
+    from = "";
+    to = "";
+  }
 
   /** The Markdown markers each button and shortcut can insert; every one renders the same. */
   const STYLES = [
@@ -39,7 +61,85 @@
   }
 </script>
 
-<PageHead title="You" />
+{#snippet numbers(id: string, label: string, key: NumberSetting, choices: readonly NumberChoice[], note: string)}
+  {#if time.workload}
+    {@const now = time.workload[key]}
+    <p class="label" id={id}>{label}</p>
+    <div class="choices" role="group" aria-labelledby={id} data-setting={key}>
+      {#each choices as [value, words] (value)}
+        <button aria-pressed={now === value} onclick={() => void time.setNumber(key, value)}>{words}</button>
+      {/each}
+    </div>
+    <p class="note">{note}</p>
+  {/if}
+{/snippet}
+
+<PageHead title="You" back={router.previous !== null} onback={() => router.returnToPrevious()} />
+<section aria-labelledby="your-time">
+  <h2 id="your-time" class="section">Your time</h2>
+  {#if readFailed}
+    <p class="note" role="alert">Your time couldn't be read.</p>
+  {:else if time.workload}
+    {@const w = time.workload}
+    <p class="label" id="daily">Daily time</p>
+    <div class="choices" role="group" aria-labelledby="daily">
+      {#each [null, ...DAILY_MINUTES] as minutes (minutes)}
+        <button aria-pressed={w.dailyMinutes === minutes} onclick={() => void time.setDailyMinutes(minutes)}>{minutes === null ? "No limit" : minutes}</button>
+      {/each}
+    </div>
+    <p class="note">{w.dailyMinutes === null ? "Everything due is ready each day." : "Minutes a day. Cards beyond that wait and come back over the next few days."}</p>
+    <p class="label" id="easy">Easy days</p>
+    <div class="choices" role="group" aria-labelledby="easy">
+      {#each WEEKDAYS as [day, short, long] (day)}
+        <button class="day" aria-label={long} aria-pressed={w.easyDays.includes(day)} onclick={() => void time.toggleEasyDay(day)}>{short}</button>
+      {/each}
+    </div>
+    <p class="note">Half your daily time on these days.</p>
+    <p class="label" id="holidays">Holidays</p>
+    {#if w.holidays.length > 0}
+      <ul class="holidays" aria-labelledby="holidays">
+        {#each w.holidays as holiday (`${holiday.from}/${holiday.to}`)}
+          {@const dates = holidayDates(holiday)}
+          <li data-holiday>
+            <span>{dates}</span>
+            <button class="remove" aria-label="Remove holiday {dates}" onclick={() => void time.removeHoliday(holiday)}>Remove</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <form
+      class="add-holiday"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void addHoliday();
+      }}
+    >
+      <label>From <input type="date" bind:value={from} /></label>
+      <label>To <input type="date" bind:value={to} /></label>
+      <button class="toggle" type="submit">Add holiday</button>
+    </form>
+    {#if holidayProblem}<p class="note" role="alert" data-holiday-problem>{holidayProblem}</p>{/if}
+    <p class="note">Nothing is asked on a holiday.</p>
+    <details class="more">
+      <summary>More</summary>
+      {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with an assessment coming. Older cards get the rest.")}
+      {@render numbers("current", "Cards count as current for", "currentDays", CURRENT_DAYS, "Days after a card is added.")}
+      {@render numbers("near", "Assessment window", "nearDays", NEAR_DAYS, "Days before an assessment when current topics get three quarters of the day, while its deck has new cards to learn.")}
+      {@render numbers("final", "Last days before an assessment", "finalDays", FINAL_DAYS, "Kept for review: the deck's new cards are spread over the days before them. With a daily time.")}
+      {#if time.workload}
+        {@const now = time.workload.finalCards}
+        <p class="label" id="final-cards">In those last days</p>
+        <div class="choices" role="group" aria-labelledby="final-cards" data-setting="finalCards">
+          {#each FINAL_CARDS as [value, words] (value)}
+            <button aria-pressed={now === value} onclick={() => void time.setFinalCards(value)}>{words}</button>
+          {/each}
+        </div>
+        <p class="note">Besides what's due, the cards you're least likely to remember come first.</p>
+      {/if}
+    </details>
+    {#if time.problem}<p class="note" role="alert">{time.problem}</p>{/if}
+  {/if}
+</section>
 <section aria-labelledby="appearance">
   <h2 id="appearance" class="section">Appearance</h2>
   <div class="choices" role="group" aria-labelledby="appearance">
@@ -50,6 +150,8 @@
 </section>
 <section aria-labelledby="study">
   <h2 id="study" class="section">Study</h2>
+  {@render numbers("new-per-day", "New cards a day", "newPerDay", NEW_PER_DAY, "With no daily time. With one, your minutes set how many.")}
+  {@render numbers("early", "Study early before a holiday", "earlyDays", EARLY_DAYS, "Home offers the cards that fall due while you're away.")}
   <p class="label" id="grading">Grading buttons</p>
   <div class="choices" role="group" aria-labelledby="grading">
     {#each [[2, "Two"], [4, "Four"]] as const as [count, label] (count)}
@@ -156,8 +258,76 @@
     font-size: 0.8125rem;
   }
 
+  .more {
+    margin-top: 1rem;
+  }
+
+  .more summary {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
   .toggle {
     background: var(--sunk);
+  }
+
+  .day {
+    min-width: 2.75rem;
+    padding: 0 0.625rem;
+  }
+
+  .holidays {
+    display: grid;
+    gap: 0.25rem;
+    max-width: 30rem;
+    margin: 0 0 0.5rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.875rem;
+  }
+
+  .holidays li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .remove {
+    min-height: 2rem;
+    padding: 0 0.75rem;
+    color: var(--ink);
+  }
+
+  .add-holiday {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+  }
+
+  .add-holiday label {
+    display: grid;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .add-holiday input {
+    min-height: 2.25rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+  }
+
+  .add-holiday .toggle {
+    color: var(--ink);
   }
 
   .marker {

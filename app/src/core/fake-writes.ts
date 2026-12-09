@@ -72,7 +72,8 @@ export class FakeWrites {
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): string {
     const ticket = String(this.#tickets);
     this.#tickets += 1;
-    this.#push({ kind: "review", ticket, prompt, grade, mode, durationMs, at: Date.now() });
+    // Held as given now, as the core holds its own copy: the caller may reuse its object.
+    this.#push({ kind: "review", ticket, prompt: { card: prompt.card, key: prompt.key }, grade, mode, durationMs, at: Date.now() });
     return ticket;
   }
 
@@ -83,14 +84,24 @@ export class FakeWrites {
     this.#push({ kind: "retract", ticket });
   }
 
-  /** Queue an edit; a newer one of the same card replaces one still waiting. Its number. */
-  editLater(card: string, seen: string, edit: CardEdit): number {
+  /**
+   * Queue an edit; a newer one of the same card from the same `seen`
+   * replaces one still waiting, unless an answer was queued after it. Its
+   * number.
+   */
+  editLater(card: string, seen: string, given: CardEdit): number {
     const number = this.#edits;
     this.#edits += 1;
     const readyAt = Date.now() + EDIT_DELAY_MS;
+    // Held as given now, as the core holds its own copy: the caller may reuse its object.
+    const edit = given.choices === undefined ? { ...given } : { ...given, choices: [...given.choices] };
     const at = this.#lastEdit(card);
-    const waiting = at >= 0 && !(at === 0 && this.#inFlight) ? this.#items[at] : undefined;
-    if (waiting?.kind === "edit") {
+    // Only an edit from the same read, with no answer queued after it:
+    // taking its place must not write this one before an answer it
+    // followed, nor check it against another read's stamp.
+    const replaceable = at >= 0 && !(at === 0 && this.#inFlight) && !this.#items.slice(at + 1).some((i) => i.kind !== "edit");
+    const waiting = replaceable ? this.#items[at] : undefined;
+    if (waiting?.kind === "edit" && waiting.seen === seen) {
       this.#items[at] = { ...waiting, number, edit, readyAt };
       this.#changed();
     } else {
@@ -108,8 +119,11 @@ export class FakeWrites {
   }
 
   async settleEdit(card: string): Promise<SettledEdit | null> {
-    await this.#until(() => this.#failed !== null || !this.#items.some((i) => i.kind === "edit" && i.card === card));
-    if (this.#failed !== null) {
+    const queued = () => this.#items.some((i) => i.kind === "edit" && i.card === card);
+    await this.#until(() => this.#failed !== null || !queued());
+    // The card's own state first: a write failing after its edits were
+    // written is no fault of theirs.
+    if (this.#failed !== null && queued()) {
       throw new CoreError({ kind: "failed", message: this.#failed });
     }
     const settled = this.#cards.get(card)?.settled ?? null;
@@ -131,22 +145,49 @@ export class FakeWrites {
     return this.settleEdit(card);
   }
 
+  /**
+   * Drop the card's queued edits numbered `edits`: the leaving window's own,
+   * so another window's edits of the card stay. One being written now is
+   * not stopped. A failed head dropped leaves nothing failed, and the writer
+   * goes on to what was behind it.
+   */
+  discardEdit(card: string, edits: readonly number[]): void {
+    const numbers = new Set(edits);
+    const head = this.#items[0];
+    const dropped = (item: Item) => item.kind === "edit" && item.card === card && numbers.has(item.number);
+    this.#items = this.#items.filter((item, at) => !dropped(item) || (at === 0 && this.#inFlight));
+    if (this.#items[0] !== head) {
+      this.#failed = null;
+    }
+    this.#changed();
+    this.#run();
+  }
+
   retry(): void {
     this.#failed = null;
     this.#changed();
     this.#run();
   }
 
-  /** Once everything queued before now is written (waiting edits at once), or a write has failed. */
-  caughtUp(): Promise<void> {
+  /**
+   * Once everything queued before now is written (waiting edits at once),
+   * or a write has failed: `null`, or the fault it stopped at. `retry`
+   * tries a failed head again first, as a direct write does.
+   */
+  async caughtUp(retry = false): Promise<string | null> {
     const target = this.#seq;
     const reached = () => (this.#items[0]?.seq ?? Infinity) >= target;
     if (reached()) {
-      return Promise.resolve();
+      return null;
     }
     this.#urgent = Math.max(this.#urgent, target);
-    this.#changed();
-    return this.#until(() => reached() || this.#failed !== null);
+    if (retry) {
+      this.retry();
+    } else {
+      this.#changed();
+    }
+    await this.#until(() => reached() || this.#failed !== null);
+    return reached() ? null : this.#failed;
   }
 
   /** For tests, as quitting does: write everything now, waiting edits included. */
@@ -209,6 +250,10 @@ export class FakeWrites {
     this.#running = true;
     void this.#write().finally(() => {
       this.#running = false;
+      // Queued after the writer last looked, before it stopped.
+      if (this.#items.length > 0 && this.#failed === null) {
+        this.#run();
+      }
     });
   }
 

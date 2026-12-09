@@ -1,5 +1,5 @@
 {
-  "about": "Must-learn comes before nice-to-learn, and today says how many nice-to-learn prompts it leaves out (decision 83).",
+  "about": "Must-learn comes before nice-to-learn, and today says how many nice-to-learn cards it leaves out (decision 83).",
   "steps": [
     {"deck": "Words"},
     {"add": {"deck": "Words", "kind": "basic", "count": 14}},

@@ -19,6 +19,8 @@ export interface Entry {
   readonly params: Params;
   /** The control that opened the page: focus goes back to it. */
   readonly opener: HTMLElement | null;
+  /** Where the opener was drawn, to find it again if its page is drawn afresh. */
+  readonly openerAt: readonly number[] | null;
 }
 
 export type Move = "go" | "push" | "back";
@@ -26,6 +28,50 @@ export type Move = "go" | "push" | "back";
 function focused(): HTMLElement | null {
   const active = document.activeElement;
   return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
+/** `el`'s place in the document: its index among its parent's elements, from the body down. */
+function placeOf(el: HTMLElement | null): number[] | null {
+  const at: number[] = [];
+  for (let node: Element | null = el; node !== null && node !== document.body; node = node.parentElement) {
+    const parent: Element | null = node.parentElement;
+    if (parent === null) return null;
+    at.unshift(Array.prototype.indexOf.call(parent.children, node));
+  }
+  return el === null ? null : at;
+}
+
+/**
+ * What a control is known by when drawn again: its id and data names. Counts
+ * it shows (a deck's due cards) are left out, as they may have changed.
+ */
+export function namesOf(control: Element): Attr[] {
+  return [...control.attributes].filter(({ name, value }) => (name === "id" || name.startsWith("data-")) && !/^\d+$/.test(value));
+}
+
+/**
+ * Whether `drawn` is `control` drawn again: same kind, same names. A control
+ * with no name to know it by is never taken for another.
+ */
+function sameControl(drawn: Element, control: HTMLElement): boolean {
+  const naming = namesOf(control);
+  return drawn.tagName === control.tagName && naming.length > 0 && naming.every(({ name, value }) => drawn.getAttribute(name) === value);
+}
+
+/**
+ * The control that opened `entry`. A place left and come back to draws its
+ * pages afresh, so its opener is then the same control drawn in its place.
+ */
+function openerOf(entry: Entry): HTMLElement | null {
+  const { opener, openerAt } = entry;
+  if (opener === null || opener.isConnected || openerAt === null) {
+    return opener;
+  }
+  let found: Element | undefined = document.body;
+  for (const i of openerAt) {
+    found = found?.children[i];
+  }
+  return found instanceof HTMLElement && sameControl(found, opener) ? found : null;
 }
 
 /**
@@ -43,6 +89,8 @@ export class Router {
   #entries = $state.raw<readonly Entry[]>([]);
   #leaving = $state.raw<readonly Entry[]>([]);
   #lastMove = $state<Move>("go");
+  // The place and pages last left for another place, so Settings can go back to them.
+  #previous = $state.raw<{ readonly place: Place; readonly entries: readonly Entry[] } | null>(null);
 
   constructor() {
     this.#entries = [this.#entry("home", {}, null)];
@@ -81,6 +129,32 @@ export class Router {
     return this.#lastMove;
   }
 
+  /** The place last left for this one, or null: Settings offers to go back to it. */
+  get previous(): Place | null {
+    return this.#previous?.place ?? null;
+  }
+
+  /** Show the place last left for this one again, with the pages it had open. */
+  returnToPrevious(): boolean {
+    const previous = this.#previous;
+    if (previous === null || this.#held(() => void this.returnToPrevious())) {
+      return false;
+    }
+    this.#place = previous.place;
+    this.#entries = previous.entries;
+    this.#leaving = [];
+    this.#lastMove = "go";
+    this.#previous = null;
+    return true;
+  }
+
+  /** Remember what is on screen before moving to another place. */
+  #leave(place: Place): void {
+    if (place !== this.#place) {
+      this.#previous = { place: this.#place, entries: this.#entries };
+    }
+  }
+
   /** Ask `hold` before leaving a page; call what it returns to stop asking. */
   hold(hold: Hold): () => void {
     this.#holds.add(hold);
@@ -100,6 +174,7 @@ export class Router {
     if (this.#held(() => this.go(place))) {
       return;
     }
+    this.#leave(place);
     this.#place = place;
     this.#entries = [this.#entry(place, {}, null)];
     this.#leaving = [];
@@ -113,6 +188,7 @@ export class Router {
     }
     // Already at the place's root, as `go` keeps it: its page isn't drawn again.
     const root = place === this.#place && this.depth === 0 ? this.#entries[0] : undefined;
+    this.#leave(place);
     this.#place = place;
     this.#entries = [root ?? this.#entry(place, {}, null), this.#entry(page, params, opener)];
     this.#leaving = [];
@@ -135,7 +211,11 @@ export class Router {
     this.#leaving = [...this.#leaving, leaving];
     this.#lastMove = "back";
     // After the page below is interactive again; its scroll is already where it was.
-    void tick().then(() => leaving.opener?.focus({ preventScroll: true }));
+    // An opener no longer on the page gives way to the page's title, as opening one does.
+    void tick().then(() => {
+      const to = openerOf(leaving) ?? document.querySelector<HTMLElement>("[data-top] h1");
+      to?.focus({ preventScroll: true });
+    });
     return true;
   }
 
@@ -146,6 +226,6 @@ export class Router {
 
   #entry(page: PageName, params: Params, opener: HTMLElement | null): Entry {
     this.#next += 1;
-    return { key: this.#next, page, params, opener };
+    return { key: this.#next, page, params, opener, openerAt: placeOf(opener) };
   }
 }

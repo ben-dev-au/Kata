@@ -1226,3 +1226,50 @@ test("done_in_review_with_an_image_still_being_kept_never_closes_on_a_failed_sav
   await expect(editor).toBeVisible();
   await expect(layer(page)).toContainText("saved");
 });
+
+interface TimeFake {
+  createDeck(name: string, collection: null): Promise<string>;
+  addCard(deck: string, kind: string, front: string, back: string): string;
+  setSetting(name: string, value: string): Promise<void>;
+  answerElsewhere(prompt: { card: string; key: string }, grade: string, durationMs: number, at: number): void;
+}
+
+test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  const ids = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: TimeFake }).kataFake;
+    const deck = await fake.createDeck("Words", null);
+    const ids = Array.from({ length: 20 }, (_, i) => fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning"));
+    await fake.setSetting("daily_minutes", "5");
+    // Four of the five minutes went on another device: a minute is left.
+    fake.answerElsewhere({ card: ids[0] ?? "", key: "front" }, "good", 240_000, Date.now());
+    window.dispatchEvent(new Event("focus"));
+    return ids;
+  });
+  await expect(page.locator("[data-page=home] [data-ready-time]")).toHaveText(/^About 1 minute/);
+  await page.locator("[data-page=home] [data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+  // The last minute goes elsewhere too, while this session is open.
+  await page.evaluate((card) => {
+    (window as unknown as { kataFake: TimeFake }).kataFake.answerElsewhere({ card, key: "front" }, "good", 60_000, Date.now());
+  }, ids[19] ?? "");
+  const note = layer(page).locator("[data-time-note]");
+  for (let i = 0; i < 10 && !(await note.isVisible()); i += 1) {
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect(card(page)).not.toHaveAttribute("data-shown");
+  }
+  await expect(note).toHaveText("That's your 5 minutes. Keep going if you like.");
+  await expect(card(page)).toBeVisible();
+  await reveal(page);
+  await page.keyboard.press("2");
+  await expect(note).toHaveCount(0);
+  await expect(card(page)).toBeVisible();
+  // Closed, Home says the day's time is done and still offers more.
+  await layer(page).locator("[data-review-close]").click();
+  await expect(layer(page)).toHaveCount(0);
+  await expect(page.locator("[data-page=home] [data-time-used]")).toContainText("That's today's time");
+  await expect(page.locator("[data-page=home] [data-keep-going]")).toBeVisible();
+});

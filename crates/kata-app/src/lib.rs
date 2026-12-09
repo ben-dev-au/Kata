@@ -52,33 +52,51 @@ async fn on_library<T: Send + 'static>(
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    run_on_library(shared, timing, false, f).await
+    run_on_library(shared, timing, Order::Now, f).await
 }
 
 /// As [`on_library`], once the writes queued before it are written: for
-/// the reads that show what was answered or typed, and the editor's direct
-/// writes, which must follow its queued ones.
+/// the reads that show what was answered or typed.
 async fn after_writes<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    run_on_library(shared, timing, true, f).await
+    run_on_library(shared, timing, Order::AfterWrites, f).await
+}
+
+/// As [`after_writes`], for the editor's direct writes, which must follow
+/// its queued ones: refused if they still can't be written.
+async fn write_after_writes<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    run_on_library(shared, timing, Order::WriteAfterWrites, f).await
+}
+
+/// When a command runs against the write queue.
+#[derive(Clone, Copy)]
+enum Order {
+    Now,
+    AfterWrites,
+    WriteAfterWrites,
 }
 
 async fn run_on_library<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
-    wait: bool,
+    order: Order,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     let shared = Arc::clone(&shared);
-    let answer =
-        tauri::async_runtime::spawn_blocking(
-            move || if wait { shared.after_writes(f) } else { shared.with(f) },
-        )
-        .await
-        .map_err(|e| CommandError::Failed { message: e.to_string() })?;
+    let answer = tauri::async_runtime::spawn_blocking(move || match order {
+        Order::Now => shared.with(f),
+        Order::AfterWrites => shared.after_writes(f),
+        Order::WriteAfterWrites => shared.write_after_writes(f),
+    })
+    .await
+    .map_err(|e| CommandError::Failed { message: e.to_string() })?;
     timing.mark(Mark::FirstAnswer);
     answer
 }
@@ -194,6 +212,36 @@ async fn today(
     day: commands::DayInput,
 ) -> Result<kata_core::store::Today, CommandError> {
     after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
+}
+
+/// The workload settings, once queued writes have landed.
+#[tauri::command]
+async fn workload(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<commands::WorkloadView, CommandError> {
+    after_writes(shared, timing, |lib| commands::workload(lib)).await
+}
+
+#[tauri::command]
+async fn set_setting(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    name: String,
+    value: String,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::set_setting(lib, &name, &value)).await
+}
+
+#[tauri::command]
+async fn set_deck_course(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    deck: String,
+    assessments: Option<Vec<String>>,
+    nice: Option<bool>,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::set_deck_course(lib, &deck, assessments, nice)).await
 }
 
 /// Queue an answer; it is written behind the page.
@@ -335,6 +383,9 @@ pub fn run() {
             move_deck,
             study,
             today,
+            workload,
+            set_setting,
+            set_deck_course,
             review,
             retract,
             settle_writes,
@@ -348,6 +399,7 @@ pub fn run() {
             editor_commands::edit_card_later,
             editor_commands::settle_edit,
             editor_commands::flush_edit,
+            editor_commands::discard_edit,
             editor_commands::add_media,
             editor_commands::set_deck_language,
             editor_commands::study_card,

@@ -131,7 +131,7 @@
   async function begin() {
     opened = "opening";
     try {
-      await session.start({ scope, mode, day: todayInfo(), cards: study.cards[mode] });
+      await session.start({ scope, mode, day: todayInfo(), cards: study.cards[mode], ask: review.ask });
       opened = "open";
       await tick();
       focusAct();
@@ -484,6 +484,7 @@
           <MatchBoard prompts={board} reduced={motion.reduced} onmatch={matched} onsay={say} ondone={() => (board = [])} />
         {/key}
       {:else if opened === "open" && current && mode !== "match"}
+        {#if session.note}<p class="time-note" role="status" data-time-note>{session.note}</p>{/if}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} frozen={waiting} {onfeel} ongrade={grade} bind:card />
       {:else if opened === "open" && !current && !session.readFailed && !session.done}
         <p class="note muted" role="status" data-reading>Reading your next cards.</p>
@@ -657,6 +658,14 @@
     display: flex;
     flex-direction: column;
     flex-shrink: 1;
+  }
+
+  /* Said once, over the next card: the day's time is used, and the session goes on. */
+  .time-note {
+    margin: 0 0 0.625rem;
+    color: var(--muted);
+    font-size: 0.9375rem;
+    text-align: center;
   }
 
   .note {

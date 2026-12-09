@@ -19,12 +19,13 @@ use crate::ids::{CardId, DeckId};
 use crate::model::CardKind;
 use crate::{CoreError, Result};
 
-/// The fields an editor shows and writes. A change to any of them since a
-/// read means an edit from that read would overwrite something unseen;
-/// suspending, tags and reviews don't count.
-const EDITED: &str = "('deck', 'kind', 'front', 'back', 'extra', 'choices')";
+/// The fields an editor shows and writes, its nice-to-learn mark among
+/// them. A change to any of them since a read means an edit from that read
+/// would overwrite something unseen; suspending, tags and reviews don't
+/// count.
+const EDITED: &str = "('deck', 'kind', 'front', 'back', 'extra', 'choices', 'nice')";
 /// The same fields, in the order a stamp holds their clocks.
-const EDITED_ORDER: [&str; 6] = ["deck", "kind", "front", "back", "extra", "choices"];
+const EDITED_ORDER: [&str; 7] = ["deck", "kind", "front", "back", "extra", "choices", "nice"];
 
 /// What an edit started from: the clock of each field the editor writes.
 /// Any of them differing later means the card changed unseen, even by a

@@ -8,7 +8,7 @@ use common::{HOUR_MS, T0, UNDO_V6, UNDO_V7, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
 use kata_core::model::{CardKind, NewCard};
-use kata_core::store::{EditOutcome, EditStamp, Library};
+use kata_core::store::{Ask, EditOutcome, EditStamp, Library};
 use kata_core::version_vector::VersionVector;
 
 fn add(lib: &mut Library) -> kata_core::ids::CardId {
@@ -76,6 +76,21 @@ fn an_edit_from_an_older_read_is_not_saved() {
     lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
     let outcome = lib.edit_card_if(id, &now.seen, vec![CardField::Extra("More".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+}
+
+#[test]
+fn a_nice_mark_set_elsewhere_is_not_overwritten() {
+    let (mut lib, clock) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    clock.advance(1_000);
+    // Another window marks it nice to learn meanwhile; this one, which
+    // never saw that, saves it unmarked.
+    lib.edit_card(id, vec![CardField::Nice(true)]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Nice(false)]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
+    assert!(newer.nice);
+    assert!(lib.card_for_edit(id).unwrap().unwrap().nice, "nothing of mine was written");
 }
 
 #[test]
@@ -242,7 +257,13 @@ fn one_card_reads_as_a_session_shows_it() {
     for mode in
         [StudyMode::Flip, StudyMode::Cram, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match]
     {
-        let query = StudyQuery { scope: Scope::Deck(deck), mode, day: common::day_from(T0), cards: None };
+        let query = StudyQuery {
+            scope: Scope::Deck(deck),
+            mode,
+            day: common::day_from(T0),
+            cards: None,
+            ask: Ask::Today,
+        };
         let page = lib.study(&query, None, 100).unwrap();
         for &card in &cards {
             let session: Vec<_> =

@@ -56,7 +56,15 @@ fn front(card: &str) -> PromptInput {
 }
 
 fn edit_front(text: &str) -> CardEdit {
-    CardEdit { deck: None, kind: None, front: Some(text.into()), back: None, extra: None, choices: None }
+    CardEdit {
+        deck: None,
+        kind: None,
+        front: Some(text.into()),
+        back: None,
+        extra: None,
+        choices: None,
+        nice: None,
+    }
 }
 
 /// Every review stored, in the order written: (card, grade as text, its time, retracted).
@@ -194,11 +202,13 @@ fn drain_writes_a_waiting_edit_at_once() {
     let (shared, _, cards) = shared_with(1);
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let started = Instant::now();
     shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
     shared.review_later(&front(card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
-    let started = Instant::now();
     shared.drain();
-    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS / 2), "{:?}", started.elapsed());
+    // Left to wait, the edit could not be written before its half second
+    // from queueing: that is the only bound, so a slow machine can't fail it.
+    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS), "{:?}", started.elapsed());
     let now = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "France");
     assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())).unwrap(), 1);
@@ -248,14 +258,24 @@ fn bad_input_is_refused_when_queued() {
 fn queueing_returns_before_the_write() {
     let (shared, _, cards) = shared_with(1);
     let (release, holder) = hold(&shared);
-    let seen = "00".repeat(6 * 29);
-    let started = Instant::now();
-    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
-    shared.edit_card_later(&cards[0], &seen, edit_front("France")).unwrap();
-    let took = started.elapsed();
-    assert!(took < Duration::from_millis(1), "queueing took {took:?}");
+    let seen = "00".repeat(7 * 29);
+    let (queued, done) = mpsc::channel();
+    let queueing = {
+        let shared = Arc::clone(&shared);
+        let card = cards[0].clone();
+        thread::spawn(move || {
+            shared.review_later(&front(&card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+            shared.edit_card_later(&card, &seen, edit_front("France")).unwrap();
+            queued.send(()).unwrap();
+        })
+    };
+    // Both return while the library is still held: neither waits on it.
+    // The wait is long only so a slow machine can't fail it.
+    let returned = done.recv_timeout(Duration::from_secs(10));
     drop(release);
     holder.join().unwrap();
+    queueing.join().unwrap();
+    assert_eq!(returned, Ok(()), "queueing waited for the library");
 }
 
 #[test]
@@ -289,11 +309,12 @@ fn a_read_brings_a_waiting_edit_forward() {
     let (shared, _, cards) = shared_with(1);
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
-    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
     let started = Instant::now();
+    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "France");
-    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS / 2), "{:?}", started.elapsed());
+    // As in the drain: the half second from queueing is the only bound.
+    assert!(started.elapsed() < Duration::from_millis(EDIT_DELAY_MS), "{:?}", started.elapsed());
 }
 
 #[test]
@@ -379,17 +400,38 @@ fn a_failing_write_is_reported_and_kept_for_retry() {
     assert_eq!(reviews(&shared).len(), 2);
 }
 
-#[test]
-fn drain_returns_when_the_disk_is_full() {
+/// How long the drain takes over one answer the library never lets it
+/// write, the writer having tried it first or not.
+fn drain_while_held(writer_tries_first: bool) -> Duration {
     let dir = tempfile::tempdir().unwrap();
     let (shared, cards, other) = on_disk(dir.path());
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    if !writer_tries_first {
+        shared.hold_writer();
+    }
     shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    // Either the writer's try has failed, or it took nothing.
+    let state = if writer_tries_first { settled(&shared) } else { settle_briefly(&shared) };
+    assert_eq!(state.failed.is_some(), writer_tries_first, "{state:?}");
     let started = Instant::now();
     shared.drain();
-    // One try, at the database's own patience, and no more.
-    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    let took = started.elapsed();
     other.execute_batch("COMMIT").unwrap();
+    took
+}
+
+#[test]
+fn drain_tries_an_answer_never_started_once() {
+    // One try, at the database's own patience (5 s), and no more.
+    let took = drain_while_held(false);
+    assert!(took >= Duration::from_secs(4) && took < Duration::from_secs(8), "{took:?}");
+}
+
+#[test]
+fn drain_tries_an_answer_that_failed_once_more() {
+    // The writer's failed try doesn't count: the drain gives it one more.
+    let took = drain_while_held(true);
+    assert!(took >= Duration::from_secs(4) && took < Duration::from_secs(8), "{took:?}");
 }
 
 #[test]
@@ -406,4 +448,178 @@ fn nothing_is_queued_once_the_app_is_quitting() {
         shared.edit_card_later(&cards[0], &seen, edit_front("x")),
         Err(CommandError::Failed { .. })
     ));
+}
+
+#[test]
+fn an_edit_queued_after_an_answer_is_written_after_it() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared
+        .edit_card_later(card, &seen, CardEdit { back: Some("Paris".into()), ..edit_front("France") })
+        .unwrap();
+    shared.review_later(&front(card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    // Made a cloze while the first edit still waits: the front prompt goes,
+    // but only after the answer to it, as queued.
+    let cloze = CardEdit { kind: Some(CardKind::Cloze), ..edit_front("{{c1::France}}") };
+    shared.edit_card_later(card, &seen, cloze).unwrap();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    assert_eq!(reviews(&shared).len(), 1);
+    let SettledEdit { outcome, .. } = shared.flush_edit(card).unwrap().expect("an edit was queued");
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("{{c1::France}}", "Paris"));
+}
+
+#[test]
+fn an_edit_from_an_older_read_is_not_written_with_a_newer_stamp() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let old = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let EditOutcomeView::Saved { seen: new } =
+        shared.after_writes(|lib| commands::edit_card(lib, card, &old, edit_front("Elsewhere"))).unwrap()
+    else {
+        panic!("the first edit saves")
+    };
+    // A window that read the change edits from it; one that read before it
+    // edits too, while the first still waits.
+    shared.edit_card_later(card, &new, edit_front("Mine")).unwrap();
+    shared.edit_card_later(card, &old, edit_front("Stale")).unwrap();
+    let SettledEdit { outcome, .. } = shared.flush_edit(card).unwrap().expect("an edit was queued");
+    assert!(matches!(outcome, EditOutcomeView::ChangedElsewhere { .. }), "{outcome:?}");
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "Mine");
+}
+
+#[test]
+fn a_direct_write_waits_for_a_failed_answer_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    assert!(settled(&shared).failed.is_some());
+    // Refused while the answer still can't be written: it is tried again first.
+    let mut ran = false;
+    let refused = shared.write_after_writes(|_| {
+        ran = true;
+        Ok(())
+    });
+    assert!(matches!(refused, Err(CommandError::Failed { .. })) && !ran, "{refused:?}");
+    other.execute_batch("COMMIT").unwrap();
+    // Adding a card follows the answer queued before it, which is written
+    // first now the library is free again.
+    let added = shared.write_after_writes(|lib| {
+        let answers = reviews_in(lib).len();
+        add(lib, 1);
+        Ok(answers)
+    });
+    assert_eq!(added, Ok(1));
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+}
+
+/// An edit written before a later write fails settles as written: what the
+/// queue met after it is no fault of this card's.
+#[test]
+fn an_edit_written_before_a_later_failure_is_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card), Ok(Some(_))), "the edit is written");
+    // An answer queued after it fails before the edit's page asks again.
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    assert!(settled(&shared).failed.is_some());
+    let settled_edit = shared.settle_edit(card);
+    other.execute_batch("COMMIT").unwrap();
+    let Ok(Some(SettledEdit { edit, outcome: EditOutcomeView::Saved { .. } })) = settled_edit else {
+        panic!("settled as written: {settled_edit:?}")
+    };
+    assert_eq!(edit, mine);
+    // The card's own edit held behind the failure still reports it.
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.edit_card_later(card, &seen, edit_front("Again")).unwrap();
+    assert!(matches!(shared.settle_edit(card), Err(CommandError::Failed { .. })));
+    other.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn a_discarded_edit_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
+    other.execute_batch("COMMIT").unwrap();
+    // Left without saving: what an answer's retry writes no longer has it.
+    shared.discard_edit(card, &[mine]).unwrap();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    shared.retry_writes();
+    shared.drain();
+    let now = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "Country 0");
+    assert_eq!(shared.settle_edit(card), Ok(None));
+}
+
+#[test]
+fn discarding_a_failed_edit_lets_the_answer_behind_it_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    other.execute_batch("COMMIT").unwrap();
+    // The failed head goes, and the answer behind it is written with no retry.
+    shared.discard_edit(card, &[mine]).unwrap();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(1));
+    assert_eq!(shared.settle_edit(&cards[1]), Ok(None), "no stale fault for another card");
+}
+
+#[test]
+fn discarding_keeps_another_windows_edits_of_the_card() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let first = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let edit_back = |text: &str| CardEdit { front: None, back: Some(text.into()), ..edit_front("") };
+    shared.edit_card_later(card, &first, edit_back("One")).unwrap();
+    let Some(SettledEdit { outcome: EditOutcomeView::Saved { seen: later }, .. }) =
+        shared.flush_edit(card).unwrap()
+    else {
+        panic!("the first edit saves")
+    };
+    // A window opened before that save edits the card; this one edits it
+    // again, then leaves without saving.
+    let theirs = shared.edit_card_later(card, &first, edit_front("Theirs")).unwrap();
+    let mine = shared.edit_card_later(card, &later, edit_back("Two")).unwrap();
+    shared.discard_edit(card, &[mine]).unwrap();
+    let SettledEdit { edit, outcome } = shared.flush_edit(card).unwrap().expect("their edit is still queued");
+    assert_eq!(edit, theirs);
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Theirs", "One"));
+}
+
+#[test]
+fn a_held_writer_leaves_every_answer_to_the_drain() {
+    let (shared, _, cards) = shared_with(1);
+    shared.hold_writer();
+    for grade in [Grade::Again, Grade::Good, Grade::Easy] {
+        shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
+    }
+    assert!(settle_briefly(&shared).saving, "the writer took nothing");
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(0));
+    shared.drain();
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(3));
+}
+
+fn settle_briefly(shared: &Arc<Shared>) -> WriteState {
+    shared.settle_writes(Duration::from_millis(200))
 }

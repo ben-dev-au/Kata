@@ -22,6 +22,8 @@
   const { library }: { library: Library } = $props();
 
   const router = new Router();
+  /** Back: close the top page, or from Settings' own page, go back to where it was chosen from. */
+  const back = (): boolean => router.back() || (router.place === "you" && router.depth === 0 && router.returnToPrevious());
   const motion = new Motion();
   const review = new ReviewLayer();
   const browse = new BrowseFilter();
@@ -43,7 +45,7 @@
   const wide = $derived(roomForSidebar(width, remPx));
   let pages: HTMLElement;
 
-  onMount(() => onBackSwipe(pages, () => router.back()));
+  onMount(() => onBackSwipe(pages, back));
 
   const section = (key: number | undefined) => pages.querySelector<HTMLElement>(`[data-key="${String(key)}"]`);
 
@@ -140,7 +142,7 @@
       browse.askFocus();
       router.go("browse");
     } else if ((event.key === "Escape" && !command && !typing(event.target)) || (command && event.key === "[")) {
-      if (router.back()) {
+      if (back()) {
         event.preventDefault();
       }
     }

@@ -2,7 +2,7 @@
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
   import { tick } from "svelte";
-  import type { BrowseRow, StudyMode } from "../core/api";
+  import type { Ask, BrowseRow, StudyMode, Today } from "../core/api";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
@@ -12,6 +12,7 @@
   import { useApp } from "../nav/context";
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
+  import { longDate } from "../settings/time";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { library, router, review, motion, browse } = useApp();
@@ -33,6 +34,36 @@
   let reasons = $state<Reasons | null>(null);
   /** The check under way, which a mode pressed meanwhile waits for. */
   let checking: Promise<Reasons> | null = null;
+
+  /** Today's offer, read again whenever the library changes; `null` until read, or when it couldn't be. */
+  let today = $state<Today | null>(null);
+  let todayReads = 0;
+
+  $effect(() => {
+    void library.changes;
+    const read = ++todayReads;
+    library.core.today(todayInfo()).then(
+      (found) => {
+        if (read === todayReads) today = found;
+      },
+      () => {
+        if (read === todayReads) today = null;
+      },
+    );
+  });
+
+  /** With a daily time, this deck's part of today's offer (decision 94); `null` without one. */
+  const share = $derived.by(() => {
+    if (!today || today.budgetMs === null || today.holidayUntil !== null) {
+      return null;
+    }
+    return today.byDeck.find(([deckId]) => deckId === id)?.[1] ?? 0;
+  });
+
+  /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
+  const plan = $derived(today?.plans.find((p) => p.deck === id) ?? null);
+  /** The plan takes more than today's time. */
+  const over = $derived(plan !== null && today !== null && today.budgetMs !== null && plan.minutesADay * 60_000 > today.budgetMs);
 
   /** Checks started, and the newest whose answer is shown: an older answer never overwrites a newer one. */
   let started = 0;
@@ -110,9 +141,9 @@
     }
   }
 
-  function study(mode: StudyMode, from: HTMLElement) {
+  function study(mode: StudyMode, from: HTMLElement, ask: Ask = "today") {
     if (deck) {
-      review.open(from, mode, { kind: "deck", deck: deck.id });
+      review.open(from, mode, { kind: "deck", deck: deck.id }, ask);
     }
   }
 
@@ -167,9 +198,32 @@
 
     <section class="study" data-study aria-labelledby="study-{id}">
       <h2 class="head" id="study-{id}">Study</h2>
+      {#if plan}
+        <p class="plan" data-plan>
+          About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}
+        </p>
+      {/if}
       <div class="modes">
-        {#if readyIn(deck) > 0}
+        {#if share !== null && share > 0}
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
+            <span><b>Review today's {n(share)}</b><span>This deck's part of your daily time.</span></span>
+            <span class="start">Start</span>
+          </button>
+          <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
+            <span><b>{n(deck.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <Icon name="chevron" />
+          </button>
+        {:else if share !== null && readyIn(deck) > 0}
+          <button class="mode" data-mode="review" onclick={(e) => shrug(e.currentTarget)}>
+            <span><b>Review today's</b><span>This deck's part of today is done.</span></span>
+          </button>
+          <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
+            <span><b>{n(deck.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <Icon name="chevron" />
+          </button>
+        {:else if readyIn(deck) > 0}
+          <!-- On a holiday the day offers nothing; a deck opened anyway asks what it has due. -->
+          <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget, (today?.holidayUntil ?? null) === null ? "today" : "allDue")}>
             <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(deck)}.</span></span>
             <span class="start">Start</span>
           </button>
@@ -212,7 +266,7 @@
       <section aria-labelledby="more-{id}">
         <h2 class="head" id="more-{id}">More</h2>
         <div class="modes">
-          <button class="mode" onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
+          <button class="mode" data-deck-settings onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
             <span><b>Deck settings</b></span>
             <Icon name="chevron" />
           </button>
@@ -223,7 +277,7 @@
     <section class="cards" aria-labelledby="cards-{id}">
       <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
       <div class="tools">
-        <button class="add" onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
+        <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
         {#if deck.total > 0}
           <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
         {/if}
@@ -251,6 +305,12 @@
     color: var(--muted);
     font-size: 0.90625rem;
     overflow-wrap: anywhere;
+  }
+
+  .plan {
+    margin: 0 0 0.75rem;
+    color: var(--muted);
+    font-size: 0.90625rem;
   }
 
   .layout {

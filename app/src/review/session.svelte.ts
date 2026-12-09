@@ -91,8 +91,14 @@ export class Session {
   /** Each prompt answered this session, by id. Bookkeeping only, never shown, so not reactive. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
   #seen = new Set<string>();
+  /** Each prompt a page gave this session, by id: today's later pages leave them out. Bookkeeping only. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
+  #given = new Map<string, PromptRef>();
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
   #shownAt = 0;
+  /** Whether today's time has been checked once today's offer ran out; set from the start with no daily time. */
+  #checkedTime = false;
+  #note = $state<string | null>(null);
 
   /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
   constructor(core: CoreApi, day: () => DayInfo = todayInfo) {
@@ -147,6 +153,11 @@ export class Session {
     return this.#summary;
   }
 
+  /** Said once, over the next card, when the session goes on past the daily time. */
+  get note(): string | null {
+    return this.#note;
+  }
+
   /**
    * Begin `query`'s session with its first page. Rejects as the core does
    * (a library that can't be read, a bad query), leaving nothing to ask.
@@ -162,15 +173,26 @@ export class Session {
     this.#readFailed = false;
     this.#last = null;
     this.#seen.clear();
-    const [page, decks] = await Promise.all([this.#core.study(query, null, PAGE), this.#core.decks(query.day.dayStart)]);
+    this.#given.clear();
+    this.#note = null;
+    const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
+    const [page, decks, today] = await Promise.all([
+      this.#core.study(query, null, PAGE),
+      this.#core.decks(query.day.dayStart),
+      offered ? this.#core.today(query.day) : null,
+    ]);
+    // Only today's offer, with a daily time, can run out before the time does.
+    this.#checkedTime = today?.budgetMs === null || today?.budgetMs === undefined || today.holidayUntil !== null;
     const before = mastered(decks, query.scope);
     this.#summary = { answered: 0, rightFirstTime: 0, startMastered: before, nowMastered: before };
     this.#query = query;
+    this.#give(page.prompts);
     this.#queue = page.prompts;
     this.#next = page.next;
     this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
     this.#shownAt = performance.now();
     this.#began = this.#shownAt;
+    this.#keepGoingIfTimeIsUp();
   }
 
   /** The next `count` prompts to ask, the one on screen first: a match board's. */
@@ -216,6 +238,7 @@ export class Session {
     };
     this.#queue = rest;
     this.#last = write;
+    this.#note = null;
     this.#shownAt = performance.now();
     if (this.#saving === "failed") {
       // The next answer tries again, first things first.
@@ -477,6 +500,11 @@ export class Session {
   }
 
   /** Read the next page once few prompts are left. */
+  /** Notes what a page gave. */
+  #give(prompts: StudyPrompt[]): void {
+    for (const p of prompts) this.#given.set(idOf(p.view.prompt), p.view.prompt);
+  }
+
   #readAhead(): void {
     const query = this.#query;
     const after = this.#next;
@@ -485,8 +513,14 @@ export class Session {
     }
     const generation = this.#generation;
     this.#readFailed = false;
+    // Every prompt the session holds, so today's next page leaves it out:
+    // each a page gave (answered, waiting, skipped or set aside; an answer
+    // may not have reached the core yet), and anything waiting here.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and sent at once
+    const holding = new Map(this.#given);
+    for (const p of [...this.#queue, ...this.#skipped]) holding.set(idOf(p.view.prompt), p.view.prompt);
     this.#reading = this.#core
-      .study({ ...query, day: this.#day() }, after, PAGE)
+      .study({ ...query, day: this.#day(), holding: [...holding.values()] }, after, PAGE)
       .then((page) => {
         if (generation !== this.#generation) {
           return;
@@ -495,6 +529,7 @@ export class Session {
         // A counted page says what's left now, so cards deleted meanwhile drop out.
         const left = page.total ?? this.#unread;
         this.#unread = page.next === null ? 0 : Math.max(0, left - page.prompts.length);
+        this.#give(page.prompts);
         this.#queue = [...this.#queue, ...page.prompts];
       })
       .catch(() => {
@@ -512,8 +547,59 @@ export class Session {
       });
   }
 
+  /**
+   * Today's offer has run out: once its time is used up, say so and go on
+   * with everything due (decision 94's "Keep going"). Inside the time, the
+   * offer held all that fits, so the session ends.
+   */
+  #keepGoingIfTimeIsUp(): void {
+    const query = this.#query;
+    const ranOut = this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null;
+    if (!query || query.mode !== "flip" || (query.ask ?? "today") !== "today" || this.#checkedTime || !ranOut) {
+      return;
+    }
+    this.#checkedTime = true;
+    const generation = this.#generation;
+    this.#reading = (async () => {
+      // The core counts the time of answers in its queue: hand it the last ones first.
+      while (this.#pumped) {
+        await this.#pumped;
+      }
+      const day = this.#day();
+      const today = await this.#core.today(day);
+      if (generation !== this.#generation || today.budgetMs === null || today.minutesLeft !== 0 || today.holidayUntil !== null) {
+        return;
+      }
+      const more: StudyQuery = { ...query, day, ask: "allDue" };
+      const page = await this.#core.study(more, null, PAGE);
+      if (generation !== this.#generation || page.prompts.length === 0) {
+        return;
+      }
+      this.#query = more;
+      // A card put back by Undo while this was read stays first, and once.
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
+      const kept = new Set(this.#queue.map((p) => idOf(p.view.prompt)));
+      this.#queue = [...this.#queue, ...page.prompts.filter((p) => !kept.has(idOf(p.view.prompt)))];
+      this.#next = page.next;
+      this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
+      this.#note = `That's your ${String(Math.round(today.budgetMs / 60_000))} minutes. Keep going if you like.`;
+      if (kept.size === 0) {
+        this.#shownAt = performance.now();
+      }
+    })()
+      // A read that fails leaves the session done, as today's offer is.
+      .catch(() => undefined)
+      .finally(() => {
+        if (generation === this.#generation) {
+          this.#reading = null;
+          this.#finishIfDone();
+        }
+      });
+  }
+
   /** Once the last card is answered and written, read how many are mastered now. */
   #finishIfDone(): void {
+    this.#keepGoingIfTimeIsUp();
     const query = this.#query;
     if (!query || !this.done || this.#finishing) {
       return;

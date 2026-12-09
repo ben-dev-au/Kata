@@ -11,7 +11,7 @@ use kata_core::clock::ManualClock;
 use kata_core::clock::WallClock;
 use kata_core::event::EntityRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{BrowseQuery, CardState, Library};
+use kata_core::store::{Ask, BrowseQuery, CardState, Library};
 
 const T0: i64 = 1_764_800_000_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -221,6 +221,7 @@ fn adding_to_or_moving_into_a_deleted_deck_is_gone() {
         back: None,
         extra: None,
         choices: None,
+        nice: None,
     };
     assert!(gone(commands::edit_card(&mut lib, &card, &seen, edit).map(|_| ())));
 }
@@ -331,7 +332,14 @@ fn day(day_start: i64) -> DayInput {
 }
 
 fn flip(day_start: i64) -> StudyInput {
-    StudyInput { scope: ScopeInput::All, mode: StudyMode::Flip, day: day(day_start), cards: None }
+    StudyInput {
+        scope: ScopeInput::All,
+        mode: StudyMode::Flip,
+        day: day(day_start),
+        cards: None,
+        ask: Ask::Today,
+        holding: vec![],
+    }
 }
 
 fn asked(page: &kata_core::store::StudyPage) -> Vec<kata_core::ids::CardId> {
@@ -391,6 +399,16 @@ fn a_study_input_reads_from_the_webview() {
     assert_eq!(input.scope, ScopeInput::Deck { deck: deck.into() });
     assert_eq!((input.mode, input.day.day_start, input.cards), (StudyMode::MultipleChoice, T0, Some(20)));
     assert_eq!((input.day.next_day_start, input.day.local_day), (T0 + 24 * HOUR_MS, 20_426));
+    assert_eq!(input.holding, [], "holding nothing when left out");
+    let json = serde_json::json!({
+        "scope": { "kind": "all" },
+        "mode": "flip",
+        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_426 },
+        "cards": null,
+        "holding": [{ "card": deck, "key": "c2" }],
+    });
+    let input: StudyInput = serde_json::from_value(json).unwrap();
+    assert_eq!(input.holding, [PromptInput { card: deck.into(), key: "c2".into() }]);
     let all: ScopeInput = serde_json::from_value(serde_json::json!({ "kind": "all" })).unwrap();
     assert_eq!(all, ScopeInput::All);
     for bad in [
@@ -413,6 +431,21 @@ fn a_bad_study_query_is_refused() {
     assert!(bad_input(commands::study(&lib, &flip(T0), None, 501)));
     let deck = StudyInput { scope: ScopeInput::Deck { deck: "x".into() }, ..flip(T0) };
     assert!(matches!(commands::study(&lib, &deck, None, 10), Err(CommandError::BadId { .. })));
+    let held =
+        StudyInput { holding: vec![PromptInput { card: "x".into(), key: "front".into() }], ..flip(T0) };
+    assert!(commands::study(&lib, &held, None, 10).is_err(), "a held prompt is checked");
+}
+
+#[test]
+fn a_later_page_of_today_leaves_out_what_the_session_holds() {
+    let (mut lib, _, ids) = study_library(3);
+    commands::set_setting(&mut lib, "daily_minutes", "20").unwrap();
+    let first = commands::study(&lib, &flip(T0), None, 1).unwrap();
+    assert_eq!(asked(&first), [ids[0]]);
+    let held = StudyInput { holding: vec![front_of(ids[0])], ..flip(T0) };
+    let second = commands::study(&lib, &held, first.next.as_deref(), 1).unwrap();
+    assert_eq!(asked(&second), [ids[1]], "the held prompt isn't given again");
+    assert_eq!(second.total, Some(2));
 }
 
 #[test]
@@ -569,4 +602,81 @@ fn a_typed_answer_is_checked_up_to_1000_characters() {
         commands::check_typed(&lib, &front_of(long), "x", Accents::Count),
         Err(CommandError::BadInput { .. })
     ));
+}
+
+#[test]
+fn the_workload_reads_each_setting_and_sets_one() {
+    let mut lib = library();
+    let workload = commands::workload(&lib).unwrap();
+    assert_eq!((workload.daily_minutes, workload.new_per_day, workload.early_days), (None, 20, 2));
+    commands::set_setting(&mut lib, "daily_minutes", "20").unwrap();
+    commands::set_setting(&mut lib, "easy_days", "[6,7]").unwrap();
+    commands::set_setting(&mut lib, "holidays", r#"[{"from":"2027-01-04","to":"2027-01-08"}]"#).unwrap();
+    let workload = serde_json::to_value(commands::workload(&lib).unwrap()).unwrap();
+    assert_eq!(
+        (&workload["finalDays"], &workload["finalCards"]),
+        (&serde_json::json!(2), &serde_json::json!("likely_forget"))
+    );
+    commands::set_setting(&mut lib, "final_days", "3").unwrap();
+    commands::set_setting(&mut lib, "final_cards", r#""every_card""#).unwrap();
+    let workload = serde_json::to_value(commands::workload(&lib).unwrap()).unwrap();
+    assert_eq!(
+        (&workload["finalDays"], &workload["finalCards"]),
+        (&serde_json::json!(3), &serde_json::json!("every_card"))
+    );
+    assert_eq!(workload["dailyMinutes"], 20);
+    assert_eq!(workload["easyDays"], serde_json::json!([6, 7]));
+    assert_eq!(workload["holidays"], serde_json::json!([{ "from": "2027-01-04", "to": "2027-01-08" }]));
+    commands::set_setting(&mut lib, "daily_minutes", "null").unwrap();
+    assert_eq!(commands::workload(&lib).unwrap().daily_minutes, None);
+    for (name, value) in [
+        ("daily_minutes", "-5"),
+        ("easy_days", "[8]"),
+        ("no_such", "1"),
+        ("daily_minutes", "x"),
+        ("final_days", "15"),
+        ("final_cards", r#""all""#),
+    ] {
+        assert!(
+            matches!(commands::set_setting(&mut lib, name, value), Err(CommandError::BadInput { .. })),
+            "{name} = {value}"
+        );
+    }
+}
+
+#[test]
+fn a_decks_assessments_and_nice_mark_are_set() {
+    let mut lib = library();
+    let deck = commands::decks(&lib, T0).unwrap()[0].id.to_string();
+    commands::set_deck_course(
+        &mut lib,
+        &deck,
+        Some(vec!["2027-03-01".into(), "2027-02-01".into()]),
+        Some(true),
+    )
+    .unwrap();
+    let row = commands::decks(&lib, T0).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
+    assert_eq!((row.assessments, row.nice), (vec!["2027-02-01".to_owned(), "2027-03-01".to_owned()], true));
+    commands::set_deck_course(&mut lib, &deck, None, Some(false)).unwrap();
+    let row = commands::decks(&lib, T0).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
+    assert_eq!((row.assessments.len(), row.nice), (2, false), "a field left out is left as it is");
+    let bad = commands::set_deck_course(&mut lib, &deck, Some(vec!["2027-02-30".into()]), None);
+    assert!(matches!(bad, Err(CommandError::BadInput { .. })));
+    assert!(matches!(commands::set_deck_course(&mut lib, "x", None, None), Err(CommandError::BadId { .. })));
+}
+
+#[test]
+fn a_session_can_ask_everything_due() {
+    let input: StudyInput = serde_json::from_value(serde_json::json!({
+        "scope": { "kind": "all" }, "mode": "flip", "cards": null, "ask": "allDue",
+        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_425 }
+    }))
+    .unwrap();
+    assert_eq!(input.ask, Ask::AllDue);
+    let without: StudyInput = serde_json::from_value(serde_json::json!({
+        "scope": { "kind": "all" }, "mode": "flip", "cards": null,
+        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_425 }
+    }))
+    .unwrap();
+    assert_eq!(without.ask, Ask::Today, "today's offer unless asked");
 }

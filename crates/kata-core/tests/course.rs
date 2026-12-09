@@ -78,6 +78,194 @@ fn a_bad_date_is_refused() {
     assert_eq!(assessments(&lib, deck), ["2026-12-20"], "nothing was written");
 }
 
+/// A date list from elsewhere, sync or import, is kept sorted as one made
+/// here is, so the next date is always the first to come. A date that isn't
+/// one is dropped rather than refused: refusing would stop the whole batch,
+/// and the file it came from, for good.
+#[test]
+fn assessment_dates_from_elsewhere_are_kept_sorted() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    let mut events = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let device = kata_core::ids::DeviceId::from_uuid(uuid::Uuid::from_u128(0xfeed));
+    let from_elsewhere = |seq, list: &[&str]| kata_core::event::Event {
+        id: kata_core::ids::EventId { device, seq },
+        hlc: kata_core::clock::Hlc {
+            wall_ms: T0 + i64::try_from(seq).unwrap() * HOUR_MS,
+            counter: 0,
+            device,
+        },
+        op: kata_core::event::Op::SetDeck { id: deck, fields: vec![dates(list)] },
+    };
+    let (mut b, _) = device_at(T0);
+    events.push(from_elsewhere(1, &["2027-03-01", "2026-12-20", "2027-03-01"]));
+    b.apply_remote(&events).unwrap();
+    assert_eq!(assessments(&b, deck), ["2026-12-20", "2027-03-01"]);
+    b.apply_remote(&[from_elsewhere(2, &["2027-04-01", "2027-02-30", "2027-01-05"])]).unwrap();
+    assert_eq!(assessments(&b, deck), ["2027-01-05", "2027-04-01"], "the bad date is dropped");
+}
+
+/// A bad date list that loses last-write-wins anyway must not stop the
+/// changes that come with it.
+#[test]
+fn a_bad_date_from_elsewhere_never_blocks_the_batch() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    let events = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let device = kata_core::ids::DeviceId::from_uuid(uuid::Uuid::from_u128(0xfeed));
+    let from_elsewhere = |seq, wall_ms, fields| kata_core::event::Event {
+        id: kata_core::ids::EventId { device, seq },
+        hlc: kata_core::clock::Hlc { wall_ms, counter: 0, device },
+        op: kata_core::event::Op::SetDeck { id: deck, fields },
+    };
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&events).unwrap();
+    // Older than the list here, so it loses whatever it holds.
+    let bad = from_elsewhere(1, 1, vec![dates(&["2026-13-01"])]);
+    let rename = from_elsewhere(2, T0 + HOUR_MS, vec![DeckField::Name("Renamed".into())]);
+    let report = b.apply_remote(&[bad, rename]).unwrap();
+    assert_eq!(report.applied, 2);
+    assert_eq!(assessments(&b, deck), ["2026-12-20"]);
+    let name = b.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().name;
+    assert_eq!(name, "Renamed");
+}
+
+/// A bad date already stored, from a file written before dates were
+/// checked, is dropped on a rebuild rather than failing it.
+#[test]
+fn a_stored_bad_date_does_not_stop_a_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let deck = {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        let deck = lib.create_deck("Course", None).unwrap();
+        lib.set_deck(deck, vec![dates(&["2027-01-10", "2026-12-20"])]).unwrap();
+        deck
+    };
+    let changed = rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE events SET body = replace(body, '2026-12-20', '2026-13-01') WHERE instr(body, '2026-12-20')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "one stored list now holds a bad date");
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    lib.rebuild_projection().unwrap();
+    assert_eq!(assessments(&lib, deck), ["2027-01-10"]);
+}
+
+/// A date list from `device` (one change each), `hours` after `T0`.
+fn dates_from(device: u128, hours: i64, list: &[&str], deck: DeckId) -> kata_core::event::Event {
+    let device = kata_core::ids::DeviceId::from_uuid(uuid::Uuid::from_u128(device));
+    kata_core::event::Event {
+        id: kata_core::ids::EventId { device, seq: 1 },
+        hlc: kata_core::clock::Hlc { wall_ms: T0 + hours * HOUR_MS, counter: 0, device },
+        op: kata_core::event::Op::SetDeck { id: deck, fields: vec![dates(list)] },
+    }
+}
+
+/// A list from elsewhere that names dates but holds no real one is ignored
+/// whole, as if it never came: read as an empty list, it would clear the
+/// deck's dates on every device. Devices, in either order, and a rebuild agree.
+#[test]
+fn a_date_list_from_elsewhere_with_no_real_date_is_ignored() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let bad = dates_from(0xfeed, 3, &["2026-13-01", "soon"], deck);
+    // Older than the bad list, so it would lose to it were that taken in.
+    let between = dates_from(0xbeef, 2, &["2027-01-05"], deck);
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    b.apply_remote(std::slice::from_ref(&bad)).unwrap();
+    assert_eq!(assessments(&b, deck), ["2026-12-20"], "the dates are left alone");
+    b.apply_remote(std::slice::from_ref(&between)).unwrap();
+    assert_eq!(assessments(&b, deck), ["2027-01-05"]);
+    let (mut c, _) = device_at(T0);
+    c.apply_remote(&ours).unwrap();
+    c.apply_remote(&[between, bad]).unwrap();
+    assert_eq!(assessments(&c, deck), ["2027-01-05"]);
+    b.rebuild_projection().unwrap();
+    assert_eq!(assessments(&b, deck), ["2027-01-05"], "a rebuild agrees");
+}
+
+/// The decks table, row for row, from the library's full snapshot.
+fn decks_table(lib: &Library) -> Vec<Vec<Cell>> {
+    lib.snapshot().unwrap().tables.into_iter().find(|t| t.name == "decks").unwrap().rows
+}
+
+fn deck_names(lib: &Library) -> Vec<String> {
+    lib.decks(T0).unwrap().into_iter().map(|d| d.name).collect()
+}
+
+/// A change from elsewhere whose every field is ignored changes nothing: it
+/// neither raises the deck's clock nor brings back a deck deleted before it,
+/// on a live apply or a rebuild, and nor does it make a row for a deck never
+/// seen.
+#[test]
+fn a_change_of_only_ignored_fields_brings_nothing_back() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    a.delete(kata_core::event::EntityRef::Deck(deck)).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    // Stamped after the delete: a real change there would bring the deck back.
+    let bad = dates_from(0xfeed, 3, &["2026-13-01", "soon"], deck);
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    let before = decks_table(&b);
+    b.apply_remote(std::slice::from_ref(&bad)).unwrap();
+    assert_eq!(decks_table(&b), before, "the deck's row is untouched");
+    assert!(deck_names(&b).is_empty(), "the deck stays deleted");
+    b.rebuild_projection().unwrap();
+    assert_eq!(decks_table(&b), before, "a rebuild agrees");
+    let (mut fresh, _) = device_at(T0);
+    fresh.apply_remote(&[bad]).unwrap();
+    assert!(decks_table(&fresh).is_empty(), "no row for a deck never seen");
+}
+
+/// A change from elsewhere with some real fields applies those, the ignored
+/// ones aside, and so brings back a deck deleted before it as ever.
+#[test]
+fn a_change_with_a_real_field_still_applies_it() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    a.delete(kata_core::event::EntityRef::Deck(deck)).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let mut mixed = dates_from(0xfeed, 3, &["soon"], deck);
+    mixed.op = kata_core::event::Op::SetDeck {
+        id: deck,
+        fields: vec![dates(&["soon"]), DeckField::Name("Renamed".into())],
+    };
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    b.apply_remote(std::slice::from_ref(&mixed)).unwrap();
+    assert_eq!(deck_names(&b), ["Renamed"], "back, renamed");
+    assert_eq!(assessments(&b, deck), ["2026-12-20"], "the dates are left alone");
+    b.rebuild_projection().unwrap();
+    assert_eq!(deck_names(&b), ["Renamed"], "a rebuild agrees");
+    assert_eq!(assessments(&b, deck), ["2026-12-20"]);
+}
+
+/// An empty list from elsewhere is a real change: it clears the dates.
+#[test]
+fn an_empty_date_list_from_elsewhere_clears_the_dates() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    b.apply_remote(&[dates_from(0xfeed, 1, &[], deck)]).unwrap();
+    assert_eq!(assessments(&b, deck), Vec::<String>::new());
+    b.rebuild_projection().unwrap();
+    assert_eq!(assessments(&b, deck), Vec::<String>::new(), "a rebuild agrees");
+}
+
 #[test]
 fn the_later_date_list_wins_on_every_device() {
     let (mut a, clock_a) = device_at(T0);
@@ -176,6 +364,30 @@ fn a_cards_added_time_is_its_first_event() {
     }
     assert_eq!(column(&b, "cards", "added", 0), Cell::Integer(T0));
     assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+}
+
+/// A card made on a clock that reads 1970's first millisecond keeps that
+/// time against a later edit, in whichever order the two arrive.
+#[test]
+fn a_card_added_at_wall_time_zero_keeps_its_time() {
+    let (mut a, clock) = device_at(0);
+    let deck = a.create_deck("Course", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    clock.advance(HOUR_MS);
+    a.edit_card(id, vec![CardField::Back("Later".into())]).unwrap();
+    let (mut b, _) = device_at(0);
+    let mut events = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    events.reverse();
+    for event in &events {
+        b.apply_remote(std::slice::from_ref(event)).unwrap();
+    }
+    assert_eq!(column(&a, "cards", "added", 0), column(&b, "cards", "added", 0), "either order");
+    assert_eq!(prompt_course(&a), prompt_course(&b));
+    let Cell::Integer(added) = column(&a, "cards", "added", 0) else { panic!("a time") };
+    assert!(added < HOUR_MS, "the card's first change, not its edit: {added}");
+    let before = a.snapshot().unwrap();
+    a.rebuild_projection().unwrap();
+    assert_eq!(a.snapshot().unwrap(), before, "the same after a rebuild");
 }
 
 #[test]

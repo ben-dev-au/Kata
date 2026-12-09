@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
-  import { isGone, type DeckSummary } from "../core/api";
+  import { isGone, type DeckSummary, type Today } from "../core/api";
+  import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
   import DeckItem from "../home/DeckItem.svelte";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
   import ReadyBar from "../home/ReadyBar.svelte";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
+  import { dayInfo } from "../nav/day";
 
   interface Group {
     readonly key: string;
@@ -21,6 +23,25 @@
     const list = library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id) }));
     const loose = library.decksIn(null);
     return loose.length > 0 ? [...list, { key: "none", name: "No collection", decks: loose }] : list;
+  });
+
+  /** What today offers, read with the decks: on each visit, change and focus. */
+  let today = $state<Today | null>(null);
+  let todayReads = 0;
+  const day = $derived(dayInfo(library.day));
+
+  $effect(() => {
+    void library.changes;
+    const read = ++todayReads;
+    library.core.today(day).then(
+      (found) => {
+        if (read === todayReads) today = found;
+      },
+      () => {
+        // Unknown: the bar says what the decks say, as with no daily time.
+        if (read === todayReads) today = null;
+      },
+    );
   });
 
   let making = $state<NewKind | null>(null);
@@ -74,7 +95,8 @@
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks}>{@render newMenu()}</ReadyBar>
+<ReadyBar decks={library.decks} {today} localDay={day.localDay}>{@render newMenu()}</ReadyBar>
+<CatchingUp {today} />
 
 <div class="sections">
   {#each groups as group (group.key)}

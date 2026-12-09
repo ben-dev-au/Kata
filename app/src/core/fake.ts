@@ -38,6 +38,7 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type Workload,
 } from "./api";
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
@@ -45,7 +46,8 @@ import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } fr
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
-import { holidayEnd, offer, todayPage, workloadOf, type TodaySource, type Workload } from "./fake-today";
+import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
+import { normalisedSetting, workloadOf } from "./fake-workload";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -349,11 +351,11 @@ function parsedId(text: string): string {
 }
 
 /** A day start within 36 hours of now, or a `badInput` error. */
-/** `day`, when it starts near now, lasts 23 to 25 hours and has a date. */
+/** `day`, when it starts near now, lasts 20 to 28 hours and has a date. */
 function checkDayInfo(day: DayInfo): void {
   checkDay(day.dayStart);
   const length = day.nextDayStart - day.dayStart;
-  if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000) || !Number.isInteger(day.localDay) || Math.abs(day.localDay) > 2_932_896) {
+  if (!(length >= 20 * 3_600_000 && length <= 28 * 3_600_000) || !Number.isInteger(day.localDay) || Math.abs(day.localDay) > 2_932_896) {
     throw badInput("not a day");
   }
 }
@@ -455,7 +457,7 @@ export class FakeCore implements CoreApi {
   readonly #history = new Map<string, string[]>();
   #made = 0;
   #seq = 0;
-  /** Counts changes to cards' decks, kinds and text, for seen stamps. */
+  /** Counts changes to cards' decks, kinds, text and nice marks, for seen stamps. */
   #changes = 0;
   /** Answers and edits, written behind the page as the core writes them. */
   /** Settings that sync, by name, each value JSON text; read by today's view. */
@@ -730,7 +732,10 @@ export class FakeCore implements CoreApi {
       }
       checkDayInfo(query.day);
       const workload = this.#workload();
-      if (query.mode === "flip" && (workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null)) {
+      const ask = query.mode === "flip" ? (query.ask ?? "today") : null;
+      // A later page keeps the kind its session began with, as in the core.
+      const todays = after !== null ? after.startsWith("t.") : workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null;
+      if (ask === "early" || (ask === "today" && todays)) {
         return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
       }
       return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);
@@ -853,7 +858,7 @@ export class FakeCore implements CoreApi {
   }
 
   addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
-    return this.#afterWrites(() => this.#addCardsRead(deckId, cards));
+    return this.#writeAfterWrites(() => this.#addCardsRead(deckId, cards));
   }
 
   #addCardsRead(deckId: string, cards: CardInput[]): Promise<string[]> {
@@ -908,7 +913,7 @@ export class FakeCore implements CoreApi {
   }
 
   editCard(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
-    return this.#afterWrites(() => this.#editCardRead(cardId, seen, edit));
+    return this.#writeAfterWrites(() => this.#editCardRead(cardId, seen, edit));
   }
 
   #editCardRead(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
@@ -931,6 +936,12 @@ export class FakeCore implements CoreApi {
 
   flushEdit(cardId: string): Promise<SettledEdit | null> {
     return queued(() => parsedId(cardId)).then((id) => this.#writes.flushEdit(id));
+  }
+
+  discardEdit(cardId: string, edits: readonly number[]): Promise<void> {
+    return queued(() => {
+      this.#writes.discardEdit(parsedId(cardId), edits);
+    });
   }
 
   /** Write a checked edit if nothing changed the card since `seen`. */
@@ -1064,21 +1075,37 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests, until a screen sets them: a deck's assessment dates (kept sorted and once; a bad one is refused) or its nice-to-learn mark. */
-  setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): void {
-    const deck = this.#liveDeck(deckId, false);
-    const dates = change.assessments === undefined ? deck.assessments : sortedDates(change.assessments);
-    deck.assessments = dates;
-    if (change.nice !== undefined) deck.nice = change.nice;
+  setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): Promise<void> {
+    return this.#write(() =>
+      this.#answer(() => {
+        parsedId(deckId);
+        const dates = change.assessments === undefined ? undefined : sortedDates(change.assessments);
+        const deck = this.#liveDeck(deckId, true);
+        if (dates !== undefined) deck.assessments = dates;
+        if (change.nice !== undefined) deck.nice = change.nice;
+      }),
+    );
   }
 
-  /** For tests, until a screen sets them: a setting that syncs, by name, its value JSON text. */
-  setSetting(name: string, value: string): void {
-    try {
-      JSON.parse(value);
-    } catch {
-      throw badInput(`${value} is not JSON`);
+  workload(): Promise<Workload> {
+    return this.#afterWrites(() => this.#answer(() => this.#workload()));
+  }
+
+  setSetting(name: string, value: string): Promise<void> {
+    return this.#write(() =>
+      this.#answer(() => {
+        this.#settings.set(name, normalisedSetting(name, value));
+      }),
+    );
+  }
+
+  /** `act` after the write delay tests set, if any. */
+  #write(act: () => Promise<void>): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(act);
     }
-    this.#settings.set(name, value);
+    return act();
   }
 
   /** For tests: an answer from another device, given at `at`, that took `durationMs`. */
@@ -1086,10 +1113,15 @@ export class FakeCore implements CoreApi {
     this.#reviewNow(prompt, grade, "flip", durationMs, at);
   }
 
-  /** For tests, until a screen sets it: mark a card nice to learn, or not. */
+  /** For tests, until a screen sets it: mark a card nice to learn, or not, as an edit elsewhere would. */
   markNice(cardId: string, value: boolean): void {
     const card = this.#cardsById.get(cardId);
     if (!card) throw new Error(`no card ${cardId}`);
+    // The mark is one of the fields an edit's stamp covers.
+    if (Boolean(card.nice) !== value) {
+      this.#changes += 1;
+      card.changed = this.#changes;
+    }
     card.nice = value;
   }
 
@@ -1188,6 +1220,7 @@ export class FakeCore implements CoreApi {
       back: edit.back ?? card.back,
       extra: edit.extra ?? card.extra,
       choices: edit.choices ?? card.choices,
+      nice: edit.nice ?? Boolean(card.nice),
     };
     const same =
       next.deck === card.deck &&
@@ -1196,7 +1229,8 @@ export class FakeCore implements CoreApi {
       next.back === card.back &&
       next.extra === card.extra &&
       next.choices.length === card.choices.length &&
-      next.choices.every((c, i) => c === card.choices[i]);
+      next.choices.every((c, i) => c === card.choices[i]) &&
+      next.nice === Boolean(card.nice);
     if (same) {
       return;
     }
@@ -1412,5 +1446,13 @@ export class FakeCore implements CoreApi {
   /** As the core's reads that show what was answered or typed: `read` once the writes queued before it are written. */
   #afterWrites<T>(read: () => Promise<T>): Promise<T> {
     return this.#writes.empty ? read() : this.#writes.caughtUp().then(read);
+  }
+
+  /** A direct write, after what is queued before it: refused if that still can't be written. */
+  #writeAfterWrites<T>(write: () => Promise<T>): Promise<T> {
+    if (this.#writes.empty) {
+      return write();
+    }
+    return this.#writes.caughtUp(true).then((failed) => (failed === null ? write() : Promise.reject(new CoreError({ kind: "failed", message: failed }))));
   }
 }

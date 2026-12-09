@@ -30,7 +30,7 @@ fn input(kind: CardKind, front: &str, back: &str) -> CardInput {
 }
 
 fn edit() -> CardEdit {
-    CardEdit { deck: None, kind: None, front: None, back: None, extra: None, choices: None }
+    CardEdit { deck: None, kind: None, front: None, back: None, extra: None, choices: None, nice: None }
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn cards_added_read_back_for_editing() {
         (CardKind::MultipleChoice, "Capital of Peru?", "Lima")
     );
     assert_eq!(card.choices, ["Quito", "La Paz"]);
-    assert_eq!(card.seen.len(), 2 * 6 * 29, "each edited field's clock, as hex");
+    assert_eq!(card.seen.len(), 2 * 7 * 29, "each edited field's clock, as hex");
     assert_eq!(commands::card_for_edit(&lib, "0193a4f0-1c2d-7e3f-8a9b-0c1d2e3f4a5b").unwrap(), None);
     assert!(matches!(commands::card_for_edit(&lib, "nope"), Err(CommandError::BadId { .. })));
     assert!(matches!(
@@ -185,4 +185,15 @@ fn a_card_being_written_previews_as_it_will_be_studied() {
     card.extra = "x".repeat(MAX_FIELD_BYTES + 1);
     let refused = commands::preview_card(&lib, &card).unwrap_err();
     assert!(matches!(refused, CommandError::TooLarge { field: FieldName::Extra }), "{refused:?}");
+}
+
+#[test]
+fn a_cards_nice_mark_is_an_edit() {
+    let (mut lib, deck) = library();
+    let id = commands::add_cards(&mut lib, &deck, vec![input(CardKind::Basic, "France", "Paris")])
+        .unwrap()
+        .remove(0);
+    let seen = commands::card_for_edit(&lib, &id).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &id, &seen, CardEdit { nice: Some(true), ..edit() }).unwrap();
+    assert!(commands::card_for_edit(&lib, &id).unwrap().unwrap().nice);
 }

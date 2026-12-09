@@ -5,13 +5,18 @@
 // three quarters while an assessment within days has must-learn cards
 // unseen), older cards the rest, must-learn first on each side, each prompt
 // costing the time recent answers took.
-import { CoreError, MAX_PAGE, type DayInfo, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today } from "./api";
+import { CoreError, MAX_PAGE, type DayInfo, type DeckPlan, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
 
 const DAY_MS = 86_400_000;
 const NOT_NEAR = 63;
 const NICE = 64;
 const OLDER = 128;
 const MOST_DAYS = 3_660;
+/**
+ * An assessment's last days' extra prompts take a group of their own after every current one, due or new, must-learn or nice, so they have only the time the day's other current work leaves. They never count as waiting.
+ * Its own bit, above the others, puts it after every current group; neither `NICE` nor `OLDER` is set, and its rank is `NOT_NEAR`, so no test of a bit reads it as nice, older or near.
+ */
+const AHEAD = 0x100 | NOT_NEAR;
 /** Each answer counts as 2 to 60 s. */
 const SHORTEST_MS = 2_000;
 const LONGEST_MS = 60_000;
@@ -20,47 +25,8 @@ const SEEN = { last: 500, enough: 50, default: 10_000 };
 /** New prompts: the last 100 first answers, once there are 20; 25 s until then. */
 const NEW = { last: 100, enough: 20, default: 25_000 };
 
-export interface Workload {
-  dailyMinutes: number | null;
-  easyDays: readonly number[];
-  holidays: readonly { from: string; to: string }[];
-  newPerDay: number;
-  earlyDays: number;
-  currentShare: number;
-  currentDays: number;
-  nearDays: number;
-}
-
-const DEFAULTS: Workload = { dailyMinutes: null, easyDays: [], holidays: [], newPerDay: 20, earlyDays: 2, currentShare: 50, currentDays: 14, nearDays: 5 };
 /** The most prompts listed to study early. */
 const MOST_EARLY = 2_000;
-
-/** The workload settings by name, each its default until set; a value that doesn't fit is ignored. */
-export function workloadOf(settings: ReadonlyMap<string, string>): Workload {
-  const read = (name: string): unknown => {
-    const text = settings.get(name);
-    if (text === undefined) return undefined;
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      return undefined;
-    }
-  };
-  const whole = (value: unknown, fallback: number) => (typeof value === "number" && Number.isInteger(value) ? value : fallback);
-  const minutes = read("daily_minutes");
-  const easy = read("easy_days");
-  const holidays = read("holidays");
-  return {
-    dailyMinutes: typeof minutes === "number" ? minutes : null,
-    easyDays: Array.isArray(easy) ? easy.filter((d): d is number => typeof d === "number") : [],
-    holidays: Array.isArray(holidays) ? (holidays as { from: string; to: string }[]) : [],
-    newPerDay: whole(read("new_per_day"), DEFAULTS.newPerDay),
-    earlyDays: whole(read("early_days"), DEFAULTS.earlyDays),
-    currentShare: whole(read("current_share"), DEFAULTS.currentShare),
-    currentDays: whole(read("current_days"), DEFAULTS.currentDays),
-    nearDays: whole(read("near_days"), DEFAULTS.nearDays),
-  };
-}
 
 /** A prompt that can be studied (its card live, not suspended, in a deck). */
 export interface TodayPrompt {
@@ -187,8 +153,8 @@ export function holidayEnd(workload: Workload, localDay: number): number | null 
   return holidayRuns(workload).find(([from, to]) => from <= localDay && localDay <= to)?.[1] ?? null;
 }
 
-/** From `earlyDays` before a holiday, the prompts that fall due during it, soonest first, leaving out those `taken` today. */
-function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): PromptRef[] {
+/** From `earlyDays` before a holiday, the prompts that fall due during it, soonest first, leaving out those `taken` today and any answered after `since` (a session's start), as an answer moves its due time but may leave it in the holiday. */
+function early(source: TodaySource, day: DayInfo, taken: readonly Offered[], since: number): Offered[] {
   const next = holidayRuns(source.workload).find(([from]) => from > day.localDay);
   if (!next) return [];
   const ahead = next[0] - day.localDay;
@@ -196,12 +162,14 @@ function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): Pr
   const start = day.nextDayStart + (ahead - 1) * DAY_MS;
   const end = day.nextDayStart + (next[1] - day.localDay) * DAY_MS;
   const given = new Set(taken.map((o) => `${o.prompt.card}/${o.prompt.key}`));
+  for (const a of source.answers) {
+    if (a.live && a.at > since) given.add(`${a.card}/${a.key}`);
+  }
   return source.prompts
     .filter((p) => p.due !== null && p.due >= start && p.due < end && !given.has(`${p.card}/${p.key}`))
     .map((p) => offered(p, 0))
     .sort((a, b) => compare(a.at, b.at))
-    .slice(0, MOST_EARLY)
-    .map((o) => o.prompt);
+    .slice(0, MOST_EARLY);
 }
 
 function byDeck(places: readonly Offered[]): [string, number][] {
@@ -216,19 +184,20 @@ function offered(p: TodayPrompt, group: number): Offered {
 }
 
 /** What the day offers, with each prompt's place, for prompts due by `dueBy`. */
-export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[] } {
+export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[]; early: Offered[] } {
   const length = day.nextDayStart - day.dayStart;
-  if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000)) throw badInput(`a day can't last ${String(length)} ms`);
+  if (!(length >= 20 * 3_600_000 && length <= 28 * 3_600_000)) throw badInput(`a day can't last ${String(length)} ms`);
   const end = holidayEnd(source.workload, day.localDay);
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;
     const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
-    const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [] };
-    return { today, places: [] };
+    const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
+    return { today, places: [], early: [] };
   }
   const found = offerOn(source, day, dueBy);
-  found.today.early = early(source, day, found.places);
-  return found;
+  const listed = early(source, day, found.places, dueBy);
+  found.today.early = listed.map((o) => o.prompt);
+  return { ...found, early: listed };
 }
 
 function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[] } {
@@ -244,7 +213,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
     const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
     return {
-      today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [] },
+      today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
     };
   }
@@ -274,21 +243,90 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   }
   const used = usedCurrent + usedOlder;
   const asked = prompts.filter((p) => isDue(p) || p.due === null);
+  // A near deck's rank is its place among all near decks, learned ones too,
+  // so ranks hold still while a session answers a deck's last card. Decks
+  // past the last rank share it, so none is passed over.
   const near = new Map<string, number>();
-  for (const [, deck] of nearDates) {
-    if (near.size < NOT_NEAR && asked.some((p) => p.deck === deck && p.due === null && !p.nice)) near.set(deck, near.size);
+  for (const [place, [, deck]] of nearDates.entries()) {
+    if (asked.some((p) => p.deck === deck && p.due === null && !p.nice)) near.set(deck, Math.min(place, NOT_NEAR - 1));
   }
+  // Decision 96, as in the core: each assessed deck's new prompts spread
+  // over the days before its last days; in those, its seen prompts not due
+  // nor answered today that are likely forgotten by the date (or every one),
+  // weakest first, in a group after every current one. With no memory model here,
+  // a prompt due by the date's morning stands for one likely forgotten, and
+  // due order for weakest first.
+  const firstAt = new Map<string, number>();
+  const lastAt = new Map<string, number>();
+  for (const a of source.answers) {
+    if (!a.live) continue;
+    const id = `${a.card}/${a.key}`;
+    firstAt.set(id, Math.min(firstAt.get(id) ?? Infinity, a.at));
+    lastAt.set(id, Math.max(lastAt.get(id) ?? -Infinity, a.at));
+  }
+  const newToday = new Map<string, number>();
+  const plans: DeckPlan[] = [];
+  /** Each spread's days, today the first, and the new prompts a day with some time learns. */
+  const spreads = new Map<string, { days: number; share: (time: number) => number }>();
+  const extras: Offered[] = [];
+  for (const [deck, dates] of source.assessments) {
+    const next = dates.find((d) => d >= today);
+    if (next === undefined) continue;
+    const daysTo = dayOf(next) - day.localDay;
+    if (daysTo < 1) continue;
+    const mine = prompts.filter((p) => p.deck === deck);
+    const unseen = mine.filter((p) => p.due === null).length;
+    const begun = mine.filter((p) => {
+      const at = firstAt.get(`${p.card}/${p.key}`);
+      return at !== undefined && at >= day.dayStart && at < day.nextDayStart;
+    }).length;
+    const spreadDays = Math.max(0, daysTo - workload.finalDays);
+    if (spreadDays > 0) {
+      // Shared by each day's time: none on a holiday, half on an easy day.
+      const dayTimes = Array.from({ length: spreadDays }, (_, n) => dayBudget(workload, day.localDay + n) ?? 0);
+      const all = Math.max(1, dayTimes.reduce((a, b) => a + b, 0));
+      const share = (time: number) => Math.ceil(((unseen + begun) * time) / all);
+      newToday.set(deck, Math.max(0, share(dayTimes[0] ?? 0) - begun));
+      let last = dayTimes.length - 1;
+      while (last >= 0 && (dayTimes[last] ?? 0) === 0) last -= 1;
+      const fullDay = share((workload.dailyMinutes ?? 0) * 60_000);
+      if (unseen > 0 && last >= 0) spreads.set(deck, { days: spreadDays, share });
+      if (unseen > 0 && last >= 0) plans.push({ deck, newPrompts: unseen + begun, until: dateOf(day.localDay + last), minutesADay: Math.ceil((fullDay * times.newMs) / 60_000) });
+      continue;
+    }
+    newToday.set(deck, unseen);
+    const dateMs = day.nextDayStart + (daysTo - 1) * DAY_MS;
+    for (const p of mine) {
+      const last = lastAt.get(`${p.card}/${p.key}`);
+      if (p.due === null || p.due <= dueBy || last === undefined || last >= day.dayStart) continue;
+      if (workload.finalCards === "likely_forget" && p.due > dateMs) continue;
+      extras.push({ at: { group: AHEAD, isNew: false, sort: p.due, card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck });
+    }
+  }
+  const extra = new Set(extras.map((o) => `${o.prompt.card}/${o.prompt.key}`));
+  const isExtra = (o: Offered) => extra.has(`${o.prompt.card}/${o.prompt.key}`);
   const share = near.size > 0 ? 75 : workload.currentShare;
-  const current: Offered[] = [];
+  const all: Offered[] = [...extras];
   const older: Offered[] = [];
   for (const p of asked) {
     const nice = p.nice ? NICE : 0;
     const rank = near.get(p.deck);
-    if (rank !== undefined) current.push(offered(p, rank | nice));
-    else if (isCurrent(p)) current.push(offered(p, NOT_NEAR | nice));
+    if (rank !== undefined) all.push(offered(p, rank | nice));
+    else if (isCurrent(p)) all.push(offered(p, NOT_NEAR | nice));
     else older.push(offered(p, OLDER | nice));
   }
-  current.sort((a, b) => compare(a.at, b.at));
+  all.sort((a, b) => compare(a.at, b.at));
+  // An assessed deck's new prompts past its share for today wait.
+  const newLeft = new Map(newToday);
+  const heldBack: Offered[] = [];
+  const current = all.filter((o) => {
+    const n = newLeft.get(o.deck);
+    if (n === undefined || !o.at.isNew) return true;
+    newLeft.set(o.deck, n - 1);
+    if (n > 0) return true;
+    heldBack.push(o);
+    return false;
+  });
   older.sort((a, b) => compare(a.at, b.at));
   const cost = (o: Offered) => (o.at.isNew ? times.newMs : times.seenMs);
   const currentBudget = Math.floor((budget * share) / 100);
@@ -320,22 +358,92 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     else if (older.length > 0) takenOlder = 1;
   }
   const places = [...current.slice(0, takenCurrent), ...older.slice(0, takenOlder)];
-  const dueOffered = places.filter((p) => !p.at.isNew).length;
+  // Prompts offered ahead of their time count as neither due nor waiting.
+  const dueOffered = places.filter((p) => !p.at.isNew && !isExtra(p)).length;
   const dueAll = prompts.filter(isDue).length;
   let catchingUpDays: number | null = null;
   if (dueAll > dueOffered) {
-    const olderShare = current.length === 0 ? 100 : 100 - Math.min(100, workload.currentShare);
-    const work = dueAll * times.seenMs;
-    let done = dueOffered * times.seenMs;
+    // Each later day shared as the offer shares one, over what waits in the
+    // day's order, as in the core: current up to its share (three quarters
+    // while a near deck has must-learn cards to learn), older up to the
+    // day's time, then current again, in whole prompts that stop at the
+    // first that doesn't fit. New cards that come before due ones hold them
+    // back here too. What waits is counted by group and kind, keyed
+    // `group * 2 + (new ? 1 : 0)` so the keys sort in the day's order.
+    // A spread's own unseen prompts aren't waiting: each day its share for
+    // that day joins what waits, must-learn then nice, and once its days are
+    // over all it has left.
+    const left = new Map<number, number>();
+    const ahead = new Map<string, { days: number; share: (time: number) => number; mustKey: number; niceKey: number; must: number; nice: number }>();
+    for (const o of [...current.slice(takenCurrent), ...older.slice(takenOlder), ...heldBack]) {
+      if (isExtra(o)) continue;
+      const spread = spreads.get(o.deck);
+      if (spread && o.at.isNew) {
+        const a = ahead.get(o.deck) ?? { ...spread, mustKey: (o.at.group & ~NICE) * 2 + 1, niceKey: (o.at.group | NICE) * 2 + 1, must: 0, nice: 0 };
+        if ((o.at.group & NICE) !== 0) a.nice += 1;
+        else a.must += 1;
+        ahead.set(o.deck, a);
+        continue;
+      }
+      const key = o.at.group * 2 + (o.at.isNew ? 1 : 0);
+      left.set(key, (left.get(key) ?? 0) + 1);
+    }
+    const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
+    const each = (key: number) => Math.max(1, key % 2 === 1 ? times.newMs : times.seenMs);
+    const takeInOrder = (isOlder: boolean, room: number): number => {
+      let used = 0;
+      for (const [key, n] of inOrder()) {
+        if ((((key >> 1) & OLDER) !== 0) !== isOlder || n === 0) continue;
+        const k = Math.min(n, Math.floor((room - used) / each(key)));
+        left.set(key, n - k);
+        used += k * each(key);
+        if (n > k) break;
+      }
+      return used;
+    };
+    /** A near deck with no must-learn card left to learn is near no more. */
+    const endLearnedNear = () => {
+      const learned = inOrder().filter(([key]) => {
+        const rank = (key >> 1) & ~NICE;
+        return rank < NOT_NEAR && (left.get(rank * 2 + 1) ?? 0) === 0;
+      });
+      for (const [key, n] of learned) {
+        left.delete(key);
+        const to = (NOT_NEAR | ((key >> 1) & NICE)) * 2 + (key % 2);
+        left.set(to, (left.get(to) ?? 0) + n);
+      }
+    };
+    const dueWaits = () => inOrder().some(([key, n]) => key % 2 === 0 && n > 0);
     let days = 1;
-    while (done < work && days < MOST_DAYS) {
-      done += Math.floor(((dayBudget(workload, day.localDay + days) ?? 0) * olderShare) / 100);
+    while (dueWaits() && days < MOST_DAYS) {
+      const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
+      for (const a of ahead.values()) {
+        const k = days < a.days ? Math.min(a.share(dayMs), a.must + a.nice) : a.must + a.nice;
+        const must = Math.min(k, a.must);
+        const nice = Math.min(k - must, a.nice);
+        if (must > 0) left.set(a.mustKey, (left.get(a.mustKey) ?? 0) + must);
+        if (nice > 0) left.set(a.niceKey, (left.get(a.niceKey) ?? 0) + nice);
+        a.must -= must;
+        a.nice -= nice;
+      }
+      endLearnedNear();
+      const isNear = inOrder().some(([key, n]) => key >> 1 < NOT_NEAR && key % 2 === 1 && n > 0);
+      const dayShare = isNear ? 75 : Math.min(100, workload.currentShare);
+      let used = takeInOrder(false, Math.floor((dayMs * dayShare) / 100));
+      used += takeInOrder(true, dayMs - used);
+      used += takeInOrder(false, dayMs - used);
+      if (used === 0 && dayMs > 0) {
+        // A day too short for any prompt still offers one: current sorts first.
+        const first = inOrder().find(([, n]) => n > 0);
+        if (first) left.set(first[0], first[1] - 1);
+      }
       days += 1;
     }
     catchingUpDays = days;
   }
-  const niceAll = prompts.filter((p) => p.nice && (isDue(p) || p.due === null)).length;
-  const niceOffered = places.filter((p) => (p.at.group & NICE) !== 0).length;
+  // Home counts cards (decision 83): a card waits while any of its nice prompts is left out.
+  const offeredKeys = new Set(places.map((p) => `${p.prompt.card}/${p.prompt.key}`));
+  const niceWaiting = new Set(prompts.filter((p) => p.nice && (isDue(p) || p.due === null) && !offeredKeys.has(`${p.card}/${p.key}`)).map((p) => p.card)).size;
   const left = Math.max(0, budget - used);
   return {
     today: {
@@ -345,15 +453,18 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
       byDeck: byDeck(places),
       minutesLeft: Math.ceil(left / 60_000),
       catchingUpDays,
-      niceWaiting: Math.max(0, niceAll - niceOffered),
+      niceWaiting,
       holidayUntil: null,
       early: [],
+      plans: plans.sort((a, b) => compareText(a.deck, b.deck)),
     },
     places,
   };
 }
 
-const CURSOR = /^t\.(-?\d+)\.(\d+)\.(\d+)\.([01])\.(-?\d+)\.([0-9a-f-]{36})\.(\d+)$/;
+// When the session began and how many it has given: no place in the day's
+// order, as a near deck's rank moves when an assessment or a nice mark changes.
+const CURSOR = /^t\.(-?\d+)\.(\d+)$/;
 
 /**
  * A page of Flip with a daily time: today's offer in `query`'s scope, in
@@ -370,28 +481,27 @@ export function todayPage(
 ): StudyPage {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) throw badInput(`a page holds 1 to ${String(MAX_PAGE)} prompts`);
   if (query.cards !== null && (!Number.isInteger(query.cards) || query.cards < 1)) throw badInput("a session asks 1 card or more");
-  let cursor: { start: number; given: number; at: Place } | null = null;
+  let cursor: { start: number; given: number } | null = null;
   if (after !== null) {
     const m = CURSOR.exec(after);
     if (!m) throw badInput("that study position is not one a page gave");
-    cursor = {
-      start: Number(m[1]),
-      given: Number(m[2]),
-      at: { group: Number(m[3]), isNew: m[4] === "1", sort: Number(m[5]), card: m[6] ?? "", ord: Number(m[7]) },
-    };
+    cursor = { start: Number(m[1]), given: Number(m[2]) };
+  }
+  // What the session was given is left out, as what was answered since it
+  // began is; without it a later page would give the same prompts again.
+  const holding = new Set((query.holding ?? []).map((p) => `${p.card}/${p.key}`));
+  if (cursor !== null && holding.size < cursor.given) {
+    throw badInput("a later page of today's offer needs every prompt the session was given");
   }
   const start = cursor?.start ?? now;
   const given = cursor?.given ?? 0;
   const room = Math.max(0, (query.cards ?? Number.MAX_SAFE_INTEGER) - given);
-  const { places } = offer(source, query.day, start);
+  const found = offer(source, query.day, start);
+  const places = query.ask === "early" ? found.early : found.places;
   const scope = query.scope;
-  const rest = places.filter((p) => (scope.kind === "all" || p.deck === scope.deck) && (cursor === null || compare(p.at, cursor.at) > 0));
+  const rest = places.filter((p) => (scope.kind === "all" || p.deck === scope.deck) && !holding.has(`${p.prompt.card}/${p.prompt.key}`));
   const total = Math.min(rest.length, room);
   const take = Math.min(limit, total);
-  const last = rest[take - 1];
-  const next =
-    last && take < rest.length && take < room
-      ? ["t", start, given + take, last.at.group, last.at.isNew ? 1 : 0, last.at.sort, last.at.card, last.at.ord].join(".")
-      : null;
+  const next = take > 0 && take < rest.length && take < room ? ["t", start, given + take].join(".") : null;
   return { prompts: rest.slice(0, take).map((p) => prompt(p.prompt)), next, total };
 }

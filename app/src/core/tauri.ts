@@ -30,6 +30,7 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type Workload,
 } from "./api";
 
 const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "gone", "tooLarge", "notAnImage", "failed"]);
@@ -96,6 +97,18 @@ export class TauriCore implements CoreApi {
     return call("today", { day });
   }
 
+  workload(): Promise<Workload> {
+    return call("workload", {});
+  }
+
+  setSetting(name: string, value: string): Promise<void> {
+    return call("set_setting", { name, value });
+  }
+
+  setDeckCourse(deck: string, change: { assessments?: string[]; nice?: boolean }): Promise<void> {
+    return call("set_deck_course", { deck, assessments: change.assessments ?? null, nice: change.nice ?? null });
+  }
+
 
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
     return call("review", { prompt, grade, mode, durationMs });
@@ -147,6 +160,10 @@ export class TauriCore implements CoreApi {
 
   flushEdit(id: string): Promise<SettledEdit | null> {
     return call("flush_edit", { id });
+  }
+
+  discardEdit(id: string, edits: readonly number[]): Promise<void> {
+    return call("discard_edit", { id, edits });
   }
 
   /** The image goes as the raw body: as JSON, 20 MB would be a list of 20 million numbers. */

@@ -40,6 +40,8 @@ Everything lives in a `Kata` folder inside the folder the user picks. A `Kata` f
 
 Each file is JSON lines in UTF-8: one JSON value per line, and every line ends with a newline, the last one too. The first line is a header; the rest are events, one per line, exactly as `docs/data-model.md` describes them.
 
+**Events newer Kata writes.** The event format stays at version 1 while kinds and fields are added, each documented in `docs/data-model.md`: `retract` (undoing an answer), a deck's `code_language`, and now a deck's `assessments` and `nice`, a card's `nice`, and the `setting` op (one setting that syncs, by name, last write wins). A Kata that doesn't know one refuses the file holding it, as it refuses any event it can't read: it never drops the change or reads it wrongly, and it takes the file once it is updated. So every device syncing one folder should run the same Kata.
+
 **Segment header:**
 ```json
 {"kind":"segment","kata_sync":1,"writer":"<writer>","first":1,"last":5,"crc32":3735928559}

@@ -95,7 +95,7 @@ export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
 export interface DayInfo {
   /** When it starts (ms), within 36 hours of now. */
   dayStart: number;
-  /** When the next day starts (ms): 23 to 25 hours on. */
+  /** When the next day starts (ms): 20 to 28 hours on (a clock change moves it, by two hours in one time zone). */
   nextDayStart: number;
   /** Its date, as days since 1970-01-01. */
   localDay: number;
@@ -109,6 +109,50 @@ export interface StudyQuery {
   day: DayInfo;
   /** The most cards the session asks, or `null` for every one the mode asks. */
   cards: number | null;
+  /** What Flip asks; today's offer when left out. */
+  ask?: Ask;
+  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): a later page of today's offer leaves them out, and is refused with fewer than it gave. */
+  holding?: PromptRef[];
+}
+
+/**
+ * What a Flip session asks: today's offer (with a daily time or on a
+ * holiday, else everything due and the day's new cards); everything due
+ * and the day's new cards whatever the daily time (a deck's "due in all",
+ * and "Keep going"); or, before a holiday, what falls due while away.
+ */
+export type Ask = "today" | "allDue" | "early";
+
+/** The daily times a person can choose, in minutes. */
+export const DAILY_MINUTES: readonly number[] = [5, 10, 15, 20, 30, 45, 60];
+
+/** A setting that syncs, by its stored name. */
+export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days" | "final_days" | "final_cards";
+
+/** What an assessment's last days offer besides what's due, weakest first (decision 96). */
+export type FinalCards = "likely_forget" | "every_card";
+
+/** Days off, `from` to `to` inclusive, as `YYYY-MM-DD`. */
+export interface Holiday {
+  from: string;
+  to: string;
+}
+
+/** The workload settings, each its value or its default. */
+export interface Workload {
+  /** Minutes a day, one of 5, 10, 15, 20, 30, 45 or 60, or `null` for no limit. */
+  dailyMinutes: number | null;
+  /** Easy weekdays, 1 Monday to 7 Sunday, sorted. */
+  easyDays: number[];
+  holidays: Holiday[];
+  newPerDay: number;
+  earlyDays: number;
+  currentShare: number;
+  currentDays: number;
+  nearDays: number;
+  /** The last days before an assessment, kept for review: its deck's new cards are spread over the days before them. */
+  finalDays: number;
+  finalCards: FinalCards;
 }
 
 /** What today offers, and what Home says about it. */
@@ -125,12 +169,25 @@ export interface Today {
   minutesLeft: number | null;
   /** When due prompts are left out: the days, today first, their work takes. */
   catchingUpDays: number | null;
-  /** Nice-to-learn prompts, due or new, today leaves out. */
+  /** Nice-to-learn cards with a prompt, due or new, that today leaves out. */
   niceWaiting: number;
   /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
   holidayUntil: number | null;
   /** In the days before a holiday, the prompts that fall due during it, soonest first, to study early. */
   early: PromptRef[];
+  /** With a daily time, each assessed deck whose new cards are being spread before its last days (decision 96). */
+  plans: DeckPlan[];
+}
+
+/** An assessed deck's new cards, spread over the days before its last days. */
+export interface DeckPlan {
+  deck: string;
+  /** New prompts to learn from today, those begun today included. */
+  newPrompts: number;
+  /** The last day of the spread, `YYYY-MM-DD`. */
+  until: string;
+  /** About how many minutes a day they take, rounded up. */
+  minutesADay: number;
 }
 
 /** One prompt: a card and what of it is asked (`front`, `back`, or a cloze, `c1`...). */
@@ -265,6 +322,8 @@ export interface CardEdit {
   back?: string;
   extra?: string;
   choices?: string[];
+  /** Nice to learn by its own mark. */
+  nice?: boolean;
 }
 
 /** What the computer's rustfmt gave. */
@@ -359,6 +418,12 @@ export interface CoreApi {
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
   /** What today offers on the user's day, once queued writes have landed. */
   today(day: DayInfo): Promise<Today>;
+  /** The workload settings, once queued writes have landed. */
+  workload(): Promise<Workload>;
+  /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */
+  setSetting(name: string, value: string): Promise<void>;
+  /** Set a deck's assessment dates (`YYYY-MM-DD`), its nice-to-learn mark, or both; one left out is left as it is. */
+  setDeckCourse(deck: string, change: { assessments?: string[]; nice?: boolean }): Promise<void>;
   /**
    * Queue an answer, timed now; it is written behind the page, in order. One
    * whose card was deleted, or no longer asks the prompt, by then is dropped
@@ -389,10 +454,12 @@ export interface CoreApi {
    * still waiting. Checked now: `badId`, `badInput`, `tooLarge`.
    */
   editCardLater(id: string, seen: string, edit: CardEdit): Promise<number>;
-  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry. */
+  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry with one of the card's edits still queued. */
   settleEdit(id: string): Promise<SettledEdit | null>;
   /** Write the card's waiting edit now, then as `settleEdit`. */
   flushEdit(id: string): Promise<SettledEdit | null>;
+  /** Drop the card's queued edits numbered `edits` (a window's own, as `editCardLater` gave them), for leaving without saving; one being written now still is. */
+  discardEdit(id: string, edits: readonly number[]): Promise<void>;
   /** Keep an image; the path a card names it by, `media/<name>`. */
   addMedia(bytes: Uint8Array): Promise<string>;
   /** Set the language new code blocks in the deck start in; empty for none. */

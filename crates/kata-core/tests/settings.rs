@@ -9,7 +9,7 @@ use kata_core::CoreError;
 use kata_core::clock::Hlc;
 use kata_core::event::{Event, Op};
 use kata_core::ids::{DeviceId, EventId};
-use kata_core::settings::{Holiday, Setting, Workload};
+use kata_core::settings::{FinalCards, Holiday, Setting, Workload};
 use kata_core::store::Library;
 
 /// A change made by a device this test stands in for, as sync brings it.
@@ -42,9 +42,10 @@ fn no_daily_time_means_no_limit() {
 fn the_defaults_are_the_plans() {
     let w = Workload::default();
     assert_eq!(
-        (w.new_per_day, w.early_days, w.current_share, w.current_days, w.near_days),
-        (20, 2, 50, 14, 5)
+        (w.new_per_day, w.early_days, w.current_share, w.current_days, w.near_days, w.final_days),
+        (20, 2, 50, 14, 5, 2)
     );
+    assert_eq!(w.final_cards, FinalCards::LikelyForget);
     assert!(w.easy_days.is_empty() && w.holidays.is_empty());
 }
 
@@ -173,7 +174,9 @@ fn every_setting_has_its_name() {
             "early_days",
             "current_share",
             "current_days",
-            "near_days"
+            "near_days",
+            "final_days",
+            "final_cards"
         ]
     );
 }
@@ -188,4 +191,23 @@ fn a_library_reopened_keeps_its_settings() {
     }
     let lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
     assert_eq!(lib.workload().unwrap().near_days, 7);
+}
+
+#[test]
+fn the_last_days_settings_take_their_values_only() {
+    let (mut lib, _) = device_at(T0);
+    lib.set_setting(Setting::FinalCards, r#""every_card""#).unwrap();
+    lib.set_setting(Setting::FinalDays, "14").unwrap();
+    let w = lib.workload().unwrap();
+    assert_eq!((w.final_cards, w.final_days), (FinalCards::EveryCard, 14));
+    for (setting, value) in [
+        (Setting::FinalCards, r#""all""#),
+        (Setting::FinalCards, "1"),
+        (Setting::FinalDays, "15"),
+        (Setting::FinalDays, "-1"),
+    ] {
+        assert!(lib.set_setting(setting, value).is_err(), "{value} refused");
+    }
+    lib.set_setting(Setting::FinalCards, r#""likely_forget""#).unwrap();
+    assert_eq!(lib.workload().unwrap().final_cards, FinalCards::LikelyForget);
 }

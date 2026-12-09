@@ -1,0 +1,15 @@
+{
+  "about": "A spread shares an assessed deck's new cards by each day's time (decision 96): 80 cards over the 8 days before the last 2 are 10 today; with the last 4 of them a holiday, 20; with every weekday but today's (and a week on) easy, today has 2 parts of 10, so 16, and a full day about 7 minutes.",
+  "steps": [
+    {"deck": "Course"},
+    {"add": {"deck": "Course", "kind": "basic", "count": 80}},
+    {"deckField": {"deck": "Course", "assessments": ["2025-12-13"]}},
+    {"setting": {"name": "daily_minutes", "value": 60}},
+    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "plans": [{"deck": "Course", "newPrompts": 80, "until": "2025-12-10", "minutesADay": 5}]}},
+    {"setting": {"name": "holidays", "value": [{"from": "2025-12-07", "to": "2025-12-10"}]}},
+    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19], "plans": [{"deck": "Course", "newPrompts": 80, "until": "2025-12-06", "minutesADay": 9}]}},
+    {"setting": {"name": "holidays", "value": []}},
+    {"setting": {"name": "easy_days", "value": [1, 2, 4, 5, 6, 7]}},
+    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "plans": [{"deck": "Course", "newPrompts": 80, "until": "2025-12-10", "minutesADay": 7}]}}
+  ]
+}

@@ -11,7 +11,7 @@ use common::{HOUR_MS, T0, device_at, send};
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{EditOutcome, Library, Scope, StudyQuery};
+use kata_core::store::{Ask, EditOutcome, Library, Scope, StudyQuery};
 use serde_json::Value;
 
 /// A page holds this many prompts, so every story reads several.
@@ -189,11 +189,19 @@ impl Story {
         let today = serde_json::to_value(&today).unwrap();
         for (field, value) in arg.as_object().unwrap() {
             assert!(
-                ["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil"]
+                ["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil", "plans"]
                     .contains(&field.as_str()),
                 "{at}: no today key {field}"
             );
-            if field != "offered" && field != "early" {
+            if field == "plans" {
+                // Each plan's deck by name.
+                let mut expected = value.clone();
+                for plan in expected.as_array_mut().unwrap() {
+                    let name = plan["deck"].as_str().unwrap().to_owned();
+                    plan["deck"] = serde_json::to_value(self.deck(&name)).unwrap();
+                }
+                assert_eq!(today["plans"], expected, "{at}: plans");
+            } else if field != "offered" && field != "early" {
                 assert_eq!(&today[field], value, "{at}: {field}");
             }
         }
@@ -202,23 +210,27 @@ impl Story {
     fn study(&self, arg: &Value, at: &str) {
         for key in arg.as_object().unwrap().keys() {
             assert!(
-                ["deck", "mode", "cards", "asks", "cardsAsked"].contains(&key.as_str()),
+                ["deck", "mode", "cards", "ask", "asks", "cardsAsked"].contains(&key.as_str()),
                 "{at}: no study key {key}"
             );
         }
         let scope = arg["deck"].as_str().map_or(Scope::All, |name| Scope::Deck(self.deck(name)));
         let mode: StudyMode = serde_json::from_value(arg["mode"].clone()).unwrap();
         let cards = arg["cards"].as_u64().map(|n| u32::try_from(n).unwrap());
-        let query = StudyQuery { scope, mode, day: common::day_from(self.day_start()), cards };
+        let ask: Ask = arg.get("ask").map_or(Ask::Today, |a| serde_json::from_value(a.clone()).unwrap());
+        let query = StudyQuery { scope, mode, day: common::day_from(self.day_start()), cards, ask };
         let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
         let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");
         let mut seen = u32::try_from(page.prompts.len()).unwrap();
+        // Nothing is answered, so the session holds every prompt read.
+        let mut held: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
         let mut asked: Vec<CardId> = page.prompts.iter().map(|p| p.view.prompt.card).collect();
         let counted = matches!(mode, StudyMode::Flip | StudyMode::Cram) || cards.is_some();
         for _ in 0..1_000 {
             let Some(next) = page.next.clone() else { break };
-            page = self.lib.study(&query, Some(&next), PAGE).unwrap();
+            page = self.lib.study_holding(&query, Some(&next), PAGE, &held).unwrap();
+            held.extend(page.prompts.iter().map(|p| p.view.prompt));
             let left = counted.then_some(asks - seen);
             assert_eq!(page.total, left, "{at}: a later page's count, {seen} in");
             seen += u32::try_from(page.prompts.len()).unwrap();

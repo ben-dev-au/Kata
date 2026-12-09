@@ -5,7 +5,9 @@
 // drag past the line, typed answer wrong and right, multiple choice after
 // a pick, match, and the done card after review and after practice; the
 // card editor: basic, cloze in code, maths, multiple choice, preview, the
-// size meter, many cards, and the code tools),
+// size meter, many cards, and the code tools; your time, a deck's
+// course, Home with a daily time, on a holiday and before one, a deck's
+// part of today, and a session past the daily time),
 // light and dark, at the phone and desktop sizes, in WebKit as on the Mac
 // and iPhone. Saved only when KATA_SCREENS
 // names a folder:
@@ -64,6 +66,40 @@ async function study(page: Page, mode: string): Promise<void> {
   await top(page).locator(`[data-mode=${mode}]`).click();
   await expect(layer(page).locator("[data-review-card], [data-match-board]")).toBeVisible();
   await still(page);
+}
+
+/** Set the made-up library's workload (setting name to JSON text), as another window would. */
+async function workload(page: Page, settings: Record<string, string>, niceFirst = false): Promise<void> {
+  await page.goto("/");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(
+    async ({ settings, niceFirst }) => {
+      const fake = (window as unknown as {
+        kataFake: { setSetting(n: string, v: string): Promise<void>; decks(d: number): Promise<{ id: string }[]>; setDeckCourse(d: string, c: { nice: boolean }): Promise<void> };
+      }).kataFake;
+      for (const [name, value] of Object.entries(settings)) await fake.setSetting(name, value);
+      if (niceFirst) await fake.setDeckCourse((await fake.decks(Date.now()))[0]?.id ?? "", { nice: true });
+      window.dispatchEvent(new Event("focus"));
+    },
+    { settings, niceFirst },
+  );
+}
+
+/** A holiday `from` to `to` days from today, as JSON text. */
+function holiday(from: number, to: number): string {
+  const local = (days: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+  };
+  return JSON.stringify([{ from: local(from), to: local(to) }]);
+}
+
+interface TimeFake {
+  createDeck(n: string, c: null): Promise<string>;
+  addCard(d: string, k: string, f: string, b: string): string;
+  setSetting(n: string, v: string): Promise<void>;
+  answerElsewhere(p: { card: string; key: string }, g: string, ms: number, at: number): void;
 }
 
 /** Made-up words, for the typed answer screens. */
@@ -319,6 +355,95 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
       await write(page, "cloze", { front: CLOZE_CODE });
       await top(page).locator("[data-field=front] .cm-line", { hasText: "assert" }).click();
       await page.keyboard.press("End");
+    },
+  },
+  {
+    name: "you-time",
+    show: async (page) => {
+      await workload(page, { daily_minutes: "15", easy_days: "[6,7]", holidays: holiday(30, 37) });
+      await place(page, "you");
+      await expect(top(page).locator("section[aria-labelledby=your-time] [data-holiday]")).toHaveCount(1);
+    },
+  },
+  {
+    name: "deck-course",
+    show: async (page) => {
+      await deck(page);
+      await page.evaluate(async () => {
+        const fake = (window as unknown as { kataFake: { decks(d: number): Promise<{ id: string; name: string }[]>; setDeckCourse(d: string, c: { assessments: string[]; nice: boolean }): Promise<void> } }).kataFake;
+        const anatomy = (await fake.decks(Date.now())).find((d) => d.name === "Anatomy");
+        await fake.setDeckCourse(anatomy?.id ?? "", { assessments: ["2027-03-01", "2027-06-14"], nice: true });
+        window.dispatchEvent(new Event("focus"));
+      });
+      await top(page).getByRole("button", { name: "Deck settings" }).click();
+      await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+      await expect(top(page).locator("[data-assessment]")).toHaveCount(2);
+      await still(page);
+      await top(page).locator("section[data-course]").scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "home-daily-time",
+    show: async (page) => {
+      await workload(page, { daily_minutes: "5" }, true);
+      await expect(page.locator("[data-catching-up-line]")).toBeVisible();
+    },
+  },
+  {
+    name: "home-holiday",
+    show: async (page) => {
+      await workload(page, { holidays: holiday(0, 3) });
+      await expect(page.locator("[data-ready] [data-holiday]")).toBeVisible();
+    },
+  },
+  {
+    name: "home-study-early",
+    show: async (page) => {
+      await workload(page, { daily_minutes: "15", holidays: holiday(1, 14) });
+      await expect(page.locator("[data-study-early]")).toBeVisible();
+    },
+  },
+  {
+    name: "deck-today",
+    show: async (page) => {
+      await workload(page, { daily_minutes: "5" });
+      await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
+      await expect(top(page).locator("[data-mode=review-all]")).toBeVisible();
+      await still(page);
+    },
+  },
+  {
+    name: "review-time-up",
+    show: async (page) => {
+      await page.goto("/?library=empty");
+      await page.waitForFunction(() => "kataFake" in window);
+      const words = ["perro", "gato", "casa", "libro", "agua", "pan", "leche", "sol", "luna", "mar"];
+      const last = await page.evaluate(async (words) => {
+        const fake = (window as unknown as { kataFake: TimeFake }).kataFake;
+        const deck = await fake.createDeck("Spanish", null);
+        const ids = words.map((w) => fake.addCard(deck, "basic", w, "?"));
+        await fake.setSetting("daily_minutes", "5");
+        // Four of the five minutes went on another device.
+        fake.answerElsewhere({ card: ids[0] ?? "", key: "front" }, "good", 240_000, Date.now());
+        window.dispatchEvent(new Event("focus"));
+        return ids.at(-1) ?? "";
+      }, words);
+      await page.locator("[data-page=home] [data-review-open]").click();
+      await expect(card(page)).toBeVisible();
+      await still(page);
+      // The last minute goes elsewhere too; the offer's cards are answered here.
+      await page.evaluate((id) => {
+        (window as unknown as { kataFake: TimeFake }).kataFake.answerElsewhere({ card: id, key: "front" }, "good", 60_000, Date.now());
+      }, last);
+      const note = layer(page).locator("[data-time-note]");
+      for (let i = 0; i < 10 && !(await note.isVisible()); i += 1) {
+        await page.keyboard.press("Space");
+        await expect(card(page)).toHaveAttribute("data-shown", "");
+        await page.keyboard.press("2");
+        await expect(card(page)).not.toHaveAttribute("data-shown");
+      }
+      await expect(note).toBeVisible();
+      await still(page);
     },
   },
   {

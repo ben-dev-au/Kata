@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EDIT_DELAY_MS, type EditableCard } from "../core/api";
 import { FakeCore } from "../core/fake";
 import { draftOf, type Draft } from "./draft";
-import { CardSaver } from "./saver.svelte";
+import { LeaveGuard } from "./leave.svelte";
+import { CardSaver, RECHECK_MS } from "./saver.svelte";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -64,6 +65,16 @@ test("flush_saves_at_once_and_nothing_unchanged_is_sent", async () => {
   expect(edit.mock.calls[0]?.[2]).toEqual({ front: "La France" });
   await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS);
   expect(edit).toHaveBeenCalledTimes(1);
+});
+
+test("the_nice_mark_is_saved_and_a_later_edit_keeps_it_set", async () => {
+  const { core, card, saver } = await opened();
+  const edit = vi.spyOn(core, "editCardLater");
+  saver.change(typed(card, { nice: true }), card.deck);
+  saver.change(typed(card, { nice: true, back: "Paris, France" }), card.deck);
+  await saver.flush();
+  expect(edit.mock.calls.at(-1)?.[2]).toEqual({ back: "Paris, France", nice: true });
+  expect((await core.cardForEdit(card.id))?.nice).toBe(true);
 });
 
 test("a_move_to_another_deck_is_saved", async () => {
@@ -203,6 +214,35 @@ test("a_failed_save_says_so_and_the_next_change_tries_again", async () => {
   expect(saver.state).toBe("saved");
 });
 
+test("try_again_after_a_failed_save_saves_with_no_new_change", async () => {
+  const { core, card, saver } = await opened();
+  core.failWrites(true);
+  saver.change(typed(card, { back: "Mine" }), card.deck);
+  await saver.flush();
+  expect(saver.state).toBe("failed");
+  core.failWrites(false);
+  // "Try again" saves at once.
+  await saver.flush();
+  expect(backOf(core, card.id)).toBe("Mine");
+  expect(saver.state).toBe("saved");
+});
+
+test("leaving_without_saving_drops_the_change_the_core_still_holds", async () => {
+  const { core, card, saver } = await opened();
+  core.failWrites(true);
+  saver.change(typed(card, { back: "Mine" }), card.deck);
+  await saver.flush();
+  expect(saver.state).toBe("failed");
+  new LeaveGuard(saver).leaveAnyway();
+  await vi.advanceTimersByTimeAsync(0);
+  core.failWrites(false);
+  // Trying an answer again, or quitting, writes whatever is still queued.
+  await core.retryWrites();
+  await core.drain();
+  expect(backOf(core, card.id)).toBe("Paris");
+  expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+});
+
 test("typing_while_a_save_runs_is_saved_after_it", async () => {
   const { core, card, saver } = await opened();
   core.slowWrites(100);
@@ -236,4 +276,84 @@ test("two_saves_in_a_row_run_one_after_the_other", async () => {
   await Promise.all([first, second]);
   expect(saver.state).toBe("saved");
   expect(backOf(core, card.id)).toBe("Two");
+});
+
+test("leaving_without_saving_keeps_another_windows_edits_of_the_card", async () => {
+  const { core, card, saver: mine } = await opened();
+  mine.change(typed(card, { back: "One" }), card.deck);
+  await mine.flush();
+  // Another window, opened before that save, edits the same card.
+  const theirs = new CardSaver(core, card);
+  const real = core.settleEdit.bind(core);
+  const asked = vi.spyOn(core, "settleEdit");
+  // A watch that asks again and again without waiting would never end: stop it.
+  asked.mockImplementation((id) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id)));
+  theirs.change({ ...draftOf(card), front: "Theirs" }, card.deck);
+  mine.change(typed(card, { back: "Two" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  const queued = vi.spyOn(core, "editCardLater");
+  await mine.discard();
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(asked.mock.calls.length).toBeLessThanOrEqual(5);
+  expect(theirs.state).toBe("saved");
+  expect(core.stored(card.id)).toMatchObject({ front: "Theirs", back: "One" });
+  // Their edit stayed queued: it was never dropped and sent again.
+  expect(queued).not.toHaveBeenCalled();
+});
+
+test("a_window_whose_queued_edit_another_dropped_sends_it_again", async () => {
+  const { core, card, saver: mine } = await opened();
+  // Both windows read the card at once, so the core keeps one waiting edit
+  // of it: the later takes the earlier's place, and leaving drops it.
+  const theirs = new CardSaver(core, card);
+  const real = core.settleEdit.bind(core);
+  const asked = vi.spyOn(core, "settleEdit");
+  asked.mockImplementation((id) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id)));
+  theirs.change(typed(card, { front: "Theirs" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  mine.change(typed(card, { back: "Mine" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  await mine.discard();
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(asked.mock.calls.length).toBeLessThanOrEqual(5);
+  expect(theirs.state).toBe("saved");
+  expect(core.stored(card.id)).toMatchObject({ front: "Theirs", back: "Paris" });
+});
+
+test("a_save_refused_while_another_cards_failed_edit_held_the_queue_shows_saved_once_that_edit_is_dropped", async () => {
+  const { core, card, saver: mine } = await opened();
+  const [otherId] = await core.addCards(card.deck, [{ kind: "basic", front: "Spain", back: "Madrid", extra: "", choices: [] }]);
+  const other = await core.cardForEdit(otherId ?? "");
+  if (!other) throw new Error("no card");
+  // Another window edits another card, queued behind this one's failed edit.
+  const theirs = new CardSaver(core, other);
+  core.failWrites(true);
+  mine.change(typed(card, { back: "Mine" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  theirs.change(typed(other, { back: "Theirs" }), other.deck);
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(mine.state).toBe("failed");
+  expect(theirs.state).toBe("failed");
+  core.failWrites(false);
+  // Leaving without saving drops the failed head, and the queue goes on.
+  await mine.discard();
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS + RECHECK_MS);
+  expect(backOf(core, other.id)).toBe("Theirs");
+  expect(theirs.state).toBe("saved");
+});
+
+test("a_saver_left_while_the_queue_waits_on_a_failed_write_stops_asking_after_it", async () => {
+  const { core, card, saver } = await opened();
+  core.failWrites(true);
+  saver.change(typed(card, { back: "Mine" }), card.deck);
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(saver.state).toBe("failed");
+  const asked = vi.spyOn(core, "settleEdit");
+  await vi.advanceTimersByTimeAsync(RECHECK_MS * 3);
+  // Still watched while shown, in case another window lets the queue go on.
+  expect(asked.mock.calls.length).toBeGreaterThanOrEqual(2);
+  saver.dispose();
+  asked.mockClear();
+  await vi.advanceTimersByTimeAsync(RECHECK_MS * 5);
+  expect(asked).not.toHaveBeenCalled();
 });

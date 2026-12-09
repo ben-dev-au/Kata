@@ -48,6 +48,8 @@ pub struct CardEdit {
     pub back: Option<String>,
     pub extra: Option<String>,
     pub choices: Option<Vec<String>>,
+    /// Nice to learn by its own mark (decision 83).
+    pub nice: Option<bool>,
 }
 
 /// A card as the editor shows it. `seen` goes back with the next edit.
@@ -213,6 +215,9 @@ pub(crate) fn checked_edit(
     if let Some(choices) = edit.choices {
         fits(FieldName::Choices, list_bytes(&choices))?;
         fields.push(CardField::Choices(choices));
+    }
+    if let Some(nice) = edit.nice {
+        fields.push(CardField::Nice(nice));
     }
     Ok((id, seen.to_owned(), fields))
 }

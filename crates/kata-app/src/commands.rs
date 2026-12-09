@@ -17,9 +17,10 @@ use kata_core::answer::{Accents, answer_of, typed_matches};
 use kata_core::event::DeckField;
 use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
-    BrowsePage, BrowseQuery, CardState, CollectionSummary, DayInfo, DeckSummary, Library, Scope, StudyPage,
-    StudyQuery, Today,
+    Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DayInfo, DeckSummary, Library, Scope,
+    StudyPage, StudyQuery, Today,
 };
 use serde::{Deserialize, Serialize};
 
@@ -124,6 +125,14 @@ pub struct StudyInput {
     pub mode: StudyMode,
     pub day: DayInput,
     pub cards: Option<u32>,
+    /// What Flip asks: today's offer unless told otherwise.
+    #[serde(default)]
+    pub ask: Ask,
+    /// Every prompt the session has been given, answered or not; a later
+    /// page of today's offer leaves them out, and is refused with fewer than
+    /// it gave.
+    #[serde(default)]
+    pub holding: Vec<PromptInput>,
 }
 
 /// One prompt, as the webview sends it: the card's id and the prompt's key
@@ -303,17 +312,96 @@ pub fn move_deck(lib: &mut Library, id: &str, collection: Option<&str>) -> Resul
 /// own errors.
 pub fn study(
     lib: &Library,
-    query: &StudyInput,
+    input: &StudyInput,
     after: Option<&str>,
     limit: u32,
 ) -> Result<StudyPage, CommandError> {
     let query = StudyQuery {
-        scope: scope(&query.scope)?,
-        mode: query.mode,
-        day: checked_day_info(lib, &query.day)?,
-        cards: query.cards,
+        scope: scope(&input.scope)?,
+        mode: input.mode,
+        day: checked_day_info(lib, &input.day)?,
+        cards: input.cards,
+        ask: input.ask,
     };
-    Ok(lib.study(&query, after, limit)?)
+    let holding = input.holding.iter().map(prompt_ref).collect::<Result<Vec<_>, _>>()?;
+    Ok(lib.study_holding(&query, after, limit, &holding)?)
+}
+
+/// The workload settings, each its value or its default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkloadView {
+    pub daily_minutes: Option<u32>,
+    pub easy_days: Vec<u8>,
+    pub holidays: Vec<Holiday>,
+    pub new_per_day: u32,
+    pub early_days: u32,
+    pub current_share: u32,
+    pub current_days: u32,
+    pub near_days: u32,
+    pub final_days: u32,
+    /// `"likely_forget"` or `"every_card"`.
+    pub final_cards: &'static str,
+}
+
+/// The workload settings as they stand.
+///
+/// # Errors
+/// The library's own errors.
+pub fn workload(lib: &Library) -> Result<WorkloadView, CommandError> {
+    let w = lib.workload()?;
+    Ok(WorkloadView {
+        daily_minutes: w.daily_minutes,
+        easy_days: w.easy_days,
+        holidays: w.holidays,
+        new_per_day: w.new_per_day,
+        early_days: w.early_days,
+        current_share: w.current_share,
+        current_days: w.current_days,
+        near_days: w.near_days,
+        final_days: w.final_days,
+        final_cards: match w.final_cards {
+            FinalCards::LikelyForget => "likely_forget",
+            FinalCards::EveryCard => "every_card",
+        },
+    })
+}
+
+/// Set the setting `name` (as `docs/data-model.md` names it) to `value`,
+/// JSON text.
+///
+/// # Errors
+/// `BadInput` for a name no setting has or a value it doesn't take; the
+/// library's own errors.
+pub fn set_setting(lib: &mut Library, name: &str, value: &str) -> Result<(), CommandError> {
+    let setting: Setting = name.parse()?;
+    Ok(lib.set_setting(setting, value)?)
+}
+
+/// Set a deck's assessment dates (`YYYY-MM-DD`), its nice-to-learn mark,
+/// or both; one left out is left as it is.
+///
+/// # Errors
+/// `BadId`; `BadInput` for a date that isn't one; `Gone` for a deck
+/// deleted since it was shown; the library's own errors.
+pub fn set_deck_course(
+    lib: &mut Library,
+    deck: &str,
+    assessments: Option<Vec<String>>,
+    nice: Option<bool>,
+) -> Result<(), CommandError> {
+    let deck = deck_id(deck)?;
+    let mut fields = Vec::new();
+    if let Some(dates) = assessments {
+        fields.push(DeckField::Assessments(dates));
+    }
+    if let Some(nice) = nice {
+        fields.push(DeckField::Nice(nice));
+    }
+    if fields.is_empty() {
+        return Ok(());
+    }
+    lib.set_deck(deck, fields).map_err(CommandError::or_gone)
 }
 
 /// Record an answer to a prompt, timed by the library's clock.
@@ -417,7 +505,7 @@ pub fn today(lib: &Library, day: &DayInput) -> Result<Today, CommandError> {
 }
 
 /// `day`, when it starts within [`DAY_WINDOW_MS`] of the library's clock,
-/// lasts 23 to 25 hours and has a date in years 1 to 9999.
+/// lasts 20 to 28 hours and has a date in years 1 to 9999.
 fn checked_day_info(lib: &Library, day: &DayInput) -> Result<DayInfo, CommandError> {
     let info = DayInfo {
         day_start_ms: checked_day(lib, day.day_start)?,

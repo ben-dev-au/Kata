@@ -15,7 +15,7 @@ use kata_core::clock::ManualClock;
 use kata_core::ids::PromptRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
-use kata_core::store::{CardState, Library};
+use kata_core::store::{Ask, CardState, Library};
 
 const T0: i64 = 1_764_800_000_000;
 const CARDS: usize = 35_000;
@@ -155,6 +155,8 @@ fn main() -> ExitCode {
             local_day: i32::try_from(day.div_euclid(DAY_MS)).unwrap(),
         },
         cards: None,
+        ask: Ask::Today,
+        holding: vec![],
     };
     gate.check(
         "review then study",
@@ -204,6 +206,7 @@ fn queueing(gate: &mut Gate, lib: Library, clock: &ManualClock, flip: &StudyInpu
                 back: None,
                 extra: None,
                 choices: None,
+                nice: None,
             };
             serialised(shared.edit_card_later(&card, &seen, edit).unwrap());
         }),

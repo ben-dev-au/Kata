@@ -139,10 +139,21 @@ impl<'de> Deserialize<'de> for LocalDate {
 /// # Errors
 /// `InvalidInput` naming the first that isn't a date written `YYYY-MM-DD`.
 pub fn sorted_dates(list: &[String]) -> Result<Vec<String>> {
-    let mut dates = list.iter().map(|d| d.parse()).collect::<Result<Vec<LocalDate>>>()?;
+    Ok(written_sorted(list.iter().map(|d| d.parse()).collect::<Result<Vec<LocalDate>>>()?))
+}
+
+/// The dates in `list`, sorted, each once, written back as text; anything
+/// that isn't a date written `YYYY-MM-DD` is dropped. For lists from
+/// elsewhere, where refusing one would stop every change that came with it.
+#[must_use]
+pub fn sorted_valid_dates(list: &[String]) -> Vec<String> {
+    written_sorted(list.iter().filter_map(|d| d.parse().ok()).collect())
+}
+
+fn written_sorted(mut dates: Vec<LocalDate>) -> Vec<String> {
     dates.sort_unstable();
     dates.dedup();
-    Ok(dates.iter().map(LocalDate::to_string).collect())
+    dates.iter().map(LocalDate::to_string).collect()
 }
 
 #[cfg(test)]

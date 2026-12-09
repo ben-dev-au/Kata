@@ -12,7 +12,7 @@
 //! The writer takes the library's lock one item at a time. Nothing here
 //! waits while holding it: waits are on the queue's own lock.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -116,6 +116,14 @@ impl Item {
     fn edits(&self, card: CardId) -> bool {
         matches!(self, Self::Edit { card: c, .. } if *c == card)
     }
+
+    /// An edit's number, as queueing it (or the edit that took its place) gave.
+    fn number(&self) -> Option<u64> {
+        match self {
+            Self::Edit { number, .. } => Some(*number),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -136,6 +144,7 @@ struct CardRecord {
 }
 
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "separate states, each read under the queue's one lock")]
 struct Queue {
     items: VecDeque<Entry>,
     next_seq: u64,
@@ -151,6 +160,9 @@ struct Queue {
     cards: HashMap<CardId, CardRecord>,
     writer: bool,
     closed: bool,
+    /// The writer takes nothing: only the drain on quitting writes. Set by
+    /// debug builds' quit test.
+    held: bool,
 }
 
 impl Queue {
@@ -169,7 +181,7 @@ impl Queue {
     /// The head, if the writer may take it now; or how long until it may.
     fn ready(&self) -> Result<(), Option<Duration>> {
         let Some(head) = self.items.front() else { return Err(None) };
-        if self.failed.is_some() || self.in_flight {
+        if self.failed.is_some() || self.in_flight || self.held {
             return Err(None);
         }
         match &head.item {
@@ -359,7 +371,8 @@ impl Shared {
 
     /// Queue an edit of card `id` from the read that gave `seen`, written
     /// [`EDIT_DELAY_MS`] after the last change. A newer edit of the card
-    /// replaces one still waiting, which keeps its place and its `seen`.
+    /// from the same `seen` replaces one still waiting, which keeps its
+    /// place, unless an answer was queued after it.
     /// The edit's number, as [`SettledEdit`] reports it.
     ///
     /// # Errors
@@ -378,10 +391,18 @@ impl Shared {
         let number = queue.next_edit;
         queue.next_edit += 1;
         let in_flight = queue.in_flight;
-        let waiting =
-            queue.items.iter().rposition(|q| q.item.edits(card)).filter(|&at| !(at == 0 && in_flight));
-        if let Some(Entry { item: Item::Edit { number: n, fields: f, ready_at: r, .. }, .. }) =
+        // Only an edit from the same read, with no answer queued after it:
+        // taking its place must not write this one before an answer it
+        // followed, nor check it against another read's stamp.
+        let waiting = queue
+            .items
+            .iter()
+            .rposition(|q| q.item.edits(card))
+            .filter(|&at| !(at == 0 && in_flight))
+            .filter(|&at| !queue.items.iter().skip(at + 1).any(|q| q.item.is_answer()));
+        if let Some(Entry { item: Item::Edit { number: n, seen: s, fields: f, ready_at: r, .. }, .. }) =
             waiting.and_then(|at| queue.items.get_mut(at))
+            && *s == stamp
         {
             (*n, *f, *r) = (number, fields, ready_at);
         } else {
@@ -416,20 +437,23 @@ impl Shared {
     ///
     /// # Errors
     /// `BadId`; the edit's own error (`Gone` for a deck deleted since it
-    /// was shown); `Failed` while the queue's head has failed.
+    /// was shown); `Failed` while the queue's head has failed with one of
+    /// the card's edits still queued.
     pub fn settle_edit(&self, id: &str) -> Result<Option<SettledEdit>, CommandError> {
         let card = commands::card_id(id)?;
         let writes = self.writes();
         let mut queue = writes.lock();
         loop {
-            if let Some(failed) = &queue.failed {
-                return Err(CommandError::Failed { message: failed.clone() });
-            }
+            // The card's own state first: a write failing after its edits
+            // were written is no fault of theirs.
             if !queue.items.iter().any(|q| q.item.edits(card)) {
                 return match queue.cards.get(&card).and_then(|r| r.settled.clone()) {
                     None => Ok(None),
                     Some((edit, outcome)) => outcome.map(|outcome| Some(SettledEdit { edit, outcome })),
                 };
+            }
+            if let Some(failed) = &queue.failed {
+                return Err(CommandError::Failed { message: failed.clone() });
             }
             queue = writes.wait(queue);
         }
@@ -452,6 +476,42 @@ impl Shared {
         self.settle_edit(id)
     }
 
+    /// Drop card `id`'s queued edits numbered `edits`, for leaving without
+    /// saving: the leaving window's own, so another window's edits of the
+    /// card stay. One being written now is not stopped. A failed head
+    /// dropped leaves nothing failed, and the writer goes on to what was
+    /// behind it.
+    ///
+    /// # Errors
+    /// `BadId`.
+    pub fn discard_edit(&self, id: &str, edits: &[u64]) -> Result<(), CommandError> {
+        let card = commands::card_id(id)?;
+        let edits: HashSet<u64> = edits.iter().copied().collect();
+        let mut queue = self.writes().lock();
+        let in_flight = queue.in_flight;
+        let head = queue.items.front().map(|q| q.seq);
+        let mut at = 0;
+        queue.items.retain(|q| {
+            let theirs = q.item.edits(card) && q.item.number().is_some_and(|n| edits.contains(&n));
+            let keep = !theirs || (at == 0 && in_flight);
+            at += 1;
+            keep
+        });
+        if queue.items.front().map(|q| q.seq) != head {
+            queue.failed = None;
+        }
+        drop(queue);
+        self.writes().changed.notify_all();
+        Ok(())
+    }
+
+    /// Debug builds, for the quit test: the writer takes nothing more, so
+    /// everything queued from now is left for the drain on quitting.
+    #[cfg(debug_assertions)]
+    pub fn hold_writer(&self) {
+        self.writes().lock().held = true;
+    }
+
     /// Try the failed write at the head of the queue again.
     pub fn retry_writes(&self) {
         let mut queue = self.writes().lock();
@@ -461,7 +521,8 @@ impl Shared {
     }
 
     /// Run `f` on the library once everything queued before now is written
-    /// (waiting edits at once), or the queue's head has failed.
+    /// (waiting edits at once), or the queue's head has failed: for reads,
+    /// which show what is written so far.
     ///
     /// # Errors
     /// As [`Shared::with`].
@@ -469,18 +530,52 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        // A read goes ahead past a failed head.
+        let _ = self.catch_up(false);
+        self.with(f)
+    }
+
+    /// Run the direct write `f` once everything queued before now is
+    /// written, so it never lands before them: a head that has failed is
+    /// tried again first.
+    ///
+    /// # Errors
+    /// `Failed` with the head's fault if it fails again (or the app is
+    /// quitting), and `f` is not run; otherwise as [`Shared::with`].
+    pub fn write_after_writes<T>(
+        &self,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.catch_up(true)?;
+        self.with(f)
+    }
+
+    /// Wait until everything queued before now is written, waiting edits
+    /// at once; `retry` tries a failed head again first.
+    ///
+    /// # Errors
+    /// `Failed` if the queue stops short: its head failed, or the app is
+    /// quitting.
+    fn catch_up(&self, retry: bool) -> Result<(), CommandError> {
         let writes = self.writes();
         let mut queue = writes.lock();
         let target = queue.next_seq;
-        if !queue.reached(target) {
-            queue.urgent = queue.urgent.max(target);
-            writes.changed.notify_all();
-            while !queue.reached(target) && queue.failed.is_none() && !queue.closed {
-                queue = writes.wait(queue);
-            }
+        if queue.reached(target) {
+            return Ok(());
         }
-        drop(queue);
-        self.with(f)
+        if retry {
+            queue.failed = None;
+        }
+        queue.urgent = queue.urgent.max(target);
+        writes.changed.notify_all();
+        while !queue.reached(target) && queue.failed.is_none() && !queue.closed {
+            queue = writes.wait(queue);
+        }
+        if queue.reached(target) {
+            return Ok(());
+        }
+        let message = queue.failed.clone().unwrap_or_else(|| "the app is quitting".into());
+        Err(CommandError::Failed { message })
     }
 
     /// Try everything queued once, waiting edits included, and return:
