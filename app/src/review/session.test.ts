@@ -15,6 +15,7 @@ const SPECS: DeckSpec[] = [{ name: "Spanish", collection: null, cards: 30, due: 
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 function today(): number {
@@ -531,6 +532,43 @@ test("past the daily time the session says so once and keeps asking what's due",
   session.answer("good");
   expect(session.note).toBeNull();
   expect(session.done).toBe(false);
+});
+
+/** A fake that holds each answer back from its queue until `let go` is called. */
+class HeldAnswers extends FakeCore {
+  #go: () => void = () => undefined;
+  readonly #held = new Promise<void>((go) => (this.#go = go));
+
+  override async review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
+    await this.#held;
+    return super.review(prompt, grade, mode, durationMs);
+  }
+
+  letGo(): void {
+    this.#go();
+  }
+}
+
+test("the daily time is read once the session's last answers are queued", async () => {
+  const core = new HeldAnswers({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
+  if (!first) throw new Error("no deck");
+  // Another device used four of the day's five minutes.
+  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = new Session(core);
+  await session.start(query());
+  // Each answer here takes 40 seconds, so the offer's answers use the minute left.
+  while (session.current) {
+    now += 40_000;
+    session.answer("good");
+  }
+  // The answers reach the core's queue only after the offer ran out.
+  setTimeout(() => core.letGo(), 20);
+  await vi.waitFor(() => expect(session.note).toBe("That's your 5 minutes. Keep going if you like."));
+  expect(session.current).not.toBeNull();
 });
 
 test("an offer done inside the daily time ends the session", async () => {

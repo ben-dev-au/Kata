@@ -561,6 +561,10 @@ export class Session {
     this.#checkedTime = true;
     const generation = this.#generation;
     this.#reading = (async () => {
+      // The core counts the time of answers in its queue: hand it the last ones first.
+      while (this.#pumped) {
+        await this.#pumped;
+      }
       const day = this.#day();
       const today = await this.#core.today(day);
       if (generation !== this.#generation || today.budgetMs === null || today.minutesLeft !== 0 || today.holidayUntil !== null) {
