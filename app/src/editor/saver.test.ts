@@ -291,11 +291,14 @@ test("leaving_without_saving_keeps_another_windows_edits_of_the_card", async () 
   theirs.change({ ...draftOf(card), front: "Theirs" }, card.deck);
   mine.change(typed(card, { back: "Two" }), card.deck);
   await vi.advanceTimersByTimeAsync(0);
+  const queued = vi.spyOn(core, "editCardLater");
   await mine.discard();
   await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
   expect(asked.mock.calls.length).toBeLessThanOrEqual(5);
   expect(theirs.state).toBe("saved");
   expect(core.stored(card.id)).toMatchObject({ front: "Theirs", back: "One" });
+  // Their edit stayed queued: it was never dropped and sent again.
+  expect(queued).not.toHaveBeenCalled();
 });
 
 test("a_window_whose_queued_edit_another_dropped_sends_it_again", async () => {
