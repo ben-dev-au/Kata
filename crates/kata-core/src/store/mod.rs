@@ -411,6 +411,10 @@ impl Library {
     /// waited to be written): the review keeps that time, or just after the
     /// prompt's last review if that is later.
     ///
+    /// An error always means nothing was written: the new schedule is read
+    /// back before the write commits, so an answer that fails can be tried
+    /// again without being written twice.
+    ///
     /// # Errors
     /// As [`Library::review`].
     pub fn review_at(
@@ -421,37 +425,47 @@ impl Library {
         duration_ms: u32,
         at_ms: i64,
     ) -> Result<Reviewed> {
-        self.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
-        if !self.prompt_active(prompt)? {
-            return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
-        }
-        // Strictly after this prompt's last review, even if the wall clock is
-        // behind it: the schedule is worked out in review-time order, and a
-        // tie would be settled by writer id, not by which answer came later.
-        let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
-        let reviewed_at_ms = match last {
-            None => at_ms,
-            Some(last) => at_ms.max(last.checked_add(1).ok_or_else(|| {
-                CoreError::InvalidInput(
-                    "this prompt's last review is dated at the largest possible time".into(),
-                )
-            })?),
-        };
-        let events =
-            self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
-        let review = events.first().map(|e| e.id).ok_or_else(|| CoreError::NotFound("the review".into()))?;
-        let schedule =
-            self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))?;
-        Ok(Reviewed { review, schedule })
+        self.in_write(|lib| {
+            lib.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
+            if !lib.prompt_active(prompt)? {
+                return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
+            }
+            // Strictly after this prompt's last review, even if the wall clock
+            // is behind it: the schedule is worked out in review-time order,
+            // and a tie would be settled by writer id, not by which answer
+            // came later.
+            let last = lib.schedule(prompt)?.and_then(|s| s.last_review_ms);
+            let reviewed_at_ms = match last {
+                None => at_ms,
+                Some(last) => at_ms.max(last.checked_add(1).ok_or_else(|| {
+                    CoreError::InvalidInput(
+                        "this prompt's last review is dated at the largest possible time".into(),
+                    )
+                })?),
+            };
+            let events =
+                lib.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
+            let review =
+                events.first().map(|e| e.id).ok_or_else(|| CoreError::NotFound("the review".into()))?;
+            let schedule =
+                lib.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))?;
+            Ok(Reviewed { review, schedule })
+        })
     }
 
     /// Undoes the review `review` on every device: it stays stored, and its
     /// prompt's schedule is worked out again without it. Returns the
     /// prompt's schedule. Undoing a review already undone writes nothing.
+    /// As with [`Library::review_at`], an error means nothing was written.
     ///
     /// # Errors
     /// `NotFound` if no review with that id is stored.
     pub fn retract(&mut self, review: EventId) -> Result<PromptSchedule> {
+        self.in_write(|lib| lib.retract_within(review))
+    }
+
+    /// [`Library::retract`], inside the write transaction it holds.
+    fn retract_within(&mut self, review: EventId) -> Result<PromptSchedule> {
         let seq = seq_value(review.seq)?;
         let found: Option<(uuid::Uuid, String, bool)> = self
             .conn
