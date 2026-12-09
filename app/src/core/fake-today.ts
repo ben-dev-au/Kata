@@ -12,8 +12,11 @@ const NOT_NEAR = 63;
 const NICE = 64;
 const OLDER = 128;
 const MOST_DAYS = 3_660;
-/** An assessment's last days' extra prompts take a group of their own after every current one, due or new, must-learn or nice, so they have only the time the day's other current work leaves. They never count as waiting, so the group's bits say nothing of a side. */
-const AHEAD = 255;
+/**
+ * An assessment's last days' extra prompts take a group of their own after every current one, due or new, must-learn or nice, so they have only the time the day's other current work leaves. They never count as waiting.
+ * Its own bit, above the others, puts it after every current group; neither `NICE` nor `OLDER` is set, and its rank is `NOT_NEAR`, so no test of a bit reads it as nice, older or near.
+ */
+const AHEAD = 0x100 | NOT_NEAR;
 /** Each answer counts as 2 to 60 s. */
 const SHORTEST_MS = 2_000;
 const LONGEST_MS = 60_000;

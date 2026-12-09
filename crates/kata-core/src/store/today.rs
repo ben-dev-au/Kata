@@ -131,19 +131,23 @@ pub const ORDER: Order = Order::MostOverdue;
 /// Every day's estimate stops counting here, about ten years ahead.
 const MOST_DAYS: u32 = 3_660;
 
+/// A prompt's group in the day's order: a near assessment's rank (or
+/// [`NOT_NEAR`]), with [`NICE`], [`OLDER`] and [`AHEAD`] as bits above it.
+type Group = u16;
+
 /// Groups past this rank are current prompts outside a near assessment.
-const NOT_NEAR: u8 = 63;
+const NOT_NEAR: Group = 63;
 /// The last near deck's rank, which any further near decks share.
-const LAST_NEAR: u8 = NOT_NEAR - 1;
-const NICE: u8 = 64;
-const OLDER: u8 = 128;
+const LAST_NEAR: Group = NOT_NEAR - 1;
+const NICE: Group = 64;
+const OLDER: Group = 128;
 
 /// A prompt's place in the day's order: its group (side, then must-learn
 /// before nice-to-learn, then a near assessment's rank), due before new,
 /// then the order's value, card and card order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) struct Place {
-    pub group: u8,
+    pub group: Group,
     pub new: bool,
     pub sort: i64,
     pub card: Uuid,
@@ -241,7 +245,7 @@ fn limited(
     let mut ranks = Vec::new();
     let mut current = Vec::new();
     for (place, &deck) in courses.near.iter().enumerate() {
-        let rank = u8::try_from(place).map_or(LAST_NEAR, |p| p.min(LAST_NEAR));
+        let rank = Group::try_from(place).map_or(LAST_NEAR, |p| p.min(LAST_NEAR));
         let found = reads.deck(deck, rank)?;
         if found.iter().any(|c| c.at.new && c.at.group & NICE == 0) {
             near.push(deck);
@@ -308,7 +312,7 @@ fn limited(
 /// ones take that with [`NICE`]).
 struct Ahead {
     spread: Spread,
-    group: u8,
+    group: Group,
     left: [u64; 2],
 }
 
@@ -322,7 +326,7 @@ fn after_today(
     places: &[Candidate],
     extra: &HashSet<PromptRef>,
     spreads: &[(Uuid, Spread)],
-    (near, ranks): (&[Uuid], &[u8]),
+    (near, ranks): (&[Uuid], &[Group]),
 ) -> (Waiting, Vec<Ahead>) {
     let spread_decks: HashSet<Uuid> = spreads.iter().map(|&(deck, _)| deck).collect();
     let waiting =
@@ -493,7 +497,7 @@ fn fill(
 
 /// What waits: how many prompts of each group in the day's order and kind
 /// (due or new).
-type Waiting = BTreeMap<(u8, bool), u64>;
+type Waiting = BTreeMap<(Group, bool), u64>;
 
 /// Takes whole prompts of one side (older or current) in the day's order
 /// while they fit in `room` ms, stopping at the first that doesn't, as
@@ -515,7 +519,7 @@ fn take_in_order(left: &mut Waiting, older: bool, room: u64, cost: &impl Fn(bool
 /// A near deck with no must-learn card left to learn is near no more: its
 /// prompts join the other current ones.
 fn end_learned_near(left: &mut Waiting) {
-    let learned: Vec<(u8, bool)> = left
+    let learned: Vec<(Group, bool)> = left
         .keys()
         .copied()
         .filter(|&(group, _)| {
@@ -568,7 +572,7 @@ fn catching_up(
 /// What waits, by group in the day's order and kind (due or new), but for
 /// the unseen prompts of the decks in `spread`, which have their own days:
 /// those it counts by deck, must-learn and nice, in the second value.
-fn waiting(counts: &Counts, (near, ranks): (&[Uuid], &[u8]), spread: &[Uuid]) -> (Waiting, Vec<[u64; 2]>) {
+fn waiting(counts: &Counts, (near, ranks): (&[Uuid], &[Group]), spread: &[Uuid]) -> (Waiting, Vec<[u64; 2]>) {
     let mut found = BTreeMap::new();
     let mut held = vec![[0; 2]; spread.len()];
     for nice in [false, true] {
@@ -592,7 +596,7 @@ fn waiting(counts: &Counts, (near, ranks): (&[Uuid], &[u8]), spread: &[Uuid]) ->
                     }
                 }
             }
-            let mut add = |group: u8, n: u64| *found.entry((group, new)).or_insert(0) += n;
+            let mut add = |group: Group, n: u64| *found.entry((group, new)).or_insert(0) += n;
             for (&rank, &n) in ranks.iter().zip(&by_near) {
                 current = current.saturating_sub(n);
                 add(rank | bit, n);
@@ -881,7 +885,7 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
 /// last review, for an order by recall), in `group`.
 fn candidate(
     r: &rusqlite::Row<'_>,
-    group: u8,
+    group: Group,
     new: bool,
     recall: Option<(&Scheduler, Order, i64)>,
 ) -> rusqlite::Result<Result<Candidate>> {
@@ -964,8 +968,11 @@ const AT_RISK: f32 = 0.95;
 /// The last days' extra prompts take a group of their own after every
 /// current one, due or new, must-learn or nice, so they have only the time
 /// the day's other current work leaves. They are read into current's list
-/// and never count as waiting, so the group's bits say nothing of a side.
-const AHEAD: u8 = u8::MAX;
+/// and never count as waiting. Its own bit, above the others, puts it after
+/// every current group; neither [`NICE`] nor [`OLDER`] is set, and its rank
+/// is [`NOT_NEAR`], so no test of a bit reads it as nice, older or near.
+const AHEAD: Group = 0x100 | NOT_NEAR;
+const _: () = assert!(AHEAD & (NICE | OLDER) == 0 && AHEAD > (NOT_NEAR | NICE));
 
 /// Decision 96's day for one assessed deck.
 struct Plan {
@@ -1196,7 +1203,7 @@ impl Reads<'_> {
     }
 
     /// A near deck's prompts, must-learn and nice-to-learn, due then new.
-    fn deck(&self, deck: Uuid, rank: u8) -> Result<Vec<Candidate>> {
+    fn deck(&self, deck: Uuid, rank: Group) -> Result<Vec<Candidate>> {
         let mut found = Vec::new();
         for nice in [false, true] {
             let args = vec![Value::Integer(i64::from(nice)), Value::Blob(deck.as_bytes().to_vec())];
@@ -1224,7 +1231,7 @@ impl Reads<'_> {
         index: &str,
         filter: &str,
         args: &[Value],
-        group: u8,
+        group: Group,
         has: [u64; 2],
     ) -> Result<Vec<Candidate>> {
         let mut found = Vec::new();
