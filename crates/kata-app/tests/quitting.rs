@@ -13,7 +13,7 @@ use kata_app::commands::{self, CardEdit, CardInput, CommandError, PromptInput};
 use kata_app::data_folder::DataFolder;
 use kata_app::quitting::QuitStep;
 use kata_app::state::{Shared, open_library};
-use kata_app::unsaved::{self, Kept, NotAppliedWhy, Notice, Replayed, Step, UNSAVED_FILE};
+use kata_app::unsaved::{self, Batch, Kept, NotAppliedWhy, Notice, Replayed, Step, UNSAVED_FILE};
 use kata_app::writes::Unsaved;
 use kata_core::clock::ManualClock;
 use kata_core::event::{EntityRef, Op};
@@ -181,12 +181,14 @@ fn quitting_anyway_keeps_what_is_left_in_order_in_a_versioned_file() {
     other.execute_batch("COMMIT").unwrap();
     let kept: serde_json::Value = serde_json::from_slice(&fs::read(file(dir.path())).unwrap()).unwrap();
     assert_eq!(kept["version"], 1);
-    let kinds: Vec<_> =
-        kept["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    // One batch: this session's.
+    assert_eq!(kept["batches"].as_array().unwrap().len(), 1, "{kept}");
+    let items = &kept["batches"][0]["items"];
+    let kinds: Vec<_> = items.as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["review", "retract", "edit", "retract"]);
     // The undo of the answer written before quitting names its review.
-    assert!(kept["items"][1]["review"].is_object(), "{kept}");
-    assert!(kept["items"][3]["review"].is_null(), "{kept}");
+    assert!(items[1]["review"].is_object(), "{kept}");
+    assert!(items[3]["review"].is_null(), "{kept}");
     // Written whole: nothing half-written is left beside it.
     let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert!(!names.iter().any(|n| n.to_string_lossy().ends_with(".new")), "{names:?}");
@@ -662,6 +664,14 @@ const DAY: i64 = 86_400_000;
 /// written yet: the session, its clock, and the other program's hold.
 fn opened_with_kept_waiting(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection) {
     let cards = three_kept(dir);
+    let (shared, other) = opened_with(dir);
+    (shared, cards, other)
+}
+
+/// A session opening a day later on what is kept in `dir`, while another
+/// program holds the library, so they can't be written yet: the session,
+/// and the other program's hold.
+fn opened_with(dir: &Path) -> (Arc<Shared>, rusqlite::Connection) {
     let clock = ManualClock::new(T0 + DAY);
     let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
     shared.hold_folder(dir).unwrap();
@@ -670,7 +680,7 @@ fn opened_with_kept_waiting(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
-    (shared, cards, other)
+    (shared, other)
 }
 
 #[test]
@@ -943,4 +953,83 @@ fn a_disk_that_cant_lock_opens_without_keeping_and_says_so() {
     let refused = second.hold_folder_with(dir.path(), File::try_lock).unwrap_err();
     assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
     drop(first);
+}
+
+#[test]
+fn writes_kept_whose_folder_sync_failed_are_kept_once_and_let_the_app_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (unsynced, cards, other, _) = on_disk(dir.path());
+    drop(unsynced);
+    // The file is renamed into place, but syncing the folder's names fails.
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(reopened(dir.path())));
+    let first = AtomicBool::new(true);
+    shared.use_folder(held_syncing(dir.path(), move || {
+        if first.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("the disk is full"));
+        }
+        Ok(())
+    }));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    // The writes are in the file: they leave the queue, never to be written
+    // from both.
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    assert!(shared.may_quit());
+    assert_eq!(shared.unsaved(), Unsaved::default());
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Good"]);
+}
+
+#[test]
+fn a_kept_edit_from_a_later_session_meets_its_own_conflict_check() {
+    let dir = tempfile::tempdir().unwrap();
+    // Session 1 kept an edit of card 0's front to "La France".
+    let cards = edit_kept(dir.path());
+    // Session 2 opens while the library is busy: the kept edit waits.
+    let (shared, other) = opened_with(dir.path());
+    // Session 2 reads card 0 (its front still "France") and edits the front.
+    let card = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap();
+    assert_eq!(card.front, "France");
+    shared.edit_card_later(&cards[0], EDITOR, &card.seen, edit_front("Gaul")).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    // Written in session 2, its edit would have met session 1's as a change
+    // made since its read: so it does when the next open writes both.
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "La France");
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!((front, why), ("La France", NotAppliedWhy::ChangedElsewhere));
+    assert!(kept.contains("Gaul"), "{kept}");
+}
+
+#[test]
+fn a_session_kept_twice_is_kept_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (holding, cards, other, _) = on_disk(dir.path());
+    drop(holding);
+    let folder = held(dir.path());
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(reopened(dir.path())));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    let items = shared.unsaved_items();
+    other.execute_batch("COMMIT").unwrap();
+    // Kept, then kept again, as a retry after a step that failed late does.
+    let batch = Batch::new();
+    unsaved::keep(&folder, batch, items.clone()).unwrap();
+    unsaved::keep(&folder, batch, items).unwrap();
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut Vec::new()), Replayed::Written);
+    assert_eq!(grades(&lib), ["Good"]);
 }

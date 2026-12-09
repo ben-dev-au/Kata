@@ -16,6 +16,12 @@
 //! mark that can't be cleared after a failed write is never passed: the
 //! session writes on under a new writer id (`Library::new_writer`).
 //!
+//! Each session's writes are kept as a batch of their own, under an id:
+//! what pairs one write with another (an undo with its answer, an edit
+//! with the one before it from the same read) pairs only within a batch,
+//! as within the session that queued them. A batch already in the file is
+//! never kept again.
+//!
 //! Only the Kata holding the data folder ([`DataFolder`]) reads or writes
 //! the file, so two copies of Kata never write the same item.
 //!
@@ -48,12 +54,32 @@ pub const NOT_APPLIED_FILE: &str = "unsaved-writes.not-applied.json";
 /// The file's version: one this Kata doesn't know is set aside, never read.
 pub const UNSAVED_VERSION: u32 = 1;
 
+/// One session's kept writes: an id of its own, fresh each session, and
+/// kept once, however often keeping them is tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Batch(uuid::Uuid);
+
+impl Default for Batch {
+    fn default() -> Self {
+        Self(uuid::Uuid::new_v4())
+    }
+}
+
+impl Batch {
+    /// A fresh id, for one session's writes.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// One write kept, as it was queued.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum Kept {
     /// An answer, with the time it was given. `ticket` links an undo of it
-    /// kept in the same file.
+    /// kept in the same batch.
     Review { ticket: u64, prompt: PromptRef, grade: Grade, mode: StudyMode, duration_ms: u32, at_ms: i64 },
     /// Undoing the answer `ticket` named: `review` once that answer is
     /// written, `None` while it is still to be written (or never was).
@@ -70,11 +96,20 @@ struct Mark {
     seq: u64,
 }
 
+/// One session's writes, in the order queued.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KeptBatch {
+    id: Batch,
+    items: VecDeque<Kept>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UnsavedFile {
     version: u32,
-    items: VecDeque<Kept>,
+    /// Each session's writes, in the order the sessions kept them.
+    batches: VecDeque<KeptBatch>,
     /// Set while the head is being written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     writing: Option<Mark>,
@@ -86,7 +121,32 @@ struct UnsavedFile {
 
 impl UnsavedFile {
     fn begun() -> Self {
-        Self { version: UNSAVED_VERSION, items: VecDeque::new(), writing: None, set_aside: vec![] }
+        Self { version: UNSAVED_VERSION, batches: VecDeque::new(), writing: None, set_aside: vec![] }
+    }
+
+    /// The write to make next.
+    fn head(&self) -> Option<&Kept> {
+        self.batches.front().and_then(|batch| batch.items.front())
+    }
+
+    /// The head's batch, the head first: what writing the head tells.
+    fn head_batch(&mut self) -> Option<&mut VecDeque<Kept>> {
+        self.batches.front_mut().map(|batch| &mut batch.items)
+    }
+
+    /// Drop the head, written, and its batch once that is empty.
+    fn pop_head(&mut self) {
+        if let Some(batch) = self.batches.front_mut() {
+            batch.items.pop_front();
+            if batch.items.is_empty() {
+                self.batches.pop_front();
+            }
+        }
+    }
+
+    /// Every write kept, in order.
+    fn items(&self) -> impl Iterator<Item = &Kept> {
+        self.batches.iter().flat_map(|batch| &batch.items)
     }
 }
 
@@ -164,8 +224,13 @@ fn read(folder: &Path) -> Read {
         .ok()
         .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
     match version {
-        Some(v) if v == u64::from(UNSAVED_VERSION) => serde_json::from_slice(&bytes)
-            .map_or_else(|e| Read::Unreadable(format!("not a list of writes: {e}")), Read::Kept),
+        Some(v) if v == u64::from(UNSAVED_VERSION) => match serde_json::from_slice::<UnsavedFile>(&bytes) {
+            Ok(mut file) => {
+                file.batches.retain(|batch| !batch.items.is_empty());
+                Read::Kept(file)
+            }
+            Err(e) => Read::Unreadable(format!("not a list of writes: {e}")),
+        },
         Some(v) => Read::Unreadable(format!("written by a newer Kata (version {v})")),
         None => Read::Unreadable("not a file of writes".into()),
     }
@@ -176,11 +241,18 @@ fn store(held: &DataFolder, file: &UnsavedFile) -> io::Result<()> {
     write_whole(held, &path_in(held.path()), &serde_json::to_vec(file).map_err(io::Error::other)?)
 }
 
-/// Replace `path` with `bytes`, written beside it first. The bytes reach
-/// the disk before the rename, and the rename before this returns, so a
-/// power cut leaves the old file or the new one. On macOS `sync_all` asks
-/// the drive itself to write through (`F_FULLFSYNC`).
+/// Replace `path` in `held` with `bytes`, written beside it first. The
+/// bytes reach the disk before the rename, and the rename before this
+/// returns, so a power cut leaves the old file or the new one.
 fn write_whole(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put_whole(path, bytes)?;
+    held.sync_names()
+}
+
+/// As [`write_whole`], short of syncing the folder: once this returns, the
+/// new file stands in the old one's place. On macOS `sync_all` asks the
+/// drive itself to write through (`F_FULLFSYNC`).
+fn put_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".new");
     let beside = PathBuf::from(beside);
@@ -188,8 +260,7 @@ fn write_whole(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
     out.write_all(bytes)?;
     out.sync_all()?;
     drop(out);
-    fs::rename(&beside, path)?;
-    held.sync_names()
+    fs::rename(&beside, path)
 }
 
 /// A kept edit not written, as kept for the person to find.
@@ -300,12 +371,17 @@ fn set_aside(held: &DataFolder, name: &str, why: &str) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
-/// Keep `items` in the file in `folder`, after any it already holds (a
-/// replay that hasn't finished): those were queued first.
+/// Keep `items`, this session's `batch`, in the file in `held`, after any
+/// it already holds (a replay that hasn't finished): those were queued
+/// first. A batch the file holds already is kept once.
+///
+/// Once the file stands renamed into place they are kept, even if the
+/// folder then can't be synced: in the file, they must leave the queue,
+/// or they would be written from both.
 ///
 /// # Errors
 /// The disk's, when the file can't be written; nothing is kept then.
-pub fn keep(held: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
+pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()> {
     if items.is_empty() {
         return Ok(());
     }
@@ -317,29 +393,15 @@ pub fn keep(held: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
             UnsavedFile { set_aside: vec![name_of(&aside)], ..UnsavedFile::begun() }
         }
     };
-    file.items.extend(past_tickets_of(&file.items, items));
-    store(held, &file)
-}
-
-/// A kept item's ticket, if it has one: an answer's, or the undo's of it.
-fn ticket_of(item: &Kept) -> Option<u64> {
-    match item {
-        Kept::Review { ticket, .. } | Kept::Retract { ticket, .. } => Some(*ticket),
-        Kept::Edit { .. } => None,
+    if file.batches.iter().any(|kept| kept.id == batch) {
+        return Ok(());
     }
-}
-
-/// `items`, from a later session, with tickets past every one in `kept`:
-/// each session numbers its tickets from 0, and an undo finds its answer
-/// in the file by ticket. Moved alike, each undo keeps its own answer.
-fn past_tickets_of(kept: &VecDeque<Kept>, items: Vec<Kept>) -> impl Iterator<Item = Kept> + use<> {
-    let past = kept.iter().filter_map(ticket_of).max().map_or(0, |last| last.saturating_add(1));
-    items.into_iter().map(move |mut item| {
-        if let Kept::Review { ticket, .. } | Kept::Retract { ticket, .. } = &mut item {
-            *ticket = ticket.saturating_add(past);
-        }
-        item
-    })
+    file.batches.push_back(KeptBatch { id: batch, items: items.into() });
+    put_whole(&path_in(held.path()), &serde_json::to_vec(&file).map_err(io::Error::other)?)?;
+    if let Err(e) = held.sync_names() {
+        eprintln!("kata: writes left on quitting are kept, but the data folder couldn't be synced: {e}");
+    }
+    Ok(())
 }
 
 /// How many of each kind of write wait in the file in `folder`: not a
@@ -352,7 +414,7 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
         .zip(lib)
         .is_some_and(|(mark, lib)| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
     let mut left = Unsaved::default();
-    for item in file.items.iter().skip(usize::from(head_written)) {
+    for item in file.items().skip(usize::from(head_written)) {
         let count = match item {
             Kept::Review { .. } => &mut left.answers,
             Kept::Retract { .. } => &mut left.undos,
@@ -411,7 +473,7 @@ pub fn replay_with(
     let mut n = 0;
     // Once a mark may stand in the file, a stop leaves it there.
     let mut marked = false;
-    while let Some(head) = file.items.front().cloned() {
+    while let Some(head) = file.head().cloned() {
         let reached = match lib.written_by(lib.device()) {
             Ok(seq) => seq,
             Err(e) => return stopped(lib, marked, e.to_string()),
@@ -443,13 +505,13 @@ pub fn replay_with(
                 // never stored, is dropped as the queue drops it while open.
                 (_, _) => match done {
                     Err(e) => eprintln!("kata: a write kept from quitting was dropped: {}", message(&e)),
-                    Ok(done) => follow(&mut file.items, &head, &done),
+                    Ok(done) => follow(file.head_batch(), &head, &done),
                 },
             },
         }
         step(Step::Written(n));
         n += 1;
-        file.items.pop_front();
+        file.pop_head();
     }
     match fs::remove_file(path_in(held.path())).and_then(|()| held.sync_names()) {
         Ok(()) => Replayed::Written,
@@ -508,7 +570,7 @@ fn settle_mark(lib: &mut Library, file: &mut UnsavedFile) -> Result<(), CommandE
     if lib.written_by(mark.device).map_err(CommandError::from)? <= mark.seq {
         return Ok(());
     }
-    let Some(head) = file.items.pop_front() else { return Ok(()) };
+    let Some(head) = file.head().cloned() else { return Ok(()) };
     let done = match &head {
         // The answer was the writer's next change.
         Kept::Review { .. } => Done::Review(EventId { device: mark.device, seq: mark.seq + 1 }),
@@ -523,14 +585,19 @@ fn settle_mark(lib: &mut Library, file: &mut UnsavedFile) -> Result<(), CommandE
             Done::Edit(EditOutcomeView::Saved { seen: left.token() })
         }
     };
-    follow(&mut file.items, &head, &done);
+    follow(file.head_batch(), &head, &done);
+    file.pop_head();
     Ok(())
 }
 
-/// What a written item tells those after it: an undo learns its answer's
-/// review, and a later edit from the same read goes from the new stamp, as
-/// the queue sends it.
-fn follow(items: &mut VecDeque<Kept>, written: &Kept, done: &Done) {
+/// What a written item tells those after it in its `batch`, as the queue
+/// that kept them would: an undo learns its answer's review, and a later
+/// edit from the same read goes from the new stamp. Another session's
+/// writes are never told: a ticket names an answer only in its own
+/// session, and an edit read in another session meets this one as a
+/// change made since.
+fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) {
+    let Some(items) = batch else { return };
     match (written, done) {
         (Kept::Review { ticket, .. }, Done::Review(review)) => {
             for item in items.iter_mut() {

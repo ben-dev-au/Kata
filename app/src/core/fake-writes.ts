@@ -21,17 +21,25 @@ type Entry =
   | { kind: "retract"; ticket: string; review?: string }
   | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number };
 
-/** `kept` marks a write kept from quitting last time: the page never had its ticket. */
-type Item = Entry & { seq: number; kept?: true };
+/**
+ * `kept` marks a write kept from quitting last time, naming the session
+ * that kept it: the page never had its ticket, and it pairs only with
+ * writes that session kept.
+ */
+type Item = Entry & { seq: number; kept?: string };
 
 /**
  * A write kept from quitting anyway, as it would be written: the made-up
- * library's stand-in for the core's file, handed to the next one.
+ * library's stand-in for the core's file, handed to the next one. `batch`
+ * names the session that queued it, as the core's file keeps each
+ * session's writes apart: an undo finds its answer, and an edit the one
+ * before it from the same read, only within one session's.
  */
-export type KeptWrite =
+export type KeptWrite = { batch: string } & (
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
   | { kind: "retract"; ticket: string; review: string | null }
-  | { kind: "edit"; card: string; seen: string; edit: CardEdit };
+  | { kind: "edit"; card: string; seen: string; edit: CardEdit }
+);
 
 /** Where an edit kept from quitting is kept aside when another change stood against it. */
 export const NOT_APPLIED_FILE = "unsaved-writes.not-applied.json";
@@ -104,6 +112,8 @@ export class FakeWrites {
   #frontOf: (card: string) => string = () => "";
   /** What writing the writes kept last time found once opening was past, for the page once they are all written. */
   #keptFound: OpeningNotice[] = [];
+  /** This session's writes, as kept on quitting anyway. */
+  readonly #batch = crypto.randomUUID();
 
   constructor(writer: Writer) {
     this.#writer = writer;
@@ -248,13 +258,14 @@ export class FakeWrites {
   /** Take everything still queued, in order, as it would be written, to keep until the next open. */
   keep(): KeptWrite[] {
     const kept = this.#items.map((item): KeptWrite => {
+      const batch = item.kept ?? this.#batch;
       switch (item.kind) {
         case "review":
-          return { kind: "review", ticket: item.ticket, prompt: item.prompt, grade: item.grade, mode: item.mode, durationMs: item.durationMs, at: item.at };
+          return { batch, kind: "review", ticket: item.ticket, prompt: item.prompt, grade: item.grade, mode: item.mode, durationMs: item.durationMs, at: item.at };
         case "retract":
-          return { kind: "retract", ticket: item.ticket, review: item.review ?? this.#reviews.get(item.ticket) ?? null };
+          return { batch, kind: "retract", ticket: item.ticket, review: item.review ?? this.#reviews.get(item.ticket) ?? null };
         case "edit":
-          return { kind: "edit", card: item.card, seen: this.#stampFor(item.card, item.seen), edit: item.edit };
+          return { batch, kind: "edit", card: item.card, seen: this.#seenFor(item), edit: item.edit };
       }
     });
     this.#items = [];
@@ -275,31 +286,34 @@ export class FakeWrites {
   replay(kept: readonly KeptWrite[], frontOf: (card: string) => string): OpeningNotice[] {
     this.#frontOf = frontOf;
     const notices: OpeningNotice[] = [];
-    // Tickets in this queue's own numbering, so a later answer can't meet a kept one's.
+    // Tickets in this queue's own numbering, so a later answer can't meet a
+    // kept one's; each session numbered its own, so a ticket is known by its batch.
     const tickets = new Map<string, string>();
-    const ticketFor = (old: string): string => {
-      const known = tickets.get(old);
+    const ticketFor = (batch: string, old: string): string => {
+      const key = `${batch}/${old}`;
+      const known = tickets.get(key);
       if (known !== undefined) {
         return known;
       }
       const ticket = String(this.#tickets);
       this.#tickets += 1;
-      tickets.set(old, ticket);
+      tickets.set(key, ticket);
       return ticket;
     };
     const items = kept.map((write): Item => {
       const seq = this.#seq;
       this.#seq += 1;
+      const kept = write.batch;
       if (write.kind === "edit") {
         const number = this.#edits;
         this.#edits += 1;
-        return { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq, kept: true };
+        return { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq, kept };
       }
       if (write.kind === "retract") {
-        const ticket = ticketFor(write.ticket);
-        return write.review === null ? { kind: "retract", ticket, seq, kept: true } : { kind: "retract", ticket, review: write.review, seq, kept: true };
+        const ticket = ticketFor(kept, write.ticket);
+        return write.review === null ? { kind: "retract", ticket, seq, kept } : { kind: "retract", ticket, review: write.review, seq, kept };
       }
-      return { ...write, ticket: ticketFor(write.ticket), seq, kept: true };
+      return { kind: "review", ticket: ticketFor(kept, write.ticket), prompt: write.prompt, grade: write.grade, mode: write.mode, durationMs: write.durationMs, at: write.at, seq, kept };
     });
     for (const [at, item] of items.entries()) {
       let value: string | EditOutcome | null = null;
@@ -316,14 +330,14 @@ export class FakeWrites {
         return notices;
       }
       this.#tell(notices, item, value, error);
-      this.#done(item, value, error);
+      this.#done(item, value, error, items.slice(at));
     }
     return notices;
   }
 
   /** Once the writes kept last time are all written (or kept again): what writing them found since opening, told once. */
   async keptWritten(): Promise<OpeningNotice[]> {
-    await this.#until(() => !this.#items.some((item) => item.kept === true));
+    await this.#until(() => !this.#items.some((item) => item.kept !== undefined));
     const found = this.#keptFound;
     this.#keptFound = [];
     return found;
@@ -332,7 +346,7 @@ export class FakeWrites {
   /** A kept edit that wasn't written, told in `notices`. */
   #tell(notices: OpeningNotice[], item: Item, value: string | EditOutcome | null, error: unknown): void {
     const why = notApplied(value, error);
-    if (item.kept === true && item.kind === "edit" && why !== null) {
+    if (item.kept !== undefined && item.kind === "edit" && why !== null) {
       notices.push({ kind: "editNotApplied", front: named(this.#frontOf(item.card)), why, keptIn: NOT_APPLIED_FILE });
     }
   }
@@ -342,6 +356,11 @@ export class FakeWrites {
     this.#urgent = this.#seq;
     this.#changed();
     return this.#until(() => this.#items.length === 0 || this.#failed !== null);
+  }
+
+  /** The stamp an edit goes from: a kept one's own, its batch told it; this session's, as `#stampFor` gives it. */
+  #seenFor(item: Item & { kind: "edit" }): string {
+    return item.kept !== undefined ? item.seen : this.#stampFor(item.card, item.seen);
   }
 
   /** Sent before the page heard of this queue's own write: an edit goes from that write. */
@@ -453,7 +472,7 @@ export class FakeWrites {
         return;
       }
       this.#tell(this.#keptFound, item, value, error);
-      this.#done(item, value, error);
+      this.#done(item, value, error, this.#items);
       this.#items.shift();
       this.#changed();
     }
@@ -471,21 +490,35 @@ export class FakeWrites {
         return null;
       }
       case "edit":
-        return this.#writer.edit(item.card, this.#stampFor(item.card, item.seen), item.edit);
+        return this.#writer.edit(item.card, this.#seenFor(item), item.edit);
     }
   }
 
-  #done(item: Item, value: string | EditOutcome | null, error: unknown): void {
+  /** Record what writing `item` did; `queued` is it and what follows it. */
+  #done(item: Item, value: string | EditOutcome | null, error: unknown, queued: readonly Item[]): void {
     if (item.kind === "review") {
       if (error === null && typeof value === "string") {
         this.#reviews.set(item.ticket, value);
-      } else if (item.kept !== true) {
+      } else if (item.kept === undefined) {
         // A kept answer's ticket is this queue's own: the page never had it.
         this.#gone.push(item.ticket);
       }
       return;
     }
     if (item.kind !== "edit") {
+      return;
+    }
+    if (item.kept !== undefined) {
+      // A kept edit tells only the edits its own session kept, as the core's
+      // replay does: this session's records are its own.
+      if (error === null && typeof value === "object" && value?.kind === "saved") {
+        const from = item.seen;
+        for (const later of queued) {
+          if (later.kind === "edit" && later.kept === item.kept && later.card === item.card && later.seen === from) {
+            later.seen = value.seen;
+          }
+        }
+      }
       return;
     }
     const record: CardRecord = this.#cards.get(item.card) ?? { settled: new Map(), ours: [], current: null };

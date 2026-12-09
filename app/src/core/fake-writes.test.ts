@@ -284,6 +284,35 @@ test("a kept edit meeting a change made elsewhere is told once the library opens
   expect(await next.openingNotices()).toEqual([]);
 });
 
+test("a kept edit from a later session meets its own conflict check, as the core's kept batches do", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const before = first.stored(a)?.front;
+  first.failWrites(true);
+  await first.editCardLater(a, A, await seenOf(first, a), { front: "La France" });
+  await first.requestQuit();
+  await first.quitAnyway();
+  // The next session can't write it yet; read before it is written, the card's front is as it was.
+  const second = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  const seen = await seenOf(second, a);
+  expect(second.stored(a)?.front).toBe(before);
+  await second.editCardLater(a, B, seen, { front: "Gaul" });
+  await second.requestQuit();
+  await second.quitAnyway();
+  // Each session's writes pair only with their own: the later edit meets the first as a change made since.
+  const third = new FakeCore({ specs, unsaved: second.kept ?? [] });
+  expect(third.stored(a)?.front).toBe("La France");
+  expect(await third.openingNotices()).toEqual([{ kind: "editNotApplied", front: "La France", why: "changedElsewhere", keptIn: "unsaved-writes.not-applied.json" }]);
+  // So it does written in the session that read it, once the kept edit is written there.
+  const again = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  await again.editCardLater(a, B, await seenOf(again, a), { front: "Gaul" });
+  again.failWrites(false);
+  await again.retryWrites();
+  await again.settleWrites();
+  expect(again.stored(a)?.front).toBe("La France");
+});
+
 test("a kept file that can't be read is told as set aside, naming the file", async () => {
   const core = new FakeCore({ decks: 1, cards: 1, unsaved: "unreadable" });
   const [told] = await core.openingNotices();

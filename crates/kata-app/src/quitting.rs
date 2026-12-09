@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use crate::commands::CommandError;
 use crate::data_folder::{DataFolder, NotHeld};
 use crate::state::{OpenFailed, OpenFailure, Shared};
-use crate::unsaved::{self, Notice, Replayed};
+use crate::unsaved::{self, Batch, Notice, Replayed};
 use crate::writes::{Unsaved, message};
 
 /// What asking to quit came to.
@@ -48,6 +48,9 @@ pub struct Quitting {
     folder: Mutex<Option<Arc<DataFolder>>>,
     /// What writing the writes kept last time found, to tell once.
     notices: Mutex<Vec<Notice>>,
+    /// This session's writes, as kept: the same each time keeping them is
+    /// tried, so they are kept once.
+    batch: Batch,
 }
 
 impl Quitting {
@@ -275,7 +278,8 @@ impl Shared {
         let folder = self.quitting.folder().ok_or("there is no data folder to keep them in")?;
         let kept = self.unsaved_items();
         let count = kept.len();
-        unsaved::keep(&folder, kept).map_err(|e| format!("{count} writes couldn't be kept: {e}"))?;
+        unsaved::keep(&folder, self.quitting.batch, kept)
+            .map_err(|e| format!("{count} writes couldn't be kept: {e}"))?;
         self.forget_unsaved(count);
         Ok(())
     }
