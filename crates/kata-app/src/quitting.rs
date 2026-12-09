@@ -93,10 +93,14 @@ impl Shared {
     pub fn replay_kept(self: &Arc<Self>, lib: &mut kata_core::store::Library) {
         let Some(folder) = self.quitting.folder() else { return };
         let mut found = Vec::new();
-        if let Replayed::Stopped(why) = unsaved::replay(&folder, lib, &mut found) {
-            eprintln!("kata: writes kept from quitting wait to be written: {why}");
-            found.push(Notice::StillSaving);
-            self.kept_waiting(unsaved::waiting(&folder));
+        match unsaved::replay(&folder, lib, &mut found) {
+            Replayed::Stopped(why) => {
+                eprintln!("kata: writes kept from quitting wait to be written: {why}");
+                found.push(Notice::StillSaving);
+                self.kept_waiting(unsaved::waiting(&folder, Some(lib)));
+            }
+            Replayed::NotRemoved(why) => eprintln!("kata: writes kept from quitting are written: {why}"),
+            Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) => {}
         }
         self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
     }
@@ -106,11 +110,18 @@ impl Shared {
     /// What the person should hear of is added to `found`.
     pub(crate) fn replay_left(&self, found: &mut Vec<Notice>) -> Option<(Unsaved, String)> {
         let folder = self.quitting.folder()?;
-        match self.with(|lib| Ok(unsaved::replay(&folder, lib, found))) {
-            Ok(Replayed::Stopped(why)) => Some((unsaved::waiting(&folder), why)),
-            Ok(Replayed::Nothing | Replayed::Written | Replayed::SetAside(_)) => None,
-            Err(e) => Some((unsaved::waiting(&folder), message(&e))),
-        }
+        self.with(|lib| {
+            Ok(match unsaved::replay(&folder, lib, found) {
+                Replayed::Stopped(why) => Some((unsaved::waiting(&folder, Some(lib)), why)),
+                // Written: a file that couldn't be removed holds nothing up.
+                Replayed::NotRemoved(why) => {
+                    eprintln!("kata: writes kept from quitting are written: {why}");
+                    None
+                }
+                Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) => None,
+            })
+        })
+        .unwrap_or_else(|e| Some((unsaved::waiting(&folder, None), message(&e))))
     }
 
     /// Once the library is open: what writing the writes kept last time

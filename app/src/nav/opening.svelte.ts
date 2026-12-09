@@ -22,6 +22,9 @@ export function told(notice: OpeningNotice): Told {
   if (notice.kind === "stillSaving") {
     return { words: "Some changes from last time are still being saved.", file: null, after: "" };
   }
+  if (notice.kind === "notRemoved") {
+    return { words: "Your changes from last time are all saved, but Kata couldn't remove", file: notice.file, after: IN_DATA_FOLDER };
+  }
   if (notice.kind === "setAside") {
     return { words: "Some changes from last time couldn't be read, so Kata set them aside as", file: notice.file, after: IN_DATA_FOLDER };
   }

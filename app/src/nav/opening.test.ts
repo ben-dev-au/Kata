@@ -19,6 +19,14 @@ test("a file set aside is named in Kata's data folder", () => {
   expect(told(notice)).toEqual({ words: "Some changes from last time couldn't be read, so Kata set them aside as", file: notice.file, after: AFTER });
 });
 
+test("a file of kept writes, all saved, that couldn't be removed is named", () => {
+  expect(told({ kind: "notRemoved", file: "unsaved-writes.json" })).toEqual({
+    words: "Your changes from last time are all saved, but Kata couldn't remove",
+    file: "unsaved-writes.json",
+    after: AFTER,
+  });
+});
+
 test("kept writes still being saved are said so, calmly", () => {
   expect(told({ kind: "stillSaving" })).toEqual({ words: "Some changes from last time are still being saved.", file: null, after: "" });
 });

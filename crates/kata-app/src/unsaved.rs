@@ -97,6 +97,9 @@ pub enum Notice {
     /// Some kept writes couldn't be written yet: they are written before
     /// anything else, and what that finds is told then.
     StillSaving,
+    /// Every write kept in `file` is written, but the file couldn't be
+    /// removed: it is settled again at the next open, writing nothing twice.
+    NotRemoved { file: String },
     /// A file of kept writes couldn't be read: set aside, whole, as `file`,
     /// named in Kata's data folder.
     SetAside { file: String },
@@ -130,6 +133,9 @@ pub enum Replayed {
     /// A write failed as a busy or full disk does: the file keeps it and
     /// what follows it, for the next open. Why, for the log.
     Stopped(String),
+    /// Every item kept was written, but the file couldn't be removed: the
+    /// next replay finds them written, and removes it then. Why, for the log.
+    NotRemoved(String),
     /// The file couldn't be read, or a newer Kata wrote it: set aside at
     /// this path, untouched, and nothing written.
     SetAside(PathBuf),
@@ -350,12 +356,17 @@ fn past_tickets_of(kept: &VecDeque<Kept>, items: Vec<Kept>) -> impl Iterator<Ite
     })
 }
 
-/// How many of each kind of write wait in the file in `folder`.
+/// How many of each kind of write wait in the file in `folder`: not a
+/// head its mark shows written in `lib`. Without the library, every item.
 #[must_use]
-pub fn waiting(folder: &DataFolder) -> Unsaved {
+pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
     let Read::Kept(file) = read(folder.path()) else { return Unsaved::default() };
+    let head_written = file
+        .writing
+        .zip(lib)
+        .is_some_and(|(mark, lib)| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
     let mut left = Unsaved::default();
-    for item in &file.items {
+    for item in file.items.iter().skip(usize::from(head_written)) {
         let count = match item {
             Kept::Review { .. } => &mut left.answers,
             Kept::Retract { .. } => &mut left.undos,
@@ -468,7 +479,11 @@ pub fn replay_with(
         Ok(()) => Replayed::Written,
         // Every item is written and marked done but the head's: the next
         // replay finds it written by its mark, and removes the file then.
-        Err(e) => stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be removed: {e}")),
+        Err(e) => {
+            notices.push(Notice::NotRemoved { file: UNSAVED_FILE.into() });
+            leave_mark(lib, marked);
+            Replayed::NotRemoved(format!("{UNSAVED_FILE} couldn't be removed: {e}"))
+        }
     }
 }
 
@@ -477,11 +492,17 @@ pub fn replay_with(
 /// otherwise pass the mark, and an unwritten head be taken as written. The
 /// mark's writer then wrote nothing after the head it marks.
 fn stopped(lib: &mut Library, marked: bool, why: String) -> Replayed {
+    leave_mark(lib, marked);
+    Replayed::Stopped(why)
+}
+
+/// Leave the file as it stands: if a mark may stand in it (`marked`), this
+/// session writes on under a new writer id, as [`stopped`] says why.
+fn leave_mark(lib: &mut Library, marked: bool) {
     if marked {
         eprintln!("kata: {UNSAVED_FILE} may still mark a write; writing on as a new writer");
         lib.new_writer();
     }
-    Replayed::Stopped(why)
 }
 
 /// Why a kept edit wasn't written, if it wasn't, and the card's front to

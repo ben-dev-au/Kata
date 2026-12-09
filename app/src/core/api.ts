@@ -271,6 +271,8 @@ export interface Unsaved {
 export type OpeningNotice =
   /** Some kept writes couldn't be written yet: they are written before anything else, and what that finds is told then. */
   | { kind: "stillSaving" }
+  /** Every write kept in `file`, named in Kata's data folder, is saved, but the file couldn't be removed. */
+  | { kind: "notRemoved"; file: string }
   /** A file of kept writes couldn't be read: set aside, whole, as `file`, named in Kata's data folder. */
   | { kind: "setAside"; file: string }
   /**

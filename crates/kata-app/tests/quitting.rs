@@ -852,3 +852,64 @@ fn a_kept_edit_after_one_marked_written_still_meets_a_change_made_since() {
         "{notices:?}"
     );
 }
+
+/// Kept: three answers to card 0, and a replay that stopped, as Kata
+/// stopping does, just after writing the `n`th, before the file said so.
+fn three_kept_written_to(dir: &Path, n: usize) -> Vec<String> {
+    let cards = three_kept(dir);
+    let crashed = std::panic::catch_unwind(|| {
+        let mut lib = reopened(dir);
+        unsaved::replay_with(&held(dir), &mut lib, &mut Vec::new(), |step| {
+            assert_ne!(step, Step::Written(n), "the crash");
+            Ok(())
+        });
+    });
+    assert!(crashed.is_err());
+    cards
+}
+
+#[test]
+fn what_still_waits_is_counted_without_a_write_its_mark_shows_done() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept_written_to(dir.path(), 0);
+    // Opening can't even mark the next: it stops before settling the file.
+    let mut beside = file(dir.path()).into_os_string();
+    beside.push(".new");
+    fs::create_dir(&beside).unwrap();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path()).unwrap();
+    let mut lib = reopened(dir.path());
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.unsaved(), Unsaved { answers: 2, edits: 0, undos: 0 });
+}
+
+/// Lock `path` against being removed or replaced, or free it again, as
+/// macOS's immutable flag does.
+#[cfg(target_os = "macos")]
+fn immutable(path: &Path, locked: bool) {
+    let flag = if locked { "uchg" } else { "nouchg" };
+    assert!(std::process::Command::new("chflags").arg(flag).arg(path).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_all_written_that_cant_be_removed_never_holds_the_queue_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept_written_to(dir.path(), 2);
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path()).unwrap();
+    immutable(&file(dir.path()), true);
+    let mut lib = reopened(dir.path());
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    shared.review_later(&front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    let settled = shared.settle_writes(std::time::Duration::from_secs(30));
+    immutable(&file(dir.path()), false);
+    assert_eq!((settled.saving, settled.failed), (false, None));
+    assert_eq!(shared.unsaved(), Unsaved::default());
+    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy", "Hard"]);
+    // Told once.
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::NotRemoved { file: UNSAVED_FILE.into() }]));
+    assert_eq!(shared.opening_notices(), Ok(vec![]));
+}
