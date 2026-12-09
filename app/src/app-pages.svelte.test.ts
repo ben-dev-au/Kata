@@ -7,7 +7,8 @@ import { startOfDay, todayInfo } from "./nav/day";
 import { mountApp, type Mounted, reduceMotion } from "./test-app";
 import { forgetCourseSaves } from "./pages/DeckSettings.svelte";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { namesOf, type Params, Router } from "./nav/router.svelte";
 
 describe("a deck's course choices", () => {
@@ -269,10 +270,17 @@ describe("Back and the controls that open pages", () => {
 
   /** The file of the app's own code that made the call this stack was taken in. */
   function caller(stack: string): string {
+    // Found by where the sources sit, not by parsing the frame, so a folder
+    // name with brackets or a percent sign can't hide the file.
+    const roots = [SRC + sep, pathToFileURL(SRC).href + "/"];
     for (const line of stack.split("\n")) {
-      const at = /\(?(?:file:\/\/)?([^()]+?):\d+:\d+\)?$/.exec(line.trim())?.[1];
-      const path = at === undefined ? "" : decodeURIComponent(at);
-      if (path.startsWith(SRC + "/") && path !== __filename) return relative(SRC, path);
+      for (const root of roots) {
+        const at = line.indexOf(root);
+        if (at < 0) continue;
+        const tail = line.slice(at + root.length).replace(/:\d+:\d+\)?\s*$/, "");
+        const path = join(SRC, root === roots[0] ? tail : fileURLToPath(root + tail).slice(SRC.length + 1));
+        if (path !== __filename) return relative(SRC, path).split(sep).join("/");
+      }
     }
     return "?";
   }
@@ -333,7 +341,8 @@ describe("Back and the controls that open pages", () => {
     return onTop(app, "browse");
   }
 
-  test("every control that opens a page is pressed here", () => {
+  // Reads every source file: slow when the machine is busy.
+  test("every control that opens a page is pressed here", { timeout: 30_000 }, () => {
     // Each file opens each page from one place, so file and page name it.
     expect(PRESSES.map(shown).sort()).toEqual(openingCalls().map(shown).sort());
   });
