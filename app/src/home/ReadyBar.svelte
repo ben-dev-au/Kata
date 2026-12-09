@@ -33,6 +33,7 @@
   /** With a daily time (and not on a holiday): today's part of what's due. */
   const limited = $derived(today !== null && today.budgetMs !== null && today.holidayUntil === null ? today : null);
   const offer = $derived(limited ? todayReady(limited) : null);
+  const offerMinutes = $derived(limited ? todayMinutes(limited) : 0);
 </script>
 
 <div class="bar" data-ready>
@@ -48,7 +49,7 @@
     <div>
       <span class="label">Ready to review</span>
       <span class="big mono">{n(offer.cards)} {offer.cards === 1 ? "card" : "cards"}</span>
-      <span class="more" data-ready-time>About {todayMinutes(limited)} minutes, from {offer.from} {offer.from === 1 ? "deck" : "decks"}</span>
+      <span class="more" data-ready-time>About {offerMinutes} {offerMinutes === 1 ? "minute" : "minutes"}, from {offer.from} {offer.from === 1 ? "deck" : "decks"}</span>
     </div>
     <button class="go" data-review-open onclick={(e) => review.open(e.currentTarget)}>Review all</button>
   {:else if limited && limited.minutesLeft === 0 && due > 0}
