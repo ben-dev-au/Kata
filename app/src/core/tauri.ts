@@ -150,20 +150,20 @@ export class TauriCore implements CoreApi {
     return call("edit_card", { id, seen, edit });
   }
 
-  editCardLater(id: string, seen: string, edit: CardEdit): Promise<number> {
-    return call("edit_card_later", { id, seen, edit });
+  editCardLater(id: string, editor: string, seen: string, edit: CardEdit): Promise<number> {
+    return call("edit_card_later", { id, editor, seen, edit });
   }
 
-  settleEdit(id: string): Promise<SettledEdit | null> {
-    return call("settle_edit", { id });
+  settleEdit(id: string, editor: string): Promise<SettledEdit | null> {
+    return call("settle_edit", { id, editor });
   }
 
-  flushEdit(id: string): Promise<SettledEdit | null> {
-    return call("flush_edit", { id });
+  flushEdit(id: string, editor: string): Promise<SettledEdit | null> {
+    return call("flush_edit", { id, editor });
   }
 
-  discardEdit(id: string, edits: readonly number[]): Promise<void> {
-    return call("discard_edit", { id, edits });
+  discardEdit(id: string, editor: string): Promise<void> {
+    return call("discard_edit", { id, editor });
   }
 
   /** The image goes as the raw body: as JSON, 20 MB would be a list of 20 million numbers. */

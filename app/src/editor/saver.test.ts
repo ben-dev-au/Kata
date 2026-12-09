@@ -62,7 +62,7 @@ test("flush_saves_at_once_and_nothing_unchanged_is_sent", async () => {
   await saver.flush();
   expect(core.stored(card.id)?.front).toBe("La France");
   expect(edit).toHaveBeenCalledTimes(1);
-  expect(edit.mock.calls[0]?.[2]).toEqual({ front: "La France" });
+  expect(edit.mock.calls[0]?.[3]).toEqual({ front: "La France" });
   await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS);
   expect(edit).toHaveBeenCalledTimes(1);
 });
@@ -73,7 +73,7 @@ test("the_nice_mark_is_saved_and_a_later_edit_keeps_it_set", async () => {
   saver.change(typed(card, { nice: true }), card.deck);
   saver.change(typed(card, { nice: true, back: "Paris, France" }), card.deck);
   await saver.flush();
-  expect(edit.mock.calls.at(-1)?.[2]).toEqual({ back: "Paris, France", nice: true });
+  expect(edit.mock.calls.at(-1)?.[3]).toEqual({ back: "Paris, France", nice: true });
   expect((await core.cardForEdit(card.id))?.nice).toBe(true);
 });
 
@@ -287,7 +287,7 @@ test("leaving_without_saving_keeps_another_windows_edits_of_the_card", async () 
   const real = core.settleEdit.bind(core);
   const asked = vi.spyOn(core, "settleEdit");
   // A watch that asks again and again without waiting would never end: stop it.
-  asked.mockImplementation((id) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id)));
+  asked.mockImplementation((id, editor) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id, editor)));
   theirs.change({ ...draftOf(card), front: "Theirs" }, card.deck);
   mine.change(typed(card, { back: "Two" }), card.deck);
   await vi.advanceTimersByTimeAsync(0);
@@ -301,14 +301,14 @@ test("leaving_without_saving_keeps_another_windows_edits_of_the_card", async () 
   expect(queued).not.toHaveBeenCalled();
 });
 
-test("a_window_whose_queued_edit_another_dropped_sends_it_again", async () => {
+test("two_windows_from_one_read_keep_their_own_edits_when_one_leaves_without_saving", async () => {
   const { core, card, saver: mine } = await opened();
-  // Both windows read the card at once, so the core keeps one waiting edit
-  // of it: the later takes the earlier's place, and leaving drops it.
+  // Both windows read the card at once and edit it: the core keeps each
+  // window's edit apart, so leaving drops only the leaving window's.
   const theirs = new CardSaver(core, card);
   const real = core.settleEdit.bind(core);
   const asked = vi.spyOn(core, "settleEdit");
-  asked.mockImplementation((id) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id)));
+  asked.mockImplementation((id, editor) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id, editor)));
   theirs.change(typed(card, { front: "Theirs" }), card.deck);
   await vi.advanceTimersByTimeAsync(0);
   mine.change(typed(card, { back: "Mine" }), card.deck);

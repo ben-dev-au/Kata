@@ -68,7 +68,7 @@ pub fn start(shared: &Arc<Shared>) {
             choices: None,
             nice: None,
         };
-        if let Err(e) = shared.edit_card_later(&card, &seen, typed(0)) {
+        if let Err(e) = shared.edit_card_later(&card, "quit-test", &seen, typed(0)) {
             eprintln!("kata: the queue test couldn't queue its edit: {e:?}");
             return;
         }
@@ -78,7 +78,7 @@ pub fn start(shared: &Arc<Shared>) {
         // half second, so the last is written only by the drain on quitting.
         for n in 1.. {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            if shared.edit_card_later(&card, &seen, typed(n)).is_err() {
+            if shared.edit_card_later(&card, "quit-test", &seen, typed(n)).is_err() {
                 return;
             }
             println!("typed After {n}");

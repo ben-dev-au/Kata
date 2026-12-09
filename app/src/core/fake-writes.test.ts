@@ -3,7 +3,7 @@
 // holds what it was given as it was given, and writes everything queued,
 // as the core's queue does (crates/kata-app/tests/writes.rs).
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { EDIT_DELAY_MS, type CardInput } from "./api";
+import { EDIT_DELAY_MS, type CardInput, type EditOutcome, type SettledEdit } from "./api";
 import { FakeCore } from "./fake";
 
 beforeEach(() => {
@@ -20,6 +20,17 @@ async function withCards(count: number): Promise<{ core: FakeCore; cards: string
   return { core, cards };
 }
 
+/** Two editor pages' labels. */
+const A = "editor-a";
+const B = "editor-b";
+
+/** What came of an edit written; it fails the test if the edit was refused. */
+function outcomeOf(settled: SettledEdit | null): EditOutcome | null {
+  if (settled === null) return null;
+  if ("refused" in settled) throw new Error(`refused: ${settled.refused.kind}`);
+  return settled.outcome;
+}
+
 async function seenOf(core: FakeCore, card: string): Promise<string> {
   const read = await core.cardForEdit(card);
   if (!read) throw new Error("no card");
@@ -30,15 +41,15 @@ test("an edit queued after an answer is written after it", async () => {
   const { core, cards } = await withCards(1);
   const card = cards[0] ?? "";
   const seen = await seenOf(core, card);
-  await core.editCardLater(card, seen, { front: "France", back: "Paris" });
+  await core.editCardLater(card, A, seen, { front: "France", back: "Paris" });
   await core.review({ card, key: "front" }, "good", "flip", 4_000);
   // Made a cloze while the first edit still waits: the front prompt goes,
   // but only after the answer to it, as queued.
-  await core.editCardLater(card, seen, { kind: "cloze", front: "{{c1::France}}" });
+  await core.editCardLater(card, A, seen, { kind: "cloze", front: "{{c1::France}}" });
   await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 3);
   expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
   expect(core.answersWritten).toEqual([`${card}/front:good`]);
-  expect((await core.flushEdit(card))?.outcome.kind).toBe("saved");
+  expect(outcomeOf(await core.flushEdit(card, A))?.kind).toBe("saved");
   expect(core.stored(card)).toMatchObject({ front: "{{c1::France}}", back: "Paris" });
 });
 
@@ -50,11 +61,11 @@ test("an edit from an older read is not written with a newer stamp", async () =>
   if (first.kind !== "saved") throw new Error("the first edit saves");
   // A window that read the change edits from it; one that read before it
   // edits too, while the first still waits.
-  await core.editCardLater(card, first.seen, { front: "Mine" });
-  await core.editCardLater(card, old, { front: "Stale" });
-  const settled = core.flushEdit(card);
+  await core.editCardLater(card, A, first.seen, { front: "Mine" });
+  await core.editCardLater(card, A, old, { front: "Stale" });
+  const settled = core.flushEdit(card, A);
   await vi.advanceTimersByTimeAsync(0);
-  expect((await settled)?.outcome.kind).toBe("changedElsewhere");
+  expect(outcomeOf(await settled)?.kind).toBe("changedElsewhere");
   expect(core.stored(card)?.front).toBe("Mine");
 });
 
@@ -68,10 +79,10 @@ test("what is queued is kept as it was given, whatever the caller changes later"
   prompt.card = b;
   const choices = ["Lyon", "Nice"];
   const edit = { back: "One", choices };
-  await core.editCardLater(b, seen, edit);
+  await core.editCardLater(b, A, seen, edit);
   edit.back = "Two";
   choices.push("Marseille");
-  const settled = core.flushEdit(b);
+  const settled = core.flushEdit(b, A);
   await vi.advanceTimersByTimeAsync(1_000);
   await settled;
   expect(core.answersWritten).toEqual([`${a}/front:good`]);
@@ -110,50 +121,121 @@ test("discarding a failed edit lets the answer behind it write", async () => {
   const [a = "", b = ""] = cards;
   const seen = await seenOf(core, a);
   core.failWrites(true);
-  const mine = await core.editCardLater(a, seen, { front: "Mine" });
-  await expect(core.flushEdit(a)).rejects.toMatchObject({ detail: { kind: "failed" } });
+  await core.editCardLater(a, A, seen, { front: "Mine" });
+  await expect(core.flushEdit(a, A)).rejects.toMatchObject({ detail: { kind: "failed" } });
   await core.review({ card: b, key: "front" }, "good", "flip", 4_000);
   core.failWrites(false);
   // The failed head goes, and the answer behind it is written with no retry.
-  await core.discardEdit(a, [mine]);
+  await core.discardEdit(a, A);
   await vi.advanceTimersByTimeAsync(0);
   expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
   expect(core.answersWritten).toEqual([`${b}/front:good`]);
-  expect(await core.settleEdit(b)).toBeNull();
+  expect(await core.settleEdit(b, A)).toBeNull();
   expect(core.stored(a)?.front).toBe("Country 0");
 });
 
 test("an edit written before a later failure settles as written", async () => {
   const { core, cards } = await withCards(2);
   const [a = "", b = ""] = cards;
-  const mine = await core.editCardLater(a, await seenOf(core, a), { front: "Mine" });
-  const written = core.flushEdit(a);
+  const mine = await core.editCardLater(a, A, await seenOf(core, a), { front: "Mine" });
+  const written = core.flushEdit(a, A);
   await vi.advanceTimersByTimeAsync(0);
-  expect((await written)?.outcome.kind).toBe("saved");
+  expect(outcomeOf(await written)?.kind).toBe("saved");
   // An answer queued after it fails before the edit's page asks again.
   core.failWrites(true);
   await core.review({ card: b, key: "front" }, "good", "flip", 4_000);
   expect((await core.settleWrites()).failed).not.toBeNull();
-  expect(await core.settleEdit(a)).toMatchObject({ edit: mine, outcome: { kind: "saved" } });
+  expect(await core.settleEdit(a, A)).toMatchObject({ edit: mine, outcome: { kind: "saved" } });
   // The card's own edit held behind the failure still reports it.
-  await core.editCardLater(a, await seenOf(core, a), { front: "Again" });
-  await expect(core.settleEdit(a)).rejects.toMatchObject({ detail: { kind: "failed" } });
+  await core.editCardLater(a, A, await seenOf(core, a), { front: "Again" });
+  await expect(core.settleEdit(a, A)).rejects.toMatchObject({ detail: { kind: "failed" } });
 });
 
 test("discarding keeps another window's edits of the card", async () => {
   const { core, cards } = await withCards(1);
   const card = cards[0] ?? "";
   const first = await seenOf(core, card);
-  await core.editCardLater(card, first, { back: "One" });
-  const saved = await core.flushEdit(card);
-  if (saved?.outcome.kind !== "saved") throw new Error("the first edit saves");
+  await core.editCardLater(card, A, first, { back: "One" });
+  const saved = await core.flushEdit(card, A);
+  const savedOutcome = outcomeOf(saved);
+  if (savedOutcome?.kind !== "saved") throw new Error("the first edit saves");
   // A window opened before that save edits the card; this one edits it
   // again, then leaves without saving.
-  const theirs = await core.editCardLater(card, first, { front: "Theirs" });
-  const mine = await core.editCardLater(card, saved.outcome.seen, { back: "Two" });
-  await core.discardEdit(card, [mine]);
-  const settled = core.flushEdit(card);
+  const theirs = await core.editCardLater(card, B, first, { front: "Theirs" });
+  await core.editCardLater(card, A, savedOutcome.seen, { back: "Two" });
+  await core.discardEdit(card, A);
+  const settled = core.flushEdit(card, B);
   await vi.advanceTimersByTimeAsync(0);
   expect(await settled).toMatchObject({ edit: theirs, outcome: { kind: "saved" } });
   expect(core.stored(card)).toMatchObject({ front: "Theirs", back: "One" });
+});
+
+/** A deck made and deleted: moving a card into it is refused when written. */
+async function deletedDeck(core: FakeCore): Promise<string> {
+  const deck = await core.createDeck("Old", null);
+  core.deleteDeck(deck);
+  return deck;
+}
+
+test("two editors on one card each keep their own fields", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  // Two editors open on the card from the same read, each changing its own field.
+  await core.editCardLater(card, A, seen, { back: "Mine" });
+  await core.editCardLater(card, B, seen, { front: "Theirs" });
+  const mine = core.flushEdit(card, A);
+  const theirs = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await mine)?.kind).toBe("saved");
+  expect(outcomeOf(await theirs)?.kind).toBe("saved");
+  expect(core.stored(card)).toMatchObject({ front: "Theirs", back: "Mine" });
+});
+
+test("each editor settles only its own edits", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  const mine = await core.editCardLater(card, A, seen, { back: "Mine" });
+  const theirs = await core.editCardLater(card, B, seen, { front: "Theirs" });
+  const settledA = core.settleEdit(card, A);
+  const settledB = core.settleEdit(card, B);
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect((await settledA)?.edit).toBe(mine);
+  expect((await settledB)?.edit).toBe(theirs);
+  // An editor that queued nothing hears of nothing.
+  expect(await core.settleEdit(card, "editor-c")).toBeNull();
+});
+
+test("a refused edit names itself and never reaches another editor", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  const refused = await core.editCardLater(card, A, seen, { deck: await deletedDeck(core), front: "Which?" });
+  const theirs = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  // A later editor of the card never hears that old refusal: not before
+  // it edits, nor after.
+  expect(await core.settleEdit(card, B)).toBeNull();
+  const later = await core.editCardLater(card, B, seen, { back: "Later" });
+  const written = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await written).toMatchObject({ edit: later, outcome: { kind: "saved" } });
+  // The refused editor hears which of its edits was refused, and why.
+  expect(await theirs).toEqual({ edit: refused, refused: { kind: "gone" } });
+});
+
+test("discarding drops only that editor's edits", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, A, seen, { back: "Kept" });
+  await core.editCardLater(card, B, seen, { front: "Dropped" });
+  // B leaves without saving: A's edit, from the same read, is still written.
+  await core.discardEdit(card, B);
+  const settled = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await settled)?.kind).toBe("saved");
+  expect(core.stored(card)).toMatchObject({ front: "Country 0", back: "Kept" });
+  expect(await core.settleEdit(card, B)).toBeNull();
 });

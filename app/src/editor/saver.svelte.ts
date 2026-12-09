@@ -17,6 +17,16 @@ export const DECK_GONE = "That deck has been deleted, perhaps on another device.
  */
 export const RECHECK_MS = 2_000;
 
+/** This page load's own mark, so a label never meets an earlier load's edits still queued. */
+const LOAD = Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(36)).join("");
+let editors = 0;
+
+/** A label of its own for each editor, so the core keeps its edits apart from another's. */
+function newEditorLabel(): string {
+  editors += 1;
+  return `${LOAD}-${String(editors)}`;
+}
+
 /** The core's queue waits for a retry: what it holds is kept, to be written once it goes on. */
 function stalled(error: unknown): boolean {
   return error instanceof CoreError && error.detail.kind === "failed";
@@ -41,6 +51,8 @@ export class CardSaver {
   theirs = $state.raw<EditableCard | null>(null);
   readonly #core: CoreApi;
   readonly #id: string;
+  /** This editor's own label: the core merges, tells and drops only its own edits. */
+  readonly #editor = newEditorLabel();
   #seen: string;
   #saved: Draft;
   #savedDeck: string;
@@ -67,14 +79,6 @@ export class CardSaver {
   #settling: Promise<void> | null = null;
   /** The last edit whose outcome has been taken in. */
   #handled = -1;
-  /**
-   * The number of every edit this saver queued that may still be in the
-   * core's queue: dropped on leaving without saving, and nobody else's.
-   * Kept past a refusal, as a failed edit stays queued. Bookkeeping only,
-   * never shown.
-   */
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
-  readonly #queued = new Set<number>();
   /** Left without saving: nothing more is sent. */
   #discarded = false;
   /** Nobody shows the state any more: a stalled queue is not asked after again. */
@@ -141,7 +145,7 @@ export class CardSaver {
     }
     this.state = "saving";
     try {
-      this.#took(await this.#core.flushEdit(this.#id));
+      this.#took(await this.#core.flushEdit(this.#id, this.#editor));
     } catch (error) {
       this.#refused(error);
     }
@@ -174,11 +178,11 @@ export class CardSaver {
     this.#wake?.();
   }
 
-  /** Leave without saving: the core drops what is still queued, and nothing more is sent. */
+  /** Leave without saving: the core drops this editor's edits still queued, and nothing more is sent. */
   discard(): Promise<void> {
     this.#discarded = true;
     this.#wake?.();
-    this.#chain = this.#chain.then(() => this.#core.discardEdit(this.#id, [...this.#queued])).catch(() => undefined);
+    this.#chain = this.#chain.then(() => this.#core.discardEdit(this.#id, this.#editor)).catch(() => undefined);
     return this.#chain;
   }
 
@@ -222,9 +226,8 @@ export class CardSaver {
         if (retry) {
           await this.#core.retryWrites();
         }
-        const number = await this.#core.editCardLater(this.#id, this.#seen, edit);
+        const number = await this.#core.editCardLater(this.#id, this.#editor, this.#seen, edit);
         this.#sent.set(number, sent);
-        this.#queued.add(number);
       } catch {
         this.state = "failed";
       } finally {
@@ -250,7 +253,7 @@ export class CardSaver {
         }
         const asked = Math.max(...this.#sent.keys());
         try {
-          this.#took(await this.#core.settleEdit(this.#id));
+          this.#took(await this.#core.settleEdit(this.#id, this.#editor));
         } catch (error) {
           this.#refused(error);
           if (!stalled(error)) {
@@ -290,9 +293,13 @@ export class CardSaver {
     });
   }
 
-  /** Take in what became of the card's last edit written. */
+  /** Take in what became of this editor's last edit of the card written. */
   #took(settled: SettledEdit | null): void {
     if (settled === null || settled.edit <= this.#handled) {
+      return;
+    }
+    if ("refused" in settled) {
+      this.#refused(new CoreError(settled.refused));
       return;
     }
     this.#handled = settled.edit;
@@ -300,11 +307,6 @@ export class CardSaver {
     for (const number of [...this.#sent.keys()]) {
       if (number <= settled.edit) {
         this.#sent.delete(number);
-      }
-    }
-    for (const number of [...this.#queued]) {
-      if (number <= settled.edit) {
-        this.#queued.delete(number);
       }
     }
     const { outcome } = settled;
@@ -338,19 +340,18 @@ export class CardSaver {
   }
 
   /**
-   * The core answers once none of the card's edits is queued, so an edit up
-   * to `asked` not taken in was dropped: another window's edit from the same
-   * read took its place, and that window left without saving. Send what it
-   * held again, rather than ask after it for ever.
+   * The core answers once none of this editor's edits of the card is
+   * queued, so an edit up to `asked` not taken in was never written (the
+   * core no longer holds it). Send what it held again, rather than ask
+   * after it for ever.
    */
   #dropped(asked: number): void {
-    const lost = [...this.#sent.keys()].filter((number) => number <= asked);
-    if (lost.length === 0 || this.#stopped) {
+    const unheard = [...this.#sent.keys()].filter((number) => number <= asked);
+    if (unheard.length === 0 || this.#stopped) {
       return;
     }
-    for (const number of lost) {
+    for (const number of unheard) {
       this.#sent.delete(number);
-      this.#queued.delete(number);
     }
     if (this.#sent.size > 0 || this.#queuing > 0) {
       return;

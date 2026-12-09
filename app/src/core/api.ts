@@ -248,11 +248,16 @@ export interface WriteState {
   gone: string[];
 }
 
-/** What became of a card's last queued edit; `edit` is the number `editCardLater` gave it. */
-export interface SettledEdit {
-  edit: number;
-  outcome: EditOutcome;
-}
+/**
+ * What became of an editor's last queued edit of a card; `edit` is the
+ * number `editCardLater` gave it, so a result always names its own edit.
+ * Written (`outcome`), or refused when written (`refused`: a deck deleted
+ * since it was shown).
+ */
+export type SettledEdit = { edit: number; outcome: EditOutcome } | { edit: number; refused: CoreErrorDetail };
+
+/** The longest editor label the core takes; letters, digits, `-` and `_` only. */
+export const MAX_EDITOR_LABEL = 64;
 
 /** How long a queued edit waits after its last change before it is written. */
 export const EDIT_DELAY_MS = 500;
@@ -449,17 +454,18 @@ export interface CoreApi {
   /** Save `edit` if nothing changed the card since the read that gave `seen`. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
   /**
-   * Queue `edit`, written `EDIT_DELAY_MS` after the card's last change, as
-   * `editCard` would; its number. A newer edit of the card replaces one
-   * still waiting. Checked now: `badId`, `badInput`, `tooLarge`.
+   * Queue `edit` from the editor labelled `editor`, written `EDIT_DELAY_MS`
+   * after the card's last change, as `editCard` would; its number. A newer
+   * edit from the same editor and read replaces one still waiting; each
+   * editor's edits stay apart. Checked now: `badId`, `badInput`, `tooLarge`.
    */
-  editCardLater(id: string, seen: string, edit: CardEdit): Promise<number>;
-  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry with one of the card's edits still queued. */
-  settleEdit(id: string): Promise<SettledEdit | null>;
-  /** Write the card's waiting edit now, then as `settleEdit`. */
-  flushEdit(id: string): Promise<SettledEdit | null>;
-  /** Drop the card's queued edits numbered `edits` (a window's own, as `editCardLater` gave them), for leaving without saving; one being written now still is. */
-  discardEdit(id: string, edits: readonly number[]): Promise<void>;
+  editCardLater(id: string, editor: string, seen: string, edit: CardEdit): Promise<number>;
+  /** Once the editor's queued edits of the card are written, what came of its last; `null` if it queued none. Rejects `failed` while the queue waits for a retry with one of them still queued. */
+  settleEdit(id: string, editor: string): Promise<SettledEdit | null>;
+  /** Write the editor's waiting edit of the card now, then as `settleEdit`. */
+  flushEdit(id: string, editor: string): Promise<SettledEdit | null>;
+  /** Drop the editor's queued edits of the card, for leaving without saving; one being written now still is. */
+  discardEdit(id: string, editor: string): Promise<void>;
   /** Keep an image; the path a card names it by, `media/<name>`. */
   addMedia(bytes: Uint8Array): Promise<string>;
   /** Set the language new code blocks in the deck start in; empty for none. */

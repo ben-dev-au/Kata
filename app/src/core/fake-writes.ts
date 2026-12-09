@@ -18,18 +18,22 @@ export interface Writer {
 type Entry =
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
   | { kind: "retract"; ticket: string }
-  | { kind: "edit"; card: string; number: number; seen: string; edit: CardEdit; readyAt: number };
+  | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number };
 
 type Item = Entry & { seq: number };
 
 interface CardRecord {
-  settled: { edit: number; outcome: EditOutcome } | { edit: number; error: unknown } | null;
+  /** Each editor's last edit written and what came of it, the editor heard from last at the end. */
+  settled: Map<string, SettledEdit>;
   /** Stamps this queue's own writes replaced, and the stamp the last gave. */
   ours: string[];
   current: string | null;
 }
 
 const SETTLE_PATIENCE_MS = 5_000;
+
+/** Editors of one card whose last result is remembered: far more than can be open on it at once. */
+const EDITORS_KEPT = 64;
 
 /** A disk or busy fault: the item waits for a retry. */
 function kept(error: unknown): error is CoreError {
@@ -85,27 +89,28 @@ export class FakeWrites {
   }
 
   /**
-   * Queue an edit; a newer one of the same card from the same `seen`
-   * replaces one still waiting, unless an answer was queued after it. Its
-   * number.
+   * Queue `editor`'s edit; a newer one from the same editor and `seen`
+   * replaces one still waiting, unless an answer or another editor's edit
+   * of the card was queued after it. Its number.
    */
-  editLater(card: string, seen: string, given: CardEdit): number {
+  editLater(card: string, editor: string, seen: string, given: CardEdit): number {
     const number = this.#edits;
     this.#edits += 1;
     const readyAt = Date.now() + EDIT_DELAY_MS;
     // Held as given now, as the core holds its own copy: the caller may reuse its object.
     const edit = given.choices === undefined ? { ...given } : { ...given, choices: [...given.choices] };
-    const at = this.#lastEdit(card);
-    // Only an edit from the same read, with no answer queued after it:
-    // taking its place must not write this one before an answer it
-    // followed, nor check it against another read's stamp.
-    const replaceable = at >= 0 && !(at === 0 && this.#inFlight) && !this.#items.slice(at + 1).some((i) => i.kind !== "edit");
+    const at = this.#lastEdit(card, editor);
+    // Only this editor's edit from the same read, with nothing queued after
+    // it that it would jump: an answer it followed, or another editor's
+    // edit of the card. Nor is it checked against another read's stamp.
+    const replaceable =
+      at >= 0 && !(at === 0 && this.#inFlight) && !this.#items.slice(at + 1).some((i) => i.kind !== "edit" || i.card === card);
     const waiting = replaceable ? this.#items[at] : undefined;
     if (waiting?.kind === "edit" && waiting.seen === seen) {
       this.#items[at] = { ...waiting, number, edit, readyAt };
       this.#changed();
     } else {
-      this.#push({ kind: "edit", card, number, seen, edit, readyAt });
+      this.#push({ kind: "edit", card, editor, number, seen, edit, readyAt });
     }
     return number;
   }
@@ -118,47 +123,42 @@ export class FakeWrites {
     return { saving: saving(), failed: this.#failed, gone };
   }
 
-  async settleEdit(card: string): Promise<SettledEdit | null> {
-    const queued = () => this.#items.some((i) => i.kind === "edit" && i.card === card);
+  /** Once `editor`'s edits of the card are written, what came of its last; another editor's results are never told. */
+  async settleEdit(card: string, editor: string): Promise<SettledEdit | null> {
+    const queued = () => this.#items.some((i) => i.kind === "edit" && i.card === card && i.editor === editor);
     await this.#until(() => this.#failed !== null || !queued());
-    // The card's own state first: a write failing after its edits were
+    // The editor's own state first: a write failing after its edits were
     // written is no fault of theirs.
     if (this.#failed !== null && queued()) {
       throw new CoreError({ kind: "failed", message: this.#failed });
     }
-    const settled = this.#cards.get(card)?.settled ?? null;
-    if (settled === null) {
-      return null;
-    }
-    if ("error" in settled) {
-      throw settled.error;
-    }
-    return settled;
+    return this.#cards.get(card)?.settled.get(editor) ?? null;
   }
 
-  flushEdit(card: string): Promise<SettledEdit | null> {
-    const last = this.#items[this.#lastEdit(card)];
+  flushEdit(card: string, editor: string): Promise<SettledEdit | null> {
+    const last = this.#items[this.#lastEdit(card, editor)];
     if (last) {
       this.#urgent = Math.max(this.#urgent, last.seq + 1);
       this.#changed();
     }
-    return this.settleEdit(card);
+    return this.settleEdit(card, editor);
   }
 
   /**
-   * Drop the card's queued edits numbered `edits`: the leaving window's own,
-   * so another window's edits of the card stay. One being written now is
-   * not stopped. A failed head dropped leaves nothing failed, and the writer
+   * Drop `editor`'s queued edits of the card, for leaving without saving:
+   * another editor's edits of the card stay. One being written now is not
+   * stopped. A failed head dropped leaves nothing failed, and the writer
    * goes on to what was behind it.
    */
-  discardEdit(card: string, edits: readonly number[]): void {
-    const numbers = new Set(edits);
+  discardEdit(card: string, editor: string): void {
     const head = this.#items[0];
-    const dropped = (item: Item) => item.kind === "edit" && item.card === card && numbers.has(item.number);
+    const dropped = (item: Item) => item.kind === "edit" && item.card === card && item.editor === editor;
     this.#items = this.#items.filter((item, at) => !dropped(item) || (at === 0 && this.#inFlight));
     if (this.#items[0] !== head) {
       this.#failed = null;
     }
+    // The editor is leaving: what came of its edits is told no more.
+    this.#cards.get(card)?.settled.delete(editor);
     this.#changed();
     this.#run();
   }
@@ -204,11 +204,11 @@ export class FakeWrites {
     this.#run();
   }
 
-  /** Where the card's last queued edit is, or -1. */
-  #lastEdit(card: string): number {
+  /** Where `editor`'s last queued edit of the card is, or -1. */
+  #lastEdit(card: string, editor: string): number {
     for (let at = this.#items.length - 1; at >= 0; at -= 1) {
       const item = this.#items[at];
-      if (item?.kind === "edit" && item.card === card) {
+      if (item?.kind === "edit" && item.card === card && item.editor === editor) {
         return at;
       }
     }
@@ -331,15 +331,24 @@ export class FakeWrites {
     if (item.kind !== "edit") {
       return;
     }
-    const record = this.#cards.get(item.card) ?? { settled: null, ours: [], current: null };
+    const record: CardRecord = this.#cards.get(item.card) ?? { settled: new Map(), ours: [], current: null };
     this.#cards.set(item.card, record);
+    const remember = (settled: SettledEdit) => {
+      record.settled.delete(item.editor);
+      record.settled.set(item.editor, settled);
+      const oldest = record.settled.keys().next();
+      if (record.settled.size > EDITORS_KEPT && oldest.done !== true) {
+        record.settled.delete(oldest.value);
+      }
+    };
     if (error !== null || value === null || typeof value === "string") {
-      record.settled = { edit: item.number, error };
+      const refused = error instanceof CoreError ? error.detail : { kind: "failed" as const, message: messageOf(error) };
+      remember({ edit: item.number, refused });
       record.ours = [];
       record.current = null;
       return;
     }
-    record.settled = { edit: item.number, outcome: value };
+    remember({ edit: item.number, outcome: value });
     if (value.kind === "saved") {
       const from = record.ours.includes(item.seen) && record.current !== null ? record.current : item.seen;
       record.ours = [...record.ours.slice(-63), from];

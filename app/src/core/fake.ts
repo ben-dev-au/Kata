@@ -5,6 +5,7 @@
 // rules; schedules are simpler (a fixed interval for each grade).
 import {
   CoreError,
+  MAX_EDITOR_LABEL,
   MAX_PAGE,
   MAX_TYPED,
   type Accents,
@@ -426,6 +427,15 @@ function checkedPrompt(prompt: PromptRef): void {
   parsedId(prompt.card);
 }
 
+const EDITOR_LABEL = new RegExp(`^[A-Za-z0-9_-]{1,${String(MAX_EDITOR_LABEL)}}$`);
+
+/** An editor's label as the core checks it. */
+function checkedEditor(editor: string): void {
+  if (!EDITOR_LABEL.test(editor)) {
+    throw badInput(`not an editor label: ${JSON.stringify([...editor].slice(0, 24).join(""))}`);
+  }
+}
+
 /** An edit as the core checks it before writing: the card, the stamp, the deck, the sizes. */
 function checkedEdit(cardId: string, seen: string, edit: CardEdit): void {
   parsedId(cardId);
@@ -434,6 +444,13 @@ function checkedEdit(cardId: string, seen: string, edit: CardEdit): void {
     parsedId(edit.deck);
   }
   checkEdit(edit);
+}
+
+/** A card and an editor's label, checked in the core's order; the card's id. */
+function checkedCardAndEditor(cardId: string, editor: string): string {
+  const id = parsedId(cardId);
+  checkedEditor(editor);
+  return id;
 }
 
 export class FakeCore implements CoreApi {
@@ -923,24 +940,25 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  editCardLater(cardId: string, seen: string, edit: CardEdit): Promise<number> {
+  editCardLater(cardId: string, editor: string, seen: string, edit: CardEdit): Promise<number> {
     return queued(() => {
+      checkedEditor(editor);
       checkedEdit(cardId, seen, edit);
-      return this.#writes.editLater(parsedId(cardId), seen, edit);
+      return this.#writes.editLater(parsedId(cardId), editor, seen, edit);
     });
   }
 
-  settleEdit(cardId: string): Promise<SettledEdit | null> {
-    return queued(() => parsedId(cardId)).then((id) => this.#writes.settleEdit(id));
+  settleEdit(cardId: string, editor: string): Promise<SettledEdit | null> {
+    return queued(() => checkedCardAndEditor(cardId, editor)).then((id) => this.#writes.settleEdit(id, editor));
   }
 
-  flushEdit(cardId: string): Promise<SettledEdit | null> {
-    return queued(() => parsedId(cardId)).then((id) => this.#writes.flushEdit(id));
+  flushEdit(cardId: string, editor: string): Promise<SettledEdit | null> {
+    return queued(() => checkedCardAndEditor(cardId, editor)).then((id) => this.#writes.flushEdit(id, editor));
   }
 
-  discardEdit(cardId: string, edits: readonly number[]): Promise<void> {
+  discardEdit(cardId: string, editor: string): Promise<void> {
     return queued(() => {
-      this.#writes.discardEdit(parsedId(cardId), edits);
+      this.#writes.discardEdit(checkedCardAndEditor(cardId, editor), editor);
     });
   }
 

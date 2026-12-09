@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, EditOutcomeView, PromptInput};
 use kata_app::state::{Shared, open_library};
-use kata_app::writes::{EDIT_DELAY_MS, SettledEdit, WriteState};
+use kata_app::writes::{EDIT_DELAY_MS, Settled, SettledEdit, WriteState};
 use kata_core::clock::ManualClock;
 use kata_core::event::{EntityRef, Op};
 use kata_core::ids::{CardId, EventId};
@@ -21,6 +21,18 @@ use kata_core::version_vector::VersionVector;
 
 const T0: i64 = 1_764_800_000_000;
 const SETTLE: Duration = Duration::from_secs(20);
+
+/// Two editor pages' labels.
+const A: &str = "editor-a";
+const B: &str = "editor-b";
+
+/// An edit written, as settling reports it: its number and outcome.
+fn written(settled: Option<SettledEdit>) -> (u64, EditOutcomeView) {
+    match settled {
+        Some(SettledEdit { edit, result: Settled::Outcome(outcome) }) => (edit, outcome),
+        other => panic!("not written: {other:?}"),
+    }
+}
 
 /// A library in memory with one deck of `cards` basic cards; the shared
 /// state over it, the clock, and the cards' ids.
@@ -182,13 +194,13 @@ fn an_edit_waits_half_a_second_then_writes_once() {
     let events_before = shared.after_writes(|lib| Ok(event_count(lib))).unwrap();
     let started = Instant::now();
     for text in ["Fra", "Franc", "France"] {
-        shared.edit_card_later(card, &seen, edit_front(text)).unwrap();
+        shared.edit_card_later(card, A, &seen, edit_front(text)).unwrap();
         thread::sleep(Duration::from_millis(100));
     }
     // Nothing yet: the last change was under half a second ago.
     let not_yet = shared.with(|lib| Ok(event_count(lib))).unwrap();
     assert_eq!(not_yet, events_before);
-    let SettledEdit { outcome, .. } = shared.settle_edit(card).unwrap().expect("an edit was queued");
+    let (_, outcome) = written(shared.settle_edit(card, A).unwrap());
     assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
     assert!(started.elapsed() >= Duration::from_millis(200 + EDIT_DELAY_MS));
     let events_after = shared.after_writes(|lib| Ok(event_count(lib))).unwrap();
@@ -203,7 +215,7 @@ fn drain_writes_a_waiting_edit_at_once() {
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     let started = Instant::now();
-    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
+    shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
     shared.review_later(&front(card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
     shared.drain();
     // Left to wait, the edit could not be written before its half second
@@ -243,13 +255,13 @@ fn bad_input_is_refused_when_queued() {
     ));
     assert!(matches!(shared.retract_later("nope"), Err(CommandError::BadInput { .. })));
     assert!(matches!(
-        shared.edit_card_later(&cards[0], "not a stamp", edit_front("x")),
+        shared.edit_card_later(&cards[0], A, "not a stamp", edit_front("x")),
         Err(CommandError::BadInput { .. })
     ));
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
     let huge = "x".repeat(kata_core::event::MAX_FIELD_BYTES + 1);
     assert!(matches!(
-        shared.edit_card_later(&cards[0], &seen, edit_front(&huge)),
+        shared.edit_card_later(&cards[0], A, &seen, edit_front(&huge)),
         Err(CommandError::TooLarge { .. })
     ));
 }
@@ -265,7 +277,7 @@ fn queueing_returns_before_the_write() {
         let card = cards[0].clone();
         thread::spawn(move || {
             shared.review_later(&front(&card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
-            shared.edit_card_later(&card, &seen, edit_front("France")).unwrap();
+            shared.edit_card_later(&card, A, &seen, edit_front("France")).unwrap();
             queued.send(()).unwrap();
         })
     };
@@ -310,7 +322,7 @@ fn a_read_brings_a_waiting_edit_forward() {
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     let started = Instant::now();
-    shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
+    shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "France");
     // As in the drain: the half second from queueing is the only bound.
@@ -322,14 +334,14 @@ fn typing_after_a_write_is_not_a_change_elsewhere() {
     let (shared, _, cards) = shared_with(1);
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
-    shared.edit_card_later(card, &seen, edit_front("Fran")).unwrap();
-    let first = shared.flush_edit(card).unwrap().unwrap();
-    assert!(matches!(first.outcome, EditOutcomeView::Saved { .. }));
+    shared.edit_card_later(card, A, &seen, edit_front("Fran")).unwrap();
+    let (_, first) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(first, EditOutcomeView::Saved { .. }));
     // The page hadn't heard of that save when it sent this, so it sends the old stamp.
-    let later = shared.edit_card_later(card, &seen, edit_front("France")).unwrap();
-    let second = shared.flush_edit(card).unwrap().unwrap();
-    assert_eq!(second.edit, later);
-    assert!(matches!(second.outcome, EditOutcomeView::Saved { .. }), "{:?}", second.outcome);
+    let later = shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
+    let (edit, second) = written(shared.flush_edit(card, A).unwrap());
+    assert_eq!(edit, later);
+    assert!(matches!(second, EditOutcomeView::Saved { .. }), "{second:?}");
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "France");
 }
@@ -340,11 +352,9 @@ fn a_change_made_elsewhere_is_still_found() {
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     shared.after_writes(|lib| commands::edit_card(lib, card, &seen, edit_front("Elsewhere"))).unwrap();
-    shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
-    let settled = shared.flush_edit(card).unwrap().unwrap();
-    let EditOutcomeView::ChangedElsewhere { card: theirs } = settled.outcome else {
-        panic!("{:?}", settled.outcome)
-    };
+    shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    let (_, settled) = written(shared.flush_edit(card, A).unwrap());
+    let EditOutcomeView::ChangedElsewhere { card: theirs } = settled else { panic!("{settled:?}") };
     assert_eq!(theirs.front, "Elsewhere");
 }
 
@@ -354,16 +364,12 @@ fn a_fault_that_always_fails_does_not_block_the_queue() {
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     // A move into a deck deleted meanwhile: refused when written, every time.
-    let gone_deck = shared
-        .after_writes(|lib| {
-            let deck = commands::create_deck(lib, "Old", None)?;
-            lib.delete(EntityRef::Deck(deck.parse().unwrap()))?;
-            Ok(deck)
-        })
-        .unwrap();
-    let bad = CardEdit { deck: Some(gone_deck), ..edit_front("Which?") };
-    shared.edit_card_later(card, &seen, bad).unwrap();
-    assert_eq!(shared.flush_edit(card), Err(CommandError::Gone));
+    let bad = CardEdit { deck: Some(deleted_deck(&shared)), ..edit_front("Which?") };
+    let edit = shared.edit_card_later(card, A, &seen, bad).unwrap();
+    assert_eq!(
+        shared.flush_edit(card, A),
+        Ok(Some(SettledEdit { edit, result: Settled::Refused(CommandError::Gone) }))
+    );
     shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
     assert_eq!(reviews(&shared).len(), 1);
@@ -445,7 +451,7 @@ fn nothing_is_queued_once_the_app_is_quitting() {
     assert!(matches!(shared.retract_later("0"), Err(CommandError::Failed { .. })));
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
     assert!(matches!(
-        shared.edit_card_later(&cards[0], &seen, edit_front("x")),
+        shared.edit_card_later(&cards[0], A, &seen, edit_front("x")),
         Err(CommandError::Failed { .. })
     ));
 }
@@ -456,16 +462,16 @@ fn an_edit_queued_after_an_answer_is_written_after_it() {
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     shared
-        .edit_card_later(card, &seen, CardEdit { back: Some("Paris".into()), ..edit_front("France") })
+        .edit_card_later(card, A, &seen, CardEdit { back: Some("Paris".into()), ..edit_front("France") })
         .unwrap();
     shared.review_later(&front(card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
     // Made a cloze while the first edit still waits: the front prompt goes,
     // but only after the answer to it, as queued.
     let cloze = CardEdit { kind: Some(CardKind::Cloze), ..edit_front("{{c1::France}}") };
-    shared.edit_card_later(card, &seen, cloze).unwrap();
+    shared.edit_card_later(card, A, &seen, cloze).unwrap();
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
     assert_eq!(reviews(&shared).len(), 1);
-    let SettledEdit { outcome, .. } = shared.flush_edit(card).unwrap().expect("an edit was queued");
+    let (_, outcome) = written(shared.flush_edit(card, A).unwrap());
     assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!((now.front.as_str(), now.back.as_str()), ("{{c1::France}}", "Paris"));
@@ -483,9 +489,9 @@ fn an_edit_from_an_older_read_is_not_written_with_a_newer_stamp() {
     };
     // A window that read the change edits from it; one that read before it
     // edits too, while the first still waits.
-    shared.edit_card_later(card, &new, edit_front("Mine")).unwrap();
-    shared.edit_card_later(card, &old, edit_front("Stale")).unwrap();
-    let SettledEdit { outcome, .. } = shared.flush_edit(card).unwrap().expect("an edit was queued");
+    shared.edit_card_later(card, A, &new, edit_front("Mine")).unwrap();
+    shared.edit_card_later(card, A, &old, edit_front("Stale")).unwrap();
+    let (_, outcome) = written(shared.flush_edit(card, A).unwrap());
     assert!(matches!(outcome, EditOutcomeView::ChangedElsewhere { .. }), "{outcome:?}");
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "Mine");
@@ -525,23 +531,25 @@ fn an_edit_written_before_a_later_failure_is_settled() {
     let (shared, cards, other) = on_disk(dir.path());
     let card = &cards[0];
     let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
-    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
-    assert!(matches!(shared.flush_edit(card), Ok(Some(_))), "the edit is written");
+    let mine = shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card, A), Ok(Some(_))), "the edit is written");
     // An answer queued after it fails before the edit's page asks again.
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
     shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
     assert!(settled(&shared).failed.is_some());
-    let settled_edit = shared.settle_edit(card);
+    let settled_edit = shared.settle_edit(card, A);
     other.execute_batch("COMMIT").unwrap();
-    let Ok(Some(SettledEdit { edit, outcome: EditOutcomeView::Saved { .. } })) = settled_edit else {
+    let Ok(Some(SettledEdit { edit, result: Settled::Outcome(EditOutcomeView::Saved { .. }) })) =
+        settled_edit
+    else {
         panic!("settled as written: {settled_edit:?}")
     };
     assert_eq!(edit, mine);
     // The card's own edit held behind the failure still reports it.
     let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    shared.edit_card_later(card, &seen, edit_front("Again")).unwrap();
-    assert!(matches!(shared.settle_edit(card), Err(CommandError::Failed { .. })));
+    shared.edit_card_later(card, A, &seen, edit_front("Again")).unwrap();
+    assert!(matches!(shared.settle_edit(card, A), Err(CommandError::Failed { .. })));
     other.execute_batch("COMMIT").unwrap();
 }
 
@@ -552,17 +560,17 @@ fn a_discarded_edit_is_never_written() {
     let card = &cards[0];
     let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
-    assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
+    shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card, A), Err(CommandError::Failed { .. })));
     other.execute_batch("COMMIT").unwrap();
     // Left without saving: what an answer's retry writes no longer has it.
-    shared.discard_edit(card, &[mine]).unwrap();
+    shared.discard_edit(card, A).unwrap();
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
     shared.retry_writes();
     shared.drain();
     let now = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "Country 0");
-    assert_eq!(shared.settle_edit(card), Ok(None));
+    assert_eq!(shared.settle_edit(card, A), Ok(None));
 }
 
 #[test]
@@ -572,15 +580,15 @@ fn discarding_a_failed_edit_lets_the_answer_behind_it_write() {
     let card = &cards[0];
     let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
-    assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
+    shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    assert!(matches!(shared.flush_edit(card, A), Err(CommandError::Failed { .. })));
     shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
     other.execute_batch("COMMIT").unwrap();
     // The failed head goes, and the answer behind it is written with no retry.
-    shared.discard_edit(card, &[mine]).unwrap();
+    shared.discard_edit(card, A).unwrap();
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
     assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(1));
-    assert_eq!(shared.settle_edit(&cards[1]), Ok(None), "no stale fault for another card");
+    assert_eq!(shared.settle_edit(&cards[1], A), Ok(None), "no stale fault for another card");
 }
 
 #[test]
@@ -589,18 +597,16 @@ fn discarding_keeps_another_windows_edits_of_the_card() {
     let card = &cards[0];
     let first = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     let edit_back = |text: &str| CardEdit { front: None, back: Some(text.into()), ..edit_front("") };
-    shared.edit_card_later(card, &first, edit_back("One")).unwrap();
-    let Some(SettledEdit { outcome: EditOutcomeView::Saved { seen: later }, .. }) =
-        shared.flush_edit(card).unwrap()
-    else {
+    shared.edit_card_later(card, A, &first, edit_back("One")).unwrap();
+    let (_, EditOutcomeView::Saved { seen: later }) = written(shared.flush_edit(card, A).unwrap()) else {
         panic!("the first edit saves")
     };
     // A window opened before that save edits the card; this one edits it
     // again, then leaves without saving.
-    let theirs = shared.edit_card_later(card, &first, edit_front("Theirs")).unwrap();
-    let mine = shared.edit_card_later(card, &later, edit_back("Two")).unwrap();
-    shared.discard_edit(card, &[mine]).unwrap();
-    let SettledEdit { edit, outcome } = shared.flush_edit(card).unwrap().expect("their edit is still queued");
+    let theirs = shared.edit_card_later(card, B, &first, edit_front("Theirs")).unwrap();
+    shared.edit_card_later(card, A, &later, edit_back("Two")).unwrap();
+    shared.discard_edit(card, A).unwrap();
+    let (edit, outcome) = written(shared.flush_edit(card, B).unwrap());
     assert_eq!(edit, theirs);
     assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
@@ -622,4 +628,89 @@ fn a_held_writer_leaves_every_answer_to_the_drain() {
 
 fn settle_briefly(shared: &Arc<Shared>) -> WriteState {
     shared.settle_writes(Duration::from_millis(200))
+}
+
+/// The card as stored now: front and back.
+fn sides(shared: &Arc<Shared>, card: &str) -> (String, String) {
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    (now.front, now.back)
+}
+
+fn edit_back(text: &str) -> CardEdit {
+    CardEdit { front: None, back: Some(text.into()), ..edit_front("") }
+}
+
+/// A deck made and deleted: moving a card into it is refused when written.
+fn deleted_deck(shared: &Arc<Shared>) -> String {
+    shared
+        .after_writes(|lib| {
+            let deck = commands::create_deck(lib, "Old", None)?;
+            lib.delete(EntityRef::Deck(deck.parse().unwrap()))?;
+            Ok(deck)
+        })
+        .unwrap()
+}
+
+#[test]
+fn two_editors_on_one_card_each_keep_their_own_fields() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    // Two editors open on the card from the same read, each changing its own field.
+    shared.edit_card_later(card, A, &seen, edit_back("Mine")).unwrap();
+    shared.edit_card_later(card, B, &seen, edit_front("Theirs")).unwrap();
+    let (_, mine) = written(shared.flush_edit(card, A).unwrap());
+    let (_, theirs) = written(shared.flush_edit(card, B).unwrap());
+    assert!(matches!(mine, EditOutcomeView::Saved { .. }), "{mine:?}");
+    assert!(matches!(theirs, EditOutcomeView::Saved { .. }), "{theirs:?}");
+    assert_eq!(sides(&shared, card), ("Theirs".into(), "Mine".into()));
+}
+
+#[test]
+fn each_editor_settles_only_its_own_edits() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let mine = shared.edit_card_later(card, A, &seen, edit_back("Mine")).unwrap();
+    let theirs = shared.edit_card_later(card, B, &seen, edit_front("Theirs")).unwrap();
+    assert_eq!(written(shared.settle_edit(card, A).unwrap()).0, mine);
+    assert_eq!(written(shared.settle_edit(card, B).unwrap()).0, theirs);
+    // An editor that queued nothing hears of nothing.
+    assert_eq!(shared.settle_edit(card, "editor-c"), Ok(None));
+}
+
+#[test]
+fn a_refused_edit_names_itself_and_never_reaches_another_editor() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let gone_deck = deleted_deck(&shared);
+    let refused = shared
+        .edit_card_later(card, A, &seen, CardEdit { deck: Some(gone_deck), ..edit_front("Which?") })
+        .unwrap();
+    let theirs = shared.flush_edit(card, A);
+    // A later editor of the card never hears that old refusal: not before
+    // it edits, nor after.
+    assert_eq!(shared.settle_edit(card, B), Ok(None));
+    let later = shared.edit_card_later(card, B, &seen, edit_back("Later")).unwrap();
+    let (edit, outcome) = written(shared.flush_edit(card, B).unwrap());
+    assert_eq!(edit, later);
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    // The refused editor hears which of its edits was refused, and why.
+    assert_eq!(theirs, Ok(Some(SettledEdit { edit: refused, result: Settled::Refused(CommandError::Gone) })));
+}
+
+#[test]
+fn discarding_drops_only_that_editors_edits() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_back("Kept")).unwrap();
+    shared.edit_card_later(card, B, &seen, edit_front("Dropped")).unwrap();
+    // B leaves without saving: A's edit, from the same read, is still written.
+    shared.discard_edit(card, B).unwrap();
+    let (_, outcome) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    assert_eq!(sides(&shared, card), ("Country 0".into(), "Kept".into()));
+    assert_eq!(shared.settle_edit(card, B), Ok(None));
 }

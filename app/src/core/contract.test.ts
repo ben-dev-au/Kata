@@ -91,13 +91,13 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "edit_card":
           return await fake.editCard(text("id"), text("seen"), a["edit"] as CardEdit);
         case "edit_card_later":
-          return await fake.editCardLater(text("id"), text("seen"), a["edit"] as CardEdit);
+          return await fake.editCardLater(text("id"), text("editor"), text("seen"), a["edit"] as CardEdit);
         case "settle_edit":
-          return await fake.settleEdit(text("id"));
+          return await fake.settleEdit(text("id"), text("editor"));
         case "flush_edit":
-          return await fake.flushEdit(text("id"));
+          return await fake.flushEdit(text("id"), text("editor"));
         case "discard_edit":
-          return await fake.discardEdit(text("id"), a["edits"] as number[]);
+          return await fake.discardEdit(text("id"), text("editor"));
         case "add_media":
           // The image comes as the raw body, not as named arguments.
           return await fake.addMedia(args as Uint8Array);
@@ -511,10 +511,10 @@ test("each argument reaches its command by name", async () => {
   await core.addCards("d", [card]);
   await core.cardForEdit("i");
   await core.editCard("i", "s", { back: "b" });
-  await core.editCardLater("i", "s", { back: "b" });
-  await core.settleEdit("i");
-  await core.flushEdit("i");
-  await core.discardEdit("i", [3, 4]);
+  await core.editCardLater("i", "e", "s", { back: "b" });
+  await core.settleEdit("i", "e");
+  await core.flushEdit("i", "e");
+  await core.discardEdit("i", "e");
   const bytes = new Uint8Array([1, 2, 3]);
   await core.addMedia(bytes);
   await core.setDeckLanguage("d", "rust");
@@ -545,10 +545,10 @@ test("each argument reaches its command by name", async () => {
     ["add_cards", { deck: "d", cards: [card] }],
     ["card_for_edit", { id: "i" }],
     ["edit_card", { id: "i", seen: "s", edit: { back: "b" } }],
-    ["edit_card_later", { id: "i", seen: "s", edit: { back: "b" } }],
-    ["settle_edit", { id: "i" }],
-    ["flush_edit", { id: "i" }],
-    ["discard_edit", { id: "i", edits: [3, 4] }],
+    ["edit_card_later", { id: "i", editor: "e", seen: "s", edit: { back: "b" } }],
+    ["settle_edit", { id: "i", editor: "e" }],
+    ["flush_edit", { id: "i", editor: "e" }],
+    ["discard_edit", { id: "i", editor: "e" }],
     // Raw, as the bridge sends bytes, never a list of numbers.
     ["add_media", bytes],
     ["set_deck_language", { deck: "d", language: "rust" }],
