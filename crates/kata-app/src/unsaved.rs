@@ -144,7 +144,10 @@ fn store(folder: &Path, file: &UnsavedFile) -> io::Result<()> {
     write_whole(&path_in(folder), &serde_json::to_vec(file).map_err(io::Error::other)?)
 }
 
-/// Replace `path` with `bytes`, written beside it first.
+/// Replace `path` with `bytes`, written beside it first. The bytes reach
+/// the disk before the rename, and the rename before this returns, so a
+/// power cut leaves the old file or the new one. On macOS `sync_all` asks
+/// the drive itself to write through (`F_FULLFSYNC`).
 fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".new");
@@ -153,7 +156,20 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     out.write_all(bytes)?;
     out.sync_all()?;
     drop(out);
-    fs::rename(&beside, path)
+    fs::rename(&beside, path)?;
+    sync_folder(path.parent().unwrap_or_else(|| Path::new(".")))
+}
+
+/// Make the folder's list of names lasting: a rename is a change to it.
+#[cfg(unix)]
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    fs::File::open(folder)?.sync_all()
+}
+
+/// Windows can't open a folder as a file; its renames are journalled.
+#[cfg(not(unix))]
+fn sync_folder(_folder: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// A kept edit not written, as kept for the person to find.
@@ -389,5 +405,22 @@ fn follow(items: &mut VecDeque<Kept>, written: &Kept, done: &Done) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_written_whole_syncs_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_folder(dir.path()).unwrap();
+        let path = dir.path().join("whole.json");
+        write_whole(&path, b"first").unwrap();
+        write_whole(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        // A folder that can't be opened is a failure, never passed over.
+        assert!(sync_folder(&dir.path().join("missing")).is_err());
     }
 }
