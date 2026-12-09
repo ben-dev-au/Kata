@@ -33,6 +33,8 @@ export class WorkloadSettings {
   #waiting = 0;
   /** A save among those waiting failed. */
   #failed = false;
+  /** Changes chosen and not yet saved, in the order chosen: shown over what a read finds. */
+  #unsaved: Partial<Workload>[] = [];
 
   /** Called once no save is left waiting: what the library shows (each deck's new cards) may have changed. */
   readonly #saved: () => Promise<void>;
@@ -43,7 +45,8 @@ export class WorkloadSettings {
   }
 
   async load(): Promise<void> {
-    this.workload = await this.#core.workload();
+    const read = await this.#core.workload();
+    this.workload = this.#unsaved.reduce<Workload>((shown, change) => ({ ...shown, ...change }), read);
   }
 
   setDailyMinutes(minutes: number | null): Promise<void> {
@@ -85,13 +88,15 @@ export class WorkloadSettings {
   /**
    * Show `change` now, and save it after the saves before it. After a save
    * fails, the library is read again once no save is left waiting, so what
-   * is shown ends as what is saved, choices made meanwhile included.
+   * is shown ends as what is saved, choices made meanwhile included; one
+   * made while that read runs is shown over what it finds, and saved after.
    */
   #save(change: Partial<Workload>, name: string, value: string): Promise<void> {
     if (this.workload) {
       this.workload = { ...this.workload, ...change };
     }
     this.#waiting += 1;
+    this.#unsaved.push(change);
     this.#saves = this.#saves.then(async () => {
       try {
         await this.#core.setSetting(name, value);
@@ -102,6 +107,7 @@ export class WorkloadSettings {
         this.problem = COULD_NOT_SAVE;
         this.#failed = true;
       }
+      this.#unsaved = this.#unsaved.filter((c) => c !== change);
       this.#waiting -= 1;
       if (this.#waiting > 0) {
         return;

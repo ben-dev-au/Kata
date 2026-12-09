@@ -86,3 +86,27 @@ test("a_failed_save_with_more_queued_ends_showing_what_is_saved", async () => {
   await settings.toggleEasyDay(3);
   expect((await core.workload()).easyDays).toEqual([1, 2, 3]);
 });
+
+test("a_choice_made_while_a_failed_save_reads_again_is_kept", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("disk full"));
+  const read = core.workload.bind(core);
+  let reading: () => void = () => undefined;
+  const held = new Promise<void>((go) => (reading = go));
+  vi.spyOn(core, "workload").mockImplementationOnce(async () => {
+    const found = await read();
+    await held;
+    return found;
+  });
+  const failed = settings.setDailyMinutes(15);
+  // Wait for the read again to begin, then choose Monday while it waits.
+  await vi.waitFor(() => expect(core.workload).toHaveBeenCalled());
+  const monday = settings.toggleEasyDay(1);
+  expect(settings.workload?.easyDays).toEqual([1]);
+  reading();
+  await Promise.all([failed, monday]);
+  expect(settings.workload?.easyDays, "shown once the read lands").toEqual([1]);
+  await settings.toggleEasyDay(2);
+  expect((await core.workload()).easyDays).toEqual([1, 2]);
+  expect(settings.workload).toEqual(await core.workload());
+});
