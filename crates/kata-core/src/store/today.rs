@@ -348,8 +348,10 @@ fn after_today(
         .zip(held)
         .map(|(&(deck, spread), held)| {
             let offered = |nice: bool| {
-                places.iter().filter(|c| c.at.new && c.deck == deck && (c.at.group & NICE != 0) == nice).count()
-                    as u64
+                places
+                    .iter()
+                    .filter(|c| c.at.new && c.deck == deck && (c.at.group & NICE != 0) == nice)
+                    .count() as u64
             };
             let group =
                 near.iter().position(|d| *d == deck).and_then(|i| ranks.get(i).copied()).unwrap_or(NOT_NEAR);
@@ -775,8 +777,8 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
          ORDER BY p.card, p.ord"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let rows =
-        stmt.query_map(params![day.day_start_ms, workload.new_per_day, day.next_day_start_ms], |r| {
+    let rows = stmt
+        .query_map(params![day.day_start_ms, workload.new_per_day, day.next_day_start_ms], |r| {
             candidate(r, 0, true, None)
         })?;
     for row in rows {

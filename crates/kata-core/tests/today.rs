@@ -853,7 +853,9 @@ fn promise_and_normal(d: &mut Day) -> (u32, i64) {
             let card = d.lib.card(p.card).unwrap().unwrap();
             let new = card.prompts.iter().any(|(key, s)| *key == p.key && s.due_ms.is_none());
             d.clock.advance(1_000);
-            d.lib.review(p, Grade::Easy, StudyMode::Flip, if new { times.new_ms } else { times.seen_ms }).unwrap();
+            d.lib
+                .review(p, Grade::Easy, StudyMode::Flip, if new { times.new_ms } else { times.seen_ms })
+                .unwrap();
         }
     }
     panic!("never normal again");
