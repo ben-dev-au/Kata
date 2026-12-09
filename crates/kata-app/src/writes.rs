@@ -470,7 +470,8 @@ impl Shared {
     }
 
     /// Run `f` on the library once everything queued before now is written
-    /// (waiting edits at once), or the queue's head has failed.
+    /// (waiting edits at once), or the queue's head has failed: for reads,
+    /// which show what is written so far.
     ///
     /// # Errors
     /// As [`Shared::with`].
@@ -478,18 +479,52 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        // A read goes ahead past a failed head.
+        let _ = self.catch_up(false);
+        self.with(f)
+    }
+
+    /// Run the direct write `f` once everything queued before now is
+    /// written, so it never lands before them: a head that has failed is
+    /// tried again first.
+    ///
+    /// # Errors
+    /// `Failed` with the head's fault if it fails again (or the app is
+    /// quitting), and `f` is not run; otherwise as [`Shared::with`].
+    pub fn write_after_writes<T>(
+        &self,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.catch_up(true)?;
+        self.with(f)
+    }
+
+    /// Wait until everything queued before now is written, waiting edits
+    /// at once; `retry` tries a failed head again first.
+    ///
+    /// # Errors
+    /// `Failed` if the queue stops short: its head failed, or the app is
+    /// quitting.
+    fn catch_up(&self, retry: bool) -> Result<(), CommandError> {
         let writes = self.writes();
         let mut queue = writes.lock();
         let target = queue.next_seq;
-        if !queue.reached(target) {
-            queue.urgent = queue.urgent.max(target);
-            writes.changed.notify_all();
-            while !queue.reached(target) && queue.failed.is_none() && !queue.closed {
-                queue = writes.wait(queue);
-            }
+        if queue.reached(target) {
+            return Ok(());
         }
-        drop(queue);
-        self.with(f)
+        if retry {
+            queue.failed = None;
+        }
+        queue.urgent = queue.urgent.max(target);
+        writes.changed.notify_all();
+        while !queue.reached(target) && queue.failed.is_none() && !queue.closed {
+            queue = writes.wait(queue);
+        }
+        if queue.reached(target) {
+            return Ok(());
+        }
+        let message = queue.failed.clone().unwrap_or_else(|| "the app is quitting".into());
+        Err(CommandError::Failed { message })
     }
 
     /// Try everything queued once, waiting edits included, and return:

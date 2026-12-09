@@ -52,33 +52,51 @@ async fn on_library<T: Send + 'static>(
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    run_on_library(shared, timing, false, f).await
+    run_on_library(shared, timing, Order::Now, f).await
 }
 
 /// As [`on_library`], once the writes queued before it are written: for
-/// the reads that show what was answered or typed, and the editor's direct
-/// writes, which must follow its queued ones.
+/// the reads that show what was answered or typed.
 async fn after_writes<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    run_on_library(shared, timing, true, f).await
+    run_on_library(shared, timing, Order::AfterWrites, f).await
+}
+
+/// As [`after_writes`], for the editor's direct writes, which must follow
+/// its queued ones: refused if they still can't be written.
+async fn write_after_writes<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    run_on_library(shared, timing, Order::WriteAfterWrites, f).await
+}
+
+/// When a command runs against the write queue.
+#[derive(Clone, Copy)]
+enum Order {
+    Now,
+    AfterWrites,
+    WriteAfterWrites,
 }
 
 async fn run_on_library<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
-    wait: bool,
+    order: Order,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     let shared = Arc::clone(&shared);
-    let answer =
-        tauri::async_runtime::spawn_blocking(
-            move || if wait { shared.after_writes(f) } else { shared.with(f) },
-        )
-        .await
-        .map_err(|e| CommandError::Failed { message: e.to_string() })?;
+    let answer = tauri::async_runtime::spawn_blocking(move || match order {
+        Order::Now => shared.with(f),
+        Order::AfterWrites => shared.after_writes(f),
+        Order::WriteAfterWrites => shared.write_after_writes(f),
+    })
+    .await
+    .map_err(|e| CommandError::Failed { message: e.to_string() })?;
     timing.mark(Mark::FirstAnswer);
     answer
 }

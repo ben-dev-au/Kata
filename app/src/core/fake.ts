@@ -858,7 +858,7 @@ export class FakeCore implements CoreApi {
   }
 
   addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
-    return this.#afterWrites(() => this.#addCardsRead(deckId, cards));
+    return this.#writeAfterWrites(() => this.#addCardsRead(deckId, cards));
   }
 
   #addCardsRead(deckId: string, cards: CardInput[]): Promise<string[]> {
@@ -913,7 +913,7 @@ export class FakeCore implements CoreApi {
   }
 
   editCard(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
-    return this.#afterWrites(() => this.#editCardRead(cardId, seen, edit));
+    return this.#writeAfterWrites(() => this.#editCardRead(cardId, seen, edit));
   }
 
   #editCardRead(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
@@ -1435,5 +1435,13 @@ export class FakeCore implements CoreApi {
   /** As the core's reads that show what was answered or typed: `read` once the writes queued before it are written. */
   #afterWrites<T>(read: () => Promise<T>): Promise<T> {
     return this.#writes.empty ? read() : this.#writes.caughtUp().then(read);
+  }
+
+  /** A direct write, after what is queued before it: refused if that still can't be written. */
+  #writeAfterWrites<T>(write: () => Promise<T>): Promise<T> {
+    if (this.#writes.empty) {
+      return write();
+    }
+    return this.#writes.caughtUp(true).then((failed) => (failed === null ? write() : Promise.reject(new CoreError({ kind: "failed", message: failed }))));
   }
 }

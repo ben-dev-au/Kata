@@ -148,16 +148,25 @@ export class FakeWrites {
     this.#run();
   }
 
-  /** Once everything queued before now is written (waiting edits at once), or a write has failed. */
-  caughtUp(): Promise<void> {
+  /**
+   * Once everything queued before now is written (waiting edits at once),
+   * or a write has failed: `null`, or the fault it stopped at. `retry`
+   * tries a failed head again first, as a direct write does.
+   */
+  async caughtUp(retry = false): Promise<string | null> {
     const target = this.#seq;
     const reached = () => (this.#items[0]?.seq ?? Infinity) >= target;
     if (reached()) {
-      return Promise.resolve();
+      return null;
     }
     this.#urgent = Math.max(this.#urgent, target);
-    this.#changed();
-    return this.#until(() => reached() || this.#failed !== null);
+    if (retry) {
+      this.retry();
+    } else {
+      this.#changed();
+    }
+    await this.#until(() => reached() || this.#failed !== null);
+    return reached() ? null : this.#failed;
   }
 
   /** For tests, as quitting does: write everything now, waiting edits included. */

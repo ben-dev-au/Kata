@@ -456,3 +456,29 @@ fn an_edit_from_an_older_read_is_not_written_with_a_newer_stamp() {
     let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
     assert_eq!(now.front, "Mine");
 }
+
+#[test]
+fn a_direct_write_waits_for_a_failed_answer_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    assert!(settled(&shared).failed.is_some());
+    // Refused while the answer still can't be written: it is tried again first.
+    let mut ran = false;
+    let refused = shared.write_after_writes(|_| {
+        ran = true;
+        Ok(())
+    });
+    assert!(matches!(refused, Err(CommandError::Failed { .. })) && !ran, "{refused:?}");
+    other.execute_batch("COMMIT").unwrap();
+    // Adding a card follows the answer queued before it, which is written
+    // first now the library is free again.
+    let added = shared.write_after_writes(|lib| {
+        let answers = reviews_in(lib).len();
+        add(lib, 1);
+        Ok(answers)
+    });
+    assert_eq!(added, Ok(1));
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+}

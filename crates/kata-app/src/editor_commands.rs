@@ -13,7 +13,7 @@ use crate::commands::{
 };
 use crate::state::Shared;
 use crate::writes::SettledEdit;
-use crate::{Timing, after_writes, on_library};
+use crate::{Timing, after_writes, on_library, write_after_writes};
 
 #[tauri::command]
 pub async fn add_cards(
@@ -22,7 +22,7 @@ pub async fn add_cards(
     deck: String,
     cards: Vec<CardInput>,
 ) -> Result<Vec<String>, CommandError> {
-    after_writes(shared, timing, move |lib| commands::add_cards(lib, &deck, cards)).await
+    write_after_writes(shared, timing, move |lib| commands::add_cards(lib, &deck, cards)).await
 }
 
 #[tauri::command]
@@ -42,7 +42,7 @@ pub async fn edit_card(
     seen: String,
     edit: CardEdit,
 ) -> Result<EditOutcomeView, CommandError> {
-    after_writes(shared, timing, move |lib| commands::edit_card(lib, &id, &seen, edit)).await
+    write_after_writes(shared, timing, move |lib| commands::edit_card(lib, &id, &seen, edit)).await
 }
 
 /// Queue an edit, written half a second after the last change; its number.

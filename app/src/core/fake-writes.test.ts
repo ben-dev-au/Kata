@@ -85,3 +85,22 @@ test("answers queued together are all written", async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(core.answersWritten).toEqual([`${a}/front:good`, `${b}/front:easy`]);
 });
+
+test("a direct write waits for a failed answer before it, and is refused while it still fails", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const deck = core.stored(card)?.deck ?? "";
+  core.failWrites(true);
+  await core.review({ card, key: "front" }, "good", "flip", 4_000);
+  expect((await core.settleWrites()).failed).not.toBeNull();
+  const input = { kind: "basic", front: "Spain", back: "Madrid", extra: "", choices: [] } as const;
+  await expect(core.addCards(deck, [input])).rejects.toMatchObject({ detail: { kind: "failed" } });
+  expect(core.answersWritten).toEqual([]);
+  core.failWrites(false);
+  // Adding a card follows the answer queued before it, which is written
+  // first now the library is free again.
+  const [added = ""] = await core.addCards(deck, [input]);
+  expect(core.answersWritten).toEqual([`${card}/front:good`]);
+  expect(core.stored(added)?.front).toBe("Spain");
+  expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+});
