@@ -147,6 +147,28 @@ fn an_order_by_recall_chooses_from_every_due_prompt() {
     assert!(!most.contains(&late));
 }
 
+/// A clock change of up to four hours makes a day of 20 to 28 hours (one
+/// time zone moves two); a day of any other length isn't one.
+#[test]
+fn a_day_can_be_20_to_28_hours_long() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 3, 30);
+    let start = day_of(NOW).day_start_ms;
+    let lasting = |hours: i64| DayInfo { next_day_start_ms: start + hours * HOUR_MS, ..day_of(NOW) };
+    for hours in [20, 22, 23, 25, 26, 28] {
+        assert_eq!(d.lib.today(&lasting(hours)).unwrap().offered, due, "{hours} hours");
+        assert_eq!(flip_session(&d, lasting(hours)), due, "a session on a day of {hours} hours");
+    }
+    for hours in [-24, 0, 12, 19, 29, 48] {
+        let refused = d.lib.today(&lasting(hours));
+        assert!(matches!(refused, Err(kata_core::CoreError::InvalidInput(_))), "{hours} hours: {refused:?}");
+        let query = StudyQuery { day: lasting(hours), ..flip_query(day_of(NOW)) };
+        let refused = d.lib.study(&query, None, 20);
+        assert!(matches!(refused, Err(kata_core::CoreError::InvalidInput(_))), "{hours} hours: {refused:?}");
+    }
+}
+
 #[test]
 fn new_cards_a_day_is_a_setting() {
     let mut d = Day::new();

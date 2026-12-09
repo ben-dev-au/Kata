@@ -303,3 +303,22 @@ test("a later page without what the session was given is refused, as in the core
   const ids = new Set(given.map((p) => `${p.card}/${p.key}`));
   expect(page.prompts.filter((p) => ids.has(`${p.view.prompt.card}/${p.view.prompt.key}`))).toEqual([]);
 });
+
+test("a day can be 20 to 28 hours long, as in the core", async () => {
+  const core = await newLibrary();
+  const day = todayInfo();
+  const lasting = (hours: number) => ({ ...day, nextDayStart: day.dayStart + hours * 3_600_000 });
+  const query = (hours: number) => ({ scope: { kind: "all" as const }, mode: "flip" as const, day: lasting(hours), cards: null, ask: "today" as const });
+  for (const hours of [20, 22, 26, 28]) {
+    expect((await core.today(lasting(hours))).offered, `${String(hours)} hours`).toHaveLength(15);
+    expect((await core.study(query(hours), null, 20)).prompts, `${String(hours)} hours`).toHaveLength(15);
+  }
+  await core.setSetting("daily_minutes", "60");
+  for (const hours of [22, 26]) {
+    expect((await core.study(query(hours), null, 20)).prompts, `${String(hours)} hours, with a daily time`).toHaveLength(15);
+  }
+  for (const hours of [-24, 0, 12, 19, 29, 48]) {
+    await expect(core.today(lasting(hours)), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
+    await expect(core.study(query(hours), null, 20), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
+  }
+});

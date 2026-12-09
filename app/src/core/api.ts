@@ -95,7 +95,7 @@ export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
 export interface DayInfo {
   /** When it starts (ms), within 36 hours of now. */
   dayStart: number;
-  /** When the next day starts (ms): 23 to 25 hours on. */
+  /** When the next day starts (ms): 20 to 28 hours on (a clock change moves it, by two hours in one time zone). */
   nextDayStart: number;
   /** Its date, as days since 1970-01-01. */
   localDay: number;

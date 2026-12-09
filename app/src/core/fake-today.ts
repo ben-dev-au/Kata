@@ -181,7 +181,7 @@ function offered(p: TodayPrompt, group: number): Offered {
 /** What the day offers, with each prompt's place, for prompts due by `dueBy`. */
 export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[]; early: Offered[] } {
   const length = day.nextDayStart - day.dayStart;
-  if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000)) throw badInput(`a day can't last ${String(length)} ms`);
+  if (!(length >= 20 * 3_600_000 && length <= 28 * 3_600_000)) throw badInput(`a day can't last ${String(length)} ms`);
   const end = holidayEnd(source.workload, day.localDay);
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;

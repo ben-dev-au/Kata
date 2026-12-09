@@ -351,11 +351,11 @@ function parsedId(text: string): string {
 }
 
 /** A day start within 36 hours of now, or a `badInput` error. */
-/** `day`, when it starts near now, lasts 23 to 25 hours and has a date. */
+/** `day`, when it starts near now, lasts 20 to 28 hours and has a date. */
 function checkDayInfo(day: DayInfo): void {
   checkDay(day.dayStart);
   const length = day.nextDayStart - day.dayStart;
-  if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000) || !Number.isInteger(day.localDay) || Math.abs(day.localDay) > 2_932_896) {
+  if (!(length >= 20 * 3_600_000 && length <= 28 * 3_600_000) || !Number.isInteger(day.localDay) || Math.abs(day.localDay) > 2_932_896) {
     throw badInput("not a day");
   }
 }

@@ -505,7 +505,7 @@ pub fn today(lib: &Library, day: &DayInput) -> Result<Today, CommandError> {
 }
 
 /// `day`, when it starts within [`DAY_WINDOW_MS`] of the library's clock,
-/// lasts 23 to 25 hours and has a date in years 1 to 9999.
+/// lasts 20 to 28 hours and has a date in years 1 to 9999.
 fn checked_day_info(lib: &Library, day: &DayInput) -> Result<DayInfo, CommandError> {
     let info = DayInfo {
         day_start_ms: checked_day(lib, day.day_start)?,

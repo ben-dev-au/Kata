@@ -30,7 +30,8 @@ use crate::scheduler::{DAY_MS, Memory, Scheduler};
 use crate::settings::{FinalCards, Workload};
 
 /// The device's own day: when it starts and the next starts (a day with a
-/// clock change is 23 or 25 hours), and its date as days since 1970-01-01.
+/// clock change is shorter or longer, by two hours in one time zone), and
+/// its date as days since 1970-01-01.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DayInfo {
@@ -39,8 +40,9 @@ pub struct DayInfo {
     pub local_day: i32,
 }
 
-/// Shortest and longest day, in hours.
-const DAY_HOURS: (i64, i64) = (23, 25);
+/// Shortest and longest day, in hours: room for a clock change of up to
+/// four hours either way.
+const DAY_HOURS: (i64, i64) = (20, 28);
 
 impl DayInfo {
     /// The UTC day holding `ms`, for reads that need a day but don't depend
@@ -58,7 +60,7 @@ impl DayInfo {
     /// The day's date.
     ///
     /// # Errors
-    /// `InvalidInput` for a day not 23 to 25 hours long, or a date outside
+    /// `InvalidInput` for a day not 20 to 28 hours long, or a date outside
     /// years 1 to 9999.
     pub fn date(&self) -> Result<LocalDate> {
         let length = self.next_day_start_ms.saturating_sub(self.day_start_ms);
