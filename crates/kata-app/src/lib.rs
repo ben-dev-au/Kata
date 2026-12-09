@@ -12,8 +12,10 @@ pub mod names;
 pub mod navigation;
 #[cfg(debug_assertions)]
 mod queue_test;
+pub mod quitting;
 pub mod rustfmt;
 pub mod state;
+pub mod unsaved;
 pub mod writes;
 
 use std::sync::Arc;
@@ -28,8 +30,10 @@ use crate::commands::{
 };
 use crate::launch::{Launch, Mark};
 use crate::logging::SteadyClock;
+use crate::quitting::QuitStep;
 use crate::state::Shared;
-use crate::writes::{Queued, WriteState};
+use crate::unsaved::Replayed;
+use crate::writes::{Queued, Unsaved, WriteState};
 
 include!("commands_list.rs");
 
@@ -291,6 +295,40 @@ fn retry_writes(shared: tauri::State<'_, Arc<Shared>>) {
     shared.retry_writes();
 }
 
+/// Once a quit is held with writes still to save: what is left.
+#[tauri::command]
+async fn quit_held(shared: tauri::State<'_, Arc<Shared>>) -> Result<Unsaved, CommandError> {
+    waiting(&shared, Shared::quit_held).await
+}
+
+/// The quit is held: try what is left again. `None` once it is all
+/// written, and the app goes.
+#[tauri::command]
+async fn retry_quit<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+) -> Result<Option<Unsaved>, CommandError> {
+    Ok(match waiting(&shared, Shared::retry_quit).await? {
+        QuitStep::Go => {
+            app.exit(0);
+            None
+        }
+        QuitStep::Held(left) => Some(left),
+        QuitStep::Busy => Some(shared.unsaved()),
+    })
+}
+
+/// The quit is held: keep what is left for the next open, and go.
+#[tauri::command]
+async fn quit_anyway<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+) -> Result<(), CommandError> {
+    waiting(&shared, Shared::quit_anyway).await??;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 async fn check_typed(
     shared: tauri::State<'_, Arc<Shared>>,
@@ -333,8 +371,21 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     // Taken before the thread starts, so even a thread that never runs
     // settles the library when it is dropped.
     let opener = shared.opener();
+    if let Some(folder) = &folder {
+        shared.keep_unsaved_in(folder.clone());
+    }
     std::thread::spawn(move || {
-        opener.finish(state::open_in(folder.as_deref(), logs.as_deref()));
+        let library = state::open_in(folder.as_deref(), logs.as_deref()).map(|mut lib| {
+            // Writes kept from quitting anyway go first, before anything
+            // else reads or writes the library.
+            if let Some(folder) = &folder
+                && let Replayed::Stopped(why) = unsaved::replay(folder, &mut lib)
+            {
+                eprintln!("kata: writes kept from quitting wait for the next open: {why}");
+            }
+            lib
+        });
+        opener.finish(library);
         timing.mark(Mark::LibraryOpen);
     });
     #[cfg(debug_assertions)]
@@ -343,6 +394,24 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     }
     #[cfg(not(debug_assertions))]
     let _ = testing;
+}
+
+/// Closing the window while writes are queued: the close waits while they
+/// are written. Held if one fails, until the page's answer; the app goes
+/// once everything is written or kept.
+fn on_close<R: tauri::Runtime>(shared: &Arc<Shared>, window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event
+        && !shared.may_quit()
+    {
+        api.prevent_close();
+        let app = window.app_handle().clone();
+        let shared = Arc::clone(shared);
+        std::thread::spawn(move || {
+            if shared.ask_to_quit() == QuitStep::Go {
+                app.exit(0);
+            }
+        });
+    }
 }
 
 /// Start the app and run until its window closes.
@@ -355,9 +424,11 @@ pub fn run() {
     let started = SteadyClock::default();
     let shared = Arc::new(Shared::default());
     let shared_at_exit = Arc::clone(&shared);
+    let shared_at_close = Arc::clone(&shared);
     media_scheme::register(tauri::Builder::default(), &shared)
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
+        .on_window_event(move |window, event| on_close(&shared_at_close, window, event))
         .setup(move |app| {
             let timing = Timing(
                 app.path()
@@ -390,6 +461,9 @@ pub fn run() {
             retract,
             settle_writes,
             retry_writes,
+            quit_held,
+            retry_quit,
+            quit_anyway,
             check_typed,
             next_due,
             launched,
@@ -411,9 +485,10 @@ pub fn run() {
         .build(context())
         .expect("the app builds")
         .run(move |_, event| {
-            // Whatever is still queued is written before the app goes.
+            // Going without the close above (the system quitting the app):
+            // what is still queued is written, or kept for the next open.
             if let tauri::RunEvent::Exit = event {
-                shared_at_exit.drain();
+                shared_at_exit.leave();
             }
         });
 }

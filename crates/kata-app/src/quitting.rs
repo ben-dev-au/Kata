@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Quitting while writes still wait (decision 99). Asked to quit, the app
+//! writes what is queued; if a write fails (a busy or full disk), the quit
+//! is held and the page asks: try again, or quit anyway, which keeps what
+//! is left in a file to be written the next time Kata opens.
+//!
+//! Where the quit can't be held (the system ending the app), what is left
+//! is kept in that file all the same.
+
+use std::path::PathBuf;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+
+use crate::commands::CommandError;
+use crate::state::Shared;
+use crate::unsaved;
+use crate::writes::Unsaved;
+
+/// What asking to quit came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitStep {
+    /// Everything is written (or kept): the app may go.
+    Go,
+    /// Writes are left: the quit is held until the page answers.
+    Held(Unsaved),
+    /// Already being answered: nothing more to do.
+    Busy,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum State {
+    #[default]
+    Running,
+    /// Writing what is queued, before going or holding.
+    Finishing,
+    Held(Unsaved),
+    Going,
+}
+
+/// Where quitting stands, held by [`Shared`] beside the queue.
+#[derive(Default)]
+pub struct Quitting {
+    state: Mutex<State>,
+    changed: Condvar,
+    /// The app's data folder, where what is left is kept.
+    folder: Mutex<Option<PathBuf>>,
+}
+
+impl Quitting {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, state: State) {
+        *self.lock() = state;
+        self.changed.notify_all();
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        self.folder.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl Shared {
+    /// Keep what is left on quitting anyway in `folder`, the app's data folder.
+    pub fn keep_unsaved_in(&self, folder: PathBuf) {
+        *self.quitting.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
+    }
+
+    /// Whether the app may go now: everything was written or kept.
+    pub fn may_quit(&self) -> bool {
+        *self.quitting.lock() == State::Going
+    }
+
+    /// Asked to quit: write what is queued, in order. `Go` once it is all
+    /// written; `Held` with what is left when a write fails.
+    pub fn ask_to_quit(&self) -> QuitStep {
+        {
+            let mut state = self.quitting.lock();
+            match *state {
+                State::Running => *state = State::Finishing,
+                State::Going => return QuitStep::Go,
+                State::Finishing | State::Held(_) => return QuitStep::Busy,
+            }
+        }
+        self.finish()
+    }
+
+    /// Once the quit is held: what is left unsaved.
+    pub fn quit_held(&self) -> Unsaved {
+        let mut state = self.quitting.lock();
+        loop {
+            if let State::Held(unsaved) = *state {
+                return unsaved;
+            }
+            state = self.quitting.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Held: try what is left again. `Go` once it is all written.
+    pub fn retry_quit(&self) -> QuitStep {
+        {
+            let mut state = self.quitting.lock();
+            match *state {
+                State::Held(_) => *state = State::Finishing,
+                State::Going => return QuitStep::Go,
+                State::Running | State::Finishing => return QuitStep::Busy,
+            }
+        }
+        self.finish()
+    }
+
+    /// Held: keep what is left in the app's data folder, to be written the
+    /// next time Kata opens, and let the app go.
+    ///
+    /// # Errors
+    /// `Failed` when it can't be kept (no data folder, or the disk refuses):
+    /// the quit stays held and nothing is lost.
+    pub fn quit_anyway(&self) -> Result<(), CommandError> {
+        {
+            let mut state = self.quitting.lock();
+            match *state {
+                State::Held(_) => *state = State::Finishing,
+                State::Going => return Ok(()),
+                State::Running | State::Finishing => {
+                    return Err(CommandError::Failed { message: "the quit isn't held".into() });
+                }
+            }
+        }
+        let kept = self.keep_unsaved();
+        let left = self.unsaved();
+        self.quitting.set(if left.is_empty() { State::Going } else { State::Held(left) });
+        // Not kept: still queued, as they were, and the page asks again.
+        kept.map_err(|message| CommandError::Failed { message })
+    }
+
+    /// The app is going whatever is said: write what is queued, and keep
+    /// what can't be written for the next open.
+    pub fn leave(&self) {
+        if self.may_quit() {
+            return;
+        }
+        if !self.drain().is_empty()
+            && let Err(message) = self.keep_unsaved()
+        {
+            eprintln!("kata: writes left on quitting couldn't be kept: {message}");
+        }
+        self.quitting.set(State::Going);
+    }
+
+    fn finish(&self) -> QuitStep {
+        let left = self.drain();
+        if left.is_empty() {
+            self.quitting.set(State::Going);
+            QuitStep::Go
+        } else {
+            self.quitting.set(State::Held(left));
+            QuitStep::Held(left)
+        }
+    }
+
+    /// Keep everything still queued in the data folder's file, then drop
+    /// it from the queue; left queued if it can't be kept.
+    fn keep_unsaved(&self) -> Result<(), String> {
+        let folder = self.quitting.folder().ok_or("there is no data folder to keep them in")?;
+        let kept = self.unsaved_items();
+        let count = kept.len();
+        unsaved::keep(&folder, kept).map_err(|e| format!("{count} writes couldn't be kept: {e}"))?;
+        self.forget_unsaved(count);
+        Ok(())
+    }
+}

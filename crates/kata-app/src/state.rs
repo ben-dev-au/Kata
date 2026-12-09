@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use crate::commands::CommandError;
 use crate::logging;
+use crate::quitting::Quitting;
 use crate::writes::Writes;
 
 /// The library's file name in the app's data folder.
@@ -100,6 +101,7 @@ pub struct Shared {
     opening: Mutex<Opening>,
     opened: Condvar,
     pub(crate) writes: Writes,
+    pub(crate) quitting: Quitting,
     /// When a queued answer was given.
     pub(crate) clock: Box<dyn WallClock + Sync>,
 }
@@ -118,6 +120,7 @@ impl Shared {
             opening: Mutex::new(Opening::Pending),
             opened: Condvar::new(),
             writes: Writes::default(),
+            quitting: Quitting::default(),
             clock,
         }
     }

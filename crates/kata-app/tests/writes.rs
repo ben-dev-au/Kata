@@ -744,3 +744,22 @@ fn the_drain_stops_at_the_first_failure_and_keeps_the_rest_in_order() {
     let grades: Vec<_> = shared.with(|lib| Ok(reviews_in(lib))).unwrap().into_iter().map(|r| r.1).collect();
     assert_eq!(grades, ["Again", "Good", "Easy"]);
 }
+
+#[test]
+fn two_drains_at_once_write_each_item_once() {
+    let (shared, _, cards) = shared_with(1);
+    shared.hold_writer();
+    let grades = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
+    for grade in grades.iter().cycle().take(200) {
+        shared.review_later(&front(&cards[0]), *grade, StudyMode::Flip, 1_000).unwrap();
+    }
+    // The system quits the app while a held quit is being tried again.
+    let other = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || shared.drain())
+    };
+    let mine = shared.drain();
+    let theirs = other.join().unwrap();
+    assert_eq!((mine, theirs), (Unsaved::default(), Unsaved::default()));
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(200));
+}

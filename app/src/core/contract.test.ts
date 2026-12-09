@@ -78,6 +78,12 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.settleWrites();
         case "retry_writes":
           return await fake.retryWrites();
+        case "quit_held":
+          return await fake.quitHeld();
+        case "retry_quit":
+          return await fake.retryQuit();
+        case "quit_anyway":
+          return await fake.quitAnyway();
         case "check_typed":
           return await fake.checkTyped(a["prompt"] as PromptRef, text("given"), a["accents"] as Accents);
         case "next_due":
@@ -505,6 +511,9 @@ test("each argument reaches its command by name", async () => {
   await core.retract("r");
   await core.settleWrites();
   await core.retryWrites();
+  await core.quitHeld();
+  await core.retryQuit();
+  await core.quitAnyway();
   await core.checkTyped(prompt, "g", "ignore");
   await core.nextDue({ kind: "deck", deck: "d" });
   const card: CardInput = { kind: "basic", front: "f", back: "b", extra: "", choices: [] };
@@ -540,6 +549,9 @@ test("each argument reaches its command by name", async () => {
     ["retract", { ticket: "r" }],
     ["settle_writes", {}],
     ["retry_writes", {}],
+    ["quit_held", {}],
+    ["retry_quit", {}],
+    ["quit_anyway", {}],
     ["check_typed", { prompt, given: "g", accents: "ignore" }],
     ["next_due", { scope: { kind: "deck", deck: "d" } }],
     ["add_cards", { deck: "d", cards: [card] }],

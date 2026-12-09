@@ -259,6 +259,14 @@ export type SettledEdit = { edit: number; outcome: EditOutcome } | { edit: numbe
 /** The longest editor label the core takes; letters, digits, `-` and `_` only. */
 export const MAX_EDITOR_LABEL = 64;
 
+/** What quitting now would leave unsaved, by kind. */
+export interface Unsaved {
+  answers: number;
+  edits: number;
+  /** Undoing answers. */
+  undos: number;
+}
+
 /** How long a queued edit waits after its last change before it is written. */
 export const EDIT_DELAY_MS = 500;
 
@@ -441,6 +449,12 @@ export interface CoreApi {
   settleWrites(): Promise<WriteState>;
   /** Try the failed write at the head of the queue again. */
   retryWrites(): Promise<void>;
+  /** Resolves once quitting is held because a write still fails (a busy or full disk): what is left. */
+  quitHeld(): Promise<Unsaved>;
+  /** The quit is held: try what is left again. `null` once it is all written, as the app goes. */
+  retryQuit(): Promise<Unsaved | null>;
+  /** The quit is held: keep what is left, to save the next time Kata opens, and go. Rejects `failed` when it can't be kept; the quit stays held. */
+  quitAnyway(): Promise<void>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
   /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */

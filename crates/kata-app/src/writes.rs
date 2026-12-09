@@ -2,7 +2,8 @@
 //! The write queue: answers, retractions and card edits leave the page at
 //! once and are written here, in the order queued, by one writer thread.
 //! An edit waits half a second after its last change, so typing writes
-//! once. When the app quits, everything left is tried once before it goes.
+//! once. When the app quits, what is queued is written in order until a
+//! write fails; what is left then waits on the page's answer (`quitting`).
 //!
 //! Input is checked when queued. When written, a fault that will always
 //! fail (the card is gone, the edit can't be made) drops the item and says
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::commands::{self, CardEdit, CommandError, EditOutcomeView, PromptInput};
 use crate::state::Shared;
+use crate::unsaved::Kept;
 
 /// How long an edit waits after its last change before it is written.
 pub const EDIT_DELAY_MS: u64 = 500;
@@ -333,10 +335,44 @@ enum Job {
     Edit { card: CardId, seen: String, fields: Vec<CardField> },
 }
 
-enum Done {
+/// What writing an item did.
+pub(crate) enum Done {
     Review(EventId),
     Retract,
     Edit(EditOutcomeView),
+}
+
+/// The stamp an edit of `card` sent with `seen` goes from: one this queue's
+/// own write replaced is sent before the page heard of that write, so it
+/// goes from that write, not as a change made elsewhere.
+fn stamp_for(queue: &Queue, card: CardId, seen: &str) -> String {
+    queue
+        .cards
+        .get(&card)
+        .filter(|r| r.ours.iter().any(|s| s == seen))
+        .and_then(|r| r.current.clone())
+        .unwrap_or_else(|| seen.to_owned())
+}
+
+/// Write one item kept from quitting through the queue's own write path.
+///
+/// # Errors
+/// As the queue's own write of it.
+pub(crate) fn write_kept(lib: &mut Library, item: &Kept) -> Result<Done, CommandError> {
+    let job = match item {
+        Kept::Review { prompt, grade, mode, duration_ms, at_ms, .. } => Job::Review {
+            prompt: *prompt,
+            grade: *grade,
+            mode: *mode,
+            duration_ms: *duration_ms,
+            at_ms: *at_ms,
+        },
+        Kept::Retract { review, .. } => Job::Retract(*review),
+        Kept::Edit { card, seen, fields } => {
+            Job::Edit { card: *card, seen: seen.clone(), fields: fields.clone() }
+        }
+    };
+    job.write(lib)
 }
 
 impl Job {
@@ -351,14 +387,7 @@ impl Job {
             },
             Item::Retract { ticket } => Self::Retract(queue.reviews.get(ticket).copied()),
             Item::Edit { card, seen, fields, .. } => {
-                let record = queue.cards.get(card);
-                // Sent before the page heard of this queue's own write: it
-                // goes from that write, not as a change made elsewhere.
-                let seen = record
-                    .filter(|r| r.ours.contains(seen))
-                    .and_then(|r| r.current.clone())
-                    .unwrap_or_else(|| seen.clone());
-                Self::Edit { card: *card, seen, fields: fields.clone() }
+                Self::Edit { card: *card, seen: stamp_for(queue, *card, seen), fields: fields.clone() }
             }
         }
     }
@@ -378,11 +407,12 @@ impl Job {
 }
 
 /// A fault that will fail the same way every time: the item is dropped.
-fn lasting(e: &CommandError) -> bool {
+pub(crate) fn lasting(e: &CommandError) -> bool {
     !matches!(e, CommandError::Failed { .. } | CommandError::OpenFailed(_))
 }
 
-fn message(e: &CommandError) -> String {
+/// A fault in words for the log.
+pub(crate) fn message(e: &CommandError) -> String {
     match e {
         CommandError::Failed { message } => message.clone(),
         CommandError::OpenFailed(failed) => format!("the library couldn't be opened: {:?}", failed.reason),
@@ -699,14 +729,20 @@ impl Shared {
         queue.closed = true;
         queue.failed = None;
         writes.changed.notify_all();
-        while queue.in_flight {
-            queue = writes.wait(queue);
-        }
-        while let Some(head) = queue.items.front() {
+        loop {
+            // Another drain (the system quitting while a held quit is
+            // tried again) writes its head first: no item is written twice.
+            while queue.in_flight {
+                queue = writes.wait(queue);
+            }
+            let Some(head) = queue.items.front() else { break };
             let (item, job) = (head.item.clone(), Job::of(&queue, &head.item));
+            queue.in_flight = true;
             drop(queue);
             let result = self.with(|lib| job.write(lib));
             queue = writes.lock();
+            queue.in_flight = false;
+            writes.changed.notify_all();
             if !settle(&mut queue, &item, result) {
                 break;
             }
@@ -714,6 +750,54 @@ impl Shared {
         }
         writes.changed.notify_all();
         Unsaved::of(queue.items.iter().map(|q| &q.item))
+    }
+
+    /// Everything still queued, in order, as it would be written, for
+    /// keeping until the next open; nothing more is queued. For quitting
+    /// anyway, after [`Shared::drain`]: once kept, [`Shared::forget_unsaved`].
+    pub fn unsaved_items(&self) -> Vec<Kept> {
+        let writes = self.writes();
+        let mut queue = writes.lock();
+        queue.closed = true;
+        writes.changed.notify_all();
+        while queue.in_flight {
+            queue = writes.wait(queue);
+        }
+        queue
+            .items
+            .iter()
+            .map(|q| match &q.item {
+                Item::Review { ticket, prompt, grade, mode, duration_ms, at_ms } => Kept::Review {
+                    ticket: ticket.0,
+                    prompt: *prompt,
+                    grade: *grade,
+                    mode: *mode,
+                    duration_ms: *duration_ms,
+                    at_ms: *at_ms,
+                },
+                Item::Retract { ticket } => {
+                    Kept::Retract { ticket: ticket.0, review: queue.reviews.get(ticket).copied() }
+                }
+                Item::Edit { card, seen, fields, .. } => {
+                    Kept::Edit { card: *card, seen: stamp_for(&queue, *card, seen), fields: fields.clone() }
+                }
+            })
+            .collect()
+    }
+
+    /// Drop the first `count` items queued, kept elsewhere now.
+    pub fn forget_unsaved(&self, count: usize) {
+        let mut queue = self.writes().lock();
+        let count = count.min(queue.items.len());
+        queue.items.drain(..count);
+        queue.failed = None;
+        drop(queue);
+        self.writes().changed.notify_all();
+    }
+
+    /// What is still queued, by kind.
+    pub fn unsaved(&self) -> Unsaved {
+        Unsaved::of(self.writes().lock().items.iter().map(|q| &q.item))
     }
 
     /// Start the writer if it isn't running, and wake it.

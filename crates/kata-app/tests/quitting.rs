@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Quitting while writes wait (decision 99): the quit is held while a write
+//! fails; trying again lets the app go once everything is written; quitting
+//! anyway keeps what is left in a small file, written the next time Kata
+//! opens, in order, each item once, before anything else.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kata_app::commands::{self, CardEdit, CardInput, CommandError, PromptInput};
+use kata_app::quitting::QuitStep;
+use kata_app::state::{Shared, open_library};
+use kata_app::unsaved::{self, Kept, Replayed, UNSAVED_FILE};
+use kata_app::writes::Unsaved;
+use kata_core::clock::ManualClock;
+use kata_core::event::Op;
+use kata_core::ids::EventId;
+use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::store::Library;
+use kata_core::version_vector::VersionVector;
+
+const T0: i64 = 1_764_800_000_000;
+const EDITOR: &str = "editor-a";
+
+/// A library of two made-up cards in `dir`, the app's state over it keeping
+/// what is left in `dir`, the cards, and a second connection to hold it busy.
+fn on_disk(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection, ManualClock) {
+    let mut lib = open_library(&dir.join("library.kata")).unwrap();
+    let deck = commands::create_deck(&mut lib, "Capitals", None).unwrap();
+    let inputs = ["France", "Spain"]
+        .iter()
+        .map(|front| CardInput {
+            kind: CardKind::Basic,
+            front: (*front).into(),
+            back: "City".into(),
+            extra: String::new(),
+            choices: vec![],
+        })
+        .collect();
+    let cards = commands::add_cards(&mut lib, &deck, inputs).unwrap();
+    drop(lib);
+    let clock = ManualClock::new(T0);
+    let (shared, other) = session(dir, &clock);
+    (shared, cards, other, clock)
+}
+
+/// The app's state over the library in `dir`, as one session of Kata, and
+/// a second connection to hold the library busy.
+fn session(dir: &Path, clock: &ManualClock) -> (Arc<Shared>, rusqlite::Connection) {
+    let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
+    shared.opener().finish(Ok(reopened(dir)));
+    shared.keep_unsaved_in(dir.to_path_buf());
+    (shared, rusqlite::Connection::open(dir.join("library.kata")).unwrap())
+}
+
+fn reopened(dir: &Path) -> Library {
+    Library::open(&dir.join("library.kata"), Box::new(ManualClock::new(T0))).unwrap()
+}
+
+fn front(card: &str) -> PromptInput {
+    PromptInput { card: card.into(), key: "front".into() }
+}
+
+fn edit_front(text: &str) -> CardEdit {
+    CardEdit {
+        deck: None,
+        kind: None,
+        front: Some(text.into()),
+        back: None,
+        extra: None,
+        choices: None,
+        nice: None,
+    }
+}
+
+/// Every review stored, by the time it was given: (card, grade, undone).
+/// One prompt's answers are timed strictly in the order written, whichever
+/// session wrote them.
+fn reviews_in(lib: &Library) -> Vec<(String, String, bool)> {
+    let events = lib.events_since(&VersionVector::default()).unwrap();
+    let undone: Vec<EventId> = events
+        .iter()
+        .filter_map(|e| match e.op {
+            Op::Retract { review } => Some(review),
+            _ => None,
+        })
+        .collect();
+    let mut reviews: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.op {
+            Op::Review(r) => Some((
+                r.reviewed_at_ms,
+                (r.prompt.card.to_string(), format!("{:?}", r.grade), undone.contains(&e.id)),
+            )),
+            _ => None,
+        })
+        .collect();
+    reviews.sort_by_key(|(at, _)| *at);
+    reviews.into_iter().map(|(_, review)| review).collect()
+}
+
+fn file(dir: &Path) -> PathBuf {
+    dir.join(UNSAVED_FILE)
+}
+
+/// The queue as a quit meets it: written before, one answer to card 0;
+/// still queued while another program holds the library, an answer to
+/// card 1, an undo of each answer, and an edit of card 0.
+fn held_quit(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection) {
+    let (shared, cards, other, clock) = on_disk(dir);
+    let written = shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    clock.advance(1_000);
+    assert!(!shared.settle_writes(std::time::Duration::from_secs(20)).saving);
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    let queued = shared.review_later(&front(&cards[1]), Grade::Again, StudyMode::Flip, 1_000).unwrap();
+    shared.retract_later(&written.to_string()).unwrap();
+    shared.edit_card_later(&cards[0], EDITOR, &seen, edit_front("La France")).unwrap();
+    shared.retract_later(&queued.to_string()).unwrap();
+    (shared, cards, other)
+}
+
+const LEFT: Unsaved = Unsaved { answers: 1, edits: 1, undos: 2 };
+
+#[test]
+fn a_quit_with_writes_left_is_held_and_says_what_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, _, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    assert_eq!(shared.quit_held(), LEFT);
+    assert!(!shared.may_quit());
+    // Asked again while held: nothing more happens.
+    assert_eq!(shared.ask_to_quit(), QuitStep::Busy);
+    other.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn trying_again_once_the_library_is_free_writes_everything_in_order_and_lets_the_app_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(shared.retry_quit(), QuitStep::Go);
+    assert!(shared.may_quit());
+    let written = shared.with(|lib| Ok(reviews_in(lib))).unwrap();
+    assert_eq!(written, [(cards[0].clone(), "Good".into(), true), (cards[1].clone(), "Again".into(), true)]);
+    assert!(!file(dir.path()).exists(), "nothing was kept");
+}
+
+#[test]
+fn trying_again_while_the_library_is_still_busy_stays_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, _, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    assert_eq!(shared.retry_quit(), QuitStep::Held(LEFT));
+    assert!(!shared.may_quit());
+    other.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn quitting_anyway_keeps_what_is_left_in_order_in_a_versioned_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    assert!(shared.may_quit());
+    other.execute_batch("COMMIT").unwrap();
+    let kept: serde_json::Value = serde_json::from_slice(&fs::read(file(dir.path())).unwrap()).unwrap();
+    assert_eq!(kept["version"], 1);
+    let kinds: Vec<_> =
+        kept["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["review", "retract", "edit", "retract"]);
+    // The undo of the answer written before quitting names its review.
+    assert!(kept["items"][1]["review"].is_object(), "{kept}");
+    assert!(kept["items"][3]["review"].is_null(), "{kept}");
+    // Written whole: nothing half-written is left beside it.
+    let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(!names.iter().any(|n| n.to_string_lossy().ends_with(".new")), "{names:?}");
+    // Nothing was written to the library meanwhile.
+    let lib = reopened(dir.path());
+    assert_eq!(reviews_in(&lib), [(cards[0].clone(), "Good".into(), false)]);
+}
+
+#[test]
+fn the_next_open_writes_what_was_kept_in_order_then_removes_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(
+        reviews_in(&lib),
+        [(cards[0].clone(), "Good".into(), true), (cards[1].clone(), "Again".into(), true)]
+    );
+    assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "La France");
+    assert!(!file(dir.path()).exists());
+    // Opening again finds nothing to do.
+    assert_eq!(unsaved::replay(dir.path(), &mut lib), Replayed::Nothing);
+}
+
+/// A kept file of three answers to card 0, as quitting anyway leaves it.
+fn three_kept(dir: &Path) -> Vec<String> {
+    let (shared, cards, other, _) = on_disk(dir);
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    for grade in [Grade::Again, Grade::Good, Grade::Easy] {
+        shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
+    }
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    cards
+}
+
+fn grades(lib: &Library) -> Vec<String> {
+    reviews_in(lib).into_iter().map(|r| r.1).collect()
+}
+
+#[test]
+fn a_crash_mid_replay_writes_no_item_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // Kata stops just after the second answer is written, before the file
+    // says so.
+    let crashed = std::panic::catch_unwind(|| {
+        let mut lib = reopened(dir.path());
+        unsaved::replay_with(dir.path(), &mut lib, |n| assert!(n < 1, "the crash"));
+    });
+    assert!(crashed.is_err());
+    assert_eq!(grades(&reopened(dir.path())), ["Again", "Good"]);
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn a_crash_after_the_last_item_writes_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    let crashed = std::panic::catch_unwind(|| {
+        let mut lib = reopened(dir.path());
+        unsaved::replay_with(dir.path(), &mut lib, |n| assert!(n < 2, "the crash"));
+    });
+    assert!(crashed.is_err());
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+    assert!(!file(dir.path()).exists());
+}
+
+#[test]
+fn a_replay_that_fails_keeps_the_rest_for_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(matches!(unsaved::replay(dir.path(), &mut lib), Replayed::Stopped(_)));
+    other.execute_batch("COMMIT").unwrap();
+    // This session goes on writing before the next open: that must not
+    // pass for the kept answer having been written.
+    commands::review(&mut lib, &front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    drop(lib);
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(dir.path(), &mut lib), Replayed::Written);
+    let of = |card: &str| -> Vec<String> {
+        reviews_in(&lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect()
+    };
+    assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
+    assert_eq!(of(&cards[1]), ["Hard"]);
+}
+
+#[test]
+fn quitting_anyway_adds_to_a_file_not_yet_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    // The next session couldn't replay, and quits anyway with one more.
+    let (shared, other) = session(dir.path(), &ManualClock::new(T0));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy", "Hard"]);
+}
+
+#[test]
+fn a_file_that_cant_be_read_is_set_aside_never_deleted() {
+    for (name, bytes) in [
+        ("damaged", b"{\"version\": 1, \"items\": [ not json".to_vec()),
+        ("newer", b"{\"version\": 2, \"items\": [], \"somethingNew\": true}".to_vec()),
+        ("unknown", b"[1, 2, 3]".to_vec()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        three_kept(dir.path());
+        fs::write(file(dir.path()), &bytes).unwrap();
+        let mut lib = reopened(dir.path());
+        let Replayed::SetAside(aside) = unsaved::replay(dir.path(), &mut lib) else {
+            panic!("{name}: not set aside")
+        };
+        assert_eq!(fs::read(&aside).unwrap(), bytes, "{name}: kept as it was");
+        assert!(!file(dir.path()).exists(), "{name}");
+        assert_eq!(grades(&lib), Vec::<String>::new(), "{name}: nothing written");
+    }
+}
+
+#[test]
+fn leaving_where_the_quit_cant_be_held_keeps_what_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = held_quit(dir.path());
+    shared.leave();
+    assert!(shared.may_quit());
+    other.execute_batch("COMMIT").unwrap();
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(
+        reviews_in(&lib),
+        [(cards[0].clone(), "Good".into(), true), (cards[1].clone(), "Again".into(), true)]
+    );
+}
+
+#[test]
+fn quitting_anyway_with_nowhere_to_keep_them_stays_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, _, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    // The data folder is gone: a file stands where it was.
+    let gone = dir.path().join("gone");
+    fs::write(&gone, b"").unwrap();
+    shared.keep_unsaved_in(gone);
+    assert!(matches!(shared.quit_anyway(), Err(CommandError::Failed { .. })));
+    assert!(!shared.may_quit());
+    assert_eq!(shared.quit_held(), LEFT);
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(shared.retry_quit(), QuitStep::Go);
+}
+
+#[test]
+fn a_kept_item_reads_back_as_written() {
+    let card: kata_core::ids::CardId = "0193a1b2-0000-7000-8000-000000000001".parse().unwrap();
+    let item = Kept::Edit { card, seen: "00".repeat(4), fields: vec![] };
+    let text = serde_json::to_string(&item).unwrap();
+    assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), item);
+}

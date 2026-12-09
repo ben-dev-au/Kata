@@ -22,6 +22,7 @@ import {
   type PromptRef,
   type Queued,
   type SettledEdit,
+  type Unsaved,
   type WriteState,
   type Scope,
   type StudyMode,
@@ -124,6 +125,18 @@ export class TauriCore implements CoreApi {
 
   retryWrites(): Promise<void> {
     return call("retry_writes");
+  }
+
+  quitHeld(): Promise<Unsaved> {
+    return call("quit_held");
+  }
+
+  retryQuit(): Promise<Unsaved | null> {
+    return call("retry_quit");
+  }
+
+  quitAnyway(): Promise<void> {
+    return call("quit_anyway");
   }
 
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {

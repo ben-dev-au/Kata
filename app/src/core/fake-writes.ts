@@ -3,7 +3,7 @@
 // and card edits are queued at once and written in order behind the page,
 // an edit half a second after its last change. A fault that will always
 // fail drops the item; a disk fault stops the queue until it is retried.
-import { CoreError, EDIT_DELAY_MS, type CardEdit, type EditOutcome, type Grade, type PromptRef, type SettledEdit, type StudyMode, type WriteState } from "./api";
+import { CoreError, EDIT_DELAY_MS, type CardEdit, type EditOutcome, type Grade, type PromptRef, type SettledEdit, type StudyMode, type Unsaved, type WriteState } from "./api";
 
 /** How the queue writes each item; each throws a `CoreError` as the core would. */
 export interface Writer {
@@ -17,10 +17,23 @@ export interface Writer {
 
 type Entry =
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
-  | { kind: "retract"; ticket: string }
+  /** `review` once the answer undone is known written, as one kept from quitting may be. */
+  | { kind: "retract"; ticket: string; review?: string }
   | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number };
 
 type Item = Entry & { seq: number };
+
+/**
+ * A write kept from quitting anyway, as it would be written: the made-up
+ * library's stand-in for the core's file, handed to the next one.
+ */
+export type KeptWrite =
+  | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
+  | { kind: "retract"; ticket: string; review: string | null }
+  | { kind: "edit"; card: string; seen: string; edit: CardEdit };
+
+/** The label edits kept from quitting are written under: their editors are gone. */
+const KEPT_EDITOR = "kept";
 
 interface CardRecord {
   /** Each editor's last edit written and what came of it, the editor heard from last at the end. */
@@ -36,7 +49,7 @@ const SETTLE_PATIENCE_MS = 5_000;
 const EDITORS_KEPT = 64;
 
 /** A disk or busy fault: the item waits for a retry. */
-function kept(error: unknown): error is CoreError {
+function waits(error: unknown): error is CoreError {
   return error instanceof CoreError && (error.detail.kind === "failed" || error.detail.kind === "openFailed");
 }
 
@@ -61,6 +74,8 @@ export class FakeWrites {
   readonly #cards = new Map<string, CardRecord>();
   readonly #listeners = new Set<() => void>();
   #running = false;
+  /** The app is quitting: nothing more is queued. */
+  #closed = false;
   /** Wakes the writer from waiting on an edit's half second. */
   #wake: (() => void) | null = null;
 
@@ -74,6 +89,7 @@ export class FakeWrites {
   }
 
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): string {
+    this.#open();
     const ticket = String(this.#tickets);
     this.#tickets += 1;
     // Held as given now, as the core holds its own copy: the caller may reuse its object.
@@ -82,6 +98,7 @@ export class FakeWrites {
   }
 
   retract(ticket: string): void {
+    this.#open();
     if (!/^[0-9]{1,20}$/.test(ticket)) {
       throw new CoreError({ kind: "badInput", message: `not a ticket: ${JSON.stringify(ticket.slice(0, 24))}` });
     }
@@ -94,6 +111,7 @@ export class FakeWrites {
    * of the card was queued after it. Its number.
    */
   editLater(card: string, editor: string, seen: string, given: CardEdit): number {
+    this.#open();
     const number = this.#edits;
     this.#edits += 1;
     const readyAt = Date.now() + EDIT_DELAY_MS;
@@ -190,11 +208,100 @@ export class FakeWrites {
     return reached() ? null : this.#failed;
   }
 
+  /** Quitting: nothing more is queued. */
+  close(): void {
+    this.#closed = true;
+  }
+
+  /** What is still queued, by kind. */
+  unsaved(): Unsaved {
+    const count = (kind: Entry["kind"]) => this.#items.filter((i) => i.kind === kind).length;
+    return { answers: count("review"), edits: count("edit"), undos: count("retract") };
+  }
+
+  /** Take everything still queued, in order, as it would be written, to keep until the next open. */
+  keep(): KeptWrite[] {
+    const kept = this.#items.map((item): KeptWrite => {
+      switch (item.kind) {
+        case "review":
+          return { kind: "review", ticket: item.ticket, prompt: item.prompt, grade: item.grade, mode: item.mode, durationMs: item.durationMs, at: item.at };
+        case "retract":
+          return { kind: "retract", ticket: item.ticket, review: item.review ?? this.#reviews.get(item.ticket) ?? null };
+        case "edit":
+          return { kind: "edit", card: item.card, seen: this.#stampFor(item.card, item.seen), edit: item.edit };
+      }
+    });
+    this.#items = [];
+    this.#failed = null;
+    this.#changed();
+    return kept;
+  }
+
+  /**
+   * Write what quitting anyway kept, in order, now: before anything else
+   * reads or writes. A fault that keeps an item (a busy disk) leaves it and
+   * what follows queued, first, for a retry.
+   */
+  replay(kept: readonly KeptWrite[]): void {
+    // Tickets in this queue's own numbering, so a later answer can't meet a kept one's.
+    const tickets = new Map<string, string>();
+    const ticketFor = (old: string): string => {
+      const known = tickets.get(old);
+      if (known !== undefined) {
+        return known;
+      }
+      const ticket = String(this.#tickets);
+      this.#tickets += 1;
+      tickets.set(old, ticket);
+      return ticket;
+    };
+    const items = kept.map((write): Item => {
+      const seq = this.#seq;
+      this.#seq += 1;
+      if (write.kind === "edit") {
+        const number = this.#edits;
+        this.#edits += 1;
+        return { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq };
+      }
+      if (write.kind === "retract") {
+        return write.review === null ? { kind: "retract", ticket: ticketFor(write.ticket), seq } : { kind: "retract", ticket: ticketFor(write.ticket), review: write.review, seq };
+      }
+      return { ...write, ticket: ticketFor(write.ticket), seq };
+    });
+    for (const [at, item] of items.entries()) {
+      let value: string | EditOutcome | null = null;
+      let error: unknown = null;
+      try {
+        value = this.#writeOne(item);
+      } catch (caught) {
+        error = caught;
+      }
+      if (error !== null && waits(error)) {
+        this.#items.push(...items.slice(at));
+        this.#failed = messageOf(error);
+        return;
+      }
+      this.#done(item, value, error);
+    }
+  }
+
   /** For tests, as quitting does: write everything now, waiting edits included. */
   drain(): Promise<void> {
     this.#urgent = this.#seq;
     this.#changed();
     return this.#until(() => this.#items.length === 0 || this.#failed !== null);
+  }
+
+  /** Sent before the page heard of this queue's own write: an edit goes from that write. */
+  #stampFor(card: string, seen: string): string {
+    const record = this.#cards.get(card);
+    return record?.ours.includes(seen) && record.current !== null ? record.current : seen;
+  }
+
+  #open(): void {
+    if (this.#closed) {
+      throw new CoreError({ kind: "failed", message: "the app is quitting" });
+    }
   }
 
   #push(entry: Entry): void {
@@ -288,7 +395,7 @@ export class FakeWrites {
         error = caught;
       }
       this.#inFlight = false;
-      if (error !== null && kept(error)) {
+      if (error !== null && waits(error)) {
         this.#failed = messageOf(error);
         this.#changed();
         return;
@@ -304,18 +411,14 @@ export class FakeWrites {
       case "review":
         return this.#writer.review(item.prompt, item.grade, item.mode, item.durationMs, item.at);
       case "retract": {
-        const review = this.#reviews.get(item.ticket);
+        const review = item.review ?? this.#reviews.get(item.ticket);
         if (review !== undefined) {
           this.#writer.retract(review);
         }
         return null;
       }
-      case "edit": {
-        const record = this.#cards.get(item.card);
-        // Sent before the page heard of this queue's own write: it goes from that write.
-        const seen = record?.ours.includes(item.seen) && record.current !== null ? record.current : item.seen;
-        return this.#writer.edit(item.card, seen, item.edit);
-      }
+      case "edit":
+        return this.#writer.edit(item.card, this.#stampFor(item.card, item.seen), item.edit);
     }
   }
 

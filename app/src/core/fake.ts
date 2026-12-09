@@ -31,6 +31,7 @@ import {
   type PromptRef,
   type Queued,
   type SettledEdit,
+  type Unsaved,
   type WriteState,
   type Scope,
   type StudyMode,
@@ -45,7 +46,7 @@ import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
-import { FakeWrites } from "./fake-writes";
+import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
 import { normalisedSetting, workloadOf } from "./fake-workload";
@@ -75,6 +76,8 @@ export interface FakeOptions {
   failure?: OpenFailure;
   /** Open, but fail every library command as a damaged page would. */
   broken?: boolean;
+  /** Writes the last made-up library kept on quitting anyway: written first, in order, as the core writes its file on opening. */
+  unsaved?: readonly KeptWrite[];
 }
 
 /** A small library for screenshots. */
@@ -489,6 +492,12 @@ export class FakeCore implements CoreApi {
   });
   /** For tests: each answer as it is written, `card/key:grade`. */
   readonly answersWritten: string[] = [];
+  /** Where quitting stands: as the core's, with what a held quit leaves. */
+  #quit: "running" | "finishing" | { held: Unsaved } | "gone" = "running";
+  /** Waiting for a held quit. */
+  readonly #heldWaiters = new Set<(left: Unsaved) => void>();
+  /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
+  kept: KeptWrite[] | null = null;
 
   constructor(options: FakeOptions = SCREENSHOT) {
     const decks = options.decks ?? 0;
@@ -499,8 +508,14 @@ export class FakeCore implements CoreApi {
     this.#sortCollections();
     if (options.specs) {
       this.#drawn(options.specs);
-      return;
+    } else {
+      this.#generated(decks, cards);
     }
+    this.#writes.replay(options.unsaved ?? []);
+  }
+
+  /** `decks` made-up decks sharing `cards` cards. */
+  #generated(decks: number, cards: number): void {
     const born = Date.now();
     let n = 0;
     for (let i = 0; i < decks; i += 1) {
@@ -834,6 +849,66 @@ export class FakeCore implements CoreApi {
   /** For tests, as quitting does: write everything queued now. */
   drain(): Promise<void> {
     return this.#writes.drain();
+  }
+
+  /** For tests, as closing the window does: write what is queued, then go, or hold the quit while a write fails. */
+  async requestQuit(): Promise<void> {
+    if (this.#quit !== "running") {
+      return;
+    }
+    this.#quit = "finishing";
+    this.#writes.close();
+    await this.#finish();
+  }
+
+  /** For tests: the app went. */
+  get gone(): boolean {
+    return this.#quit === "gone";
+  }
+
+  quitHeld(): Promise<Unsaved> {
+    const quit = this.#quit;
+    if (typeof quit === "object") {
+      return Promise.resolve(quit.held);
+    }
+    return new Promise((resolve) => this.#heldWaiters.add(resolve));
+  }
+
+  retryQuit(): Promise<Unsaved | null> {
+    const quit = this.#quit;
+    if (quit === "gone") {
+      return Promise.resolve(null);
+    }
+    if (typeof quit !== "object") {
+      return Promise.resolve(this.#writes.unsaved());
+    }
+    this.#quit = "finishing";
+    return this.#finish();
+  }
+
+  quitAnyway(): Promise<void> {
+    if (typeof this.#quit === "object") {
+      this.kept = this.#writes.keep();
+      this.#quit = "gone";
+    }
+    return this.#quit === "gone" ? Promise.resolve() : Promise.reject(new CoreError({ kind: "failed", message: "the quit isn't held" }));
+  }
+
+  /** Write what is queued, a failed write tried again first; `null` once all is written and the app goes. */
+  async #finish(): Promise<Unsaved | null> {
+    this.#writes.retry();
+    await this.#writes.drain();
+    const left = this.#writes.unsaved();
+    if (left.answers + left.edits + left.undos === 0) {
+      this.#quit = "gone";
+      return null;
+    }
+    this.#quit = { held: left };
+    for (const waiter of [...this.#heldWaiters]) {
+      waiter(left);
+    }
+    this.#heldWaiters.clear();
+    return left;
   }
 
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {

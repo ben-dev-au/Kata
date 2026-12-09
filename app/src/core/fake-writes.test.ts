@@ -239,3 +239,29 @@ test("discarding drops only that editor's edits", async () => {
   expect(core.stored(card)).toMatchObject({ front: "Country 0", back: "Kept" });
   expect(await core.settleEdit(card, B)).toBeNull();
 });
+
+test("quitting anyway keeps what is left; the next made-up library writes it first, in order", async () => {
+  // Made-up libraries drawn alike have the same cards, as one library opened twice.
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs });
+  const [a = "", b = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const seen = await seenOf(core, a);
+  core.failWrites(true);
+  const queued = await core.review({ card: b, key: "front" }, "again", "flip", 1_000);
+  await core.editCardLater(a, A, seen, { front: "La France" });
+  await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  await core.retract(queued.ticket);
+  await core.requestQuit();
+  expect(await core.quitHeld()).toEqual({ answers: 2, edits: 1, undos: 1 });
+  await core.quitAnyway();
+  expect(core.gone).toBe(true);
+  // Nothing more is queued once quitting.
+  await expect(core.review({ card: a, key: "front" }, "hard", "flip", 1_000)).rejects.toMatchObject({ detail: { kind: "failed" } });
+  expect(core.kept?.map((w) => w.kind)).toEqual(["review", "edit", "review", "retract"]);
+  // It has no files: what was kept is handed to the next one, which writes it before anything is read.
+  const next = new FakeCore({ specs, unsaved: core.kept ?? [] });
+  expect(next.answersWritten).toEqual([`${b}/front:again`, `${a}/front:good`]);
+  expect(next.stored(a)?.front).toBe("La France");
+  expect((await next.card(b))?.state).toBe("new");
+  expect(await next.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+});
