@@ -259,7 +259,8 @@ impl Library {
     /// Database errors.
     pub fn decks(&self, day_start_ms: i64) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
-        let begun = super::study::begun_today(2);
+        // The deck list knows only the day's start, so its day runs on.
+        let begun = super::study::begun_today(2, 4);
         // A card that takes a slot but is due counts as due, not as new.
         // Checked card by card: only the few cards in the slots are checked.
         let not_due = |card: &str| {
@@ -322,7 +323,7 @@ impl Library {
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
-        let rows = stmt.query_map(params![now, day_start_ms, new_per_day], |r| {
+        let rows = stmt.query_map(params![now, day_start_ms, new_per_day, i64::MAX], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,

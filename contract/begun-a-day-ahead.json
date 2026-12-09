@@ -1,0 +1,11 @@
+{
+  "about": "A card first answered on a device whose clock is a day fast begins on that day, so it takes no new-card slot today.",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 3}},
+    {"setting": {"name": "new_per_day", "value": 1}},
+    {"answerElsewhere": {"card": 2, "grade": "good", "durationMs": 25000, "at": 86400000}},
+    {"today": {"offered": [0]}},
+    {"study": {"deck": "Words", "mode": "flip", "cards": null, "asks": 1, "cardsAsked": [0]}}
+  ]
+}

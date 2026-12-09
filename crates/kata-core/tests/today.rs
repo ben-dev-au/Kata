@@ -396,6 +396,27 @@ fn an_answer_a_day_ahead_is_not_counted_today() {
     assert_eq!(a.lib.today(&day_of(NOW + DAY_MS)).unwrap().used_ms, 100_000);
 }
 
+/// A card first answered on a clock a day fast begins tomorrow, so it
+/// takes tomorrow's new-card slot, not today's.
+#[test]
+fn a_card_begun_a_day_ahead_takes_no_slot_today() {
+    let mut a = Day::new();
+    let deck = a.deck("New");
+    let fresh = a.new_cards(deck, 3, 30);
+    a.lib.set_setting(Setting::NewPerDay, "1").unwrap();
+    let (mut b, b_clock) = device_at(NOW + DAY_MS);
+    send(&a.lib, &mut b);
+    b_clock.advance(1_000);
+    let ahead = *fresh.iter().max_by_key(|p| p.card).unwrap();
+    b.review(ahead, Grade::Good, StudyMode::Flip, 25_000).unwrap();
+    send(&b, &mut a.lib);
+    let first = *fresh.iter().filter(|p| **p != ahead).min_by_key(|p| p.card).unwrap();
+    assert_eq!(a.today().offered, [first], "today's one new card");
+    assert_eq!(flip_session(&a, day_of(NOW)), [first], "a session asks the same");
+    let tomorrow = day_of(NOW + DAY_MS);
+    assert_eq!(a.lib.today(&tomorrow).unwrap().offered, [], "tomorrow's slot is taken");
+}
+
 #[test]
 fn catching_up_counts_easy_days_and_holidays_ahead() {
     let mut d = Day::new();
