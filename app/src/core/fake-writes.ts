@@ -72,7 +72,8 @@ export class FakeWrites {
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): string {
     const ticket = String(this.#tickets);
     this.#tickets += 1;
-    this.#push({ kind: "review", ticket, prompt, grade, mode, durationMs, at: Date.now() });
+    // Held as given now, as the core holds its own copy: the caller may reuse its object.
+    this.#push({ kind: "review", ticket, prompt: { card: prompt.card, key: prompt.key }, grade, mode, durationMs, at: Date.now() });
     return ticket;
   }
 
@@ -88,10 +89,12 @@ export class FakeWrites {
    * replaces one still waiting, unless an answer was queued after it. Its
    * number.
    */
-  editLater(card: string, seen: string, edit: CardEdit): number {
+  editLater(card: string, seen: string, given: CardEdit): number {
     const number = this.#edits;
     this.#edits += 1;
     const readyAt = Date.now() + EDIT_DELAY_MS;
+    // Held as given now, as the core holds its own copy: the caller may reuse its object.
+    const edit = given.choices === undefined ? { ...given } : { ...given, choices: [...given.choices] };
     const at = this.#lastEdit(card);
     // Only an edit from the same read, with no answer queued after it:
     // taking its place must not write this one before an answer it

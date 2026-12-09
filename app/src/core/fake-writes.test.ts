@@ -57,3 +57,23 @@ test("an edit from an older read is not written with a newer stamp", async () =>
   expect((await settled)?.outcome.kind).toBe("changedElsewhere");
   expect(core.stored(card)?.front).toBe("Mine");
 });
+
+test("what is queued is kept as it was given, whatever the caller changes later", async () => {
+  const { core, cards } = await withCards(2);
+  const [a = "", b = ""] = cards;
+  const seen = await seenOf(core, b);
+  core.slowWrites(100);
+  const prompt = { card: a, key: "front" };
+  await core.review(prompt, "good", "flip", 4_000);
+  prompt.card = b;
+  const choices = ["Lyon", "Nice"];
+  const edit = { back: "One", choices };
+  await core.editCardLater(b, seen, edit);
+  edit.back = "Two";
+  choices.push("Marseille");
+  const settled = core.flushEdit(b);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await settled;
+  expect(core.answersWritten).toEqual([`${a}/front:good`]);
+  expect(core.stored(b)).toMatchObject({ back: "One", choices: ["Lyon", "Nice"] });
+});
