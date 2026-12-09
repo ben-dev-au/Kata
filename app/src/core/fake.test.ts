@@ -108,8 +108,12 @@ test("undoing one side of a reversed card keeps it unmastered while the other si
   const { ticket } = await core.review({ card, key: "front" }, "again", "flip", 1_000);
   await core.review({ card, key: "back" }, "again", "flip", 1_000);
   await core.retract(ticket);
-  // The front is strong again; the back is still weak.
+  // The front is strong again; the back is still weak...
   expect(await mastered()).toBe(0);
+  // ...so making the back strong masters the card, which it would not if
+  // the undo had left the front weak or taken back the back's answer.
+  await core.review({ card, key: "back" }, "easy", "flip", 1_000);
+  expect(await mastered()).toBe(1);
 });
 
 test("a mastered card given a new cloze is mastered again only once that cloze is", async () => {
