@@ -163,6 +163,16 @@ async function newLibrary(): Promise<FakeCore> {
 }
 
 test("a session keeps its own kind of page when the settings change under it, as in the core", async () => {
+  // A fixed clock, so midnight can't pass between the first page and the holiday.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 2, 2, 23, 59, 59) });
+  try {
+    await keepsItsKindOfPage();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+async function keepsItsKindOfPage(): Promise<void> {
   let core = await newLibrary();
   expect(await secondPage(core, todayInfo(), () => core.setSetting("daily_minutes", "60"))).toHaveLength(5);
   core = await newLibrary();
@@ -174,7 +184,7 @@ test("a session keeps its own kind of page when the settings change under it, as
   const date = `${String(tomorrow.getFullYear())}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
   await core.setSetting("holidays", JSON.stringify([{ from: date, to: date }]));
   expect(await secondPage(core, dayInfo(tomorrow), () => Promise.resolve())).toHaveLength(5);
-});
+}
 
 /** The local date `days` from today, as YYYY-MM-DD. */
 function dateIn(days: number): string {
