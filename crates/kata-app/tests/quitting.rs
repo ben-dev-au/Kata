@@ -900,12 +900,23 @@ fn what_still_waits_is_counted_without_a_write_its_mark_shows_done() {
     assert_eq!(shared.unsaved(), Unsaved { answers: 2, edits: 0, undos: 0 });
 }
 
-/// Lock `path` against being removed or replaced, or free it again, as
-/// macOS's immutable flag does.
+/// Lock `path` against being removed or replaced, as macOS's immutable
+/// flag does.
 #[cfg(target_os = "macos")]
-fn immutable(path: &Path, locked: bool) {
-    let flag = if locked { "uchg" } else { "nouchg" };
-    assert!(std::process::Command::new("chflags").arg(flag).arg(path).status().unwrap().success());
+fn immutable(path: &Path) {
+    assert!(std::process::Command::new("chflags").arg("uchg").arg(path).status().unwrap().success());
+}
+
+/// Frees `path` of the immutable flag when dropped, however the test ends
+/// (but for a kill), so no test leaves a file that can't be removed.
+#[cfg(target_os = "macos")]
+struct FreedAfter(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for FreedAfter {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("chflags").arg("nouchg").arg(&self.0).status();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -915,13 +926,14 @@ fn a_file_all_written_that_cant_be_removed_never_holds_the_queue_up() {
     let cards = three_kept_written_to(dir.path(), 2);
     let shared = Arc::new(Shared::default());
     shared.hold_folder(dir.path()).unwrap();
-    immutable(&file(dir.path()), true);
+    let freed = FreedAfter(file(dir.path()));
+    immutable(&file(dir.path()));
     let mut lib = reopened(dir.path());
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
     shared.review_later(&front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
     let settled = shared.settle_writes(std::time::Duration::from_secs(30));
-    immutable(&file(dir.path()), false);
+    drop(freed);
     assert_eq!((settled.saving, settled.failed), (false, None));
     assert_eq!(shared.unsaved(), Unsaved::default());
     assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy", "Hard"]);
@@ -1049,4 +1061,44 @@ fn a_file_removed_whose_folder_sync_failed_is_told_as_written() {
     assert_eq!(notices, []);
     assert!(!file(dir.path()).exists());
     assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn kept_writes_all_written_in_session_whose_file_cant_be_removed_hold_nothing_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let _freed = FreedAfter(file(dir.path()));
+    // Once armed, the file is made immutable as soon as its last write is
+    // marked: written, it then can't be removed.
+    let armed = Arc::new(AtomicBool::new(false));
+    let kept = file(dir.path());
+    let arming = Arc::clone(&armed);
+    let folder = held_syncing(dir.path(), move || {
+        let marked: serde_json::Value = serde_json::from_slice(&fs::read(&kept)?)?;
+        let last = marked["batches"].as_array().is_some_and(|b| b.len() == 1)
+            && marked["batches"][0]["items"].as_array().is_some_and(|i| i.len() == 1)
+            && marked["writing"].is_object();
+        if last && arming.load(Ordering::SeqCst) {
+            immutable(&kept);
+        }
+        Ok(())
+    });
+    // Opening can't write them yet; the session's queue writes them later.
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(folder);
+    let mut lib = reopened(dir.path());
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    armed.store(true, Ordering::SeqCst);
+    shared.review_later(&front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    other.execute_batch("COMMIT").unwrap();
+    shared.retry_writes();
+    let settled = shared.settle_writes(std::time::Duration::from_secs(30));
+    assert_eq!((settled.saving, settled.failed), (false, None));
+    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy", "Hard"]);
+    assert_eq!(shared.kept_written(), [Notice::NotRemoved { file: UNSAVED_FILE.into() }]);
+    assert!(file(dir.path()).exists(), "left, written, for the next open to remove");
 }
