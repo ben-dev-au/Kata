@@ -736,9 +736,9 @@ export class FakeCore implements CoreApi {
       // A later page keeps the kind its session began with, as in the core.
       const todays = after !== null ? after.startsWith("t.") : workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null;
       if (ask === "early" || (ask === "today" && todays)) {
-        return todayPage(this.#todaySource(query.day), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
+        return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
       }
-      return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart, query.day.nextDayStart), query, after, limit);
+      return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);
     });
   }
 
@@ -746,7 +746,7 @@ export class FakeCore implements CoreApi {
     return this.#afterWrites(() =>
       this.#answer(() => {
         checkDayInfo(day);
-        return offer(this.#todaySource(day), day, Date.now()).today;
+        return offer(this.#todaySource(day.dayStart), day, Date.now()).today;
       }),
     );
   }
@@ -1255,7 +1255,7 @@ export class FakeCore implements CoreApi {
   }
 
   /** What today's view reads: every prompt that can be studied, every answer. */
-  #todaySource(day: DayInfo): TodaySource {
+  #todaySource(dayStart: number): TodaySource {
     const decks = new Map(this.#decks.map((d) => [d.id, d]));
     const prompts: TodaySource["prompts"][number][] = [];
     for (const card of this.#cardsById.values()) {
@@ -1269,7 +1269,7 @@ export class FakeCore implements CoreApi {
     }
     const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, live: r.live }));
     const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
-    return { prompts, answers, assessments, begun: this.#begun(day.dayStart, day.nextDayStart), workload: this.#workload() };
+    return { prompts, answers, assessments, begun: this.#begun(dayStart), workload: this.#workload() };
   }
 
   /** `prompt` as Flip asks it. */
@@ -1281,10 +1281,10 @@ export class FakeCore implements CoreApi {
   }
 
   /** What a session reads, over `cards`. */
-  #source(cards: readonly FakeCard[], dayStart: number, nextDayStart = Infinity): StudySource {
+  #source(cards: readonly FakeCard[], dayStart: number): StudySource {
     return {
       cards,
-      begun: this.#begun(dayStart, nextDayStart),
+      begun: this.#begun(dayStart),
       newPerDay: this.#workload().newPerDay,
       now: Date.now(),
       state: (card: { id: string }) => {
@@ -1352,13 +1352,11 @@ export class FakeCore implements CoreApi {
   }
 
   /**
-   * Cards with a prompt whose first answer not undone came since `dayStart`
-   * and before `nextDayStart` (one stamped later, on a clock running fast,
-   * begins its card on that later day; the deck list's day runs on, as in
-   * the core). A prompt reviewed before the library was made (its very first
-   * answer here, undone or not, found a last review) was begun then, not today.
+   * Cards with a prompt whose first answer not undone came since `dayStart`.
+   * A prompt reviewed before the library was made (its very first answer
+   * here, undone or not, found a last review) was begun then, not today.
    */
-  #begun(dayStart: number, nextDayStart = Infinity): Set<string> {
+  #begun(dayStart: number): Set<string> {
     const prompts = new Map<string, { card: string; liveAt: number; firstAt: number; seeded: boolean }>();
     for (const r of this.#reviews.values()) {
       const key = `${r.card}/${r.key}`;
@@ -1372,7 +1370,7 @@ export class FakeCore implements CoreApi {
       }
       prompts.set(key, p);
     }
-    return new Set([...prompts.values()].filter((p) => !p.seeded && p.liveAt !== Infinity && p.liveAt >= dayStart && p.liveAt < nextDayStart).map((p) => p.card));
+    return new Set([...prompts.values()].filter((p) => !p.seeded && p.liveAt !== Infinity && p.liveAt >= dayStart).map((p) => p.card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */

@@ -766,7 +766,7 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
             places.push(row??);
         }
     }
-    let begun = begun_today(1, 3);
+    let begun = begun_today(1);
     let sql = format!(
         "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p
          WHERE p.active = 1 AND p.studyable = 1 AND p.due IS NULL AND p.card IN (
@@ -777,10 +777,8 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
          ORDER BY p.card, p.ord"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let rows = stmt
-        .query_map(params![day.day_start_ms, workload.new_per_day, day.next_day_start_ms], |r| {
-            candidate(r, 0, true, None)
-        })?;
+    let rows =
+        stmt.query_map(params![day.day_start_ms, workload.new_per_day], |r| candidate(r, 0, true, None))?;
     for row in rows {
         places.push(row??);
     }

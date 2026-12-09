@@ -613,8 +613,7 @@ impl Session<'_> {
         let mut sql = format!("{ASKABLE}{scope} AND {}", part.condition(self.start_ms, args));
         if part == Part::New && self.query.mode == StudyMode::Flip {
             args.push(Value::Integer(self.query.day.day_start_ms));
-            args.push(Value::Integer(self.query.day.next_day_start_ms));
-            let begun = begun_today(args.len() - 1, args.len());
+            let begun = begun_today(args.len());
             let scope = scope_sql("q", self.query.scope, args);
             args.push(Value::Integer(i64::from(self.new_per_day)));
             // A card begun today already took its slot, so its other new
@@ -878,15 +877,13 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
 }
 
 /// SQL for the cards with a prompt whose first review (not undone) came at
-/// or after the day's start, parameter `?{day}`, and before the next day's,
-/// parameter `?{next}`: the cards begun today. A first review stamped later,
-/// on a clock running fast, begins its card on that later day. A card
-/// learned on another day is begun again when a new side of it is first
-/// answered, so it takes one of today's slots like any other.
-pub(super) fn begun_today(day: usize, next: usize) -> String {
+/// or after the day's start, parameter `?{day}`: the cards begun today.
+/// A card learned on another day is begun again when a new side of it is
+/// first answered, so it takes one of today's slots like any other.
+pub(super) fn begun_today(day: usize) -> String {
     format!(
         "SELECT DISTINCT t.card FROM (SELECT DISTINCT r.card AS card, r.key AS key FROM reviews r INDEXED BY reviews_by_time
-           WHERE r.at >= ?{day} AND r.at < ?{next} AND {NOT_RETRACTED}) t
+           WHERE r.at >= ?{day} AND {NOT_RETRACTED}) t
          WHERE NOT EXISTS (SELECT 1 FROM reviews r
            WHERE r.card = t.card AND r.key = t.key AND r.at < ?{day} AND {NOT_RETRACTED})"
     )
