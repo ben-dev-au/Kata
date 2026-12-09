@@ -22,6 +22,7 @@ import {
   type PromptRef,
   type Queued,
   type SettledEdit,
+  type OpeningNotice,
   type Unsaved,
   type WriteState,
   type Scope,
@@ -137,6 +138,10 @@ export class TauriCore implements CoreApi {
 
   quitAnyway(): Promise<void> {
     return call("quit_anyway");
+  }
+
+  openingNotices(): Promise<OpeningNotice[]> {
+    return call("opening_notices");
   }
 
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {

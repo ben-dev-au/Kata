@@ -11,6 +11,7 @@
   import { provideApp } from "./context";
   import type { Library } from "./library.svelte";
   import LibraryUnread from "./LibraryUnread.svelte";
+  import OpeningNotice from "./OpeningNotice.svelte";
   import { OPENED_PAGES, PLACE_PAGES, isOpened } from "./pages";
   import { ReviewLayer } from "./review.svelte";
   import { PLACES, Router } from "./router.svelte";
@@ -176,6 +177,7 @@
       </section>
     {/each}
     {#if library.unread}<LibraryUnread {library} {wide} />{/if}
+    <OpeningNotice {library} {wide} />
   </main>
   {#if !wide}<Tabs />{/if}
 </div>

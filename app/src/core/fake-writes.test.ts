@@ -265,3 +265,27 @@ test("quitting anyway keeps what is left; the next made-up library writes it fir
   expect((await next.card(b))?.state).toBe("new");
   expect(await next.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
 });
+
+test("a kept edit meeting a change made elsewhere is told once the library opens, and kept aside", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs });
+  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const seen = await seenOf(core, a);
+  core.failWrites(true);
+  await core.editCardLater(a, A, seen, { front: "La France" });
+  await core.requestQuit();
+  await core.quitAnyway();
+  // Another device changed the card before the next open: that change stands.
+  const next = new FakeCore({ specs, unsaved: core.kept ?? [], changedElsewhere: { [a]: "Francia" } });
+  expect(next.stored(a)?.front).toBe("Francia");
+  const told = await next.openingNotices();
+  expect(told).toEqual([{ kind: "editNotApplied", front: "Francia", keptIn: expect.stringMatching(/unsaved-writes\.not-applied\.json$/) as unknown }]);
+  expect(await next.openingNotices()).toEqual([]);
+});
+
+test("a kept file that can't be read is told as set aside, naming the file", async () => {
+  const core = new FakeCore({ decks: 1, cards: 1, unsaved: "unreadable" });
+  const [told] = await core.openingNotices();
+  expect(told).toEqual({ kind: "setAside", file: expect.stringMatching(/unsaved-writes\.unreadable-\d+\.json$/) as unknown });
+  expect(await new FakeCore({ decks: 1, cards: 1 }).openingNotices()).toEqual([]);
+});

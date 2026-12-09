@@ -28,6 +28,7 @@ import {
   type EditOutcome,
   type Grade,
   type OpenFailure,
+  type OpeningNotice,
   type PromptRef,
   type Queued,
   type SettledEdit,
@@ -76,9 +77,18 @@ export interface FakeOptions {
   failure?: OpenFailure;
   /** Open, but fail every library command as a damaged page would. */
   broken?: boolean;
-  /** Writes the last made-up library kept on quitting anyway: written first, in order, as the core writes its file on opening. */
-  unsaved?: readonly KeptWrite[];
+  /**
+   * Writes the last made-up library kept on quitting anyway: written first,
+   * in order, as the core writes its file on opening; or a file of them that
+   * can't be read, set aside.
+   */
+  unsaved?: readonly KeptWrite[] | "unreadable";
+  /** Cards another device changed since the last made-up library closed, by id: their front now. */
+  changedElsewhere?: Readonly<Record<string, string>>;
 }
+
+/** The made-up library's folder, as the core would name the app's data folder. */
+const FOLDER = "/Users/someone/Library/Application Support/au.ben-dev.kata";
 
 /** A small library for screenshots. */
 export const SCREENSHOT: FakeOptions = { decks: 12, cards: 1_240 };
@@ -496,6 +506,8 @@ export class FakeCore implements CoreApi {
   #quit: "running" | "finishing" | { held: Unsaved } | "gone" = "running";
   /** Waiting for a held quit. */
   readonly #heldWaiters = new Set<(left: Unsaved) => void>();
+  /** What opening found of the writes kept last time, not yet told. */
+  #notices: OpeningNotice[] = [];
   /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
   kept: KeptWrite[] | null = null;
 
@@ -511,7 +523,15 @@ export class FakeCore implements CoreApi {
     } else {
       this.#generated(decks, cards);
     }
-    this.#writes.replay(options.unsaved ?? []);
+    for (const [cardId, front] of Object.entries(options.changedElsewhere ?? {})) {
+      const card = this.#cardsById.get(cardId);
+      if (card) {
+        this.#set(card, { front });
+      }
+    }
+    const unsaved = options.unsaved ?? [];
+    this.#notices =
+      unsaved === "unreadable" ? [{ kind: "setAside", file: `${FOLDER}/unsaved-writes.unreadable-${String(Date.now())}.json` }] : this.#writes.replay(unsaved, FOLDER);
   }
 
   /** `decks` made-up decks sharing `cards` cards. */
@@ -864,6 +884,15 @@ export class FakeCore implements CoreApi {
   /** For tests: the app went. */
   get gone(): boolean {
     return this.#quit === "gone";
+  }
+
+  openingNotices(): Promise<OpeningNotice[]> {
+    return queued(() => {
+      this.#usable();
+      const told = this.#notices;
+      this.#notices = [];
+      return told;
+    });
   }
 
   quitHeld(): Promise<Unsaved> {
@@ -1521,7 +1550,7 @@ export class FakeCore implements CoreApi {
   /** Throw as a library that couldn't be opened, or can't be read, would. */
   #usable(): void {
     if (this.#failure) {
-      throw new CoreError({ kind: "openFailed", reason: this.#failure, folder: "/Users/someone/Library/Application Support/au.ben-dev.kata" });
+      throw new CoreError({ kind: "openFailed", reason: this.#failure, folder: FOLDER });
     }
     if (this.#broken) {
       throw new CoreError({ kind: "failed", message: "database disk image is malformed" });

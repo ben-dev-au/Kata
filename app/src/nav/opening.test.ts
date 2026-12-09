@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// What opening found of the writes kept from quitting anyway is said once,
+// calmly, on screen: a file set aside, or a kept edit another change stood
+// against.
+import { flushSync, mount, unmount } from "svelte";
+import { expect, test } from "vitest";
+import type { OpeningNotice } from "../core/api";
+import { FakeCore } from "../core/fake";
+import { Library } from "./library.svelte";
+import OpeningNoticeView from "./OpeningNotice.svelte";
+import { OpeningNotices, told } from "./opening.svelte";
+
+test("a file set aside is named", () => {
+  const notice: OpeningNotice = { kind: "setAside", file: "/made-up/unsaved-writes.unreadable-1.json" };
+  expect(told(notice)).toEqual({ words: "Some changes from last time couldn't be read, so Kata set them aside in", file: notice.file });
+});
+
+test("an edit not written names the card, says the other change was kept, and where the edit is", () => {
+  expect(told({ kind: "editNotApplied", front: "Francia", keptIn: "/made-up/unsaved-writes.not-applied.json" })).toEqual({
+    words: "“Francia” was changed elsewhere, so Kata kept that change rather than your edit from last time. Your edit is saved in",
+    file: "/made-up/unsaved-writes.not-applied.json",
+  });
+  expect(told({ kind: "editNotApplied", front: "Francia", keptIn: null })).toEqual({
+    words: "“Francia” was changed elsewhere, so Kata kept that change rather than your edit from last time.",
+    file: null,
+  });
+});
+
+test("what opening found is read once, and goes when put away", async () => {
+  const notices = new OpeningNotices(new FakeCore({ decks: 1, cards: 1, unsaved: "unreadable" }));
+  expect(notices.shown).toEqual([]);
+  await notices.read();
+  expect(notices.shown.map((n) => n.kind)).toEqual(["setAside"]);
+  await notices.read();
+  expect(notices.shown).toHaveLength(1);
+  notices.putAway();
+  expect(notices.shown).toEqual([]);
+});
+
+test("a library that couldn't be opened has nothing to tell", async () => {
+  const notices = new OpeningNotices(new FakeCore({ failure: "damaged" }));
+  await notices.read();
+  expect(notices.shown).toEqual([]);
+});
+
+test("on screen: said once the library opens, naming the file, until put away", async () => {
+  const target = document.createElement("div");
+  const shown = mount(OpeningNoticeView, { target, props: { library: new Library(new FakeCore({ decks: 1, cards: 1, unsaved: "unreadable" })), wide: true } });
+  await expect.poll(() => target.querySelector("[data-opening-notice]")).not.toBeNull();
+  const notice = target.querySelector("[data-opening-notice]");
+  expect(notice?.closest('[role="status"]')).not.toBeNull();
+  expect(notice?.querySelector("p")?.textContent).toMatch(/^Some changes from last time couldn't be read, so Kata set them aside in .*unsaved-writes\.unreadable-\d+\.json\.$/);
+  target.querySelector<HTMLButtonElement>("[data-opening-notice] button")?.click();
+  flushSync();
+  expect(target.querySelector("[data-opening-notice]")).toBeNull();
+  void unmount(shown);
+});

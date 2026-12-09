@@ -84,6 +84,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.retryQuit();
         case "quit_anyway":
           return await fake.quitAnyway();
+        case "opening_notices":
+          return await fake.openingNotices();
         case "check_typed":
           return await fake.checkTyped(a["prompt"] as PromptRef, text("given"), a["accents"] as Accents);
         case "next_due":
@@ -514,6 +516,7 @@ test("each argument reaches its command by name", async () => {
   await core.quitHeld();
   await core.retryQuit();
   await core.quitAnyway();
+  await core.openingNotices();
   await core.checkTyped(prompt, "g", "ignore");
   await core.nextDue({ kind: "deck", deck: "d" });
   const card: CardInput = { kind: "basic", front: "f", back: "b", extra: "", choices: [] };
@@ -552,6 +555,7 @@ test("each argument reaches its command by name", async () => {
     ["quit_held", {}],
     ["retry_quit", {}],
     ["quit_anyway", {}],
+    ["opening_notices", {}],
     ["check_typed", { prompt, given: "g", accents: "ignore" }],
     ["next_due", { scope: { kind: "deck", deck: "d" } }],
     ["add_cards", { deck: "d", cards: [card] }],

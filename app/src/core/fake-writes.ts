@@ -3,7 +3,7 @@
 // and card edits are queued at once and written in order behind the page,
 // an edit half a second after its last change. A fault that will always
 // fail drops the item; a disk fault stops the queue until it is retried.
-import { CoreError, EDIT_DELAY_MS, type CardEdit, type EditOutcome, type Grade, type PromptRef, type SettledEdit, type StudyMode, type Unsaved, type WriteState } from "./api";
+import { CoreError, EDIT_DELAY_MS, type CardEdit, type EditOutcome, type Grade, type OpeningNotice, type PromptRef, type SettledEdit, type StudyMode, type Unsaved, type WriteState } from "./api";
 
 /** How the queue writes each item; each throws a `CoreError` as the core would. */
 export interface Writer {
@@ -31,6 +31,16 @@ export type KeptWrite =
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
   | { kind: "retract"; ticket: string; review: string | null }
   | { kind: "edit"; card: string; seen: string; edit: CardEdit };
+
+/** Where an edit kept from quitting is kept aside when another change stood against it. */
+export const NOT_APPLIED_FILE = "unsaved-writes.not-applied.json";
+
+/** A card as a person knows it, as the core names it: its front's first line, cut short. */
+function named(front: string): string {
+  const line = front.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+  const chars = [...line];
+  return chars.length > 80 ? `${chars.slice(0, 80).join("")}…` : line;
+}
 
 /** The label edits kept from quitting are written under: their editors are gone. */
 const KEPT_EDITOR = "kept";
@@ -240,9 +250,12 @@ export class FakeWrites {
   /**
    * Write what quitting anyway kept, in order, now: before anything else
    * reads or writes. A fault that keeps an item (a busy disk) leaves it and
-   * what follows queued, first, for a retry.
+   * what follows queued, first, for a retry. Returns what the person should
+   * hear of: a kept edit another change stood against, kept aside in
+   * `folder`, as the core keeps it.
    */
-  replay(kept: readonly KeptWrite[]): void {
+  replay(kept: readonly KeptWrite[], folder: string): OpeningNotice[] {
+    const notices: OpeningNotice[] = [];
     // Tickets in this queue's own numbering, so a later answer can't meet a kept one's.
     const tickets = new Map<string, string>();
     const ticketFor = (old: string): string => {
@@ -279,10 +292,14 @@ export class FakeWrites {
       if (error !== null && waits(error)) {
         this.#items.push(...items.slice(at));
         this.#failed = messageOf(error);
-        return;
+        return notices;
+      }
+      if (typeof value === "object" && value?.kind === "changedElsewhere") {
+        notices.push({ kind: "editNotApplied", front: named(value.card.front), keptIn: `${folder}/${NOT_APPLIED_FILE}` });
       }
       this.#done(item, value, error);
     }
+    return notices;
   }
 
   /** For tests, as quitting does: write everything now, waiting edits included. */

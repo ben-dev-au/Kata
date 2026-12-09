@@ -267,6 +267,17 @@ export interface Unsaved {
   undos: number;
 }
 
+/** What opening found of the writes kept from quitting anyway last time, to tell once. */
+export type OpeningNotice =
+  /** A file of kept writes couldn't be read: set aside, whole, as `file`. */
+  | { kind: "setAside"; file: string }
+  /**
+   * A kept edit wasn't written: the card had changed elsewhere, and that
+   * change stands. `front` names the card as it reads now; `keptIn` is the
+   * file the edit is kept in, or `null` if it couldn't be kept.
+   */
+  | { kind: "editNotApplied"; front: string; keptIn: string | null };
+
 /** How long a queued edit waits after its last change before it is written. */
 export const EDIT_DELAY_MS = 500;
 
@@ -455,6 +466,8 @@ export interface CoreApi {
   retryQuit(): Promise<Unsaved | null>;
   /** The quit is held: keep what is left, to save the next time Kata opens, and go. Rejects `failed` when it can't be kept; the quit stays held. */
   quitAnyway(): Promise<void>;
+  /** Once the library is open: what writing the writes kept from quitting last time found, each told once. */
+  openingNotices(): Promise<OpeningNotice[]>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
   /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */
