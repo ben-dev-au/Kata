@@ -156,10 +156,22 @@ impl Shared {
     }
 
     /// The app is going whatever is said: write what is queued, and keep
-    /// what can't be written for the next open.
+    /// what can't be written for the next open. A page's answer still being
+    /// carried out (quitting anyway, trying again) is waited for first: its
+    /// writes and what it keeps are its own, and nothing is written twice.
     pub fn leave(&self) {
-        if self.may_quit() {
-            return;
+        {
+            let mut state = self.quitting.lock();
+            loop {
+                match *state {
+                    State::Finishing => {
+                        state = self.quitting.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    State::Going => return,
+                    State::Running | State::Held(_) => break,
+                }
+            }
+            *state = State::Finishing;
         }
         if !self.drain().is_empty()
             && let Err(message) = self.keep_unsaved()

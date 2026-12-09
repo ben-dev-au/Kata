@@ -453,3 +453,45 @@ fn what_the_next_open_found_is_told_once_the_library_is_open() {
     assert!(matches!(told.as_slice(), [Notice::EditNotApplied { .. }]), "{told:?}");
     assert_eq!(shared.opening_notices(), Ok(vec![]), "told once");
 }
+
+/// The system ends the app (the Dock's Quit, logging out) while the page's
+/// answer to a held quit is still being carried out, at several moments.
+/// How many of the runs wrote an answer twice.
+fn doubled_when_leaving_during(answer: fn(&Shared)) -> usize {
+    let mut doubled = 0;
+    for delay_us in [0, 200, 500, 1_000, 2_000, 3_000, 5_000] {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, cards, other, _) = on_disk(dir.path());
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        shared.hold_writer();
+        for grade in [Grade::Again, Grade::Good, Grade::Easy] {
+            shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
+        }
+        assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+        other.execute_batch("COMMIT").unwrap();
+        let answering = Arc::clone(&shared);
+        let page = std::thread::spawn(move || answer(&answering));
+        std::thread::sleep(std::time::Duration::from_micros(delay_us));
+        shared.leave();
+        page.join().unwrap();
+        drop(shared);
+        let mut lib = reopened(dir.path());
+        let _ = replay(dir.path(), &mut lib);
+        let written = grades(&lib);
+        assert!(written.len() >= 3, "at {delay_us} µs an answer was lost: {written:?}");
+        if written.len() > 3 {
+            doubled += 1;
+        }
+    }
+    doubled
+}
+
+#[test]
+fn leaving_while_quitting_anyway_writes_each_answer_once() {
+    assert_eq!(
+        doubled_when_leaving_during(|shared| {
+            let _ = shared.quit_anyway();
+        }),
+        0
+    );
+}
