@@ -202,6 +202,14 @@ impl Library {
         self.device
     }
 
+    /// Write from now on under a new writer id, as reopening the library
+    /// would: what was written so far stays counted under the old one,
+    /// which writes nothing more. For a mark that names how far the old
+    /// writer had reached and can't be taken back.
+    pub fn new_writer(&mut self) {
+        self.device = DeviceId::random();
+    }
+
     /// The library's clock: the time it stamps changes and judges due by.
     #[must_use]
     pub fn now_ms(&self) -> i64 {

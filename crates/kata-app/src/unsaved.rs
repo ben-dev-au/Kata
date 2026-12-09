@@ -9,7 +9,9 @@
 //! Replaying never writes an item twice. Before each write the file marks
 //! the item at its head with how far this session's writer has reached. If
 //! Kata stops before the file is updated, the next replay finds the mark:
-//! the head was written if that writer reached past it, and is skipped.
+//! the head was written if that writer reached past it, and is skipped. A
+//! mark that can't be cleared after a failed write is never passed: the
+//! session writes on under a new writer id (`Library::new_writer`).
 //!
 //! Only the Kata holding the data folder ([`DataFolder`]) reads or writes
 //! the file, so two copies of Kata never write the same item.
@@ -275,13 +277,23 @@ pub fn replay(folder: &DataFolder, lib: &mut Library, notices: &mut Vec<Notice>)
     replay_with(folder, lib, notices, |_| {})
 }
 
-/// As [`replay`], calling `written(n)` after the `n`th item of this run is
-/// written and before the file says so: where a crash would leave it.
+/// Where a replay has reached, for tests to stop it or fail the disk there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The file marks the `n`th item of this run as being written; it is
+    /// written next.
+    Marked(usize),
+    /// The `n`th item is written, and the file doesn't say so yet.
+    Written(usize),
+}
+
+/// As [`replay`], calling `step` at each [`Step`]: where a crash would
+/// leave it.
 pub fn replay_with(
     folder: &DataFolder,
     lib: &mut Library,
     notices: &mut Vec<Notice>,
-    mut written: impl FnMut(usize),
+    mut step: impl FnMut(Step),
 ) -> Replayed {
     let folder = folder.path();
     let mut file = match read(folder) {
@@ -310,13 +322,20 @@ pub fn replay_with(
         if let Err(e) = store(folder, &file) {
             return Replayed::Stopped(format!("{UNSAVED_FILE} couldn't be updated: {e}"));
         }
+        step(Step::Marked(n));
         match write_kept(lib, &head) {
             Err(e) if !lasting(&e) => {
                 // Certainly not written: the mark goes, or this session's
-                // later writes would pass it and the head be taken as written.
+                // later writes would pass it and the head be taken as
+                // written. If it can't go, this session writes on under a
+                // new writer id, which leaves the mark's writer where it
+                // stopped: the mark then always reads as not written.
                 file.writing = None;
                 if let Err(disk) = store(folder, &file) {
-                    eprintln!("kata: {UNSAVED_FILE} couldn't be updated: {disk}");
+                    eprintln!(
+                        "kata: {UNSAVED_FILE} couldn't be updated ({disk}); writing on as a new writer"
+                    );
+                    lib.new_writer();
                 }
                 return Replayed::Stopped(message(&e));
             }
@@ -332,7 +351,7 @@ pub fn replay_with(
                 },
             },
         }
-        written(n);
+        step(Step::Written(n));
         n += 1;
         file.items.pop_front();
     }

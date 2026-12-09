@@ -12,7 +12,7 @@ use kata_app::commands::{self, CardEdit, CardInput, CommandError, PromptInput};
 use kata_app::data_folder::DataFolder;
 use kata_app::quitting::QuitStep;
 use kata_app::state::{Shared, open_library};
-use kata_app::unsaved::{self, Kept, NotAppliedWhy, Notice, Replayed, UNSAVED_FILE};
+use kata_app::unsaved::{self, Kept, NotAppliedWhy, Notice, Replayed, Step, UNSAVED_FILE};
 use kata_app::writes::Unsaved;
 use kata_core::clock::ManualClock;
 use kata_core::event::{EntityRef, Op};
@@ -240,7 +240,9 @@ fn a_crash_mid_replay_writes_no_item_twice() {
     // says so.
     let crashed = std::panic::catch_unwind(|| {
         let mut lib = reopened(dir.path());
-        unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |n| assert!(n < 1, "the crash"));
+        unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+            assert_ne!(step, Step::Written(1), "the crash");
+        });
     });
     assert!(crashed.is_err());
     assert_eq!(grades(&reopened(dir.path())), ["Again", "Good"]);
@@ -255,7 +257,9 @@ fn a_crash_after_the_last_item_writes_nothing_more() {
     three_kept(dir.path());
     let crashed = std::panic::catch_unwind(|| {
         let mut lib = reopened(dir.path());
-        unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |n| assert!(n < 2, "the crash"));
+        unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+            assert_ne!(step, Step::Written(2), "the crash");
+        });
     });
     assert!(crashed.is_err());
     let mut lib = reopened(dir.path());
@@ -527,4 +531,35 @@ fn a_second_kata_neither_writes_nor_keeps_what_the_first_holds() {
     first.replay_kept(&mut lib);
     assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
     assert!(!file(dir.path()).exists());
+}
+
+#[test]
+fn a_mark_that_cant_be_cleared_never_passes_for_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    // The first answer fails as a busy disk does, and the file can't be
+    // updated to say so: its mark stays.
+    let mut beside = file(dir.path()).into_os_string();
+    beside.push(".new");
+    let stopped = unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+        if step == Step::Marked(0) {
+            fs::create_dir(&beside).unwrap();
+        }
+    });
+    assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
+    other.execute_batch("COMMIT").unwrap();
+    fs::remove_dir(&beside).unwrap();
+    // This session goes on writing: that must not pass for the first answer.
+    commands::review(&mut lib, &front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    drop(lib);
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let of = |card: &str| -> Vec<String> {
+        reviews_in(&lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect()
+    };
+    assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
+    assert_eq!(of(&cards[1]), ["Hard"]);
 }

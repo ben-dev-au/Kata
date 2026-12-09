@@ -420,3 +420,20 @@ fn written_by_counts_a_writers_own_changes_only() {
     let other = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap().device();
     assert_eq!(lib.written_by(other).unwrap(), 0);
 }
+
+#[test]
+fn a_new_writer_leaves_the_old_ones_count_where_it_was() {
+    let (mut lib, _) = library();
+    let old = lib.device();
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    lib.new_writer();
+    let new = lib.device();
+    assert_ne!(new, old);
+    lib.set_deck(deck, vec![DeckField::Name("Cities".into())]).unwrap();
+    lib.add_card(deck, basic("France", "Paris")).unwrap();
+    assert_eq!(lib.written_by(old).unwrap(), 1, "the old writer writes nothing more");
+    assert_eq!(lib.written_by(new).unwrap(), 2, "the new one numbers from the start");
+    // Both are whole in what the library says it holds, for sync to send.
+    let held = lib.version_vector().unwrap();
+    assert_eq!((held.get(old), held.get(new)), (1, 2));
+}
