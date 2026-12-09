@@ -203,7 +203,11 @@ export class Router {
     this.#leaving = [...this.#leaving, leaving];
     this.#lastMove = "back";
     // After the page below is interactive again; its scroll is already where it was.
-    void tick().then(() => openerOf(leaving)?.focus({ preventScroll: true }));
+    // An opener no longer on the page gives way to the page's title, as opening one does.
+    void tick().then(() => {
+      const to = openerOf(leaving) ?? document.querySelector<HTMLElement>("[data-top] h1");
+      to?.focus({ preventScroll: true });
+    });
     return true;
   }
 

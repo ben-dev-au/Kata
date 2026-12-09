@@ -87,7 +87,7 @@ test("back after a place's pages come back focuses its opener as drawn again", a
   home.remove();
 });
 
-test("an opener drawn again in another's place is not focused", async () => {
+test("an opener drawn again in another's place is not focused: the page's title is", async () => {
   const router = new Router();
   let home = drawHome(3);
   router.push("deck", { id: "a" }, home.querySelector<HTMLElement>("[data-deck=a]"));
@@ -96,12 +96,13 @@ test("an opener drawn again in another's place is not focused", async () => {
   router.returnToPrevious();
   // Deck a is gone; b is drawn where it was.
   home = document.createElement("section");
-  home.innerHTML = `<button data-deck="b" data-due="1">B</button>`;
+  home.dataset["top"] = "";
+  home.innerHTML = `<h1 tabindex="-1">Home</h1><button data-deck="b" data-due="1">B</button>`;
   document.body.append(home);
   router.back();
   flushSync();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(document.activeElement).toBe(document.body);
+  expect(document.activeElement).toBe(home.querySelector("h1"));
   home.remove();
 });
 
