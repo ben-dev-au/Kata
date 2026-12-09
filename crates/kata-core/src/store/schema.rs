@@ -278,6 +278,11 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     // Apple's stronger `fullfsync` (against power loss) costs about 6 ms, over
     // the review budget, so it is not used.
     conn.pragma_update(None, "synchronous", "FULL")?;
+    // Today's view counts every prompt it could ask from one index, about
+    // 3 MB for 35,000 cards. SQLite's default 2 MB page cache can't keep it,
+    // so each count read it from the file again (about 1 ms); 8 MB keeps it.
+    // Pages are taken only as they are read, so a small library uses less.
+    conn.pragma_update(None, "cache_size", -8_000)?;
     if found < SCHEMA_VERSION {
         upgrade(conn)?;
     }
