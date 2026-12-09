@@ -9,7 +9,6 @@
 //! hold, and counts for the rest.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::Write as _;
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
@@ -233,7 +232,8 @@ fn limited(
         left / u64::from(times.seen_ms.max(SHORTEST_MS)) + 1,
         left / u64::from(times.new_ms.max(SHORTEST_MS)) + 1,
     );
-    let reads = Reads { conn, scheduler, due_by, cut, limits, order };
+    let counts = Counts::read(conn, cut, due_by, &courses.coming)?;
+    let reads = Reads { conn, scheduler, due_by, cut, limits, order, counts: &counts };
     // A near deck's rank is its place among all near decks, learned ones
     // too, so ranks hold still while a session answers a deck's last card.
     // Decks past the last rank share it, so none is passed over.
@@ -274,12 +274,12 @@ fn limited(
         current[..taken_current].iter().chain(&behind[..taken_older]).copied().collect();
     // Prompts offered ahead of their time count as neither due nor waiting.
     let due_offered = places.iter().filter(|c| !c.at.new && !extra.contains(&c.prompt)).count();
-    let due_all = count(conn, "prompts_to_study", "p.due <= ?1", due_by)?;
+    let due_all = counts.all[0][0] + counts.all[1][0];
     // A spread's own unseen prompts have their days (decision 96).
     let spreads: Vec<(Uuid, Spread)> = plans.iter().filter_map(|p| Some((p.deck, p.spread?))).collect();
     let waits = if due_all > due_offered as u64 {
         let spread: Vec<Uuid> = spreads.iter().map(|&(deck, _)| deck).collect();
-        Some(waiting(conn, cut, due_by, &courses.coming, (&near, &ranks), &spread)?)
+        Some(waiting(&counts, (&near, &ranks), &spread))
     } else {
         None
     };
@@ -565,79 +565,137 @@ fn catching_up(
     days
 }
 
-/// How many prompts today's view could ask, due or new, by their group in
-/// the day's order and kind: one range of the covering index for each of
-/// nice or not and due or new, each side counted as it goes.
-/// What waits, by group, but for the unseen prompts of the decks in
-/// `spread`, which have their own days: those it counts by deck, must-learn
-/// and nice, in the second value.
-fn waiting(
-    conn: &Connection,
-    cut: i64,
-    due_by: i64,
-    coming: &HashSet<Uuid>,
-    (near, ranks): (&[Uuid], &[u8]),
-    spread: &[Uuid],
-) -> Result<(Waiting, Vec<[u64; 2]>)> {
-    let mut args = vec![Value::Integer(0), Value::Integer(cut)];
-    let coming = list(coming.iter().copied(), &mut args)
-        .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
-    let mut sums = format!("COUNT(*), SUM(p.added < ?2{coming})");
-    for &deck in near.iter().chain(spread) {
-        args.push(Value::Blob(deck.as_bytes().to_vec()));
-        let _ = write!(sums, ", SUM(p.deck = ?{})", args.len());
-    }
-    let mut counts = BTreeMap::new();
+/// What waits, by group in the day's order and kind (due or new), but for
+/// the unseen prompts of the decks in `spread`, which have their own days:
+/// those it counts by deck, must-learn and nice, in the second value.
+fn waiting(counts: &Counts, (near, ranks): (&[Uuid], &[u8]), spread: &[Uuid]) -> (Waiting, Vec<[u64; 2]>) {
+    let mut found = BTreeMap::new();
     let mut held = vec![[0; 2]; spread.len()];
     for nice in [false, true] {
-        args[0] = Value::Integer(i64::from(nice));
-        let bit = if nice { NICE } else { 0 };
+        let (mark, bit) = (usize::from(nice), if nice { NICE } else { 0 });
+        let coming = counts.of_decks(nice, |_| true);
         for new in [false, true] {
-            let mut args = args.clone();
-            let due = if new {
-                "p.due IS NULL".to_owned()
-            } else {
-                args.push(Value::Integer(due_by));
-                format!("p.due <= ?{}", args.len())
-            };
-            let sql = format!(
-                "SELECT {sums} FROM prompts p INDEXED BY prompts_for_today
-                 WHERE p.active = 1 AND p.studyable = 1 AND p.nice = ?1 AND {due}"
-            );
-            let mut stmt = conn.prepare_cached(&sql)?;
-            let mut rows = stmt.query(params_from_iter(args))?;
-            let Some(r) = rows.next()? else { continue };
-            let all: i64 = r.get(0)?;
-            let older: i64 = r.get::<_, Option<i64>>(1)?.unwrap_or(0);
-            let mut current = all - older;
-            let mut by_near = Vec::with_capacity(near.len());
-            for i in 0..near.len() {
-                by_near.push(r.get::<_, Option<i64>>(2 + i)?.unwrap_or(0));
-            }
+            let kind = usize::from(new);
+            let of = |deck: &Uuid| counts.decks.get(deck).map_or(0, |n| n[mark][kind]);
+            let mut current = counts.recent[mark][kind] + coming[kind];
+            let older = counts.all[mark][kind].saturating_sub(current);
+            let mut by_near: Vec<u64> = near.iter().map(of).collect();
             if new {
                 for (j, deck) in spread.iter().enumerate() {
-                    let n = r.get::<_, Option<i64>>(2 + near.len() + j)?.unwrap_or(0);
+                    let n = of(deck);
                     match near.iter().position(|d| d == deck).and_then(|i| by_near.get_mut(i)) {
-                        Some(of_near) => *of_near -= n,
-                        None => current -= n,
+                        Some(of_near) => *of_near = of_near.saturating_sub(n),
+                        None => current = current.saturating_sub(n),
                     }
                     if let Some(of_deck) = held.get_mut(j) {
-                        of_deck[usize::from(nice)] += u64::try_from(n).unwrap_or(0);
+                        of_deck[mark] += n;
                     }
                 }
             }
-            let mut add = |group: u8, n: i64| {
-                *counts.entry((group, new)).or_insert(0) += u64::try_from(n).unwrap_or(0);
-            };
+            let mut add = |group: u8, n: u64| *found.entry((group, new)).or_insert(0) += n;
             for (&rank, &n) in ranks.iter().zip(&by_near) {
-                current -= n;
+                current = current.saturating_sub(n);
                 add(rank | bit, n);
             }
             add(NOT_NEAR | bit, current);
             add(OLDER | bit, older);
         }
     }
-    Ok((counts, held))
+    (found, held)
+}
+
+/// How many prompts today's view could ask, by mark (must-learn, then
+/// nice) and kind (due, then new): all of them, those added since the cut
+/// outside the coming decks, and each coming deck's. Each read stops once
+/// it has found all it can, and what waits is worked out from these.
+struct Counts {
+    all: [[u64; 2]; 2],
+    recent: [[u64; 2]; 2],
+    decks: HashMap<Uuid, [[u64; 2]; 2]>,
+}
+
+impl Counts {
+    /// One pass over each range of the covering index, counting its recent
+    /// prompts as it goes. A coming deck's prompts are counted in its own
+    /// index, its nice ones in the nice range.
+    fn read(conn: &Connection, cut: i64, due_by: i64, coming: &HashSet<Uuid>) -> Result<Self> {
+        let mut counts = Self {
+            all: [[0; 2]; 2],
+            recent: [[0; 2]; 2],
+            decks: coming.iter().map(|&deck| (deck, [[0; 2]; 2])).collect(),
+        };
+        let n = |n: i64| u64::try_from(n).unwrap_or(0);
+        for new in [false, true] {
+            let kind = usize::from(new);
+            let mut args = vec![Value::Integer(0), Value::Integer(cut)];
+            let outside = list(coming.iter().copied(), &mut args)
+                .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
+            let due = due_clause(new, due_by, &mut args);
+            let sql = format!(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE p.added >= ?2{outside})
+                 FROM prompts p INDEXED BY prompts_for_today
+                 WHERE p.active = 1 AND p.studyable = 1 AND p.nice = ?1 AND {due}"
+            );
+            for nice in [false, true] {
+                args[0] = Value::Integer(i64::from(nice));
+                let (all, recent): (i64, i64) = conn
+                    .prepare_cached(&sql)?
+                    .query_row(params_from_iter(&args), |r| Ok((r.get(0)?, r.get(1)?)))?;
+                counts.all[usize::from(nice)][kind] = n(all);
+                counts.recent[usize::from(nice)][kind] = n(recent);
+            }
+            let mut args = vec![Value::Null];
+            let due = due_clause(new, due_by, &mut args);
+            let sql = format!(
+                "SELECT COUNT(*) FROM prompts p INDEXED BY prompts_to_study_by_deck
+                 WHERE p.active = 1 AND p.studyable = 1 AND p.deck = ?1 AND {due}"
+            );
+            for (deck, of_deck) in &mut counts.decks {
+                args[0] = Value::Blob(deck.as_bytes().to_vec());
+                let all: i64 = conn.prepare_cached(&sql)?.query_row(params_from_iter(&args), |r| r.get(0))?;
+                of_deck[0][kind] = n(all);
+            }
+            let mut args = Vec::new();
+            let due = due_clause(new, due_by, &mut args);
+            let Some(decks) = list(coming.iter().copied(), &mut args) else { continue };
+            let sql = format!(
+                "SELECT p.deck, COUNT(*) FROM prompts p INDEXED BY prompts_for_today
+                 WHERE p.active = 1 AND p.studyable = 1 AND p.nice = 1 AND {due} AND p.deck IN ({decks})
+                 GROUP BY p.deck"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let mut rows = stmt.query(params_from_iter(&args))?;
+            while let Some(r) = rows.next()? {
+                let (deck, nice): (Uuid, i64) = (r.get(0)?, r.get(1)?);
+                if let Some(of_deck) = counts.decks.get_mut(&deck) {
+                    of_deck[1][kind] = n(nice);
+                    of_deck[0][kind] = of_deck[0][kind].saturating_sub(n(nice));
+                }
+            }
+        }
+        Ok(counts)
+    }
+
+    /// The prompts of one mark in the coming decks `pick` takes, due and new.
+    fn of_decks(&self, nice: bool, pick: impl Fn(Uuid) -> bool) -> [u64; 2] {
+        let mark = usize::from(nice);
+        let mut sum = [0; 2];
+        for (_, n) in self.decks.iter().filter(|&(&deck, _)| pick(deck)) {
+            sum[0] += n[mark][0];
+            sum[1] += n[mark][1];
+        }
+        sum
+    }
+}
+
+/// The filter for due prompts (by `due_by`, added to `args`) or new ones.
+fn due_clause(new: bool, due_by: i64, args: &mut Vec<Value>) -> String {
+    if new {
+        "p.due IS NULL".to_owned()
+    } else {
+        args.push(Value::Integer(due_by));
+        format!("p.due <= ?{}", args.len())
+    }
 }
 
 /// Nice-to-learn cards with a prompt due by `due_by`, or new, that `offered`
@@ -883,20 +941,6 @@ fn used_today(conn: &Connection, day: &DayInfo, current: impl Fn(i64, Uuid) -> b
     Ok(used)
 }
 
-/// Prompts matching `filter` (with `?1` for `due_by`), through `index`.
-fn count(conn: &Connection, index: &str, filter: &str, due_by: i64) -> Result<u64> {
-    let sql = format!(
-        "SELECT COUNT(*) FROM prompts p INDEXED BY {index} WHERE p.active = 1 AND p.studyable = 1 AND {filter}"
-    );
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let n: i64 = if filter.contains("?1") {
-        stmt.query_row(params![due_by], |r| r.get(0))?
-    } else {
-        stmt.query_row([], |r| r.get(0))?
-    };
-    Ok(u64::try_from(n).unwrap_or(0))
-}
-
 fn by_deck(places: &[Candidate]) -> Vec<(DeckId, u32)> {
     let mut counts: BTreeMap<Uuid, u32> = BTreeMap::new();
     for c in places {
@@ -1061,6 +1105,8 @@ struct Reads<'a> {
     /// The most due and new prompts a read takes.
     limits: (u64, u64),
     order: Order,
+    /// How many each read can find, so it stops once it has them.
+    counts: &'a Counts,
 }
 
 impl Reads<'_> {
@@ -1076,22 +1122,29 @@ impl Reads<'_> {
     /// One side's due prompts and then its new ones, of one kind.
     fn side(&self, side: Side<'_>, nice: bool) -> Result<Vec<Candidate>> {
         let mut args = vec![Value::Integer(i64::from(nice)), Value::Integer(self.cut)];
-        let (filter, group) = match side {
+        let mark = usize::from(nice);
+        let (filter, group, has) = match side {
             Side::Current { coming, own } => {
+                let theirs = self.counts.of_decks(nice, |d| !own.contains(&d));
+                let recent = self.counts.recent[mark];
+                let has = [recent[0] + theirs[0], recent[1] + theirs[1]];
                 let coming = list(coming.iter().copied().filter(|d| !own.contains(d)), &mut args)
                     .map_or_else(String::new, |l| format!(" OR p.deck IN ({l})"));
                 let own = list(own.iter().copied(), &mut args)
                     .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
-                (format!("(p.added >= ?2{coming}){own}"), NOT_NEAR)
+                (format!("(p.added >= ?2{coming}){own}"), NOT_NEAR, has)
             }
             Side::Older { coming } => {
+                let current = self.counts.of_decks(nice, |_| true);
+                let (all, recent) = (self.counts.all[mark], self.counts.recent[mark]);
+                let has = [0, 1].map(|k| all[k].saturating_sub(recent[k] + current[k]));
                 let coming = list(coming.iter().copied(), &mut args)
                     .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
-                (format!("p.added < ?2{coming}"), OLDER)
+                (format!("p.added < ?2{coming}"), OLDER, has)
             }
         };
         let group = group | if nice { NICE } else { 0 };
-        self.both("prompts_for_today", &format!("p.nice = ?1 AND {filter}"), &args, group)
+        self.both("prompts_for_today", &format!("p.nice = ?1 AND {filter}"), &args, group, has)
     }
 
     /// `deck`'s seen prompts not yet due nor answered since `day_start`
@@ -1148,11 +1201,14 @@ impl Reads<'_> {
         for nice in [false, true] {
             let args = vec![Value::Integer(i64::from(nice)), Value::Blob(deck.as_bytes().to_vec())];
             let group = rank | if nice { NICE } else { 0 };
+            // Every deck read is a coming one, so counted; any other isn't held to a count.
+            let has = self.counts.decks.get(&deck).map_or([u64::MAX; 2], |n| n[usize::from(nice)]);
             found.extend(self.both(
                 "prompts_to_study_by_deck",
                 "p.nice = ?1 AND p.deck = ?2",
                 &args,
                 group,
+                has,
             )?);
         }
         Ok(found)
@@ -1160,22 +1216,30 @@ impl Reads<'_> {
 
     /// Due prompts by `index` in due order, then new ones in card order,
     /// each matching `filter` over `args`, up to the limit each. An order by
-    /// recall reads every due prompt, as it sorts them all.
-    fn both(&self, index: &str, filter: &str, args: &[Value], group: u8) -> Result<Vec<Candidate>> {
+    /// recall reads every due prompt, as it sorts them all. `has` is how many
+    /// of each match, so a read stops at the last (and one with none is
+    /// skipped) rather than scanning on to the range's end.
+    fn both(
+        &self,
+        index: &str,
+        filter: &str,
+        args: &[Value],
+        group: u8,
+        has: [u64; 2],
+    ) -> Result<Vec<Candidate>> {
         let mut found = Vec::new();
         for new in [false, true] {
-            let mut args = args.to_vec();
-            let due = if new {
-                "p.due IS NULL".to_owned()
-            } else {
-                args.push(Value::Integer(self.due_by));
-                format!("p.due <= ?{}", args.len())
-            };
             let limit = match (new, self.order) {
                 (true, _) => self.limits.1,
                 (false, Order::MostOverdue) => self.limits.0,
                 (false, _) => u64::MAX,
-            };
+            }
+            .min(has[usize::from(new)]);
+            if limit == 0 {
+                continue;
+            }
+            let mut args = args.to_vec();
+            let due = due_clause(new, self.due_by, &mut args);
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             let order = if new { "p.card, p.ord" } else { "p.due, p.card, p.ord" };
             let sql = format!(
