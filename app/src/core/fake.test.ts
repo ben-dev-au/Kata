@@ -213,6 +213,8 @@ async function twoNearDecks(aNew: number, bNew: number): Promise<{ core: FakeCor
   await core.setSetting("near_days", "30");
   await core.setDeckCourse(a, { assessments: [dateIn(5)] });
   await core.setDeckCourse(b, { assessments: [dateIn(10)] });
+  // Both in their last days, so no spread holds new cards back (decision 96).
+  await core.setSetting("final_days", "14");
   await core.setSetting("daily_minutes", "60");
   return { core, a, b };
 }
