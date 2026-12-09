@@ -1033,3 +1033,20 @@ fn a_session_kept_twice_is_kept_once() {
     assert_eq!(unsaved::replay(&folder, &mut lib, &mut Vec::new()), Replayed::Written);
     assert_eq!(grades(&lib), ["Good"]);
 }
+
+#[test]
+fn a_file_removed_whose_folder_sync_failed_is_told_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // The file is removed, but syncing the folder's names after fails.
+    let kept = file(dir.path());
+    let folder = held_syncing(dir.path(), move || {
+        if kept.exists() { Ok(()) } else { Err(std::io::Error::other("the disk is full")) }
+    });
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(notices, []);
+    assert!(!file(dir.path()).exists());
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}

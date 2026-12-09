@@ -513,16 +513,20 @@ pub fn replay_with(
         n += 1;
         file.pop_head();
     }
-    match fs::remove_file(path_in(held.path())).and_then(|()| held.sync_names()) {
-        Ok(()) => Replayed::Written,
-        // Every item is written and marked done but the head's: the next
-        // replay finds it written by its mark, and removes the file then.
-        Err(e) => {
-            notices.push(Notice::NotRemoved { file: UNSAVED_FILE.into() });
-            leave_mark(lib, marked);
-            Replayed::NotRemoved(format!("{UNSAVED_FILE} couldn't be removed: {e}"))
-        }
+    // Every item is written and marked done but the head's: a file left
+    // behind is found written by its mark at the next replay, and removed
+    // then.
+    if let Err(e) = fs::remove_file(path_in(held.path())) {
+        notices.push(Notice::NotRemoved { file: UNSAVED_FILE.into() });
+        leave_mark(lib, marked);
+        return Replayed::NotRemoved(format!("{UNSAVED_FILE} couldn't be removed: {e}"));
     }
+    // Removed. Should the removal not last, the file comes back as it was
+    // last stored, its head marked and written, so nothing is written twice.
+    if let Err(e) = held.sync_names() {
+        eprintln!("kata: {UNSAVED_FILE} is removed, but the data folder couldn't be synced: {e}");
+    }
+    Replayed::Written
 }
 
 /// Stop a replay for `why`. If a mark may stand in the file (`marked`),
