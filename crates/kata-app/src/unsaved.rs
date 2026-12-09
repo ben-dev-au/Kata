@@ -179,7 +179,7 @@ fn sync_folder(_folder: &Path) -> io::Result<()> {
 }
 
 /// A kept edit not written, as kept for the person to find.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NotApplied {
     card: CardId,
@@ -190,11 +190,15 @@ struct NotApplied {
     your_edit: Vec<CardField>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// The file of edits not applied. What this Kata doesn't know in it (a
+/// field a later Kata of the same version added) is kept as it was.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NotAppliedFile {
     version: u32,
-    edits: Vec<NotApplied>,
+    edits: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The card as a person knows it: its front's first line, cut short.
@@ -207,43 +211,70 @@ fn named(front: &str) -> String {
     name
 }
 
-/// Keep an edit that wasn't written, for `why`, beside the others, and say
-/// so. Kept once, however often a replay meets it.
-fn keep_not_applied(
-    folder: &Path,
-    why: NotAppliedWhy,
-    card: CardId,
-    front: &str,
-    fields: &[CardField],
-) -> Notice {
-    let path = folder.join(NOT_APPLIED_FILE);
-    let mut file: NotAppliedFile = fs::read(&path)
+/// The file of edits not applied in `folder`, to add to. One this Kata
+/// can't read, or a newer Kata wrote, is set aside first, and said so in
+/// `notices`, and a new one begun: never overwritten.
+///
+/// # Errors
+/// The disk's, when it can't be read or set aside: it is left as it is.
+fn not_applied_file(folder: &Path, notices: &mut Vec<Notice>) -> io::Result<NotAppliedFile> {
+    let begun = || NotAppliedFile { version: UNSAVED_VERSION, edits: vec![], rest: serde_json::Map::new() };
+    let bytes = match fs::read(folder.join(NOT_APPLIED_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(begun()),
+        Err(e) => return Err(e),
+    };
+    let version = serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(NotAppliedFile { version: UNSAVED_VERSION, edits: vec![] });
-    let edit = NotApplied { card, why, card_reads_now: front.to_owned(), your_edit: fields.to_vec() };
-    if !file.edits.contains(&edit) {
-        file.edits.push(edit);
-    }
-    let kept = serde_json::to_vec_pretty(&file)
-        .map_err(io::Error::other)
-        .and_then(|bytes| write_whole(&path, &bytes));
+        .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
+    let why = match version {
+        Some(v) if v == u64::from(UNSAVED_VERSION) => match serde_json::from_slice(&bytes) {
+            Ok(file) => return Ok(file),
+            Err(e) => format!("not a list of edits: {e}"),
+        },
+        Some(v) => format!("written by a newer Kata (version {v})"),
+        None => "not a list of edits".into(),
+    };
+    let aside = set_aside(folder, NOT_APPLIED_FILE, &why)?;
+    notices.push(Notice::SetAside { file: aside.display().to_string() });
+    Ok(begun())
+}
+
+/// Keep an edit that wasn't written, for `why`, beside the others, and say
+/// so in `notices`. Kept once, however often a replay meets it.
+fn keep_not_applied(folder: &Path, edit: NotApplied, notices: &mut Vec<Notice>) {
+    let path = folder.join(NOT_APPLIED_FILE);
+    let (front, why) = (named(&edit.card_reads_now), edit.why);
+    let kept = not_applied_file(folder, notices).and_then(|mut file| {
+        let edit = serde_json::to_value(edit).map_err(io::Error::other)?;
+        if !file.edits.contains(&edit) {
+            file.edits.push(edit);
+        }
+        write_whole(&path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)
+    });
     if let Err(e) = &kept {
         eprintln!("kata: an edit kept from quitting couldn't be kept aside: {e}");
     }
-    Notice::EditNotApplied {
-        front: named(front),
+    notices.push(Notice::EditNotApplied {
+        front,
         why,
         kept_in: kept.ok().map(|()| path.display().to_string()),
-    }
+    });
 }
 
-/// Move an unreadable file out of the way, kept beside under a name of its own.
-fn set_aside(folder: &Path, why: &str) -> io::Result<PathBuf> {
+/// Move the unreadable file `name` in `folder` out of the way, kept beside
+/// under a name of its own, never over another.
+fn set_aside(folder: &Path, name: &str, why: &str) -> io::Result<PathBuf> {
+    let stem = name.strip_suffix(".json").unwrap_or(name);
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let aside = folder.join(format!("unsaved-writes.unreadable-{ms}.json"));
-    fs::rename(path_in(folder), &aside)?;
-    eprintln!("kata: {UNSAVED_FILE} couldn't be read ({why}); kept as {}", aside.display());
+    let mut aside = folder.join(format!("{stem}.unreadable-{ms}.json"));
+    let mut n = 1;
+    while aside.try_exists()? {
+        n += 1;
+        aside = folder.join(format!("{stem}.unreadable-{ms}-{n}.json"));
+    }
+    fs::rename(folder.join(name), &aside)?;
+    eprintln!("kata: {name} couldn't be read ({why}); kept as {}", aside.display());
     Ok(aside)
 }
 
@@ -261,7 +292,7 @@ pub fn keep(folder: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
         Read::Kept(file) => file,
         Read::Missing => UnsavedFile { version: UNSAVED_VERSION, items: VecDeque::new(), writing: None },
         Read::Unreadable(why) => {
-            set_aside(folder, &why)?;
+            set_aside(folder, UNSAVED_FILE, &why)?;
             UnsavedFile { version: UNSAVED_VERSION, items: VecDeque::new(), writing: None }
         }
     };
@@ -300,7 +331,7 @@ pub fn replay_with(
         Read::Missing => return Replayed::Nothing,
         Read::Kept(file) => file,
         Read::Unreadable(why) => {
-            return match set_aside(folder, &why) {
+            return match set_aside(folder, UNSAVED_FILE, &why) {
                 Ok(aside) => {
                     notices.push(Notice::SetAside { file: aside.display().to_string() });
                     Replayed::SetAside(aside)
@@ -341,7 +372,9 @@ pub fn replay_with(
             }
             done => match (not_applied(lib, &head, &done), &head) {
                 (Some((why, front)), Kept::Edit { card, fields, .. }) => {
-                    notices.push(keep_not_applied(folder, why, *card, &front, fields));
+                    let edit =
+                        NotApplied { card: *card, why, card_reads_now: front, your_edit: fields.clone() };
+                    keep_not_applied(folder, edit, notices);
                 }
                 // An answer for a card deleted since, or an undo of an answer
                 // never stored, is dropped as the queue drops it while open.

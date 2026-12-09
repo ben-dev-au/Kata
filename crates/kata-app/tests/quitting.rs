@@ -563,3 +563,56 @@ fn a_mark_that_cant_be_cleared_never_passes_for_written() {
     assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
     assert_eq!(of(&cards[1]), ["Hard"]);
 }
+
+/// A kept edit of card 0 meets a change made elsewhere at the next open,
+/// with `before` already standing as the file of edits not applied. What
+/// the person is told, and every file in the folder by name and contents.
+fn not_applied_beside(dir: &Path, before: &[u8]) -> (Vec<Notice>, Vec<(String, String)>) {
+    fs::write(dir.join(unsaved::NOT_APPLIED_FILE), before).unwrap();
+    let cards = edit_kept(dir);
+    let mut lib = reopened(dir);
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir), &mut lib, &mut notices), Replayed::Written);
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("unsaved-writes"))
+        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), fs::read_to_string(&p).unwrap()))
+        .collect();
+    files.sort();
+    (notices, files)
+}
+
+#[test]
+fn a_file_of_edits_not_applied_that_cant_be_read_is_set_aside_never_overwritten() {
+    for (name, before) in [
+        ("damaged", b"not json: an earlier kept edit lives here".to_vec()),
+        ("newer", br#"{"version": 2, "edits": [], "somethingNew": "an earlier kept edit"}"#.to_vec()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (notices, files) = not_applied_beside(dir.path(), &before);
+        let [(now, kept_now), (aside, kept_aside)] = files.as_slice() else { panic!("{name}: {files:?}") };
+        assert_eq!(kept_aside.as_bytes(), before, "{name}: set aside as it was");
+        assert!(aside.starts_with("unsaved-writes.not-applied.unreadable-"), "{name}: {aside}");
+        assert_eq!(now, unsaved::NOT_APPLIED_FILE, "{name}");
+        assert!(kept_now.contains("La France"), "{name}: this edit is kept in a new one");
+        assert!(
+            matches!(notices.as_slice(), [Notice::SetAside { .. }, Notice::EditNotApplied { .. }]),
+            "{name}: {notices:?}"
+        );
+    }
+}
+
+#[test]
+fn what_this_kata_doesnt_know_in_the_file_of_edits_not_applied_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = br#"{"version": 1, "edits": [{"card": "x", "somethingNew": 1}], "alsoNew": [true]}"#;
+    let (_, files) = not_applied_beside(dir.path(), before);
+    let [(_, kept)] = files.as_slice() else { panic!("{files:?}") };
+    let kept: serde_json::Value = serde_json::from_str(kept).unwrap();
+    assert_eq!(kept["alsoNew"], serde_json::json!([true]));
+    assert_eq!(kept["edits"][0], serde_json::json!({"card": "x", "somethingNew": 1}));
+    assert_eq!(kept["edits"].as_array().unwrap().len(), 2, "{kept}");
+}
