@@ -62,6 +62,49 @@ test("back gives focus back to the control that opened the page", async () => {
   opener.remove();
 });
 
+/** Home's page as drawn: a list of deck buttons, each showing its due count. */
+function drawHome(due: number): HTMLElement {
+  const page = document.createElement("section");
+  page.innerHTML = `<button data-deck="a" data-due="1">A</button><button data-deck="b" data-due="${String(due)}">B</button>`;
+  document.body.append(page);
+  return page;
+}
+
+test("back after a place's pages come back focuses its opener as drawn again", async () => {
+  const router = new Router();
+  let home = drawHome(3);
+  const opener = home.querySelector<HTMLElement>("[data-deck=b]");
+  router.push("deck", { id: "b" }, opener);
+  router.go("you");
+  // Its pages left the screen, so they are drawn afresh when it comes back.
+  home.remove();
+  expect(router.returnToPrevious()).toBe(true);
+  home = drawHome(4);
+  router.back();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(home.querySelector("[data-deck=b]"));
+  home.remove();
+});
+
+test("an opener drawn again in another's place is not focused", async () => {
+  const router = new Router();
+  let home = drawHome(3);
+  router.push("deck", { id: "a" }, home.querySelector<HTMLElement>("[data-deck=a]"));
+  router.go("you");
+  home.remove();
+  router.returnToPrevious();
+  // Deck a is gone; b is drawn where it was.
+  home = document.createElement("section");
+  home.innerHTML = `<button data-deck="b" data-due="1">B</button>`;
+  document.body.append(home);
+  router.back();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(document.body);
+  home.remove();
+});
+
 test("a page closed by back is kept, leaving, until forgotten", () => {
   const router = new Router();
   router.push("deck", { id: "a" });

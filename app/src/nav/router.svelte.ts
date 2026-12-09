@@ -19,6 +19,8 @@ export interface Entry {
   readonly params: Params;
   /** The control that opened the page: focus goes back to it. */
   readonly opener: HTMLElement | null;
+  /** Where the opener was drawn, to find it again if its page is drawn afresh. */
+  readonly openerAt: readonly number[] | null;
 }
 
 export type Move = "go" | "push" | "back";
@@ -26,6 +28,42 @@ export type Move = "go" | "push" | "back";
 function focused(): HTMLElement | null {
   const active = document.activeElement;
   return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
+/** `el`'s place in the document: its index among its parent's elements, from the body down. */
+function placeOf(el: HTMLElement | null): number[] | null {
+  const at: number[] = [];
+  for (let node: Element | null = el; node !== null && node !== document.body; node = node.parentElement) {
+    const parent: Element | null = node.parentElement;
+    if (parent === null) return null;
+    at.unshift(Array.prototype.indexOf.call(parent.children, node));
+  }
+  return el === null ? null : at;
+}
+
+/** Whether `drawn` is `control` drawn again: same kind, same id and data names. Counts it shows (a deck's due cards) may have changed. */
+function sameControl(drawn: Element, control: HTMLElement): boolean {
+  const naming = (name: string) => name === "id" || name.startsWith("data-");
+  return (
+    drawn.tagName === control.tagName &&
+    [...control.attributes].every(({ name, value }) => !naming(name) || /^\d+$/.test(value) || drawn.getAttribute(name) === value)
+  );
+}
+
+/**
+ * The control that opened `entry`. A place left and come back to draws its
+ * pages afresh, so its opener is then the same control drawn in its place.
+ */
+function openerOf(entry: Entry): HTMLElement | null {
+  const { opener, openerAt } = entry;
+  if (opener === null || opener.isConnected || openerAt === null) {
+    return opener;
+  }
+  let found: Element | undefined = document.body;
+  for (const i of openerAt) {
+    found = found?.children[i];
+  }
+  return found instanceof HTMLElement && sameControl(found, opener) ? found : null;
 }
 
 /**
@@ -165,7 +203,7 @@ export class Router {
     this.#leaving = [...this.#leaving, leaving];
     this.#lastMove = "back";
     // After the page below is interactive again; its scroll is already where it was.
-    void tick().then(() => leaving.opener?.focus({ preventScroll: true }));
+    void tick().then(() => openerOf(leaving)?.focus({ preventScroll: true }));
     return true;
   }
 
@@ -176,6 +214,6 @@ export class Router {
 
   #entry(page: PageName, params: Params, opener: HTMLElement | null): Entry {
     this.#next += 1;
-    return { key: this.#next, page, params, opener };
+    return { key: this.#next, page, params, opener, openerAt: placeOf(opener) };
   }
 }
