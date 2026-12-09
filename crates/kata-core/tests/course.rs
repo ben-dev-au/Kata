@@ -192,6 +192,65 @@ fn a_date_list_from_elsewhere_with_no_real_date_is_ignored() {
     assert_eq!(assessments(&b, deck), ["2027-01-05"], "a rebuild agrees");
 }
 
+/// The decks table, row for row, from the library's full snapshot.
+fn decks_table(lib: &Library) -> Vec<Vec<Cell>> {
+    lib.snapshot().unwrap().tables.into_iter().find(|t| t.name == "decks").unwrap().rows
+}
+
+fn deck_names(lib: &Library) -> Vec<String> {
+    lib.decks(T0).unwrap().into_iter().map(|d| d.name).collect()
+}
+
+/// A change from elsewhere whose every field is ignored changes nothing: it
+/// neither raises the deck's clock nor brings back a deck deleted before it,
+/// on a live apply or a rebuild, and nor does it make a row for a deck never
+/// seen.
+#[test]
+fn a_change_of_only_ignored_fields_brings_nothing_back() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    a.delete(kata_core::event::EntityRef::Deck(deck)).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    // Stamped after the delete: a real change there would bring the deck back.
+    let bad = dates_from(0xfeed, 3, &["2026-13-01", "soon"], deck);
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    let before = decks_table(&b);
+    b.apply_remote(std::slice::from_ref(&bad)).unwrap();
+    assert_eq!(decks_table(&b), before, "the deck's row is untouched");
+    assert!(deck_names(&b).is_empty(), "the deck stays deleted");
+    b.rebuild_projection().unwrap();
+    assert_eq!(decks_table(&b), before, "a rebuild agrees");
+    let (mut fresh, _) = device_at(T0);
+    fresh.apply_remote(&[bad]).unwrap();
+    assert!(decks_table(&fresh).is_empty(), "no row for a deck never seen");
+}
+
+/// A change from elsewhere with some real fields applies those, the ignored
+/// ones aside, and so brings back a deck deleted before it as ever.
+#[test]
+fn a_change_with_a_real_field_still_applies_it() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    a.delete(kata_core::event::EntityRef::Deck(deck)).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let mut mixed = dates_from(0xfeed, 3, &["soon"], deck);
+    mixed.op = kata_core::event::Op::SetDeck {
+        id: deck,
+        fields: vec![dates(&["soon"]), DeckField::Name("Renamed".into())],
+    };
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    b.apply_remote(std::slice::from_ref(&mixed)).unwrap();
+    assert_eq!(deck_names(&b), ["Renamed"], "back, renamed");
+    assert_eq!(assessments(&b, deck), ["2026-12-20"], "the dates are left alone");
+    b.rebuild_projection().unwrap();
+    assert_eq!(deck_names(&b), ["Renamed"], "a rebuild agrees");
+    assert_eq!(assessments(&b, deck), ["2026-12-20"]);
+}
+
 /// An empty list from elsewhere is a real change: it clears the dates.
 #[test]
 fn an_empty_date_list_from_elsewhere_clears_the_dates() {

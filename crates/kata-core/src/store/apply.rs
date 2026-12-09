@@ -89,10 +89,16 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
         }
         Op::SetDeck { id, fields } => {
             let id = id.as_uuid();
+            // An ignored field claims no clock, so it never stops a later
+            // change. A change of nothing but ignored fields is no change at
+            // all, so it never brings back a deck deleted before it.
+            let kept: Vec<&DeckField> = fields.iter().filter(|f| !ignored_deck_field(f)).collect();
+            if kept.is_empty() && !fields.is_empty() {
+                return Ok(());
+            }
             let arrived = !has_row(conn, Table::Decks, id)?;
             touch(conn, Table::Decks, id, &hlc)?;
-            // An ignored field claims no clock, so it never stops a later change.
-            for field in fields.iter().filter(|f| !ignored_deck_field(f)) {
+            for field in kept {
                 set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field)?, &hlc)?;
             }
             if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
