@@ -1,5 +1,5 @@
 {
-  "about": "In an assessment's last days, set to every card, the deck's seen cards come back besides what's due, then every card still unseen (decision 96).",
+  "about": "In an assessment's last days, set to every card, every card still unseen is offered, then, with the time the day's other work leaves, the deck's seen cards besides what's due (decision 96).",
   "steps": [
     {"deck": "Course"},
     {"add": {"deck": "Course", "kind": "basic", "count": 4}},
@@ -10,6 +10,6 @@
     {"deckField": {"deck": "Course", "assessments": ["2025-12-06"]}},
     {"setting": {"name": "daily_minutes", "value": 60}},
     {"setting": {"name": "final_cards", "value": "every_card"}},
-    {"today": {"offered": [0, 1, 2, 3], "plans": []}}
+    {"today": {"offered": [3, 0, 1, 2], "plans": []}}
   ]
 }

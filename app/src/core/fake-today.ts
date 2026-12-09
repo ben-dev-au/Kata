@@ -12,7 +12,8 @@ const NOT_NEAR = 63;
 const NICE = 64;
 const OLDER = 128;
 const MOST_DAYS = 3_660;
-/** Where an assessment's last days' extra prompts sort in their group: after every due prompt. */
+/** An assessment's last days' extra prompts take the last current group, so they have only the time the day's other current work leaves; there they sort after every due prompt. */
+const AHEAD = NOT_NEAR | NICE;
 const AFTER_DUE = 2 ** 52;
 /** Each answer counts as 2 to 60 s. */
 const SHORTEST_MS = 2_000;
@@ -246,7 +247,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   // Decision 96, as in the core: each assessed deck's new prompts spread
   // over the days before its last days; in those, its seen prompts not due
   // nor answered today that are likely forgotten by the date (or every one),
-  // weakest first, after the group's due prompts. With no memory model here,
+  // weakest first, in the last current group. With no memory model here,
   // a prompt due by the date's morning stands for one likely forgotten, and
   // due order for weakest first.
   const firstAt = new Map<string, number>();
@@ -259,6 +260,8 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   }
   const newToday = new Map<string, number>();
   const plans: DeckPlan[] = [];
+  /** Each spread's days, today the first, and the new prompts a day with some time learns. */
+  const spreads = new Map<string, { days: number; share: (time: number) => number }>();
   const extras: Offered[] = [];
   for (const [deck, dates] of source.assessments) {
     const next = dates.find((d) => d >= today);
@@ -272,19 +275,26 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
       return at !== undefined && at >= day.dayStart && at < day.nextDayStart;
     }).length;
     const spreadDays = Math.max(0, daysTo - workload.finalDays);
-    newToday.set(deck, spreadDays > 0 ? Math.max(0, Math.ceil((unseen + begun) / spreadDays) - begun) : unseen);
     if (spreadDays > 0) {
-      const perDay = Math.ceil((unseen + begun) / spreadDays);
-      if (unseen > 0) plans.push({ deck, newPrompts: unseen + begun, until: dateOf(day.localDay + spreadDays - 1), minutesADay: Math.ceil((perDay * times.newMs) / 60_000) });
+      // Shared by each day's time: none on a holiday, half on an easy day.
+      const dayTimes = Array.from({ length: spreadDays }, (_, n) => dayBudget(workload, day.localDay + n) ?? 0);
+      const all = Math.max(1, dayTimes.reduce((a, b) => a + b, 0));
+      const share = (time: number) => Math.ceil(((unseen + begun) * time) / all);
+      newToday.set(deck, Math.max(0, share(dayTimes[0] ?? 0) - begun));
+      let last = dayTimes.length - 1;
+      while (last >= 0 && (dayTimes[last] ?? 0) === 0) last -= 1;
+      const fullDay = share((workload.dailyMinutes ?? 0) * 60_000);
+      if (unseen > 0 && last >= 0) spreads.set(deck, { days: spreadDays, share });
+      if (unseen > 0 && last >= 0) plans.push({ deck, newPrompts: unseen + begun, until: dateOf(day.localDay + last), minutesADay: Math.ceil((fullDay * times.newMs) / 60_000) });
       continue;
     }
+    newToday.set(deck, unseen);
     const dateMs = day.nextDayStart + (daysTo - 1) * DAY_MS;
-    const rank = near.get(deck) ?? NOT_NEAR;
     for (const p of mine) {
       const last = lastAt.get(`${p.card}/${p.key}`);
       if (p.due === null || p.due <= dueBy || last === undefined || last >= day.dayStart) continue;
       if (workload.finalCards === "likely_forget" && p.due > dateMs) continue;
-      extras.push({ at: { group: rank | (p.nice ? NICE : 0), isNew: false, sort: AFTER_DUE + p.due, card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck });
+      extras.push({ at: { group: AHEAD, isNew: false, sort: AFTER_DUE + p.due, card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck });
     }
   }
   const extra = new Set(extras.map((o) => `${o.prompt.card}/${o.prompt.key}`));
@@ -354,9 +364,19 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     // first that doesn't fit. New cards that come before due ones hold them
     // back here too. What waits is counted by group and kind, keyed
     // `group * 2 + (new ? 1 : 0)` so the keys sort in the day's order.
+    // A spread's own unseen prompts aren't waiting: each day its share for
+    // that day joins what waits, and once its days are over all it has left.
     const left = new Map<number, number>();
+    const ahead = new Map<string, { days: number; share: (time: number) => number; key: number; left: number }>();
     for (const o of [...current.slice(takenCurrent), ...older.slice(takenOlder), ...heldBack]) {
       if (isExtra(o)) continue;
+      const spread = spreads.get(o.deck);
+      if (spread && o.at.isNew) {
+        const a = ahead.get(o.deck) ?? { ...spread, key: (o.at.group & ~NICE) * 2 + 1, left: 0 };
+        a.left += 1;
+        ahead.set(o.deck, a);
+        continue;
+      }
       const key = o.at.group * 2 + (o.at.isNew ? 1 : 0);
       left.set(key, (left.get(key) ?? 0) + 1);
     }
@@ -388,10 +408,17 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     const dueWaits = () => inOrder().some(([key, n]) => key % 2 === 0 && n > 0);
     let days = 1;
     while (dueWaits() && days < MOST_DAYS) {
+      const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
+      for (const a of ahead.values()) {
+        const k = days < a.days ? Math.min(a.share(dayMs), a.left) : a.left;
+        if (k > 0) {
+          left.set(a.key, (left.get(a.key) ?? 0) + k);
+          a.left -= k;
+        }
+      }
       endLearnedNear();
       const isNear = inOrder().some(([key, n]) => key >> 1 < NOT_NEAR && key % 2 === 1 && n > 0);
       const dayShare = isNear ? 75 : Math.min(100, workload.currentShare);
-      const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
       let used = takeInOrder(false, Math.floor((dayMs * dayShare) / 100));
       used += takeInOrder(true, dayMs - used);
       used += takeInOrder(false, dayMs - used);

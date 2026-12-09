@@ -1086,9 +1086,10 @@ fn a_deck_two_days_out() -> (Day, Vec<PromptRef>, Vec<PromptRef>) {
     (d, seen, unseen)
 }
 
-/// What a deck two days out offers: what's due now in due order, then the
-/// seen prompts not answered today whose recall on the date's morning is
-/// under `under`, weakest first, then every unseen one. How many seen
+/// What a deck two days out offers: what's due now in due order, then every
+/// unseen one, then (with the time the day's other work leaves) the seen
+/// prompts not answered today whose recall on the date's morning is under
+/// `under`, weakest first. How many seen
 /// prompts were left out.
 fn last_day_offer(d: &Day, seen: &[PromptRef], unseen: &[PromptRef], under: f32) -> (Vec<PromptRef>, usize) {
     let exam = day_of(NOW).day_start_ms + 2 * DAY_MS;
@@ -1123,16 +1124,16 @@ fn last_day_offer(d: &Day, seen: &[PromptRef], unseen: &[PromptRef], under: f32)
     let offer = due_now
         .into_iter()
         .map(|(_, p)| p)
-        .chain(weak.into_iter().map(|(_, p)| p))
-        .chain(unseen.iter().copied());
+        .chain(unseen.iter().copied())
+        .chain(weak.into_iter().map(|(_, p)| p));
     (offer.collect(), kept)
 }
 
 #[test]
 fn the_last_two_days_offer_what_would_be_forgotten_weakest_first() {
     let (d, seen, unseen) = a_deck_two_days_out();
-    // Due now, then likely forgotten by the morning of the date (recall under
-    // 0.95), weakest first; then every card still unseen.
+    // Due now, then every card still unseen, then those likely forgotten by
+    // the morning of the date (recall under 0.95), weakest first.
     let (expected, kept) = last_day_offer(&d, &seen, &unseen, 0.95);
     assert!(kept > 1 && expected.len() > unseen.len() + 1, "the cut is tested both ways: {kept} kept");
     assert_eq!(d.today().offered, expected);
@@ -1200,4 +1201,96 @@ fn today_says_an_assessed_decks_plan() {
     // In the last days there's no spread to plan.
     d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(2)])]).unwrap();
     assert_eq!(d.today().plans, []);
+}
+
+/// A spread deck's new prompts, read on their own, leave the rest of the
+/// current side's read to other decks: 10 minutes, Course's share of 10
+/// (250 s), then 14 of Other fill the day.
+#[test]
+fn a_spread_deck_leaves_the_day_to_other_current_decks() {
+    let mut d = Day::new();
+    let course = d.deck("Course");
+    let other = d.deck("Other");
+    let topic = d.new_cards(course, 100, 2);
+    let others = d.new_cards(other, 50, 1);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(12)])]).unwrap();
+    d.minutes(10);
+    let offered = d.today().offered;
+    assert_eq!(only(&offered, &topic), topic[..10]);
+    assert_eq!(only(&offered, &others), others[..14]);
+}
+
+/// The last days' extra prompts wait for the day's real current work: a
+/// recent deck's due cards come before any of them.
+#[test]
+fn the_last_days_extras_come_after_other_current_work() {
+    let (mut d, seen, unseen) = a_deck_two_days_out();
+    let (expected, _) = last_day_offer(&d, &seen, &unseen, 0.95);
+    // The expected offer is due, then unseen, then the extras: those after
+    // the last unseen one.
+    let after_unseen = expected.iter().rposition(|p| unseen.contains(p)).unwrap() + 1;
+    let extras = &expected[after_unseen..];
+    assert_ne!(extras, &[] as &[PromptRef]);
+    let recent = d.deck("Recent");
+    let due = d.due_cards(recent, 3, 10);
+    let offered = d.today().offered;
+    let at = |p: &PromptRef| offered.iter().position(|o| o == p);
+    let last_due = due.iter().map(|p| at(p).expect("due offered")).max().unwrap();
+    let first_extra = extras.iter().filter_map(at).min().expect("an extra offered");
+    assert!(last_due < first_extra, "due at {last_due}, first extra at {first_extra}");
+}
+
+/// A spread shares the new cards by each day's time: a holiday learns none,
+/// an easy day half.
+#[test]
+fn a_spread_follows_holidays_and_easy_days() {
+    let mut d = Day::new();
+    let course = d.deck("Course");
+    let topic = d.new_cards(course, 80, 1);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(10)])]).unwrap();
+    d.minutes(60);
+    let plan = |until: i64, minutes_a_day| DeckPlan {
+        deck: course,
+        new_prompts: 80,
+        until: date_in(until).parse().unwrap(),
+        minutes_a_day,
+    };
+    // Days 0 to 7 before the last two: 10 a day, at 25 s about 5 minutes.
+    assert_eq!(only(&d.today().offered, &topic).len(), 10);
+    assert_eq!(d.today().plans, [plan(7, 5)]);
+    // Days 4 to 7 a holiday: 20 a day over days 0 to 3, about 9 minutes.
+    holidays(&mut d, &[(4, 7)]);
+    assert_eq!(only(&d.today().offered, &topic).len(), 20);
+    assert_eq!(d.today().plans, [plan(3, 9)]);
+    // No holiday, and every weekday but today's easy: today and day 7 give
+    // 60 minutes, days 1 to 6 30, so today gets 2 parts of 10: 16. A full
+    // day learns 16 at 25 s, about 7 minutes.
+    holidays(&mut d, &[]);
+    let weekday =
+        |days: i64| LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS) + days).unwrap().weekday();
+    let easy: Vec<String> = (1..7).map(|n| weekday(n).to_string()).collect();
+    d.lib.set_setting(Setting::EasyDays, &format!("[{}]", easy.join(","))).unwrap();
+    assert_eq!(only(&d.today().offered, &topic).len(), 16);
+    assert_eq!(d.today().plans, [plan(7, 7)]);
+}
+
+/// Catching up counts a spread's new cards at the plan's pace: each day
+/// gives the plan its share first, and the rest goes to what's waiting.
+#[test]
+fn catching_up_follows_a_spread() {
+    let mut d = Day::new();
+    let old = d.deck("Old");
+    let course = d.deck("Course");
+    let due = d.due_cards(old, 300, 60);
+    let topic = d.new_cards(course, 500, 1);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(52)])]).unwrap();
+    d.minutes(10);
+    let today = d.today();
+    // 10 a day of the 500 over 50 days (250 s), and 35 of the older (350 s):
+    // 300 at 35 a day is today and 8 more.
+    assert_eq!(only(&today.offered, &topic).len(), 10);
+    assert_eq!(only(&today.offered, &due).len(), 35);
+    assert_eq!(today.catching_up_days, Some(9));
+    let (promised, normal) = promise_and_normal(&mut d);
+    assert!(normal <= i64::from(promised), "promised {promised}, normal on day {normal}");
 }
