@@ -144,6 +144,10 @@ export class TauriCore implements CoreApi {
     return call("opening_notices");
   }
 
+  keptWritten(): Promise<OpeningNotice[]> {
+    return call("kept_written");
+  }
+
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {
     return call("check_typed", { prompt, given, accents });
   }

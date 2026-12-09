@@ -21,7 +21,8 @@ type Entry =
   | { kind: "retract"; ticket: string; review?: string }
   | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number };
 
-type Item = Entry & { seq: number };
+/** `kept` marks a write kept from quitting last time: the page never had its ticket. */
+type Item = Entry & { seq: number; kept?: true };
 
 /**
  * A write kept from quitting anyway, as it would be written: the made-up
@@ -99,6 +100,10 @@ export class FakeWrites {
   #closed = false;
   /** Wakes the writer from waiting on an edit's half second. */
   #wake: (() => void) | null = null;
+  /** Names a card by its front, deleted or not, for a kept edit not written. */
+  #frontOf: (card: string) => string = () => "";
+  /** What writing the writes kept last time found once opening was past, for the page once they are all written. */
+  #keptFound: OpeningNotice[] = [];
 
   constructor(writer: Writer) {
     this.#writer = writer;
@@ -261,11 +266,14 @@ export class FakeWrites {
   /**
    * Write what quitting anyway kept, in order, now: before anything else
    * reads or writes. A fault that keeps an item (a busy disk) leaves it and
-   * what follows queued, first, for a retry. Returns what the person should
-   * hear of: a kept edit that wasn't written, kept aside as the core keeps
-   * it, named by its card's front from `frontOf`, deleted or not.
+   * what follows at the head of the queue, written before anything queued
+   * later, once tried again, and the person hears they are still being
+   * saved. Returns what the person should hear of: that, and a kept edit
+   * that wasn't written, kept aside as the core keeps it, named by its
+   * card's front from `frontOf`, deleted or not.
    */
   replay(kept: readonly KeptWrite[], frontOf: (card: string) => string): OpeningNotice[] {
+    this.#frontOf = frontOf;
     const notices: OpeningNotice[] = [];
     // Tickets in this queue's own numbering, so a later answer can't meet a kept one's.
     const tickets = new Map<string, string>();
@@ -285,12 +293,13 @@ export class FakeWrites {
       if (write.kind === "edit") {
         const number = this.#edits;
         this.#edits += 1;
-        return { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq };
+        return { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq, kept: true };
       }
       if (write.kind === "retract") {
-        return write.review === null ? { kind: "retract", ticket: ticketFor(write.ticket), seq } : { kind: "retract", ticket: ticketFor(write.ticket), review: write.review, seq };
+        const ticket = ticketFor(write.ticket);
+        return write.review === null ? { kind: "retract", ticket, seq, kept: true } : { kind: "retract", ticket, review: write.review, seq, kept: true };
       }
-      return { ...write, ticket: ticketFor(write.ticket), seq };
+      return { ...write, ticket: ticketFor(write.ticket), seq, kept: true };
     });
     for (const [at, item] of items.entries()) {
       let value: string | EditOutcome | null = null;
@@ -301,17 +310,31 @@ export class FakeWrites {
         error = caught;
       }
       if (error !== null && waits(error)) {
-        this.#items.push(...items.slice(at));
+        this.#items.unshift(...items.slice(at));
         this.#failed = messageOf(error);
+        notices.push({ kind: "stillSaving" });
         return notices;
       }
-      const why = notApplied(value, error);
-      if (item.kind === "edit" && why !== null) {
-        notices.push({ kind: "editNotApplied", front: named(frontOf(item.card)), why, keptIn: NOT_APPLIED_FILE });
-      }
+      this.#tell(notices, item, value, error);
       this.#done(item, value, error);
     }
     return notices;
+  }
+
+  /** Once the writes kept last time are all written (or kept again): what writing them found since opening, told once. */
+  async keptWritten(): Promise<OpeningNotice[]> {
+    await this.#until(() => !this.#items.some((item) => item.kept === true));
+    const found = this.#keptFound;
+    this.#keptFound = [];
+    return found;
+  }
+
+  /** A kept edit that wasn't written, told in `notices`. */
+  #tell(notices: OpeningNotice[], item: Item, value: string | EditOutcome | null, error: unknown): void {
+    const why = notApplied(value, error);
+    if (item.kept === true && item.kind === "edit" && why !== null) {
+      notices.push({ kind: "editNotApplied", front: named(this.#frontOf(item.card)), why, keptIn: NOT_APPLIED_FILE });
+    }
   }
 
   /** For tests, as quitting does: write everything now, waiting edits included. */
@@ -429,6 +452,7 @@ export class FakeWrites {
         this.#changed();
         return;
       }
+      this.#tell(this.#keptFound, item, value, error);
       this.#done(item, value, error);
       this.#items.shift();
       this.#changed();
@@ -455,7 +479,8 @@ export class FakeWrites {
     if (item.kind === "review") {
       if (error === null && typeof value === "string") {
         this.#reviews.set(item.ticket, value);
-      } else {
+      } else if (item.kept !== true) {
+        // A kept answer's ticket is this queue's own: the page never had it.
         this.#gone.push(item.ticket);
       }
       return;

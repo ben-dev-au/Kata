@@ -269,6 +269,8 @@ export interface Unsaved {
 
 /** What opening found of the writes kept from quitting anyway last time, to tell once. */
 export type OpeningNotice =
+  /** Some kept writes couldn't be written yet: they are written before anything else, and what that finds is told then. */
+  | { kind: "stillSaving" }
   /** A file of kept writes couldn't be read: set aside, whole, as `file`, named in Kata's data folder. */
   | { kind: "setAside"; file: string }
   /**
@@ -475,6 +477,8 @@ export interface CoreApi {
   quitAnyway(): Promise<void>;
   /** Once the library is open: what writing the writes kept from quitting last time found, each told once. */
   openingNotices(): Promise<OpeningNotice[]>;
+  /** Once the writes kept from quitting last time that opening couldn't write are written: what writing them found, each told once. */
+  keptWritten(): Promise<OpeningNotice[]>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
   /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */

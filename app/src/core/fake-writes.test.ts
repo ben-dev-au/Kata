@@ -3,8 +3,9 @@
 // holds what it was given as it was given, and writes everything queued,
 // as the core's queue does (crates/kata-app/tests/writes.rs).
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { EDIT_DELAY_MS, type CardInput, type EditOutcome, type SettledEdit } from "./api";
-import { FakeCore } from "./fake";
+import { EDIT_DELAY_MS, type CardInput, type EditOutcome, type OpeningNotice, type SettledEdit } from "./api";
+import { FakeCore, type DeckSpec } from "./fake";
+import type { KeptWrite } from "./fake-writes";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -320,4 +321,47 @@ test("a kept edit moving a card to a deck deleted elsewhere leaves the card as i
   const next = new FakeCore({ specs, unsaved: core.kept ?? [] });
   expect(next.stored(a)).toEqual(before);
   expect(await next.openingNotices()).toEqual([{ kind: "editNotApplied", front: before?.front.split("\n")[0], why: "deckDeleted", keptIn: "unsaved-writes.not-applied.json" }]);
+});
+
+/** Two answers to the one card of a made-up library, kept on quitting anyway. */
+async function twoAnswersKept(): Promise<{ specs: DeckSpec[]; card: string; kept: KeptWrite[] }> {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs });
+  const [card = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  core.failWrites(true);
+  await core.review({ card, key: "front" }, "again", "flip", 1_000);
+  await core.review({ card, key: "front" }, "good", "flip", 1_000);
+  await core.requestQuit();
+  await core.quitAnyway();
+  return { specs, card, kept: core.kept ?? [] };
+}
+
+test("kept writes the next made-up library can't write yet go before its own, told as still saving until written", async () => {
+  const { specs, card, kept } = await twoAnswersKept();
+  const next = new FakeCore({ specs, unsaved: kept, writesFail: true });
+  expect(await next.openingNotices()).toEqual([{ kind: "stillSaving" }]);
+  let found: OpeningNotice[] | null = null;
+  void next.keptWritten().then((notices) => (found = notices));
+  // This session answers the same card while they wait.
+  await next.review({ card, key: "front" }, "hard", "flip", 1_000);
+  expect(await next.settleWrites()).toMatchObject({ saving: true, failed: expect.any(String) as unknown });
+  expect(next.answersWritten).toEqual([]);
+  expect(found).toBeNull();
+  next.failWrites(false);
+  await next.retryWrites();
+  expect(await next.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+  expect(next.answersWritten).toEqual([`${card}/front:again`, `${card}/front:good`, `${card}/front:hard`]);
+  await vi.waitFor(() => expect(found).toEqual([]));
+});
+
+test("a kept answer dropped at the next open is never told as gone: the page never had its ticket", async () => {
+  const { specs, card, kept } = await twoAnswersKept();
+  const next = new FakeCore({ specs, unsaved: kept, deletedElsewhere: [card] });
+  expect(next.answersWritten).toEqual([]);
+  expect(await next.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+  // Nor once they waited for a retry first.
+  const waited = new FakeCore({ specs, unsaved: kept, writesFail: true, deletedElsewhere: [card] });
+  waited.failWrites(false);
+  await waited.retryWrites();
+  expect(await waited.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
 });

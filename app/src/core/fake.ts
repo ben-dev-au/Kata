@@ -83,6 +83,8 @@ export interface FakeOptions {
    * can't be read, set aside.
    */
   unsaved?: readonly KeptWrite[] | "unreadable";
+  /** Open with saving failing, as a library another program holds: what was kept can't be written yet. */
+  writesFail?: boolean;
   /** Cards another device changed since the last made-up library closed, by id: their front now. */
   changedElsewhere?: Readonly<Record<string, string>>;
   /** Cards or decks another device deleted since the last made-up library closed. */
@@ -537,6 +539,7 @@ export class FakeCore implements CoreApi {
       this.deleteCard(deleted);
       this.deleteDeck(deleted);
     }
+    this.#writesFail = options.writesFail ?? false;
     const unsaved = options.unsaved ?? [];
     this.#notices =
       unsaved === "unreadable" ? [{ kind: "setAside", file: `unsaved-writes.unreadable-${String(Date.now())}.json` }] : this.#writes.replay(unsaved, (card) => this.#cardsById.get(card)?.front ?? this.#lastFronts.get(card) ?? "");
@@ -901,6 +904,10 @@ export class FakeCore implements CoreApi {
       this.#notices = [];
       return told;
     });
+  }
+
+  keptWritten(): Promise<OpeningNotice[]> {
+    return this.#writes.keptWritten();
   }
 
   quitHeld(): Promise<Unsaved> {

@@ -19,6 +19,28 @@ test("a file set aside is named in Kata's data folder", () => {
   expect(told(notice)).toEqual({ words: "Some changes from last time couldn't be read, so Kata set them aside as", file: notice.file, after: AFTER });
 });
 
+test("kept writes still being saved are said so, calmly", () => {
+  expect(told({ kind: "stillSaving" })).toEqual({ words: "Some changes from last time are still being saved.", file: null, after: "" });
+});
+
+test("still saving is said until the kept writes are written, then what that found", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [card = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const read = await first.cardForEdit(card);
+  first.failWrites(true);
+  await first.editCardLater(card, "editor-a", read?.seen ?? "", { front: "La France" });
+  await first.requestQuit();
+  await first.quitAnyway();
+  const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true, changedElsewhere: { [card]: "Francia" } });
+  const notices = new OpeningNotices(core);
+  await notices.read();
+  expect(notices.shown).toEqual([{ kind: "stillSaving" }]);
+  core.failWrites(false);
+  await core.retryWrites();
+  await expect.poll(() => notices.shown.map((n) => n.kind)).toEqual(["editNotApplied"]);
+});
+
 test("an edit not written names the card, says why, and where the edit is", () => {
   const notice = (why: NotAppliedWhy, front = "Francia", keptIn: string | null = FILE): OpeningNotice => ({ kind: "editNotApplied", front, why, keptIn });
   expect(told(notice("changedElsewhere"))).toEqual({

@@ -19,6 +19,9 @@ const IN_DATA_FOLDER = "in Kata's data folder.";
 
 /** What `notice` says. */
 export function told(notice: OpeningNotice): Told {
+  if (notice.kind === "stillSaving") {
+    return { words: "Some changes from last time are still being saved.", file: null, after: "" };
+  }
   if (notice.kind === "setAside") {
     return { words: "Some changes from last time couldn't be read, so Kata set them aside as", file: notice.file, after: IN_DATA_FOLDER };
   }
@@ -40,15 +43,32 @@ export class OpeningNotices {
     this.#core = core;
   }
 
-  /** Once the library is open: what opening found. A library that didn't open has its own screen. */
+  /**
+   * Once the library is open: what opening found. A library that didn't
+   * open has its own screen. Kept writes still being saved are said so
+   * until they are, and then what saving them found is said.
+   */
   async read(): Promise<void> {
     try {
       const found = await this.#core.openingNotices();
       if (found.length > 0) {
         this.shown = [...this.shown, ...found];
       }
+      if (found.some((n) => n.kind === "stillSaving")) {
+        void this.#onceKeptWritten();
+      }
     } catch {
       // Nothing to tell beside the library's own trouble.
+    }
+  }
+
+  /** Once the kept writes still being saved are written: say no more of that, and say what writing them found. */
+  async #onceKeptWritten(): Promise<void> {
+    try {
+      const later = await this.#core.keptWritten();
+      this.shown = [...this.shown.filter((n) => n.kind !== "stillSaving"), ...later];
+    } catch {
+      // The library's own trouble is told by its own screen.
     }
   }
 
