@@ -42,12 +42,19 @@ function placeOf(el: HTMLElement | null): number[] | null {
 }
 
 /**
- * Whether `drawn` is `control` drawn again: same kind, same id and data
- * names. Counts it shows (a deck's due cards) may have changed. A control
- * with no such name to know it by is never taken for another.
+ * What a control is known by when drawn again: its id and data names. Counts
+ * it shows (a deck's due cards) are left out, as they may have changed.
+ */
+export function namesOf(control: Element): Attr[] {
+  return [...control.attributes].filter(({ name, value }) => (name === "id" || name.startsWith("data-")) && !/^\d+$/.test(value));
+}
+
+/**
+ * Whether `drawn` is `control` drawn again: same kind, same names. A control
+ * with no name to know it by is never taken for another.
  */
 function sameControl(drawn: Element, control: HTMLElement): boolean {
-  const naming = [...control.attributes].filter(({ name, value }) => (name === "id" || name.startsWith("data-")) && !/^\d+$/.test(value));
+  const naming = namesOf(control);
   return drawn.tagName === control.tagName && naming.length > 0 && naming.every(({ name, value }) => drawn.getAttribute(name) === value);
 }
 

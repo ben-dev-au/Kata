@@ -266,7 +266,7 @@
       <section aria-labelledby="more-{id}">
         <h2 class="head" id="more-{id}">More</h2>
         <div class="modes">
-          <button class="mode" onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
+          <button class="mode" data-deck-settings onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
             <span><b>Deck settings</b></span>
             <Icon name="chevron" />
           </button>
@@ -277,7 +277,7 @@
     <section class="cards" aria-labelledby="cards-{id}">
       <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
       <div class="tools">
-        <button class="add" onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
+        <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
         {#if deck.total > 0}
           <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
         {/if}
