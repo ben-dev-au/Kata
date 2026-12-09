@@ -43,6 +43,8 @@ export class Router {
   #entries = $state.raw<readonly Entry[]>([]);
   #leaving = $state.raw<readonly Entry[]>([]);
   #lastMove = $state<Move>("go");
+  // The place and pages last left for another place, so Settings can go back to them.
+  #previous = $state.raw<{ readonly place: Place; readonly entries: readonly Entry[] } | null>(null);
 
   constructor() {
     this.#entries = [this.#entry("home", {}, null)];
@@ -81,6 +83,32 @@ export class Router {
     return this.#lastMove;
   }
 
+  /** The place last left for this one, or null: Settings offers to go back to it. */
+  get previous(): Place | null {
+    return this.#previous?.place ?? null;
+  }
+
+  /** Show the place last left for this one again, with the pages it had open. */
+  returnToPrevious(): boolean {
+    const previous = this.#previous;
+    if (previous === null || this.#held(() => void this.returnToPrevious())) {
+      return false;
+    }
+    this.#place = previous.place;
+    this.#entries = previous.entries;
+    this.#leaving = [];
+    this.#lastMove = "go";
+    this.#previous = null;
+    return true;
+  }
+
+  /** Remember what is on screen before moving to another place. */
+  #leave(place: Place): void {
+    if (place !== this.#place) {
+      this.#previous = { place: this.#place, entries: this.#entries };
+    }
+  }
+
   /** Ask `hold` before leaving a page; call what it returns to stop asking. */
   hold(hold: Hold): () => void {
     this.#holds.add(hold);
@@ -100,6 +128,7 @@ export class Router {
     if (this.#held(() => this.go(place))) {
       return;
     }
+    this.#leave(place);
     this.#place = place;
     this.#entries = [this.#entry(place, {}, null)];
     this.#leaving = [];
@@ -113,6 +142,7 @@ export class Router {
     }
     // Already at the place's root, as `go` keeps it: its page isn't drawn again.
     const root = place === this.#place && this.depth === 0 ? this.#entries[0] : undefined;
+    this.#leave(place);
     this.#place = place;
     this.#entries = [root ?? this.#entry(place, {}, null), this.#entry(page, params, opener)];
     this.#leaving = [];

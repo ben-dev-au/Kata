@@ -15,7 +15,7 @@
     ["dark", "Dark"],
   ];
 
-  const { motion, study, editor, library } = useApp();
+  const { motion, study, editor, library, router } = useApp();
   const time = new WorkloadSettings(library.core);
   let readFailed = $state(false);
   void time.load().catch(() => (readFailed = true));
@@ -74,7 +74,7 @@
   {/if}
 {/snippet}
 
-<PageHead title="You" />
+<PageHead title="You" back={router.previous !== null} onback={() => router.returnToPrevious()} />
 <section aria-labelledby="your-time">
   <h2 id="your-time" class="section">Your time</h2>
   {#if readFailed}

@@ -101,3 +101,38 @@ test("a_hold_refuses_leaving_until_it_lets_go", () => {
   router.go("browse");
   expect(router.place).toBe("browse");
 });
+
+test("settings goes back to the screen it was chosen from, with its open pages", () => {
+  const router = new Router();
+  router.open("home", "deck", { id: "a" });
+  const left = router.entries;
+  expect(router.previous).toBeNull();
+  router.go("you");
+  expect(router.previous).toBe("home");
+  expect(router.returnToPrevious()).toBe(true);
+  expect(router.place).toBe("home");
+  expect(router.entries).toEqual(left);
+  expect(router.previous).toBeNull();
+  // Chosen with nothing before it to go back to (already there), it offers none.
+  router.go("you");
+  router.go("browse");
+  router.go("you");
+  expect(router.previous).toBe("browse");
+  router.go("you");
+  expect(router.previous).toBe("browse");
+});
+
+test("going back from settings asks the holds first", () => {
+  const router = new Router();
+  router.go("you");
+  let letGo = (): void => undefined;
+  const stop = router.hold((retry) => {
+    letGo = retry;
+    return false;
+  });
+  expect(router.returnToPrevious()).toBe(false);
+  expect(router.place).toBe("you");
+  stop();
+  letGo();
+  expect(router.place).toBe("home");
+});
