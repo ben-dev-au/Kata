@@ -602,6 +602,20 @@ impl Library {
         Ok(ControlFlow::Continue(()))
     }
 
+    /// The last change `device` numbered in this library, or 0 if none: how
+    /// far its writes have reached. A writer that has just written counts
+    /// one more than before.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn written_by(&self, device: DeviceId) -> Result<u64> {
+        let last: i64 = self
+            .conn
+            .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events WHERE device = ?1")?
+            .query_row(params![device.as_uuid()], |r| r.get(0))?;
+        Ok(u64::try_from(last).unwrap_or(0))
+    }
+
     /// For each device, the highest seq such that every event from 1 up to it
     /// is stored. A gap stops the run, so the missing event is asked for again.
     ///

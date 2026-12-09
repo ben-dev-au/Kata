@@ -395,3 +395,16 @@ fn refusing_a_newer_file_loses_nothing_in_its_log() {
     let kept: String = after.query_row("SELECT v FROM future", [], |r| r.get(0)).unwrap();
     assert_eq!(kept, "kept");
 }
+
+#[test]
+fn written_by_counts_a_writers_own_changes_only() {
+    let (mut lib, _) = library();
+    let device = lib.device();
+    assert_eq!(lib.written_by(device).unwrap(), 0);
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    lib.set_deck(deck, vec![DeckField::Name("Cities".into())]).unwrap();
+    assert_eq!(lib.written_by(device).unwrap(), 2);
+    // Another session's writer has written nothing here.
+    let other = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap().device();
+    assert_eq!(lib.written_by(other).unwrap(), 0);
+}
