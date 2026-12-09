@@ -889,12 +889,11 @@ struct Courses {
 /// In an assessment's last days, a seen prompt whose predicted recall on the
 /// date is under this is likely forgotten, and offered again.
 const AT_RISK: f32 = 0.95;
-/// The last days' extra prompts take the last current group, so they have
-/// only the time the day's other current work leaves; there they start
-/// sorting after every due prompt, in every order (due times are
-/// milliseconds since 1970, recall orders under a billion either side of 0).
-const AHEAD: u8 = NOT_NEAR | NICE;
-const AFTER_DUE: i64 = 1 << 60;
+/// The last days' extra prompts take a group of their own after every
+/// current one, due or new, must-learn or nice, so they have only the time
+/// the day's other current work leaves. They are read into current's list
+/// and never count as waiting, so the group's bits say nothing of a side.
+const AHEAD: u8 = u8::MAX;
 
 /// Decision 96's day for one assessed deck.
 struct Plan {
@@ -1069,7 +1068,7 @@ impl Reads<'_> {
 
     /// `deck`'s seen prompts not yet due nor answered since `day_start`
     /// whose predicted recall at `date_ms` is under `under` (every one for
-    /// `None`), weakest first, in the last current group ([`AHEAD`]).
+    /// `None`), weakest first, in their own group after current's ([`AHEAD`]).
     fn at_risk(
         &self,
         deck: Uuid,
@@ -1105,7 +1104,7 @@ impl Reads<'_> {
                 continue;
             }
             #[allow(clippy::cast_possible_truncation, reason = "recall is between 0 and 1")]
-            let sort = AFTER_DUE + (f64::from(recall) * 1e9) as i64;
+            let sort = (f64::from(recall) * 1e9) as i64;
             found.push(Candidate {
                 at: Place { group: AHEAD, new: false, sort, card, ord },
                 prompt: PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? },

@@ -1304,6 +1304,24 @@ fn the_last_days_extras_come_after_other_current_work() {
     assert!(last_due < first_extra, "due at {last_due}, first extra at {first_extra}");
 }
 
+/// A deck whose cards are all nice to learn offers its unseen ones in its
+/// last days before the extras, as a must-learn deck does.
+#[test]
+fn the_last_days_extras_come_after_nice_unseen_cards() {
+    let mut d = Day::new();
+    let course = d.deck("Course");
+    let seen = d.due_cards(course, 5, 1);
+    let unseen = d.new_cards(course, 30, 1);
+    d.lib.set_deck(course, vec![DeckField::Nice(true), DeckField::Assessments(vec![date_in(2)])]).unwrap();
+    d.lib.set_setting(Setting::FinalCards, r#""every_card""#).unwrap();
+    d.minutes(60);
+    let all = d.today().offered;
+    assert!(seen.iter().all(|p| all.contains(p)), "the seen cards are extras: {all:?}");
+    // 300 s: 12 unseen at 25 s each, and no time left for the extras.
+    d.minutes(5);
+    assert_eq!(d.today().offered, unseen[..12]);
+}
+
 /// A spread shares the new cards by each day's time: a holiday learns none,
 /// an easy day half.
 #[test]

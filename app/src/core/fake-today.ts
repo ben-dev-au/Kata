@@ -12,9 +12,8 @@ const NOT_NEAR = 63;
 const NICE = 64;
 const OLDER = 128;
 const MOST_DAYS = 3_660;
-/** An assessment's last days' extra prompts take the last current group, so they have only the time the day's other current work leaves; there they sort after every due prompt. */
-const AHEAD = NOT_NEAR | NICE;
-const AFTER_DUE = 2 ** 52;
+/** An assessment's last days' extra prompts take a group of their own after every current one, due or new, must-learn or nice, so they have only the time the day's other current work leaves. They never count as waiting, so the group's bits say nothing of a side. */
+const AHEAD = 255;
 /** Each answer counts as 2 to 60 s. */
 const SHORTEST_MS = 2_000;
 const LONGEST_MS = 60_000;
@@ -248,7 +247,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   // Decision 96, as in the core: each assessed deck's new prompts spread
   // over the days before its last days; in those, its seen prompts not due
   // nor answered today that are likely forgotten by the date (or every one),
-  // weakest first, in the last current group. With no memory model here,
+  // weakest first, in a group after every current one. With no memory model here,
   // a prompt due by the date's morning stands for one likely forgotten, and
   // due order for weakest first.
   const firstAt = new Map<string, number>();
@@ -295,7 +294,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
       const last = lastAt.get(`${p.card}/${p.key}`);
       if (p.due === null || p.due <= dueBy || last === undefined || last >= day.dayStart) continue;
       if (workload.finalCards === "likely_forget" && p.due > dateMs) continue;
-      extras.push({ at: { group: AHEAD, isNew: false, sort: AFTER_DUE + p.due, card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck });
+      extras.push({ at: { group: AHEAD, isNew: false, sort: p.due, card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck });
     }
   }
   const extra = new Set(extras.map((o) => `${o.prompt.card}/${o.prompt.key}`));
