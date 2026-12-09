@@ -813,18 +813,24 @@ fn a_page_after_the_daily_time_changes_keeps_its_session() {
 
 /// Studies each day's whole offer from now, a day at a time, until nothing
 /// waits: the days Home promised today, and the day it was normal again.
+/// Each answer takes the time the promise counted for its kind, new or seen,
+/// so the answers never make later days faster than promised; each is Easy,
+/// so nothing answered comes back due before the work is done (the promise
+/// counts only what waits today).
 fn promise_and_normal(d: &mut Day) -> (u32, i64) {
     let promised = d.today().catching_up_days.expect("work waits");
+    let times = d.lib.answer_times().unwrap();
     for n in 0..120 {
         d.clock.set(NOW + n * DAY_MS);
         let today = d.today();
         if today.catching_up_days.is_none() {
             return (promised, n + 1);
         }
-        let seen = d.lib.answer_times().unwrap().seen_ms;
         for p in today.offered {
+            let card = d.lib.card(p.card).unwrap().unwrap();
+            let new = card.prompts.iter().any(|(key, s)| *key == p.key && s.due_ms.is_none());
             d.clock.advance(1_000);
-            d.lib.review(p, Grade::Good, StudyMode::Flip, seen).unwrap();
+            d.lib.review(p, Grade::Easy, StudyMode::Flip, if new { times.new_ms } else { times.seen_ms }).unwrap();
         }
     }
     panic!("never normal again");
