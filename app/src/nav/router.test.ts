@@ -106,6 +106,27 @@ test("an opener drawn again in another's place is not focused: the page's title 
   home.remove();
 });
 
+test("an opener with nothing to know it by is not taken for what is drawn in its place", async () => {
+  const router = new Router();
+  let home = document.createElement("section");
+  home.innerHTML = `<button class="more">More</button>`;
+  document.body.append(home);
+  router.push("deck", { id: "a" }, home.querySelector<HTMLElement>("button"));
+  router.go("you");
+  home.remove();
+  router.returnToPrevious();
+  // Another button, just as bare, is drawn where it was.
+  home = document.createElement("section");
+  home.dataset["top"] = "";
+  home.innerHTML = `<button class="more">Delete</button><h1 tabindex="-1">Home</h1>`;
+  document.body.append(home);
+  router.back();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(home.querySelector("h1"));
+  home.remove();
+});
+
 test("a page closed by back is kept, leaving, until forgotten", () => {
   const router = new Router();
   router.push("deck", { id: "a" });
