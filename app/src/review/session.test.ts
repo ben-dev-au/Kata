@@ -347,10 +347,13 @@ test("later pages follow the new day", async () => {
       return super.study(q, after, limit);
     }
   }
+  // A day that is 25 hours long where clocks go back that night.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 10, 1, 12) });
   let day = today();
   const session = new Session(new DayCore({ specs: SPECS }), () => dayInfo(new Date(day)));
   await session.start(query());
-  day += 24 * 3_600_000;
+  const next = new Date(day);
+  day = new Date(next.getFullYear(), next.getMonth(), next.getDate() + 1).getTime();
   await answerAll(session, "good", PAGE - AHEAD_AT);
   await vi.waitFor(() => {
     expect(days).toHaveLength(2);
