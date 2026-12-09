@@ -97,7 +97,7 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "flush_edit":
           return await fake.flushEdit(text("id"));
         case "discard_edit":
-          return await fake.discardEdit(text("id"));
+          return await fake.discardEdit(text("id"), a["edits"] as number[]);
         case "add_media":
           // The image comes as the raw body, not as named arguments.
           return await fake.addMedia(args as Uint8Array);
@@ -514,7 +514,7 @@ test("each argument reaches its command by name", async () => {
   await core.editCardLater("i", "s", { back: "b" });
   await core.settleEdit("i");
   await core.flushEdit("i");
-  await core.discardEdit("i");
+  await core.discardEdit("i", [3, 4]);
   const bytes = new Uint8Array([1, 2, 3]);
   await core.addMedia(bytes);
   await core.setDeckLanguage("d", "rust");
@@ -548,7 +548,7 @@ test("each argument reaches its command by name", async () => {
     ["edit_card_later", { id: "i", seen: "s", edit: { back: "b" } }],
     ["settle_edit", { id: "i" }],
     ["flush_edit", { id: "i" }],
-    ["discard_edit", { id: "i" }],
+    ["discard_edit", { id: "i", edits: [3, 4] }],
     // Raw, as the bridge sends bytes, never a list of numbers.
     ["add_media", bytes],
     ["set_deck_language", { deck: "d", language: "rust" }],

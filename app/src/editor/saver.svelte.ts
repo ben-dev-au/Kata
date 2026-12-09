@@ -56,6 +56,14 @@ export class CardSaver {
   #settling: Promise<void> | null = null;
   /** The last edit whose outcome has been taken in. */
   #handled = -1;
+  /**
+   * The number of every edit this saver queued that may still be in the
+   * core's queue: dropped on leaving without saving, and nobody else's.
+   * Kept past a refusal, as a failed edit stays queued. Bookkeeping only,
+   * never shown.
+   */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
+  readonly #queued = new Set<number>();
   /** Left without saving: nothing more is sent. */
   #discarded = false;
 
@@ -153,7 +161,7 @@ export class CardSaver {
   /** Leave without saving: the core drops what is still queued, and nothing more is sent. */
   discard(): Promise<void> {
     this.#discarded = true;
-    this.#chain = this.#chain.then(() => this.#core.discardEdit(this.#id)).catch(() => undefined);
+    this.#chain = this.#chain.then(() => this.#core.discardEdit(this.#id, [...this.#queued])).catch(() => undefined);
     return this.#chain;
   }
 
@@ -197,7 +205,9 @@ export class CardSaver {
         if (retry) {
           await this.#core.retryWrites();
         }
-        this.#sent.set(await this.#core.editCardLater(this.#id, this.#seen, edit), sent);
+        const number = await this.#core.editCardLater(this.#id, this.#seen, edit);
+        this.#sent.set(number, sent);
+        this.#queued.add(number);
       } catch {
         this.state = "failed";
       } finally {
@@ -218,12 +228,14 @@ export class CardSaver {
         if (this.#sent.size === 0 || this.#stopped) {
           return;
         }
+        const asked = Math.max(...this.#sent.keys());
         try {
           this.#took(await this.#core.settleEdit(this.#id));
         } catch (error) {
           this.#refused(error);
           return;
         }
+        this.#dropped(asked);
       }
     })().finally(() => {
       this.#settling = null;
@@ -244,6 +256,11 @@ export class CardSaver {
     for (const number of [...this.#sent.keys()]) {
       if (number <= settled.edit) {
         this.#sent.delete(number);
+      }
+    }
+    for (const number of [...this.#queued]) {
+      if (number <= settled.edit) {
+        this.#queued.delete(number);
       }
     }
     const { outcome } = settled;
@@ -268,6 +285,32 @@ export class CardSaver {
       return;
     }
     this.#touched.clear();
+    const edit = this.#edit();
+    if (edit === null) {
+      this.state = "saved";
+    } else {
+      this.#send(edit);
+    }
+  }
+
+  /**
+   * The core answers once none of the card's edits is queued, so an edit up
+   * to `asked` not taken in was dropped: another window's edit from the same
+   * read took its place, and that window left without saving. Send what it
+   * held again, rather than ask after it for ever.
+   */
+  #dropped(asked: number): void {
+    const lost = [...this.#sent.keys()].filter((number) => number <= asked);
+    if (lost.length === 0 || this.#stopped) {
+      return;
+    }
+    for (const number of lost) {
+      this.#sent.delete(number);
+      this.#queued.delete(number);
+    }
+    if (this.#sent.size > 0 || this.#queuing > 0) {
+      return;
+    }
     const edit = this.#edit();
     if (edit === null) {
       this.state = "saved";

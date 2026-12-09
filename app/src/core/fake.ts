@@ -938,9 +938,9 @@ export class FakeCore implements CoreApi {
     return queued(() => parsedId(cardId)).then((id) => this.#writes.flushEdit(id));
   }
 
-  discardEdit(cardId: string): Promise<void> {
+  discardEdit(cardId: string, edits: readonly number[]): Promise<void> {
     return queued(() => {
-      this.#writes.discardEdit(parsedId(cardId));
+      this.#writes.discardEdit(parsedId(cardId), edits);
     });
   }
 

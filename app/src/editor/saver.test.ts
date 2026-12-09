@@ -277,3 +277,42 @@ test("two_saves_in_a_row_run_one_after_the_other", async () => {
   expect(saver.state).toBe("saved");
   expect(backOf(core, card.id)).toBe("Two");
 });
+
+test("leaving_without_saving_keeps_another_windows_edits_of_the_card", async () => {
+  const { core, card, saver: mine } = await opened();
+  mine.change(typed(card, { back: "One" }), card.deck);
+  await mine.flush();
+  // Another window, opened before that save, edits the same card.
+  const theirs = new CardSaver(core, card);
+  const real = core.settleEdit.bind(core);
+  const asked = vi.spyOn(core, "settleEdit");
+  // A watch that asks again and again without waiting would never end: stop it.
+  asked.mockImplementation((id) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id)));
+  theirs.change({ ...draftOf(card), front: "Theirs" }, card.deck);
+  mine.change(typed(card, { back: "Two" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  await mine.discard();
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(asked.mock.calls.length).toBeLessThanOrEqual(5);
+  expect(theirs.state).toBe("saved");
+  expect(core.stored(card.id)).toMatchObject({ front: "Theirs", back: "One" });
+});
+
+test("a_window_whose_queued_edit_another_dropped_sends_it_again", async () => {
+  const { core, card, saver: mine } = await opened();
+  // Both windows read the card at once, so the core keeps one waiting edit
+  // of it: the later takes the earlier's place, and leaving drops it.
+  const theirs = new CardSaver(core, card);
+  const real = core.settleEdit.bind(core);
+  const asked = vi.spyOn(core, "settleEdit");
+  asked.mockImplementation((id) => (asked.mock.calls.length > 20 ? Promise.reject(new Error("asked too often")) : real(id)));
+  theirs.change(typed(card, { front: "Theirs" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  mine.change(typed(card, { back: "Mine" }), card.deck);
+  await vi.advanceTimersByTimeAsync(0);
+  await mine.discard();
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 2);
+  expect(asked.mock.calls.length).toBeLessThanOrEqual(5);
+  expect(theirs.state).toBe("saved");
+  expect(core.stored(card.id)).toMatchObject({ front: "Theirs", back: "Paris" });
+});

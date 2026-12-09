@@ -142,10 +142,17 @@ export class FakeWrites {
     return this.settleEdit(card);
   }
 
-  /** Drop the card's queued edits; one being written now is not stopped. A failed head dropped leaves nothing failed, and the writer goes on to what was behind it. */
-  discardEdit(card: string): void {
+  /**
+   * Drop the card's queued edits numbered `edits`: the leaving window's own,
+   * so another window's edits of the card stay. One being written now is
+   * not stopped. A failed head dropped leaves nothing failed, and the writer
+   * goes on to what was behind it.
+   */
+  discardEdit(card: string, edits: readonly number[]): void {
+    const numbers = new Set(edits);
     const head = this.#items[0];
-    this.#items = this.#items.filter((item, at) => !(item.kind === "edit" && item.card === card) || (at === 0 && this.#inFlight));
+    const dropped = (item: Item) => item.kind === "edit" && item.card === card && numbers.has(item.number);
+    this.#items = this.#items.filter((item, at) => !dropped(item) || (at === 0 && this.#inFlight));
     if (this.#items[0] !== head) {
       this.#failed = null;
     }

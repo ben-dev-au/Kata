@@ -524,11 +524,11 @@ fn a_discarded_edit_is_never_written() {
     let card = &cards[0];
     let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
     assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
     other.execute_batch("COMMIT").unwrap();
     // Left without saving: what an answer's retry writes no longer has it.
-    shared.discard_edit(card).unwrap();
+    shared.discard_edit(card, &[mine]).unwrap();
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
     shared.retry_writes();
     shared.drain();
@@ -544,15 +544,39 @@ fn discarding_a_failed_edit_lets_the_answer_behind_it_write() {
     let card = &cards[0];
     let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
+    let mine = shared.edit_card_later(card, &seen, edit_front("Mine")).unwrap();
     assert!(matches!(shared.flush_edit(card), Err(CommandError::Failed { .. })));
     shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
     other.execute_batch("COMMIT").unwrap();
     // The failed head goes, and the answer behind it is written with no retry.
-    shared.discard_edit(card).unwrap();
+    shared.discard_edit(card, &[mine]).unwrap();
     assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
     assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(1));
     assert_eq!(shared.settle_edit(&cards[1]), Ok(None), "no stale fault for another card");
+}
+
+#[test]
+fn discarding_keeps_another_windows_edits_of_the_card() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let first = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let edit_back = |text: &str| CardEdit { front: None, back: Some(text.into()), ..edit_front("") };
+    shared.edit_card_later(card, &first, edit_back("One")).unwrap();
+    let Some(SettledEdit { outcome: EditOutcomeView::Saved { seen: later }, .. }) =
+        shared.flush_edit(card).unwrap()
+    else {
+        panic!("the first edit saves")
+    };
+    // A window opened before that save edits the card; this one edits it
+    // again, then leaves without saving.
+    let theirs = shared.edit_card_later(card, &first, edit_front("Theirs")).unwrap();
+    let mine = shared.edit_card_later(card, &later, edit_back("Two")).unwrap();
+    shared.discard_edit(card, &[mine]).unwrap();
+    let SettledEdit { edit, outcome } = shared.flush_edit(card).unwrap().expect("their edit is still queued");
+    assert_eq!(edit, theirs);
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Theirs", "One"));
 }
 
 #[test]

@@ -110,15 +110,33 @@ test("discarding a failed edit lets the answer behind it write", async () => {
   const [a = "", b = ""] = cards;
   const seen = await seenOf(core, a);
   core.failWrites(true);
-  await core.editCardLater(a, seen, { front: "Mine" });
+  const mine = await core.editCardLater(a, seen, { front: "Mine" });
   await expect(core.flushEdit(a)).rejects.toMatchObject({ detail: { kind: "failed" } });
   await core.review({ card: b, key: "front" }, "good", "flip", 4_000);
   core.failWrites(false);
   // The failed head goes, and the answer behind it is written with no retry.
-  await core.discardEdit(a);
+  await core.discardEdit(a, [mine]);
   await vi.advanceTimersByTimeAsync(0);
   expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
   expect(core.answersWritten).toEqual([`${b}/front:good`]);
   expect(await core.settleEdit(b)).toBeNull();
   expect(core.stored(a)?.front).toBe("Country 0");
+});
+
+test("discarding keeps another window's edits of the card", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const first = await seenOf(core, card);
+  await core.editCardLater(card, first, { back: "One" });
+  const saved = await core.flushEdit(card);
+  if (saved?.outcome.kind !== "saved") throw new Error("the first edit saves");
+  // A window opened before that save edits the card; this one edits it
+  // again, then leaves without saving.
+  const theirs = await core.editCardLater(card, first, { front: "Theirs" });
+  const mine = await core.editCardLater(card, saved.outcome.seen, { back: "Two" });
+  await core.discardEdit(card, [mine]);
+  const settled = core.flushEdit(card);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await settled).toMatchObject({ edit: theirs, outcome: { kind: "saved" } });
+  expect(core.stored(card)).toMatchObject({ front: "Theirs", back: "One" });
 });

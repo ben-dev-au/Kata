@@ -12,7 +12,7 @@
 //! The writer takes the library's lock one item at a time. Nothing here
 //! waits while holding it: waits are on the queue's own lock.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -115,6 +115,14 @@ impl Item {
 
     fn edits(&self, card: CardId) -> bool {
         matches!(self, Self::Edit { card: c, .. } if *c == card)
+    }
+
+    /// An edit's number, as queueing it (or the edit that took its place) gave.
+    fn number(&self) -> Option<u64> {
+        match self {
+            Self::Edit { number, .. } => Some(*number),
+            _ => None,
+        }
     }
 }
 
@@ -465,20 +473,24 @@ impl Shared {
         self.settle_edit(id)
     }
 
-    /// Drop card `id`'s queued edits, for leaving without saving; one
-    /// being written now is not stopped. A failed head dropped leaves
-    /// nothing failed, and the writer goes on to what was behind it.
+    /// Drop card `id`'s queued edits numbered `edits`, for leaving without
+    /// saving: the leaving window's own, so another window's edits of the
+    /// card stay. One being written now is not stopped. A failed head
+    /// dropped leaves nothing failed, and the writer goes on to what was
+    /// behind it.
     ///
     /// # Errors
     /// `BadId`.
-    pub fn discard_edit(&self, id: &str) -> Result<(), CommandError> {
+    pub fn discard_edit(&self, id: &str, edits: &[u64]) -> Result<(), CommandError> {
         let card = commands::card_id(id)?;
+        let edits: HashSet<u64> = edits.iter().copied().collect();
         let mut queue = self.writes().lock();
         let in_flight = queue.in_flight;
         let head = queue.items.front().map(|q| q.seq);
         let mut at = 0;
         queue.items.retain(|q| {
-            let keep = !q.item.edits(card) || (at == 0 && in_flight);
+            let theirs = q.item.edits(card) && q.item.number().is_some_and(|n| edits.contains(&n));
+            let keep = !theirs || (at == 0 && in_flight);
             at += 1;
             keep
         });
