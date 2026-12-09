@@ -359,7 +359,8 @@ impl Shared {
 
     /// Queue an edit of card `id` from the read that gave `seen`, written
     /// [`EDIT_DELAY_MS`] after the last change. A newer edit of the card
-    /// replaces one still waiting, which keeps its place and its `seen`.
+    /// from the same `seen` replaces one still waiting, which keeps its
+    /// place, unless an answer was queued after it.
     /// The edit's number, as [`SettledEdit`] reports it.
     ///
     /// # Errors
@@ -378,10 +379,18 @@ impl Shared {
         let number = queue.next_edit;
         queue.next_edit += 1;
         let in_flight = queue.in_flight;
-        let waiting =
-            queue.items.iter().rposition(|q| q.item.edits(card)).filter(|&at| !(at == 0 && in_flight));
-        if let Some(Entry { item: Item::Edit { number: n, fields: f, ready_at: r, .. }, .. }) =
+        // Only an edit from the same read, with no answer queued after it:
+        // taking its place must not write this one before an answer it
+        // followed, nor check it against another read's stamp.
+        let waiting = queue
+            .items
+            .iter()
+            .rposition(|q| q.item.edits(card))
+            .filter(|&at| !(at == 0 && in_flight))
+            .filter(|&at| !queue.items.iter().skip(at + 1).any(|q| q.item.is_answer()));
+        if let Some(Entry { item: Item::Edit { number: n, seen: s, fields: f, ready_at: r, .. }, .. }) =
             waiting.and_then(|at| queue.items.get_mut(at))
+            && *s == stamp
         {
             (*n, *f, *r) = (number, fields, ready_at);
         } else {

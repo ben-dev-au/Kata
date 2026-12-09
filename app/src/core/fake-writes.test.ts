@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The made-up library's write queue keeps the order things were queued in,
+// holds what it was given as it was given, and writes everything queued,
+// as the core's queue does (crates/kata-app/tests/writes.rs).
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { EDIT_DELAY_MS } from "./api";
+import { FakeCore } from "./fake";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function withCards(count: number): Promise<{ core: FakeCore; cards: string[] }> {
+  const core = new FakeCore({ specs: [] });
+  const deck = await core.createDeck("Capitals", null);
+  const cards = Array.from({ length: count }, (_, i) => core.addCard(deck, "basic", `Country ${String(i)}`, `City ${String(i)}`));
+  return { core, cards };
+}
+
+async function seenOf(core: FakeCore, card: string): Promise<string> {
+  const read = await core.cardForEdit(card);
+  if (!read) throw new Error("no card");
+  return read.seen;
+}
+
+test("an edit queued after an answer is written after it", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, seen, { front: "France", back: "Paris" });
+  await core.review({ card, key: "front" }, "good", "flip", 4_000);
+  // Made a cloze while the first edit still waits: the front prompt goes,
+  // but only after the answer to it, as queued.
+  await core.editCardLater(card, seen, { kind: "cloze", front: "{{c1::France}}" });
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS * 3);
+  expect(await core.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+  expect(core.answersWritten).toEqual([`${card}/front:good`]);
+  expect((await core.flushEdit(card))?.outcome.kind).toBe("saved");
+  expect(core.stored(card)).toMatchObject({ front: "{{c1::France}}", back: "Paris" });
+});
+
+test("an edit from an older read is not written with a newer stamp", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const old = await seenOf(core, card);
+  const first = await core.editCard(card, old, { front: "Elsewhere" });
+  if (first.kind !== "saved") throw new Error("the first edit saves");
+  // A window that read the change edits from it; one that read before it
+  // edits too, while the first still waits.
+  await core.editCardLater(card, first.seen, { front: "Mine" });
+  await core.editCardLater(card, old, { front: "Stale" });
+  const settled = core.flushEdit(card);
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await settled)?.outcome.kind).toBe("changedElsewhere");
+  expect(core.stored(card)?.front).toBe("Mine");
+});

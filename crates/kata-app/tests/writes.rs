@@ -415,3 +415,44 @@ fn nothing_is_queued_once_the_app_is_quitting() {
         Err(CommandError::Failed { .. })
     ));
 }
+
+#[test]
+fn an_edit_queued_after_an_answer_is_written_after_it() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared
+        .edit_card_later(card, &seen, CardEdit { back: Some("Paris".into()), ..edit_front("France") })
+        .unwrap();
+    shared.review_later(&front(card), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    // Made a cloze while the first edit still waits: the front prompt goes,
+    // but only after the answer to it, as queued.
+    let cloze = CardEdit { kind: Some(CardKind::Cloze), ..edit_front("{{c1::France}}") };
+    shared.edit_card_later(card, &seen, cloze).unwrap();
+    assert_eq!(settled(&shared), WriteState { saving: false, failed: None, gone: vec![] });
+    assert_eq!(reviews(&shared).len(), 1);
+    let SettledEdit { outcome, .. } = shared.flush_edit(card).unwrap().expect("an edit was queued");
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("{{c1::France}}", "Paris"));
+}
+
+#[test]
+fn an_edit_from_an_older_read_is_not_written_with_a_newer_stamp() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let old = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let EditOutcomeView::Saved { seen: new } =
+        shared.after_writes(|lib| commands::edit_card(lib, card, &old, edit_front("Elsewhere"))).unwrap()
+    else {
+        panic!("the first edit saves")
+    };
+    // A window that read the change edits from it; one that read before it
+    // edits too, while the first still waits.
+    shared.edit_card_later(card, &new, edit_front("Mine")).unwrap();
+    shared.edit_card_later(card, &old, edit_front("Stale")).unwrap();
+    let SettledEdit { outcome, .. } = shared.flush_edit(card).unwrap().expect("an edit was queued");
+    assert!(matches!(outcome, EditOutcomeView::ChangedElsewhere { .. }), "{outcome:?}");
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap();
+    assert_eq!(now.front, "Mine");
+}

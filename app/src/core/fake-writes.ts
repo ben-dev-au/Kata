@@ -83,14 +83,22 @@ export class FakeWrites {
     this.#push({ kind: "retract", ticket });
   }
 
-  /** Queue an edit; a newer one of the same card replaces one still waiting. Its number. */
+  /**
+   * Queue an edit; a newer one of the same card from the same `seen`
+   * replaces one still waiting, unless an answer was queued after it. Its
+   * number.
+   */
   editLater(card: string, seen: string, edit: CardEdit): number {
     const number = this.#edits;
     this.#edits += 1;
     const readyAt = Date.now() + EDIT_DELAY_MS;
     const at = this.#lastEdit(card);
-    const waiting = at >= 0 && !(at === 0 && this.#inFlight) ? this.#items[at] : undefined;
-    if (waiting?.kind === "edit") {
+    // Only an edit from the same read, with no answer queued after it:
+    // taking its place must not write this one before an answer it
+    // followed, nor check it against another read's stamp.
+    const replaceable = at >= 0 && !(at === 0 && this.#inFlight) && !this.#items.slice(at + 1).some((i) => i.kind !== "edit");
+    const waiting = replaceable ? this.#items[at] : undefined;
+    if (waiting?.kind === "edit" && waiting.seen === seen) {
       this.#items[at] = { ...waiting, number, edit, readyAt };
       this.#changed();
     } else {
