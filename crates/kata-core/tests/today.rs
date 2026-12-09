@@ -735,6 +735,32 @@ fn studying_early_asks_the_early_list_page_by_page() {
     assert_eq!(d.lib.study(&other, None, 4).unwrap().prompts, []);
 }
 
+/// A prompt answered elsewhere after an early session began isn't asked by
+/// its later pages, even when its new due time still falls while away.
+#[test]
+fn studying_early_leaves_out_what_was_answered_since() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let soon = d.due_cards(deck, 10, 1);
+    d.minutes(20);
+    holidays(&mut d, &[(1, 14)]);
+    let query = StudyQuery { ask: Ask::Early, ..flip_query(day_of(NOW)) };
+    let first = d.lib.study(&query, None, 4).unwrap();
+    let mut asked: Vec<PromptRef> = first.prompts.iter().map(|p| p.view.prompt).collect();
+    assert_eq!(asked, soon[..4]);
+    d.clock.advance(1_000);
+    d.lib.review(soon[6], Grade::Hard, StudyMode::Typed, 10_000).unwrap();
+    assert!(d.today().early.contains(&soon[6]), "still due while away");
+    let mut next = first.next;
+    while let Some(after) = next {
+        let page = d.lib.study_holding(&query, Some(&after), 4, &asked).unwrap();
+        asked.extend(page.prompts.iter().map(|p| p.view.prompt));
+        next = page.next;
+    }
+    let expected: Vec<PromptRef> = soon.iter().filter(|p| **p != soon[6]).copied().collect();
+    assert_eq!(asked, expected, "each once, and not the one answered since");
+}
+
 fn flip_query(day: DayInfo) -> StudyQuery {
     StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None, ask: Ask::Today }
 }

@@ -204,7 +204,7 @@ pub(super) fn offer(
         None => no_limit(conn, day, &workload, due_by)?,
         Some(budget) => limited(conn, scheduler, day, order, due_by, &workload, budget)?,
     };
-    offer.early = early(conn, day, date, &workload, &offer.places)?;
+    offer.early = early(conn, day, date, &workload, &offer.places, due_by)?;
     offer.today.early = offer.early.iter().map(|c| c.prompt).collect();
     Ok(offer)
 }
@@ -709,13 +709,16 @@ fn on_holiday(conn: &Connection, day: &DayInfo, workload: &Workload, end: LocalD
 const MOST_EARLY: u32 = 2_000;
 
 /// From `early_days` before a holiday, the prompts that fall due during it,
-/// soonest first, leaving out any `offered` already.
+/// soonest first, leaving out any `offered` already and any answered after
+/// `since` (a session's start), as an answer moves its due time but may
+/// leave it in the holiday.
 fn early(
     conn: &Connection,
     day: &DayInfo,
     date: LocalDate,
     workload: &Workload,
     offered: &[Candidate],
+    since: i64,
 ) -> Result<Vec<Candidate>> {
     let Some((from, to)) = holiday_runs(workload).into_iter().find(|&(from, _)| from > date) else {
         return Ok(Vec::new());
@@ -731,11 +734,11 @@ fn early(
         .next_day_start_ms
         .saturating_add((to.days_since_1970() - date.days_since_1970()).saturating_mul(DAY_MS));
     let sql = "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p INDEXED BY prompts_to_study
-               WHERE p.active = 1 AND p.studyable = 1 AND p.due >= ?1 AND p.due < ?2
+               WHERE p.active = 1 AND p.studyable = 1 AND p.due >= ?1 AND p.due < ?2 AND p.last_review <= ?4
                ORDER BY p.due, p.card, p.ord LIMIT ?3";
     let given: HashSet<PromptRef> = offered.iter().map(|c| c.prompt).collect();
     let mut stmt = conn.prepare_cached(sql)?;
-    let rows = stmt.query_map(params![start, end, MOST_EARLY], |r| candidate(r, 0, false, None))?;
+    let rows = stmt.query_map(params![start, end, MOST_EARLY, since], |r| candidate(r, 0, false, None))?;
     let mut early = Vec::new();
     for row in rows {
         let candidate = row??;

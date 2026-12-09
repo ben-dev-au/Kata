@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The fake's own made-up data behaves as a real library would.
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { dayInfo, todayInfo } from "../nav/day";
 import type { PromptRef } from "./api";
 import { FakeCore, SCREENSHOT } from "./fake";
@@ -320,5 +320,37 @@ test("a day can be 20 to 28 hours long, as in the core", async () => {
   for (const hours of [-24, 0, 12, 19, 29, 48]) {
     await expect(core.today(lasting(hours)), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
     await expect(core.study(query(hours), null, 20), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
+  }
+});
+
+test("studying early leaves out what was answered since the session began, as in the core", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(2026, 2, 2, 9));
+    const core = new FakeCore({ specs: [] });
+    const deck = await core.createDeck("Words", null);
+    const cards = Array.from({ length: 10 }, (_, i) => core.addCard(deck, "basic", `Word ${String(i)}`, "?"));
+    for (const card of cards) {
+      await core.review({ card, key: "front" }, "good", "flip", 10_000);
+      vi.setSystemTime(Date.now() + 1_000);
+    }
+    await core.setSetting("daily_minutes", "20");
+    await core.setSetting("holidays", JSON.stringify([{ from: dateIn(1), to: dateIn(14) }]));
+    const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "early" as const };
+    const first = await core.study(query, null, 4);
+    const asked = first.prompts.map((p) => p.view.prompt.card);
+    expect(asked).toEqual(cards.slice(0, 4));
+    vi.setSystemTime(Date.now() + 1_000);
+    core.answerElsewhere({ card: cards[6] ?? "", key: "front" }, "hard", 10_000, Date.now());
+    expect((await core.today(todayInfo())).early.map((p) => p.card), "still due while away").toContain(cards[6]);
+    let next = first.next;
+    while (next !== null) {
+      const page = await core.study({ ...query, holding: asked.map((card) => ({ card, key: "front" })) }, next, 4);
+      asked.push(...page.prompts.map((p) => p.view.prompt.card));
+      next = page.next;
+    }
+    expect(asked, "each once, and not the one answered since").toEqual(cards.filter((c) => c !== cards[6]));
+  } finally {
+    vi.useRealTimers();
   }
 });

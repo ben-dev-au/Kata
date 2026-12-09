@@ -150,8 +150,8 @@ export function holidayEnd(workload: Workload, localDay: number): number | null 
   return holidayRuns(workload).find(([from, to]) => from <= localDay && localDay <= to)?.[1] ?? null;
 }
 
-/** From `earlyDays` before a holiday, the prompts that fall due during it, soonest first, leaving out those `taken` today. */
-function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): Offered[] {
+/** From `earlyDays` before a holiday, the prompts that fall due during it, soonest first, leaving out those `taken` today and any answered after `since` (a session's start), as an answer moves its due time but may leave it in the holiday. */
+function early(source: TodaySource, day: DayInfo, taken: readonly Offered[], since: number): Offered[] {
   const next = holidayRuns(source.workload).find(([from]) => from > day.localDay);
   if (!next) return [];
   const ahead = next[0] - day.localDay;
@@ -159,6 +159,9 @@ function early(source: TodaySource, day: DayInfo, taken: readonly Offered[]): Of
   const start = day.nextDayStart + (ahead - 1) * DAY_MS;
   const end = day.nextDayStart + (next[1] - day.localDay) * DAY_MS;
   const given = new Set(taken.map((o) => `${o.prompt.card}/${o.prompt.key}`));
+  for (const a of source.answers) {
+    if (a.live && a.at > since) given.add(`${a.card}/${a.key}`);
+  }
   return source.prompts
     .filter((p) => p.due !== null && p.due >= start && p.due < end && !given.has(`${p.card}/${p.key}`))
     .map((p) => offered(p, 0))
@@ -189,7 +192,7 @@ export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today
     return { today, places: [], early: [] };
   }
   const found = offerOn(source, day, dueBy);
-  const listed = early(source, day, found.places);
+  const listed = early(source, day, found.places, dueBy);
   found.today.early = listed.map((o) => o.prompt);
   return { ...found, early: listed };
 }
