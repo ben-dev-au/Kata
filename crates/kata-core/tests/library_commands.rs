@@ -397,6 +397,18 @@ fn refusing_a_newer_file_loses_nothing_in_its_log() {
 }
 
 #[test]
+fn a_cards_last_front_is_read_deleted_or_not() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    let card = lib.add_card(deck, basic("France", "Paris")).unwrap();
+    assert_eq!(lib.last_front(card).unwrap().as_deref(), Some("France"));
+    lib.delete(kata_core::event::EntityRef::Card(card)).unwrap();
+    assert!(lib.card_for_edit(card).unwrap().is_none());
+    assert_eq!(lib.last_front(card).unwrap().as_deref(), Some("France"), "named still, once deleted");
+    assert_eq!(lib.last_front(CardId::new()).unwrap(), None, "never known here");
+}
+
+#[test]
 fn written_by_counts_a_writers_own_changes_only() {
     let (mut lib, _) = library();
     let device = lib.device();

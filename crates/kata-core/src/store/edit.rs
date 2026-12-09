@@ -152,6 +152,19 @@ impl Library {
         card
     }
 
+    /// The card's front as last written, deleted since or not, to name it
+    /// by; `None` for a card never known here.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn last_front(&self, id: CardId) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT front FROM cards WHERE id = ?1")?
+            .query_row(params![id.as_uuid()], |r| r.get(0))
+            .optional()?)
+    }
+
     /// The card as `card_for_edit` gives it, read through whatever
     /// transaction the caller holds.
     fn editable(&self, id: CardId) -> Result<Option<EditableCard>> {
