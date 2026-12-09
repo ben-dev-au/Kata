@@ -15,7 +15,7 @@ use super::render::{self, CardText};
 use super::search::{from_hex, to_hex};
 use crate::clock::Hlc;
 use crate::event::CardField;
-use crate::ids::{CardId, DeckId};
+use crate::ids::{CardId, DeckId, DeviceId};
 use crate::model::CardKind;
 use crate::{CoreError, Result};
 
@@ -215,6 +215,37 @@ impl Library {
             let (field, key) = row?;
             if let Some(at) = EDITED_ORDER.iter().position(|f| *f == field) {
                 clocks[at] = Some(hlc_from_key(&key)?);
+            }
+        }
+        Ok(EditStamp(clocks))
+    }
+
+    /// The stamp an edit of card `id`, from the read that gave `seen`, left
+    /// when `writer` wrote it as its changes after its `after`th: the read's
+    /// clocks, each field those changes set taking their clock. Unlike the
+    /// card's stamp now, a change made since (by sync, or another writer)
+    /// isn't in it, so an edit going on from it still meets that change.
+    /// For an edit known written by `writer`, which wrote nothing after it.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn stamp_left_by(
+        &self,
+        id: CardId,
+        seen: &EditStamp,
+        writer: DeviceId,
+        after: u64,
+    ) -> Result<EditStamp> {
+        let mut clocks = seen.0.clone();
+        for event in self.events_between(writer, after.saturating_add(1), u64::MAX, usize::MAX)? {
+            let crate::event::Op::SetCard { id: card, fields } = &event.op else { continue };
+            if *card != id {
+                continue;
+            }
+            for field in fields {
+                if let Some(at) = EDITED_ORDER.iter().position(|f| *f == field.name()) {
+                    clocks[at] = Some(event.hlc);
+                }
             }
         }
         Ok(EditStamp(clocks))

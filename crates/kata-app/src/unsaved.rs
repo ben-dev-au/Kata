@@ -31,10 +31,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeviceId, EventId, PromptRef};
 use kata_core::model::{Grade, StudyMode};
-use kata_core::store::Library;
+use kata_core::store::{EditStamp, Library};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{self, CommandError, EditOutcomeView};
+use crate::commands::{CommandError, EditOutcomeView};
 use crate::data_folder::DataFolder;
 use crate::writes::{Done, Unsaved, lasting, message, write_kept};
 
@@ -516,11 +516,15 @@ fn settle_mark(lib: &mut Library, file: &mut UnsavedFile) -> Result<(), CommandE
         // The answer was the writer's next change.
         Kept::Review { .. } => Done::Review(EventId { device: mark.device, seq: mark.seq + 1 }),
         Kept::Retract { .. } => Done::Retract,
-        // Nothing else has written since: the card's stamp is the one it gave.
-        Kept::Edit { card, .. } => match commands::card_for_edit(lib, &card.to_string())? {
-            Some(now) => Done::Edit(EditOutcomeView::Saved { seen: now.seen }),
-            None => Done::Edit(EditOutcomeView::Gone),
-        },
+        // The stamp the edit left, never the card's now: a change made
+        // since (sync, or this session's own writes) must still meet the
+        // edits that go on from it. The mark's writer wrote nothing after
+        // the edit (`stopped`), so its changes after the mark are the edit's.
+        Kept::Edit { card, seen, .. } => {
+            let read = EditStamp::from_token(seen).map_err(CommandError::from)?;
+            let left = lib.stamp_left_by(*card, &read, mark.device, mark.seq).map_err(CommandError::from)?;
+            Done::Edit(EditOutcomeView::Saved { seen: left.token() })
+        }
     };
     follow(&mut file.items, &head, &done);
     Ok(())

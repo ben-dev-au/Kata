@@ -404,3 +404,25 @@ fn an_older_change_that_arrives_late_still_counts() {
     let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
     assert_eq!(newer.front, "The phone's");
 }
+
+#[test]
+fn the_stamp_an_edit_left_reads_back_after_changes_made_since() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let read = lib.card_for_edit(id).unwrap().unwrap().seen;
+    let writer = lib.device();
+    let before = lib.written_by(writer).unwrap();
+    let EditOutcome::Saved { seen: left } =
+        lib.edit_card_if(id, &read, vec![CardField::Front("What does `?` return?".into())]).unwrap()
+    else {
+        panic!("not saved")
+    };
+    // A change made since, by another writer: the card's stamp moves on.
+    lib.new_writer();
+    lib.edit_card(id, vec![CardField::Back("The error".into())]).unwrap();
+    assert_ne!(lib.card_for_edit(id).unwrap().unwrap().seen, left);
+    // What the edit left, from the read and what its writer wrote after `before`.
+    assert_eq!(lib.stamp_left_by(id, &read, writer, before).unwrap(), left);
+    // A writer that wrote nothing after it left the read as it was.
+    assert_eq!(lib.stamp_left_by(id, &read, writer, before + 1).unwrap(), read);
+}

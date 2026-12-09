@@ -806,3 +806,49 @@ fn a_mark_whose_store_failed_never_passes_for_written() {
     };
     assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
 }
+
+#[test]
+fn a_kept_edit_after_one_marked_written_still_meets_a_change_made_since() {
+    let dir = tempfile::tempdir().unwrap();
+    // Kept: two edits of card 0 from one read, an answer between them.
+    let (shared, cards, other, _) = on_disk(dir.path());
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.edit_card_later(&cards[0], EDITOR, &seen, edit_front("La France")).unwrap();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    let back = CardEdit { front: None, back: Some("Lutèce".into()), ..edit_front("") };
+    shared.edit_card_later(&cards[0], EDITOR, &seen, back).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    // The next open writes the first edit, then stops before the file says so.
+    let mut lib = reopened(dir.path());
+    let mut beside = file(dir.path()).into_os_string();
+    beside.push(".new");
+    let stopped = unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+        if step == Step::Written(0) {
+            fs::create_dir(&beside).unwrap();
+        }
+        Ok(())
+    });
+    assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
+    fs::remove_dir(&beside).unwrap();
+    // A change made elsewhere lands before it is tried again, as sync brings one.
+    {
+        let mut elsewhere = reopened(dir.path());
+        let now = commands::card_for_edit(&elsewhere, &cards[0]).unwrap().unwrap().seen;
+        let change = CardEdit { front: None, back: Some("Elsewhere".into()), ..edit_front("") };
+        commands::edit_card(&mut elsewhere, &cards[0], &now, change).unwrap();
+    }
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    // The second edit is checked against what the first left, so the change stands.
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str()), ("La France", "Elsewhere"));
+    assert!(
+        matches!(notices.as_slice(), [Notice::EditNotApplied { why: NotAppliedWhy::ChangedElsewhere, .. }]),
+        "{notices:?}"
+    );
+}
