@@ -6,7 +6,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, PromptInput};
 use kata_app::data_folder::DataFolder;
@@ -242,7 +243,6 @@ fn a_crash_mid_replay_writes_no_item_twice() {
         let mut lib = reopened(dir.path());
         unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
             assert_ne!(step, Step::Written(1), "the crash");
-            Ok(())
         });
     });
     assert!(crashed.is_err());
@@ -260,7 +260,6 @@ fn a_crash_after_the_last_item_writes_nothing_more() {
         let mut lib = reopened(dir.path());
         unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
             assert_ne!(step, Step::Written(2), "the crash");
-            Ok(())
         });
     });
     assert!(crashed.is_err());
@@ -562,7 +561,6 @@ fn a_mark_that_cant_be_cleared_never_passes_for_written() {
         if step == Step::Marked(0) {
             fs::create_dir(&beside).unwrap();
         }
-        Ok(())
     });
     assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
     other.execute_batch("COMMIT").unwrap();
@@ -756,29 +754,37 @@ fn tickets_of_two_sessions_in_one_file_undo_the_right_answer() {
     assert_eq!(undone, [(true, "Hard".to_string())], "only session 2's answer is undone");
 }
 
-/// Each step a replay of the kept file in `dir` takes, in order.
-fn steps_replaying(dir: &Path) -> Vec<Step> {
-    let mut steps = Vec::new();
-    let mut lib = reopened(dir);
-    unsaved::replay_with(&held(dir), &mut lib, &mut Vec::new(), |step| {
-        steps.push(step);
+/// The data folder `dir`, held, its syncs going to `sync` in place of the disk's.
+fn held_syncing(dir: &Path, sync: impl Fn() -> std::io::Result<()> + Send + Sync + 'static) -> DataFolder {
+    held(dir).syncing_with(move |_| sync())
+}
+
+/// Each step a replay of the kept file in `dir` takes, in order, with each
+/// sync of the folder's names as `None`.
+fn steps_replaying(dir: &Path) -> Vec<Option<Step>> {
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let synced = Arc::clone(&steps);
+    let folder = held_syncing(dir, move || {
+        synced.lock().unwrap().push(None);
         Ok(())
     });
-    steps
+    let mut lib = reopened(dir);
+    unsaved::replay_with(&folder, &mut lib, &mut Vec::new(), |step| steps.lock().unwrap().push(Some(step)));
+    steps.lock().unwrap().clone()
 }
 
 #[test]
 fn the_folder_is_synced_after_each_change_to_its_names() {
-    use Step::{Marked, Syncing, Written};
+    use Step::{Marked, Written};
     let dir = tempfile::tempdir().unwrap();
     three_kept(dir.path());
     // Each mark renames the file over; the last write removes it.
-    let marked = |n| [Syncing, Marked(n), Written(n)];
-    let each: Vec<Step> = (0..3).flat_map(marked).chain([Syncing]).collect();
+    let marked = |n| [None, Some(Marked(n)), Some(Written(n))];
+    let each: Vec<_> = (0..3).flat_map(marked).chain([None]).collect();
     assert_eq!(steps_replaying(dir.path()), each);
     // A file set aside is renamed.
     fs::write(file(dir.path()), b"not json").unwrap();
-    assert_eq!(steps_replaying(dir.path()), [Syncing]);
+    assert_eq!(steps_replaying(dir.path()), [None]);
 }
 
 #[test]
@@ -788,13 +794,15 @@ fn a_mark_whose_store_failed_never_passes_for_written() {
     let mut lib = reopened(dir.path());
     // The first mark reaches the file, but the folder's sync fails: it may
     // stand, so the replay stops before writing the answer it marks.
-    let mut first = true;
-    let stopped = unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
-        if step == Step::Syncing && std::mem::take(&mut first) {
+    let first = AtomicBool::new(true);
+    let folder = held_syncing(dir.path(), move || {
+        if first.swap(false, Ordering::SeqCst) {
             return Err(std::io::Error::other("the disk is full"));
         }
         Ok(())
     });
+    let stopped = unsaved::replay_with(&folder, &mut lib, &mut Vec::new(), |_| ());
+    drop(folder);
     assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
     // This session goes on writing, as a deck renamed or a setting set does.
     commands::review(&mut lib, &front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
@@ -831,7 +839,6 @@ fn a_kept_edit_after_one_marked_written_still_meets_a_change_made_since() {
         if step == Step::Written(0) {
             fs::create_dir(&beside).unwrap();
         }
-        Ok(())
     });
     assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
     fs::remove_dir(&beside).unwrap();
@@ -861,7 +868,6 @@ fn three_kept_written_to(dir: &Path, n: usize) -> Vec<String> {
         let mut lib = reopened(dir);
         unsaved::replay_with(&held(dir), &mut lib, &mut Vec::new(), |step| {
             assert_ne!(step, Step::Written(n), "the crash");
-            Ok(())
         });
     });
     assert!(crashed.is_err());

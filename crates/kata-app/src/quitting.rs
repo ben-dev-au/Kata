@@ -106,8 +106,14 @@ impl Shared {
                 return Err(failed(OpenFailure::Disk));
             }
         };
-        *self.quitting.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(held));
+        self.use_folder(held);
         Ok(())
+    }
+
+    /// Keep what is left on quitting anyway in `held`, the data folder
+    /// held already, and write from there what was kept last time.
+    pub fn use_folder(&self, held: DataFolder) {
+        *self.quitting.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(held));
     }
 
     /// Write what was kept from quitting anyway into `lib`, before it is

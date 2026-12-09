@@ -10,18 +10,30 @@
 //! takes no locks at all (some network homes) the library still opens, but
 //! nothing is kept there or replayed from there.
 
+use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The lock file's name in the data folder.
 pub const LOCK_FILE: &str = "kata.lock";
 
+/// Syncs a folder's list of names in place of the disk's own sync: a
+/// test's, which counts or fails it.
+type SyncNames = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
+
 /// The data folder, held by this Kata alone while this lives.
-#[derive(Debug)]
 pub struct DataFolder {
     path: PathBuf,
     _lock: File,
+    sync: Option<SyncNames>,
+}
+
+impl fmt::Debug for DataFolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DataFolder").field("path", &self.path).finish_non_exhaustive()
+    }
 }
 
 /// Why the folder couldn't be held.
@@ -63,15 +75,59 @@ impl DataFolder {
             .open(path.join(LOCK_FILE))
             .map_err(NotHeld::Disk)?;
         match lock(&file) {
-            Ok(()) => Ok(Self { path: path.to_path_buf(), _lock: file }),
+            Ok(()) => Ok(Self { path: path.to_path_buf(), _lock: file, sync: None }),
             Err(TryLockError::WouldBlock) => Err(NotHeld::Elsewhere),
             Err(TryLockError::Error(e)) => Err(NotHeld::CantLock(e)),
         }
+    }
+
+    /// As held, syncing its list of names with `sync` in place of the
+    /// disk's: for tests, a sync that is counted, or that fails.
+    #[must_use]
+    pub fn syncing_with(self, sync: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static) -> Self {
+        Self { sync: Some(Arc::new(sync)), ..self }
     }
 
     /// Where the folder is.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Make the folder's list of names lasting, after a change to it: a
+    /// rename or a removal.
+    ///
+    /// # Errors
+    /// The disk's, when the folder can't be synced.
+    pub fn sync_names(&self) -> io::Result<()> {
+        match &self.sync {
+            Some(sync) => sync(&self.path),
+            None => sync_folder(&self.path),
+        }
+    }
+}
+
+/// Make `folder`'s list of names lasting: a rename is a change to it.
+#[cfg(unix)]
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    File::open(folder)?.sync_all()
+}
+
+/// Windows can't open a folder as a file; its renames are journalled.
+#[cfg(not(unix))]
+fn sync_folder(_folder: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cant_be_opened_fails_its_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_folder(dir.path()).unwrap();
+        assert!(sync_folder(&dir.path().join("missing")).is_err());
     }
 }

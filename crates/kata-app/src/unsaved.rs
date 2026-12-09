@@ -171,20 +171,16 @@ fn read(folder: &Path) -> Read {
     }
 }
 
-/// Syncs a folder after a change to its names: [`sync_folder`], or a
-/// test's, which records it or fails it.
-type Sync<'a> = &'a mut dyn FnMut(&Path) -> io::Result<()>;
-
-/// Replace the file with `file`, written beside it first.
-fn store(folder: &Path, file: &UnsavedFile, sync: Sync<'_>) -> io::Result<()> {
-    write_whole(&path_in(folder), &serde_json::to_vec(file).map_err(io::Error::other)?, sync)
+/// Replace the file in `held` with `file`, written beside it first.
+fn store(held: &DataFolder, file: &UnsavedFile) -> io::Result<()> {
+    write_whole(held, &path_in(held.path()), &serde_json::to_vec(file).map_err(io::Error::other)?)
 }
 
 /// Replace `path` with `bytes`, written beside it first. The bytes reach
 /// the disk before the rename, and the rename before this returns, so a
 /// power cut leaves the old file or the new one. On macOS `sync_all` asks
 /// the drive itself to write through (`F_FULLFSYNC`).
-fn write_whole(path: &Path, bytes: &[u8], sync: Sync<'_>) -> io::Result<()> {
+fn write_whole(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".new");
     let beside = PathBuf::from(beside);
@@ -193,19 +189,7 @@ fn write_whole(path: &Path, bytes: &[u8], sync: Sync<'_>) -> io::Result<()> {
     out.sync_all()?;
     drop(out);
     fs::rename(&beside, path)?;
-    sync(path.parent().unwrap_or_else(|| Path::new(".")))
-}
-
-/// Make the folder's list of names lasting: a rename is a change to it.
-#[cfg(unix)]
-fn sync_folder(folder: &Path) -> io::Result<()> {
-    fs::File::open(folder)?.sync_all()
-}
-
-/// Windows can't open a folder as a file; its renames are journalled.
-#[cfg(not(unix))]
-fn sync_folder(_folder: &Path) -> io::Result<()> {
-    Ok(())
+    held.sync_names()
 }
 
 /// A kept edit not written, as kept for the person to find.
@@ -247,9 +231,9 @@ fn named(front: &str) -> String {
 ///
 /// # Errors
 /// The disk's, when it can't be read or set aside: it is left as it is.
-fn not_applied_file(folder: &Path, notices: &mut Vec<Notice>, sync: Sync<'_>) -> io::Result<NotAppliedFile> {
+fn not_applied_file(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<NotAppliedFile> {
     let begun = || NotAppliedFile { version: UNSAVED_VERSION, edits: vec![], rest: serde_json::Map::new() };
-    let bytes = match fs::read(folder.join(NOT_APPLIED_FILE)) {
+    let bytes = match fs::read(held.path().join(NOT_APPLIED_FILE)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(begun()),
         Err(e) => return Err(e),
@@ -265,22 +249,22 @@ fn not_applied_file(folder: &Path, notices: &mut Vec<Notice>, sync: Sync<'_>) ->
         Some(v) => format!("written by a newer Kata (version {v})"),
         None => "not a list of edits".into(),
     };
-    let aside = set_aside(folder, NOT_APPLIED_FILE, &why, sync)?;
+    let aside = set_aside(held, NOT_APPLIED_FILE, &why)?;
     notices.push(Notice::SetAside { file: name_of(&aside) });
     Ok(begun())
 }
 
 /// Keep an edit that wasn't written, for `why`, beside the others, and say
 /// so in `notices`. Kept once, however often a replay meets it.
-fn keep_not_applied(folder: &Path, edit: NotApplied, notices: &mut Vec<Notice>, sync: Sync<'_>) {
-    let path = folder.join(NOT_APPLIED_FILE);
+fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notice>) {
+    let path = held.path().join(NOT_APPLIED_FILE);
     let (front, why) = (named(&edit.card_reads_now), edit.why);
-    let kept = not_applied_file(folder, notices, &mut *sync).and_then(|mut file| {
+    let kept = not_applied_file(held, notices).and_then(|mut file| {
         let edit = serde_json::to_value(edit).map_err(io::Error::other)?;
         if !file.edits.contains(&edit) {
             file.edits.push(edit);
         }
-        write_whole(&path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?, sync)
+        write_whole(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)
     });
     if let Err(e) = &kept {
         eprintln!("kata: an edit kept from quitting couldn't be kept aside: {e}");
@@ -298,9 +282,10 @@ fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-/// Move the unreadable file `name` in `folder` out of the way, kept beside
+/// Move the unreadable file `name` in `held` out of the way, kept beside
 /// under a name of its own, never over another.
-fn set_aside(folder: &Path, name: &str, why: &str, sync: Sync<'_>) -> io::Result<PathBuf> {
+fn set_aside(held: &DataFolder, name: &str, why: &str) -> io::Result<PathBuf> {
+    let folder = held.path();
     let stem = name.strip_suffix(".json").unwrap_or(name);
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let mut aside = folder.join(format!("{stem}.unreadable-{ms}.json"));
@@ -310,7 +295,7 @@ fn set_aside(folder: &Path, name: &str, why: &str, sync: Sync<'_>) -> io::Result
         aside = folder.join(format!("{stem}.unreadable-{ms}-{n}.json"));
     }
     fs::rename(folder.join(name), &aside)?;
-    sync(folder)?;
+    held.sync_names()?;
     eprintln!("kata: {name} couldn't be read ({why}); kept as {}", aside.display());
     Ok(aside)
 }
@@ -320,22 +305,20 @@ fn set_aside(folder: &Path, name: &str, why: &str, sync: Sync<'_>) -> io::Result
 ///
 /// # Errors
 /// The disk's, when the file can't be written; nothing is kept then.
-pub fn keep(folder: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
+pub fn keep(held: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
     if items.is_empty() {
         return Ok(());
     }
-    let folder = folder.path();
-    let mut file = match read(folder) {
+    let mut file = match read(held.path()) {
         Read::Kept(file) => file,
         Read::Missing => UnsavedFile::begun(),
         Read::Unreadable(why) => {
-            let aside = set_aside(folder, UNSAVED_FILE, &why, &mut sync_folder)?;
+            let aside = set_aside(held, UNSAVED_FILE, &why)?;
             UnsavedFile { set_aside: vec![name_of(&aside)], ..UnsavedFile::begun() }
         }
     };
-    fs::create_dir_all(folder)?;
     file.items.extend(past_tickets_of(&file.items, items));
-    store(folder, &file, &mut sync_folder)
+    store(held, &file)
 }
 
 /// A kept item's ticket, if it has one: an answer's, or the undo's of it.
@@ -383,11 +366,11 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes
 /// them, then remove the file. For opening, before anything else.
 /// What the person should hear of is added to `notices`.
-pub fn replay(folder: &DataFolder, lib: &mut Library, notices: &mut Vec<Notice>) -> Replayed {
-    replay_with(folder, lib, notices, |_| Ok(()))
+pub fn replay(held: &DataFolder, lib: &mut Library, notices: &mut Vec<Notice>) -> Replayed {
+    replay_with(held, lib, notices, |_| ())
 }
 
-/// Where a replay has reached, for tests to stop it or fail the disk there.
+/// Where a replay has reached, for tests to stop it there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     /// The file marks the `n`th item of this run as being written; it is
@@ -395,31 +378,21 @@ pub enum Step {
     Marked(usize),
     /// The `n`th item is written, and the file doesn't say so yet.
     Written(usize),
-    /// The folder is synced next, after a change to its names: a test may
-    /// fail the sync here. Only this step can be failed.
-    Syncing,
-}
-
-/// Sync `folder` for a replay, telling `step` first, which may fail it.
-fn synced(step: &mut impl FnMut(Step) -> io::Result<()>, folder: &Path) -> io::Result<()> {
-    step(Step::Syncing)?;
-    sync_folder(folder)
 }
 
 /// As [`replay`], calling `step` at each [`Step`]: where a crash would
-/// leave it, or a sync fail.
+/// leave it.
 pub fn replay_with(
-    folder: &DataFolder,
+    held: &DataFolder,
     lib: &mut Library,
     notices: &mut Vec<Notice>,
-    mut step: impl FnMut(Step) -> io::Result<()>,
+    mut step: impl FnMut(Step),
 ) -> Replayed {
-    let folder = folder.path();
-    let mut file = match read(folder) {
+    let mut file = match read(held.path()) {
         Read::Missing => return Replayed::Nothing,
         Read::Kept(file) => file,
         Read::Unreadable(why) => {
-            return match set_aside(folder, UNSAVED_FILE, &why, &mut |dir| synced(&mut step, dir)) {
+            return match set_aside(held, UNSAVED_FILE, &why) {
                 Ok(aside) => {
                     notices.push(Notice::SetAside { file: name_of(&aside) });
                     Replayed::SetAside(aside)
@@ -445,10 +418,10 @@ pub fn replay_with(
         };
         file.writing = Some(Mark { device: lib.device(), seq: reached });
         marked = true;
-        if let Err(e) = store(folder, &file, &mut |dir| synced(&mut step, dir)) {
+        if let Err(e) = store(held, &file) {
             return stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be updated: {e}"));
         }
-        let _ = step(Step::Marked(n));
+        step(Step::Marked(n));
         match write_kept(lib, &head) {
             Err(e) if !lasting(&e) => {
                 // Certainly not written: the mark goes, or this session's
@@ -457,14 +430,14 @@ pub fn replay_with(
                 // new writer id, which leaves the mark's writer where it
                 // stopped: the mark then always reads as not written.
                 file.writing = None;
-                let cleared = store(folder, &file, &mut |dir| synced(&mut step, dir));
+                let cleared = store(held, &file);
                 return stopped(lib, cleared.is_err(), message(&e));
             }
             done => match (not_applied(lib, &head, &done), &head) {
                 (Some((why, front)), Kept::Edit { card, fields, .. }) => {
                     let edit =
                         NotApplied { card: *card, why, card_reads_now: front, your_edit: fields.clone() };
-                    keep_not_applied(folder, edit, notices, &mut |dir| synced(&mut step, dir));
+                    keep_not_applied(held, edit, notices);
                 }
                 // An answer for a card deleted since, or an undo of an answer
                 // never stored, is dropped as the queue drops it while open.
@@ -474,11 +447,11 @@ pub fn replay_with(
                 },
             },
         }
-        let _ = step(Step::Written(n));
+        step(Step::Written(n));
         n += 1;
         file.items.pop_front();
     }
-    match fs::remove_file(path_in(folder)).and_then(|()| synced(&mut step, folder)) {
+    match fs::remove_file(path_in(held.path())).and_then(|()| held.sync_names()) {
         Ok(()) => Replayed::Written,
         // Every item is written and marked done but the head's: the next
         // replay finds it written by its mark, and removes the file then.
@@ -586,22 +559,24 @@ fn follow(items: &mut VecDeque<Kept>, written: &Kept, done: &Done) {
 mod tests {
     use super::*;
 
+    use std::sync::{Arc, Mutex};
+
     #[test]
     fn a_file_written_whole_syncs_its_folder() {
         let dir = tempfile::tempdir().unwrap();
-        sync_folder(dir.path()).unwrap();
         let path = dir.path().join("whole.json");
-        write_whole(&path, b"first", &mut sync_folder).unwrap();
+        write_whole(&DataFolder::hold(dir.path()).unwrap(), &path, b"first").unwrap();
         // The folder is synced once the new file stands in the old one's place.
-        let mut synced = Vec::new();
-        write_whole(&path, b"second", &mut |folder| {
-            synced.push((folder.to_path_buf(), fs::read(folder.join("whole.json"))?));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(synced, [(dir.path().to_path_buf(), b"second".to_vec())]);
+        let synced = Arc::new(Mutex::new(Vec::new()));
+        let held = DataFolder::hold(dir.path()).unwrap().syncing_with({
+            let synced = Arc::clone(&synced);
+            move |folder| {
+                synced.lock().unwrap().push((folder.to_path_buf(), fs::read(folder.join("whole.json"))?));
+                Ok(())
+            }
+        });
+        write_whole(&held, &path, b"second").unwrap();
+        assert_eq!(*synced.lock().unwrap(), [(dir.path().to_path_buf(), b"second".to_vec())]);
         assert_eq!(fs::read(&path).unwrap(), b"second");
-        // A folder that can't be opened is a failure, never passed over.
-        assert!(sync_folder(&dir.path().join("missing")).is_err());
     }
 }
