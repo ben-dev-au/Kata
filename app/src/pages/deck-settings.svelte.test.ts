@@ -2,23 +2,13 @@
 // A deck's course, saved from its settings page: every choice lands in the
 // order made, even from a page closed and opened again, and the page shows
 // the last choice until its own save has landed.
-import { flushSync, mount, unmount } from "svelte";
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import App from "../App.svelte";
+import { flushSync } from "svelte";
+import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
 import { startOfDay } from "../nav/day";
+import { mountApp, reduceMotion, type Mounted } from "../test-app";
 
-// jsdom draws no animations: ask for reduced motion, so pages come and go at once.
-const matchMedia = window.matchMedia.bind(window);
-beforeAll(() => {
-  const reduced = (media: string) => Object.assign(matchMedia(media), { matches: media.includes("reduce") });
-  Object.defineProperty(window, "matchMedia", { configurable: true, value: reduced });
-  Object.defineProperty(Document.prototype, "getAnimations", { configurable: true, value: () => [] });
-});
-afterAll(() => {
-  Object.defineProperty(window, "matchMedia", { configurable: true, value: matchMedia });
-  Reflect.deleteProperty(Document.prototype, "getAnimations");
-});
+reduceMotion();
 
 const today = () => startOfDay(new Date()).getTime();
 
@@ -44,79 +34,57 @@ class HeldCore extends FakeCore {
 
 const SPECS = [{ name: "Words", collection: null, cards: 3, due: 0, mastered: 0, reviewedToday: 0 }];
 
-async function started(core: FakeCore): Promise<{ target: HTMLElement; app: ReturnType<typeof mount> }> {
-  const target = document.createElement("div");
-  document.body.append(target);
-  const app = mount(App, { target, props: { core } });
-  await vi.waitFor(() => expect(target.querySelector("[data-deck]")).not.toBeNull());
-  return { target, app };
+async function openSettings(app: Mounted): Promise<HTMLElement> {
+  app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+  await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+  app.button(app.top(), "Deck settings").click();
+  await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck-settings"));
+  return app.top();
 }
 
-function top(target: HTMLElement): HTMLElement {
-  const page = target.querySelector<HTMLElement>("[data-top]");
-  if (!page) throw new Error("no page on top");
-  return page;
-}
-
-function button(within: HTMLElement, text: string): HTMLButtonElement {
-  const found = [...within.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
-  if (!found) throw new Error(`no ${text} button`);
-  return found;
-}
-
-async function openSettings(target: HTMLElement): Promise<HTMLElement> {
-  target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
-  await vi.waitFor(() => expect(top(target).dataset["page"]).toBe("deck"));
-  button(top(target), "Deck settings").click();
-  await vi.waitFor(() => expect(top(target).dataset["page"]).toBe("deck-settings"));
-  return top(target);
-}
-
-function addDate(page: HTMLElement, date: string): void {
+function addDate(app: Mounted, page: HTMLElement, date: string): void {
   const input = page.querySelector<HTMLInputElement>("input[type=date]");
   if (!input) throw new Error("no date field");
   input.value = date;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   flushSync();
-  button(page, "Add date").click();
+  app.button(page, "Add date").click();
   flushSync();
 }
 
-async function back(target: HTMLElement, to: string): Promise<void> {
-  button(top(target), "Back").click();
-  await vi.waitFor(() => expect(top(target).dataset["page"]).toBe(to));
+async function back(app: Mounted, to: string): Promise<void> {
+  app.button(app.top(), "Back").click();
+  await vi.waitFor(() => expect(app.top().dataset["page"]).toBe(to));
 }
 
 test("a date added on a page opened again keeps one still saving from before", async () => {
   const core = new HeldCore({ specs: SPECS });
-  const { target, app } = await started(core);
-  let page = await openSettings(target);
-  addDate(page, "2027-03-01");
+  const app = await mountApp(core);
+  let page = await openSettings(app);
+  addDate(app, page, "2027-03-01");
   await vi.waitFor(() => expect(core.held).toBe(1));
-  await back(target, "deck");
-  await back(target, "home");
-  page = await openSettings(target);
+  await back(app, "deck");
+  await back(app, "home");
+  page = await openSettings(app);
   // Still saving, but shown: the next date is added to it.
   expect(page.querySelectorAll("[data-assessment]")).toHaveLength(1);
-  addDate(page, "2027-04-01");
+  addDate(app, page, "2027-04-01");
   // It waits behind the old page's save, so it can't land first.
   await new Promise((done) => setTimeout(done, 20));
   expect(core.saves).toHaveLength(1);
   core.release();
   await vi.waitFor(() => expect(core.saves).toHaveLength(2));
   core.release();
-  await vi.waitFor(() => expect(core.saves).toHaveLength(2));
   await vi.waitFor(async () => expect((await core.decks(today()))[0]?.assessments).toEqual(["2027-03-01", "2027-04-01"]));
   expect(core.saves.map((s) => s.assessments)).toEqual([["2027-03-01"], ["2027-03-01", "2027-04-01"]]);
-  void unmount(app);
-  target.remove();
+  app.close();
 });
 
 test("nice to learn shows the last choice until that choice's own save lands", async () => {
   const core = new HeldCore({ specs: SPECS });
-  const { target, app } = await started(core);
-  const page = await openSettings(target);
-  const toggle = button(page, "Nice to learn");
+  const app = await mountApp(core);
+  const page = await openSettings(app);
+  const toggle = app.button(page, "Nice to learn");
   for (const pressed of ["true", "false", "true"]) {
     toggle.click();
     flushSync();
@@ -133,6 +101,5 @@ test("nice to learn shows the last choice until that choice's own save lands", a
   }
   core.release();
   await vi.waitFor(async () => expect((await core.decks(today()))[0]?.nice).toBe(true));
-  void unmount(app);
-  target.remove();
+  app.close();
 });

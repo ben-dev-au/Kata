@@ -34,8 +34,12 @@ export class WorkloadSettings {
   /** A save among those waiting failed. */
   #failed = false;
 
-  constructor(core: CoreApi) {
+  /** Called once no save is left waiting: what the library shows (each deck's new cards) may have changed. */
+  readonly #saved: () => Promise<void>;
+
+  constructor(core: CoreApi, saved: () => Promise<void> = () => Promise.resolve()) {
     this.#core = core;
+    this.#saved = saved;
   }
 
   async load(): Promise<void> {
@@ -99,10 +103,14 @@ export class WorkloadSettings {
         this.#failed = true;
       }
       this.#waiting -= 1;
-      if (this.#waiting === 0 && this.#failed) {
+      if (this.#waiting > 0) {
+        return;
+      }
+      if (this.#failed) {
         this.#failed = false;
         await this.load().catch(() => undefined);
       }
+      await this.#saved();
     });
     return this.#saves;
   }

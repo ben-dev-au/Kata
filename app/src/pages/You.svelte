@@ -16,7 +16,7 @@
   ];
 
   const { motion, study, editor, library, router } = useApp();
-  const time = new WorkloadSettings(library.core);
+  const time = new WorkloadSettings(library.core, () => library.settle());
   let readFailed = $state(false);
   void time.load().catch(() => (readFailed = true));
   let from = $state("");
