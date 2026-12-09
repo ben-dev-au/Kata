@@ -890,8 +890,9 @@ fn a_learned_nearest_deck_leaves_the_estimate_alone() {
         }
         d.lib.set_deck(b, vec![DeckField::Assessments(vec![date_in(40)])]).unwrap();
         d.lib.set_deck(c, vec![DeckField::Assessments(vec![date_in(50)])]).unwrap();
-        d.minutes(10);
-        d.today().catching_up_days
+        // Five minutes leave C's due cards waiting behind B's new ones.
+        d.minutes(5);
+        d.today().catching_up_days.expect("work waits")
     };
     assert_eq!(estimate(true), estimate(false));
 }
