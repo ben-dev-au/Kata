@@ -17,6 +17,9 @@ use crate::state::Shared;
 /// The id of the app menu's own Quit.
 pub const QUIT_ITEM: &str = "kata-quit";
 
+/// The app menu's own Quit's keys: the standard Quit's.
+pub const QUIT_KEYS: &str = "CmdOrCtrl+Q";
+
 /// The standard app menu, its Quit replaced by Kata's own item with the
 /// same words, in the same place, on the same keys (Cmd+Q).
 ///
@@ -36,7 +39,7 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 _ => unreachable!("found above"),
             };
             app_menu.remove_at(at)?;
-            app_menu.insert(&MenuItem::with_id(app, QUIT_ITEM, label, true, Some("CmdOrCtrl+Q"))?, at)?;
+            app_menu.insert(&MenuItem::with_id(app, QUIT_ITEM, label, true, Some(QUIT_KEYS))?, at)?;
         }
     }
     Ok(menu)
@@ -70,7 +73,7 @@ pub(crate) fn on_window_event<R: Runtime>(shared: &Arc<Shared>, window: &Window<
 }
 
 /// The app menu's Quit: as closing the window.
-pub(crate) fn on_menu_event<R: Runtime>(shared: &Arc<Shared>, app: &AppHandle<R>, event: &MenuEvent) {
+pub fn on_menu_event<R: Runtime>(shared: &Arc<Shared>, app: &AppHandle<R>, event: &MenuEvent) {
     if event.id() == QUIT_ITEM {
         request(shared, app);
     }
