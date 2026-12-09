@@ -610,6 +610,52 @@ test("a card put back while the rest of what's due is read stays in the session"
   expect(session.upcoming(PAGE + 1).filter((p) => idOf(p.view.prompt) === last)).toHaveLength(1);
 });
 
+test("a card put back while more than a page of what's due is read is counted once, and waits", async () => {
+  let go: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  let total: number | null = null;
+  class HeldMore extends FakeCore {
+    holding = false;
+
+    // The page is read only once let go, so the answer taken back is due again.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (this.holding && q.ask === "allDue") await held;
+      const page = await super.study(q, after, limit);
+      if (this.holding && q.ask === "allDue") total = page.total;
+      return page;
+    }
+  }
+  const core = new HeldMore({ specs: [{ name: "Spanish", collection: null, cards: 60, due: 45, mastered: 5, reviewedToday: 0 }] });
+  await core.setSetting("daily_minutes", "5");
+  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
+  if (!first) throw new Error("no deck");
+  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  core.holding = true;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = new Session(core);
+  await session.start(query());
+  let last = "";
+  while (session.current) {
+    last = current(session);
+    now += 40_000;
+    session.answer("good");
+  }
+  await new Promise((done) => setTimeout(done, 20));
+  session.undo();
+  // Alone in the session until the rest arrives, so it can't be skipped meanwhile.
+  expect(session.canSkip).toBe(false);
+  session.skip();
+  expect(current(session)).toBe(last);
+  go();
+  await vi.waitFor(() => expect(session.note).not.toBeNull());
+  // The page held it too: it is asked once, and counted once in what's left.
+  expect(total).toBeGreaterThan(PAGE);
+  expect(session.left).toBe(total);
+  expect(current(session)).toBe(last);
+  expect(session.upcoming(PAGE * 2).filter((p) => idOf(p.view.prompt) === last)).toHaveLength(1);
+});
+
 test("an offer done inside the daily time ends the session", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "60");
