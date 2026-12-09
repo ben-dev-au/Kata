@@ -7,11 +7,12 @@
 //! Where the quit can't be held (the system ending the app), what is left
 //! is kept in that file all the same.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::commands::CommandError;
-use crate::state::Shared;
+use crate::data_folder::{DataFolder, NotHeld};
+use crate::state::{OpenFailed, OpenFailure, Shared};
 use crate::unsaved::{self, Notice, Replayed};
 use crate::writes::Unsaved;
 
@@ -41,8 +42,9 @@ enum State {
 pub struct Quitting {
     state: Mutex<State>,
     changed: Condvar,
-    /// The app's data folder, where what is left is kept.
-    folder: Mutex<Option<PathBuf>>,
+    /// The app's data folder, held by this Kata alone, where what is left
+    /// is kept.
+    folder: Mutex<Option<Arc<DataFolder>>>,
     /// What writing the writes kept last time found, to tell once.
     notices: Mutex<Vec<Notice>>,
 }
@@ -57,22 +59,39 @@ impl Quitting {
         self.changed.notify_all();
     }
 
-    fn folder(&self) -> Option<PathBuf> {
+    fn folder(&self) -> Option<Arc<DataFolder>> {
         self.folder.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
 impl Shared {
-    /// Keep what is left on quitting anyway in `folder`, the app's data folder.
-    pub fn keep_unsaved_in(&self, folder: PathBuf) {
-        *self.quitting.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
+    /// Hold `folder`, the app's data folder, for this Kata alone: what is
+    /// left on quitting anyway is kept there, and what was kept there last
+    /// time is written. Held until this is dropped.
+    ///
+    /// # Errors
+    /// `Locked` while another Kata holds it, `Disk` when it can't be made
+    /// or held: the library is not opened then, and nothing is kept.
+    pub fn hold_folder(&self, folder: &Path) -> Result<(), OpenFailed> {
+        let failed = |reason| OpenFailed { reason, folder: folder.display().to_string() };
+        let held = DataFolder::hold(folder).map_err(|not| match not {
+            NotHeld::Elsewhere => failed(OpenFailure::Locked),
+            NotHeld::Disk(e) => {
+                eprintln!("kata: the data folder couldn't be held: {e}");
+                failed(OpenFailure::Disk)
+            }
+        })?;
+        *self.quitting.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(held));
+        Ok(())
     }
 
     /// Write what was kept from quitting anyway into `lib`, before it is
-    /// shared, and hold what the person should hear of for the page.
-    pub fn replay_kept(&self, folder: &Path, lib: &mut kata_core::store::Library) {
+    /// shared, and hold what the person should hear of for the page. Only
+    /// once the data folder is held.
+    pub fn replay_kept(&self, lib: &mut kata_core::store::Library) {
+        let Some(folder) = self.quitting.folder() else { return };
         let mut found = Vec::new();
-        if let Replayed::Stopped(why) = unsaved::replay(folder, lib, &mut found) {
+        if let Replayed::Stopped(why) = unsaved::replay(&folder, lib, &mut found) {
             eprintln!("kata: writes kept from quitting wait for the next open: {why}");
         }
         self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).extend(found);

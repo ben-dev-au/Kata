@@ -11,6 +11,9 @@
 //! Kata stops before the file is updated, the next replay finds the mark:
 //! the head was written if that writer reached past it, and is skipped.
 //!
+//! Only the Kata holding the data folder ([`DataFolder`]) reads or writes
+//! the file, so two copies of Kata never write the same item.
+//!
 //! A file that can't be read, or that a newer Kata wrote, is never deleted:
 //! it is set aside under another name beside it, and the log says where.
 
@@ -27,6 +30,7 @@ use kata_core::store::Library;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{self, CommandError, EditOutcomeView};
+use crate::data_folder::DataFolder;
 use crate::writes::{Done, lasting, message, write_kept};
 
 /// The file's name in the app's data folder.
@@ -246,10 +250,11 @@ fn set_aside(folder: &Path, why: &str) -> io::Result<PathBuf> {
 ///
 /// # Errors
 /// The disk's, when the file can't be written; nothing is kept then.
-pub fn keep(folder: &Path, items: Vec<Kept>) -> io::Result<()> {
+pub fn keep(folder: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
     if items.is_empty() {
         return Ok(());
     }
+    let folder = folder.path();
     let mut file = match read(folder) {
         Read::Kept(file) => file,
         Read::Missing => UnsavedFile { version: UNSAVED_VERSION, items: VecDeque::new(), writing: None },
@@ -266,18 +271,19 @@ pub fn keep(folder: &Path, items: Vec<Kept>) -> io::Result<()> {
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes
 /// them, then remove the file. For opening, before anything else.
 /// What the person should hear of is added to `notices`.
-pub fn replay(folder: &Path, lib: &mut Library, notices: &mut Vec<Notice>) -> Replayed {
+pub fn replay(folder: &DataFolder, lib: &mut Library, notices: &mut Vec<Notice>) -> Replayed {
     replay_with(folder, lib, notices, |_| {})
 }
 
 /// As [`replay`], calling `written(n)` after the `n`th item of this run is
 /// written and before the file says so: where a crash would leave it.
 pub fn replay_with(
-    folder: &Path,
+    folder: &DataFolder,
     lib: &mut Library,
     notices: &mut Vec<Notice>,
     mut written: impl FnMut(usize),
 ) -> Replayed {
+    let folder = folder.path();
     let mut file = match read(folder) {
         Read::Missing => return Replayed::Nothing,
         Read::Kept(file) => file,

@@ -4,6 +4,7 @@
 
 pub mod app_quit;
 pub mod commands;
+pub mod data_folder;
 mod editor_commands;
 pub mod formatter_store;
 pub mod launch;
@@ -379,17 +380,15 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     // Taken before the thread starts, so even a thread that never runs
     // settles the library when it is dropped.
     let opener = shared.opener();
-    if let Some(folder) = &folder {
-        shared.keep_unsaved_in(folder.clone());
-    }
+    // Held before anything is queued, so a quit while opening keeps what
+    // is left; another Kata holding it has the library open already.
+    let held = folder.as_deref().map(|folder| shared.hold_folder(folder)).transpose();
     let replaying = Arc::clone(shared);
     std::thread::spawn(move || {
-        let library = state::open_in(folder.as_deref(), logs.as_deref()).map(|mut lib| {
+        let library = held.and_then(|_| state::open_in(folder.as_deref(), logs.as_deref())).map(|mut lib| {
             // Writes kept from quitting anyway go first, before anything
             // else reads or writes the library.
-            if let Some(folder) = &folder {
-                replaying.replay_kept(folder, &mut lib);
-            }
+            replaying.replay_kept(&mut lib);
             lib
         });
         opener.finish(library);

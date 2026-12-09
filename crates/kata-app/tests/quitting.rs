@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, PromptInput};
+use kata_app::data_folder::DataFolder;
 use kata_app::quitting::QuitStep;
 use kata_app::state::{Shared, open_library};
 use kata_app::unsaved::{self, Kept, NotAppliedWhy, Notice, Replayed, UNSAVED_FILE};
@@ -50,7 +51,7 @@ fn on_disk(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection, Manua
 fn session(dir: &Path, clock: &ManualClock) -> (Arc<Shared>, rusqlite::Connection) {
     let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
     shared.opener().finish(Ok(reopened(dir)));
-    shared.keep_unsaved_in(dir.to_path_buf());
+    shared.hold_folder(dir).unwrap();
     (shared, rusqlite::Connection::open(dir.join("library.kata")).unwrap())
 }
 
@@ -100,9 +101,14 @@ fn reviews_in(lib: &Library) -> Vec<(String, String, bool)> {
     reviews.into_iter().map(|(_, review)| review).collect()
 }
 
+/// The data folder `dir`, held as a Kata opening holds it.
+fn held(dir: &Path) -> DataFolder {
+    DataFolder::hold(dir).unwrap()
+}
+
 /// Replay what was kept, as opening does; what the person would be told is not looked at.
 fn replay(dir: &Path, lib: &mut Library) -> Replayed {
-    unsaved::replay(dir, lib, &mut Vec::new())
+    unsaved::replay(&held(dir), lib, &mut Vec::new())
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -234,7 +240,7 @@ fn a_crash_mid_replay_writes_no_item_twice() {
     // says so.
     let crashed = std::panic::catch_unwind(|| {
         let mut lib = reopened(dir.path());
-        unsaved::replay_with(dir.path(), &mut lib, &mut Vec::new(), |n| assert!(n < 1, "the crash"));
+        unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |n| assert!(n < 1, "the crash"));
     });
     assert!(crashed.is_err());
     assert_eq!(grades(&reopened(dir.path())), ["Again", "Good"]);
@@ -249,7 +255,7 @@ fn a_crash_after_the_last_item_writes_nothing_more() {
     three_kept(dir.path());
     let crashed = std::panic::catch_unwind(|| {
         let mut lib = reopened(dir.path());
-        unsaved::replay_with(dir.path(), &mut lib, &mut Vec::new(), |n| assert!(n < 2, "the crash"));
+        unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |n| assert!(n < 2, "the crash"));
     });
     assert!(crashed.is_err());
     let mut lib = reopened(dir.path());
@@ -292,6 +298,7 @@ fn quitting_anyway_adds_to_a_file_not_yet_replayed() {
     assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
     assert_eq!(shared.quit_anyway(), Ok(()));
     other.execute_batch("COMMIT").unwrap();
+    drop(shared);
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     assert_eq!(grades(&lib), ["Again", "Good", "Easy", "Hard"]);
@@ -309,7 +316,7 @@ fn a_file_that_cant_be_read_is_set_aside_never_deleted() {
         fs::write(file(dir.path()), &bytes).unwrap();
         let mut lib = reopened(dir.path());
         let mut notices = Vec::new();
-        let Replayed::SetAside(aside) = unsaved::replay(dir.path(), &mut lib, &mut notices) else {
+        let Replayed::SetAside(aside) = unsaved::replay(&held(dir.path()), &mut lib, &mut notices) else {
             panic!("{name}: not set aside")
         };
         // Said on screen too, naming the file.
@@ -327,6 +334,7 @@ fn leaving_where_the_quit_cant_be_held_keeps_what_is_left() {
     shared.leave();
     assert!(shared.may_quit());
     other.execute_batch("COMMIT").unwrap();
+    drop(shared);
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     assert_eq!(
@@ -342,8 +350,9 @@ fn quitting_anyway_with_nowhere_to_keep_them_stays_held() {
     assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
     // The data folder is gone: a file stands where it was.
     let gone = dir.path().join("gone");
+    shared.hold_folder(&gone).unwrap();
+    fs::remove_dir_all(&gone).unwrap();
     fs::write(&gone, b"").unwrap();
-    shared.keep_unsaved_in(gone);
     assert!(matches!(shared.quit_anyway(), Err(CommandError::Failed { .. })));
     assert!(!shared.may_quit());
     assert_eq!(shared.quit_held(), LEFT);
@@ -395,7 +404,7 @@ fn a_kept_edit_meeting_a_change_made_elsewhere_is_told_and_kept_aside() {
     let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
     commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
     let mut notices = Vec::new();
-    assert_eq!(unsaved::replay(dir.path(), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
     // Their change stands; this one is told of, and kept where it can be found.
     assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "Francia");
     let (front, why, kept) = one_not_applied(&notices);
@@ -411,7 +420,7 @@ fn a_kept_edit_of_a_card_deleted_elsewhere_is_told_by_its_last_front_and_kept_as
     let before = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front;
     lib.delete(EntityRef::Card(cards[0].parse().unwrap())).unwrap();
     let mut notices = Vec::new();
-    assert_eq!(unsaved::replay(dir.path(), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
     assert!(commands::card_for_edit(&lib, &cards[0]).unwrap().is_none(), "still deleted");
     let (front, why, kept) = one_not_applied(&notices);
     assert_eq!((front, why), (before.as_str(), NotAppliedWhy::CardDeleted));
@@ -430,7 +439,7 @@ fn a_kept_edit_moving_a_card_to_a_deck_deleted_elsewhere_is_told_and_kept_aside(
     lib.delete(EntityRef::Deck(deck.parse().unwrap())).unwrap();
     let before = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
     let mut notices = Vec::new();
-    assert_eq!(unsaved::replay(dir.path(), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
     // The card is left as it was.
     assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap(), before);
     let (front, why, kept) = one_not_applied(&notices);
@@ -447,7 +456,8 @@ fn what_the_next_open_found_is_told_once_the_library_is_open() {
     commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
     // As opening does: the writes kept are written before the library is shared.
     let shared = Arc::new(Shared::default());
-    shared.replay_kept(dir.path(), &mut lib);
+    shared.hold_folder(dir.path()).unwrap();
+    shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
     let told = shared.opening_notices().unwrap();
     assert!(matches!(told.as_slice(), [Notice::EditNotApplied { .. }]), "{told:?}");
@@ -494,4 +504,27 @@ fn leaving_while_quitting_anyway_writes_each_answer_once() {
         }),
         0
     );
+}
+
+#[test]
+fn a_second_kata_neither_writes_nor_keeps_what_the_first_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let (first, _) = session(dir.path(), &ManualClock::new(T0));
+    // A second Kata opened beside it: the library isn't opened, nothing is replayed.
+    let second = Arc::new(Shared::default());
+    let refused = second.hold_folder(dir.path()).unwrap_err();
+    assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
+    let mut lib = reopened(dir.path());
+    second.replay_kept(&mut lib);
+    assert_eq!(grades(&lib), Vec::<String>::new(), "nothing written by the second");
+    // Nor can it keep anything in the first one's file.
+    second.opener().finish(Err(refused));
+    second.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    assert!(matches!(second.ask_to_quit(), QuitStep::Held(_)));
+    assert!(second.quit_anyway().is_err());
+    // The first writes what was kept, once.
+    first.replay_kept(&mut lib);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+    assert!(!file(dir.path()).exists());
 }
