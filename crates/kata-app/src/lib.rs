@@ -33,7 +33,7 @@ use crate::launch::{Launch, Mark};
 use crate::logging::SteadyClock;
 use crate::quitting::QuitStep;
 use crate::state::Shared;
-use crate::unsaved::Replayed;
+use crate::unsaved::Notice;
 use crate::writes::{Queued, Unsaved, WriteState};
 
 include!("commands_list.rs");
@@ -296,6 +296,13 @@ fn retry_writes(shared: tauri::State<'_, Arc<Shared>>) {
     shared.retry_writes();
 }
 
+/// Once the library is open: what writing the writes kept from quitting
+/// last time found, for the page to tell, each once.
+#[tauri::command]
+async fn opening_notices(shared: tauri::State<'_, Arc<Shared>>) -> Result<Vec<Notice>, CommandError> {
+    waiting(&shared, Shared::opening_notices).await?
+}
+
 /// Once a quit is held with writes still to save: what is left.
 #[tauri::command]
 async fn quit_held(shared: tauri::State<'_, Arc<Shared>>) -> Result<Unsaved, CommandError> {
@@ -375,14 +382,13 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     if let Some(folder) = &folder {
         shared.keep_unsaved_in(folder.clone());
     }
+    let replaying = Arc::clone(shared);
     std::thread::spawn(move || {
         let library = state::open_in(folder.as_deref(), logs.as_deref()).map(|mut lib| {
             // Writes kept from quitting anyway go first, before anything
             // else reads or writes the library.
-            if let Some(folder) = &folder
-                && let Replayed::Stopped(why) = unsaved::replay(folder, &mut lib)
-            {
-                eprintln!("kata: writes kept from quitting wait for the next open: {why}");
+            if let Some(folder) = &folder {
+                replaying.replay_kept(folder, &mut lib);
             }
             lib
         });
@@ -451,6 +457,7 @@ pub fn run() {
             retry_writes,
             quit_held,
             retry_quit,
+            opening_notices,
             quit_anyway,
             check_typed,
             next_due,

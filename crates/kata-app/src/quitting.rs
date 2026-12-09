@@ -7,12 +7,12 @@
 //! Where the quit can't be held (the system ending the app), what is left
 //! is kept in that file all the same.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::commands::CommandError;
 use crate::state::Shared;
-use crate::unsaved;
+use crate::unsaved::{self, Notice, Replayed};
 use crate::writes::Unsaved;
 
 /// What asking to quit came to.
@@ -43,6 +43,8 @@ pub struct Quitting {
     changed: Condvar,
     /// The app's data folder, where what is left is kept.
     folder: Mutex<Option<PathBuf>>,
+    /// What writing the writes kept last time found, to tell once.
+    notices: Mutex<Vec<Notice>>,
 }
 
 impl Quitting {
@@ -64,6 +66,26 @@ impl Shared {
     /// Keep what is left on quitting anyway in `folder`, the app's data folder.
     pub fn keep_unsaved_in(&self, folder: PathBuf) {
         *self.quitting.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
+    }
+
+    /// Write what was kept from quitting anyway into `lib`, before it is
+    /// shared, and hold what the person should hear of for the page.
+    pub fn replay_kept(&self, folder: &Path, lib: &mut kata_core::store::Library) {
+        let mut found = Vec::new();
+        if let Replayed::Stopped(why) = unsaved::replay(folder, lib, &mut found) {
+            eprintln!("kata: writes kept from quitting wait for the next open: {why}");
+        }
+        self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+    }
+
+    /// Once the library is open: what writing the writes kept last time
+    /// found, each told once.
+    ///
+    /// # Errors
+    /// `OpenFailed` when the library couldn't be opened.
+    pub fn opening_notices(&self) -> Result<Vec<Notice>, CommandError> {
+        self.with(|_| Ok(()))?;
+        Ok(std::mem::take(&mut *self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner)))
     }
 
     /// Whether the app may go now: everything was written or kept.

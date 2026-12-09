@@ -32,6 +32,10 @@ use crate::writes::{Done, lasting, message, write_kept};
 /// The file's name in the app's data folder.
 pub const UNSAVED_FILE: &str = "unsaved-writes.json";
 
+/// Where kept edits that weren't written are kept for the person to find:
+/// the card had changed elsewhere, and that change stands.
+pub const NOT_APPLIED_FILE: &str = "unsaved-writes.not-applied.json";
+
 /// The file's version: one this Kata doesn't know is set aside, never read.
 pub const UNSAVED_VERSION: u32 = 1;
 
@@ -65,6 +69,18 @@ struct UnsavedFile {
     /// Set while the head is being written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     writing: Option<Mark>,
+}
+
+/// What the next open tells the person about writes kept from quitting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Notice {
+    /// A file of kept writes couldn't be read: set aside, whole, as `file`.
+    SetAside { file: String },
+    /// A kept edit wasn't written: the card had changed elsewhere, and that
+    /// change stands. `front` names the card as it reads now; `kept_in` is
+    /// the file the edit is kept in, if it could be written.
+    EditNotApplied { front: String, kept_in: Option<String> },
 }
 
 /// What replaying found.
@@ -112,14 +128,68 @@ fn read(folder: &Path) -> Read {
 
 /// Replace the file with `file`, written beside it first.
 fn store(folder: &Path, file: &UnsavedFile) -> io::Result<()> {
-    let path = path_in(folder);
-    let beside = folder.join(format!("{UNSAVED_FILE}.new"));
-    let bytes = serde_json::to_vec(file).map_err(io::Error::other)?;
+    write_whole(&path_in(folder), &serde_json::to_vec(file).map_err(io::Error::other)?)
+}
+
+/// Replace `path` with `bytes`, written beside it first.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
     let mut out = fs::File::create(&beside)?;
-    out.write_all(&bytes)?;
+    out.write_all(bytes)?;
     out.sync_all()?;
     drop(out);
-    fs::rename(&beside, &path)
+    fs::rename(&beside, path)
+}
+
+/// A kept edit not written, as kept for the person to find.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotApplied {
+    card: CardId,
+    /// The card's front as it reads now, with the change that stands.
+    card_reads_now: String,
+    /// What the edit set.
+    your_edit: Vec<CardField>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotAppliedFile {
+    version: u32,
+    edits: Vec<NotApplied>,
+}
+
+/// The card as a person knows it: its front's first line, cut short.
+fn named(front: &str) -> String {
+    let line = front.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let mut name: String = line.chars().take(80).collect();
+    if line.chars().count() > 80 {
+        name.push('…');
+    }
+    name
+}
+
+/// Keep an edit the card's other change stood against, beside the others,
+/// and say so. Kept once, however often a replay meets it.
+fn keep_not_applied(folder: &Path, card: CardId, front: &str, fields: &[CardField]) -> Notice {
+    let path = folder.join(NOT_APPLIED_FILE);
+    let mut file: NotAppliedFile = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(NotAppliedFile { version: UNSAVED_VERSION, edits: vec![] });
+    let edit = NotApplied { card, card_reads_now: front.to_owned(), your_edit: fields.to_vec() };
+    if !file.edits.contains(&edit) {
+        file.edits.push(edit);
+    }
+    let kept = serde_json::to_vec_pretty(&file)
+        .map_err(io::Error::other)
+        .and_then(|bytes| write_whole(&path, &bytes));
+    if let Err(e) = &kept {
+        eprintln!("kata: an edit kept from quitting couldn't be kept aside: {e}");
+    }
+    Notice::EditNotApplied { front: named(front), kept_in: kept.ok().map(|()| path.display().to_string()) }
 }
 
 /// Move an unreadable file out of the way, kept beside under a name of its own.
@@ -155,19 +225,28 @@ pub fn keep(folder: &Path, items: Vec<Kept>) -> io::Result<()> {
 
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes
 /// them, then remove the file. For opening, before anything else.
-pub fn replay(folder: &Path, lib: &mut Library) -> Replayed {
-    replay_with(folder, lib, |_| {})
+/// What the person should hear of is added to `notices`.
+pub fn replay(folder: &Path, lib: &mut Library, notices: &mut Vec<Notice>) -> Replayed {
+    replay_with(folder, lib, notices, |_| {})
 }
 
 /// As [`replay`], calling `written(n)` after the `n`th item of this run is
 /// written and before the file says so: where a crash would leave it.
-pub fn replay_with(folder: &Path, lib: &mut Library, mut written: impl FnMut(usize)) -> Replayed {
+pub fn replay_with(
+    folder: &Path,
+    lib: &mut Library,
+    notices: &mut Vec<Notice>,
+    mut written: impl FnMut(usize),
+) -> Replayed {
     let mut file = match read(folder) {
         Read::Missing => return Replayed::Nothing,
         Read::Kept(file) => file,
         Read::Unreadable(why) => {
             return match set_aside(folder, &why) {
-                Ok(aside) => Replayed::SetAside(aside),
+                Ok(aside) => {
+                    notices.push(Notice::SetAside { file: aside.display().to_string() });
+                    Replayed::SetAside(aside)
+                }
                 Err(e) => Replayed::Stopped(format!("{UNSAVED_FILE} couldn't be set aside: {e}")),
             };
         }
@@ -196,6 +275,11 @@ pub fn replay_with(folder: &Path, lib: &mut Library, mut written: impl FnMut(usi
                 return Replayed::Stopped(message(&e));
             }
             Err(e) => eprintln!("kata: a write kept from quitting was dropped: {}", message(&e)),
+            Ok(Done::Edit(EditOutcomeView::ChangedElsewhere { card: now })) => {
+                if let Kept::Edit { card, fields, .. } = &head {
+                    notices.push(keep_not_applied(folder, *card, &now.front, fields));
+                }
+            }
             Ok(done) => follow(&mut file.items, &head, &done),
         }
         written(n);

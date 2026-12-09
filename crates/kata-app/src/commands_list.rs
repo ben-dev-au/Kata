@@ -26,6 +26,7 @@ pub const COMMANDS: &[&str] = &[
     "quit_held",
     "retry_quit",
     "quit_anyway",
+    "opening_notices",
     "check_typed",
     "next_due",
     "launched",
