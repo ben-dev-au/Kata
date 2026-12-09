@@ -220,6 +220,10 @@ export class FakeWrites {
     this.#running = true;
     void this.#write().finally(() => {
       this.#running = false;
+      // Queued after the writer last looked, before it stopped.
+      if (this.#items.length > 0 && this.#failed === null) {
+        this.#run();
+      }
     });
   }
 

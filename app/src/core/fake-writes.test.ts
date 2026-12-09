@@ -77,3 +77,11 @@ test("what is queued is kept as it was given, whatever the caller changes later"
   expect(core.answersWritten).toEqual([`${a}/front:good`]);
   expect(core.stored(b)).toMatchObject({ back: "One", choices: ["Lyon", "Nice"] });
 });
+
+test("answers queued together are all written", async () => {
+  const { core, cards } = await withCards(2);
+  const [a = "", b = ""] = cards;
+  await Promise.all([core.review({ card: a, key: "front" }, "good", "flip", 4_000), core.review({ card: b, key: "front" }, "easy", "flip", 4_000)]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(core.answersWritten).toEqual([`${a}/front:good`, `${b}/front:easy`]);
+});
