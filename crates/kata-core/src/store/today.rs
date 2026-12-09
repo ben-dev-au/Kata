@@ -134,6 +134,8 @@ const MOST_DAYS: u32 = 3_660;
 
 /// Groups past this rank are current prompts outside a near assessment.
 const NOT_NEAR: u8 = 63;
+/// The last near deck's rank, which any further near decks share.
+const LAST_NEAR: u8 = NOT_NEAR - 1;
 const NICE: u8 = 64;
 const OLDER: u8 = 128;
 
@@ -234,10 +236,12 @@ fn limited(
     let reads = Reads { conn, scheduler, due_by, cut, limits, order };
     // A near deck's rank is its place among all near decks, learned ones
     // too, so ranks hold still while a session answers a deck's last card.
+    // Decks past the last rank share it, so none is passed over.
     let mut near = Vec::new();
     let mut ranks = Vec::new();
     let mut current = Vec::new();
-    for (rank, &deck) in (0u8..NOT_NEAR).zip(&courses.near) {
+    for (place, &deck) in courses.near.iter().enumerate() {
+        let rank = u8::try_from(place).map_or(LAST_NEAR, |p| p.min(LAST_NEAR));
         let found = reads.deck(deck, rank)?;
         if found.iter().any(|c| c.at.new && c.at.group & NICE == 0) {
             near.push(deck);

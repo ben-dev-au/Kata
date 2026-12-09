@@ -239,10 +239,11 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   const used = usedCurrent + usedOlder;
   const asked = prompts.filter((p) => isDue(p) || p.due === null);
   // A near deck's rank is its place among all near decks, learned ones too,
-  // so ranks hold still while a session answers a deck's last card.
+  // so ranks hold still while a session answers a deck's last card. Decks
+  // past the last rank share it, so none is passed over.
   const near = new Map<string, number>();
-  for (const [rank, [, deck]] of nearDates.slice(0, NOT_NEAR).entries()) {
-    if (asked.some((p) => p.deck === deck && p.due === null && !p.nice)) near.set(deck, rank);
+  for (const [place, [, deck]] of nearDates.entries()) {
+    if (asked.some((p) => p.deck === deck && p.due === null && !p.nice)) near.set(deck, Math.min(place, NOT_NEAR - 1));
   }
   // Decision 96, as in the core: each assessed deck's new prompts spread
   // over the days before its last days; in those, its seen prompts not due

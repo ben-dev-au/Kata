@@ -360,6 +360,27 @@ fn two_near_assessments_take_the_nearest_first() {
     assert_eq!(d.today().offered[..36], expected);
 }
 
+/// Past the 63 places near decks have in the day's order, a near deck with
+/// must-learn cards to learn still gets three quarters, after the rest.
+#[test]
+fn a_64th_near_deck_still_gets_three_quarters() {
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let due = d.due_cards(older, 300, 60);
+    for n in 0..63 {
+        let learned = d.deck(&format!("Learned {n}"));
+        d.lib.set_deck(learned, vec![DeckField::Assessments(vec![date_in(2)])]).unwrap();
+    }
+    let last = d.deck("Last");
+    let fresh = d.new_cards(last, 40, 30);
+    d.lib.set_deck(last, vec![DeckField::Assessments(vec![date_in(3)])]).unwrap();
+    d.lib.set_setting(Setting::FinalDays, "14").unwrap();
+    d.minutes(10);
+    // 450 s for current: 18 new (25 s each); 150 s for older: 15 due.
+    let expected: Vec<PromptRef> = fresh[..18].iter().chain(&due[..15]).copied().collect();
+    assert_eq!(d.today().offered, expected);
+}
+
 #[test]
 fn the_three_quarters_end_when_must_learn_is_all_seen() {
     let mut d = Day::new();
