@@ -930,12 +930,17 @@ fn a_session_keeps_the_next_near_decks_cards() {
     d.lib.set_setting(Setting::NearDays, "30").unwrap();
     d.lib.set_deck(a, vec![DeckField::Assessments(vec![date_in(5)])]).unwrap();
     d.lib.set_deck(b, vec![DeckField::Assessments(vec![date_in(10)])]).unwrap();
+    // Both in their last days, so all 33 are offered today: A's 3 are
+    // answered before the second page is read.
+    d.lib.set_setting(Setting::FinalDays, "14").unwrap();
     d.minutes(60);
     let offer = d.today().offered;
+    assert_eq!(offer.len(), 33);
     let query = flip_query(day_of(NOW));
     let mut asked = Vec::new();
     let mut held: Vec<PromptRef> = Vec::new();
     let mut page = d.lib.study(&query, None, 20).unwrap();
+    assert!(page.next.is_some(), "a second page");
     loop {
         let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
         held.extend(&prompts);
