@@ -454,7 +454,8 @@ fn a_session_asks_todays_offer_page_by_page() {
         }
         asked.extend(prompts);
         let Some(after) = next else { break };
-        page = d.lib.study_holding(&query(Scope::All), Some(&after), 20, &held).unwrap();
+        // The session holds every prompt it was given.
+        page = d.lib.study_holding(&query(Scope::All), Some(&after), 20, &asked).unwrap();
     }
     assert_eq!(asked, offer, "each once, in the day's order");
 
@@ -661,8 +662,7 @@ fn studying_early_asks_the_early_list_page_by_page() {
     d.answer(asked[0], 10_000);
     let mut next = first.next;
     while let Some(after) = next {
-        let held = &asked[1..];
-        let page = d.lib.study_holding(&query, Some(&after), 4, held).unwrap();
+        let page = d.lib.study_holding(&query, Some(&after), 4, &asked).unwrap();
         asked.extend(page.prompts.iter().map(|p| p.view.prompt));
         next = page.next;
     }
@@ -855,7 +855,7 @@ fn a_session_keeps_the_next_near_decks_cards() {
         }
         asked.extend(prompts);
         let Some(after) = page.next.clone() else { break };
-        page = d.lib.study_holding(&query, Some(&after), 20, &held).unwrap();
+        page = d.lib.study_holding(&query, Some(&after), 20, &asked).unwrap();
     }
     assert_eq!(asked.len(), offer.len(), "as many asked as offered");
     assert_eq!(asked, offer, "each of today's offer once, in order");
@@ -898,7 +898,9 @@ fn run_session(d: &mut Day, mut between: impl FnMut(&mut Day)) -> Vec<PromptRef>
     let mut next: Option<String> = None;
     let mut first = true;
     loop {
-        let page = d.lib.study_holding(&query, next.as_deref(), 20, &held).unwrap();
+        // The session holds every prompt it was given, answered or not.
+        let given = [answered.as_slice(), held.as_slice()].concat();
+        let page = d.lib.study_holding(&query, next.as_deref(), 20, &given).unwrap();
         held.extend(page.prompts.iter().map(|p| p.view.prompt));
         next = page.next;
         let keep = if next.is_some() { 5 } else { 0 };
@@ -997,4 +999,22 @@ fn a_session_holds_still_when_near_decks_change() {
         run_session(&mut d, |d| d.lib.edit_card(nice[0].card, vec![CardField::Nice(false)]).unwrap());
     found.push(twice_and_left(&d, &answered));
     assert_eq!(found, vec![(0, 0); 7], "(asked twice, left unasked) for each change");
+}
+
+/// A later page of today's offer needs every prompt the session was given:
+/// without them it would give the same prompts again, page after page.
+#[test]
+fn a_later_page_without_what_the_session_was_given_is_refused() {
+    let (d, _, _) = two_near_decks(3, 30);
+    let query = flip_query(day_of(NOW));
+    let first = d.lib.study(&query, None, 20).unwrap();
+    let next = first.next.expect("more to ask");
+    let given: Vec<PromptRef> = first.prompts.iter().map(|p| p.view.prompt).collect();
+    assert!(matches!(d.lib.study(&query, Some(&next), 20), Err(kata_core::CoreError::InvalidInput(_))));
+    assert!(matches!(
+        d.lib.study_holding(&query, Some(&next), 20, &given[1..]),
+        Err(kata_core::CoreError::InvalidInput(_))
+    ));
+    let page = d.lib.study_holding(&query, Some(&next), 20, &given).unwrap();
+    assert!(page.prompts.iter().all(|p| !given.contains(&p.view.prompt)));
 }

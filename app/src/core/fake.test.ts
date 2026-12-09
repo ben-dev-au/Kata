@@ -177,13 +177,16 @@ function dateIn(days: number): string {
 async function runSession(core: FakeCore, between: () => Promise<void> = () => Promise.resolve()): Promise<[number, number]> {
   const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "today" as const };
   const held: PromptRef[] = [];
+  // The session holds every prompt it was given, answered or not.
+  const given: PromptRef[] = [];
   const answered = new Set<string>();
   let twice = 0;
   let next: string | null = null;
   let first = true;
   for (;;) {
-    const page = await core.study({ ...query, holding: [...held] }, next, 20);
+    const page = await core.study({ ...query, holding: [...given] }, next, 20);
     held.push(...page.prompts.map((p) => p.view.prompt));
+    given.push(...page.prompts.map((p) => p.view.prompt));
     next = page.next;
     while (held.length > (next === null ? 0 : 5)) {
       const p = held.shift() as PromptRef;
@@ -269,4 +272,17 @@ test("a session holds still when near decks change, as in the core", async () =>
     );
   }
   expect(found, "(answered twice, left unasked) for each change").toEqual(Array.from({ length: 7 }, () => [0, 0]));
+});
+
+test("a later page without what the session was given is refused, as in the core", async () => {
+  const { core } = await twoNearDecks(3, 30);
+  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "today" as const };
+  const first = await core.study(query, null, 20);
+  if (first.next === null) throw new Error("more to ask");
+  const given = first.prompts.map((p) => p.view.prompt);
+  await expect(core.study(query, first.next, 20)).rejects.toMatchObject({ detail: { kind: "badInput" } });
+  await expect(core.study({ ...query, holding: given.slice(1) }, first.next, 20)).rejects.toMatchObject({ detail: { kind: "badInput" } });
+  const page = await core.study({ ...query, holding: given }, first.next, 20);
+  const ids = new Set(given.map((p) => `${p.card}/${p.key}`));
+  expect(page.prompts.filter((p) => ids.has(`${p.view.prompt.card}/${p.view.prompt.key}`))).toEqual([]);
 });

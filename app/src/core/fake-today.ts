@@ -387,8 +387,12 @@ export function todayPage(
     if (!m) throw badInput("that study position is not one a page gave");
     cursor = { start: Number(m[1]), given: Number(m[2]) };
   }
-  // What the session holds unanswered is left out, as what it answered is.
+  // What the session was given is left out, as what was answered since it
+  // began is; without it a later page would give the same prompts again.
   const holding = new Set((query.holding ?? []).map((p) => `${p.card}/${p.key}`));
+  if (cursor !== null && holding.size < cursor.given) {
+    throw badInput("a later page of today's offer needs every prompt the session was given");
+  }
   const start = cursor?.start ?? now;
   const given = cursor?.given ?? 0;
   const room = Math.max(0, (query.cards ?? Number.MAX_SAFE_INTEGER) - given);

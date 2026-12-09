@@ -336,22 +336,26 @@ impl Library {
     /// reviewed longest ago, then new cards; typed answer, multiple choice and
     /// match only prompts with a short answer (and multiple choice only those
     /// with three wrong options). Suspended and deleted cards are never
-    /// asked.
+    /// asked. A later page of today's offer needs [`Library::study_holding`].
     ///
     /// # Errors
     /// `BadCursor` for an `after` no page gave; `InvalidInput` for a limit
-    /// of 0 or over [`MAX_PAGE`], or a session of 0 cards.
+    /// of 0 or over [`MAX_PAGE`], a session of 0 cards, or a later page of
+    /// today's offer.
     pub fn study(&self, query: &StudyQuery, after: Option<&str>, limit: u32) -> Result<StudyPage> {
         self.study_holding(query, after, limit, &[])
     }
 
-    /// As [`Library::study`], for a session that holds `holding`: prompts
-    /// read and not yet answered (read ahead, or skipped). A later page of
-    /// today's offer leaves them out, as it leaves out what has been
+    /// As [`Library::study`], for a session that holds `holding`: every
+    /// prompt it has been given, whether waiting, skipped, set aside or
+    /// answered (an answer may not have reached the library yet). A later
+    /// page of today's offer leaves them out, as it leaves out what has been
     /// answered since the session began; the other pages don't need them.
     ///
     /// # Errors
-    /// As [`Library::study`].
+    /// As [`Library::study`]; `InvalidInput` for a later page of today's
+    /// offer holding fewer prompts than the session was given, as it would
+    /// give some of them again.
     pub fn study_holding(
         &self,
         query: &StudyQuery,
@@ -470,6 +474,11 @@ impl Library {
         let start_ms = cursor.map_or_else(|| self.wall.now_ms(), |c| c.start_ms);
         let offer = today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms)?;
         let given = cursor.map_or(0, |c| c.given);
+        if holding.len() < given as usize {
+            return Err(CoreError::InvalidInput(
+                "a later page of today's offer needs every prompt the session was given".into(),
+            ));
+        }
         let room = query.cards.unwrap_or(u32::MAX).saturating_sub(given);
         let asked = if query.ask == Ask::Early { &offer.early } else { &offer.places };
         let rest: Vec<&today::Candidate> = asked
