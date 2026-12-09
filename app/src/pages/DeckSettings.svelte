@@ -3,12 +3,25 @@
      language its new code blocks start in, and its course: assessment dates
      and whether its cards are nice to learn (decisions 82 and 83). -->
 <script module lang="ts">
+  import { SvelteMap } from "svelte/reactivity";
+
   /**
    * The moves asked for, from every settings page, saved one after another
    * so the last one chosen lands last: a page that closes sends its choice
    * as it goes, and the next page's must wait for it.
    */
   let moves = Promise.resolve();
+
+  /** Course saves from every settings page, one after another, so the last one chosen lands last. */
+  let courseSaves = Promise.resolve();
+
+  /**
+   * Each deck's course as chosen and not yet read back, kept past its page:
+   * a page opened meanwhile shows it and builds on it. Each choice is its
+   * own object, so a save clears only its own choice, never a later one
+   * that happens to be equal.
+   */
+  const chosenCourse = new SvelteMap<string, { dates: { value: string[] } | undefined; nice: { value: boolean } | undefined }>();
 </script>
 
 <script lang="ts">
@@ -57,20 +70,21 @@
 
   const DECK_GONE = "This deck has been deleted, perhaps on another device.";
 
-  /** The course as chosen and not yet read back, so a save landing meanwhile doesn't flick it back. */
-  let chosenDates = $state.raw<string[] | null>(null);
-  let chosenNice = $state<boolean | null>(null);
-  const dates = $derived(chosenDates ?? deck?.assessments ?? []);
-  const nice = $derived(chosenNice ?? deck?.nice ?? false);
+  // The course as chosen and not yet read back, so a save landing meanwhile doesn't flick it back.
+  const course = $derived(chosenCourse.get(id));
+  const dates = $derived(course?.dates?.value ?? deck?.assessments ?? []);
+  const nice = $derived(course?.nice?.value ?? deck?.nice ?? false);
   let newDate = $state("");
   let courseProblem = $state("");
-  /** Course saves, one after another, so the last one chosen lands last. */
-  let courseSaves = Promise.resolve();
 
   function saveCourse(change: { assessments?: string[]; nice?: boolean }) {
     courseProblem = "";
-    if (change.assessments) chosenDates = change.assessments;
-    if (change.nice !== undefined) chosenNice = change.nice;
+    const mine = {
+      dates: change.assessments ? { value: change.assessments } : undefined,
+      nice: change.nice === undefined ? undefined : { value: change.nice },
+    };
+    const before = chosenCourse.get(id);
+    chosenCourse.set(id, { dates: mine.dates ?? before?.dates, nice: mine.nice ?? before?.nice });
     courseSaves = courseSaves.then(async () => {
       try {
         await library.core.setDeckCourse(id, change);
@@ -78,9 +92,14 @@
         courseProblem = isGone(error) ? DECK_GONE : "Kata couldn't save that. Try again.";
       }
       await library.settle();
-      // Shown from the library once every save chosen has been read back.
-      if (change.assessments === chosenDates) chosenDates = null;
-      if (change.nice === chosenNice) chosenNice = null;
+      // Shown from the library once the last choice has been read back.
+      const now = chosenCourse.get(id);
+      const left = { dates: now?.dates === mine.dates ? undefined : now?.dates, nice: now?.nice === mine.nice ? undefined : now?.nice };
+      if (left.dates || left.nice) {
+        chosenCourse.set(id, left);
+      } else {
+        chosenCourse.delete(id);
+      }
     });
   }
 
