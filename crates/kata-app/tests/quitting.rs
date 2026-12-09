@@ -476,32 +476,40 @@ fn what_the_next_open_found_is_told_once_the_library_is_open() {
 /// answer to a held quit is still being carried out, at several moments.
 /// How many of the runs wrote an answer twice.
 fn doubled_when_leaving_during(answer: fn(&Shared)) -> usize {
-    let mut doubled = 0;
-    for delay_us in [0, 200, 500, 1_000, 2_000, 3_000, 5_000] {
-        let dir = tempfile::tempdir().unwrap();
-        let (shared, cards, other, _) = on_disk(dir.path());
-        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        shared.hold_writer();
-        for grade in [Grade::Again, Grade::Good, Grade::Easy] {
-            shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
-        }
-        assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
-        other.execute_batch("COMMIT").unwrap();
-        let answering = Arc::clone(&shared);
-        let page = std::thread::spawn(move || answer(&answering));
-        std::thread::sleep(std::time::Duration::from_micros(delay_us));
-        shared.leave();
-        page.join().unwrap();
-        drop(shared);
-        let mut lib = reopened(dir.path());
-        let _ = replay(dir.path(), &mut lib);
-        let written = grades(&lib);
-        assert!(written.len() >= 3, "at {delay_us} µs an answer was lost: {written:?}");
-        if written.len() > 3 {
-            doubled += 1;
-        }
+    // Each run in its own folder, all at once: each waits out the busy
+    // library on asking to quit, and the race in each is its own.
+    std::thread::scope(|runs| {
+        let runs: Vec<_> = [0, 200, 500, 1_000, 2_000, 3_000, 5_000]
+            .into_iter()
+            .map(|delay_us| runs.spawn(move || wrote_twice_leaving_after(answer, delay_us)))
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).filter(|&twice| twice).count()
+    })
+}
+
+/// One run: whether leaving `delay_us` after the page's answer began wrote
+/// an answer twice.
+fn wrote_twice_leaving_after(answer: fn(&Shared), delay_us: u64) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other, _) = on_disk(dir.path());
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    for grade in [Grade::Again, Grade::Good, Grade::Easy] {
+        shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
     }
-    doubled
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    other.execute_batch("COMMIT").unwrap();
+    let answering = Arc::clone(&shared);
+    let page = std::thread::spawn(move || answer(&answering));
+    std::thread::sleep(std::time::Duration::from_micros(delay_us));
+    shared.leave();
+    page.join().unwrap();
+    drop(shared);
+    let mut lib = reopened(dir.path());
+    let _ = replay(dir.path(), &mut lib);
+    let written = grades(&lib);
+    assert!(written.len() >= 3, "at {delay_us} µs an answer was lost: {written:?}");
+    written.len() > 3
 }
 
 #[test]
