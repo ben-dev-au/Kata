@@ -344,10 +344,11 @@ fn copy_deck_mark(conn: &Connection, deck: Uuid) -> Result<()> {
 
 /// A card was added when its first change was made: keep the smallest wall
 /// time any of its changes carries, whatever order they arrive in. 0 is
-/// none yet.
+/// none yet, so a time of 0 or before is kept as 1: still the smallest,
+/// and never read as none.
 fn mark_added(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
     conn.prepare_cached("UPDATE cards SET added = ?2 WHERE id = ?1 AND (added = 0 OR added > ?2)")?
-        .execute(params![card, wall_ms])?;
+        .execute(params![card, wall_ms.max(1)])?;
     Ok(())
 }
 

@@ -178,6 +178,30 @@ fn a_cards_added_time_is_its_first_event() {
     assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
 }
 
+/// A card made on a clock that reads 1970's first millisecond keeps that
+/// time against a later edit, in whichever order the two arrive.
+#[test]
+fn a_card_added_at_wall_time_zero_keeps_its_time() {
+    let (mut a, clock) = device_at(0);
+    let deck = a.create_deck("Course", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    clock.advance(HOUR_MS);
+    a.edit_card(id, vec![CardField::Back("Later".into())]).unwrap();
+    let (mut b, _) = device_at(0);
+    let mut events = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    events.reverse();
+    for event in &events {
+        b.apply_remote(std::slice::from_ref(event)).unwrap();
+    }
+    assert_eq!(column(&a, "cards", "added", 0), column(&b, "cards", "added", 0), "either order");
+    assert_eq!(prompt_course(&a), prompt_course(&b));
+    let Cell::Integer(added) = column(&a, "cards", "added", 0) else { panic!("a time") };
+    assert!(added < HOUR_MS, "the card's first change, not its edit: {added}");
+    let before = a.snapshot().unwrap();
+    a.rebuild_projection().unwrap();
+    assert_eq!(a.snapshot().unwrap(), before, "the same after a rebuild");
+}
+
 #[test]
 fn a_version_6_file_gains_course_data() {
     let dir = tempfile::tempdir().unwrap();
