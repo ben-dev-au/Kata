@@ -320,8 +320,29 @@ pub fn keep(folder: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
         }
     };
     fs::create_dir_all(folder)?;
-    file.items.extend(items);
+    file.items.extend(past_tickets_of(&file.items, items));
     store(folder, &file)
+}
+
+/// A kept item's ticket, if it has one: an answer's, or the undo's of it.
+fn ticket_of(item: &Kept) -> Option<u64> {
+    match item {
+        Kept::Review { ticket, .. } | Kept::Retract { ticket, .. } => Some(*ticket),
+        Kept::Edit { .. } => None,
+    }
+}
+
+/// `items`, from a later session, with tickets past every one in `kept`:
+/// each session numbers its tickets from 0, and an undo finds its answer
+/// in the file by ticket. Moved alike, each undo keeps its own answer.
+fn past_tickets_of(kept: &VecDeque<Kept>, items: Vec<Kept>) -> impl Iterator<Item = Kept> + use<> {
+    let past = kept.iter().filter_map(ticket_of).max().map_or(0, |last| last.saturating_add(1));
+    items.into_iter().map(move |mut item| {
+        if let Kept::Review { ticket, .. } | Kept::Retract { ticket, .. } = &mut item {
+            *ticket = ticket.saturating_add(past);
+        }
+        item
+    })
 }
 
 /// How many of each kind of write wait in the file in `folder`.

@@ -733,3 +733,22 @@ fn quitting_while_kept_writes_still_wait_keeps_them_first() {
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     assert_eq!(grades(&lib), ["Again", "Good", "Easy", "Hard"]);
 }
+
+#[test]
+fn tickets_of_two_sessions_in_one_file_undo_the_right_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    // Session 1 kept three answers to card 0; session 2 can't write them yet.
+    let (shared, cards, other) = opened_with_kept_waiting(dir.path());
+    // Session 2 answers card 1 and undoes it, under its own first ticket.
+    let ticket = shared.review_later(&front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    shared.retract_later(&ticket.to_string()).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let undone: Vec<_> =
+        reviews_in(&lib).into_iter().filter(|r| r.2).map(|r| (r.0 == cards[1], r.1)).collect();
+    assert_eq!(undone, [(true, "Hard".to_string())], "only session 2's answer is undone");
+}
