@@ -242,6 +242,7 @@ fn a_crash_mid_replay_writes_no_item_twice() {
         let mut lib = reopened(dir.path());
         unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
             assert_ne!(step, Step::Written(1), "the crash");
+            Ok(())
         });
     });
     assert!(crashed.is_err());
@@ -259,6 +260,7 @@ fn a_crash_after_the_last_item_writes_nothing_more() {
         let mut lib = reopened(dir.path());
         unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
             assert_ne!(step, Step::Written(2), "the crash");
+            Ok(())
         });
     });
     assert!(crashed.is_err());
@@ -560,6 +562,7 @@ fn a_mark_that_cant_be_cleared_never_passes_for_written() {
         if step == Step::Marked(0) {
             fs::create_dir(&beside).unwrap();
         }
+        Ok(())
     });
     assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
     other.execute_batch("COMMIT").unwrap();
@@ -751,4 +754,29 @@ fn tickets_of_two_sessions_in_one_file_undo_the_right_answer() {
     let undone: Vec<_> =
         reviews_in(&lib).into_iter().filter(|r| r.2).map(|r| (r.0 == cards[1], r.1)).collect();
     assert_eq!(undone, [(true, "Hard".to_string())], "only session 2's answer is undone");
+}
+
+/// Each step a replay of the kept file in `dir` takes, in order.
+fn steps_replaying(dir: &Path) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut lib = reopened(dir);
+    unsaved::replay_with(&held(dir), &mut lib, &mut Vec::new(), |step| {
+        steps.push(step);
+        Ok(())
+    });
+    steps
+}
+
+#[test]
+fn the_folder_is_synced_after_each_change_to_its_names() {
+    use Step::{Marked, Syncing, Written};
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // Each mark renames the file over; the last write removes it.
+    let marked = |n| [Syncing, Marked(n), Written(n)];
+    let each: Vec<Step> = (0..3).flat_map(marked).chain([Syncing]).collect();
+    assert_eq!(steps_replaying(dir.path()), each);
+    // A file set aside is renamed.
+    fs::write(file(dir.path()), b"not json").unwrap();
+    assert_eq!(steps_replaying(dir.path()), [Syncing]);
 }
