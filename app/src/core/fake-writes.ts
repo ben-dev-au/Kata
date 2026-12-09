@@ -262,10 +262,10 @@ export class FakeWrites {
    * Write what quitting anyway kept, in order, now: before anything else
    * reads or writes. A fault that keeps an item (a busy disk) leaves it and
    * what follows queued, first, for a retry. Returns what the person should
-   * hear of: a kept edit that wasn't written, kept aside in `folder`, as
-   * the core keeps it, named by its card's front from `frontOf`, deleted or not.
+   * hear of: a kept edit that wasn't written, kept aside as the core keeps
+   * it, named by its card's front from `frontOf`, deleted or not.
    */
-  replay(kept: readonly KeptWrite[], folder: string, frontOf: (card: string) => string): OpeningNotice[] {
+  replay(kept: readonly KeptWrite[], frontOf: (card: string) => string): OpeningNotice[] {
     const notices: OpeningNotice[] = [];
     // Tickets in this queue's own numbering, so a later answer can't meet a kept one's.
     const tickets = new Map<string, string>();
@@ -307,7 +307,7 @@ export class FakeWrites {
       }
       const why = notApplied(value, error);
       if (item.kind === "edit" && why !== null) {
-        notices.push({ kind: "editNotApplied", front: named(frontOf(item.card)), why, keptIn: `${folder}/${NOT_APPLIED_FILE}` });
+        notices.push({ kind: "editNotApplied", front: named(frontOf(item.card)), why, keptIn: NOT_APPLIED_FILE });
       }
       this.#done(item, value, error);
     }

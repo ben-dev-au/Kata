@@ -324,7 +324,8 @@ fn a_file_that_cant_be_read_is_set_aside_never_deleted() {
             panic!("{name}: not set aside")
         };
         // Said on screen too, naming the file.
-        assert_eq!(notices, [Notice::SetAside { file: aside.display().to_string() }], "{name}");
+        let named = aside.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(notices, [Notice::SetAside { file: named }], "{name}");
         assert_eq!(fs::read(&aside).unwrap(), bytes, "{name}: kept as it was");
         assert!(!file(dir.path()).exists(), "{name}");
         assert_eq!(grades(&lib), Vec::<String>::new(), "{name}: nothing written");
@@ -391,12 +392,15 @@ fn edit_kept_as(dir: &Path, edit: impl FnOnce(&Shared) -> CardEdit) -> Vec<Strin
     cards
 }
 
-/// The one edit not written, its file read back.
-fn one_not_applied(notices: &[Notice]) -> (&str, NotAppliedWhy, String) {
+/// The one edit not written, its file in `dir` read back. The file is
+/// named as it is in Kata's data folder, never by a path that names the
+/// person's own folders.
+fn one_not_applied<'a>(dir: &Path, notices: &'a [Notice]) -> (&'a str, NotAppliedWhy, String) {
     let [Notice::EditNotApplied { front, why, kept_in: Some(kept_in) }] = notices else {
         panic!("{notices:?}")
     };
-    (front, *why, fs::read_to_string(kept_in).unwrap())
+    assert_eq!(kept_in, unsaved::NOT_APPLIED_FILE);
+    (front, *why, fs::read_to_string(dir.join(kept_in)).unwrap())
 }
 
 #[test]
@@ -411,7 +415,7 @@ fn a_kept_edit_meeting_a_change_made_elsewhere_is_told_and_kept_aside() {
     assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
     // Their change stands; this one is told of, and kept where it can be found.
     assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "Francia");
-    let (front, why, kept) = one_not_applied(&notices);
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
     assert_eq!((front, why), ("Francia", NotAppliedWhy::ChangedElsewhere));
     assert!(kept.contains("La France") && kept.contains(&cards[0]), "{kept}");
 }
@@ -426,7 +430,7 @@ fn a_kept_edit_of_a_card_deleted_elsewhere_is_told_by_its_last_front_and_kept_as
     let mut notices = Vec::new();
     assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
     assert!(commands::card_for_edit(&lib, &cards[0]).unwrap().is_none(), "still deleted");
-    let (front, why, kept) = one_not_applied(&notices);
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
     assert_eq!((front, why), (before.as_str(), NotAppliedWhy::CardDeleted));
     assert!(kept.contains("La France") && kept.contains(&cards[0]), "{kept}");
 }
@@ -446,7 +450,7 @@ fn a_kept_edit_moving_a_card_to_a_deck_deleted_elsewhere_is_told_and_kept_aside(
     assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
     // The card is left as it was.
     assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap(), before);
-    let (front, why, kept) = one_not_applied(&notices);
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
     assert_eq!((front, why), (before.front.as_str(), NotAppliedWhy::DeckDeleted));
     assert!(kept.contains("La France") && kept.contains(&deck), "{kept}");
 }
@@ -598,10 +602,12 @@ fn a_file_of_edits_not_applied_that_cant_be_read_is_set_aside_never_overwritten(
         assert!(aside.starts_with("unsaved-writes.not-applied.unreadable-"), "{name}: {aside}");
         assert_eq!(now, unsaved::NOT_APPLIED_FILE, "{name}");
         assert!(kept_now.contains("La France"), "{name}: this edit is kept in a new one");
-        assert!(
-            matches!(notices.as_slice(), [Notice::SetAside { .. }, Notice::EditNotApplied { .. }]),
-            "{name}: {notices:?}"
-        );
+        let [Notice::SetAside { file }, Notice::EditNotApplied { kept_in: Some(kept_in), .. }] =
+            notices.as_slice()
+        else {
+            panic!("{name}: {notices:?}")
+        };
+        assert_eq!((file, kept_in), (aside, now), "{name}: by their names in the folder");
     }
 }
 
@@ -631,6 +637,7 @@ fn a_file_set_aside_while_quitting_is_told_once_at_the_next_open() {
     assert!(matches!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Stopped(_)));
     other.execute_batch("COMMIT").unwrap();
     let [Notice::SetAside { file: aside }] = notices.as_slice() else { panic!("{notices:?}") };
+    assert!(aside.starts_with("unsaved-writes.unreadable-"), "named in the folder: {aside}");
     assert_eq!(fs::read(dir.path().join(aside)).unwrap(), b"not json");
     // Told once: trying again writes what was kept, and says nothing more.
     let mut notices = Vec::new();

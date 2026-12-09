@@ -539,7 +539,7 @@ export class FakeCore implements CoreApi {
     }
     const unsaved = options.unsaved ?? [];
     this.#notices =
-      unsaved === "unreadable" ? [{ kind: "setAside", file: `${FOLDER}/unsaved-writes.unreadable-${String(Date.now())}.json` }] : this.#writes.replay(unsaved, FOLDER, (card) => this.#cardsById.get(card)?.front ?? this.#lastFronts.get(card) ?? "");
+      unsaved === "unreadable" ? [{ kind: "setAside", file: `unsaved-writes.unreadable-${String(Date.now())}.json` }] : this.#writes.replay(unsaved, (card) => this.#cardsById.get(card)?.front ?? this.#lastFronts.get(card) ?? "");
   }
 
   /** `decks` made-up decks sharing `cards` cards. */

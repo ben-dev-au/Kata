@@ -91,11 +91,12 @@ impl UnsavedFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Notice {
-    /// A file of kept writes couldn't be read: set aside, whole, as `file`.
+    /// A file of kept writes couldn't be read: set aside, whole, as `file`,
+    /// named in Kata's data folder.
     SetAside { file: String },
     /// A kept edit wasn't written, for `why`. `front` names the card as it
-    /// reads now, or last read; `kept_in` is the file the edit is kept in,
-    /// if it could be written.
+    /// reads now, or last read; `kept_in` is the file in Kata's data folder
+    /// the edit is kept in, if it could be written.
     EditNotApplied { front: String, why: NotAppliedWhy, kept_in: Option<String> },
 }
 
@@ -246,7 +247,7 @@ fn not_applied_file(folder: &Path, notices: &mut Vec<Notice>) -> io::Result<NotA
         None => "not a list of edits".into(),
     };
     let aside = set_aside(folder, NOT_APPLIED_FILE, &why)?;
-    notices.push(Notice::SetAside { file: aside.display().to_string() });
+    notices.push(Notice::SetAside { file: name_of(&aside) });
     Ok(begun())
 }
 
@@ -268,8 +269,14 @@ fn keep_not_applied(folder: &Path, edit: NotApplied, notices: &mut Vec<Notice>) 
     notices.push(Notice::EditNotApplied {
         front,
         why,
-        kept_in: kept.ok().map(|()| path.display().to_string()),
+        kept_in: kept.ok().map(|()| NOT_APPLIED_FILE.to_owned()),
     });
+}
+
+/// A file in the data folder as the person is told of it: by its name
+/// there, never a path, which would name their own folders.
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
 /// Move the unreadable file `name` in `folder` out of the way, kept beside
@@ -303,8 +310,7 @@ pub fn keep(folder: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
         Read::Missing => UnsavedFile::begun(),
         Read::Unreadable(why) => {
             let aside = set_aside(folder, UNSAVED_FILE, &why)?;
-            let name = aside.file_name().map(|n| n.to_string_lossy().into_owned());
-            UnsavedFile { set_aside: name.into_iter().collect(), ..UnsavedFile::begun() }
+            UnsavedFile { set_aside: vec![name_of(&aside)], ..UnsavedFile::begun() }
         }
     };
     fs::create_dir_all(folder)?;
@@ -344,7 +350,7 @@ pub fn replay_with(
         Read::Unreadable(why) => {
             return match set_aside(folder, UNSAVED_FILE, &why) {
                 Ok(aside) => {
-                    notices.push(Notice::SetAside { file: aside.display().to_string() });
+                    notices.push(Notice::SetAside { file: name_of(&aside) });
                     Replayed::SetAside(aside)
                 }
                 Err(e) => Replayed::Stopped(format!("{UNSAVED_FILE} couldn't be set aside: {e}")),
@@ -353,7 +359,7 @@ pub fn replay_with(
     };
     // Told once: the file says so no more from its next update.
     for name in std::mem::take(&mut file.set_aside) {
-        notices.push(Notice::SetAside { file: folder.join(name).display().to_string() });
+        notices.push(Notice::SetAside { file: name });
     }
     if let Err(e) = settle_mark(lib, &mut file) {
         return Replayed::Stopped(message(&e));

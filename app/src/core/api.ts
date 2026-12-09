@@ -269,12 +269,12 @@ export interface Unsaved {
 
 /** What opening found of the writes kept from quitting anyway last time, to tell once. */
 export type OpeningNotice =
-  /** A file of kept writes couldn't be read: set aside, whole, as `file`. */
+  /** A file of kept writes couldn't be read: set aside, whole, as `file`, named in Kata's data folder. */
   | { kind: "setAside"; file: string }
   /**
    * A kept edit wasn't written, for `why`. `front` names the card as it
-   * reads now, or last read if it was deleted; `keptIn` is the file the edit
-   * is kept in, or `null` if it couldn't be kept.
+   * reads now, or last read if it was deleted; `keptIn` is the file in
+   * Kata's data folder the edit is kept in, or `null` if it couldn't be kept.
    */
   | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null };
 

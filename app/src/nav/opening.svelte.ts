@@ -4,16 +4,23 @@
 // aside, or a kept edit that another change to the card stood against.
 import type { CoreApi, OpeningNotice } from "../core/api";
 
-/** A notice in words, and the file it names, shown as a path. */
+/**
+ * A notice in words, the file it names, and what follows the file: where
+ * it is, in Kata's data folder. Never a path, which would name the
+ * person's own folders.
+ */
 export interface Told {
   words: string;
   file: string | null;
+  after: string;
 }
+
+const IN_DATA_FOLDER = "in Kata's data folder.";
 
 /** What `notice` says. */
 export function told(notice: OpeningNotice): Told {
   if (notice.kind === "setAside") {
-    return { words: "Some changes from last time couldn't be read, so Kata set them aside in", file: notice.file };
+    return { words: "Some changes from last time couldn't be read, so Kata set them aside as", file: notice.file, after: IN_DATA_FOLDER };
   }
   const card = notice.front === "" ? null : `“${notice.front}”`;
   const words = {
@@ -21,7 +28,7 @@ export function told(notice: OpeningNotice): Told {
     cardDeleted: `${card ?? "A card"} was deleted elsewhere, so your edit to it from last time wasn't applied.`,
     deckDeleted: `Your edit to ${card ?? "a card"} from last time moved it to a deck that was deleted elsewhere, so Kata left the card as it was.`,
   }[notice.why];
-  return notice.keptIn === null ? { words, file: null } : { words: `${words} Your edit is saved in`, file: notice.keptIn };
+  return notice.keptIn === null ? { words, file: null, after: "" } : { words: `${words} Your edit is saved in`, file: notice.keptIn, after: IN_DATA_FOLDER };
 }
 
 export class OpeningNotices {

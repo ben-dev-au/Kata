@@ -21,8 +21,8 @@
     <Floating {wide} data-opening-notice>
       {#each notices.shown as notice, i (i)}
         {@const said = told(notice)}
-        <!-- The space before the file is said in the words: one at a block's start would be dropped. -->
-        <p>{said.file === null ? said.words : `${said.words} `}{#if said.file !== null}<code>{said.file}</code>.{/if}</p>
+        <!-- The spaces around the file are said in the words: one at a block's start would be dropped. -->
+        <p>{said.file === null ? said.words : `${said.words} `}{#if said.file !== null}<code>{said.file}</code>{` ${said.after}`}{/if}</p>
       {/each}
       {#snippet action()}<button onclick={() => notices.putAway()}>OK</button>{/snippet}
     </Floating>

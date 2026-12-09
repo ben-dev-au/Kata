@@ -10,11 +10,13 @@ import { Library } from "./library.svelte";
 import OpeningNoticeView from "./OpeningNotice.svelte";
 import { OpeningNotices, told } from "./opening.svelte";
 
-const FILE = "/made-up/unsaved-writes.not-applied.json";
+const FILE = "unsaved-writes.not-applied.json";
+/** Where a named file is: never a path, which would name the person's own folders. */
+const AFTER = "in Kata's data folder.";
 
-test("a file set aside is named", () => {
-  const notice: OpeningNotice = { kind: "setAside", file: "/made-up/unsaved-writes.unreadable-1.json" };
-  expect(told(notice)).toEqual({ words: "Some changes from last time couldn't be read, so Kata set them aside in", file: notice.file });
+test("a file set aside is named in Kata's data folder", () => {
+  const notice: OpeningNotice = { kind: "setAside", file: "unsaved-writes.unreadable-1.json" };
+  expect(told(notice)).toEqual({ words: "Some changes from last time couldn't be read, so Kata set them aside as", file: notice.file, after: AFTER });
 });
 
 test("an edit not written names the card, says why, and where the edit is", () => {
@@ -22,18 +24,22 @@ test("an edit not written names the card, says why, and where the edit is", () =
   expect(told(notice("changedElsewhere"))).toEqual({
     words: "“Francia” was changed elsewhere, so Kata kept that change rather than your edit from last time. Your edit is saved in",
     file: FILE,
+    after: AFTER,
   });
   expect(told(notice("changedElsewhere", "Francia", null))).toEqual({
     words: "“Francia” was changed elsewhere, so Kata kept that change rather than your edit from last time.",
     file: null,
+    after: "",
   });
   expect(told(notice("cardDeleted"))).toEqual({
     words: "“Francia” was deleted elsewhere, so your edit to it from last time wasn't applied. Your edit is saved in",
     file: FILE,
+    after: AFTER,
   });
   expect(told(notice("deckDeleted"))).toEqual({
     words: "Your edit to “Francia” from last time moved it to a deck that was deleted elsewhere, so Kata left the card as it was. Your edit is saved in",
     file: FILE,
+    after: AFTER,
   });
   // A card with no front to name it by.
   expect(told(notice("cardDeleted", "")).words).toMatch(/^A card was deleted elsewhere, so your edit to it/);
@@ -62,7 +68,8 @@ test("on screen: said once the library opens, naming the file, until put away", 
   await expect.poll(() => target.querySelector("[data-opening-notice]")).not.toBeNull();
   const notice = target.querySelector("[data-opening-notice]");
   expect(notice?.closest('[role="status"]')).not.toBeNull();
-  expect(notice?.querySelector("p")?.textContent).toMatch(/^Some changes from last time couldn't be read, so Kata set them aside in .*unsaved-writes\.unreadable-\d+\.json\.$/);
+  expect(notice?.querySelector("p")?.textContent).toMatch(/^Some changes from last time couldn't be read, so Kata set them aside as unsaved-writes\.unreadable-\d+\.json in Kata's data folder\.$/);
+  expect(notice?.querySelector("code")?.textContent).toMatch(/^unsaved-writes\.unreadable-\d+\.json$/);
   target.querySelector<HTMLButtonElement>("[data-opening-notice] button")?.click();
   flushSync();
   expect(target.querySelector("[data-opening-notice]")).toBeNull();
