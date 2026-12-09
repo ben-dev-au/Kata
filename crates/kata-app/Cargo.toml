@@ -28,5 +28,10 @@ tauri = { version = "=2.13.0", features = ["test"] }
 tempfile = { workspace = true }
 uuid = { workspace = true }
 
+# Menus are made on the main thread on macOS, so this test runs there, without the usual harness.
+[[test]]
+name = "menu"
+harness = false
+
 [lints]
 workspace = true

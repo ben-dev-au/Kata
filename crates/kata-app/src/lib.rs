@@ -2,6 +2,7 @@
 //! The Kata app: a Tauri window over the core. It holds no product logic;
 //! each command calls `kata-core`.
 
+pub mod app_quit;
 pub mod commands;
 mod editor_commands;
 pub mod formatter_store;
@@ -396,24 +397,6 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     let _ = testing;
 }
 
-/// Closing the window while writes are queued: the close waits while they
-/// are written. Held if one fails, until the page's answer; the app goes
-/// once everything is written or kept.
-fn on_close<R: tauri::Runtime>(shared: &Arc<Shared>, window: &tauri::Window<R>, event: &tauri::WindowEvent) {
-    if let tauri::WindowEvent::CloseRequested { api, .. } = event
-        && !shared.may_quit()
-    {
-        api.prevent_close();
-        let app = window.app_handle().clone();
-        let shared = Arc::clone(shared);
-        std::thread::spawn(move || {
-            if shared.ask_to_quit() == QuitStep::Go {
-                app.exit(0);
-            }
-        });
-    }
-}
-
 /// Start the app and run until its window closes.
 ///
 /// # Panics
@@ -425,10 +408,15 @@ pub fn run() {
     let shared = Arc::new(Shared::default());
     let shared_at_exit = Arc::clone(&shared);
     let shared_at_close = Arc::clone(&shared);
-    media_scheme::register(tauri::Builder::default(), &shared)
+    let shared_at_menu = Arc::clone(&shared);
+    let builder = media_scheme::register(tauri::Builder::default(), &shared);
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_quit::menu);
+    builder
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
-        .on_window_event(move |window, event| on_close(&shared_at_close, window, event))
+        .on_window_event(move |window, event| app_quit::on_window_event(&shared_at_close, window, event))
+        .on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event))
         .setup(move |app| {
             let timing = Timing(
                 app.path()
