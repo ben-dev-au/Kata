@@ -122,6 +122,15 @@ pub(crate) fn deck_field_value(field: &DeckField) -> Result<Value> {
     })
 }
 
+/// Whether a deck field from elsewhere is ignored whole, as if it never
+/// came: a date list that names dates but holds no real one. Kept, it would
+/// read as an empty list and, winning last-write-wins, clear the deck's dates
+/// everywhere. An empty list is a real change, and clears them.
+pub(crate) fn ignored_deck_field(field: &DeckField) -> bool {
+    matches!(field, DeckField::Assessments(dates)
+        if !dates.is_empty() && crate::date::sorted_valid_dates(dates).is_empty())
+}
+
 pub(crate) fn collection_field_value(field: &CollectionField) -> Value {
     match field {
         CollectionField::Name(name) => Value::Text(name.clone()),

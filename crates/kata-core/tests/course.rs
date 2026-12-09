@@ -156,6 +156,57 @@ fn a_stored_bad_date_does_not_stop_a_rebuild() {
     assert_eq!(assessments(&lib, deck), ["2027-01-10"]);
 }
 
+/// A date list from `device` (one change each), `hours` after `T0`.
+fn dates_from(device: u128, hours: i64, list: &[&str], deck: DeckId) -> kata_core::event::Event {
+    let device = kata_core::ids::DeviceId::from_uuid(uuid::Uuid::from_u128(device));
+    kata_core::event::Event {
+        id: kata_core::ids::EventId { device, seq: 1 },
+        hlc: kata_core::clock::Hlc { wall_ms: T0 + hours * HOUR_MS, counter: 0, device },
+        op: kata_core::event::Op::SetDeck { id: deck, fields: vec![dates(list)] },
+    }
+}
+
+/// A list from elsewhere that names dates but holds no real one is ignored
+/// whole, as if it never came: read as an empty list, it would clear the
+/// deck's dates on every device. Devices, in either order, and a rebuild agree.
+#[test]
+fn a_date_list_from_elsewhere_with_no_real_date_is_ignored() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let bad = dates_from(0xfeed, 3, &["2026-13-01", "soon"], deck);
+    // Older than the bad list, so it would lose to it were that taken in.
+    let between = dates_from(0xbeef, 2, &["2027-01-05"], deck);
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    b.apply_remote(std::slice::from_ref(&bad)).unwrap();
+    assert_eq!(assessments(&b, deck), ["2026-12-20"], "the dates are left alone");
+    b.apply_remote(std::slice::from_ref(&between)).unwrap();
+    assert_eq!(assessments(&b, deck), ["2027-01-05"]);
+    let (mut c, _) = device_at(T0);
+    c.apply_remote(&ours).unwrap();
+    c.apply_remote(&[between, bad]).unwrap();
+    assert_eq!(assessments(&c, deck), ["2027-01-05"]);
+    b.rebuild_projection().unwrap();
+    assert_eq!(assessments(&b, deck), ["2027-01-05"], "a rebuild agrees");
+}
+
+/// An empty list from elsewhere is a real change: it clears the dates.
+#[test]
+fn an_empty_date_list_from_elsewhere_clears_the_dates() {
+    let (mut a, _) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    a.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    let ours = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    let (mut b, _) = device_at(T0);
+    b.apply_remote(&ours).unwrap();
+    b.apply_remote(&[dates_from(0xfeed, 1, &[], deck)]).unwrap();
+    assert_eq!(assessments(&b, deck), Vec::<String>::new());
+    b.rebuild_projection().unwrap();
+    assert_eq!(assessments(&b, deck), Vec::<String>::new(), "a rebuild agrees");
+}
+
 #[test]
 fn the_later_date_list_wins_on_every_device() {
     let (mut a, clock_a) = device_at(T0);

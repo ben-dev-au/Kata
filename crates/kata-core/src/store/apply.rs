@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::codec::{
     card_field_value, collection_field_value, deck_field_value, grade_from_rating, hlc_from_key, hlc_key,
-    kind_from_text, mode_text, prompt_ord,
+    ignored_deck_field, kind_from_text, mode_text, prompt_ord,
 };
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
@@ -91,7 +91,8 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             let id = id.as_uuid();
             let arrived = !has_row(conn, Table::Decks, id)?;
             touch(conn, Table::Decks, id, &hlc)?;
-            for field in fields {
+            // An ignored field claims no clock, so it never stops a later change.
+            for field in fields.iter().filter(|f| !ignored_deck_field(f)) {
                 set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field)?, &hlc)?;
             }
             if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
