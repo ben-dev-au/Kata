@@ -438,8 +438,9 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     }
     catchingUpDays = days;
   }
-  const niceAll = prompts.filter((p) => p.nice && (isDue(p) || p.due === null)).length;
-  const niceOffered = places.filter((p) => (p.at.group & NICE) !== 0 && !isExtra(p)).length;
+  // Home counts cards (decision 83): a card waits while any of its nice prompts is left out.
+  const offeredKeys = new Set(places.map((p) => `${p.prompt.card}/${p.prompt.key}`));
+  const niceWaiting = new Set(prompts.filter((p) => p.nice && (isDue(p) || p.due === null) && !offeredKeys.has(`${p.card}/${p.key}`)).map((p) => p.card)).size;
   const left = Math.max(0, budget - used);
   return {
     today: {
@@ -449,7 +450,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
       byDeck: byDeck(places),
       minutesLeft: Math.ceil(left / 60_000),
       catchingUpDays,
-      niceWaiting: Math.max(0, niceAll - niceOffered),
+      niceWaiting,
       holidayUntil: null,
       early: [],
       plans: plans.sort((a, b) => compareText(a.deck, b.deck)),

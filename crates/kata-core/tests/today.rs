@@ -250,6 +250,34 @@ fn must_learn_comes_first_and_nice_is_counted() {
     assert_eq!(today.nice_waiting, 40);
 }
 
+/// Home says how many nice-to-learn cards wait, so a reversed card counts
+/// once, whether both its sides wait or only one.
+#[test]
+fn nice_waiting_counts_cards_not_prompts() {
+    for (must, offered_nice, waiting) in [(59, 1, 2), (58, 2, 1)] {
+        let mut d = Day::new();
+        let deck = d.deck("Older");
+        d.due_cards(deck, must, 31);
+        d.clock.set(NOW - 30 * DAY_MS);
+        let cards = (0..2).map(|i| card(CardKind::Reversed, &format!("Both ways {i}"))).collect();
+        let ids = d.lib.add_cards(deck, cards).unwrap();
+        let mut sides = Vec::new();
+        for &card in &ids {
+            for key in [PromptKey::Front, PromptKey::Back] {
+                d.clock.advance(1_000);
+                d.lib.review(PromptRef { card, key }, Grade::Good, StudyMode::Flip, 25_000).unwrap();
+                sides.push(PromptRef { card, key });
+            }
+        }
+        d.mark_nice(&sides[..1]);
+        d.mark_nice(&sides[2..3]);
+        d.minutes(10);
+        let today = d.today();
+        assert_eq!(today.offered[must..], sides[..offered_nice], "the most overdue nice side first");
+        assert_eq!(today.nice_waiting, waiting, "nice prompts offered: {offered_nice}");
+    }
+}
+
 #[test]
 fn time_used_on_another_device_counts() {
     let mut a = Day::new();

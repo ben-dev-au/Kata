@@ -89,7 +89,7 @@ pub struct Today {
     /// When due prompts are left out: the days, today first, their work
     /// takes at each day's time. `None` when nothing due is left out.
     pub catching_up_days: Option<u32>,
-    /// Nice-to-learn prompts due or new that today leaves out.
+    /// Nice-to-learn cards with a prompt due or new that today leaves out.
     pub nice_waiting: u32,
     /// On a holiday, its last local day (holidays that overlap or follow on
     /// count as one).
@@ -283,22 +283,11 @@ fn limited(
     } else {
         None
     };
-    let nice_all = match &waits {
-        Some((waits, held)) => {
-            waits.iter().filter(|((group, _), _)| group & NICE != 0).map(|(_, n)| n).sum::<u64>()
-                + held.iter().map(|[_, nice]| nice).sum::<u64>()
-        }
-        None => {
-            count(conn, "prompts_for_today", "p.nice = 1 AND p.due <= ?1", due_by)?
-                + count(conn, "prompts_for_today", "p.nice = 1 AND p.due IS NULL", due_by)?
-        }
-    };
     let catching_up_days = waits.map(|(left, held)| {
         let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
         estimate(left, ahead, times, workload, date)
     });
-    let nice_offered =
-        places.iter().filter(|c| c.at.group & NICE != 0 && !extra.contains(&c.prompt)).count() as u64;
+    let nice_waiting = nice_cards_waiting(conn, due_by, &places)?;
     let today = Today {
         budget_ms: Some(budget),
         used_ms: used,
@@ -306,7 +295,7 @@ fn limited(
         by_deck: by_deck(&places),
         minutes_left: Some(u32::try_from(left.div_ceil(60_000)).unwrap_or(u32::MAX)),
         catching_up_days,
-        nice_waiting: u32::try_from(nice_all.saturating_sub(nice_offered)).unwrap_or(u32::MAX),
+        nice_waiting: u32::try_from(nice_waiting).unwrap_or(u32::MAX),
         holiday_until: None,
         early: Vec::new(),
         plans: deck_plans(&plans, times.new_ms, u64::from(workload.daily_minutes.unwrap_or(0)) * 60_000),
@@ -649,6 +638,37 @@ fn waiting(
         }
     }
     Ok((counts, held))
+}
+
+/// Nice-to-learn cards with a prompt due by `due_by`, or new, that `offered`
+/// leaves out. Home counts cards (decision 83), and a reversed card is two
+/// prompts.
+fn nice_cards_waiting(conn: &Connection, due_by: i64, offered: &[Candidate]) -> Result<u64> {
+    const ELIGIBLE: &str =
+        "p.active = 1 AND p.studyable = 1 AND p.nice = 1 AND (p.due <= ?1 OR p.due IS NULL)";
+    let all: i64 = conn
+        .prepare_cached(&format!(
+            "SELECT COUNT(DISTINCT p.card) FROM prompts p INDEXED BY prompts_for_today WHERE {ELIGIBLE}"
+        ))?
+        .query_row(params![due_by], |r| r.get(0))?;
+    let asked: HashSet<PromptRef> = offered.iter().map(|c| c.prompt).collect();
+    let mut args = vec![Value::Integer(due_by)];
+    let nice = offered.iter().filter(|c| c.at.group & NICE != 0).map(|c| c.at.card);
+    let Some(cards) = list(nice.collect::<HashSet<_>>().into_iter(), &mut args) else {
+        return Ok(u64::try_from(all).unwrap_or(0));
+    };
+    // An offered card waits still while any of its prompts is left out.
+    let mut stmt = conn
+        .prepare(&format!("SELECT p.card, p.key FROM prompts p WHERE {ELIGIBLE} AND p.card IN ({cards})"))?;
+    let mut rows = stmt.query(params_from_iter(args))?;
+    let mut left_out = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let (card, key): (Uuid, String) = (r.get(0)?, r.get(1)?);
+        let prompt = PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? };
+        *left_out.entry(card).or_insert(false) |= !asked.contains(&prompt);
+    }
+    let whole = left_out.values().filter(|&&waits| !waits).count();
+    Ok(u64::try_from(all).unwrap_or(0).saturating_sub(whole as u64))
 }
 
 /// The time a day gives: none on a holiday, half on an easy day (rounded

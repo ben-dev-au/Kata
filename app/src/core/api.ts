@@ -169,7 +169,7 @@ export interface Today {
   minutesLeft: number | null;
   /** When due prompts are left out: the days, today first, their work takes. */
   catchingUpDays: number | null;
-  /** Nice-to-learn prompts, due or new, today leaves out. */
+  /** Nice-to-learn cards with a prompt, due or new, that today leaves out. */
   niceWaiting: number;
   /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
   holidayUntil: number | null;
