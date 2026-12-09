@@ -22,6 +22,12 @@
    * that happens to be equal.
    */
   const chosenCourse = new SvelteMap<string, { dates: { value: string[] } | undefined; nice: { value: boolean } | undefined }>();
+
+  /** For tests: start afresh, so a save one test left waiting never holds up or shows in the next. */
+  export function forgetCourseSaves(): void {
+    courseSaves = Promise.resolve();
+    chosenCourse.clear();
+  }
 </script>
 
 <script lang="ts">

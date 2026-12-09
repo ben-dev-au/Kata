@@ -6,6 +6,7 @@ import { FakeCore } from "./core/fake";
 import { startOfDay, todayInfo } from "./nav/day";
 import { mountApp, type Mounted, reduceMotion } from "./test-app";
 import App from "./App.svelte";
+import { forgetCourseSaves } from "./pages/DeckSettings.svelte";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { namesOf, Router } from "./nav/router.svelte";
@@ -22,10 +23,11 @@ describe("a deck's course choices", () => {
   class HeldCore extends FakeCore {
     readonly saves: { assessments?: string[]; nice?: boolean }[] = [];
     #waiting: (() => void)[] = [];
+    #free = false;
 
     override async setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): Promise<void> {
       this.saves.push(change);
-      await new Promise<void>((go) => this.#waiting.push(go));
+      if (!this.#free) await new Promise<void>((go) => this.#waiting.push(go));
       return super.setDeckCourse(deckId, change);
     }
 
@@ -36,9 +38,31 @@ describe("a deck's course choices", () => {
     release(): void {
       this.#waiting.shift()?.();
     }
+
+    /** Let every save through, now and from now on. */
+    releaseAll(): void {
+      this.#free = true;
+      for (const go of this.#waiting.splice(0)) go();
+    }
   }
 
   const SPECS = [{ name: "Words", collection: null, cards: 3, due: 0, mastered: 0, reviewedToday: 0 }];
+
+  /**
+   * The app over a held core, taken down when the test ends, passed or not,
+   * with its saves let through and the settings page's saves and choices
+   * forgotten: a test failing part way never holds up or shows in the next.
+   */
+  async function mountHeld(): Promise<{ core: HeldCore; app: Mounted }> {
+    const core = new HeldCore({ specs: SPECS });
+    const app = await mountApp(core);
+    onTestFinished(() => {
+      app.close();
+      core.releaseAll();
+      forgetCourseSaves();
+    });
+    return { core, app };
+  }
 
   async function openSettings(app: Mounted): Promise<HTMLElement> {
     app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
@@ -64,9 +88,7 @@ describe("a deck's course choices", () => {
   }
 
   test("a date added on a page opened again keeps one still saving from before", async () => {
-    const core = new HeldCore({ specs: SPECS });
-    const app = await mountApp(core);
-    onTestFinished(() => app.close());
+    const { core, app } = await mountHeld();
     let page = await openSettings(app);
     addDate(app, page, "2027-03-01");
     await vi.waitFor(() => expect(core.held).toBe(1));
@@ -87,9 +109,7 @@ describe("a deck's course choices", () => {
   });
 
   test("nice to learn shows the last choice until that choice's own save lands", async () => {
-    const core = new HeldCore({ specs: SPECS });
-    const app = await mountApp(core);
-    onTestFinished(() => app.close());
+    const { core, app } = await mountHeld();
     const page = await openSettings(app);
     const toggle = app.button(page, "Nice to learn");
     for (const pressed of ["true", "false", "true"]) {
