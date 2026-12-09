@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Debug builds only, for `scripts/quit-test.sh`: `--queue-test <folder>`
 //! opens a library in `folder` instead of the app's own, adds a made-up
-//! card, queues three answers to it and an edit of it, and prints `queued`,
-//! then goes on changing the edit (`After 1`, `After 2`...), as typing
-//! would, printing each. The script quits the app and checks the answers
-//! and the last change were written.
+//! card, holds the writer so only the drain on quitting writes, queues
+//! three answers to it and an edit of it, and prints `queued`, then goes on
+//! changing the edit (`After 1`, `After 2`...), as typing would, printing
+//! each. The script quits the app and checks the answers and the last
+//! change were written.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +49,9 @@ pub fn start(shared: &Arc<Shared>) {
             eprintln!("kata: the queue test couldn't add its card: {made:?}");
             return;
         };
+        // Otherwise the writer saves the answers at once, and a drain that
+        // lost them would still pass.
+        shared.hold_writer();
         let prompt = PromptInput { card: card.clone(), key: "front".into() };
         for grade in [Grade::Again, Grade::Good, Grade::Easy] {
             if let Err(e) = shared.review_later(&prompt, grade, StudyMode::Flip, 1_000) {

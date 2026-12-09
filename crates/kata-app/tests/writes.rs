@@ -502,3 +502,20 @@ fn a_discarded_edit_is_never_written() {
     assert_eq!(now.front, "Country 0");
     assert_eq!(shared.settle_edit(card), Ok(None));
 }
+
+#[test]
+fn a_held_writer_leaves_every_answer_to_the_drain() {
+    let (shared, _, cards) = shared_with(1);
+    shared.hold_writer();
+    for grade in [Grade::Again, Grade::Good, Grade::Easy] {
+        shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
+    }
+    assert!(settle_briefly(&shared).saving, "the writer took nothing");
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(0));
+    shared.drain();
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(3));
+}
+
+fn settle_briefly(shared: &Arc<Shared>) -> WriteState {
+    shared.settle_writes(Duration::from_millis(200))
+}

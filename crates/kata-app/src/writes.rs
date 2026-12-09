@@ -136,6 +136,7 @@ struct CardRecord {
 }
 
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "separate states, each read under the queue's one lock")]
 struct Queue {
     items: VecDeque<Entry>,
     next_seq: u64,
@@ -151,6 +152,9 @@ struct Queue {
     cards: HashMap<CardId, CardRecord>,
     writer: bool,
     closed: bool,
+    /// The writer takes nothing: only the drain on quitting writes. Set by
+    /// debug builds' quit test.
+    held: bool,
 }
 
 impl Queue {
@@ -169,7 +173,7 @@ impl Queue {
     /// The head, if the writer may take it now; or how long until it may.
     fn ready(&self) -> Result<(), Option<Duration>> {
         let Some(head) = self.items.front() else { return Err(None) };
-        if self.failed.is_some() || self.in_flight {
+        if self.failed.is_some() || self.in_flight || self.held {
             return Err(None);
         }
         match &head.item {
@@ -483,6 +487,13 @@ impl Shared {
         drop(queue);
         self.writes().changed.notify_all();
         Ok(())
+    }
+
+    /// Debug builds, for the quit test: the writer takes nothing more, so
+    /// everything queued from now is left for the drain on quitting.
+    #[cfg(debug_assertions)]
+    pub fn hold_writer(&self) {
+        self.writes().lock().held = true;
     }
 
     /// Try the failed write at the head of the queue again.
