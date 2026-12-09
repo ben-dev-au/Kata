@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The write queue: answers, retractions and card edits leave the page at
+//! once and are written here, in the order queued, by one writer thread.
+//! An edit waits half a second after its last change, so typing writes
+//! once. When the app quits, everything left is tried once before it goes.
+//!
+//! Input is checked when queued. When written, a fault that will always
+//! fail (the card is gone, the edit can't be made) drops the item and says
+//! so; a disk or busy fault stops the queue at that item until it is tried
+//! again, so nothing is written out of order.
+//!
+//! The writer takes the library's lock one item at a time. Nothing here
+//! waits while holding it: waits are on the queue's own lock.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt;
+use std::str::FromStr;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kata_core::event::CardField;
+use kata_core::ids::{CardId, EventId, PromptRef};
+use kata_core::model::{Grade, StudyMode};
+use kata_core::store::Library;
+use serde::{Deserialize, Serialize, Serializer};
+
+use crate::commands::{self, CardEdit, CommandError, EditOutcomeView, PromptInput};
+use crate::state::Shared;
+
+/// How long an edit waits after its last change before it is written.
+pub const EDIT_DELAY_MS: u64 = 500;
+
+/// Written answers remembered for undoing: far more than a session's undo
+/// can reach (it undoes the last answer only).
+const TICKETS_KEPT: usize = 10_000;
+
+/// Stamps a card's own writes replaced, remembered so an edit sent with an
+/// older one isn't taken for a change made elsewhere.
+const STAMPS_KEPT: usize = 64;
+
+/// An answer as queued: what undoing it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Ticket(u64);
+
+impl fmt::Display for Ticket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for Ticket {
+    type Err = CommandError;
+
+    fn from_str(text: &str) -> Result<Self, CommandError> {
+        let digits = !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| text.parse().ok()).flatten().map(Ticket).ok_or_else(|| CommandError::BadInput {
+            message: format!("not a ticket: {:?}", text.chars().take(24).collect::<String>()),
+        })
+    }
+}
+
+impl Serialize for Ticket {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Ticket {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(|_| serde::de::Error::custom("not a ticket"))
+    }
+}
+
+/// An answer queued: undo it with `retract(ticket)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    pub ticket: Ticket,
+}
+
+/// How the queue stands, for the page's "Saving" and "Couldn't save".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteState {
+    /// Answers or retractions still to be written.
+    pub saving: bool,
+    /// Why the write at the head of the queue failed; it waits for a retry.
+    pub failed: Option<String>,
+    /// Answers dropped since last asked: their card was deleted, or no
+    /// longer asks that prompt. Each is told once.
+    pub gone: Vec<Ticket>,
+}
+
+/// What became of a card's last edit: `edit` is the number queueing it gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledEdit {
+    pub edit: u64,
+    pub outcome: EditOutcomeView,
+}
+
+#[derive(Debug, Clone)]
+enum Item {
+    Review { ticket: Ticket, prompt: PromptRef, grade: Grade, mode: StudyMode, duration_ms: u32, at_ms: i64 },
+    Retract { ticket: Ticket },
+    Edit { card: CardId, number: u64, seen: String, fields: Vec<CardField>, ready_at: Instant },
+}
+
+impl Item {
+    fn is_answer(&self) -> bool {
+        !matches!(self, Self::Edit { .. })
+    }
+
+    fn edits(&self, card: CardId) -> bool {
+        matches!(self, Self::Edit { card: c, .. } if *c == card)
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    seq: u64,
+    item: Item,
+}
+
+/// What a card's edits have done.
+#[derive(Debug, Default)]
+struct CardRecord {
+    /// The last edit written: its number and what came of it.
+    settled: Option<(u64, Result<EditOutcomeView, CommandError>)>,
+    /// Stamps this queue's own writes replaced, oldest first...
+    ours: VecDeque<String>,
+    /// ...and the stamp the last of them gave.
+    current: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Queue {
+    items: VecDeque<Entry>,
+    next_seq: u64,
+    /// Items before this are written now, waiting edits included.
+    urgent: u64,
+    /// The head is being written.
+    in_flight: bool,
+    failed: Option<String>,
+    gone: Vec<Ticket>,
+    reviews: BTreeMap<Ticket, EventId>,
+    next_ticket: u64,
+    next_edit: u64,
+    cards: HashMap<CardId, CardRecord>,
+    writer: bool,
+    closed: bool,
+}
+
+impl Queue {
+    fn push(&mut self, item: Item) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.items.push_back(Entry { seq, item });
+        seq
+    }
+
+    /// Whether everything queued before `seq` is written.
+    fn reached(&self, seq: u64) -> bool {
+        self.items.front().is_none_or(|head| head.seq >= seq)
+    }
+
+    /// The head, if the writer may take it now; or how long until it may.
+    fn ready(&self) -> Result<(), Option<Duration>> {
+        let Some(head) = self.items.front() else { return Err(None) };
+        if self.failed.is_some() || self.in_flight {
+            return Err(None);
+        }
+        match &head.item {
+            Item::Edit { ready_at, .. } if head.seq >= self.urgent => {
+                let wait = ready_at.saturating_duration_since(Instant::now());
+                if wait.is_zero() { Ok(()) } else { Err(Some(wait)) }
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The queue, held by [`Shared`] beside the library.
+#[derive(Default)]
+pub struct Writes {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+}
+
+impl Writes {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The queue, to add to: refused once the app is quitting, as nothing
+    /// added after the drain would be written.
+    fn open(&self) -> Result<MutexGuard<'_, Queue>, CommandError> {
+        let queue = self.lock();
+        if queue.closed {
+            return Err(CommandError::Failed { message: "the app is quitting".into() });
+        }
+        Ok(queue)
+    }
+
+    fn wait<'a>(&self, queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
+        self.changed.wait(queue).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_for<'a>(&self, queue: MutexGuard<'a, Queue>, time: Duration) -> MutexGuard<'a, Queue> {
+        self.changed.wait_timeout(queue, time).unwrap_or_else(PoisonError::into_inner).0
+    }
+}
+
+/// One item, ready to write: a retraction knows its review by now.
+enum Job {
+    Review { prompt: PromptRef, grade: Grade, mode: StudyMode, duration_ms: u32, at_ms: i64 },
+    Retract(Option<EventId>),
+    Edit { card: CardId, seen: String, fields: Vec<CardField> },
+}
+
+enum Done {
+    Review(EventId),
+    Retract,
+    Edit(EditOutcomeView),
+}
+
+impl Job {
+    fn of(queue: &Queue, item: &Item) -> Self {
+        match item {
+            Item::Review { prompt, grade, mode, duration_ms, at_ms, .. } => Self::Review {
+                prompt: *prompt,
+                grade: *grade,
+                mode: *mode,
+                duration_ms: *duration_ms,
+                at_ms: *at_ms,
+            },
+            Item::Retract { ticket } => Self::Retract(queue.reviews.get(ticket).copied()),
+            Item::Edit { card, seen, fields, .. } => {
+                let record = queue.cards.get(card);
+                // Sent before the page heard of this queue's own write: it
+                // goes from that write, not as a change made elsewhere.
+                let seen = record
+                    .filter(|r| r.ours.contains(seen))
+                    .and_then(|r| r.current.clone())
+                    .unwrap_or_else(|| seen.clone());
+                Self::Edit { card: *card, seen, fields: fields.clone() }
+            }
+        }
+    }
+
+    fn write(self, lib: &mut Library) -> Result<Done, CommandError> {
+        match self {
+            Self::Review { prompt, grade, mode, duration_ms, at_ms } => {
+                commands::review_at(lib, prompt, grade, mode, duration_ms, at_ms).map(Done::Review)
+            }
+            Self::Retract(None) => Ok(Done::Retract),
+            Self::Retract(Some(review)) => commands::retract_event(lib, review).map(|()| Done::Retract),
+            Self::Edit { card, seen, fields } => {
+                commands::write_edit(lib, card, &seen, fields).map(Done::Edit)
+            }
+        }
+    }
+}
+
+/// A fault that will fail the same way every time: the item is dropped.
+fn lasting(e: &CommandError) -> bool {
+    !matches!(e, CommandError::Failed { .. } | CommandError::OpenFailed(_))
+}
+
+fn message(e: &CommandError) -> String {
+    match e {
+        CommandError::Failed { message } => message.clone(),
+        CommandError::OpenFailed(failed) => format!("the library couldn't be opened: {:?}", failed.reason),
+        e => format!("{e:?}"),
+    }
+}
+
+/// Record what writing the head did; `true` when it is done with.
+fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) -> bool {
+    match (item, result) {
+        (_, Err(e)) if !lasting(&e) => {
+            queue.failed = Some(message(&e));
+            return false;
+        }
+        (Item::Review { ticket, .. }, Ok(Done::Review(review))) => {
+            queue.reviews.insert(*ticket, review);
+            if queue.reviews.len() > TICKETS_KEPT {
+                queue.reviews.pop_first();
+            }
+        }
+        (Item::Review { ticket, .. }, Err(_)) => queue.gone.push(*ticket),
+        (Item::Edit { card, number, seen, .. }, result) => {
+            let record = queue.cards.entry(*card).or_default();
+            let outcome = result.and_then(|done| match done {
+                Done::Edit(outcome) => Ok(outcome),
+                _ => Err(CommandError::Failed { message: "an edit wrote something else".into() }),
+            });
+            if let Ok(EditOutcomeView::Saved { seen: now }) = &outcome {
+                let from = if record.ours.contains(seen) { record.current.clone() } else { None };
+                record.ours.push_back(from.unwrap_or_else(|| seen.clone()));
+                if record.ours.len() > STAMPS_KEPT {
+                    record.ours.pop_front();
+                }
+                record.current = Some(now.clone());
+            } else {
+                record.ours.clear();
+                record.current = None;
+            }
+            record.settled = Some((*number, outcome));
+        }
+        (Item::Retract { .. }, Err(e)) => eprintln!("kata: an undo was dropped: {}", message(&e)),
+        (_, Ok(_)) => {}
+    }
+    true
+}
+
+impl Shared {
+    fn writes(&self) -> &Writes {
+        &self.writes
+    }
+
+    /// Queue an answer to `prompt`, given now.
+    ///
+    /// # Errors
+    /// `BadId` or `BadInput` for a prompt that isn't one.
+    /// `Failed` once the app is quitting.
+    pub fn review_later(
+        self: &Arc<Self>,
+        prompt: &PromptInput,
+        grade: Grade,
+        mode: StudyMode,
+        duration_ms: u32,
+    ) -> Result<Ticket, CommandError> {
+        let prompt = commands::prompt_ref(prompt)?;
+        let at_ms = self.clock.now_ms();
+        let mut queue = self.writes().open()?;
+        let ticket = Ticket(queue.next_ticket);
+        queue.next_ticket += 1;
+        queue.push(Item::Review { ticket, prompt, grade, mode, duration_ms, at_ms });
+        self.wake(queue);
+        Ok(ticket)
+    }
+
+    /// Queue undoing the answer `ticket` named; one never written (or
+    /// dropped) is left as it is.
+    ///
+    /// # Errors
+    /// `BadInput` for a ticket that isn't one.
+    /// `Failed` once the app is quitting.
+    pub fn retract_later(self: &Arc<Self>, ticket: &str) -> Result<(), CommandError> {
+        let ticket: Ticket = ticket.parse()?;
+        let mut queue = self.writes().open()?;
+        queue.push(Item::Retract { ticket });
+        self.wake(queue);
+        Ok(())
+    }
+
+    /// Queue an edit of card `id` from the read that gave `seen`, written
+    /// [`EDIT_DELAY_MS`] after the last change. A newer edit of the card
+    /// replaces one still waiting, which keeps its place and its `seen`.
+    /// The edit's number, as [`SettledEdit`] reports it.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` for a `seen` no read gave; `TooLarge` naming a
+    /// field past 256 KB.
+    /// `Failed` once the app is quitting.
+    pub fn edit_card_later(
+        self: &Arc<Self>,
+        id: &str,
+        seen: &str,
+        edit: CardEdit,
+    ) -> Result<u64, CommandError> {
+        let (card, stamp, fields) = commands::checked_edit(id, seen, edit)?;
+        let ready_at = Instant::now() + Duration::from_millis(EDIT_DELAY_MS);
+        let mut queue = self.writes().open()?;
+        let number = queue.next_edit;
+        queue.next_edit += 1;
+        let in_flight = queue.in_flight;
+        let waiting =
+            queue.items.iter().rposition(|q| q.item.edits(card)).filter(|&at| !(at == 0 && in_flight));
+        if let Some(Entry { item: Item::Edit { number: n, fields: f, ready_at: r, .. }, .. }) =
+            waiting.and_then(|at| queue.items.get_mut(at))
+        {
+            (*n, *f, *r) = (number, fields, ready_at);
+        } else {
+            queue.push(Item::Edit { card, number, seen: stamp, fields, ready_at });
+        }
+        self.wake(queue);
+        Ok(number)
+    }
+
+    /// Once no answer or retraction is left to write, the queue's head has
+    /// failed, or `patience` has passed: how the queue stands.
+    pub fn settle_writes(&self, patience: Duration) -> WriteState {
+        let writes = self.writes();
+        let until = Instant::now() + patience;
+        let mut queue = writes.lock();
+        loop {
+            let saving = queue.items.iter().any(|q| q.item.is_answer());
+            let left = until.saturating_duration_since(Instant::now());
+            if !saving || queue.failed.is_some() || left.is_zero() {
+                return WriteState {
+                    saving,
+                    failed: queue.failed.clone(),
+                    gone: std::mem::take(&mut queue.gone),
+                };
+            }
+            queue = writes.wait_for(queue, left);
+        }
+    }
+
+    /// Once card `id`'s edits are written: what came of the last, or
+    /// `None` if none was queued.
+    ///
+    /// # Errors
+    /// `BadId`; the edit's own error (`Gone` for a deck deleted since it
+    /// was shown); `Failed` while the queue's head has failed.
+    pub fn settle_edit(&self, id: &str) -> Result<Option<SettledEdit>, CommandError> {
+        let card = commands::card_id(id)?;
+        let writes = self.writes();
+        let mut queue = writes.lock();
+        loop {
+            if let Some(failed) = &queue.failed {
+                return Err(CommandError::Failed { message: failed.clone() });
+            }
+            if !queue.items.iter().any(|q| q.item.edits(card)) {
+                return match queue.cards.get(&card).and_then(|r| r.settled.clone()) {
+                    None => Ok(None),
+                    Some((edit, outcome)) => outcome.map(|outcome| Some(SettledEdit { edit, outcome })),
+                };
+            }
+            queue = writes.wait(queue);
+        }
+    }
+
+    /// Write card `id`'s waiting edit now (after what is queued before it),
+    /// and say what came of it, as [`Shared::settle_edit`].
+    ///
+    /// # Errors
+    /// As [`Shared::settle_edit`].
+    pub fn flush_edit(&self, id: &str) -> Result<Option<SettledEdit>, CommandError> {
+        let card = commands::card_id(id)?;
+        {
+            let mut queue = self.writes().lock();
+            if let Some(last) = queue.items.iter().rev().find(|q| q.item.edits(card)) {
+                queue.urgent = queue.urgent.max(last.seq + 1);
+                self.writes().changed.notify_all();
+            }
+        }
+        self.settle_edit(id)
+    }
+
+    /// Try the failed write at the head of the queue again.
+    pub fn retry_writes(&self) {
+        let mut queue = self.writes().lock();
+        queue.failed = None;
+        drop(queue);
+        self.writes().changed.notify_all();
+    }
+
+    /// Run `f` on the library once everything queued before now is written
+    /// (waiting edits at once), or the queue's head has failed.
+    ///
+    /// # Errors
+    /// As [`Shared::with`].
+    pub fn after_writes<T>(
+        &self,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let writes = self.writes();
+        let mut queue = writes.lock();
+        let target = queue.next_seq;
+        if !queue.reached(target) {
+            queue.urgent = queue.urgent.max(target);
+            writes.changed.notify_all();
+            while !queue.reached(target) && queue.failed.is_none() && !queue.closed {
+                queue = writes.wait(queue);
+            }
+        }
+        drop(queue);
+        self.with(f)
+    }
+
+    /// Try everything queued once, waiting edits included, and return:
+    /// what fails is logged and left. For quitting; the writer stops.
+    pub fn drain(&self) {
+        let writes = self.writes();
+        let mut queue = writes.lock();
+        queue.closed = true;
+        writes.changed.notify_all();
+        while queue.in_flight {
+            queue = writes.wait(queue);
+        }
+        while let Some(head) = queue.items.pop_front() {
+            let job = Job::of(&queue, &head.item);
+            drop(queue);
+            let result = self.with(|lib| job.write(lib));
+            queue = writes.lock();
+            if let Err(e) = &result
+                && !lasting(e)
+            {
+                eprintln!("kata: a write was lost on quitting: {}", message(e));
+                continue;
+            }
+            settle(&mut queue, &head.item, result);
+        }
+        queue.failed = None;
+        writes.changed.notify_all();
+    }
+
+    /// Start the writer if it isn't running, and wake it.
+    fn wake(self: &Arc<Self>, mut queue: MutexGuard<'_, Queue>) {
+        if !queue.writer && !queue.closed {
+            queue.writer = true;
+            let shared = Arc::clone(self);
+            thread::Builder::new()
+                .name("kata-writes".into())
+                .spawn(move || shared.write_queue())
+                .expect("the writer thread starts");
+        }
+        drop(queue);
+        self.writes().changed.notify_all();
+    }
+
+    /// The writer: each item in turn, until the app quits.
+    fn write_queue(&self) {
+        let writes = self.writes();
+        let mut queue = writes.lock();
+        loop {
+            if queue.closed {
+                return;
+            }
+            match queue.ready() {
+                Err(None) => queue = writes.wait(queue),
+                Err(Some(time)) => queue = writes.wait_for(queue, time),
+                Ok(()) => {
+                    let head = queue.items.front().expect("ready means a head");
+                    let (item, job) = (head.item.clone(), Job::of(&queue, &head.item));
+                    queue.in_flight = true;
+                    drop(queue);
+                    let result = self.with(|lib| job.write(lib));
+                    queue = writes.lock();
+                    queue.in_flight = false;
+                    if settle(&mut queue, &item, result) {
+                        queue.items.pop_front();
+                    }
+                    writes.changed.notify_all();
+                }
+            }
+        }
+    }
+}

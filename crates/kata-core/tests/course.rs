@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Course data: a deck's assessment dates, nice-to-learn marks on decks and
+//! cards, and the time each card was added.
+
+mod common;
+
+use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, card, device_at, exchange};
+use kata_core::CoreError;
+use kata_core::event::{CardField, DeckField};
+use kata_core::ids::{CardId, DeckId};
+use kata_core::model::CardKind;
+use kata_core::store::{Cell, Library};
+
+fn dates(list: &[&str]) -> DeckField {
+    DeckField::Assessments(list.iter().map(|d| (*d).to_owned()).collect())
+}
+
+fn assessments(lib: &Library, deck: DeckId) -> Vec<String> {
+    lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().assessments
+}
+
+fn deck_nice(lib: &Library, deck: DeckId) -> bool {
+    lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().nice
+}
+
+fn card_nice(lib: &Library, id: CardId) -> bool {
+    lib.card_for_edit(id).unwrap().unwrap().nice
+}
+
+/// A column of one table's row, from the library's full snapshot.
+fn column(lib: &Library, table: &str, name: &str, row: usize) -> Cell {
+    let snapshot = lib.snapshot().unwrap();
+    let table = snapshot.tables.into_iter().find(|t| t.name == table).unwrap();
+    let at = table.columns.iter().position(|c| c == name).unwrap_or_else(|| panic!("no column {name}"));
+    table.rows[row][at].clone()
+}
+
+/// Every prompt row's `nice` and `added`, in key order.
+fn prompt_course(lib: &Library) -> Vec<(Cell, Cell)> {
+    let snapshot = lib.snapshot().unwrap();
+    let table = snapshot.tables.into_iter().find(|t| t.name == "prompts").unwrap();
+    let nice = table.columns.iter().position(|c| c == "nice").unwrap();
+    let added = table.columns.iter().position(|c| c == "added").unwrap();
+    table.rows.iter().map(|r| (r[nice].clone(), r[added].clone())).collect()
+}
+
+#[test]
+fn assessment_dates_are_kept_sorted() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Course", None).unwrap();
+    assert!(assessments(&lib, deck).is_empty(), "none to begin with");
+    lib.set_deck(deck, vec![dates(&["2027-03-01", "2026-12-20", "2027-03-01", "2028-02-29"])]).unwrap();
+    assert_eq!(assessments(&lib, deck), ["2026-12-20", "2027-03-01", "2028-02-29"]);
+    lib.set_deck(deck, vec![dates(&[])]).unwrap();
+    assert!(assessments(&lib, deck).is_empty(), "cleared");
+}
+
+#[test]
+fn a_bad_date_is_refused() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Course", None).unwrap();
+    lib.set_deck(deck, vec![dates(&["2026-12-20"])]).unwrap();
+    for bad in [
+        "2026-02-30",
+        "26-1-1",
+        "",
+        "2027-02-29",
+        "2026-13-01",
+        "2026-00-10",
+        "2026-1-01",
+        " 2026-12-20",
+        "2026-12-20T00",
+        "２０２６-12-20",
+    ] {
+        let refused = lib.set_deck(deck, vec![dates(&["2027-01-01", bad])]);
+        assert!(matches!(refused, Err(CoreError::InvalidInput(_))), "{bad:?}: {refused:?}");
+    }
+    assert_eq!(assessments(&lib, deck), ["2026-12-20"], "nothing was written");
+}
+
+#[test]
+fn the_later_date_list_wins_on_every_device() {
+    let (mut a, clock_a) = device_at(T0);
+    let (mut b, clock_b) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    exchange(&mut a, &mut b);
+    // Both change the dates before they next sync: the later list wins
+    // whole, on both, rather than the two merging.
+    clock_a.advance(1_000);
+    a.set_deck(deck, vec![dates(&["2027-01-10", "2027-02-10"])]).unwrap();
+    clock_b.advance(2_000);
+    b.set_deck(deck, vec![dates(&["2027-03-10"])]).unwrap();
+    exchange(&mut a, &mut b);
+    assert_eq!(assessments(&a, deck), ["2027-03-10"]);
+    assert_eq!(assessments(&b, deck), ["2027-03-10"]);
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+}
+
+/// The phone changes one field offline; the Mac then changes another of the
+/// same deck or card. The phone's change is older than the Mac's, yet it is
+/// the only change to its field, so it wins that field when it arrives.
+#[test]
+fn an_older_change_that_arrives_late_still_counts() {
+    let (mut mac, mac_clock) = device_at(T0);
+    let (mut phone, phone_clock) = device_at(T0);
+    let deck = mac.create_deck("Course", None).unwrap();
+    let id = mac.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    exchange(&mut mac, &mut phone);
+    phone_clock.set(T0 + HOUR_MS);
+    phone.set_deck(deck, vec![dates(&["2027-01-10"]), DeckField::Nice(true)]).unwrap();
+    phone.edit_card(id, vec![CardField::Nice(true)]).unwrap();
+    mac_clock.set(T0 + 2 * HOUR_MS);
+    mac.set_deck(deck, vec![DeckField::Name("Renamed".into())]).unwrap();
+    mac.edit_card(id, vec![CardField::Back("The Mac's".into())]).unwrap();
+    exchange(&mut mac, &mut phone);
+    assert_eq!(assessments(&mac, deck), ["2027-01-10"]);
+    assert!(deck_nice(&mac, deck), "the deck's mark");
+    assert!(card_nice(&mac, id), "the card's mark");
+    assert_eq!(mac.snapshot().unwrap(), phone.snapshot().unwrap());
+}
+
+#[test]
+fn nice_to_learn_is_marked_on_a_deck_or_a_card() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Course", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    assert!(!deck_nice(&lib, deck) && !card_nice(&lib, id), "neither to begin with");
+    lib.set_deck(deck, vec![DeckField::Nice(true)]).unwrap();
+    assert!(deck_nice(&lib, deck));
+    assert!(!card_nice(&lib, id), "the card's own mark stays its own");
+    lib.edit_card(id, vec![CardField::Nice(true)]).unwrap();
+    assert!(card_nice(&lib, id));
+}
+
+/// Today's reads find nice-to-learn prompts by an index on `prompts`, so
+/// each prompt carries its card's mark or its deck's, kept in step.
+#[test]
+fn a_prompt_is_nice_when_its_card_or_its_deck_is() {
+    let (mut lib, _) = device_at(T0);
+    let marked = lib.create_deck("Marked", None).unwrap();
+    let plain = lib.create_deck("Plain", None).unwrap();
+    let id = lib.add_card(plain, card(CardKind::Reversed, "Q")).unwrap();
+    let nice = |lib: &Library| prompt_course(lib).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(nice(&lib), [Cell::Integer(0), Cell::Integer(0)]);
+    lib.set_deck(marked, vec![DeckField::Nice(true)]).unwrap();
+    lib.edit_card(id, vec![CardField::Deck(marked)]).unwrap();
+    assert_eq!(nice(&lib), [Cell::Integer(1), Cell::Integer(1)], "moved into a marked deck");
+    lib.set_deck(marked, vec![DeckField::Nice(false)]).unwrap();
+    assert_eq!(nice(&lib), [Cell::Integer(0), Cell::Integer(0)], "the deck's mark taken off");
+    lib.edit_card(id, vec![CardField::Nice(true)]).unwrap();
+    assert_eq!(nice(&lib), [Cell::Integer(1), Cell::Integer(1)], "the card's own mark");
+    let before = lib.snapshot().unwrap();
+    lib.rebuild_projection().unwrap();
+    assert_eq!(lib.snapshot().unwrap(), before);
+}
+
+#[test]
+fn a_cards_added_time_is_its_first_event() {
+    let (mut a, clock) = device_at(T0);
+    let deck = a.create_deck("Course", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Reversed, "Q")).unwrap();
+    clock.advance(HOUR_MS);
+    a.edit_card(id, vec![CardField::Back("Later".into())]).unwrap();
+    assert_eq!(column(&a, "cards", "added", 0), Cell::Integer(T0), "unchanged by an edit");
+    assert_eq!(prompt_course(&a), vec![(Cell::Integer(0), Cell::Integer(T0)); 2], "its prompts carry it");
+    let before = a.snapshot().unwrap();
+    a.rebuild_projection().unwrap();
+    assert_eq!(a.snapshot().unwrap(), before, "the same after a rebuild");
+    // The edit can reach another device before the card's first event:
+    // the smallest time seen wins whichever comes first.
+    let (mut b, _) = device_at(T0);
+    let mut events = a.events_since(&kata_core::version_vector::VersionVector::default()).unwrap();
+    events.reverse();
+    for event in &events {
+        b.apply_remote(std::slice::from_ref(event)).unwrap();
+    }
+    assert_eq!(column(&b, "cards", "added", 0), Cell::Integer(T0));
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+}
+
+#[test]
+fn a_version_6_file_gains_course_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let (deck, id) = {
+        let clock = kata_core::clock::ManualClock::new(T0);
+        let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+        let deck = lib.create_deck("Old", None).unwrap();
+        let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+        clock.advance(HOUR_MS);
+        lib.edit_card(id, vec![CardField::Back("Later".into())]).unwrap();
+        (deck, id)
+    };
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V7} PRAGMA user_version = 6;"))
+        .unwrap();
+    let mut lib =
+        Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0 + 2 * HOUR_MS))).unwrap();
+    assert!(assessments(&lib, deck).is_empty() && !deck_nice(&lib, deck) && !card_nice(&lib, id));
+    assert_eq!(column(&lib, "cards", "added", 0), Cell::Integer(T0), "worked out from the card's events");
+    assert_eq!(prompt_course(&lib), [(Cell::Integer(0), Cell::Integer(T0))]);
+    let before = lib.snapshot().unwrap();
+    lib.rebuild_projection().unwrap();
+    assert_eq!(lib.snapshot().unwrap(), before, "as a rebuild works it out");
+    lib.set_deck(deck, vec![dates(&["2027-01-10"])]).unwrap();
+    assert_eq!(assessments(&lib, deck), ["2027-01-10"]);
+}
+
+/// The older files' undo steps still chain: version 7 back to 4.
+#[test]
+fn the_undo_steps_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    drop(Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"))
+        .unwrap();
+    drop(Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap());
+}

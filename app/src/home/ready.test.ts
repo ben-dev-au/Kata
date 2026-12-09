@@ -20,6 +20,8 @@ const deck = (dueCards: number, newCards: number, newLeft: number, more: Partial
   startedCards: 0,
   newTaken: 0,
   codeLanguage: "",
+  assessments: [],
+  nice: false,
   ...more,
 });
 

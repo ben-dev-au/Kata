@@ -15,10 +15,13 @@ mod queries;
 mod render;
 mod schema;
 mod search;
+mod settings;
 mod snapshot;
 mod state;
 mod study;
 mod sync_counts;
+mod times;
+mod today;
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
@@ -51,6 +54,8 @@ use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
 pub use self::study::{NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
+pub use self::times::AnswerTimes;
+pub use self::today::{DayInfo, ORDER, Order, Today};
 
 /// A review just recorded: its event, to undo it by, and its prompt's new
 /// schedule.
@@ -240,14 +245,26 @@ impl Library {
         Ok(id)
     }
 
+    /// Assessment dates are kept sorted, each once.
+    ///
     /// # Errors
-    /// `NotFound` if the deck, or a collection it is moved to, isn't live.
+    /// `NotFound` if the deck, or a collection it is moved to, isn't live;
+    /// `InvalidInput` for an assessment date not written `YYYY-MM-DD`.
     pub fn set_deck(&mut self, id: DeckId, fields: Vec<DeckField>) -> Result<()> {
         self.require_live(Table::Decks, id.as_uuid(), "deck")?;
+        let fields = fields
+            .into_iter()
+            .map(|f| match f {
+                DeckField::Assessments(dates) => {
+                    Ok(DeckField::Assessments(crate::date::sorted_dates(&dates)?))
+                }
+                f => Ok(f),
+            })
+            .collect::<Result<Vec<_>>>()?;
         // Unchanged fields go first, so resending a deck's current (deleted)
         // collection is a no-op rather than an error.
         let fields =
-            self.changed(Table::Decks, id.as_uuid(), fields, |f| Ok((f.name(), deck_field_value(f))))?;
+            self.changed(Table::Decks, id.as_uuid(), fields, |f| Ok((f.name(), deck_field_value(f)?)))?;
         if fields.is_empty() {
             return Ok(());
         }
@@ -378,6 +395,24 @@ impl Library {
         mode: StudyMode,
         duration_ms: u32,
     ) -> Result<Reviewed> {
+        let now = self.wall.now_ms();
+        self.review_at(prompt, grade, mode, duration_ms, now)
+    }
+
+    /// As [`Library::review`], for an answer given at `at_ms` (it may have
+    /// waited to be written): the review keeps that time, or just after the
+    /// prompt's last review if that is later.
+    ///
+    /// # Errors
+    /// As [`Library::review`].
+    pub fn review_at(
+        &mut self,
+        prompt: PromptRef,
+        grade: Grade,
+        mode: StudyMode,
+        duration_ms: u32,
+        at_ms: i64,
+    ) -> Result<Reviewed> {
         self.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
         if !self.prompt_active(prompt)? {
             return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
@@ -385,11 +420,10 @@ impl Library {
         // Strictly after this prompt's last review, even if the wall clock is
         // behind it: the schedule is worked out in review-time order, and a
         // tie would be settled by writer id, not by which answer came later.
-        let now = self.wall.now_ms();
         let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
         let reviewed_at_ms = match last {
-            None => now,
-            Some(last) => now.max(last.checked_add(1).ok_or_else(|| {
+            None => at_ms,
+            Some(last) => at_ms.max(last.checked_add(1).ok_or_else(|| {
                 CoreError::InvalidInput(
                     "this prompt's last review is dated at the largest possible time".into(),
                 )
@@ -737,9 +771,10 @@ impl Library {
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         for op in ops {
-            let latest = match target(&op) {
-                Some((table, id)) => entity_clock(&tx, table, id)?,
-                None => None,
+            let latest = match (&op, target(&op)) {
+                (_, Some((table, id))) => entity_clock(&tx, table, id)?,
+                (Op::Setting { name, .. }, None) => apply::setting_clock(&tx, name)?,
+                (_, None) => None,
             };
             let reading = match latest {
                 Some(latest) => hlc.tick_after(latest, now),

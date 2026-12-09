@@ -1,0 +1,13 @@
+{
+  "about": "A deck with an assessment within 5 days and must-learn cards unseen makes its cards current and takes three quarters of the day (decision 82).",
+  "steps": [
+    {"deck": "Older"},
+    {"add": {"deck": "Older", "kind": "basic", "count": 12}},
+    {"deck": "Course"},
+    {"add": {"deck": "Course", "kind": "basic", "count": 12}},
+    {"wait": 1728000000},
+    {"deckField": {"deck": "Course", "assessments": ["2025-12-26"]}},
+    {"setting": {"name": "daily_minutes", "value": 5}},
+    {"today": {"offered": [12, 13, 14, 15, 16, 17, 18, 19, 20, 0, 1, 2]}}
+  ]
+}

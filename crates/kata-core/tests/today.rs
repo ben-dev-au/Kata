@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Today's view: with no daily time, Phase 6's rule; with one, the day's
+//! time shared between current topics and older cards, must-learn first,
+//! each prompt costing the time your own answers take.
+
+mod common;
+
+use common::{HOUR_MS, T0, card, device_at, send};
+use kata_core::clock::{ManualClock, WallClock as _};
+use kata_core::date::LocalDate;
+use kata_core::event::{CardField, DeckField};
+use kata_core::ids::{DeckId, EventId, PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::scheduler::DAY_MS;
+use kata_core::settings::Setting;
+use kata_core::store::{DayInfo, Library, Scope, StudyQuery, Today};
+
+/// Nine in the morning, 60 days after T0's day.
+const NOW: i64 = (T0 / DAY_MS + 60) * DAY_MS + 9 * HOUR_MS;
+
+/// The UTC day holding `now`, as a device in UTC sees it.
+fn day_of(now: i64) -> DayInfo {
+    let day = now.div_euclid(DAY_MS);
+    DayInfo {
+        day_start_ms: day * DAY_MS,
+        next_day_start_ms: (day + 1) * DAY_MS,
+        local_day: i32::try_from(day).unwrap(),
+    }
+}
+
+fn date_in(days: i64) -> String {
+    LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS) + days).unwrap().to_string()
+}
+
+struct Day {
+    lib: Library,
+    clock: ManualClock,
+}
+
+impl Day {
+    /// A library begun 400 days ago, so cards can be added in the past: its
+    /// changes' clock only moves forward.
+    fn new() -> Self {
+        let (lib, clock) = device_at(NOW - 400 * DAY_MS);
+        Self { lib, clock }
+    }
+
+    fn deck(&mut self, name: &str) -> DeckId {
+        self.lib.create_deck(name, None).unwrap()
+    }
+
+    fn minutes(&mut self, minutes: u32) {
+        self.clock.set(NOW);
+        self.lib.set_setting(Setting::DailyMinutes, &minutes.to_string()).unwrap();
+    }
+
+    /// `n` cards added `days_ago`, never answered, in the order made.
+    fn new_cards(&mut self, deck: DeckId, n: usize, days_ago: i64) -> Vec<PromptRef> {
+        self.clock.set(NOW - days_ago * DAY_MS);
+        let cards = (0..n).map(|i| card(CardKind::Basic, &format!("Card {i}"))).collect();
+        let ids = self.lib.add_cards(deck, cards).unwrap();
+        self.clock.set(NOW);
+        ids.into_iter().map(|card| PromptRef { card, key: PromptKey::Front }).collect()
+    }
+
+    /// `n` cards added and first answered `days_ago`, a second apart: all
+    /// due now, the first made the most overdue.
+    fn due_cards(&mut self, deck: DeckId, n: usize, days_ago: i64) -> Vec<PromptRef> {
+        let prompts = self.new_cards(deck, n, days_ago);
+        self.clock.set(NOW - days_ago * DAY_MS);
+        for &p in &prompts {
+            self.clock.advance(1_000);
+            self.lib.review(p, Grade::Good, StudyMode::Flip, 25_000).unwrap();
+        }
+        self.clock.set(NOW);
+        prompts
+    }
+
+    fn mark_nice(&mut self, prompts: &[PromptRef]) {
+        for p in prompts {
+            self.lib.edit_card(p.card, vec![CardField::Nice(true)]).unwrap();
+        }
+    }
+
+    /// An answer given now that took `ms`.
+    fn answer(&mut self, prompt: PromptRef, ms: u32) -> EventId {
+        self.clock.advance(1_000);
+        self.lib.review(prompt, Grade::Good, StudyMode::Flip, ms).unwrap().review
+    }
+
+    fn today(&self) -> Today {
+        self.lib.today(&day_of(self.clock.now_ms())).unwrap()
+    }
+}
+
+#[test]
+fn no_daily_time_keeps_phase_6s_rule() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 30, 30);
+    let fresh = d.new_cards(deck, 25, 30);
+    for &p in &fresh[..3] {
+        d.answer(p, 25_000);
+    }
+    let today = d.today();
+    assert_eq!(today.budget_ms, None);
+    assert_eq!((today.minutes_left, today.catching_up_days, today.nice_waiting), (None, None, 0));
+    // Everything due, most overdue first; then 17 new, as 3 of 20 were begun today.
+    let expected: Vec<PromptRef> = due.iter().chain(&fresh[3..20]).copied().collect();
+    assert_eq!(today.offered, expected);
+    assert_eq!(today.by_deck, [(deck, 47)]);
+    let query = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day: day_of(NOW), cards: None };
+    let page = d.lib.study(&query, None, 100).unwrap();
+    let studied: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
+    assert_eq!(studied, expected, "a session asks the same");
+}
+
+#[test]
+fn new_cards_a_day_is_a_setting() {
+    let mut d = Day::new();
+    let deck = d.deck("New");
+    let fresh = d.new_cards(deck, 30, 30);
+    d.lib.set_setting(Setting::NewPerDay, "5").unwrap();
+    assert_eq!(d.today().offered, fresh[..5]);
+}
+
+#[test]
+fn the_offer_fits_the_time_left() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 100, 30);
+    d.minutes(10);
+    let today = d.today();
+    assert_eq!(today.budget_ms, Some(600_000));
+    assert_eq!(today.minutes_left, Some(10));
+    // 10 s each, the time until 50 answers to seen prompts say otherwise.
+    assert_eq!(today.offered, due[..60]);
+    for &p in &due[..6] {
+        d.answer(p, 10_000);
+    }
+    let today = d.today();
+    assert_eq!(today.used_ms, 60_000);
+    assert_eq!(today.minutes_left, Some(9));
+    assert_eq!(today.offered, due[6..60], "the rest of the same offer");
+}
+
+#[test]
+fn current_gets_half_and_gives_back_what_it_leaves() {
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    let old = d.due_cards(older, 100, 30);
+    let new = d.due_cards(current, 100, 10);
+    d.minutes(10);
+    let expected: Vec<PromptRef> = new[..30].iter().chain(&old[..30]).copied().collect();
+    assert_eq!(d.today().offered, expected, "half each, current first");
+
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    let old = d.due_cards(older, 100, 30);
+    let new = d.due_cards(current, 5, 10);
+    d.minutes(10);
+    let expected: Vec<PromptRef> = new.iter().chain(&old[..55]).copied().collect();
+    assert_eq!(d.today().offered, expected, "what current leaves goes to older");
+}
+
+#[test]
+fn an_assessment_within_5_days_gets_three_quarters() {
+    for (days, current) in [(3, 18), (10, 12)] {
+        let mut d = Day::new();
+        let older = d.deck("Older");
+        let course = d.deck("Course");
+        let old = d.due_cards(older, 100, 30);
+        // Added long ago: current only by its deck's coming assessment.
+        let topic = d.new_cards(course, 100, 30);
+        d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(days)])]).unwrap();
+        d.minutes(10);
+        let older_count = (600 - current * 25) / 10;
+        let expected: Vec<PromptRef> = topic[..current].iter().chain(&old[..older_count]).copied().collect();
+        assert_eq!(d.today().offered, expected, "an assessment in {days} days");
+    }
+}
+
+#[test]
+fn must_learn_comes_first_and_nice_is_counted() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let nice = d.due_cards(deck, 50, 31);
+    let must = d.due_cards(deck, 50, 30);
+    d.mark_nice(&nice);
+    d.minutes(10);
+    let today = d.today();
+    let expected: Vec<PromptRef> = must.iter().chain(&nice[..10]).copied().collect();
+    assert_eq!(today.offered, expected, "must-learn first, though less overdue");
+    assert_eq!(today.nice_waiting, 40);
+}
+
+#[test]
+fn time_used_on_another_device_counts() {
+    let mut a = Day::new();
+    let deck = a.deck("Older");
+    let due = a.due_cards(deck, 100, 30);
+    a.minutes(10);
+    let (mut b, b_clock) = device_at(NOW);
+    send(&a.lib, &mut b);
+    for &p in &due[..3] {
+        b_clock.advance(1_000);
+        b.review(p, Grade::Good, StudyMode::Flip, 100_000).unwrap();
+    }
+    send(&b, &mut a.lib);
+    let today = a.today();
+    assert_eq!(today.used_ms, 300_000);
+    assert_eq!(today.offered, due[3..33]);
+}
+
+#[test]
+fn a_retracted_answer_gives_its_time_back() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 100, 30);
+    d.minutes(10);
+    let answer = d.answer(due[0], 60_000);
+    assert_eq!(d.today().used_ms, 60_000);
+    d.lib.retract(answer).unwrap();
+    let today = d.today();
+    assert_eq!(today.used_ms, 0);
+    assert_eq!(today.offered, due[..60]);
+}
+
+#[test]
+fn five_minutes_with_slow_cards_still_offers_one() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 10, 30);
+    d.minutes(5);
+    d.answer(due[0], 295_000);
+    assert_eq!(d.today().offered, due[1..2], "5 s left, a prompt takes 10 s: one all the same");
+    d.answer(due[1], 5_000);
+    assert_eq!(d.today().offered, Vec::<PromptRef>::new(), "no time left");
+}
+
+#[test]
+fn two_devices_offer_the_same_prompts() {
+    let mut a = Day::new();
+    let older = a.deck("Older");
+    let current = a.deck("Current");
+    a.due_cards(older, 40, 30);
+    let nice = a.due_cards(current, 40, 10);
+    a.mark_nice(&nice[..20]);
+    a.new_cards(current, 40, 2);
+    a.minutes(15);
+    let (mut b, _clock) = device_at(NOW);
+    send(&a.lib, &mut b);
+    let day = day_of(NOW);
+    assert_eq!(b.today(&day).unwrap(), a.today());
+}
+
+#[test]
+fn twenty_thousand_due_after_a_year_away() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 20_000, 365);
+    d.minutes(15);
+    let today = d.today();
+    assert_eq!(today.offered, due[..90]);
+    // 200,000 s of due work: 900 s today, then 900 s a day.
+    assert_eq!(today.catching_up_days, Some(223));
+}
+
+#[test]
+fn old_new_cards_follow_older_due_ones() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let fresh = d.new_cards(deck, 20, 60);
+    let due = d.due_cards(deck, 20, 30);
+    d.minutes(10);
+    // 200 s of due cards, then 400 s of new ones at 25 s each.
+    let expected: Vec<PromptRef> = due.iter().chain(&fresh[..16]).copied().collect();
+    assert_eq!(d.today().offered, expected);
+}
+
+#[test]
+fn a_library_of_only_old_new_cards_is_offered() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let fresh = d.new_cards(deck, 100, 60);
+    d.minutes(10);
+    let today = d.today();
+    assert_eq!(today.offered, fresh[..24]);
+    assert_eq!(today.catching_up_days, None, "nothing due is left out");
+}
+
+#[test]
+fn two_near_assessments_take_the_nearest_first() {
+    let mut d = Day::new();
+    let later = d.deck("Later");
+    let sooner = d.deck("Sooner");
+    let late = d.new_cards(later, 30, 30);
+    let soon = d.new_cards(sooner, 30, 30);
+    d.lib.set_deck(later, vec![DeckField::Assessments(vec![date_in(4)])]).unwrap();
+    d.lib.set_deck(sooner, vec![DeckField::Assessments(vec![date_in(2)])]).unwrap();
+    d.minutes(20);
+    // 900 s for current: the sooner deck's 30 (750 s), then 6 of the later's.
+    let expected: Vec<PromptRef> = soon.iter().chain(&late[..6]).copied().collect();
+    assert_eq!(d.today().offered[..36], expected);
+}
+
+#[test]
+fn the_three_quarters_end_when_must_learn_is_all_seen() {
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let course = d.deck("Course");
+    let old = d.due_cards(older, 100, 30);
+    let topic = d.new_cards(course, 10, 30);
+    d.mark_nice(&topic[5..]);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(3)])]).unwrap();
+    d.minutes(10);
+    assert_eq!(d.today().offered[..10], topic[..], "must-learn unseen: three quarters, nice after");
+    for &p in &topic[..5] {
+        d.answer(p, 25_000);
+    }
+    // Half again: 300 s for current, less the 125 s its answers took; the
+    // five nice-to-learn (125 s) fit, and older has its 300 s and the 50 s
+    // current leaves.
+    let expected: Vec<PromptRef> = topic[5..].iter().chain(&old[..35]).copied().collect();
+    assert_eq!(d.today().offered, expected);
+}
+
+#[test]
+fn an_answer_a_day_ahead_is_not_counted_today() {
+    let mut a = Day::new();
+    let deck = a.deck("Older");
+    let due = a.due_cards(deck, 100, 30);
+    a.minutes(10);
+    let (mut b, b_clock) = device_at(NOW + DAY_MS);
+    send(&a.lib, &mut b);
+    b_clock.advance(1_000);
+    b.review(due[0], Grade::Good, StudyMode::Flip, 100_000).unwrap();
+    send(&b, &mut a.lib);
+    assert_eq!(a.today().used_ms, 0, "answered on a clock a day fast: tomorrow's");
+    assert_eq!(a.lib.today(&day_of(NOW + DAY_MS)).unwrap().used_ms, 100_000);
+}
+
+#[test]
+fn catching_up_counts_easy_days_and_holidays_ahead() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 300, 30);
+    d.minutes(10);
+    // 3,000 s of due work, 600 s a day: today and 4 more.
+    assert_eq!(d.today().catching_up_days, Some(5));
+    // Tomorrow and the day after easy (300 s each): one day more.
+    let weekday =
+        |days: i64| LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS) + days).unwrap().weekday();
+    d.lib.set_setting(Setting::EasyDays, &format!("[{},{}]", weekday(1), weekday(2))).unwrap();
+    assert_eq!(d.today().catching_up_days, Some(6));
+    // Days 3 to 5 a holiday, none of them counting: 1,200 s by day 2, 1,200
+    // more by day 7, then 300 on each of days 8 and 9, the easy weekdays again.
+    let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date_in(3), date_in(5));
+    d.lib.set_setting(Setting::Holidays, &holiday).unwrap();
+    assert_eq!(d.today().catching_up_days, Some(10));
+}
+
+#[test]
+fn a_session_asks_todays_offer_page_by_page() {
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    d.due_cards(older, 100, 30);
+    d.due_cards(current, 100, 10);
+    d.minutes(10);
+    let offer = d.today().offered;
+    let query = |scope| StudyQuery { scope, mode: StudyMode::Flip, day: day_of(NOW), cards: None };
+    // Read a page ahead while the one before is still being answered.
+    let mut asked = Vec::new();
+    let mut page = d.lib.study(&query(Scope::All), None, 20).unwrap();
+    assert_eq!(page.total, Some(60));
+    loop {
+        let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
+        let next = page.next.clone();
+        for &p in &prompts[..prompts.len() / 2] {
+            d.answer(p, 10_000);
+        }
+        asked.extend(prompts);
+        let Some(after) = next else { break };
+        page = d.lib.study(&query(Scope::All), Some(&after), 20).unwrap();
+    }
+    assert_eq!(asked, offer, "each once, in the day's order");
+
+    let mut d = Day::new();
+    let older = d.deck("Older");
+    let current = d.deck("Current");
+    d.due_cards(older, 100, 30);
+    let new = d.due_cards(current, 100, 10);
+    d.minutes(10);
+    let page = d.lib.study(&query(Scope::Deck(current)), None, 50).unwrap();
+    let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
+    assert_eq!(prompts, new[..30], "a deck's part of today");
+    assert_eq!(page.total, Some(30));
+}
+
+/// The local day `days` from now.
+fn local(days: i64) -> i32 {
+    i32::try_from(NOW.div_euclid(DAY_MS) + days).unwrap()
+}
+
+/// Holidays from and to these days from now.
+fn holidays(d: &mut Day, spans: &[(i64, i64)]) {
+    let list: Vec<String> = spans
+        .iter()
+        .map(|&(from, to)| format!(r#"{{"from":"{}","to":"{}"}}"#, date_in(from), date_in(to)))
+        .collect();
+    d.lib.set_setting(Setting::Holidays, &format!("[{}]", list.join(","))).unwrap();
+}
+
+fn flip_session(d: &Day, day: DayInfo) -> Vec<PromptRef> {
+    let query = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None };
+    d.lib.study(&query, None, 100).unwrap().prompts.iter().map(|p| p.view.prompt).collect()
+}
+
+#[test]
+fn an_easy_day_gets_half() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 100, 30);
+    d.minutes(15);
+    let weekday = LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS)).unwrap().weekday();
+    d.lib.set_setting(Setting::EasyDays, &format!("[{weekday}]")).unwrap();
+    let today = d.today();
+    // Half of 15 minutes, rounded down to whole minutes: 420 s, 42 at 10 s.
+    assert_eq!(today.budget_ms, Some(420_000));
+    assert_eq!(today.minutes_left, Some(7));
+    assert_eq!(today.offered, due[..42]);
+    // Easy days need a daily time to halve.
+    d.lib.set_setting(Setting::DailyMinutes, "null").unwrap();
+    assert_eq!(d.today().offered, due);
+}
+
+#[test]
+fn a_holiday_offers_nothing() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 50, 30);
+    let fresh = d.new_cards(deck, 10, 1);
+    d.mark_nice(&fresh[..5]);
+    holidays(&mut d, &[(0, 6)]);
+    for minutes in [None, Some(20)] {
+        if let Some(m) = minutes {
+            d.minutes(m);
+        }
+        let today = d.today();
+        assert_eq!(today.offered, [], "{minutes:?}");
+        assert_eq!(today.holiday_until, Some(local(6)));
+        assert_eq!((today.catching_up_days, today.nice_waiting), (None, 0), "nothing counts as waiting");
+        assert_eq!(today.early, []);
+        assert_eq!(flip_session(&d, day_of(NOW)), [], "a session asks nothing either");
+    }
+    assert_eq!(d.today().budget_ms, Some(0));
+    assert_eq!(d.today().minutes_left, Some(0));
+}
+
+#[test]
+fn a_holiday_that_started_yesterday() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 20, 30);
+    d.minutes(20);
+    holidays(&mut d, &[(-1, 1)]);
+    assert_eq!(d.today().offered, []);
+    assert_eq!(d.today().holiday_until, Some(local(1)));
+    d.clock.set(NOW + 2 * DAY_MS);
+    let back = d.lib.today(&day_of(NOW + 2 * DAY_MS)).unwrap();
+    assert_eq!((back.offered, back.holiday_until), (due, None));
+}
+
+#[test]
+fn a_holiday_a_year_long() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 20, 30);
+    d.minutes(20);
+    holidays(&mut d, &[(-3, 362)]);
+    let today = d.today();
+    assert_eq!(
+        (today.offered.len(), today.holiday_until, today.catching_up_days),
+        (0, Some(local(362)), None)
+    );
+    d.clock.set(NOW + 363 * DAY_MS);
+    let back = d.lib.today(&day_of(NOW + 363 * DAY_MS)).unwrap();
+    assert_eq!((back.offered.len(), back.holiday_until), (20, None));
+}
+
+#[test]
+fn overlapping_holidays_merge() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 20, 30);
+    d.minutes(20);
+    // 0 to 3 and 2 to 8 overlap; 9 to 10 follows on; 20 to 25 is apart.
+    holidays(&mut d, &[(0, 3), (2, 8), (9, 10), (20, 25)]);
+    assert_eq!(d.today().holiday_until, Some(local(10)));
+    let later = |days: i64| d.lib.today(&day_of(NOW + days * DAY_MS)).unwrap().holiday_until;
+    assert_eq!(later(5), Some(local(10)));
+    assert_eq!(later(11), None);
+    assert_eq!(later(22), Some(local(25)));
+}
+
+#[test]
+fn a_holiday_removed_while_away_brings_catching_up() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 300, 30);
+    d.minutes(10);
+    holidays(&mut d, &[(-10, 2)]);
+    assert_eq!((d.today().offered.len(), d.today().catching_up_days), (0, None));
+    holidays(&mut d, &[]);
+    let today = d.today();
+    // The work waited: 3,000 s of it, 600 s a day.
+    assert_eq!(today.offered, due[..60]);
+    assert_eq!((today.holiday_until, today.catching_up_days), (None, Some(5)));
+}
+
+#[test]
+fn study_early_offers_what_falls_due_while_away() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let overdue = d.due_cards(deck, 10, 30);
+    // Answered yesterday: due in a day or two, during the holiday.
+    let soon = d.due_cards(deck, 10, 1);
+    d.minutes(20);
+    holidays(&mut d, &[(1, 14)]);
+    let today = d.today();
+    assert_eq!((today.offered, today.holiday_until), (overdue.clone(), None));
+    assert_eq!(today.early, soon, "the holiday's prompts, soonest first");
+    // The same with no daily time.
+    d.lib.set_setting(Setting::DailyMinutes, "null").unwrap();
+    assert_eq!(d.today().early, soon);
+    // Three days before, not yet: early is 2 days by default, then a setting.
+    assert_eq!(d.lib.today(&day_of(NOW - 2 * DAY_MS)).unwrap().early, []);
+    d.lib.set_setting(Setting::EarlyDays, "3").unwrap();
+    assert_eq!(d.lib.today(&day_of(NOW - 2 * DAY_MS)).unwrap().early, soon);
+    d.lib.set_setting(Setting::EarlyDays, "0").unwrap();
+    assert_eq!(d.today().early, []);
+    d.lib.set_setting(Setting::EarlyDays, "2").unwrap();
+    // One studied early leaves the list.
+    d.answer(soon[0], 10_000);
+    assert_eq!(d.today().early, soon[1..]);
+}

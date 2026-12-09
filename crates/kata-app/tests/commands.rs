@@ -2,7 +2,9 @@
 //! The commands and the library opening, without Tauri: pure functions
 //! over a `Library`, and the open step's verdict on a file.
 
-use kata_app::commands::{self, BrowseInput, CommandError, NameProblem, PromptInput, ScopeInput, StudyInput};
+use kata_app::commands::{
+    self, BrowseInput, CommandError, DayInput, NameProblem, PromptInput, ScopeInput, StudyInput,
+};
 use kata_app::state::{OpenFailure, open_library};
 use kata_core::answer::Accents;
 use kata_core::clock::ManualClock;
@@ -320,8 +322,16 @@ fn front_of(card: kata_core::ids::CardId) -> PromptInput {
     PromptInput { card: card.to_string(), key: "front".into() }
 }
 
+fn day(day_start: i64) -> DayInput {
+    DayInput {
+        day_start,
+        next_day_start: day_start + 24 * HOUR_MS,
+        local_day: i32::try_from(day_start.div_euclid(24 * HOUR_MS)).unwrap(),
+    }
+}
+
 fn flip(day_start: i64) -> StudyInput {
-    StudyInput { scope: ScopeInput::All, mode: StudyMode::Flip, day_start, cards: None }
+    StudyInput { scope: ScopeInput::All, mode: StudyMode::Flip, day: day(day_start), cards: None }
 }
 
 fn asked(page: &kata_core::store::StudyPage) -> Vec<kata_core::ids::CardId> {
@@ -347,17 +357,40 @@ fn study_pages_ask_due_then_new() {
 }
 
 #[test]
+fn todays_view_reads_its_day_and_refuses_a_bad_one() {
+    let (lib, clock, _ids) = study_library(4);
+    let start = clock.now_ms() - HOUR_MS;
+    let today = commands::today(&lib, &day(start)).unwrap();
+    assert_eq!(today.offered.len(), 4, "no daily time: the new cards");
+    let json = serde_json::to_value(&today).unwrap();
+    assert_eq!(json["budgetMs"], serde_json::Value::Null, "names cross in camelCase: {json}");
+    assert_eq!(json["byDeck"][0][1], 4);
+    assert_eq!(json["offered"][0]["key"], "front");
+    let short = DayInput { next_day_start: start + 12 * HOUR_MS, ..day(start) };
+    let far = day(start - 3 * 24 * HOUR_MS);
+    let no_date = DayInput { local_day: i32::MAX, ..day(start) };
+    for bad in [short, far, no_date] {
+        assert!(matches!(commands::today(&lib, &bad), Err(CommandError::BadInput { .. })), "{bad:?}");
+    }
+    let parsed: DayInput =
+        serde_json::from_value(serde_json::json!({ "dayStart": 1, "nextDayStart": 2, "localDay": 3 }))
+            .unwrap();
+    assert_eq!(parsed, DayInput { day_start: 1, next_day_start: 2, local_day: 3 });
+}
+
+#[test]
 fn a_study_input_reads_from_the_webview() {
     let deck = "01938a6d-0000-7000-8000-000000000001";
     let json = serde_json::json!({
         "scope": { "kind": "deck", "deck": deck },
         "mode": "multiple_choice",
-        "dayStart": T0,
+        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_426 },
         "cards": 20,
     });
     let input: StudyInput = serde_json::from_value(json).unwrap();
     assert_eq!(input.scope, ScopeInput::Deck { deck: deck.into() });
-    assert_eq!((input.mode, input.day_start, input.cards), (StudyMode::MultipleChoice, T0, Some(20)));
+    assert_eq!((input.mode, input.day.day_start, input.cards), (StudyMode::MultipleChoice, T0, Some(20)));
+    assert_eq!((input.day.next_day_start, input.day.local_day), (T0 + 24 * HOUR_MS, 20_426));
     let all: ScopeInput = serde_json::from_value(serde_json::json!({ "kind": "all" })).unwrap();
     assert_eq!(all, ScopeInput::All);
     for bad in [

@@ -10,6 +10,7 @@ pub use editing::{
     CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
     add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
 };
+pub(crate) use editing::{checked_edit, write_edit};
 
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
@@ -17,7 +18,8 @@ use kata_core::event::DeckField;
 use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::{
-    BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, Library, Scope, StudyPage, StudyQuery,
+    BrowsePage, BrowseQuery, CardState, CollectionSummary, DayInfo, DeckSummary, Library, Scope, StudyPage,
+    StudyQuery, Today,
 };
 use serde::{Deserialize, Serialize};
 
@@ -102,15 +104,25 @@ pub enum ScopeInput {
     Deck { deck: String },
 }
 
-/// What a study session asks, as the webview sends it: `day_start` is the
-/// start of the user's day, in ms; `cards` the most cards it asks, or
-/// `None` for all.
+/// The user's day, as the webview sends it: when it starts and the next
+/// starts, in ms, and its date as days since 1970-01-01, all in the
+/// device's own time zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DayInput {
+    pub day_start: i64,
+    pub next_day_start: i64,
+    pub local_day: i32,
+}
+
+/// What a study session asks, as the webview sends it: `day` is the user's
+/// day; `cards` the most cards it asks, or `None` for all.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudyInput {
     pub scope: ScopeInput,
     pub mode: StudyMode,
-    pub day_start: i64,
+    pub day: DayInput,
     pub cards: Option<u32>,
 }
 
@@ -298,7 +310,7 @@ pub fn study(
     let query = StudyQuery {
         scope: scope(&query.scope)?,
         mode: query.mode,
-        day_start_ms: checked_day(lib, query.day_start)?,
+        day: checked_day_info(lib, &query.day)?,
         cards: query.cards,
     };
     Ok(lib.study(&query, after, limit)?)
@@ -322,6 +334,23 @@ pub fn review(
     Ok(Reviewed { review: reviewed.review.to_string(), due_ms: reviewed.schedule.due_ms })
 }
 
+/// Record an answer given at `at_ms` (it waited in the write queue); the
+/// review, to undo it by.
+///
+/// # Errors
+/// `Gone` when the card is deleted or no longer asks the prompt; the
+/// library's own errors.
+pub(crate) fn review_at(
+    lib: &mut Library,
+    prompt: PromptRef,
+    grade: Grade,
+    mode: StudyMode,
+    duration_ms: u32,
+    at_ms: i64,
+) -> Result<EventId, CommandError> {
+    Ok(lib.review_at(prompt, grade, mode, duration_ms, at_ms).map_err(CommandError::or_gone)?.review)
+}
+
 /// Undo an answer on every device. Undoing one already undone does
 /// nothing.
 ///
@@ -329,7 +358,14 @@ pub fn review(
 /// `BadId` for a review that isn't one as `review` writes it; `Gone` when
 /// no such review is stored; the library's own errors.
 pub fn retract(lib: &mut Library, review: &str) -> Result<(), CommandError> {
-    let review: EventId = parse_id(review)?;
+    retract_event(lib, parse_id(review)?)
+}
+
+/// Undo the answer `review` on every device.
+///
+/// # Errors
+/// `Gone` when no such review is stored; the library's own errors.
+pub(crate) fn retract_event(lib: &mut Library, review: EventId) -> Result<(), CommandError> {
     lib.retract(review).map_err(CommandError::or_gone)?;
     Ok(())
 }
@@ -371,6 +407,27 @@ pub fn next_due(lib: &Library, scope_input: &ScopeInput) -> Result<Option<i64>, 
 }
 
 /// A day start within [`DAY_WINDOW_MS`] of the library's clock.
+/// What today offers on the user's day.
+///
+/// # Errors
+/// `BadInput` for a day [`checked_day_info`] refuses; the library's own
+/// errors.
+pub fn today(lib: &Library, day: &DayInput) -> Result<Today, CommandError> {
+    Ok(lib.today(&checked_day_info(lib, day)?)?)
+}
+
+/// `day`, when it starts within [`DAY_WINDOW_MS`] of the library's clock,
+/// lasts 23 to 25 hours and has a date in years 1 to 9999.
+fn checked_day_info(lib: &Library, day: &DayInput) -> Result<DayInfo, CommandError> {
+    let info = DayInfo {
+        day_start_ms: checked_day(lib, day.day_start)?,
+        next_day_start_ms: day.next_day_start,
+        local_day: day.local_day,
+    };
+    info.date().map_err(|e| CommandError::BadInput { message: e.to_string() })?;
+    Ok(info)
+}
+
 fn checked_day(lib: &Library, day_start: i64) -> Result<i64, CommandError> {
     if day_start.abs_diff(lib.now_ms()) > DAY_WINDOW_MS.unsigned_abs() {
         return Err(CommandError::BadInput { message: format!("the day can't start at {day_start}") });
@@ -385,7 +442,7 @@ fn scope(input: &ScopeInput) -> Result<Scope, CommandError> {
     })
 }
 
-fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
+pub(crate) fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
     let key: PromptKey = input.key.parse().map_err(|_| CommandError::BadInput {
         message: format!("not a prompt key: {:?}", input.key.chars().take(16).collect::<String>()),
     })?;

@@ -1,0 +1,13 @@
+{
+  "about": "With a daily time (decision 56), the day offers what fits: new cards take 25 s each until 20 first answers say otherwise, and an answer's own time comes off what is left. A session asks the same.",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 20}},
+    {"wait": 1728000000},
+    {"setting": {"name": "daily_minutes", "value": 5}},
+    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "budgetMs": 300000, "catchingUpDays": null, "niceWaiting": 0}},
+    {"study": {"deck": null, "mode": "flip", "cards": null, "asks": 12, "cardsAsked": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}},
+    {"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 60000}},
+    {"today": {"offered": [1, 2, 3, 4, 5, 6, 7, 8, 9]}}
+  ]
+}

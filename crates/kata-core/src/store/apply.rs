@@ -16,7 +16,7 @@ use super::codec::{
 };
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
-use crate::event::{EntityRef, Event, Op, Review};
+use crate::event::{DeckField, EntityRef, Event, Op, Review};
 use crate::ids::{CardId, DeviceId, EventId, PromptKey};
 use crate::prompts::prompt_keys;
 use crate::scheduler::{PromptSchedule, ReviewEntry, Scheduler};
@@ -61,7 +61,7 @@ pub(crate) fn target(op: &Op) -> Option<(Table, Uuid)> {
         Op::SetCard { id, .. } => (Table::Cards, id.as_uuid()),
         Op::Delete { target } => Table::of(*target),
         Op::Review(review) => (Table::Cards, review.prompt.card.as_uuid()),
-        Op::Retract { .. } => return None,
+        Op::Retract { .. } | Op::Setting { .. } => return None,
     })
 }
 
@@ -92,7 +92,10 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             let arrived = !has_row(conn, Table::Decks, id)?;
             touch(conn, Table::Decks, id, &hlc)?;
             for field in fields {
-                set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field), &hlc)?;
+                set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field)?, &hlc)?;
+            }
+            if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
+                copy_deck_mark(conn, id)?;
             }
             refresh_live(conn, Table::Decks, id)?;
             if arrived { deck_arrived(conn, id) } else { Ok(()) }
@@ -103,6 +106,7 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             for field in fields {
                 set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
+            mark_added(conn, id, event.hlc.wall_ms)?;
             refresh_live(conn, Table::Cards, id)?;
             refresh_card_prompts(conn, id)
         }
@@ -123,6 +127,16 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             refresh_live(conn, Table::Cards, card)?;
             refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
             copy_card_to_prompts(conn, card)
+        }
+        Op::Setting { name, value } => {
+            if claim(conn, SETTING_ENTITY, name, &hlc)? {
+                conn.prepare_cached(
+                    "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                     ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                )?
+                .execute(params![name, value])?;
+            }
+            Ok(())
         }
         Op::Retract { review } => {
             conn.prepare_cached("INSERT OR IGNORE INTO retracted (device, seq) VALUES (?1, ?2)")?
@@ -188,6 +202,32 @@ fn mark_deleted(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result
     Ok(())
 }
 
+/// Settings keep their clocks in `field_clocks` under this entity, a field
+/// a name. Entity ids are 16 bytes, so it is never an entity's.
+pub(crate) const SETTING_ENTITY: &[u8] = b"setting";
+
+/// The latest clock reading of a change to a setting.
+pub(crate) fn setting_clock(conn: &Connection, name: &str) -> Result<Option<Hlc>> {
+    let key: Option<Vec<u8>> = conn
+        .prepare_cached("SELECT hlc FROM field_clocks WHERE entity = ?1 AND field = ?2")?
+        .query_row(params![SETTING_ENTITY, name], |r| r.get(0))
+        .optional()?;
+    key.map(|key| hlc_from_key(&key)).transpose()
+}
+
+/// Last write wins: raises the field's clock to `hlc` if it beats it, and
+/// says whether it did, so the caller writes the value.
+fn claim(conn: &Connection, entity: &[u8], field: &str, hlc: &[u8]) -> Result<bool> {
+    let claimed = conn
+        .prepare_cached(
+            "INSERT INTO field_clocks (entity, field, hlc) VALUES (?1, ?2, ?3)
+             ON CONFLICT (entity, field) DO UPDATE SET hlc = excluded.hlc
+             WHERE excluded.hlc > field_clocks.hlc",
+        )?
+        .execute(params![entity, field, hlc])?;
+    Ok(claimed == 1)
+}
+
 /// Last write wins: writes the value only if this clock beats the field's clock.
 fn set_field(
     conn: &Connection,
@@ -197,14 +237,7 @@ fn set_field(
     value: &Value,
     hlc: &[u8],
 ) -> Result<()> {
-    let claimed = conn
-        .prepare_cached(
-            "INSERT INTO field_clocks (entity, field, hlc) VALUES (?1, ?2, ?3)
-             ON CONFLICT (entity, field) DO UPDATE SET hlc = excluded.hlc
-             WHERE excluded.hlc > field_clocks.hlc",
-        )?
-        .execute(params![id, field, hlc])?;
-    if claimed == 1 {
+    if claim(conn, id.as_bytes(), field, hlc)? {
         // `field` is one of the fixed names from the field enums, never user input.
         let sql = format!("UPDATE {} SET {field} = ?2 WHERE id = ?1", table.name());
         conn.prepare_cached(&sql)?.execute(params![id, value])?;
@@ -274,22 +307,82 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// Copies the card's deck, and whether it can be studied, onto its prompts.
-/// Runs after every change to the card, so the copies always match it. A
-/// card can sync before its deck; until the deck's row exists the card is in
-/// no deck the app lists, so it can't be studied either.
+/// Copies the card's deck, whether it can be studied, whether it is nice
+/// to learn (its own mark or its deck's) and when it was added onto its
+/// prompts. Runs after every change to the card, so the copies always match
+/// it. A card can sync before its deck; until the deck's row exists the card
+/// is in no deck the app lists, so it can't be studied either.
 fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
-    let (deck, studyable): (Option<Uuid>, bool) = conn
+    let (deck, studyable, nice, added): (Option<Uuid>, bool, bool, i64) = conn
         .prepare_cached(
-            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck)
+            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck),
+                    k.nice OR COALESCE((SELECT d.nice FROM decks d WHERE d.id = k.deck), 0), k.added
              FROM cards k WHERE k.id = ?1",
         )?
-        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     conn.prepare_cached(
-        "UPDATE prompts SET deck = ?2, studyable = ?3
-         WHERE card = ?1 AND (deck IS NOT ?2 OR studyable IS NOT ?3)",
+        "UPDATE prompts SET deck = ?2, studyable = ?3, nice = ?4, added = ?5
+         WHERE card = ?1 AND (deck IS NOT ?2 OR studyable IS NOT ?3 OR nice IS NOT ?4 OR added IS NOT ?5)",
     )?
-    .execute(params![card, deck, studyable])?;
+    .execute(params![card, deck, studyable, nice, added])?;
+    Ok(())
+}
+
+/// A deck's nice-to-learn mark changed: copy it onto every prompt in the
+/// deck, live or not, as `copy_card_to_prompts` would, so the order changes
+/// arrive in never matters.
+fn copy_deck_mark(conn: &Connection, deck: Uuid) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE prompts SET nice = c.nice
+         FROM (SELECT k.id AS card, k.nice OR d.nice AS nice FROM cards k JOIN decks d ON d.id = k.deck
+               WHERE k.deck = ?1) AS c
+         WHERE prompts.card = c.card AND prompts.nice IS NOT c.nice",
+    )?
+    .execute(params![deck])?;
+    Ok(())
+}
+
+/// A card was added when its first change was made: keep the smallest wall
+/// time any of its changes carries, whatever order they arrive in. 0 is
+/// none yet.
+fn mark_added(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
+    conn.prepare_cached("UPDATE cards SET added = ?2 WHERE id = ?1 AND (added = 0 OR added > ?2)")?
+        .execute(params![card, wall_ms])?;
+    Ok(())
+}
+
+/// For a file from before version 7: each prompt's first answer, as
+/// folding marks it (its earliest review not undone, by time then id).
+pub(super) fn mark_first_answers(conn: &Connection) -> Result<()> {
+    conn.execute_batch(&format!(
+        "UPDATE reviews SET first = 1 WHERE (device, seq) IN (
+           SELECT device, seq FROM (
+             SELECT r.device, r.seq,
+                    ROW_NUMBER() OVER (PARTITION BY r.card, r.key ORDER BY r.at, r.device, r.seq) AS n
+             FROM reviews r WHERE {NOT_RETRACTED})
+           WHERE n = 1)"
+    ))?;
+    Ok(())
+}
+
+/// For a file from before version 7: each card's added time from the
+/// changes stored, as applying them would set it, copied onto its prompts.
+pub(super) fn work_out_added(conn: &Connection) -> Result<()> {
+    let mut first: std::collections::HashMap<Uuid, i64> = std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT body FROM events")?;
+        for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let event: Event = serde_json::from_str(&body?)?;
+            if let Op::SetCard { id, .. } = event.op {
+                let at = first.entry(id.as_uuid()).or_insert(event.hlc.wall_ms);
+                *at = (*at).min(event.hlc.wall_ms);
+            }
+        }
+    }
+    for (card, wall_ms) in first {
+        mark_added(conn, card, wall_ms)?;
+    }
+    conn.execute_batch("UPDATE prompts SET added = (SELECT k.added FROM cards k WHERE k.id = prompts.card)")?;
     Ok(())
 }
 
@@ -342,6 +435,17 @@ fn refold(conn: &Connection, scheduler: &Scheduler, card: CardId, key: PromptKey
     }
     let schedule = scheduler.fold(&entries)?;
     write_schedule(conn, card.as_uuid(), key, &schedule)?;
+    // The fold's own order: its first review is the prompt's first answer.
+    let first = entries.iter().map(|e| (e.reviewed_at_ms, e.id)).min().map(|(_, id)| id);
+    let (device, seq) = match first {
+        Some(id) => (Some(id.device.as_uuid()), Some(seq_value(id.seq)?)),
+        None => (None, None),
+    };
+    conn.prepare_cached(
+        "UPDATE reviews SET first = (device IS ?3 AND seq IS ?4)
+         WHERE card = ?1 AND key = ?2 AND first IS NOT (device IS ?3 AND seq IS ?4)",
+    )?
+    .execute(params![card.as_uuid(), key_text, device, seq])?;
     // With every review undone, a prompt the card doesn't ask keeps no row,
     // as one never reviewed doesn't (`refresh_prompts`).
     conn.prepare_cached("DELETE FROM prompts WHERE card = ?1 AND key = ?2 AND active = 0 AND reps = 0")?

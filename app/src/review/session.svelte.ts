@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A study session: the pile of prompts to ask, read a page ahead, and every
-// answer written behind the screen, one after another, so grading never
-// waits on the disk.
-import { today } from "../nav/day";
-import { isGone, type CoreApi, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+// answer handed to the core's write queue, one after another, so grading
+// never waits on the disk.
+import { todayInfo } from "../nav/day";
+import { type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -43,14 +43,14 @@ interface Write {
   rightFirst: boolean;
   /** The copy to ask again, for a forgotten card. */
   again: StudyPrompt | null;
-  /** The review, once written: to undo it by. */
-  review: string | null;
-  /** Undone: then never written, or retracted once written. */
+  /** The answer's ticket, once queued: to undo it by. */
+  ticket: string | null;
+  /** Undone: then never queued, or retracted once queued. */
   undone: boolean;
 }
 
-/** What goes to the disk, in order. */
-type Op = { kind: "review"; write: Write } | { kind: "retract"; write: Write };
+/** What goes to the core's queue, in order. */
+type Op = { kind: "review"; write: Write } | { kind: "retract"; write: Write } | { kind: "retry" };
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
 
@@ -60,8 +60,8 @@ function mastered(decks: readonly DeckSummary[], scope: Scope): number {
 
 export class Session {
   readonly #core: CoreApi;
-  /** The start of the user's day now, in ms. */
-  readonly #day: () => number;
+  /** The user's day now. */
+  readonly #day: () => DayInfo;
   #began = 0;
   #query: StudyQuery | null = null;
   /** What will be asked, the card on screen first. */
@@ -78,6 +78,13 @@ export class Session {
   #generation = 0;
   #ops: Op[] = [];
   #pumped: Promise<void> | null = null;
+  /** Calls handed to the core so far, so a watch knows whether its answer is out of date. */
+  #sent = 0;
+  /** Asking the core how its queue stands, until it is written or a write fails. */
+  #watching: Promise<void> | null = null;
+  /** Each answer queued and not yet known written, by ticket. Bookkeeping only, never shown. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
+  #byTicket = new Map<string, Write>();
   #finishing: Promise<void> | null = null;
   #saving = $state<Saving>("idle");
   #last = $state.raw<Write | null>(null);
@@ -87,8 +94,8 @@ export class Session {
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
   #shownAt = 0;
 
-  /** `day` gives the start of today as the clock says now: later pages follow a day that turns mid-session. */
-  constructor(core: CoreApi, day: () => number = () => today().getTime()) {
+  /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
+  constructor(core: CoreApi, day: () => DayInfo = todayInfo) {
     this.#core = core;
     this.#day = day;
   }
@@ -155,7 +162,7 @@ export class Session {
     this.#readFailed = false;
     this.#last = null;
     this.#seen.clear();
-    const [page, decks] = await Promise.all([this.#core.study(query, null, PAGE), this.#core.decks(query.dayStart)]);
+    const [page, decks] = await Promise.all([this.#core.study(query, null, PAGE), this.#core.decks(query.day.dayStart)]);
     const before = mastered(decks, query.scope);
     this.#summary = { answered: 0, rightFirstTime: 0, startMastered: before, nowMastered: before };
     this.#query = query;
@@ -204,12 +211,16 @@ export class Session {
       first,
       rightFirst,
       again,
-      review: null,
+      ticket: null,
       undone: false,
     };
     this.#queue = rest;
     this.#last = write;
     this.#shownAt = performance.now();
+    if (this.#saving === "failed") {
+      // The next answer tries again, first things first.
+      this.#ops.push({ kind: "retry" });
+    }
     this.#ops.push({ kind: "review", write });
     this.#pump();
     this.#readAhead();
@@ -225,7 +236,7 @@ export class Session {
     }
     this.#last = null;
     write.undone = true;
-    if (write.review !== null) {
+    if (write.ticket !== null) {
       this.#ops.push({ kind: "retract", write });
       this.#pump();
     }
@@ -327,6 +338,9 @@ export class Session {
 
   /** "Try again": write what failed, and read a page that failed. Resolves once that page is read (or fails again). */
   retry(): Promise<void> {
+    if (this.#saving === "failed") {
+      this.#ops.push({ kind: "retry" });
+    }
     this.#pump();
     this.#readAhead();
     return this.#reading ?? Promise.resolve();
@@ -335,7 +349,7 @@ export class Session {
   /** Resolves once nothing is being written (all written, or a write failed) and the summary is read. */
   async settled(): Promise<void> {
     for (let i = 0; i < 1_000; i += 1) {
-      const waiting = this.#pumped ?? this.#finishing;
+      const waiting = this.#pumped ?? this.#watching ?? this.#finishing;
       if (!waiting) {
         return;
       }
@@ -350,43 +364,100 @@ export class Session {
     }
   }
 
-  /** Write what is waiting, in order, one at a time. */
+  /**
+   * Hand what is waiting to the core's queue, in order: each call is sent
+   * once the one before it is queued, since calls sent together may arrive
+   * in any order. Then watch the queue until it is written.
+   */
   #pump(): void {
     if (this.#pumped || this.#ops.length === 0) {
       return;
     }
     this.#saving = "saving";
-    this.#pumped = this.#write().finally(() => {
+    this.#pumped = this.#send().finally(() => {
       this.#pumped = null;
+      this.#watch();
     });
   }
 
-  async #write(): Promise<void> {
+  async #send(): Promise<void> {
     for (let op = this.#ops[0]; op; op = this.#ops[0]) {
-      const { write } = op;
       try {
-        if (op.kind === "review" && !write.undone) {
-          const { review } = await this.#core.review(write.prompt, write.grade, write.mode, write.durationMs);
-          write.review = review;
+        if (op.kind === "retry") {
+          await this.#core.retryWrites();
+        } else if (op.kind === "review" && !op.write.undone) {
+          const { write } = op;
+          const { ticket } = await this.#core.review(write.prompt, write.grade, write.mode, write.durationMs);
+          write.ticket = ticket;
+          this.#byTicket.set(ticket, write);
           if (write.undone) {
-            // Undone while it was being written: take it back next.
+            // Undone while it was being queued: take it back next.
             this.#ops.splice(1, 0, { kind: "retract", write });
           }
-        } else if (op.kind === "retract" && write.review !== null) {
-          await this.#core.retract(write.review);
+        } else if (op.kind === "retract" && op.write.ticket !== null) {
+          await this.#core.retract(op.write.ticket);
         }
-      } catch (error) {
-        if (!isGone(error)) {
+      } catch {
+        // The core refused to queue it; "Try again" sends it again.
+        this.#saving = "failed";
+        return;
+      }
+      this.#ops.shift();
+      this.#sent += 1;
+    }
+  }
+
+  /** Ask how the core's queue stands until it is written, or a write fails; drop answers whose card went. */
+  #watch(): void {
+    if (this.#watching) {
+      return;
+    }
+    let sent = this.#sent;
+    this.#watching = (async () => {
+      for (;;) {
+        sent = this.#sent;
+        let state;
+        try {
+          state = await this.#core.settleWrites();
+        } catch {
           this.#saving = "failed";
           return;
         }
-        if (op.kind === "review") {
-          this.#dropped(write);
+        for (const ticket of state.gone) {
+          const write = this.#byTicket.get(ticket);
+          this.#byTicket.delete(ticket);
+          if (write) {
+            this.#dropped(write);
+          }
+        }
+        if (this.#pumped) {
+          await this.#pumped;
+        }
+        if (sent !== this.#sent) {
+          // More was handed over meanwhile: this answer is out of date.
+          continue;
+        }
+        if (this.#ops.length > 0) {
+          // The core refused to queue the next: that failure stands.
+          return;
+        }
+        if (state.failed !== null) {
+          this.#saving = "failed";
+          return;
+        }
+        if (!state.saving) {
+          this.#saving = "idle";
+          this.#byTicket.clear();
+          return;
         }
       }
-      this.#ops.shift();
-    }
-    this.#saving = "idle";
+    })().finally(() => {
+      this.#watching = null;
+      // Something handed over as this watch ended is watched afresh.
+      if (sent !== this.#sent && !this.#pumped) {
+        this.#watch();
+      }
+    });
   }
 
   /** A card deleted, or a prompt no longer asked, since it was shown: forget its answer. */
@@ -415,7 +486,7 @@ export class Session {
     const generation = this.#generation;
     this.#readFailed = false;
     this.#reading = this.#core
-      .study({ ...query, dayStart: this.#day() }, after, PAGE)
+      .study({ ...query, day: this.#day() }, after, PAGE)
       .then((page) => {
         if (generation !== this.#generation) {
           return;
@@ -450,7 +521,8 @@ export class Session {
     const generation = this.#generation;
     this.#finishing = (async () => {
       await this.#pumped;
-      const decks = await this.#core.decks(this.#day()).catch(() => null);
+      await this.#watching;
+      const decks = await this.#core.decks(this.#day().dayStart).catch(() => null);
       if (decks && generation === this.#generation) {
         this.#summary.nowMastered = mastered(decks, query.scope);
       }

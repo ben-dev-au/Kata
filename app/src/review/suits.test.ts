@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import { FakeCore } from "../core/fake";
+import { todayInfo } from "../nav/day";
 import { FOUR_ANSWERS, NO_SHORT_ANSWERS, whyNot } from "./suits";
 
-const DAY = new Date().setHours(0, 0, 0, 0);
+const DAY = todayInfo();
 
 async function deckOf(cards: [string, string][]): Promise<[FakeCore, string]> {
   const core = new FakeCore({ specs: [] });

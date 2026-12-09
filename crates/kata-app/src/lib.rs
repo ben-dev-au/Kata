@@ -10,8 +10,11 @@ pub mod logging;
 pub mod media_scheme;
 pub mod names;
 pub mod navigation;
+#[cfg(debug_assertions)]
+mod queue_test;
 pub mod rustfmt;
 pub mod state;
+pub mod writes;
 
 use std::sync::Arc;
 
@@ -21,11 +24,12 @@ use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary, StudyPage};
 use tauri::Manager;
 
 use crate::commands::{
-    AppInfo, BrowseInput, CardView, CommandError, PromptInput, Reviewed, ScopeInput, StudyInput, TypedVerdict,
+    AppInfo, BrowseInput, CardView, CommandError, PromptInput, ScopeInput, StudyInput, TypedVerdict,
 };
 use crate::launch::{Launch, Mark};
 use crate::logging::SteadyClock;
 use crate::state::Shared;
+use crate::writes::{Queued, WriteState};
 
 include!("commands_list.rs");
 
@@ -48,8 +52,31 @@ async fn on_library<T: Send + 'static>(
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
+    run_on_library(shared, timing, false, f).await
+}
+
+/// As [`on_library`], once the writes queued before it are written: for
+/// the reads that show what was answered or typed, and the editor's direct
+/// writes, which must follow its queued ones.
+async fn after_writes<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    run_on_library(shared, timing, true, f).await
+}
+
+async fn run_on_library<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    wait: bool,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
     let shared = Arc::clone(&shared);
-    let answer = tauri::async_runtime::spawn_blocking(move || shared.with(f))
+    let answer =
+        tauri::async_runtime::spawn_blocking(
+            move || if wait { shared.after_writes(f) } else { shared.with(f) },
+        )
         .await
         .map_err(|e| CommandError::Failed { message: e.to_string() })?;
     timing.mark(Mark::FirstAnswer);
@@ -67,7 +94,7 @@ async fn decks(
     timing: tauri::State<'_, Timing>,
     day_start: i64,
 ) -> Result<Vec<DeckSummary>, CommandError> {
-    on_library(shared, timing, move |lib| commands::decks(lib, day_start)).await
+    after_writes(shared, timing, move |lib| commands::decks(lib, day_start)).await
 }
 
 #[tauri::command]
@@ -86,7 +113,7 @@ async fn browse(
     after: Option<String>,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    on_library(shared, timing, move |lib| commands::browse(lib, query, after.as_deref(), limit)).await
+    after_writes(shared, timing, move |lib| commands::browse(lib, query, after.as_deref(), limit)).await
 }
 
 #[tauri::command]
@@ -97,7 +124,7 @@ async fn browse_at(
     index: u32,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    on_library(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
+    after_writes(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
 }
 
 #[tauri::command]
@@ -156,28 +183,64 @@ async fn study(
     after: Option<String>,
     limit: u32,
 ) -> Result<StudyPage, CommandError> {
-    on_library(shared, timing, move |lib| commands::study(lib, &query, after.as_deref(), limit)).await
+    after_writes(shared, timing, move |lib| commands::study(lib, &query, after.as_deref(), limit)).await
 }
 
+/// What today offers, once queued writes have landed.
 #[tauri::command]
-async fn review(
+async fn today(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<kata_core::store::Today, CommandError> {
+    after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
+}
+
+/// Queue an answer; it is written behind the page.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
+fn review(
+    shared: tauri::State<'_, Arc<Shared>>,
     prompt: PromptInput,
     grade: Grade,
     mode: StudyMode,
     duration_ms: u32,
-) -> Result<Reviewed, CommandError> {
-    on_library(shared, timing, move |lib| commands::review(lib, &prompt, grade, mode, duration_ms)).await
+) -> Result<Queued, CommandError> {
+    shared.review_later(&prompt, grade, mode, duration_ms).map(|ticket| Queued { ticket })
 }
 
+/// Queue undoing the answer `ticket` names.
 #[tauri::command]
-async fn retract(
-    shared: tauri::State<'_, Arc<Shared>>,
-    timing: tauri::State<'_, Timing>,
-    review: String,
-) -> Result<(), CommandError> {
-    on_library(shared, timing, move |lib| commands::retract(lib, &review)).await
+#[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
+fn retract(shared: tauri::State<'_, Arc<Shared>>, ticket: String) -> Result<(), CommandError> {
+    shared.retract_later(&ticket)
+}
+
+/// Run a wait on the queue on a worker thread, never the main one.
+async fn waiting<T: Send + 'static>(
+    shared: &Arc<Shared>,
+    f: impl FnOnce(&Shared) -> T + Send + 'static,
+) -> Result<T, CommandError> {
+    let shared = Arc::clone(shared);
+    tauri::async_runtime::spawn_blocking(move || f(&shared))
+        .await
+        .map_err(|e| CommandError::Failed { message: e.to_string() })
+}
+
+/// How long the page waits on the queue before it hears how it stands.
+const SETTLE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Once no answer is left to write, a write has failed, or 5 s have passed.
+#[tauri::command]
+async fn settle_writes(shared: tauri::State<'_, Arc<Shared>>) -> Result<WriteState, CommandError> {
+    waiting(&shared, |shared| shared.settle_writes(SETTLE_PATIENCE)).await
+}
+
+/// Try the failed write again.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its state by value")]
+fn retry_writes(shared: tauri::State<'_, Arc<Shared>>) {
+    shared.retry_writes();
 }
 
 #[tauri::command]
@@ -209,9 +272,15 @@ fn launched(timing: tauri::State<'_, Timing>) {
 }
 
 /// Open the library on a background thread, so the window shows at once,
-/// and give it a steady clock and the render log.
+/// and give it a steady clock and the render log. A debug build started
+/// with `--queue-test <folder>` opens a library there instead.
 fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
-    let folder = app.path().app_data_dir().ok();
+    #[cfg(debug_assertions)]
+    let test_folder = queue_test::folder();
+    #[cfg(not(debug_assertions))]
+    let test_folder: Option<std::path::PathBuf> = None;
+    let testing = test_folder.is_some();
+    let folder = test_folder.or_else(|| app.path().app_data_dir().ok());
     let logs = app.path().app_log_dir().ok();
     // Taken before the thread starts, so even a thread that never runs
     // settles the library when it is dropped.
@@ -220,6 +289,12 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
         opener.finish(state::open_in(folder.as_deref(), logs.as_deref()));
         timing.mark(Mark::LibraryOpen);
     });
+    #[cfg(debug_assertions)]
+    if testing {
+        queue_test::start(shared);
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = testing;
 }
 
 /// Start the app and run until its window closes.
@@ -231,6 +306,7 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
 pub fn run() {
     let started = SteadyClock::default();
     let shared = Arc::new(Shared::default());
+    let shared_at_exit = Arc::clone(&shared);
     media_scheme::register(tauri::Builder::default(), &shared)
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
@@ -258,14 +334,20 @@ pub fn run() {
             rename_deck,
             move_deck,
             study,
+            today,
             review,
             retract,
+            settle_writes,
+            retry_writes,
             check_typed,
             next_due,
             launched,
             editor_commands::add_cards,
             editor_commands::card_for_edit,
             editor_commands::edit_card,
+            editor_commands::edit_card_later,
+            editor_commands::settle_edit,
+            editor_commands::flush_edit,
             editor_commands::add_media,
             editor_commands::set_deck_language,
             editor_commands::study_card,
@@ -274,8 +356,14 @@ pub fn run() {
             editor_commands::clang_format,
             editor_commands::keep_clang_format
         ])
-        .run(context())
-        .expect("the app runs");
+        .build(context())
+        .expect("the app builds")
+        .run(move |_, event| {
+            // Whatever is still queued is written before the app goes.
+            if let tauri::RunEvent::Exit = event {
+                shared_at_exit.drain();
+            }
+        });
 }
 
 /// The app's config, icons and capabilities, built in. Made in one place:

@@ -58,6 +58,12 @@ pub enum Op {
     Retract {
         review: EventId,
     },
+    /// Sets a setting that syncs: `value` is JSON text. The later change
+    /// wins, name by name; a name an older Kata doesn't know is kept.
+    Setting {
+        name: String,
+        value: String,
+    },
 }
 
 /// A field of a collection. Each field is its own last-write-wins value.
@@ -76,6 +82,11 @@ pub enum DeckField {
     /// The language new code blocks in the deck's cards start in (`rust`,
     /// `python`), or empty for none.
     CodeLanguage(String),
+    /// The deck's assessment dates, `YYYY-MM-DD`, sorted and each once: one
+    /// value, so the later list wins whole.
+    Assessments(Vec<String>),
+    /// Every card in the deck is nice to learn, not must-learn.
+    Nice(bool),
 }
 
 /// A field of a card. Each field is its own last-write-wins value.
@@ -91,6 +102,9 @@ pub enum CardField {
     Suspended(bool),
     /// Multiple-choice options written by the user (or generated), stored on the card.
     Choices(Vec<String>),
+    /// The card is nice to learn, not must-learn (as is every card in a
+    /// deck marked so).
+    Nice(bool),
 }
 
 impl Op {
@@ -101,6 +115,7 @@ impl Op {
             Self::SetCollection { fields, .. } => fields.iter().map(CollectionField::bytes).max(),
             Self::SetDeck { fields, .. } => fields.iter().map(DeckField::bytes).max(),
             Self::SetCard { fields, .. } => fields.iter().map(CardField::bytes).max(),
+            Self::Setting { value, .. } => Some(value.len()),
             Self::Delete { .. } | Self::Review(_) | Self::Retract { .. } => None,
         }
         .unwrap_or(0)
@@ -136,7 +151,8 @@ impl DeckField {
     pub fn bytes(&self) -> usize {
         match self {
             Self::Name(s) | Self::CodeLanguage(s) => s.len(),
-            Self::Collection(_) => 0,
+            Self::Assessments(items) => list_bytes(items),
+            Self::Collection(_) | Self::Nice(_) => 0,
         }
     }
 
@@ -147,6 +163,8 @@ impl DeckField {
             Self::Name(_) => "name",
             Self::Collection(_) => "collection",
             Self::CodeLanguage(_) => "code_language",
+            Self::Assessments(_) => "assessments",
+            Self::Nice(_) => "nice",
         }
     }
 }
@@ -158,7 +176,7 @@ impl CardField {
         match self {
             Self::Front(s) | Self::Back(s) | Self::Extra(s) => s.len(),
             Self::Tags(items) | Self::Choices(items) => list_bytes(items),
-            Self::Deck(_) | Self::Kind(_) | Self::Suspended(_) => 0,
+            Self::Deck(_) | Self::Kind(_) | Self::Suspended(_) | Self::Nice(_) => 0,
         }
     }
 
@@ -174,6 +192,7 @@ impl CardField {
             Self::Tags(_) => "tags",
             Self::Suspended(_) => "suspended",
             Self::Choices(_) => "choices",
+            Self::Nice(_) => "nice",
         }
     }
 }

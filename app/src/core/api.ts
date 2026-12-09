@@ -36,6 +36,10 @@ export interface DeckSummary {
   newLeft: number;
   /** The language new code blocks in the deck start in, as a short lower-case name; empty for none. */
   codeLanguage: string;
+  /** Assessment dates, `YYYY-MM-DD`, in order. */
+  assessments: string[];
+  /** Every card in the deck is nice to learn, not must-learn. */
+  nice: boolean;
 }
 
 /** Where a card stands. Due wins: a mastered card that is due is due. */
@@ -87,14 +91,46 @@ export type Grade = "again" | "hard" | "good" | "easy";
 /** Where to study: every deck, or one. */
 export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
 
+/** The user's day, in the device's own time zone. */
+export interface DayInfo {
+  /** When it starts (ms), within 36 hours of now. */
+  dayStart: number;
+  /** When the next day starts (ms): 23 to 25 hours on. */
+  nextDayStart: number;
+  /** Its date, as days since 1970-01-01. */
+  localDay: number;
+}
+
 /** What a study session asks. */
 export interface StudyQuery {
   scope: Scope;
   mode: StudyMode;
-  /** The start of the user's day (ms), within 36 hours of now: new cards are counted from it. */
-  dayStart: number;
+  /** The user's day: new cards are counted from its start, and with a daily time Flip asks today's cards. */
+  day: DayInfo;
   /** The most cards the session asks, or `null` for every one the mode asks. */
   cards: number | null;
+}
+
+/** What today offers, and what Home says about it. */
+export interface Today {
+  /** The day's time (ms), or `null` with no daily time set. */
+  budgetMs: number | null;
+  /** Time today's answers took, every device's, undone ones left out. */
+  usedMs: number;
+  /** The prompts to ask, in order. */
+  offered: PromptRef[];
+  /** How many of the offered each deck has: deck id and count, by deck id. */
+  byDeck: [string, number][];
+  /** Whole minutes left, rounded up; `null` with no daily time. */
+  minutesLeft: number | null;
+  /** When due prompts are left out: the days, today first, their work takes. */
+  catchingUpDays: number | null;
+  /** Nice-to-learn prompts, due or new, today leaves out. */
+  niceWaiting: number;
+  /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
+  holidayUntil: number | null;
+  /** In the days before a holiday, the prompts that fall due during it, soonest first, to study early. */
+  early: PromptRef[];
 }
 
 /** One prompt: a card and what of it is asked (`front`, `back`, or a cloze, `c1`...). */
@@ -139,13 +175,30 @@ export interface StudyPage {
   total: number | null;
 }
 
-/** An answer just recorded. */
-export interface Reviewed {
+/** An answer queued; it is written behind the page. */
+export interface Queued {
   /** Pass to `retract` to undo it. */
-  review: string;
-  /** When the prompt is next due (ms). */
-  dueMs: number | null;
+  ticket: string;
 }
+
+/** How the write queue stands. */
+export interface WriteState {
+  /** Answers or undos still to be written. */
+  saving: boolean;
+  /** Why the write at the head of the queue failed; it waits for `retryWrites`. */
+  failed: string | null;
+  /** Answers dropped since last asked (their card was deleted, or no longer asks that prompt), each told once. */
+  gone: string[];
+}
+
+/** What became of a card's last queued edit; `edit` is the number `editCardLater` gave it. */
+export interface SettledEdit {
+  edit: number;
+  outcome: EditOutcome;
+}
+
+/** How long a queued edit waits after its last change before it is written. */
+export const EDIT_DELAY_MS = 500;
 
 /** Whether accents count when a typed answer is checked. */
 export type Accents = "count" | "ignore";
@@ -199,6 +252,8 @@ export interface EditableCard {
   back: string;
   extra: string;
   choices: string[];
+  /** Nice to learn by its own mark (not its deck's). */
+  nice: boolean;
   seen: string;
 }
 
@@ -302,10 +357,20 @@ export interface CoreApi {
    * The session is fixed when its first page is read: a card answered since never comes round again.
    */
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
-  /** Record an answer. A card deleted, or a prompt no longer asked, since it was shown is `gone`. */
-  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed>;
-  /** Undo an answer on every device; undoing one already undone does nothing. An unknown review is `gone`. */
-  retract(review: string): Promise<void>;
+  /** What today offers on the user's day, once queued writes have landed. */
+  today(day: DayInfo): Promise<Today>;
+  /**
+   * Queue an answer, timed now; it is written behind the page, in order. One
+   * whose card was deleted, or no longer asks the prompt, by then is dropped
+   * and named in `settleWrites`' `gone`.
+   */
+  review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued>;
+  /** Queue undoing the answer `ticket` names, on every device; one never written does nothing. */
+  retract(ticket: string): Promise<void>;
+  /** Once no answer or undo is left to write, a write has failed, or 5 s have passed: how the queue stands. */
+  settleWrites(): Promise<WriteState>;
+  /** Try the failed write at the head of the queue again. */
+  retryWrites(): Promise<void>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
   /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */
@@ -318,6 +383,16 @@ export interface CoreApi {
   cardForEdit(id: string): Promise<EditableCard | null>;
   /** Save `edit` if nothing changed the card since the read that gave `seen`. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
+  /**
+   * Queue `edit`, written `EDIT_DELAY_MS` after the card's last change, as
+   * `editCard` would; its number. A newer edit of the card replaces one
+   * still waiting. Checked now: `badId`, `badInput`, `tooLarge`.
+   */
+  editCardLater(id: string, seen: string, edit: CardEdit): Promise<number>;
+  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry. */
+  settleEdit(id: string): Promise<SettledEdit | null>;
+  /** Write the card's waiting edit now, then as `settleEdit`. */
+  flushEdit(id: string): Promise<SettledEdit | null>;
   /** Keep an image; the path a card names it by, `media/<name>`. */
   addMedia(bytes: Uint8Array): Promise<string>;
   /** Set the language new code blocks in the deck start in; empty for none. */

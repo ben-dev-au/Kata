@@ -1,0 +1,699 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Today's view: what the day offers. With no daily time, Phase 6's rule:
+//! everything due, then the day's new cards. With one, the day's time is
+//! shared between current topics and older cards (half each, three
+//! quarters for current while an assessment within days has must-learn
+//! cards unseen), must-learn before nice-to-learn on each side, each prompt
+//! costing the time your own answers take. Only what the day can use is
+//! read: the most overdue of each kind, up to what the time left could
+//! hold, and counts for the rest.
+
+use std::collections::{BTreeMap, HashSet};
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, params, params_from_iter};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::Library;
+use super::apply::NOT_RETRACTED;
+use super::codec::list_from_json;
+use super::queries::parse_key;
+use super::settings::workload_of;
+use super::study::begun_today;
+use super::times::{AnswerTimes, SHORTEST_MS, answer_times_of};
+use crate::date::LocalDate;
+use crate::error::{CoreError, Result};
+use crate::ids::{CardId, DeckId, PromptRef};
+use crate::scheduler::{DAY_MS, Memory, Scheduler};
+use crate::settings::Workload;
+
+/// The device's own day: when it starts and the next starts (a day with a
+/// clock change is 23 or 25 hours), and its date as days since 1970-01-01.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DayInfo {
+    pub day_start_ms: i64,
+    pub next_day_start_ms: i64,
+    pub local_day: i32,
+}
+
+/// Shortest and longest day, in hours.
+const DAY_HOURS: (i64, i64) = (23, 25);
+
+impl DayInfo {
+    /// The UTC day holding `ms`, for reads that need a day but don't depend
+    /// on its edges.
+    #[must_use]
+    pub fn utc(ms: i64) -> Self {
+        let day = ms.div_euclid(DAY_MS);
+        Self {
+            day_start_ms: day * DAY_MS,
+            next_day_start_ms: (day + 1) * DAY_MS,
+            local_day: i32::try_from(day).unwrap_or(0),
+        }
+    }
+
+    /// The day's date.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a day not 23 to 25 hours long, or a date outside
+    /// years 1 to 9999.
+    pub fn date(&self) -> Result<LocalDate> {
+        let length = self.next_day_start_ms.saturating_sub(self.day_start_ms);
+        if !(DAY_HOURS.0 * 3_600_000..=DAY_HOURS.1 * 3_600_000).contains(&length) {
+            return Err(CoreError::InvalidInput(format!("a day can't last {length} ms")));
+        }
+        LocalDate::from_days_since_1970(i64::from(self.local_day))
+            .ok_or_else(|| CoreError::InvalidInput(format!("no date {} days from 1970", self.local_day)))
+    }
+}
+
+/// What today offers, and what Home says about it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Today {
+    /// The day's time; `None` with no daily time set.
+    pub budget_ms: Option<u64>,
+    /// Time today's answers took, every device's, undone ones left out.
+    pub used_ms: u64,
+    /// The prompts to ask, in order.
+    pub offered: Vec<PromptRef>,
+    /// How many of the offered each deck has, by deck id.
+    pub by_deck: Vec<(DeckId, u32)>,
+    /// Whole minutes left, rounded up; `None` with no daily time.
+    pub minutes_left: Option<u32>,
+    /// When due prompts are left out: the days, today first, their work
+    /// takes at each day's time. `None` when nothing due is left out.
+    pub catching_up_days: Option<u32>,
+    /// Nice-to-learn prompts due or new that today leaves out.
+    pub nice_waiting: u32,
+    /// On a holiday, its last local day (holidays that overlap or follow on
+    /// count as one).
+    pub holiday_until: Option<i32>,
+    /// In the days before a holiday, the prompts that fall due during it,
+    /// soonest first, to study early if you like (decision 87).
+    pub early: Vec<PromptRef>,
+}
+
+/// The order older due prompts are taken in (decision 57).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Order {
+    MostOverdue,
+    /// Lowest predicted recall first.
+    MostAtRisk,
+    /// Highest predicted recall first.
+    LeastAtRisk,
+}
+
+/// The order today uses: the course simulation found the three within a
+/// point of each other; the phase gate measures them again.
+pub const ORDER: Order = Order::MostOverdue;
+
+/// Every day's estimate stops counting here, about ten years ahead.
+const MOST_DAYS: u32 = 3_660;
+
+/// Groups past this rank are current prompts outside a near assessment.
+const NOT_NEAR: u8 = 63;
+const NICE: u8 = 64;
+const OLDER: u8 = 128;
+
+/// A prompt's place in the day's order: its group (side, then must-learn
+/// before nice-to-learn, then a near assessment's rank), due before new,
+/// then the order's value, card and card order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Place {
+    pub group: u8,
+    pub new: bool,
+    pub sort: i64,
+    pub card: Uuid,
+    pub ord: i64,
+}
+
+/// A prompt the day could offer.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Candidate {
+    pub at: Place,
+    pub prompt: PromptRef,
+    pub deck: Uuid,
+}
+
+/// The day's offer, with its places, before Home's counts.
+pub(super) struct Offer {
+    pub today: Today,
+    pub places: Vec<Candidate>,
+}
+
+impl Library {
+    /// What today offers on the device's day `day`.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a day [`DayInfo::date`] refuses; database errors.
+    pub fn today(&self, day: &DayInfo) -> Result<Today> {
+        self.today_with(day, ORDER)
+    }
+
+    /// [`Library::today`] with older prompts in `order`, for the simulator.
+    ///
+    /// # Errors
+    /// As [`Library::today`].
+    #[doc(hidden)]
+    pub fn today_with(&self, day: &DayInfo, order: Order) -> Result<Today> {
+        let snapshot = self.read_snapshot()?;
+        Ok(offer(&snapshot, &self.scheduler, day, order, self.wall.now_ms())?.today)
+    }
+}
+
+/// The day's offer through `conn`, with prompts due by `due_by`.
+pub(super) fn offer(
+    conn: &Connection,
+    scheduler: &Scheduler,
+    day: &DayInfo,
+    order: Order,
+    due_by: i64,
+) -> Result<Offer> {
+    let date = day.date()?;
+    let workload = workload_of(conn)?;
+    if let Some(end) = holiday_end(&workload, date) {
+        return on_holiday(conn, day, &workload, end);
+    }
+    let mut offer = match day_budget(&workload, Some(date)) {
+        None => no_limit(conn, day, &workload, due_by)?,
+        Some(budget) => limited(conn, scheduler, day, order, due_by, &workload, budget)?,
+    };
+    offer.today.early = early(conn, day, date, &workload, &offer.places)?;
+    Ok(offer)
+}
+
+/// The day's offer with `budget` ms to fill.
+fn limited(
+    conn: &Connection,
+    scheduler: &Scheduler,
+    day: &DayInfo,
+    order: Order,
+    due_by: i64,
+    workload: &Workload,
+    budget: u64,
+) -> Result<Offer> {
+    let date = day.date()?;
+    let times = answer_times_of(conn)?;
+    let courses = Courses::read(conn, date, workload)?;
+    let cut = day.day_start_ms - i64::from(workload.current_days) * DAY_MS;
+    let (used_current, used_older) =
+        used_today(conn, day, |added, deck| courses.is_current(added, deck, cut))?;
+    let used = used_current + used_older;
+    let left = budget.saturating_sub(used);
+    // No read needs more than the time left holds at its kind's time (and
+    // one more, for a day with time for none).
+    let limits = (
+        left / u64::from(times.seen_ms.max(SHORTEST_MS)) + 1,
+        left / u64::from(times.new_ms.max(SHORTEST_MS)) + 1,
+    );
+    let reads = Reads { conn, scheduler, due_by, cut, limits, order };
+    let mut near = Vec::new();
+    let mut current = Vec::new();
+    for (rank, &deck) in (0u8..NOT_NEAR).zip(&courses.near) {
+        let found = reads.deck(deck, rank)?;
+        if found.iter().any(|c| c.at.new && c.at.group & NICE == 0) {
+            near.push(deck);
+            current.extend(found);
+        }
+    }
+    let share = if near.is_empty() { workload.current_share } else { 75 };
+    for nice in [false, true] {
+        current.extend(reads.side(Side::Current { coming: &courses.coming, near: &near }, nice)?);
+    }
+    let mut behind = Vec::new();
+    for nice in [false, true] {
+        behind.extend(reads.side(Side::Older { coming: &courses.coming }, nice)?);
+    }
+    current.sort_by_key(|c| c.at);
+    current.dedup_by_key(|c| c.prompt);
+    behind.sort_by_key(|c| c.at);
+    let cost = |c: &Candidate| u64::from(if c.at.new { times.new_ms } else { times.seen_ms });
+    let (taken_current, taken_older) =
+        fill(&current, &behind, cost, budget, used, used_current, budget * u64::from(share) / 100);
+    let places: Vec<Candidate> =
+        current[..taken_current].iter().chain(&behind[..taken_older]).copied().collect();
+    let due_offered = places.iter().filter(|c| !c.at.new).count();
+    let due_all = count(conn, "prompts_to_study", "p.due <= ?1", due_by)?;
+    let catching_up_days = (due_all > due_offered as u64).then(|| {
+        let older_share = if current.is_empty() { 100 } else { 100 - workload.current_share.min(100) };
+        catching_up(due_all, due_offered as u64, times, |n| {
+            day_budget(workload, date.add_days(i64::from(n))).map_or(0, |b| b * u64::from(older_share) / 100)
+        })
+    });
+    let nice_all = count(conn, "prompts_for_today", "p.nice = 1 AND p.due <= ?1", due_by)?
+        + count(conn, "prompts_for_today", "p.nice = 1 AND p.due IS NULL", due_by)?;
+    let nice_offered = places.iter().filter(|c| c.at.group & NICE != 0).count() as u64;
+    let today = Today {
+        budget_ms: Some(budget),
+        used_ms: used,
+        offered: places.iter().map(|c| c.prompt).collect(),
+        by_deck: by_deck(&places),
+        minutes_left: Some(u32::try_from(left.div_ceil(60_000)).unwrap_or(u32::MAX)),
+        catching_up_days,
+        nice_waiting: u32::try_from(nice_all.saturating_sub(nice_offered)).unwrap_or(u32::MAX),
+        holiday_until: None,
+        early: Vec::new(),
+    };
+    Ok(Offer { today, places })
+}
+
+/// How many of current and older (`behind`) to take, in order: current up
+/// to its share of the day (less its answers today), older up to the day's
+/// time, then current again with what older leaves. A day with time left offers
+/// at least one prompt when there is one.
+fn fill(
+    current: &[Candidate],
+    behind: &[Candidate],
+    cost: impl Fn(&Candidate) -> u64,
+    budget: u64,
+    used: u64,
+    used_current: u64,
+    current_budget: u64,
+) -> (usize, usize) {
+    let mut spent = used;
+    let mut spent_current = used_current;
+    let mut taken = (0, 0);
+    while let Some(c) = current.get(taken.0) {
+        let t = cost(c);
+        if spent_current + t > current_budget || spent + t > budget {
+            break;
+        }
+        (spent, spent_current, taken.0) = (spent + t, spent_current + t, taken.0 + 1);
+    }
+    while let Some(c) = behind.get(taken.1) {
+        let t = cost(c);
+        if spent + t > budget {
+            break;
+        }
+        (spent, taken.1) = (spent + t, taken.1 + 1);
+    }
+    while let Some(c) = current.get(taken.0) {
+        let t = cost(c);
+        if spent + t > budget {
+            break;
+        }
+        (spent, taken.0) = (spent + t, taken.0 + 1);
+    }
+    if taken == (0, 0) && used < budget {
+        if !current.is_empty() {
+            taken.0 = 1;
+        } else if !behind.is_empty() {
+            taken.1 = 1;
+        }
+    }
+    taken
+}
+
+/// Days, today first, until the work of `due_all` seen prompts fits: today
+/// gives the due prompts it offers, each later day `budget(n)` for day `n`.
+fn catching_up(due_all: u64, due_offered: u64, times: AnswerTimes, budget: impl Fn(u32) -> u64) -> u32 {
+    let work = due_all * u64::from(times.seen_ms);
+    let mut done = due_offered * u64::from(times.seen_ms);
+    let mut days = 1;
+    while done < work && days < MOST_DAYS {
+        done += budget(days);
+        days += 1;
+    }
+    days
+}
+
+/// The time a day gives: none on a holiday, half on an easy day (rounded
+/// down to whole minutes), `None` with no daily time.
+pub(super) fn day_budget(workload: &Workload, date: Option<LocalDate>) -> Option<u64> {
+    let date = date?;
+    if workload.holidays.iter().any(|h| h.from <= date && date <= h.to) {
+        return Some(0);
+    }
+    let minutes = workload.daily_minutes?;
+    let minutes = if workload.easy_days.contains(&date.weekday()) { minutes / 2 } else { minutes };
+    Some(u64::from(minutes) * 60_000)
+}
+
+/// The holidays as runs of days: those that overlap or follow on joined,
+/// in date order.
+fn holiday_runs(workload: &Workload) -> Vec<(LocalDate, LocalDate)> {
+    let mut spans: Vec<(LocalDate, LocalDate)> = workload.holidays.iter().map(|h| (h.from, h.to)).collect();
+    spans.sort_unstable();
+    let mut runs: Vec<(LocalDate, LocalDate)> = Vec::with_capacity(spans.len());
+    for (from, to) in spans {
+        match runs.last_mut() {
+            Some(last) if last.1.add_days(1).is_none_or(|next| from <= next) => last.1 = last.1.max(to),
+            _ => runs.push((from, to)),
+        }
+    }
+    runs
+}
+
+/// The last day of the holiday `date` falls in, if it falls in one.
+pub(super) fn holiday_end(workload: &Workload, date: LocalDate) -> Option<LocalDate> {
+    holiday_runs(workload).into_iter().find(|&(from, to)| from <= date && date <= to).map(|(_, to)| to)
+}
+
+/// A local day as the number the app is given.
+fn local_day(date: LocalDate) -> i32 {
+    i32::try_from(date.days_since_1970()).unwrap_or(i32::MAX)
+}
+
+/// A holiday's day: nothing offered, nothing waiting (decision 88).
+fn on_holiday(conn: &Connection, day: &DayInfo, workload: &Workload, end: LocalDate) -> Result<Offer> {
+    let limited = workload.daily_minutes.is_some();
+    let today = Today {
+        budget_ms: limited.then_some(0),
+        used_ms: used_today(conn, day, |_, _| false)?.1,
+        offered: Vec::new(),
+        by_deck: Vec::new(),
+        minutes_left: limited.then_some(0),
+        catching_up_days: None,
+        nice_waiting: 0,
+        holiday_until: Some(local_day(end)),
+        early: Vec::new(),
+    };
+    Ok(Offer { today, places: Vec::new() })
+}
+
+/// The most prompts listed to study early: more than any days before a
+/// holiday could hold, and a bound on the read for a long holiday.
+const MOST_EARLY: u32 = 2_000;
+
+/// From `early_days` before a holiday, the prompts that fall due during it,
+/// soonest first, leaving out any `offered` already.
+fn early(
+    conn: &Connection,
+    day: &DayInfo,
+    date: LocalDate,
+    workload: &Workload,
+    offered: &[Candidate],
+) -> Result<Vec<PromptRef>> {
+    let Some((from, to)) = holiday_runs(workload).into_iter().find(|&(from, _)| from > date) else {
+        return Ok(Vec::new());
+    };
+    let ahead = from.days_since_1970() - date.days_since_1970();
+    if ahead > i64::from(workload.early_days) {
+        return Ok(Vec::new());
+    }
+    // Local days after today, counted in whole days from tomorrow's start: a
+    // clock change on the way moves the edges by an hour.
+    let start = day.next_day_start_ms.saturating_add((ahead - 1).saturating_mul(DAY_MS));
+    let end = day
+        .next_day_start_ms
+        .saturating_add((to.days_since_1970() - date.days_since_1970()).saturating_mul(DAY_MS));
+    let sql = "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p INDEXED BY prompts_to_study
+               WHERE p.active = 1 AND p.studyable = 1 AND p.due >= ?1 AND p.due < ?2
+               ORDER BY p.due, p.card, p.ord LIMIT ?3";
+    let given: HashSet<PromptRef> = offered.iter().map(|c| c.prompt).collect();
+    let mut stmt = conn.prepare_cached(sql)?;
+    let rows = stmt.query_map(params![start, end, MOST_EARLY], |r| candidate(r, 0, false, None))?;
+    let mut early = Vec::new();
+    for row in rows {
+        let prompt = row??.prompt;
+        if !given.contains(&prompt) {
+            early.push(prompt);
+        }
+    }
+    Ok(early)
+}
+
+/// Phase 6's rule: everything due, most overdue first, then new prompts of
+/// up to the day's new cards, less those begun today.
+fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) -> Result<Offer> {
+    // Each kind is read in due order from the covering index; merged here.
+    let mut places = Vec::new();
+    for nice in [0, 1] {
+        let sql = "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p INDEXED BY prompts_for_today
+                   WHERE p.active = 1 AND p.studyable = 1 AND p.nice = ?1 AND p.due <= ?2
+                   ORDER BY p.due, p.card, p.ord";
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params![nice, due_by], |r| candidate(r, 0, false, None))?;
+        for row in rows {
+            places.push(row??);
+        }
+    }
+    let begun = begun_today(1);
+    let sql = format!(
+        "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p
+         WHERE p.active = 1 AND p.studyable = 1 AND p.due IS NULL AND p.card IN (
+           WITH b AS MATERIALIZED ({begun}) SELECT card FROM b
+           UNION SELECT card FROM (SELECT DISTINCT q.card AS card FROM prompts q
+             WHERE q.active = 1 AND q.studyable = 1 AND q.due IS NULL AND q.card NOT IN b
+             ORDER BY q.card LIMIT (SELECT MAX(0, ?2 - COUNT(*)) FROM b)))
+         ORDER BY p.card, p.ord"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows =
+        stmt.query_map(params![day.day_start_ms, workload.new_per_day], |r| candidate(r, 0, true, None))?;
+    for row in rows {
+        places.push(row??);
+    }
+    places.sort_by_key(|c| c.at);
+    let used = used_today(conn, day, |_, _| false)?.1;
+    let today = Today {
+        budget_ms: None,
+        used_ms: used,
+        offered: places.iter().map(|c| c.prompt).collect(),
+        by_deck: by_deck(&places),
+        minutes_left: None,
+        catching_up_days: None,
+        nice_waiting: 0,
+        holiday_until: None,
+        early: Vec::new(),
+    };
+    Ok(Offer { today, places })
+}
+
+/// A candidate from a row of card, key, ord, due, deck (and memory and
+/// last review, for an order by recall), in `group`.
+fn candidate(
+    r: &rusqlite::Row<'_>,
+    group: u8,
+    new: bool,
+    recall: Option<(&Scheduler, Order, i64)>,
+) -> rusqlite::Result<Result<Candidate>> {
+    let card: Uuid = r.get(0)?;
+    let key: String = r.get(1)?;
+    let ord: i64 = r.get(2)?;
+    let due: Option<i64> = r.get(3)?;
+    let deck: Uuid = r.get(4)?;
+    let sort = match recall {
+        Some((scheduler, order, now)) if !new && order != Order::MostOverdue => {
+            let memory = match (r.get(5)?, r.get(6)?, r.get(7)?) {
+                (Some(stability), Some(difficulty), Some(stability_fast)) => {
+                    Some(Memory { stability, difficulty, stability_fast })
+                }
+                _ => None,
+            };
+            let last: Option<i64> = r.get(8)?;
+            recall_sort(scheduler, order, memory.zip(last), now)
+        }
+        _ => due.unwrap_or(0),
+    };
+    Ok(parse_key(&key).map(|key| Candidate {
+        at: Place { group, new, sort, card, ord },
+        prompt: PromptRef { card: CardId::from_uuid(card), key },
+        deck,
+    }))
+}
+
+/// A sort value for predicted recall now, lowest first for most at risk.
+fn recall_sort(scheduler: &Scheduler, order: Order, memory: Option<(Memory, i64)>, now: i64) -> i64 {
+    let Some((memory, last)) = memory else { return 0 };
+    #[allow(clippy::cast_possible_truncation, reason = "recall is between 0 and 1")]
+    let scaled = (f64::from(scheduler.recall(memory, last, now)) * 1e9) as i64;
+    if order == Order::LeastAtRisk { -scaled } else { scaled }
+}
+
+/// Today's answer time, every device's, undone ones left out: (current,
+/// older) by `current(added, deck)` of each answer's prompt.
+fn used_today(conn: &Connection, day: &DayInfo, current: impl Fn(i64, Uuid) -> bool) -> Result<(u64, u64)> {
+    let sql = format!(
+        "SELECT r.duration, p.added, p.deck FROM reviews r INDEXED BY reviews_by_time
+         LEFT JOIN prompts p ON p.card = r.card AND p.key = r.key
+         WHERE r.at >= ?1 AND r.at < ?2 AND {NOT_RETRACTED}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params![day.day_start_ms, day.next_day_start_ms])?;
+    let mut used = (0, 0);
+    while let Some(r) = rows.next()? {
+        let ms = u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0);
+        let added: Option<i64> = r.get(1)?;
+        let deck: Option<Uuid> = r.get(2)?;
+        match (added, deck) {
+            (Some(added), Some(deck)) if current(added, deck) => used.0 += ms,
+            _ => used.1 += ms,
+        }
+    }
+    Ok(used)
+}
+
+/// Prompts matching `filter` (with `?1` for `due_by`), through `index`.
+fn count(conn: &Connection, index: &str, filter: &str, due_by: i64) -> Result<u64> {
+    let sql = format!(
+        "SELECT COUNT(*) FROM prompts p INDEXED BY {index} WHERE p.active = 1 AND p.studyable = 1 AND {filter}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let n: i64 = if filter.contains("?1") {
+        stmt.query_row(params![due_by], |r| r.get(0))?
+    } else {
+        stmt.query_row([], |r| r.get(0))?
+    };
+    Ok(u64::try_from(n).unwrap_or(0))
+}
+
+fn by_deck(places: &[Candidate]) -> Vec<(DeckId, u32)> {
+    let mut counts: BTreeMap<Uuid, u32> = BTreeMap::new();
+    for c in places {
+        *counts.entry(c.deck).or_default() += 1;
+    }
+    counts.into_iter().map(|(deck, n)| (DeckId::from_uuid(deck), n)).collect()
+}
+
+/// Decks with an assessment today or later: all of them make their cards
+/// current; those within the near days, nearest first.
+struct Courses {
+    coming: HashSet<Uuid>,
+    near: Vec<Uuid>,
+}
+
+impl Courses {
+    fn read(conn: &Connection, date: LocalDate, workload: &Workload) -> Result<Self> {
+        let today = date.to_string();
+        let last_near = date.add_days(i64::from(workload.near_days)).map(|d| d.to_string());
+        let mut stmt = conn.prepare_cached(
+            "SELECT d.id, d.assessments FROM decks d WHERE d.live = 1 AND d.assessments != '[]' ORDER BY d.id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, String>(1)?)))?;
+        let mut coming = HashSet::new();
+        let mut near = Vec::new();
+        for row in rows {
+            let (deck, dates) = row?;
+            // Kept sorted, so the first today or later is the next.
+            let Some(next) = list_from_json(&dates)?.into_iter().find(|d| *d >= today) else { continue };
+            coming.insert(deck);
+            if last_near.as_ref().is_none_or(|last| next <= *last) {
+                near.push((next, deck));
+            }
+        }
+        near.sort();
+        Ok(Self { coming, near: near.into_iter().map(|(_, deck)| deck).collect() })
+    }
+
+    fn is_current(&self, added: i64, deck: Uuid, cut: i64) -> bool {
+        added >= cut || self.coming.contains(&deck)
+    }
+}
+
+/// Which side a read is for, and the decks that decide it.
+#[derive(Clone, Copy)]
+enum Side<'a> {
+    /// Added since the cut, or in a deck with an assessment coming, but not
+    /// a near deck read on its own.
+    Current {
+        coming: &'a HashSet<Uuid>,
+        near: &'a [Uuid],
+    },
+    Older {
+        coming: &'a HashSet<Uuid>,
+    },
+}
+
+/// Today's reads, each in order and limited to what the time left could hold.
+struct Reads<'a> {
+    conn: &'a Connection,
+    scheduler: &'a Scheduler,
+    due_by: i64,
+    cut: i64,
+    /// The most due and new prompts a read takes.
+    limits: (u64, u64),
+    order: Order,
+}
+
+impl Reads<'_> {
+    /// Columns a candidate needs, with the recall order's when it has one.
+    fn columns(&self) -> &'static str {
+        if self.order == Order::MostOverdue {
+            "p.card, p.key, p.ord, p.due, p.deck"
+        } else {
+            "p.card, p.key, p.ord, p.due, p.deck, p.stability, p.difficulty, p.stability_fast, p.last_review"
+        }
+    }
+
+    /// One side's due prompts and then its new ones, of one kind.
+    fn side(&self, side: Side<'_>, nice: bool) -> Result<Vec<Candidate>> {
+        let mut args = vec![Value::Integer(i64::from(nice)), Value::Integer(self.cut)];
+        let (filter, group) = match side {
+            Side::Current { coming, near } => {
+                let coming = list(coming.iter().copied().filter(|d| !near.contains(d)), &mut args)
+                    .map_or_else(String::new, |l| format!(" OR p.deck IN ({l})"));
+                let near = list(near.iter().copied(), &mut args)
+                    .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
+                (format!("(p.added >= ?2{coming}){near}"), NOT_NEAR)
+            }
+            Side::Older { coming } => {
+                let coming = list(coming.iter().copied(), &mut args)
+                    .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
+                (format!("p.added < ?2{coming}"), OLDER)
+            }
+        };
+        let group = group | if nice { NICE } else { 0 };
+        self.both("prompts_for_today", &format!("p.nice = ?1 AND {filter}"), &args, group)
+    }
+
+    /// A near deck's prompts, must-learn and nice-to-learn, due then new.
+    fn deck(&self, deck: Uuid, rank: u8) -> Result<Vec<Candidate>> {
+        let mut found = Vec::new();
+        for nice in [false, true] {
+            let args = vec![Value::Integer(i64::from(nice)), Value::Blob(deck.as_bytes().to_vec())];
+            let group = rank | if nice { NICE } else { 0 };
+            found.extend(self.both(
+                "prompts_to_study_by_deck",
+                "p.nice = ?1 AND p.deck = ?2",
+                &args,
+                group,
+            )?);
+        }
+        Ok(found)
+    }
+
+    /// Due prompts by `index` in due order, then new ones in card order,
+    /// each matching `filter` over `args`, up to the limit each.
+    fn both(&self, index: &str, filter: &str, args: &[Value], group: u8) -> Result<Vec<Candidate>> {
+        let mut found = Vec::new();
+        for new in [false, true] {
+            let mut args = args.to_vec();
+            let due = if new {
+                "p.due IS NULL".to_owned()
+            } else {
+                args.push(Value::Integer(self.due_by));
+                format!("p.due <= ?{}", args.len())
+            };
+            let limit = if new { self.limits.1 } else { self.limits.0 };
+            args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+            let order = if new { "p.card, p.ord" } else { "p.due, p.card, p.ord" };
+            let sql = format!(
+                "SELECT {} FROM prompts p INDEXED BY {index}
+                 WHERE p.active = 1 AND p.studyable = 1 AND {filter} AND {due} ORDER BY {order} LIMIT ?{}",
+                self.columns(),
+                args.len()
+            );
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let recall = Some((self.scheduler, self.order, self.due_by));
+            let rows = stmt.query_map(params_from_iter(args), |r| candidate(r, group, new, recall))?;
+            for row in rows {
+                found.push(row??);
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Placeholders for `decks`, added to `args`; `None` for none.
+fn list(decks: impl Iterator<Item = Uuid>, args: &mut Vec<Value>) -> Option<String> {
+    let mut marks = Vec::new();
+    for deck in decks {
+        args.push(Value::Blob(deck.as_bytes().to_vec()));
+        marks.push(format!("?{}", args.len()));
+    }
+    (!marks.is_empty()).then(|| marks.join(", "))
+}

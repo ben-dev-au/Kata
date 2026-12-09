@@ -5,15 +5,10 @@ import { flushSync } from "svelte";
 import { expect, test, vi } from "vitest";
 import type { StudyMode, StudyPage, StudyQuery } from "../core/api";
 import { FakeCore, type DeckSpec } from "../core/fake";
+import { todayInfo } from "../nav/day";
 import { Session } from "./session.svelte";
 
 const SPECS: DeckSpec[] = [{ name: "Spanish", collection: null, cards: 30, due: 10, mastered: 5, reviewedToday: 0 }];
-
-function today(): number {
-  const day = new Date();
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
-}
 
 /** A core whose later pages wait until the test answers them. */
 class LateCore extends FakeCore {
@@ -48,7 +43,7 @@ class LateCore extends FakeCore {
 async function emptied(core: LateCore): Promise<{ session: Session; seen: { done: boolean; failed: boolean }[]; stop: () => void }> {
   const session = new Session(core);
   const mode: StudyMode = "flip";
-  await session.start({ scope: { kind: "all" }, mode, dayStart: today(), cards: null });
+  await session.start({ scope: { kind: "all" }, mode, day: todayInfo(), cards: null });
   const seen: { done: boolean; failed: boolean }[] = [];
   const stop = $effect.root(() => {
     $effect(() => {
@@ -94,7 +89,7 @@ test("a page that can't be read after the pile ran out says so, and is tried aga
 test("skip with only the card on screen read sets it aside for after the next page", async () => {
   const core = new LateCore({ specs: SPECS });
   const session = new Session(core);
-  await session.start({ scope: { kind: "all" }, mode: "flip", dayStart: today(), cards: null });
+  await session.start({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null });
   // Answer until one card is read and the next page is still to come.
   for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
     session.answer("good");
@@ -120,7 +115,7 @@ test("skip with only the card on screen read sets it aside for after the next pa
 test("undo takes back a copy that skip set aside", async () => {
   const core = new LateCore({ specs: SPECS });
   const session = new Session(core);
-  await session.start({ scope: { kind: "all" }, mode: "flip", dayStart: today(), cards: null });
+  await session.start({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null });
   for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
     session.answer("good");
   }
@@ -150,7 +145,7 @@ test("undo takes back a copy that skip set aside", async () => {
 test("skipped cards are asked while the next page can't be read", async () => {
   const core = new LateCore({ specs: SPECS });
   const session = new Session(core);
-  await session.start({ scope: { kind: "all" }, mode: "flip", dayStart: today(), cards: null });
+  await session.start({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null });
   for (let i = 0; i < 100 && session.ahead > 1; i += 1) {
     session.answer("good");
   }
@@ -166,7 +161,7 @@ test("skipped cards are asked while the next page can't be read", async () => {
 test("skip works while pages remain past what was counted", async () => {
   const core = new LateCore({ specs: SPECS });
   const session = new Session(core);
-  await session.start({ scope: { kind: "all" }, mode: "typed", dayStart: today(), cards: null });
+  await session.start({ scope: { kind: "all" }, mode: "typed", day: todayInfo(), cards: null });
   // Cards added elsewhere: more pages come than the first page counted.
   const deck = core.deckNamed("Spanish") ?? "";
   for (let i = 0; i < 60; i += 1) {

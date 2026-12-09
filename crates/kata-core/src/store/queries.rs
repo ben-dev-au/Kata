@@ -77,10 +77,14 @@ pub struct DeckSummary {
     /// library's oldest cards, so this is the deck's share of them.
     pub new_taken: u32,
     /// New cards Review due may still begin today, across the library
-    /// (the same for every deck): `NEW_PER_DAY` less those begun today.
+    /// (the same for every deck): the new cards a day less those begun today.
     pub new_left: u32,
     /// The language new code blocks start in, or empty for none.
     pub code_language: String,
+    /// Assessment dates, `YYYY-MM-DD`, in order.
+    pub assessments: Vec<String>,
+    /// Every card in the deck is nice to learn.
+    pub nice: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -307,7 +311,7 @@ impl Library {
                   ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
                COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language
+               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language, d.assessments, d.nice
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
@@ -317,7 +321,8 @@ impl Library {
              ORDER BY COALESCE(kata_sort_key(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
+        let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
+        let rows = stmt.query_map(params![now, day_start_ms, new_per_day], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,
@@ -335,6 +340,10 @@ impl Library {
                 reviewed_today: r.get(13)?,
                 new_left: r.get(14)?,
                 code_language: r.get(15)?,
+                assessments: serde_json::from_str(&r.get::<_, String>(16)?).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(16, rusqlite::types::Type::Text, Box::new(e))
+                })?,
+                nice: r.get(17)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

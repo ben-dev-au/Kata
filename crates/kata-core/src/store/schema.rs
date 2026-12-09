@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -169,6 +169,32 @@ UPDATE prompts SET studyable = 0
   WHERE studyable = 1 AND NOT EXISTS (SELECT 1 FROM decks d WHERE d.id = prompts.deck);
 ";
 
+/// Version 7: course data. Each deck's assessment dates (a JSON list,
+/// empty for none) and nice-to-learn mark; each card's mark and the time it
+/// was added (the wall time of its first change, the smallest seen; a file
+/// from before works it out from its events). Each prompt carries its card's
+/// added time and whether it is nice to learn (its card's mark or its
+/// deck's), so today's reads take each side's due prompts in due order from
+/// one covering index and stop at a limit. And the settings that sync,
+/// by name, each value JSON text (projection, rebuilt with it). And each
+/// prompt's first answer marked (its earliest review not undone), so how
+/// long new prompts take reads from a small index.
+const V7: &str = "
+ALTER TABLE decks ADD COLUMN assessments TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE decks ADD COLUMN nice INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cards ADD COLUMN nice INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cards ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE prompts ADD COLUMN nice INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE prompts ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX prompts_for_today ON prompts (nice, due, card, ord, added, deck) WHERE active = 1 AND studyable = 1;
+CREATE TABLE settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
+ALTER TABLE reviews ADD COLUMN first INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX first_answers ON reviews (at) WHERE first = 1;
+";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -264,7 +290,8 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 /// gains each card's progress, worked out from its prompts. A version 4
 /// file gains the empty table of retractions. A version 5 file gains each
 /// deck's code language, empty, and stops offering cards still waiting for
-/// their deck. Take the write lock first and read the version again: another program opening
+/// their deck. A version 6 file gains course data, nothing marked and no
+/// dates, each card's added time worked out from its events. Take the write lock first and read the version again: another program opening
 /// the file at the same moment may have upgraded it, perhaps further than
 /// this build knows.
 fn upgrade(conn: &mut Connection) -> Result<()> {
@@ -283,9 +310,6 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 2 {
         tx.execute_batch(V2)?;
-        if found == 1 {
-            reask_clozes(&tx)?;
-        }
     }
     if found < 3 {
         tx.execute_batch(V3)?;
@@ -298,6 +322,18 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 6 {
         tx.execute_batch(V6)?;
+    }
+    if found < 7 {
+        tx.execute_batch(V7)?;
+        if found >= 1 {
+            super::apply::work_out_added(&tx)?;
+            super::apply::mark_first_answers(&tx)?;
+        }
+    }
+    // Last, on the whole schema: refreshing prompts writes every column a
+    // prompt carries now.
+    if found == 1 {
+        reask_clozes(&tx)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

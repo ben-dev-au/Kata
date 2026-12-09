@@ -30,6 +30,7 @@ The `device` in an event's `id` names a **writer**: one opening of the library o
 | `delete` | Deletes a collection, deck or card. |
 | `review` | One answer to one prompt. Reviews are only ever added. |
 | `retract` | Undoes one review, named by its event id. The review stays stored; no schedule counts it. |
+| `setting` | Sets one setting that syncs: `name`, and `value` as JSON text (see "Settings"). |
 
 A **prompt** is one thing a card asks. A basic card has one prompt (`front`). A reversed card has two (`front` and `back`). A cloze card has one per cloze number (`c1`, `c2` and so on).
 
@@ -98,8 +99,8 @@ Deleting a deck:
 | Entity | Fields |
 |---|---|
 | Collection | `name` |
-| Deck | `name`, `collection` (or `null`), `code_language` (the language new code blocks in its cards start in, a short lower-case name such as `rust`; empty for none) |
-| Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options) |
+| Deck | `name`, `collection` (or `null`), `code_language` (the language new code blocks in its cards start in, a short lower-case name such as `rust`; empty for none), `assessments` (its assessment dates, `YYYY-MM-DD`, sorted and each once; one value, so the later list wins whole), `nice` (every card in it is nice to learn) |
+| Card | `deck`, `kind` (`basic`, `reversed`, `cloze`, `typed`, `multiple_choice`), `front`, `back`, `extra`, `tags`, `suspended`, `choices` (multiple-choice options), `nice` (nice to learn, not must-learn) |
 
 A field made on a device holds at most 256 KB (`tags` and `choices` count whole), and one change at most 16 MB as an event, fields repeated and escaped, so every event fits a sync file; bigger ones are refused with `FieldTooLarge` or `ChangeTooLarge`, and one holding over a million JSON values (2^20: tags, choices and the like, empty ones included) with `TooManyValues`. This is a backstop: the editor and importers keep fields well under it. Events from other devices are refused only past the 16 MB and million-value limits, which no Kata writes; field sizes are taken as they are. The limits count the event as this device stores it, which can be a little longer than the line it came in (a uuid written without hyphens gains them), so every stored event fits an export line.
 
@@ -126,6 +127,23 @@ An export holds a whole library as plain text, and a library can be rebuilt from
 
 The export format version is **1**, separate from the event format version.
 
+## Settings
+
+Settings that sync are kept by name in the `settings` table, each value JSON text, written by this device in one form (lists sorted, each item once), so setting a value already held writes nothing:
+
+| Name | Value | Default |
+|---|---|---|
+| `daily_minutes` | 5, 10, 15, 20, 30, 45 or 60, or `null` | `null` (no limit) |
+| `easy_days` | Weekdays, 1 Monday to 7 Sunday | `[]` |
+| `holidays` | `[{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }]`, `from` not after `to` | `[]` |
+| `new_per_day` | New cards a day with no daily time, 0 to 1,000 | 20 |
+| `early_days` | Days before a holiday its due cards are offered early, 0 to 14 | 2 |
+| `current_share` | Current topics' share of the daily time, in percent | 50 |
+| `current_days` | Days a card counts as current once added, 1 to 365 | 14 |
+| `near_days` | Days before an assessment its deck's cards come first, 0 to 60 | 5 |
+
+A value this device can't hold is refused when set here. From another device, a name this Kata doesn't know is kept and ignored, and a known name's value that doesn't read counts as its default.
+
 ## Local tables
 
 The `rendered` table holds each card's fields as HTML, with the renderer version that made them. It is **local to each device**:
@@ -133,11 +151,14 @@ The `rendered` table holds each card's fields as HTML, with the renderer version
 - A device on a newer app may hold newer HTML for the same card. That is expected.
 - A stored render from another renderer version is ignored on read (the card renders on the fly) and redone in idle batches.
 
-Two more are worked out from the cards and their prompts, and kept by SQLite triggers as those change (so, like the rest of the projection, they are rebuilt from the events and never synced):
+More is worked out from the cards and their prompts, and kept as those change, by SQLite triggers or as each change is applied (so, like the rest of the projection, it is rebuilt from the events and never synced):
 - **Each card's progress** (`cards.progress`): `new` until one of its prompts is reviewed, `mastered` once every prompt it asks has a stability of 21 days or more, `learning` between. Whether a card is due is not stored, as it changes with the clock: a list works it out on read, and shows a due card as due whatever its progress.
+- **When each card was added** (`cards.added`): the wall time of its first change, the smallest any of its changes carries, whatever order they arrive in. A change made later never moves it.
+- **Each prompt's copies of its card** (`prompts.deck`, `studyable`, `nice`, `added`): its card's deck and added time, whether it can be studied, and whether it is nice to learn (its card's mark or its deck's), kept in step whenever the card or its deck's mark changes. Today's reads take each side's due prompts in due order from one covering index (`prompts_for_today`) and stop at a limit.
+- **Each prompt's first answer** (`reviews.first`): its earliest review not undone, by time then id, as folding orders them. How long new prompts take is read from these.
 - **The search index** (`card_text`, an SQLite FTS5 table): the front, back and extra of every live card, cut into three-character pieces (case and accents ignored), so any part of a word, or of code, finds its card. Each word searched for must appear in one of a card's fields; FTS5's own syntax is never read from what the user types. A word under three characters (counted with accents removed) is looked for by scanning the cards, with case and accents ignored the same way. The index points at `cards` rows by rowid, which `VACUUM` keeps for that table.
 
-The database schema version is **6** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest. Opening a version 5 file gives every deck an empty `code_language`.
+The database schema version is **7** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest. Opening a version 5 file gives every deck an empty `code_language`. Opening a version 6 file gives every deck no assessment dates, marks nothing nice to learn, and works out each card's added time from its stored changes.
 
 ## Images
 
@@ -181,6 +202,8 @@ Each device applies the events it gets from other devices. Every device that has
 - Two changes to the same thing never carry the same clock reading. Readings include the device, and a device's change to something is always later than that thing's latest reading.
 - A device's clock can be wrong. A change to a card, deck or collection is always ordered after every change to it that the device already holds. So an edit or delete made after syncing is never lost to what was synced, even on a device whose clock is slow.
 - To stop one badly wrong clock spreading, a device's own clock follows other devices' readings only up to an hour ahead of its wall clock. A change to something last changed by a device far ahead is still ordered just after that change, but the device's other changes keep their own time.
+
+**Settings: the latest change wins, name by name,** as fields do: each name remembers the clock reading of the change that set it, and a change made after seeing another to the same name is ordered after it.
 
 **Reviews are only added.** Every review from every device is kept. A prompt's schedule is worked out from all of its reviews, in the order they happened.
 

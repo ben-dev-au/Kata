@@ -18,14 +18,16 @@ use super::apply::NOT_RETRACTED;
 use super::codec::{kind_from_text, list_from_json};
 use super::queries::{ASKABLE, PromptView, STORED_CARD, Scope, StoredCard, parse_key};
 use super::search::{MAX_PAGE, from_hex, to_hex};
+use super::settings::workload_of;
 use super::state::{CardState, STATE_OF_K};
+use super::today::{self, DayInfo};
 use crate::answer::{Answer, answer_key, answer_of, short_answer};
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, DeckId, PromptKey};
 use crate::model::{CardKind, StudyMode};
 
-/// New cards Review due adds a day, across the library (decision 47): a
-/// card counts from its first review, on whichever device.
+/// New cards Review due adds a day unless set otherwise, across the library
+/// (decision 47): a card counts from its first review, on whichever device.
 pub const NEW_PER_DAY: u32 = 20;
 
 /// Wrong options a multiple-choice prompt shows beside the right answer.
@@ -46,7 +48,7 @@ const CLOZES_LOOKED_AT: usize = 8;
 pub struct StudyQuery {
     pub scope: Scope,
     pub mode: StudyMode,
-    pub day_start_ms: i64,
+    pub day: DayInfo,
     pub cards: Option<u32>,
 }
 
@@ -207,6 +209,58 @@ impl Cursor {
     }
 }
 
+/// Where a page of today's session ends: when it began, how many prompts
+/// it gave, and the last one's place in the day's order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TodayCursor {
+    start_ms: i64,
+    given: u32,
+    at: today::Place,
+}
+
+/// Start, given, group, new, sort, card, order: a byte longer than
+/// [`Cursor`], so neither reads as the other.
+const TODAY_CURSOR_BYTES: usize = 8 + 4 + 1 + 1 + 8 + 16 + 8;
+
+impl TodayCursor {
+    fn encode(&self) -> String {
+        let mut bytes = Vec::with_capacity(TODAY_CURSOR_BYTES);
+        bytes.extend(self.start_ms.to_be_bytes());
+        bytes.extend(self.given.to_be_bytes());
+        bytes.push(self.at.group);
+        bytes.push(u8::from(self.at.new));
+        bytes.extend(self.at.sort.to_be_bytes());
+        bytes.extend(self.at.card.as_bytes());
+        bytes.extend(self.at.ord.to_be_bytes());
+        to_hex(bytes)
+    }
+
+    fn decode(text: &str) -> Result<Self> {
+        let bytes = from_hex(text).ok_or(CoreError::BadCursor)?;
+        let bytes: [u8; TODAY_CURSOR_BYTES] = bytes.try_into().map_err(|_| CoreError::BadCursor)?;
+        let (start, rest) = bytes.split_first_chunk::<8>().ok_or(CoreError::BadCursor)?;
+        let (given, rest) = rest.split_first_chunk::<4>().ok_or(CoreError::BadCursor)?;
+        let (&[group, new], rest) = rest.split_first_chunk::<2>().ok_or(CoreError::BadCursor)?;
+        let (sort, rest) = rest.split_first_chunk::<8>().ok_or(CoreError::BadCursor)?;
+        let (card, rest) = rest.split_first_chunk::<16>().ok_or(CoreError::BadCursor)?;
+        let ord = rest.first_chunk::<8>().ok_or(CoreError::BadCursor)?;
+        if new > 1 {
+            return Err(CoreError::BadCursor);
+        }
+        Ok(Self {
+            start_ms: i64::from_be_bytes(*start),
+            given: u32::from_be_bytes(*given),
+            at: today::Place {
+                group,
+                new: new == 1,
+                sort: i64::from_be_bytes(*sort),
+                card: Uuid::from_bytes(*card),
+                ord: i64::from_be_bytes(*ord),
+            },
+        })
+    }
+}
+
 /// A prompt as the session's order reads it.
 struct Row {
     at: Place,
@@ -226,6 +280,8 @@ struct Session<'a> {
     snapshot: &'a Transaction<'a>,
     query: &'a StudyQuery,
     start_ms: i64,
+    /// New cards Flip begins a day.
+    new_per_day: u32,
     /// How many prompts this read has looked for options for.
     searches: Cell<usize>,
     /// Each deck's answers for one side, once many prompts need them.
@@ -271,7 +327,7 @@ impl Library {
     /// A page of the prompts a study session asks, in the mode's order,
     /// starting after `after` (a page's `next`), `limit` prompts at most.
     /// Flip asks what is due, most overdue first, then new cards up to
-    /// [`NEW_PER_DAY`] a day. The other modes ask what is due, then what was
+    /// the day's new cards ([`NEW_PER_DAY`] unless set). The other modes ask what is due, then what was
     /// reviewed longest ago, then new cards; typed answer, multiple choice and
     /// match only prompts with a short answer (and multiple choice only those
     /// with three wrong options). Suspended and deleted cards are never
@@ -287,12 +343,21 @@ impl Library {
         if query.cards == Some(0) {
             return Err(CoreError::InvalidInput("a session asks 1 card or more".into()));
         }
+        if query.mode == StudyMode::Flip {
+            // With a daily time, or on a holiday, Flip asks today's offer.
+            let workload = workload_of(&self.conn)?;
+            if workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
+            {
+                return self.study_today(query, after, limit);
+            }
+        }
         let cursor = after.map(Cursor::decode).transpose()?;
         let snapshot = self.read_snapshot()?;
         let session = Session {
             snapshot: &snapshot,
             query,
             start_ms: cursor.map_or_else(|| self.wall.now_ms(), |c| c.start_ms),
+            new_per_day: workload_of(&snapshot)?.new_per_day,
             searches: Cell::new(0),
             pools: RefCell::new(HashMap::new()),
         };
@@ -355,6 +420,55 @@ impl Library {
         Ok(StudyPage { prompts, next, total })
     }
 
+    /// Flip with a daily time: today's offer in `query`'s scope, in the day's
+    /// order. Each page reads the offer again as of the session's start, so
+    /// answers given since leave it and the rest keep their places; the
+    /// cursor is the last place given.
+    fn study_today(&self, query: &StudyQuery, after: Option<&str>, limit: u32) -> Result<StudyPage> {
+        let cursor = after.map(TodayCursor::decode).transpose()?;
+        let snapshot = self.read_snapshot()?;
+        let start_ms = cursor.map_or_else(|| self.wall.now_ms(), |c| c.start_ms);
+        let offer = today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms)?;
+        let given = cursor.map_or(0, |c| c.given);
+        let room = query.cards.unwrap_or(u32::MAX).saturating_sub(given);
+        let rest: Vec<&today::Candidate> = offer
+            .places
+            .iter()
+            .filter(|c| match query.scope {
+                Scope::All => true,
+                Scope::Deck(deck) => c.deck == deck.as_uuid(),
+            })
+            .filter(|c| cursor.is_none_or(|k| c.at > k.at))
+            .collect();
+        let total = u32::try_from(rest.len()).unwrap_or(u32::MAX).min(room);
+        let taken = limit.min(total);
+        let take = taken as usize;
+        let next = match rest.get(take.wrapping_sub(1)) {
+            Some(last) if take < rest.len() && taken < room => {
+                Some(TodayCursor { start_ms, given: given + taken, at: last.at }.encode())
+            }
+            _ => None,
+        };
+        let now = self.wall.now_ms();
+        let mut prompts = Vec::with_capacity(take);
+        for c in &rest[..take] {
+            let card = c.at.card;
+            let stored = snapshot
+                .prepare_cached(&format!(
+                    "SELECT {STORED_CARD} FROM cards k WHERE k.id = ?1 AND k.kind IS NOT NULL"
+                ))?
+                .query_row(params![card], |r| StoredCard::from_row(r, 0))?;
+            let answer = answer_of(kind_from_text(&stored.kind)?, c.prompt.key, &stored.front, &stored.back);
+            prompts.push(StudyPrompt {
+                view: self.prompt_view(&snapshot, card, c.prompt.key, stored)?,
+                state: card_state(&snapshot, now, card)?,
+                answer: answer.map(|a| a.text),
+                options: Vec::new(),
+            });
+        }
+        Ok(StudyPage { prompts, next, total: Some(total) })
+    }
+
     /// What `mode` asks of card `id` now: each of its active prompts, in
     /// card order, that the mode can ask, as a session shows it (the same
     /// answer and options). Empty for a card suspended or gone. The review
@@ -375,12 +489,17 @@ impl Library {
             return Ok(Vec::new());
         };
         let now = self.wall.now_ms();
-        let query =
-            StudyQuery { scope: Scope::Deck(DeckId::from_uuid(deck)), mode, day_start_ms: now, cards: None };
+        let query = StudyQuery {
+            scope: Scope::Deck(DeckId::from_uuid(deck)),
+            mode,
+            day: DayInfo::utc(now),
+            cards: None,
+        };
         let session = Session {
             snapshot: &snapshot,
             query: &query,
             start_ms: now,
+            new_per_day: workload_of(&snapshot)?.new_per_day,
             searches: Cell::new(0),
             pools: RefCell::new(HashMap::new()),
         };
@@ -447,10 +566,10 @@ impl Session<'_> {
         let scope = scope_sql("p", self.query.scope, args);
         let mut sql = format!("{ASKABLE}{scope} AND {}", part.condition(self.start_ms, args));
         if part == Part::New && self.query.mode == StudyMode::Flip {
-            args.push(Value::Integer(self.query.day_start_ms));
+            args.push(Value::Integer(self.query.day.day_start_ms));
             let begun = begun_today(args.len());
             let scope = scope_sql("q", self.query.scope, args);
-            args.push(Value::Integer(i64::from(NEW_PER_DAY)));
+            args.push(Value::Integer(i64::from(self.new_per_day)));
             // A card begun today already took its slot, so its other new
             // prompts come too; then the first other cards with a new prompt,
             // up to the day's slots left. The cards begun are read once.
@@ -737,6 +856,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_today_cursor_reads_back() {
+        let cursor = TodayCursor {
+            start_ms: -5,
+            given: 7,
+            at: today::Place { group: 200, new: true, sort: i64::MIN, card: Uuid::from_u128(9), ord: 3 },
+        };
+        assert_eq!(TodayCursor::decode(&cursor.encode()).unwrap(), cursor);
+        let mut bad = cursor.encode();
+        bad.replace_range(26..28, "02");
+        assert!(matches!(TodayCursor::decode(&bad), Err(CoreError::BadCursor)), "new is 0 or 1");
+        let flip = Cursor {
+            start_ms: 0,
+            given: 0,
+            at: Place { part: Part::Due, sort: 0, card: Uuid::nil(), ord: 0 },
+        };
+        assert!(matches!(TodayCursor::decode(&flip.encode()), Err(CoreError::BadCursor)));
+        assert!(matches!(Cursor::decode(&cursor.encode()), Err(CoreError::BadCursor)));
+    }
+
+    #[test]
     fn a_cursor_reads_back() {
         let cursor = Cursor {
             start_ms: -5,
@@ -757,6 +896,7 @@ mod tests {
             snapshot: &snapshot,
             query,
             start_ms: lib.wall.now_ms(),
+            new_per_day: NEW_PER_DAY,
             searches: Cell::new(searches),
             pools: RefCell::new(HashMap::new()),
         };
@@ -802,8 +942,12 @@ mod tests {
         lib.edit_card(ids[2], vec![crate::event::CardField::Choices(vec!["A1".into(), "Other".into()])])
             .unwrap();
         lib.delete(crate::event::EntityRef::Card(ids[4])).unwrap();
-        let query =
-            StudyQuery { scope: Scope::All, mode: StudyMode::MultipleChoice, day_start_ms: 0, cards: None };
+        let query = StudyQuery {
+            scope: Scope::All,
+            mode: StudyMode::MultipleChoice,
+            day: DayInfo::utc(0),
+            cards: None,
+        };
         let looked_up = all_options(&lib, &query, 0);
         let read_once = all_options(&lib, &query, POOL_AFTER);
         assert!(looked_up.len() > POOL_AFTER, "the first read also reaches the deck's answers");

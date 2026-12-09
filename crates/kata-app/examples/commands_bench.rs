@@ -6,9 +6,11 @@
 //! commands_bench`.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kata_app::commands::{self, BrowseInput, PromptInput, ScopeInput, StudyInput};
+use kata_app::commands::{self, BrowseInput, CardEdit, DayInput, PromptInput, ScopeInput, StudyInput};
+use kata_app::state::Shared;
 use kata_core::clock::ManualClock;
 use kata_core::ids::PromptRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -20,6 +22,8 @@ const CARDS: usize = 35_000;
 const DECKS: usize = 40;
 const REVIEWED: usize = 5_000;
 const RUNS: usize = 50;
+/// Prompts read for the queueing runs: one for each answer, and to spare.
+const QUEUED: u32 = 100;
 
 struct Gate {
     missed: bool,
@@ -142,7 +146,16 @@ fn main() -> ExitCode {
     );
     // An answer and the page after it, as a session asks them: each run
     // answers a different card, as the one answered leaves the session.
-    let flip = StudyInput { scope: ScopeInput::All, mode: StudyMode::Flip, day_start: day, cards: None };
+    let flip = StudyInput {
+        scope: ScopeInput::All,
+        mode: StudyMode::Flip,
+        day: DayInput {
+            day_start: day,
+            next_day_start: day + DAY_MS,
+            local_day: i32::try_from(day.div_euclid(DAY_MS)).unwrap(),
+        },
+        cards: None,
+    };
     gate.check(
         "review then study",
         median(|| {
@@ -155,5 +168,46 @@ fn main() -> ExitCode {
         }),
         20.0,
     );
+    queueing(&mut gate, lib, &clock, &flip);
     if gate.missed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// Queueing returns before the write (decision 78): the writer is busy with
+/// the answers before, as when answering fast.
+fn queueing(gate: &mut Gate, lib: Library, clock: &ManualClock, flip: &StudyInput) {
+    // Queueing returns before the write (decision 78): the writer is busy
+    // with the answers before, as when answering fast.
+    let page = commands::study(&lib, flip, None, QUEUED).unwrap();
+    let card = page.prompts[0].view.prompt.card.to_string();
+    let seen = commands::card_for_edit(&lib, &card).unwrap().unwrap().seen;
+    let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
+    shared.opener().finish(Ok(lib));
+    let mut n = 0;
+    let mut asked = page.prompts.iter().map(|p| p.view.prompt);
+    gate.check(
+        "queue an answer",
+        median(|| {
+            let p = asked.next().unwrap();
+            let prompt = PromptInput { card: p.card.to_string(), key: p.key.to_string() };
+            serialised(shared.review_later(&prompt, Grade::Good, StudyMode::Flip, 4_000).unwrap());
+        }),
+        1.0,
+    );
+    gate.check(
+        "queue an edit",
+        median(|| {
+            n += 1;
+            let edit = CardEdit {
+                deck: None,
+                kind: None,
+                front: Some(format!("Edited {n}")),
+                back: None,
+                extra: None,
+                choices: None,
+            };
+            serialised(shared.edit_card_later(&card, &seen, edit).unwrap());
+        }),
+        1.0,
+    );
+    shared.drain();
 }

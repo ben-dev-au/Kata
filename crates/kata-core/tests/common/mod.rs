@@ -14,6 +14,17 @@ pub const HOUR_MS: i64 = 3_600_000;
 pub const UNDO_V5: &str = "DROP TABLE retracted;";
 /// Turns a version 6 file back into version 5. Run it before `UNDO_V5`.
 pub const UNDO_V6: &str = "ALTER TABLE decks DROP COLUMN code_language;";
+/// Turns a version 7 file back into version 6. Run it before `UNDO_V6`.
+pub const UNDO_V7: &str = "DROP INDEX first_answers;
+    ALTER TABLE reviews DROP COLUMN first;
+    DROP TABLE settings;
+    DROP INDEX prompts_for_today;
+    ALTER TABLE prompts DROP COLUMN nice;
+    ALTER TABLE prompts DROP COLUMN added;
+    ALTER TABLE cards DROP COLUMN nice;
+    ALTER TABLE cards DROP COLUMN added;
+    ALTER TABLE decks DROP COLUMN assessments;
+    ALTER TABLE decks DROP COLUMN nice;";
 
 /// SQL that takes away what schema version 4 added, so a test can make the
 /// file an older build left. Run it before setting the older version.
@@ -53,4 +64,13 @@ pub fn exchange(a: &mut Library, b: &mut Library) {
     let to_a = b.events_since(&a.version_vector().unwrap()).unwrap();
     a.apply_remote(&to_a).unwrap();
     b.apply_remote(&to_b).unwrap();
+}
+
+/// A 24-hour day from `start`, its date the UTC one holding `start`.
+pub fn day_from(start: i64) -> kata_core::store::DayInfo {
+    kata_core::store::DayInfo {
+        day_start_ms: start,
+        next_day_start_ms: start + 24 * HOUR_MS,
+        local_day: i32::try_from(start.div_euclid(24 * HOUR_MS)).unwrap(),
+    }
 }

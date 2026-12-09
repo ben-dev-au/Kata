@@ -75,6 +75,13 @@ impl Scheduler {
         Ok(Self { fsrs, retention })
     }
 
+    /// The chance of recalling a prompt with `memory`, last reviewed at
+    /// `last_ms`, at `now_ms`: FSRS's forgetting curve.
+    #[must_use]
+    pub fn recall(&self, memory: Memory, last_ms: i64, now_ms: i64) -> f32 {
+        self.fsrs.current_retrievability(memory.into(), days_between(last_ms, now_ms))
+    }
+
     /// The schedule that results from these reviews, in any order.
     ///
     /// Reviews are taken in order of time, ties broken by event id, so a

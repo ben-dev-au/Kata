@@ -2,8 +2,9 @@
 // A study session: what is asked next, and every answer written in order
 // without the screen ever waiting on the disk.
 import { afterEach, expect, test, vi } from "vitest";
-import { CoreError, type Grade, type PromptRef, type Reviewed, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
+import { type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
 import { FakeCore, type DeckSpec } from "../core/fake";
+import { dayInfo, todayInfo } from "../nav/day";
 import { PAGE, practiceGrade, Session } from "./session.svelte";
 
 /** A page is read once this many are left. */
@@ -23,7 +24,7 @@ function today(): number {
 }
 
 function query(mode: StudyMode = "flip", cards: number | null = null): StudyQuery {
-  return { scope: { kind: "all" }, mode, dayStart: today(), cards };
+  return { scope: { kind: "all" }, mode, day: todayInfo(), cards };
 }
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
@@ -34,21 +35,17 @@ function current(session: Session): string {
   return idOf(shown.view.prompt);
 }
 
-/** A fake whose writes each take 50 ms; it records them as they land, and can fail the next few. */
+/** A fake whose queued writes each take 50 ms; `written` is each answer as it lands. */
 class SlowCore extends FakeCore {
-  readonly written: string[] = [];
   readonly reads: (string | null)[] = [];
-  failing = 0;
 
-  override async review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Reviewed> {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    if (this.failing > 0) {
-      this.failing -= 1;
-      throw new CoreError({ kind: "failed", message: "the disk is full" });
-    }
-    const reviewed = await super.review(prompt, grade, mode, durationMs);
-    this.written.push(`${idOf(prompt)}:${grade}`);
-    return reviewed;
+  constructor(options: ConstructorParameters<typeof FakeCore>[0]) {
+    super(options);
+    this.slowWrites(50);
+  }
+
+  get written(): string[] {
+    return this.answersWritten;
   }
 
   override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
@@ -181,7 +178,7 @@ test("undo retracts and shows the card again", async () => {
   expect(session.done).toBe(true);
 });
 
-test("undo before the write lands cancels it", async () => {
+test("undo before the write lands takes it back once it does", async () => {
   const core = new SlowCore({ specs: SPECS });
   const before = await core.decks(today());
   const session = await started(core);
@@ -189,21 +186,39 @@ test("undo before the write lands cancels it", async () => {
   session.answer("good");
   const second = current(session);
   session.answer("good");
-  // The first is being written; the second is still waiting, so it never is.
+  // The second is undone before it is written: it is never queued, or queued and taken back.
   session.undo();
   expect(current(session)).toBe(second);
   await session.settled();
-  expect(core.written).toEqual([`${first}:good`]);
-  // One undone while it is being written is retracted once it lands.
-  await session.settled();
-  session.answer("hard");
-  session.undo();
-  expect(current(session)).toBe(second);
-  await session.settled();
-  expect(core.written).toEqual([`${first}:good`, `${second}:hard`]);
+  expect(core.written[0]).toBe(`${first}:good`);
   const [after] = await core.decks(today());
   expect(after?.due).toBe((before[0]?.due ?? 0) - 1);
   expect(after?.reviewedToday).toBe((before[0]?.reviewedToday ?? 0) + 1);
+});
+
+/** A fake whose calls to queue an answer come back in the opposite order, as calls sent together may. */
+class ReorderingCore extends FakeCore {
+  #wait = 40;
+
+  override async review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
+    const ms = this.#wait;
+    this.#wait = Math.max(0, this.#wait - 10);
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return super.review(prompt, grade, mode, durationMs);
+  }
+}
+
+test("answering_faster_than_the_disk_keeps_order", async () => {
+  const core = new ReorderingCore({ specs: SPECS });
+  const session = await started(core);
+  const shown: string[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    shown.push(current(session));
+    session.answer(i % 2 === 0 ? "good" : "hard");
+  }
+  await session.settled();
+  expect(core.answersWritten).toEqual(shown.map((s, i) => `${s}:${i % 2 === 0 ? "good" : "hard"}`));
+  expect(session.saving).toBe("idle");
 });
 
 test("a card gone mid-session is dropped quietly", async () => {
@@ -239,11 +254,12 @@ test("a failed write is kept and retried", async () => {
   const core = new SlowCore({ specs: SPECS });
   const session = await started(core);
   const first = current(session);
-  core.failing = 1;
+  core.failWrites(true);
   session.answer("good");
   await vi.waitFor(() => {
     expect(session.saving).toBe("failed");
   });
+  core.failWrites(false);
   // The next answer tries again, first things first.
   const second = current(session);
   session.answer("hard");
@@ -251,11 +267,12 @@ test("a failed write is kept and retried", async () => {
   expect(core.written).toEqual([`${first}:good`, `${second}:hard`]);
   // Or "Try again" does.
   const third = current(session);
-  core.failing = 1;
+  core.failWrites(true);
   session.answer("easy");
   await vi.waitFor(() => {
     expect(session.saving).toBe("failed");
   });
+  core.failWrites(false);
   session.retry();
   await session.settled();
   expect(core.written).toEqual([`${first}:good`, `${second}:hard`, `${third}:easy`]);
@@ -326,12 +343,12 @@ test("later pages follow the new day", async () => {
   const days: number[] = [];
   class DayCore extends FakeCore {
     override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
-      days.push(q.dayStart);
+      days.push(q.day.dayStart);
       return super.study(q, after, limit);
     }
   }
   let day = today();
-  const session = new Session(new DayCore({ specs: SPECS }), () => day);
+  const session = new Session(new DayCore({ specs: SPECS }), () => dayInfo(new Date(day)));
   await session.start(query());
   day += 24 * 3_600_000;
   await answerAll(session, "good", PAGE - AHEAD_AT);

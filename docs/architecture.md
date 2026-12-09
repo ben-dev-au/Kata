@@ -168,11 +168,20 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 |---|---|
 | `lib.rs` | Starts the window, opens the library on a background thread so the window shows at once, and registers the commands. |
 | `state.rs` | The one library, shared by every command. Commands wait for it to open; if it can't be, why (newer, locked, damaged, disk) is kept for the error screen, and the file is left as it was. |
+| `writes.rs` | The write queue (see "Writes leave the page at once"). |
+| `queue_test.rs` | Debug builds only: `--queue-test <folder>` for `scripts/quit-test.sh`. |
 | `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. The editor's are in `commands/editing.rs`, and their Tauri wrappers in `editor_commands.rs`. |
 | `names.rs` | Checks a deck or collection name: trimmed, not empty, at most 120 characters, and no control or direction-changing characters. |
 | `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. |
 | `navigation.rs` | Keeps the window on Kata's own pages. |
 | `logging.rs`, `launch.rs` | The render log and launch timing. |
+
+**Writes leave the page at once** (decision 78). Answers, undos and the editor's edits are queued in Rust (`writes.rs`) and written in the order queued by one writer thread, which takes the library's lock one item at a time; the page never waits on the disk. An answer keeps the time it was given. An edit waits half a second after its last change, and a newer edit of the same card replaces one still waiting, so typing writes once. An edit sent with a stamp this queue's own write replaced goes from that write, so typing just after a save is never taken for a change made elsewhere.
+
+- **Checked when queued:** a bad id, key or stamp, or a field past 256 KB, is refused at once.
+- **When written:** a fault that will always fail (the card is gone, the deck it moves to was deleted) drops the item and says so (`gone` for an answer, the edit's own error for an edit). A disk or busy fault stops the queue at that item until `retry_writes`, so nothing is written out of order.
+- **Reads see writes:** every other command first waits until everything queued before it is written, waiting edits at once.
+- **Quitting:** on `RunEvent::Exit` the queue is tried once, waiting edits included; what fails is logged, and the app goes. `scripts/quit-test.sh` quits the built debug app with three answers and an edit queued and checks all four were written.
 
 **Commands:**
 
@@ -186,21 +195,25 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `create_deck`, `create_collection` | Make one, with a checked name. |
 | `rename_deck`, `move_deck` | Change a deck's name or collection. |
 | `study` | A page of what a study session asks, in a mode, in every deck or one (see "Study"). |
-| `review` | Record an answer; gives the review's id (to undo it by) and when the prompt is next due. |
-| `retract` | Undo an answer on every device. |
+| `review` | Queue an answer, timed now; gives its ticket (to undo it by). Returns at once. |
+| `retract` | Queue undoing the answer a ticket names, on every device. One never written does nothing. |
+| `settle_writes` | Once no answer or undo is left to write, a write has failed, or 5 s have passed: whether answers are still being saved, why the head of the queue failed, and the tickets of answers dropped since last asked (their card went). |
+| `retry_writes` | Try the failed write again. |
 | `check_typed` | Check a typed answer (at most 1,000 characters) against the prompt's own, with accents counting or not. |
 | `next_due` | When something is next due, in every deck or one. |
 | `launched` | The webview's first paint (see "Launch timing"). |
 | `add_cards` | Add cards to a deck in one change, a multiple-choice card with its own options. |
 | `card_for_edit` | A card as the editor shows it, with `seen`: a stamp of its last change. |
 | `edit_card` | Save an edit made from the read that gave `seen`. If the card's deck, type, text or options changed since (here or on another device), nothing is written and the card as it is now comes back (`changedElsewhere`); if it was deleted, `gone`. An edit that changes nothing writes nothing. |
+| `edit_card_later` | Queue an edit, as `edit_card` makes it, written half a second after the card's last change; gives the edit's number. Returns at once. |
+| `settle_edit`, `flush_edit` | Once the card's edits are written (`flush_edit` writes the waiting one now): what came of the last, with its number. |
 | `add_media` | Keep an image (PNG, JPEG, GIF or WebP, at most 20 MB, sent as raw bytes, not JSON); gives `media/<name>` for the card's Markdown. |
 | `set_deck_language` | Set the language new code blocks in a deck start in. |
 | `study_card` | What a mode asks of one card now, each prompt as a session shows it: the editor's preview. |
 | `rustfmt` | Format Rust with the computer's own rustfmt, at the editor's width: run as a program with the code on stdin, never through a shell, and stopped after 5 s. Says `missing` where there is none (always, on phones). |
 | `clang_format`, `keep_clang_format` | Read or keep the downloaded clang-format (see "Card editor"). Only the pinned file is kept, in the app's data folder, and it is checked again each time it is read. |
 
-Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search, day or answer), `gone` (from `review`, `retract` and `check_typed` only: the card or review was deleted, or the card no longer asks that prompt, since it was shown), `tooLarge` (with the field: `front`, `back`, `extra` or `choices` past 256 KB, or an `image` past 20 MB), `notAnImage` or `failed` (anything else, such as a deck that no longer exists).
+Errors come back with a `kind`: `openFailed` (the library couldn't be opened, and why), `badId`, `badName` (with why: `empty`, `long` or `control`), `badInput` (a bad page size, position, search, day or answer), `gone` (from `check_typed`, the editor's commands and the naming commands: the card, deck or collection was deleted, or the card no longer asks that prompt, since it was shown; a queued answer whose card went is named in `settle_writes` instead), `tooLarge` (with the field: `front`, `back`, `extra` or `choices` past 256 KB, or an `image` past 20 MB), `notAnImage` or `failed` (anything else, such as a deck that no longer exists).
 
 A review id is written `device:seq` (the event's writer and number), read back only in that form.
 
@@ -210,8 +223,8 @@ A review id is written `device:seq` (the event's writer and number), read back o
 
 - **The layer** (`Review.svelte`) grows out of the button pressed and holds the session. Closing it reads the library again once the answers are written. Other decks with cards due peek in at the edges (`Peeks.svelte`).
 - **The session** (`session.svelte.ts`) reads a page ahead (the next page once five are left), with the day as it is then, so a day that turns mid-session moves the new-card count with it. A forgotten card is asked again after three others, or last.
-- **Writes** go behind the screen through one queue, in order. A failed write keeps its place and is tried again with the next answer or "Try again". An answer to a card gone since it was shown is dropped and not counted.
-- **Undo** puts the last answer back: never written if it was still waiting, otherwise retracted.
+- **Writes** go to the core's write queue, each call sent once the one before it is queued (calls sent together may arrive in any order). "Saving" follows `settle_writes`. A failed write keeps its place and is tried again with the next answer or "Try again". An answer to a card gone since it was shown is dropped and not counted.
+- **Undo** puts the last answer back: never queued if it was still waiting to be, otherwise retracted by its ticket.
 - **Each mode's part:**
   - `Pile.svelte`: the card on its pile. Flip and cram grade by `FlipActs.svelte` (the buttons), a key, or a drag (pure maths in `drag.ts`: the tint, the 70 px line, the tilt). Cram is flip over every card.
   - `TypedActs.svelte`: the answer field; the core checks the answer.
@@ -226,7 +239,7 @@ A review id is written `device:seq` (the event's writer and number), read back o
 **Card editor (`app/src/editor`):**
 
 - **A field** (`field.ts`) is CodeMirror with live preview (`live-preview.ts`: Markdown's marks hide except on the lines being edited), Kata's code colours (`tokens.ts`, the ten `kata-render` gives a card, drawn by `styles/code-tokens.css` in cards and fields alike; `editor.css` draws the rest as the prototype does) and a limit in UTF-8 bytes (256 KB; the meter shows from 200 KB). What a field asks of its screen (Tab, Esc, Cmd+Enter, the next cloze number, pastes, images, Format) goes through `hooks.ts`, so one field serves a card and a table cell. CodeMirror's own rules arrive in a `<style>` tag the CSP refuses, so `adopt-styles.ts` copies them into a constructed stylesheet, which the policy allows.
-- **One card** (`CardEditor.svelte`): its type and deck (`ChooseCard.svelte`, shared with Many cards), Front above the red rule and Back below, Preview (the core renders it and asks it as review does). A card open to edit saves half a second after typing stops, or at once on leaving (`saver.svelte.ts`), never over a change made elsewhere meanwhile. While that change waits for a choice, or a save has failed, leaving asks first: the editor's guard (`leave.svelte.ts`) puts a hold on the page stack (`Router.hold`), drops it once the save resolves, and saves at once when the app goes to the background; review's Done asks the same. Text typed while Add is writing a card starts the next one (`afterAdding` in `draft.ts`: only what was inserted counts; text typed over is kept whole). Preview and a change of type keep the fields, so their Undo stays; switching between One card and Many cards keeps both.
+- **One card** (`CardEditor.svelte`): its type and deck (`ChooseCard.svelte`, shared with Many cards), Front above the red rule and Back below, Preview (the core renders it and asks it as review does). A card open to edit hands each change to the core's write queue at once (`saver.svelte.ts`), which saves it half a second after typing stops, or at once on leaving, and before the app quits, never over a change made elsewhere meanwhile. Each edit sets every field changed since the last known save, so a change taken back before its save is known is taken back on disk too. While that change waits for a choice, or a save has failed, leaving asks first: the editor's guard (`leave.svelte.ts`) puts a hold on the page stack (`Router.hold`), drops it once the save resolves, and saves at once when the app goes to the background; review's Done asks the same. Text typed while Add is writing a card starts the next one (`afterAdding` in `draft.ts`: only what was inserted counts; text typed over is kept whole). Preview and a change of type keep the fields, so their Undo stays; switching between One card and Many cards keeps both.
 - **Many cards** (`ManyCards.svelte`, rows in `many.svelte.ts`): a table where only the cell in use is an editor (`CellEditor.svelte`), so 500 rows scroll at 60 fps. Rows pasted from a spreadsheet are read by `rows.ts`. Add takes the ready rows and marks what the rest need. An image still being kept when its cell closes goes into the editor open on that cell, or onto the end of the row's text, found by row id.
 - **Images** pasted, dropped or picked go to `add_media` and become `![](media/<name>)` (`images.ts`). Both editors' Add waits for images still being kept (`ImagesInFlight`), so one pasted just before Add goes in that card, and one pasted while it is written starts the next; leaving the editor waits for them too.
 - **Code blocks** (`code-blocks.ts`) load their language on first use and indent by its own unit. **Format** (`formatters/`) runs on the device and offline: Prettier (JavaScript, TypeScript, JSON, CSS), SQL Formatter, Ruff (Python) and gofmt (Go) as WebAssembly, each its own chunk loaded on first use; Rust by `rustfmt` on a computer; C, C++ and Java by clang-format, downloaded once after asking. Clozes are swapped for placeholders the language can read, and back (`protect.ts`). Where nothing can format, the block is re-indented instead, and the note says so. Each format is one step of Undo, and is dropped if the code changed meanwhile.
