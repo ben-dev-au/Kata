@@ -3,7 +3,7 @@
 // holds what it was given as it was given, and writes everything queued,
 // as the core's queue does (crates/kata-app/tests/writes.rs).
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { EDIT_DELAY_MS } from "./api";
+import { EDIT_DELAY_MS, type CardInput } from "./api";
 import { FakeCore } from "./fake";
 
 beforeEach(() => {
@@ -93,7 +93,7 @@ test("a direct write waits for a failed answer before it, and is refused while i
   core.failWrites(true);
   await core.review({ card, key: "front" }, "good", "flip", 4_000);
   expect((await core.settleWrites()).failed).not.toBeNull();
-  const input = { kind: "basic", front: "Spain", back: "Madrid", extra: "", choices: [] } as const;
+  const input: CardInput = { kind: "basic", front: "Spain", back: "Madrid", extra: "", choices: [] };
   await expect(core.addCards(deck, [input])).rejects.toMatchObject({ detail: { kind: "failed" } });
   expect(core.answersWritten).toEqual([]);
   core.failWrites(false);
