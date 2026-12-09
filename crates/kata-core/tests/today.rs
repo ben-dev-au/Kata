@@ -1376,3 +1376,26 @@ fn catching_up_follows_a_spread() {
     let (promised, normal) = promise_and_normal(&mut d);
     assert!(normal <= i64::from(promised), "promised {promised}, normal on day {normal}");
 }
+
+/// A near deck's spread brings its must-learn cards first, then its nice
+/// ones; once the must-learn ones are seen the deck is near no more, so
+/// the days after give current its own share, not three quarters.
+#[test]
+fn catching_up_follows_a_spread_of_nice_cards() {
+    let mut d = Day::new();
+    let old = d.deck("Old");
+    let due = d.due_cards(old, 300, 60);
+    let course = d.deck("Course");
+    let topic = d.new_cards(course, 200, 1);
+    d.mark_nice(&topic[1..]);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(5)])]).unwrap();
+    d.minutes(10);
+    let today = d.today();
+    // A spread of 200 over 3 days is 67 a day. Today is near: 450 s for
+    // current (the must-learn card and 17 nice) and 150 s for older (15).
+    assert_eq!(only(&today.offered, &topic), topic[..18]);
+    assert_eq!(only(&today.offered, &due), due[..15]);
+    // Then near no more, so half each: 12 nice and 30 older a day. The
+    // spread's 182 left come 67, 67 and 48; 285 older take today and 10 more.
+    assert_eq!(today.catching_up_days, Some(11));
+}

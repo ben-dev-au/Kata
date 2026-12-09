@@ -284,16 +284,16 @@ fn limited(
         None
     };
     let nice_all = match &waits {
-        Some((waits, _, nice_spread)) => {
+        Some((waits, held)) => {
             waits.iter().filter(|((group, _), _)| group & NICE != 0).map(|(_, n)| n).sum::<u64>()
-                + nice_spread
+                + held.iter().map(|[_, nice]| nice).sum::<u64>()
         }
         None => {
             count(conn, "prompts_for_today", "p.nice = 1 AND p.due <= ?1", due_by)?
                 + count(conn, "prompts_for_today", "p.nice = 1 AND p.due IS NULL", due_by)?
         }
     };
-    let catching_up_days = waits.map(|(left, held, _)| {
+    let catching_up_days = waits.map(|(left, held)| {
         let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
         estimate(left, ahead, times, workload, date)
     });
@@ -314,21 +314,22 @@ fn limited(
     Ok(Offer { today, places, early: Vec::new() })
 }
 
-/// A spread's unseen prompts still to learn after today, and the group its
-/// deck's new prompts take.
+/// A spread's unseen prompts still to learn after today, must-learn and
+/// nice, and the group its deck's must-learn new prompts take (its nice
+/// ones take that with [`NICE`]).
 struct Ahead {
     spread: Spread,
     group: u8,
-    left: u64,
+    left: [u64; 2],
 }
 
 /// What waits once today's offer is answered, and what each spread has
 /// left then, in its deck's group. Prompts offered ahead of their time, and
 /// a spread's own, aren't waiting (decision 96). `held` is each spread's
-/// unseen count.
+/// unseen count, must-learn and nice.
 fn after_today(
     mut left: Waiting,
-    held: &[u64],
+    held: &[[u64; 2]],
     places: &[Candidate],
     extra: &HashSet<PromptRef>,
     spreads: &[(Uuid, Spread)],
@@ -345,19 +346,23 @@ fn after_today(
     let ahead = spreads
         .iter()
         .zip(held)
-        .map(|(&(deck, spread), &n)| {
-            let offered = places.iter().filter(|c| c.at.new && c.deck == deck).count() as u64;
+        .map(|(&(deck, spread), held)| {
+            let offered = |nice: bool| {
+                places.iter().filter(|c| c.at.new && c.deck == deck && (c.at.group & NICE != 0) == nice).count()
+                    as u64
+            };
             let group =
                 near.iter().position(|d| *d == deck).and_then(|i| ranks.get(i).copied()).unwrap_or(NOT_NEAR);
-            Ahead { spread, group, left: n.saturating_sub(offered) }
+            let left = [held[0].saturating_sub(offered(false)), held[1].saturating_sub(offered(true))];
+            Ahead { spread, group, left }
         })
         .collect();
     (left, ahead)
 }
 
 /// The days until what waits is done. Each day a spread's share for it
-/// joins what waits, as new prompts of its deck taken in the day's order;
-/// once its days are over, all it has left does.
+/// joins what waits, as new prompts of its deck taken in the day's order
+/// (must-learn, then nice); once its days are over, all it has left does.
 fn estimate(
     left: Waiting,
     mut ahead: Vec<Ahead>,
@@ -369,10 +374,15 @@ fn estimate(
     let budget = |n: u32| day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0);
     catching_up(left, cost, u64::from(workload.current_share), budget, |n, time, left| {
         for a in &mut ahead {
-            let k = if i64::from(n) < a.spread.days { a.spread.share(time).min(a.left) } else { a.left };
-            if k > 0 {
-                *left.entry((a.group, true)).or_insert(0) += k;
-                a.left -= k;
+            let all = a.left[0] + a.left[1];
+            let mut k = if i64::from(n) < a.spread.days { a.spread.share(time).min(all) } else { all };
+            for (group, of_kind) in [a.group, a.group | NICE].into_iter().zip(&mut a.left) {
+                let taken = k.min(*of_kind);
+                if taken > 0 {
+                    *left.entry((group, true)).or_insert(0) += taken;
+                    *of_kind -= taken;
+                    k -= taken;
+                }
             }
         }
     })
@@ -568,8 +578,8 @@ fn catching_up(
 /// the day's order and kind: one range of the covering index for each of
 /// nice or not and due or new, each side counted as it goes.
 /// What waits, by group, but for the unseen prompts of the decks in
-/// `spread`, which have their own days: those it counts by deck, in the
-/// second value, and the nice among them in the third.
+/// `spread`, which have their own days: those it counts by deck, must-learn
+/// and nice, in the second value.
 fn waiting(
     conn: &Connection,
     cut: i64,
@@ -577,7 +587,7 @@ fn waiting(
     coming: &HashSet<Uuid>,
     (near, ranks): (&[Uuid], &[u8]),
     spread: &[Uuid],
-) -> Result<(Waiting, Vec<u64>, u64)> {
+) -> Result<(Waiting, Vec<[u64; 2]>)> {
     let mut args = vec![Value::Integer(0), Value::Integer(cut)];
     let coming = list(coming.iter().copied(), &mut args)
         .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
@@ -587,8 +597,7 @@ fn waiting(
         let _ = write!(sums, ", SUM(p.deck = ?{})", args.len());
     }
     let mut counts = BTreeMap::new();
-    let mut nice_spread = 0;
-    let mut held = vec![0; spread.len()];
+    let mut held = vec![[0; 2]; spread.len()];
     for nice in [false, true] {
         args[0] = Value::Integer(i64::from(nice));
         let bit = if nice { NICE } else { 0 };
@@ -621,12 +630,8 @@ fn waiting(
                         Some(of_near) => *of_near -= n,
                         None => current -= n,
                     }
-                    let n = u64::try_from(n).unwrap_or(0);
                     if let Some(of_deck) = held.get_mut(j) {
-                        *of_deck += n;
-                    }
-                    if nice {
-                        nice_spread += n;
+                        of_deck[usize::from(nice)] += u64::try_from(n).unwrap_or(0);
                     }
                 }
             }
@@ -641,7 +646,7 @@ fn waiting(
             add(OLDER | bit, older);
         }
     }
-    Ok((counts, held, nice_spread))
+    Ok((counts, held))
 }
 
 /// The time a day gives: none on a holiday, half on an easy day (rounded

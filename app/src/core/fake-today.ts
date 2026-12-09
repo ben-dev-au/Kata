@@ -365,15 +365,17 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     // back here too. What waits is counted by group and kind, keyed
     // `group * 2 + (new ? 1 : 0)` so the keys sort in the day's order.
     // A spread's own unseen prompts aren't waiting: each day its share for
-    // that day joins what waits, and once its days are over all it has left.
+    // that day joins what waits, must-learn then nice, and once its days are
+    // over all it has left.
     const left = new Map<number, number>();
-    const ahead = new Map<string, { days: number; share: (time: number) => number; key: number; left: number }>();
+    const ahead = new Map<string, { days: number; share: (time: number) => number; mustKey: number; niceKey: number; must: number; nice: number }>();
     for (const o of [...current.slice(takenCurrent), ...older.slice(takenOlder), ...heldBack]) {
       if (isExtra(o)) continue;
       const spread = spreads.get(o.deck);
       if (spread && o.at.isNew) {
-        const a = ahead.get(o.deck) ?? { ...spread, key: (o.at.group & ~NICE) * 2 + 1, left: 0 };
-        a.left += 1;
+        const a = ahead.get(o.deck) ?? { ...spread, mustKey: (o.at.group & ~NICE) * 2 + 1, niceKey: (o.at.group | NICE) * 2 + 1, must: 0, nice: 0 };
+        if ((o.at.group & NICE) !== 0) a.nice += 1;
+        else a.must += 1;
         ahead.set(o.deck, a);
         continue;
       }
@@ -410,11 +412,13 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     while (dueWaits() && days < MOST_DAYS) {
       const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
       for (const a of ahead.values()) {
-        const k = days < a.days ? Math.min(a.share(dayMs), a.left) : a.left;
-        if (k > 0) {
-          left.set(a.key, (left.get(a.key) ?? 0) + k);
-          a.left -= k;
-        }
+        const k = days < a.days ? Math.min(a.share(dayMs), a.must + a.nice) : a.must + a.nice;
+        const must = Math.min(k, a.must);
+        const nice = Math.min(k - must, a.nice);
+        if (must > 0) left.set(a.mustKey, (left.get(a.mustKey) ?? 0) + must);
+        if (nice > 0) left.set(a.niceKey, (left.get(a.niceKey) ?? 0) + nice);
+        a.must -= must;
+        a.nice -= nice;
       }
       endLearnedNear();
       const isNear = inOrder().some(([key, n]) => key >> 1 < NOT_NEAR && key % 2 === 1 && n > 0);
