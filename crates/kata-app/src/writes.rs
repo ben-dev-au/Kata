@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::commands::{self, CardEdit, CommandError, EditOutcomeView, PromptInput};
 use crate::state::Shared;
-use crate::unsaved::Kept;
+use crate::unsaved::{Kept, Notice};
 
 /// How long an edit waits after its last change before it is written.
 pub const EDIT_DELAY_MS: u64 = 500;
@@ -218,6 +218,12 @@ struct Queue {
     /// The writer takes nothing: only the drain on quitting writes. Set by
     /// debug builds' quit test.
     held: bool,
+    /// Writes kept from quitting last time that opening couldn't write:
+    /// still in their file, and written before anything queued here, as the
+    /// head of the queue. How many of each wait.
+    kept: Option<Unsaved>,
+    /// What writing them found, for the page once they are all written.
+    kept_found: Vec<Notice>,
 }
 
 impl CardRecord {
@@ -246,9 +252,15 @@ impl Queue {
         seq
     }
 
-    /// Whether everything queued before `seq` is written.
+    /// Whether everything queued before `seq` is written, and the writes
+    /// kept from last time before it.
     fn reached(&self, seq: u64) -> bool {
-        self.items.front().is_none_or(|head| head.seq >= seq)
+        self.kept.is_none() && self.items.front().is_none_or(|head| head.seq >= seq)
+    }
+
+    /// What is still to write, by kind: the writes kept from last time too.
+    fn left(&self) -> Unsaved {
+        Unsaved::of(self.items.iter().map(|q| &q.item)).and(self.kept.unwrap_or_default())
     }
 
     /// The head, if the writer may take it now; or how long until it may.
@@ -312,6 +324,14 @@ impl Unsaved {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    fn and(self, more: Self) -> Self {
+        Self {
+            answers: self.answers.saturating_add(more.answers),
+            edits: self.edits.saturating_add(more.edits),
+            undos: self.undos.saturating_add(more.undos),
+        }
     }
 
     fn of<'a>(items: impl Iterator<Item = &'a Item>) -> Self {
@@ -558,7 +578,8 @@ impl Shared {
         let until = Instant::now() + patience;
         let mut queue = writes.lock();
         loop {
-            let saving = queue.items.iter().any(|q| q.item.is_answer());
+            let kept_answers = queue.kept.is_some_and(|k| k.answers > 0 || k.undos > 0);
+            let saving = kept_answers || queue.items.iter().any(|q| q.item.is_answer());
             let left = until.saturating_duration_since(Instant::now());
             if !saving || queue.failed.is_some() || left.is_zero() {
                 return WriteState {
@@ -735,6 +756,13 @@ impl Shared {
             while queue.in_flight {
                 queue = writes.wait(queue);
             }
+            if queue.kept.is_some() {
+                queue = self.write_kept_left(queue);
+                if queue.kept.is_some() {
+                    break;
+                }
+                continue;
+            }
             let Some(head) = queue.items.front() else { break };
             let (item, job) = (head.item.clone(), Job::of(&queue, &head.item));
             queue.in_flight = true;
@@ -749,7 +777,7 @@ impl Shared {
             queue.items.pop_front();
         }
         writes.changed.notify_all();
-        Unsaved::of(queue.items.iter().map(|q| &q.item))
+        queue.left()
     }
 
     /// Everything still queued, in order, as it would be written, for
@@ -785,11 +813,13 @@ impl Shared {
             .collect()
     }
 
-    /// Drop the first `count` items queued, kept elsewhere now.
+    /// Drop the first `count` items queued, kept elsewhere now, after the
+    /// writes kept last time, which stay in their file.
     pub fn forget_unsaved(&self, count: usize) {
         let mut queue = self.writes().lock();
         let count = count.min(queue.items.len());
         queue.items.drain(..count);
+        queue.kept = None;
         queue.failed = None;
         drop(queue);
         self.writes().changed.notify_all();
@@ -797,7 +827,49 @@ impl Shared {
 
     /// What is still queued, by kind.
     pub fn unsaved(&self) -> Unsaved {
-        Unsaved::of(self.writes().lock().items.iter().map(|q| &q.item))
+        self.writes().lock().left()
+    }
+
+    /// Opening couldn't write all the writes kept last time: `left` of them
+    /// wait in their file, and are written first, before anything queued.
+    pub(crate) fn kept_waiting(self: &Arc<Self>, left: Unsaved) {
+        let mut queue = self.writes().lock();
+        queue.kept = Some(left);
+        self.wake(queue);
+    }
+
+    /// Once the writes kept last time that opening couldn't write are all
+    /// written (or kept again on quitting): what writing them found, each
+    /// told once.
+    pub fn kept_written(&self) -> Vec<Notice> {
+        let writes = self.writes();
+        let mut queue = writes.lock();
+        while queue.kept.is_some() {
+            queue = writes.wait(queue);
+        }
+        std::mem::take(&mut queue.kept_found)
+    }
+
+    /// Write what is left of the writes kept last time, as the head of the
+    /// queue: in flight meanwhile. If a write fails as a busy disk does, the
+    /// queue's head has failed, and they wait for a retry.
+    fn write_kept_left<'a>(&'a self, mut queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
+        queue.in_flight = true;
+        drop(queue);
+        let mut found = Vec::new();
+        let stopped = self.replay_left(&mut found);
+        let mut queue = self.writes().lock();
+        queue.in_flight = false;
+        queue.kept_found.extend(found);
+        match stopped {
+            None => queue.kept = None,
+            Some((left, why)) => {
+                queue.kept = Some(left);
+                queue.failed = Some(why);
+            }
+        }
+        self.writes().changed.notify_all();
+        queue
     }
 
     /// Start the writer if it isn't running, and wake it.
@@ -821,6 +893,10 @@ impl Shared {
         loop {
             if queue.closed {
                 return;
+            }
+            if queue.kept.is_some() && queue.failed.is_none() && !queue.in_flight && !queue.held {
+                queue = self.write_kept_left(queue);
+                continue;
             }
             match queue.ready() {
                 Err(None) => queue = writes.wait(queue),

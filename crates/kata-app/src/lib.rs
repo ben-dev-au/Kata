@@ -304,6 +304,14 @@ async fn opening_notices(shared: tauri::State<'_, Arc<Shared>>) -> Result<Vec<No
     waiting(&shared, Shared::opening_notices).await?
 }
 
+/// Once the writes kept from quitting last time that opening couldn't
+/// write are written: what writing them found, for the page to tell, each
+/// once.
+#[tauri::command]
+async fn kept_written(shared: tauri::State<'_, Arc<Shared>>) -> Result<Vec<Notice>, CommandError> {
+    waiting(&shared, Shared::kept_written).await
+}
+
 /// Once a quit is held with writes still to save: what is left.
 #[tauri::command]
 async fn quit_held(shared: tauri::State<'_, Arc<Shared>>) -> Result<Unsaved, CommandError> {
@@ -457,6 +465,7 @@ pub fn run() {
             quit_held,
             retry_quit,
             opening_notices,
+            kept_written,
             quit_anyway,
             check_typed,
             next_due,

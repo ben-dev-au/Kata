@@ -645,3 +645,83 @@ fn a_file_set_aside_while_quitting_is_told_once_at_the_next_open() {
     assert_eq!(notices, []);
     assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
 }
+
+const DAY: i64 = 86_400_000;
+
+/// Kept writes of three answers to card 0, and a session opening a day
+/// later while another program holds the library, so they can't be
+/// written yet: the session, its clock, and the other program's hold.
+fn opened_with_kept_waiting(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection) {
+    let cards = three_kept(dir);
+    let clock = ManualClock::new(T0 + DAY);
+    let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
+    shared.hold_folder(dir).unwrap();
+    let mut lib = Library::open(&dir.join("library.kata"), Box::new(clock)).unwrap();
+    let other = rusqlite::Connection::open(dir.join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    (shared, cards, other)
+}
+
+#[test]
+fn writes_kept_that_opening_couldnt_write_go_before_this_sessions_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = opened_with_kept_waiting(dir.path());
+    // A day later, this session answers the same card while they wait.
+    shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    other.execute_batch("COMMIT").unwrap();
+    shared.retry_writes();
+    let settled = shared.settle_writes(std::time::Duration::from_secs(30));
+    assert_eq!((settled.saving, settled.failed), (false, None));
+    // Each written once, in the order given, in this session.
+    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy", "Hard"]);
+    assert!(!file(dir.path()).exists(), "the file goes once they are written");
+}
+
+#[test]
+fn the_person_hears_kept_writes_are_still_saving_until_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    // Another device's change to the card stands against the kept edit.
+    {
+        let mut lib = reopened(dir.path());
+        let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+        commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    }
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path()).unwrap();
+    let mut lib = reopened(dir.path());
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
+    assert_eq!(shared.unsaved(), Unsaved { answers: 0, edits: 1, undos: 0 }, "a quit now would say so");
+    other.execute_batch("COMMIT").unwrap();
+    shared.retry_writes();
+    // Once written: what that found, told once.
+    let found = shared.kept_written();
+    assert!(
+        matches!(found.as_slice(), [Notice::EditNotApplied { why: NotAppliedWhy::ChangedElsewhere, .. }]),
+        "{found:?}"
+    );
+    assert_eq!(shared.kept_written(), []);
+    assert_eq!(shared.unsaved(), Unsaved::default());
+}
+
+#[test]
+fn quitting_while_kept_writes_still_wait_keeps_them_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = opened_with_kept_waiting(dir.path());
+    shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    let left = Unsaved { answers: 4, edits: 0, undos: 0 };
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(left));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    assert!(shared.may_quit());
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy", "Hard"]);
+}

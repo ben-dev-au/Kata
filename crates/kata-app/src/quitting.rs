@@ -14,7 +14,7 @@ use crate::commands::CommandError;
 use crate::data_folder::{DataFolder, NotHeld};
 use crate::state::{OpenFailed, OpenFailure, Shared};
 use crate::unsaved::{self, Notice, Replayed};
-use crate::writes::Unsaved;
+use crate::writes::{Unsaved, message};
 
 /// What asking to quit came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,14 +87,30 @@ impl Shared {
 
     /// Write what was kept from quitting anyway into `lib`, before it is
     /// shared, and hold what the person should hear of for the page. Only
-    /// once the data folder is held.
-    pub fn replay_kept(&self, lib: &mut kata_core::store::Library) {
+    /// once the data folder is held. What can't be written yet (a busy or
+    /// full disk) is written by the queue before anything this session
+    /// queues, and the person hears it is still being saved.
+    pub fn replay_kept(self: &Arc<Self>, lib: &mut kata_core::store::Library) {
         let Some(folder) = self.quitting.folder() else { return };
         let mut found = Vec::new();
         if let Replayed::Stopped(why) = unsaved::replay(&folder, lib, &mut found) {
-            eprintln!("kata: writes kept from quitting wait for the next open: {why}");
+            eprintln!("kata: writes kept from quitting wait to be written: {why}");
+            found.push(Notice::StillSaving);
+            self.kept_waiting(unsaved::waiting(&folder));
         }
         self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+    }
+
+    /// Write what is left of the writes kept last time: `Some` with how
+    /// many still wait, and why, if a write failed as a busy disk does.
+    /// What the person should hear of is added to `found`.
+    pub(crate) fn replay_left(&self, found: &mut Vec<Notice>) -> Option<(Unsaved, String)> {
+        let folder = self.quitting.folder()?;
+        match self.with(|lib| Ok(unsaved::replay(&folder, lib, found))) {
+            Ok(Replayed::Stopped(why)) => Some((unsaved::waiting(&folder), why)),
+            Ok(Replayed::Nothing | Replayed::Written | Replayed::SetAside(_)) => None,
+            Err(e) => Some((unsaved::waiting(&folder), message(&e))),
+        }
     }
 
     /// Once the library is open: what writing the writes kept last time

@@ -29,6 +29,7 @@
     "allow-retry-quit",
     "allow-quit-anyway",
     "allow-opening-notices",
+    "allow-kept-written",
     "allow-check-typed",
     "allow-next-due",
     "allow-launched",

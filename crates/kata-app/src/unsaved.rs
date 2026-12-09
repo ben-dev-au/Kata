@@ -2,6 +2,9 @@
 //! Writes still queued when the app is quit anyway (decision 99): kept in a
 //! small versioned file in the app's data folder, and written the next time
 //! Kata opens, in order, before anything else reads or writes the library.
+//! Any that can't be written then (a busy or full disk) stay in the file,
+//! each removed from it as it is written, and the write queue writes them
+//! as its head, before anything that session queues.
 //!
 //! The file is always replaced whole: written beside, then renamed over, so
 //! a crash leaves the old file or the new one, never half of one.
@@ -33,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::{self, CommandError, EditOutcomeView};
 use crate::data_folder::DataFolder;
-use crate::writes::{Done, lasting, message, write_kept};
+use crate::writes::{Done, Unsaved, lasting, message, write_kept};
 
 /// The file's name in the app's data folder.
 pub const UNSAVED_FILE: &str = "unsaved-writes.json";
@@ -91,6 +94,9 @@ impl UnsavedFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Notice {
+    /// Some kept writes couldn't be written yet: they are written before
+    /// anything else, and what that finds is told then.
+    StillSaving,
     /// A file of kept writes couldn't be read: set aside, whole, as `file`,
     /// named in Kata's data folder.
     SetAside { file: String },
@@ -316,6 +322,22 @@ pub fn keep(folder: &DataFolder, items: Vec<Kept>) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     file.items.extend(items);
     store(folder, &file)
+}
+
+/// How many of each kind of write wait in the file in `folder`.
+#[must_use]
+pub fn waiting(folder: &DataFolder) -> Unsaved {
+    let Read::Kept(file) = read(folder.path()) else { return Unsaved::default() };
+    let mut left = Unsaved::default();
+    for item in &file.items {
+        let count = match item {
+            Kept::Review { .. } => &mut left.answers,
+            Kept::Retract { .. } => &mut left.undos,
+            Kept::Edit { .. } => &mut left.edits,
+        };
+        *count = count.saturating_add(1);
+    }
+    left
 }
 
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes
