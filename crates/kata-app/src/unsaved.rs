@@ -97,6 +97,9 @@ pub enum Notice {
     /// Some kept writes couldn't be written yet: they are written before
     /// anything else, and what that finds is told then.
     StillSaving,
+    /// The data folder's disk takes no locks, so writes left on quitting
+    /// can't be kept safely there: none are kept, nor written from there.
+    CantKeep,
     /// Every write kept in `file` is written, but the file couldn't be
     /// removed: it is settled again at the next open, writing nothing twice.
     NotRemoved { file: String },

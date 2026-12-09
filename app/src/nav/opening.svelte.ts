@@ -22,6 +22,13 @@ export function told(notice: OpeningNotice): Told {
   if (notice.kind === "stillSaving") {
     return { words: "Some changes from last time are still being saved.", file: null, after: "" };
   }
+  if (notice.kind === "cantKeep") {
+    return {
+      words: "Kata can't keep unsaved changes on this disk for next time, so if a change hasn't saved when you quit, it won't be kept.",
+      file: null,
+      after: "",
+    };
+  }
   if (notice.kind === "notRemoved") {
     return { words: "Your changes from last time are all saved, but Kata couldn't remove", file: notice.file, after: IN_DATA_FOLDER };
   }

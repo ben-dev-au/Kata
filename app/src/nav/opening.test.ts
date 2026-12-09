@@ -27,6 +27,14 @@ test("a file of kept writes, all saved, that couldn't be removed is named", () =
   });
 });
 
+test("a disk where changes can't be kept is said so, calmly", () => {
+  expect(told({ kind: "cantKeep" })).toEqual({
+    words: "Kata can't keep unsaved changes on this disk for next time, so if a change hasn't saved when you quit, it won't be kept.",
+    file: null,
+    after: "",
+  });
+});
+
 test("kept writes still being saved are said so, calmly", () => {
   expect(told({ kind: "stillSaving" })).toEqual({ words: "Some changes from last time are still being saved.", file: null, after: "" });
 });

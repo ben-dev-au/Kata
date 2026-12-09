@@ -7,6 +7,7 @@
 //! Where the quit can't be held (the system ending the app), what is left
 //! is kept in that file all the same.
 
+use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -69,18 +70,42 @@ impl Shared {
     /// left on quitting anyway is kept there, and what was kept there last
     /// time is written. Held until this is dropped.
     ///
+    /// A disk that takes no locks isn't held: the library opens, but
+    /// nothing is kept or replayed, and the person is told.
+    ///
     /// # Errors
-    /// `Locked` while another Kata holds it, `Disk` when it can't be made
-    /// or held: the library is not opened then, and nothing is kept.
+    /// `Locked` while another Kata holds it, `Disk` when it can't be made:
+    /// the library is not opened then, and nothing is kept.
     pub fn hold_folder(&self, folder: &Path) -> Result<(), OpenFailed> {
+        self.hold_folder_with(folder, File::try_lock)
+    }
+
+    /// As [`Shared::hold_folder`], locking with `lock`: for tests, a disk
+    /// that takes no locks.
+    ///
+    /// # Errors
+    /// As [`Shared::hold_folder`].
+    pub fn hold_folder_with(
+        &self,
+        folder: &Path,
+        lock: impl FnOnce(&File) -> Result<(), TryLockError>,
+    ) -> Result<(), OpenFailed> {
         let failed = |reason| OpenFailed { reason, folder: folder.display().to_string() };
-        let held = DataFolder::hold(folder).map_err(|not| match not {
-            NotHeld::Elsewhere => failed(OpenFailure::Locked),
-            NotHeld::Disk(e) => {
-                eprintln!("kata: the data folder couldn't be held: {e}");
-                failed(OpenFailure::Disk)
+        let held = match DataFolder::hold_with(folder, lock) {
+            Ok(held) => held,
+            Err(NotHeld::Elsewhere) => return Err(failed(OpenFailure::Locked)),
+            // Opened unguarded: nothing is kept or replayed, and the person
+            // hears that unsaved changes can't be kept on this disk.
+            Err(NotHeld::CantLock(e)) => {
+                eprintln!("kata: the data folder's disk takes no locks ({e}); nothing is kept there");
+                self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).push(Notice::CantKeep);
+                return Ok(());
             }
-        })?;
+            Err(NotHeld::Disk(e)) => {
+                eprintln!("kata: the data folder couldn't be held: {e}");
+                return Err(failed(OpenFailure::Disk));
+            }
+        };
         *self.quitting.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(held));
         Ok(())
     }

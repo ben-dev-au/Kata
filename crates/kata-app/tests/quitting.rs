@@ -913,3 +913,28 @@ fn a_file_all_written_that_cant_be_removed_never_holds_the_queue_up() {
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::NotRemoved { file: UNSAVED_FILE.into() }]));
     assert_eq!(shared.opening_notices(), Ok(vec![]));
 }
+
+#[test]
+fn a_disk_that_cant_lock_opens_without_keeping_and_says_so() {
+    use std::fs::{File, TryLockError};
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    let kept = fs::read(file(dir.path())).unwrap();
+    // Some network homes take no locks at all.
+    let no_locks = |_: &File| Err(TryLockError::Error(std::io::ErrorKind::Unsupported.into()));
+    let shared = Arc::new(Shared::default());
+    assert_eq!(shared.hold_folder_with(dir.path(), no_locks), Ok(()), "the library still opens");
+    // Unguarded, nothing kept is written, nor anything kept.
+    let mut lib = reopened(dir.path());
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::CantKeep]));
+    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), Vec::<String>::new());
+    assert_eq!(fs::read(file(dir.path())).unwrap(), kept, "left as it was");
+    // Another Kata holding the folder still refuses it.
+    let first = held(dir.path());
+    let second = Shared::default();
+    let refused = second.hold_folder_with(dir.path(), File::try_lock).unwrap_err();
+    assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
+    drop(first);
+}
