@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The whole app mounted: pages, their saves and their controls.
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync } from "svelte";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { FakeCore } from "./core/fake";
 import { startOfDay, todayInfo } from "./nav/day";
 import { mountApp, type Mounted, reduceMotion } from "./test-app";
-import App from "./App.svelte";
 import { forgetCourseSaves } from "./pages/DeckSettings.svelte";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { namesOf, Router } from "./nav/router.svelte";
+import { namesOf, type Params, Router } from "./nav/router.svelte";
 
 describe("a deck's course choices", () => {
   // A deck's course, saved from its settings page: every choice lands in the
@@ -164,13 +163,14 @@ describe("study settings changed on You", () => {
 
 describe("Home's ready bar", () => {
   // Home's ready bar, mounted in the app: its words for a short day's offer.
+  reduceMotion();
+
   test("a one-minute offer says minute, not minutes", async () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }] });
     await core.setSetting("daily_minutes", "5");
-    const target = document.createElement("div");
-    const app = mount(App, { target, props: { core } });
-    await vi.waitFor(() => expect(target.querySelector("[data-ready-time]")?.textContent).toBe("About 1 minute, from 1 deck"));
-    void unmount(app);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    await vi.waitFor(() => expect(app.target.querySelector("[data-ready-time]")?.textContent).toBe("About 1 minute, from 1 deck"));
   });
 });
 
@@ -238,33 +238,79 @@ describe("Back and the controls that open pages", () => {
 
   const SRC = __dirname;
 
-  /** Every place in the app's own code that opens a page, by file. */
-  function openingCalls(dir = SRC): Map<string, number> {
-    const found = new Map<string, number>();
+  /** A page opened: from which file of the app's own code, which page, and the names of the params it is given. */
+  interface Opening {
+    file: string;
+    page: string;
+    params: string[];
+  }
+
+  const shown = ({ file, page, params }: Opening) => `${file} opens ${page} with ${params.join(", ")}`;
+
+  /** Every place in the app's own code that opens a page. One whose page or params can't be read from it is shown as "?", to fail. */
+  function openingCalls(dir = SRC): Opening[] {
+    const found: Opening[] = [];
     for (const name of readdirSync(dir)) {
       const path = join(dir, name);
       if (statSync(path).isDirectory()) {
-        for (const [file, n] of openingCalls(path)) found.set(file, n);
+        found.push(...openingCalls(path));
       } else if (/\.(ts|svelte)$/.test(name) && !/\.test\.ts$/.test(name)) {
-        const n = readFileSync(path, "utf8").match(/\brouter\.(push|open)\(/g)?.length ?? 0;
-        if (n > 0) found.set(relative(SRC, path), n);
+        const text = readFileSync(path, "utf8");
+        for (const call of text.matchAll(/\brouter\.(push|open)\(/g)) {
+          const read = /router\.(?:push\(|open\("[\w-]+",\s*)"([\w-]+)"(?:,\s*\{([^}]*)\})?/y;
+          read.lastIndex = call.index;
+          const [, page = "?", params = ""] = read.exec(text) ?? [];
+          found.push({ file: relative(SRC, path), page, params: params.split(",").flatMap((param) => /^\s*(\w+)/.exec(param)?.[1] ?? []) });
+        }
       }
     }
     return found;
   }
 
-  /** Press each control that opens a page, from Home; each says which file opens it. */
-  const PRESSES: readonly { file: string; press: (app: Mounted) => Promise<unknown> }[] = [
-    { file: "pages/Home.svelte", press: openDeck },
-    { file: "pages/Deck.svelte", press: async (app) => app.button(await openDeck(app), "Deck settings").click() },
-    { file: "pages/Deck.svelte", press: async (app) => app.button(await openDeck(app), "Add card").click() },
-    { file: "pages/Deck.svelte", press: openCard },
-    { file: "pages/Card.svelte", press: async (app) => app.button(await openCard(app), "Edit").click() },
-    { file: "nav/Sidebar.svelte", press: async (app) => click(app.target.querySelector("[data-sidebar] [data-sidebar-deck]")) },
-    { file: "nav/Sidebar.svelte", press: async (app) => click(app.target.querySelector("[data-sidebar] [data-add-card]")) },
-    { file: "pages/Browse.svelte", press: async (app) => click((await openBrowse(app)).querySelector("[data-collection]")) },
+  /** The file of the app's own code that made the call this stack was taken in. */
+  function caller(stack: string): string {
+    for (const line of stack.split("\n")) {
+      const at = /\(?(?:file:\/\/)?([^()]+?):\d+:\d+\)?$/.exec(line.trim())?.[1];
+      const path = at === undefined ? "" : decodeURIComponent(at);
+      if (path.startsWith(SRC + "/") && path !== __filename) return relative(SRC, path);
+    }
+    return "?";
+  }
+
+  /** Press each control that opens a page, from Home; each says which file opens which page with it. */
+  const PRESSES: readonly (Opening & { press: (app: Mounted) => Promise<unknown> })[] = [
+    { file: "pages/Home.svelte", page: "deck", params: ["id"], press: openDeck },
+    {
+      file: "pages/Deck.svelte",
+      page: "deck-settings",
+      params: ["id"],
+      press: async (app) => app.button(await openDeck(app), "Deck settings").click(),
+    },
+    { file: "pages/Deck.svelte", page: "editor", params: ["deck"], press: async (app) => app.button(await openDeck(app), "Add card").click() },
+    { file: "pages/Deck.svelte", page: "card", params: ["id"], press: openCard },
+    { file: "pages/Card.svelte", page: "editor", params: ["id"], press: async (app) => app.button(await openCard(app), "Edit").click() },
+    {
+      file: "nav/Sidebar.svelte",
+      page: "deck",
+      params: ["id"],
+      press: async (app) => click(app.target.querySelector("[data-sidebar] [data-sidebar-deck]")),
+    },
+    {
+      file: "nav/Sidebar.svelte",
+      page: "editor",
+      params: ["deck"],
+      press: async (app) => click(app.target.querySelector("[data-sidebar] [data-add-card]")),
+    },
     {
       file: "pages/Browse.svelte",
+      page: "collection",
+      params: ["id"],
+      press: async (app) => click((await openBrowse(app)).querySelector("[data-collection]")),
+    },
+    {
+      file: "pages/Browse.svelte",
+      page: "card",
+      params: ["id"],
       press: async (app) => {
         const browse = await openBrowse(app);
         await vi.waitFor(() => expect(browse.querySelector("[data-card]")).not.toBeNull());
@@ -273,6 +319,8 @@ describe("Back and the controls that open pages", () => {
     },
     {
       file: "pages/rows.ts",
+      page: "deck",
+      params: ["id"],
       press: async (app) => {
         click((await openBrowse(app)).querySelector("[data-collection]"));
         click((await onTop(app, "collection")).querySelector("[data-deck]"));
@@ -286,29 +334,32 @@ describe("Back and the controls that open pages", () => {
   }
 
   test("every control that opens a page is pressed here", () => {
-    const pressed = new Map<string, number>();
-    for (const { file } of PRESSES) pressed.set(file, (pressed.get(file) ?? 0) + 1);
-    expect(pressed).toEqual(openingCalls());
+    // Each file opens each page from one place, so file and page name it.
+    expect(PRESSES.map(shown).sort()).toEqual(openingCalls().map(shown).sort());
   });
 
-  test.each(PRESSES.map((p, i) => ({ ...p, i })))("the opener pressed in $file ($i) has a name to find it by", async ({ press }) => {
-    const openers: (HTMLElement | null | undefined)[] = [];
-    const record = (...args: unknown[]) => openers.push(args.at(-1) as HTMLElement | null | undefined);
+  test.each(PRESSES.map((p, i) => ({ ...p, i })))("the opener of $page pressed in $file ($i) makes that call, and has a name to find it by", async ({ press, ...expected }) => {
+    const calls: (Opening & { opener: HTMLElement | null | undefined })[] = [];
+    const record = (page: string, params: Params | undefined, opener: HTMLElement | null | undefined) => {
+      calls.push({ file: caller(new Error().stack ?? ""), page, params: Object.keys(params ?? {}), opener });
+    };
     const push = Router.prototype.push;
     const open = Router.prototype.open;
     vi.spyOn(Router.prototype, "push").mockImplementation(function (this: Router, ...args) {
-      record(...args);
+      record(args[0], args[1], args[2]);
       push.apply(this, args);
     });
     vi.spyOn(Router.prototype, "open").mockImplementation(function (this: Router, ...args) {
-      record(...args);
+      record(args[1], args[2], args[3]);
       open.apply(this, args);
     });
     const app = await mounted();
     await press(app);
-    expect(openers).not.toEqual([]);
-    // The pages passed on the way are checked too.
-    for (const opener of openers) {
+    // The press made its own file's call, the last; the pages passed on the
+    // way are checked for a name too.
+    const last = calls.at(-1);
+    expect(last && shown(last)).toBe(shown(expected));
+    for (const { opener } of calls) {
       expect(opener).toBeInstanceOf(HTMLElement);
       expect(namesOf(opener as HTMLElement), (opener as HTMLElement).outerHTML.slice(0, 120)).not.toEqual([]);
     }
