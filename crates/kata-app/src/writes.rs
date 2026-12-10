@@ -289,6 +289,15 @@ impl Queue {
     }
 }
 
+/// Why waiting for the queue stopped short.
+struct Stopped {
+    /// The head's fault, or that the app is quitting.
+    message: String,
+    /// The answers that can't be written yet, when the head failed with
+    /// some still queued or kept.
+    answers_waiting: Option<u32>,
+}
+
 /// The queue, held by [`Shared`] beside the library.
 #[derive(Default)]
 pub struct Writes {
@@ -713,12 +722,8 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        if self.catch_up(false, true).is_err() {
-            let queue = self.writes().lock();
-            let answers = queue.left().answers;
-            if queue.failed.is_some() && answers > 0 {
-                return Err(CommandError::AnswersWaiting { answers });
-            }
+        if let Err(Stopped { answers_waiting: Some(answers), .. }) = self.catch_up(false, true) {
+            return Err(CommandError::AnswersWaiting { answers });
         }
         self.with(f)
     }
@@ -749,7 +754,7 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.catch_up(true, true)?;
+        self.catch_up(true, true).map_err(|stopped| CommandError::Failed { message: stopped.message })?;
         self.with(f)
     }
 
@@ -758,9 +763,9 @@ impl Shared {
     /// tries a failed head again first.
     ///
     /// # Errors
-    /// `Failed` if the queue stops short: its head failed, or the app is
-    /// quitting.
-    fn catch_up(&self, retry: bool, kept: bool) -> Result<(), CommandError> {
+    /// [`Stopped`] if the queue stops short: its head failed, or the app
+    /// is quitting.
+    fn catch_up(&self, retry: bool, kept: bool) -> Result<(), Stopped> {
         let writes = self.writes();
         let mut queue = writes.lock();
         let target = queue.next_seq;
@@ -778,8 +783,12 @@ impl Shared {
         if queue.reached(target, kept) {
             return Ok(());
         }
+        // Told under the same lock that found the failure, so a retry
+        // can't come between the two.
+        let answers = queue.left().answers;
+        let answers_waiting = (queue.failed.is_some() && answers > 0).then_some(answers);
         let message = queue.failed.clone().unwrap_or_else(|| "the app is quitting".into());
-        Err(CommandError::Failed { message })
+        Err(Stopped { message, answers_waiting })
     }
 
     /// Write everything queued, in order, waiting edits included, until a
