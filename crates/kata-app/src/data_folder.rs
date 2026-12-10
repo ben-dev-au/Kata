@@ -7,10 +7,14 @@
 //! Held by two exclusive locks, each released by the system when the Kata
 //! holding it ends, however it ends (a crash, or the app's own exit, which
 //! drops nothing): one on a small file in the folder, and one on a file in
-//! a folder on this machine's own disk (the app's cache), named by the data
-//! folder's path. A lock that fails in passing (no locks free just now) is
-//! tried again. Lock files are never removed: removing one lets two
-//! holders in.
+//! a folder on this machine's own disk (the app's cache), named by which
+//! folder the data folder is on its disk (device and inode), so every
+//! spelling of its path names one lock. A lock that fails in passing (no
+//! locks free just now) is tried again. Kata never removes a lock file:
+//! removing one lets two holders in. A cleaner emptying the cache can, so
+//! before each keep or replay the local lock file is checked to be still
+//! the one held. One gone is taken again; if another Kata took it first,
+//! this one stands down, as if unguarded.
 //!
 //! The local lock keeps a second Kata on this machine out even where the
 //! data folder's disk takes no locks (some network homes), and whichever
@@ -24,15 +28,13 @@
 //! kept is written until a Kata holds the folder.
 
 use std::collections::HashSet;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
-
-use sha2::{Digest, Sha256};
 
 /// The lock file's name in the data folder.
 pub const LOCK_FILE: &str = "kata.lock";
@@ -47,8 +49,26 @@ const LOCK_PAUSE: Duration = Duration::from_millis(50);
 struct Guard {
     #[allow(dead_code, reason = "held for its lock, never read")]
     folder: Option<File>,
-    #[allow(dead_code, reason = "held for its lock, never read")]
-    local: Option<File>,
+    /// Taken again if its file is deleted, or let go to another Kata.
+    local: Mutex<Option<LocalLock>>,
+}
+
+/// The lock on this machine's own disk, and where its file is.
+#[derive(Debug)]
+struct LocalLock {
+    file: File,
+    path: PathBuf,
+}
+
+impl LocalLock {
+    /// Whether the file at its path is still the one held: a file deleted
+    /// and made again is another, which another Kata may hold.
+    fn still_there(&self) -> bool {
+        match (fs::metadata(&self.path), self.file.metadata()) {
+            (Ok(there), Ok(held)) => same_file(&there, &held),
+            _ => false,
+        }
+    }
 }
 
 /// Syncs a folder's list of names in place of the disk's own sync: a
@@ -116,11 +136,11 @@ impl DataFolder {
             .write(true)
             .open(path.join(LOCK_FILE))
             .map_err(NotHeld::Disk)?;
-        let guard = Guard {
+        let mut guard = Guard {
             folder: locked(file, lock).map_err(|()| NotHeld::Elsewhere)?,
-            local: local_lock(path, local).map_err(|()| NotHeld::Elsewhere)?,
+            local: Mutex::new(local_lock(path, local).map_err(|()| NotHeld::Elsewhere)?),
         };
-        if guard.folder.is_none() && guard.local.is_none() {
+        if guard.folder.is_none() && guard.local.get_mut().unwrap_or_else(PoisonError::into_inner).is_none() {
             eprintln!("kata: the data folder can't be locked here; it opens unguarded");
         }
         Ok(Self {
@@ -136,7 +156,24 @@ impl DataFolder {
     /// is the file of kept writes read or written.
     #[must_use]
     pub fn is_held(&self) -> bool {
-        self.guard.folder.is_some() || self.guard.local.is_some()
+        self.guard.folder.is_some() || self.local_held()
+    }
+
+    /// Whether this machine's lock is held, its file still the one locked.
+    /// One deleted (a cleaner emptying the cache) is taken again, unless
+    /// another Kata took it first: then this one lets it go for good.
+    fn local_held(&self) -> bool {
+        let mut local = self.guard.local.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(held) = local.as_ref() else { return false };
+        if held.still_there() {
+            return true;
+        }
+        eprintln!("kata: the data folder's lock on this machine was deleted; taking it again");
+        *local = take_local(&held.path).ok().flatten();
+        if local.is_none() {
+            eprintln!("kata: the data folder's lock on this machine is lost; this Kata stands down");
+        }
+        local.is_some()
     }
 
     /// As held, syncing its list of names with `sync` in place of the
@@ -224,24 +261,67 @@ fn locked(file: File, mut lock: impl FnMut(&File) -> Result<(), TryLockError>) -
 
 /// The lock for the data folder at `path` in `local`, on this machine's
 /// own disk: `None` if none can be made or taken there.
-fn local_lock(path: &Path, local: &Path) -> Result<Option<File>, ()> {
-    // Two spellings of one folder name one lock.
-    let named = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let hash = Sha256::digest(named.as_os_str().as_encoded_bytes());
-    let name = hash.iter().take(16).fold(String::new(), |mut name, b| {
-        let _ = write!(name, "{b:02x}");
-        name
-    });
-    let file = fs::create_dir_all(local).and_then(|()| {
-        File::options().create(true).truncate(false).write(true).open(local.join(format!("kata-{name}.lock")))
-    });
+fn local_lock(path: &Path, local: &Path) -> Result<Option<LocalLock>, ()> {
+    match lock_name(path) {
+        Ok(name) => take_local(&local.join(name)),
+        Err(e) => {
+            eprintln!("kata: the data folder's lock on this machine couldn't be named: {e}");
+            Ok(None)
+        }
+    }
+}
+
+/// Lock the file at `path`, making it and its folder if need be: `None`
+/// if it can't be made or locked, `Err` while another Kata holds it.
+fn take_local(path: &Path) -> Result<Option<LocalLock>, ()> {
+    let made = path.parent().map_or(Ok(()), fs::create_dir_all);
+    let file = made.and_then(|()| File::options().create(true).truncate(false).write(true).open(path));
     match file {
-        Ok(file) => locked(file, File::try_lock),
+        Ok(file) => {
+            Ok(locked(file, File::try_lock)?.map(|file| LocalLock { file, path: path.to_path_buf() }))
+        }
         Err(e) => {
             eprintln!("kata: the data folder's lock on this machine couldn't be made: {e}");
             Ok(None)
         }
     }
+}
+
+/// The local lock's name for the data folder at `path`: which folder it is
+/// on its disk, so every spelling of the path (a link, or macOS's
+/// `/System/Volumes/Data` firmlinks) names one lock.
+#[cfg(unix)]
+fn lock_name(path: &Path) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let folder = fs::metadata(path)?;
+    Ok(format!("kata-{:x}-{:x}.lock", folder.dev(), folder.ino()))
+}
+
+/// Where the disk gives no inode in stable Rust, the canonical path names
+/// the lock.
+#[cfg(not(unix))]
+fn lock_name(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let named = fs::canonicalize(path)?;
+    let hash = Sha256::digest(named.as_os_str().as_encoded_bytes());
+    Ok(hash.iter().take(16).fold(String::from("kata-"), |mut name, b| {
+        let _ = write!(name, "{b:02x}");
+        name
+    }) + ".lock")
+}
+
+/// Whether `a` and `b` describe one file.
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// Without inodes, a file at the path is taken as the one held.
+#[cfg(not(unix))]
+fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    true
 }
 
 /// The system's plain sync: the bytes reach the drive, maybe not past

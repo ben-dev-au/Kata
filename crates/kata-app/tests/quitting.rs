@@ -1480,3 +1480,49 @@ fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Nothing);
     assert_eq!(grades(&lib), ["Good"]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_spelt_another_way_is_still_held_by_one_kata() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let first = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    assert!(first.is_held());
+    // The same folder through the system's firmlink, as some paths reach it.
+    let other = Path::new("/System/Volumes/Data")
+        .join(fs::canonicalize(dir.path()).unwrap().strip_prefix("/").unwrap());
+    assert!(other.exists());
+    let second = DataFolder::hold_with(&other, locks.path(), no_locks);
+    assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
+}
+
+/// Empty `locks`, as a cleaner emptying the cache folder does.
+fn emptied(locks: &Path) {
+    for entry in fs::read_dir(locks).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+}
+
+#[test]
+fn a_lock_on_this_machine_deleted_under_kata_is_taken_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let first = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    emptied(locks.path());
+    assert!(first.is_held(), "taken again");
+    let second = DataFolder::hold_with(dir.path(), locks.path(), no_locks);
+    assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
+}
+
+#[test]
+fn a_lock_on_this_machine_deleted_and_taken_by_another_kata_leaves_this_one_unguarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let first = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    emptied(locks.path());
+    let second = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    assert!(second.is_held());
+    assert!(!first.is_held(), "another Kata holds it now");
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    assert_eq!(unsaved::replay(&first, &mut lib, &mut Vec::new()), Replayed::Unguarded);
+}
