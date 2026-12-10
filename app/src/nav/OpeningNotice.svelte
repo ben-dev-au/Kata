@@ -8,7 +8,8 @@
   const { library, wide }: { library: Library; wide: boolean } = $props();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  const notices = new OpeningNotices(library.core);
+  // What is shown was read without the kept writes still being saved: read again once they are.
+  const notices = new OpeningNotices(library.core, () => void library.settle());
 
   $effect(() => {
     void notices.read();

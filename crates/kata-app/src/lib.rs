@@ -61,14 +61,26 @@ async fn on_library<T: Send + 'static>(
     run_on_library(shared, timing, Order::Now, f).await
 }
 
-/// As [`on_library`], once the writes queued before it are written: for
-/// the reads that show what was answered or typed.
+/// As [`on_library`], once the writes queued before it are written, and
+/// the writes kept from last time: for the reads that offer cards to
+/// answer, or open one to edit.
 async fn after_writes<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     run_on_library(shared, timing, Order::AfterWrites, f).await
+}
+
+/// As [`on_library`], once the writes queued before it are written, but
+/// not those kept from last time: for the reads that only show the
+/// library, which the page reads again once those are written.
+async fn after_own_writes<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    run_on_library(shared, timing, Order::AfterOwnWrites, f).await
 }
 
 /// As [`after_writes`], for the editor's direct writes, which must follow
@@ -85,6 +97,7 @@ async fn write_after_writes<T: Send + 'static>(
 #[derive(Clone, Copy)]
 enum Order {
     Now,
+    AfterOwnWrites,
     AfterWrites,
     WriteAfterWrites,
 }
@@ -98,6 +111,7 @@ async fn run_on_library<T: Send + 'static>(
     let shared = Arc::clone(&shared);
     let answer = tauri::async_runtime::spawn_blocking(move || match order {
         Order::Now => shared.with(f),
+        Order::AfterOwnWrites => shared.after_own_writes(f),
         Order::AfterWrites => shared.after_writes(f),
         Order::WriteAfterWrites => shared.write_after_writes(f),
     })
@@ -118,7 +132,7 @@ async fn decks(
     timing: tauri::State<'_, Timing>,
     day_start: i64,
 ) -> Result<Vec<DeckSummary>, CommandError> {
-    after_writes(shared, timing, move |lib| commands::decks(lib, day_start)).await
+    after_own_writes(shared, timing, move |lib| commands::decks(lib, day_start)).await
 }
 
 #[tauri::command]
@@ -137,7 +151,7 @@ async fn browse(
     after: Option<String>,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    after_writes(shared, timing, move |lib| commands::browse(lib, query, after.as_deref(), limit)).await
+    after_own_writes(shared, timing, move |lib| commands::browse(lib, query, after.as_deref(), limit)).await
 }
 
 #[tauri::command]
@@ -148,7 +162,7 @@ async fn browse_at(
     index: u32,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    after_writes(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
+    after_own_writes(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
 }
 
 #[tauri::command]
@@ -220,13 +234,13 @@ async fn today(
     after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
 }
 
-/// The workload settings, once queued writes have landed.
+/// The workload settings, once this session's queued writes have landed.
 #[tauri::command]
 async fn workload(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
 ) -> Result<commands::WorkloadView, CommandError> {
-    after_writes(shared, timing, |lib| commands::workload(lib)).await
+    after_own_writes(shared, timing, |lib| commands::workload(lib)).await
 }
 
 #[tauri::command]

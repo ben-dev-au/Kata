@@ -121,3 +121,26 @@ test("on screen: said once the library opens, naming the file, until put away", 
   expect(target.querySelector("[data-opening-notice]")).toBeNull();
   void unmount(shown);
 });
+
+test("once the kept writes still being saved are written, the library is read again, so its counts are right", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [card = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  first.failWrites(true);
+  await first.review({ card, key: "front" }, "good", "flip", 1_000);
+  await first.requestQuit();
+  await first.quitAnyway();
+  const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  const library = new Library(core);
+  await library.load();
+  expect(library.decks[0]?.reviewedToday).toBe(0);
+  const target = document.createElement("div");
+  const shown = mount(OpeningNoticeView, { target, props: { library, wide: true } });
+  await expect.poll(() => target.querySelector("[data-opening-notice]")).not.toBeNull();
+  const changes = library.changes;
+  core.failWrites(false);
+  await core.retryWrites();
+  await expect.poll(() => library.decks[0]?.reviewedToday).toBe(1);
+  expect(library.changes).toBeGreaterThan(changes);
+  void unmount(shown);
+});

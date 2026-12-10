@@ -51,9 +51,12 @@ export class OpeningNotices {
   /** What is said now. */
   shown = $state.raw<OpeningNotice[]>([]);
   readonly #core: CoreApi;
+  /** Called once the kept writes still being saved are written: what the page shows was read without them. */
+  readonly #keptWritten: () => void;
 
-  constructor(core: CoreApi) {
+  constructor(core: CoreApi, keptWritten: () => void = () => undefined) {
     this.#core = core;
+    this.#keptWritten = keptWritten;
   }
 
   /**
@@ -75,11 +78,12 @@ export class OpeningNotices {
     }
   }
 
-  /** Once the kept writes still being saved are written: say no more of that, and say what writing them found. */
+  /** Once the kept writes still being saved are written: say no more of that, say what writing them found, and have the page read again. */
   async #onceKeptWritten(): Promise<void> {
     try {
       const later = await this.#core.keptWritten();
       this.shown = [...this.shown.filter((n) => n.kind !== "stillSaving"), ...later];
+      this.#keptWritten();
     } catch {
       // The library's own trouble is told by its own screen.
     }

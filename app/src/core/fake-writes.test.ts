@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EDIT_DELAY_MS, type CardInput, type EditOutcome, type OpeningNotice, type SettledEdit } from "./api";
 import { FakeCore, type DeckSpec } from "./fake";
 import type { KeptWrite } from "./fake-writes";
+import { todayInfo } from "../nav/day";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -393,4 +394,28 @@ test("a kept answer dropped at the next open is never told as gone: the page nev
   waited.failWrites(false);
   await waited.retryWrites();
   expect(await waited.settleWrites()).toEqual({ saving: false, failed: null, gone: [] });
+});
+
+test("while writes kept last time are still being saved, a read that shows answers at once, and one that offers cards waits", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  first.failWrites(true);
+  await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  await first.review({ card: b, key: "front" }, "hard", "flip", 1_000);
+  await first.requestQuit();
+  await first.quitAnyway();
+  const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  core.slowWrites(1_000);
+  core.failWrites(false);
+  void core.retryWrites();
+  let shown = false;
+  let offered = false;
+  void core.decks(todayInfo().dayStart).then(() => (shown = true));
+  void core.today(todayInfo()).then(() => (offered = true));
+  await vi.advanceTimersByTimeAsync(0);
+  expect([shown, offered]).toEqual([true, false]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(offered).toBe(true);
+  expect(core.answersWritten).toEqual([`${a}/front:good`, `${b}/front:hard`]);
 });

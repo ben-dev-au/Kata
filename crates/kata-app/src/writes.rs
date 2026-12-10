@@ -258,10 +258,11 @@ impl Queue {
         seq
     }
 
-    /// Whether everything queued before `seq` is written, and the writes
-    /// kept from last time before it.
-    fn reached(&self, seq: u64) -> bool {
-        self.kept.is_none() && self.items.front().is_none_or(|head| head.seq >= seq)
+    /// Whether everything queued before `seq` is written, and, if `kept`,
+    /// the writes kept from last time too. Those are written first, so
+    /// nothing queued here is written before them.
+    fn reached(&self, seq: u64, kept: bool) -> bool {
+        !(kept && self.kept.is_some()) && self.items.front().is_none_or(|head| head.seq >= seq)
     }
 
     /// What is still to write, by kind: the writes kept from last time too.
@@ -694,8 +695,9 @@ impl Shared {
     }
 
     /// Run `f` on the library once everything queued before now is written
-    /// (waiting edits at once), or the queue's head has failed: for reads,
-    /// which show what is written so far.
+    /// (waiting edits at once), and the writes kept from last time, or the
+    /// queue's head has failed: for reads that offer cards to answer, so a
+    /// card answered last time is never offered again.
     ///
     /// # Errors
     /// As [`Shared::with`].
@@ -704,7 +706,22 @@ impl Shared {
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
         // A read goes ahead past a failed head.
-        let _ = self.catch_up(false);
+        let _ = self.catch_up(false, true);
+        self.with(f)
+    }
+
+    /// As [`Shared::after_writes`], without waiting for the writes kept
+    /// from last time that are not written yet: for reads that only show
+    /// the library, which answer at once while the page says those are
+    /// still being saved, and read again once they are.
+    ///
+    /// # Errors
+    /// As [`Shared::with`].
+    pub fn after_own_writes<T>(
+        &self,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let _ = self.catch_up(false, false);
         self.with(f)
     }
 
@@ -719,21 +736,22 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.catch_up(true)?;
+        self.catch_up(true, true)?;
         self.with(f)
     }
 
     /// Wait until everything queued before now is written, waiting edits
-    /// at once; `retry` tries a failed head again first.
+    /// at once, and if `kept`, the writes kept from last time; `retry`
+    /// tries a failed head again first.
     ///
     /// # Errors
     /// `Failed` if the queue stops short: its head failed, or the app is
     /// quitting.
-    fn catch_up(&self, retry: bool) -> Result<(), CommandError> {
+    fn catch_up(&self, retry: bool, kept: bool) -> Result<(), CommandError> {
         let writes = self.writes();
         let mut queue = writes.lock();
         let target = queue.next_seq;
-        if queue.reached(target) {
+        if queue.reached(target, kept) {
             return Ok(());
         }
         if retry {
@@ -741,10 +759,10 @@ impl Shared {
         }
         queue.urgent = queue.urgent.max(target);
         writes.changed.notify_all();
-        while !queue.reached(target) && queue.failed.is_none() && !queue.closed {
+        while !queue.reached(target, kept) && queue.failed.is_none() && !queue.closed {
             queue = writes.wait(queue);
         }
-        if queue.reached(target) {
+        if queue.reached(target, kept) {
             return Ok(());
         }
         let message = queue.failed.clone().unwrap_or_else(|| "the app is quitting".into());

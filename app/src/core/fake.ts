@@ -605,7 +605,7 @@ export class FakeCore implements CoreApi {
   }
 
   decks(dayStart: number): Promise<DeckSummary[]> {
-    return this.#afterWrites(() => this.#decksRead(dayStart));
+    return this.#afterOwnWrites(() => this.#decksRead(dayStart));
   }
 
   #decksRead(dayStart: number): Promise<DeckSummary[]> {
@@ -632,7 +632,7 @@ export class FakeCore implements CoreApi {
   }
 
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
-    return this.#afterWrites(() => this.#browseRead(query, after, limit));
+    return this.#afterOwnWrites(() => this.#browseRead(query, after, limit));
   }
 
   #browseRead(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
@@ -640,7 +640,7 @@ export class FakeCore implements CoreApi {
   }
 
   browseAt(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage> {
-    return this.#afterWrites(() => this.#browseAtRead(query, index, limit));
+    return this.#afterOwnWrites(() => this.#browseAtRead(query, index, limit));
   }
 
   #browseAtRead(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage> {
@@ -1225,7 +1225,7 @@ export class FakeCore implements CoreApi {
   }
 
   workload(): Promise<Workload> {
-    return this.#afterWrites(() => this.#answer(() => this.#workload()));
+    return this.#afterOwnWrites(() => this.#answer(() => this.#workload()));
   }
 
   setSetting(name: string, value: string): Promise<void> {
@@ -1582,9 +1582,14 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  /** As the core's reads that show what was answered or typed: `read` once the writes queued before it are written. */
+  /** As the core's reads that offer cards to answer, or open one to edit: `read` once the writes queued before it are written, and those kept last time. */
   #afterWrites<T>(read: () => Promise<T>): Promise<T> {
     return this.#writes.empty ? read() : this.#writes.caughtUp().then(read);
+  }
+
+  /** As the core's reads that only show the library: `read` once this session's writes queued before it are written, not waiting for those kept last time. */
+  #afterOwnWrites<T>(read: () => Promise<T>): Promise<T> {
+    return this.#writes.empty ? read() : this.#writes.caughtUp(false, false).then(read);
   }
 
   /** A direct write, after what is queued before it: refused if that still can't be written. */

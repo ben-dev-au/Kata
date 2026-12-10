@@ -226,11 +226,13 @@ export class FakeWrites {
   /**
    * Once everything queued before now is written (waiting edits at once),
    * or a write has failed: `null`, or the fault it stopped at. `retry`
-   * tries a failed head again first, as a direct write does.
+   * tries a failed head again first, as a direct write does. Without
+   * `kept`, the writes kept last time still waiting are not waited for,
+   * though this session's queued behind them still are.
    */
-  async caughtUp(retry = false): Promise<string | null> {
+  async caughtUp(retry = false, kept = true): Promise<string | null> {
     const target = this.#seq;
-    const reached = () => (this.#items[0]?.seq ?? Infinity) >= target;
+    const reached = () => ((kept ? this.#items[0] : this.#items.find((item) => item.kept === undefined))?.seq ?? Infinity) >= target;
     if (reached()) {
       return null;
     }

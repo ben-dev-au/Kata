@@ -1678,16 +1678,36 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     // busy the machine: each write takes milliseconds.
     assert!(waited < unsaved::OPENING_BUDGET * 4, "opening waited {waited:?}");
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
-    // What the person waits for next: a read, which gets in between the
-    // writes left, long before they are all written.
+    // What the person waits for next: Home's read of the decks, which
+    // shows what is written so far, long before they are all written.
     std::thread::sleep(std::time::Duration::from_millis(50));
     let read = std::time::Instant::now();
-    let seen = shared.with(|lib| Ok(grades(lib).len())).unwrap();
+    let seen = shared
+        .after_own_writes(|lib| {
+            commands::decks(lib, T0)?;
+            Ok(grades(lib).len())
+        })
+        .unwrap();
     let read_waited = read.elapsed();
-    eprintln!("opening waited {waited:?}; the first read waited {read_waited:?}, {seen} of 400 written");
-    assert!(seen < 400, "the read waited {read_waited:?}, for every write");
-    // The rest is written behind it, each once, in order, before what this
-    // session answers.
+    assert!(seen < 400, "the deck list waited {read_waited:?}, for every write");
+    // A read that offers cards to answer waits for them all: none answered
+    // last time is offered again.
+    let read = std::time::Instant::now();
+    let local_day = i32::try_from((T0 + DAY).div_euclid(DAY)).unwrap();
+    let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
+    let offered = shared
+        .after_writes(|lib| {
+            commands::today(lib, &day)?;
+            Ok(grades(lib).len())
+        })
+        .unwrap();
+    let offer_waited = read.elapsed();
+    eprintln!(
+        "opening waited {waited:?}; the deck list waited {read_waited:?} ({seen} of 400 written), today's offer {offer_waited:?}"
+    );
+    assert_eq!(offered, 400);
+    // The rest is written each once, in order, before what this session
+    // answers.
     shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
     let settled = shared.settle_writes(std::time::Duration::from_secs(60));
     assert_eq!((settled.saving, settled.failed), (false, None));
@@ -1943,4 +1963,14 @@ fn edits_from_one_read_while_kept_writes_are_written_wait_as_one() {
     assert!(shared.unsaved().answers > 0, "kept writes still being written");
     assert_eq!(shared.unsaved().edits, 1);
     shared.kept_written();
+}
+
+#[test]
+fn a_read_that_shows_the_library_still_waits_for_this_sessions_own_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards) = opened_on_many_kept(dir.path());
+    shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    // Queued behind the kept writes, so read only once they are written too.
+    let seen = shared.after_own_writes(|lib| Ok(grades(lib))).unwrap();
+    assert_eq!((seen.len(), seen.last().map(String::as_str)), (401, Some("Hard")));
 }
