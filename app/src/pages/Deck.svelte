@@ -44,7 +44,7 @@
   $effect(() => {
     void library.changes;
     const read = ++todayReads;
-    library.core.today(library.now()).then(
+    library.core.today(library.day).then(
       (found) => {
         if (read === todayReads) {
           today = found;
@@ -114,7 +114,7 @@
     // Any answer newer than the one shown lands, so a burst of changes faster
     // than a check still settles each mode. The promise settles once its
     // answer is written, so a mode waiting on it reads that answer.
-    const check: Promise<Reasons> = whyNot(library.core, id, library.now()).then(
+    const check: Promise<Reasons> = whyNot(library.core, id, library.day).then(
       (found) => {
         if (n > answered) {
           answered = n;
