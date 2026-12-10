@@ -2,8 +2,8 @@
 // A study session: the pile of prompts to ask, read a page ahead, and every
 // answer handed to the core's write queue, one after another, so grading
 // never waits on the disk.
-import { todayInfo } from "../nav/day";
-import { answersWaiting, type Waiting, type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { todayHere } from "../nav/day";
+import { answersWaiting, type Waiting, type CoreApi, type Day, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -61,7 +61,7 @@ function mastered(decks: readonly DeckSummary[], scope: Scope): number {
 export class Session {
   readonly #core: CoreApi;
   /** The user's day now. */
-  readonly #day: () => DayInfo;
+  readonly #day: () => Day;
   #began = 0;
   #query: StudyQuery | null = null;
   /** What will be asked, the card on screen first. */
@@ -105,7 +105,7 @@ export class Session {
   #note = $state<string | null>(null);
 
   /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
-  constructor(core: CoreApi, day: () => DayInfo = todayInfo) {
+  constructor(core: CoreApi, day: () => Day = todayHere) {
     this.#core = core;
     this.#day = day;
   }
@@ -189,7 +189,7 @@ export class Session {
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
     const [page, decks, today] = await Promise.all([
       this.#core.study(query, null, PAGE),
-      this.#core.decks(query.day.dayStart),
+      this.#core.decks(query.day),
       offered ? this.#core.today(query.day) : null,
     ]);
     // Only today's offer, with a daily time, can run out before the time does.
@@ -648,7 +648,7 @@ export class Session {
     this.#finishing = (async () => {
       await this.#pumped;
       await this.#watching;
-      const decks = await this.#core.decks(this.#day().dayStart).catch(() => null);
+      const decks = await this.#core.decks(this.#day()).catch(() => null);
       if (decks && generation === this.#generation) {
         this.#summary.nowMastered = mastered(decks, query.scope);
       }

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CoreError, EDIT_DELAY_MS, type CardInput, type EditOutcome, type OpeningNotice, type SettledEdit } from "./api";
 import { FakeCore, type DeckSpec } from "./fake";
 import type { KeptWrite } from "./fake-writes";
-import { todayInfo } from "../nav/day";
+import { todayHere } from "../nav/day";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -412,8 +412,8 @@ test("while writes kept last time are still being saved, a read that shows answe
   void core.retryWrites();
   let shown = false;
   let offered = false;
-  void core.decks(todayInfo().dayStart).then(() => (shown = true));
-  void core.today(todayInfo()).then(() => (offered = true));
+  void core.decks(todayHere()).then(() => (shown = true));
+  void core.today(todayHere()).then(() => (offered = true));
   await vi.advanceTimersByTimeAsync(0);
   expect([shown, offered]).toEqual([true, false]);
   await vi.advanceTimersByTimeAsync(2_000);
@@ -447,7 +447,7 @@ test("while a write has failed, reads that offer cards say answers wait, and ans
   const core = new FakeCore({ specs, writesFail: true });
   const [a = "", b = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
   await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
-  const day = todayInfo();
+  const day = todayHere();
   const query = { scope: { kind: "all" } as const, mode: "flip" as const, day, cards: null };
   const waiting = new CoreError({ kind: "answersWaiting", answers: 1, elsewhere: false });
   await expect(core.study(query, null, 10)).rejects.toEqual(waiting);
@@ -455,7 +455,7 @@ test("while a write has failed, reads that offer cards say answers wait, and ans
   await expect(core.studyCard(b, "flip")).rejects.toEqual(waiting);
   await expect(core.cardForEdit(b)).rejects.toEqual(waiting);
   // Reads that only show the library answer all the same.
-  expect(await core.decks(day.dayStart)).toHaveLength(1);
+  expect(await core.decks(day)).toHaveLength(1);
   core.failWrites(false);
   await core.retryWrites();
   const page = await core.study(query, null, 10);
@@ -472,7 +472,7 @@ test("while kept answers stopped short, reads that offer cards say they wait, an
   await first.quitAnyway();
   const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
   expect((await core.settleWrites()).failed).not.toBeNull();
-  const day = todayInfo();
+  const day = todayHere();
   await expect(core.today(day)).rejects.toEqual(new CoreError({ kind: "answersWaiting", answers: 1, elsewhere: false }));
   core.failWrites(false);
   await core.retryWrites();

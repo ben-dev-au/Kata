@@ -4,17 +4,17 @@
 import { mount, unmount } from "svelte";
 import { expect, test, vi } from "vitest";
 import App from "./App.svelte";
-import type { DeckSummary } from "./core/api";
+import type { Day, DeckSummary } from "./core/api";
 import { FakeCore, SCREENSHOT } from "./core/fake";
 
 /** A core whose first deck read finishes when the test says. */
 class HeldCore extends FakeCore {
   finish: (() => void) | null = null;
 
-  override decks(dayStart: number) {
+  override decks(day: Day) {
     return new Promise<DeckSummary[]>((resolve) => {
       this.finish = () => {
-        void super.decks(dayStart).then(resolve);
+        void super.decks(day).then(resolve);
       };
     });
   }

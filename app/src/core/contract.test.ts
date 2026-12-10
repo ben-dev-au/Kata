@@ -17,7 +17,7 @@ import {
   type CardState,
   type CoreApi,
   type CoreErrorDetail,
-  type DayInfo,
+  type Day,
   type Grade,
   type PromptRef,
   type Scope,
@@ -26,7 +26,7 @@ import {
   type StudyQuery,
 } from "./api";
 import { readyAll, readyIn } from "../home/ready";
-import { dayInfo, todayInfo } from "../nav/day";
+import { todayHere } from "../nav/day";
 import { FakeCore, LARGE, SCREENSHOT, type DeckSpec } from "./fake";
 import { TauriCore } from "./tauri";
 import errorKinds from "./error-kinds.json";
@@ -35,11 +35,9 @@ import typedCases from "./typed-cases.json";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HOUR_MS = 3_600_000;
 
-/** Today's start, as the app sends it. */
-function today(): number {
-  const day = new Date();
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
+/** Today, as the app sends it. */
+function today(): Day {
+  return todayHere();
 }
 
 /** A `TauriCore` whose commands answer as `fake` does, its errors crossing as the bridge sends them. */
@@ -53,7 +51,7 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "app_info":
           return await fake.appInfo();
         case "decks":
-          return await fake.decks(a["dayStart"] as number);
+          return await fake.decks(a["day"] as Day);
         case "collections":
           return await fake.collections();
         case "browse":
@@ -116,7 +114,7 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "set_deck_language":
           return await fake.setDeckLanguage(text("deck"), text("language"));
         case "today":
-          return await fake.today(a["day"] as DayInfo);
+          return await fake.today(a["day"] as Day);
         case "workload":
           return await fake.workload();
         case "set_setting":
@@ -217,11 +215,12 @@ describe.each(implementations)("%s", (_, make) => {
     }
   });
 
-  test("a day start more than 36 hours from now is refused", async () => {
+  test("a day more than 36 hours from now is refused, and a time zone the database doesn't hold", async () => {
     const core = make();
-    for (const day of [Date.now() - 37 * HOUR_MS, Date.now() + 37 * HOUR_MS]) {
-      expect((await failure(core.decks(day))).kind).toBe("badInput");
+    for (const now of [Date.now() - 37 * HOUR_MS, Date.now() + 37 * HOUR_MS]) {
+      expect((await failure(core.decks({ zone: "UTC", now }))).kind).toBe("badInput");
     }
+    expect(await failure(core.decks({ zone: "Etc/Unknown", now: Date.now() }))).toEqual({ kind: "unknownZone", zone: "Etc/Unknown" });
   });
 
   test("pages list every card once, in deck order, and agree with the decks", async () => {
@@ -518,14 +517,15 @@ test("each argument reaches its command by name", async () => {
     return null;
   });
   const core = new TauriCore();
-  await core.decks(5);
+  const day: Day = { zone: "Australia/Lord_Howe", now: 5 };
+  await core.decks(day);
   await core.browse(ALL, "c", 9);
   await core.card("i");
   await core.createDeck("n", "c");
   await core.createCollection("n");
   await core.renameDeck("i", "n");
   await core.moveDeck("i", null);
-  const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", day: { dayStart: 5, nextDayStart: 6, localDay: 7 }, cards: null };
+  const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", day, cards: null };
   const prompt: PromptRef = { card: "i", key: "front" };
   await core.study(query, "c", 9);
   await core.today(query.day);
@@ -560,7 +560,7 @@ test("each argument reaches its command by name", async () => {
   await core.clangFormat();
   await core.keepClangFormat(bytes);
   expect(calls).toEqual([
-    ["decks", { dayStart: 5 }],
+    ["decks", { day }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
     ["card", { id: "i" }],
     ["create_deck", { name: "n", collection: "c" }],
@@ -623,7 +623,7 @@ const studyCores: [string, (fake: FakeCore) => CoreApi][] = [
 ];
 
 function flip(scope: Scope = { kind: "all" }): StudyQuery {
-  return { scope, mode: "flip", day: todayInfo(), cards: null };
+  return { scope, mode: "flip", day: todayHere(), cards: null };
 }
 
 /** Every prompt a session asks, page by page. */
@@ -1021,7 +1021,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     const fake = new FakeCore({ specs: STUDY });
     const core = over(fake);
     const [deck] = await core.decks(today());
-    const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, day: todayInfo(), cards: null };
+    const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, day: todayHere(), cards: null };
     const { prompts } = await session(core, query, MAX_PAGE);
     const cards = [...new Set(prompts.map((p) => p.view.prompt.card))];
     expect(cards.length).toBeGreaterThan(0);
@@ -1036,7 +1036,7 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a bad study query is refused", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    expect((await failure(core.study({ ...flip(), day: dayInfo(new Date(Date.now() - 37 * HOUR_MS)) }, null, 10))).kind).toBe("badInput");
+    expect((await failure(core.study({ ...flip(), day: { zone: "UTC", now: Date.now() - 37 * HOUR_MS } }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.study({ ...flip(), cards: 0 }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), "garbage", 10))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), null, 0))).kind).toBe("badInput");
@@ -1049,7 +1049,7 @@ describe.each(studyCores)("%s study", (_, over) => {
 test("the large library's first study page comes quickly", async () => {
   const core = new FakeCore(LARGE);
   const started = performance.now();
-  const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", day: todayInfo(), cards: 20 }, null, 20);
+  const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", day: todayHere(), cards: 20 }, null, 20);
   expect(page.prompts).toHaveLength(20);
   expect(performance.now() - started).toBeLessThan(2_000);
 });

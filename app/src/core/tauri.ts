@@ -14,7 +14,7 @@ import {
   type CollectionSummary,
   type CoreApi,
   type CoreErrorDetail,
-  type DayInfo,
+  type Day,
   type DeckSummary,
   type EditableCard,
   type EditOutcome,
@@ -58,8 +58,8 @@ export class TauriCore implements CoreApi {
     return call("app_info");
   }
 
-  decks(dayStart: number): Promise<DeckSummary[]> {
-    return call("decks", { dayStart });
+  decks(day: Day): Promise<DeckSummary[]> {
+    return call("decks", { day });
   }
 
   collections(): Promise<CollectionSummary[]> {
@@ -98,7 +98,7 @@ export class TauriCore implements CoreApi {
     return call("study", { query, after, limit });
   }
 
-  today(day: DayInfo): Promise<Today> {
+  today(day: Day): Promise<Today> {
     return call("today", { day });
   }
 

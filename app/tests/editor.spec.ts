@@ -384,8 +384,8 @@ test("the_decks_code_language_starts_new_code_blocks", async ({ page }) => {
   await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
   await top(page).getByLabel("New code blocks").selectOption("rust");
   await expect.poll(() => page.evaluate(async (deck) => {
-    const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ id: string; codeLanguage: string }[]> } }).kataFake;
-    return (await fake.decks(Date.now())).find((d) => d.id === deck)?.codeLanguage;
+    const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ id: string; codeLanguage: string }[]> } }).kataFake;
+    return (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).find((d) => d.id === deck)?.codeLanguage;
   }, deck)).toBe("rust");
   await top(page).getByRole("button", { name: "Back" }).click();
   await still(page);

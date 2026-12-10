@@ -11,7 +11,6 @@
   import { growFrom, shrinkInto } from "../motion/grow";
   import "./acts.css";
   import { useApp } from "../nav/context";
-  import { todayInfo } from "../nav/day";
   import Icon from "../nav/Icon.svelte";
   import Menu from "../nav/Menu.svelte";
   import type { Feel } from "./drag";
@@ -26,7 +25,7 @@
   import TypedActs from "./TypedActs.svelte";
 
   const { review, motion, library, study } = useApp();
-  const session = new Session(library.core);
+  const session = new Session(library.core, () => library.now());
   const scope = review.scope;
   const mode = review.mode;
   /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */
@@ -134,7 +133,7 @@
   async function begin() {
     opened = "opening";
     try {
-      await session.start({ scope, mode, day: todayInfo(), cards: study.cards[mode], ask: review.ask });
+      await session.start({ scope, mode, day: library.now(), cards: study.cards[mode], ask: review.ask });
       opened = "open";
       await tick();
       focusAct();

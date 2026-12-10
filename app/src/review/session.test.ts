@@ -2,9 +2,9 @@
 // A study session: what is asked next, and every answer written in order
 // without the screen ever waiting on the disk.
 import { afterEach, expect, test, vi } from "vitest";
-import { type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
+import { type Day, type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
 import { FakeCore, type DeckSpec } from "../core/fake";
-import { dayInfo, todayInfo } from "../nav/day";
+import { todayHere } from "../nav/day";
 import { PAGE, practiceGrade, Session } from "./session.svelte";
 
 /** A page is read once this many are left. */
@@ -18,14 +18,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function today(): number {
-  const day = new Date();
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
+function today(): Day {
+  return todayHere();
 }
 
 function query(mode: StudyMode = "flip", cards: number | null = null): StudyQuery {
-  return { scope: { kind: "all" }, mode, day: todayInfo(), cards };
+  return { scope: { kind: "all" }, mode, day: todayHere(), cards };
 }
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
@@ -362,25 +360,25 @@ test("a card can be answered out of turn", async () => {
 });
 
 test("later pages follow the new day", async () => {
-  const days: number[] = [];
+  const days: Day[] = [];
   class DayCore extends FakeCore {
     override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
-      days.push(q.day.dayStart);
+      days.push(q.day);
       return super.study(q, after, limit);
     }
   }
-  // A day that is 25 hours long where clocks go back that night.
-  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 10, 1, 12) });
-  let day = today();
-  const session = new Session(new DayCore({ specs: SPECS }), () => dayInfo(new Date(day)));
-  await session.start(query());
-  const next = new Date(day);
-  day = new Date(next.getFullYear(), next.getMonth(), next.getDate() + 1).getTime();
+  // Sydney's clocks go back the night after: a day 25 hours long.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-04-04T12:00:00+11:00") });
+  const first: Day = { zone: "Australia/Sydney", now: Date.now() };
+  let day = first;
+  const session = new Session(new DayCore({ specs: SPECS }), () => day);
+  await session.start({ ...query(), day });
+  day = { zone: "Australia/Sydney", now: Date.parse("2026-04-05T00:30:00+10:00") };
   await answerAll(session, "good", PAGE - AHEAD_AT);
   await vi.waitFor(() => {
     expect(days).toHaveLength(2);
   });
-  expect(days).toEqual([today(), day]);
+  expect(days).toEqual([first, day]);
   expect(session.began).toBeLessThanOrEqual(performance.now());
 });
 
@@ -699,7 +697,7 @@ test("with no daily time there is nothing to say", async () => {
 test("on today's offer every card is asked once, a skipped one included, as later pages leave out what the session holds", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "60");
-  const offered = (await core.today(todayInfo())).offered.map(idOf);
+  const offered = (await core.today(todayHere())).offered.map(idOf);
   expect(offered.length).toBeGreaterThan(PAGE);
   const session = await started(core);
   const skipped = current(session);
@@ -707,7 +705,7 @@ test("on today's offer every card is asked once, a skipped one included, as late
   const shown = await answerAll(session, "good");
   expect([...shown].sort()).toEqual([...offered].sort());
   expect(shown.at(-1)).toBe(skipped);
-  expect((await core.today(todayInfo())).offered).toEqual([]);
+  expect((await core.today(todayHere())).offered).toEqual([]);
 });
 
 test("today's time, checked while answers can't be saved, waits for Try again and is checked once then", async () => {

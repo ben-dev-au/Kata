@@ -91,22 +91,23 @@ export type Grade = "again" | "hard" | "good" | "easy";
 /** Where to study: every deck, or one. */
 export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
 
-/** The user's day, in the device's own time zone. */
-export interface DayInfo {
-  /** When it starts (ms), within 36 hours of now. */
-  dayStart: number;
-  /** When the next day starts (ms): 20 to 28 hours on (a clock change moves it, by two hours in one time zone). */
-  nextDayStart: number;
-  /** Its date, as days since 1970-01-01. */
-  localDay: number;
+/**
+ * The user's day, as the core takes it: the device's time zone, by its IANA
+ * name (such as `Australia/Sydney`), and an instant in the day (ms), now or
+ * when a session began, within 36 hours of now. The core works out the
+ * day's date, its start and its end from the time zone database.
+ */
+export interface Day {
+  zone: string;
+  now: number;
 }
 
 /** What a study session asks. */
 export interface StudyQuery {
   scope: Scope;
   mode: StudyMode;
-  /** The user's day: new cards are counted from its start, and with a daily time Flip asks today's cards. */
-  day: DayInfo;
+  /** The user's day: new cards begun on it take its slots, and with a daily time Flip asks its cards. */
+  day: Day;
   /** The most cards the session asks, or `null` for every one the mode asks. */
   cards: number | null;
   /** What Flip asks; today's offer when left out. */
@@ -406,6 +407,8 @@ export type CoreErrorDetail =
   | { kind: "badId"; id: string }
   | { kind: "badName"; reason: NameProblem }
   | { kind: "badInput"; message: string }
+  /** A time zone name the core's time zone database doesn't hold, as sent. */
+  | { kind: "unknownZone"; zone: string }
   /** The card, review, deck or collection is gone since it was shown (study and naming commands). */
   | { kind: "gone" }
   /** A field past `MAX_FIELD_BYTES`, or an image past `MAX_MEDIA_BYTES`. */
@@ -442,6 +445,11 @@ export function answersWaiting(error: unknown): Waiting | null {
   return error instanceof CoreError && error.detail.kind === "answersWaiting" ? { answers: error.detail.answers, elsewhere: error.detail.elsewhere } : null;
 }
 
+/** The time zone `error` says the core doesn't know, or `null` for any other error. */
+export function unknownZone(error: unknown): string | null {
+  return error instanceof CoreError && error.detail.kind === "unknownZone" ? error.detail.zone : null;
+}
+
 /** Whether `error` says the thing named was deleted, perhaps on another device. */
 export function isGone(error: unknown): boolean {
   return error instanceof CoreError && error.detail.kind === "gone";
@@ -449,8 +457,8 @@ export function isGone(error: unknown): boolean {
 
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
-  /** Every deck with its counts; `dayStart` (ms) is the start of the user's day, within 36 hours of now. */
-  decks(dayStart: number): Promise<DeckSummary[]>;
+  /** Every deck with its counts, today's on the user's `day`. */
+  decks(day: Day): Promise<DeckSummary[]>;
   collections(): Promise<CollectionSummary[]>;
   /** A page of the cards `query` matches, after `after` (a page's `next`), `limit` rows at most (1 to 500). */
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage>;
@@ -474,7 +482,7 @@ export interface CoreApi {
    */
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
   /** What today offers on the user's day, once queued writes have landed. */
-  today(day: DayInfo): Promise<Today>;
+  today(day: Day): Promise<Today>;
   /** The workload settings, once queued writes have landed. */
   workload(): Promise<Workload>;
   /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */

@@ -1,18 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The library as the screens see it: decks and collections from the core,
 // looked up by id, read again after each change and when the day turns.
-import type { CollectionSummary, CoreApi, DeckSummary } from "../core/api";
+import { unknownZone, type CollectionSummary, type CoreApi, type Day, type DeckSummary } from "../core/api";
 import { byId, groupedBy } from "./by-id";
-import { today, untilMidnight } from "./day";
+import { deviceZone } from "../core/zoned";
+import { dateOf, dayNow, untilMidnight, zoneInUse } from "./day";
 
 const MINUTE_MS = 60_000;
+
+/** The decks as read, the day they were read for, and the zone the core refused, if it did. */
+interface DecksRead {
+  decks: readonly DeckSummary[];
+  day: Day;
+  refused: string | null;
+}
 
 export class Library {
   readonly core: CoreApi;
   decks = $state.raw<readonly DeckSummary[]>([]);
   collections = $state.raw<readonly CollectionSummary[]>([]);
-  /** The start of the user's day; today's review counts run from it. */
-  day = $state.raw(today());
+  /** The day the decks were read for: the zone in use and the instant of the read. */
+  day = $state.raw<Day>(dayNow(zoneInUse(null)));
+  /** That day's date, as days since 1970-01-01. */
+  date = $derived(dateOf(this.day));
+  /**
+   * The device's time zone when the core doesn't know it, as the core named
+   * it; days are counted in UTC meanwhile, and a notice says so. `null` when
+   * the core knows the device's zone.
+   */
+  unknownZone = $state<string | null>(null);
   /** Bumped on each reload; lists read it to fetch again. */
   changes = $state(0);
   /** Whether the latest read failed, so what is shown may be out of date. */
@@ -30,6 +46,8 @@ export class Library {
   #reads = 0;
   /** The latest read, which an older one waits for. */
   #latest: Promise<void> = Promise.resolve();
+  /** The device's time zone when the decks were last read: a change (a flight, say) reads again. */
+  #zoneRead = deviceZone();
 
   /**
    * Read the decks and collections for today; throws as the core does.
@@ -41,18 +59,40 @@ export class Library {
    */
   load(): Promise<void> {
     const read = ++this.#reads;
-    // Today as the clock says now: it may have moved since the last read.
-    const day = today();
-    const latest = this.#read(read, day);
+    // Today as the clock says now, in the device's zone as it is now: either
+    // may have moved since the last read.
+    const latest = this.#read(read, dayNow(deviceZone()));
     this.#latest = latest;
     return latest;
   }
 
-  async #read(read: number, day: Date): Promise<void> {
-    let decks: readonly DeckSummary[];
+  /** Today as the clock says now, in the zone days are counted in: what a page asks the core for. */
+  now(): Day {
+    return dayNow(zoneInUse(this.unknownZone));
+  }
+
+  /**
+   * The decks on `day`; when the core doesn't know its zone, on the same
+   * instant's UTC day instead, with the zone it refused.
+   */
+  async #decksOn(day: Day): Promise<DecksRead> {
+    try {
+      return { decks: await this.core.decks(day), day, refused: null };
+    } catch (error) {
+      const refused = unknownZone(error);
+      if (refused === null) {
+        throw error;
+      }
+      const utc = { zone: "UTC", now: day.now };
+      return { decks: await this.core.decks(utc), day: utc, refused };
+    }
+  }
+
+  async #read(read: number, asked: Day): Promise<void> {
+    let found: DecksRead;
     let collections: readonly CollectionSummary[];
     try {
-      [decks, collections] = await Promise.all([this.core.decks(day.getTime()), this.core.collections()]);
+      [found, collections] = await Promise.all([this.#decksOn(asked), this.core.collections()]);
     } catch (error) {
       if (read !== this.#reads) {
         return this.#latest;
@@ -63,8 +103,10 @@ export class Library {
     if (read !== this.#reads) {
       return this.#latest;
     }
-    this.day = day;
-    this.decks = decks;
+    this.day = found.day;
+    this.unknownZone = found.refused;
+    this.#zoneRead = asked.zone;
+    this.decks = found.decks;
     this.collections = collections;
     this.unread = false;
   }
@@ -91,8 +133,9 @@ export class Library {
   }
 
   /**
-   * Keep `day` on today: checked at each local midnight, and each minute,
-   * since the clock or the time zone can change with the app open. Read
+   * Keep `day` on today: checked at each midnight in the zone in use, and
+   * each minute, since the clock or the time zone can change with the app
+   * open (a new zone reads again at once, its day or not). Read
    * the library again whenever the app comes back (window focus, or into
    * view on a phone), as another window may have changed it, or the
    * computer slept through midnight. Returns the function that stops
@@ -104,15 +147,18 @@ export class Library {
       void this.settle();
     };
     const check = () => {
-      if (today().getTime() !== this.day.getTime()) {
+      if (deviceZone() !== this.#zoneRead || dateOf(this.now()) !== this.date) {
         read();
       }
     };
     const arm = () => {
-      timer = setTimeout(() => {
-        check();
-        arm();
-      }, untilMidnight());
+      timer = setTimeout(
+        () => {
+          check();
+          arm();
+        },
+        untilMidnight(zoneInUse(this.unknownZone)),
+      );
     };
     const shown = () => {
       if (document.visibilityState === "visible") {

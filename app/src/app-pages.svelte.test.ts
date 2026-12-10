@@ -3,7 +3,7 @@
 import { flushSync } from "svelte";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { FakeCore } from "./core/fake";
-import { startOfDay, todayInfo } from "./nav/day";
+import { todayHere } from "./nav/day";
 import { mountApp, type Mounted, reduceMotion } from "./test-app";
 import { forgetCourseSaves } from "./pages/DeckSettings.svelte";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -17,7 +17,7 @@ describe("a deck's course choices", () => {
   // the last choice until its own save has landed.
   reduceMotion();
 
-  const today = () => startOfDay(new Date()).getTime();
+  const today = todayHere;
 
   /** A fake whose course saves each wait until `release` lets the next one through. */
   class HeldCore extends FakeCore {
@@ -140,7 +140,7 @@ describe("study settings changed on You", () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 10, due: 0, mastered: 0, reviewedToday: 0 }] });
     await core.setSetting("new_per_day", "5");
     // The day's five new cards are begun: nothing more is ready.
-    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 50);
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 50);
     for (const asked of page.prompts) {
       await core.review(asked.view.prompt, "easy", "flip", 5_000);
     }
@@ -182,7 +182,7 @@ describe("Pages that offer cards while answers can't be saved", () => {
 
   test("says the answers are saved first, and shows the cards once Try again saves them", async () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
-    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 1);
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
     const first = page.prompts[0];
     if (!first) throw new Error("nothing due");
     core.failWrites(true);
@@ -212,7 +212,7 @@ describe("Pages that offer cards while answers can't be saved", () => {
   test("Home's bar says the answers are saved first, not a count, and reads today once Try again saves them", async () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
     await core.setSetting("daily_minutes", "5");
-    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 1);
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
     const first = page.prompts[0];
     if (!first) throw new Error("nothing due");
     core.failWrites(true);
@@ -232,7 +232,7 @@ describe("Pages that offer cards while answers can't be saved", () => {
 
   test("a deck's page says the answers are saved first, not what's due, and reads today once Try again saves them", async () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
-    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 1);
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
     const first = page.prompts[0];
     if (!first) throw new Error("nothing due");
     core.failWrites(true);
@@ -301,7 +301,7 @@ describe("Pages that offer cards while answers can't be saved", () => {
     await vi.waitFor(() => expect(app.top().querySelector("[data-card]")).not.toBeNull());
     app.top().querySelector<HTMLElement>("[data-card]")?.click();
     await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("card"));
-    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 1);
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
     const first = page.prompts[0];
     if (!first) throw new Error("nothing due");
     core.failWrites(true);

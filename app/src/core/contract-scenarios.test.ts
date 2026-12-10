@@ -2,18 +2,21 @@
 // The contract scenarios in `contract/`, told to the made-up library. The
 // core's tests tell the same stories to the Rust core, so the two count alike.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Ask, CardEdit, CardKind, Grade, Scope, StudyMode, StudyQuery } from "./api";
+import type { Ask, CardEdit, CardKind, Day, Grade, Scope, StudyMode, StudyQuery } from "./api";
 import { FakeCore } from "./fake";
 
-/** The time each story starts, as the core's tests start it. */
-const T0 = 1_764_800_000_000;
-const HOUR_MS = 3_600_000;
+/** When a story starts unless it says, as the core's runner starts it: an hour into a UTC day. */
+const START = "2025-12-03T01:00:00Z";
 /** A page holds this many prompts, so every story reads several. */
 const PAGE = 4;
 
 type Step = Record<string, unknown>;
 interface Scenario {
   about: string;
+  /** The time zone the story's days are in; UTC unless given. */
+  zone?: string;
+  /** When the story starts, as an RFC 3339 instant. */
+  start?: string;
   steps: Step[];
 }
 
@@ -24,7 +27,6 @@ const scenarios: [string, Scenario][] = Object.entries(files)
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(T0);
 });
 
 afterEach(() => {
@@ -36,12 +38,13 @@ test("the scenarios are found", () => {
 });
 
 test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
+  vi.setSystemTime(Date.parse(scenario.start ?? START));
   const core = new FakeCore({ specs: [] });
   const decks = new Map<string, string>();
   const cards: string[] = [];
   const answers: string[] = [];
-  const dayStart = () => Date.now() - HOUR_MS;
-  const day = () => ({ dayStart: dayStart(), nextDayStart: dayStart() + 24 * HOUR_MS, localDay: Math.floor(dayStart() / (24 * HOUR_MS)) });
+  let zone = scenario.zone ?? "UTC";
+  const day = (): Day => ({ zone, now: Date.now() });
   const deckId = (deck: unknown) => {
     const found = decks.get(String(deck));
     if (found === undefined) throw new Error(`${name}: no deck ${String(deck)}`);
@@ -145,8 +148,12 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         vi.setSystemTime(Date.now() + Number(arg));
         break;
       }
+      case "zone": {
+        zone = String(arg);
+        break;
+      }
       case "decks": {
-        const rows = await core.decks(dayStart());
+        const rows = await core.decks(day());
         for (const [deck, expected] of Object.entries(arg)) {
           expect(rows.find((r) => r.name === deck), `${at}: ${deck}`).toMatchObject(expected as object);
         }

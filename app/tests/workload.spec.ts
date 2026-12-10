@@ -21,9 +21,9 @@ interface Fake {
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
   workload(): Promise<Workload>;
-  decks(day: number): Promise<{ id: string; assessments: string[]; nice: boolean }[]>;
+  decks(day: { zone: string; now: number }): Promise<{ id: string; assessments: string[]; nice: boolean }[]>;
   cardForEdit(id: string): Promise<{ nice: boolean } | null>;
-  today(day: { dayStart: number; nextDayStart: number; localDay: number }): Promise<{ budgetMs: number | null }>;
+  today(day: { zone: string; now: number }): Promise<{ budgetMs: number | null }>;
 }
 
 function top(page: Page): Locator {
@@ -78,13 +78,7 @@ test("your_time_saves_the_daily_time_easy_days_and_holidays", async ({ page }) =
   await expect(daily.getByRole("button", { name: "15", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect.poll(async () => (await workload(page)).dailyMinutes).toBe(15);
   // Saved to the library, so today's view reads it.
-  const budget = await page.evaluate(() => {
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    const localDay = Math.round(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000);
-    return (window as unknown as { kataFake: Fake }).kataFake.today({ dayStart: start.getTime(), nextDayStart: next.getTime(), localDay });
-  });
+  const budget = await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.today({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() }));
   expect(budget.budgetMs).toBe(15 * 60_000);
 
   const easy = section.getByRole("group", { name: "Easy days" });
@@ -152,7 +146,7 @@ test("a_decks_assessment_dates_and_nice_mark_are_saved", async ({ page }) => {
   await expect(course.locator("[data-assessment]")).toHaveText([/^1 February 2027/, /^1 March 2027/]);
   const saved = () =>
     page.evaluate(async (deck) => {
-      const found = (await (window as unknown as { kataFake: Fake }).kataFake.decks(Date.now())).find((d) => d.id === deck);
+      const found = (await (window as unknown as { kataFake: Fake }).kataFake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).find((d) => d.id === deck);
       return { assessments: found?.assessments, nice: found?.nice };
     }, deck);
   await expect.poll(saved).toEqual({ assessments: ["2027-02-01", "2027-03-01"], nice: false });

@@ -56,10 +56,8 @@ test("the_ready_bar_counts_what_is_due", async ({ page }) => {
     // today (decision 47); the time is for every prompt, as a reversed card
     // is asked both ways.
     const ready = await page.evaluate(async () => {
-      const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ due: number; dueCards: number; startedCards: number; newTaken: number }[]> } }).kataFake;
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
-      const decks = await fake.decks(start.getTime());
+      const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ due: number; dueCards: number; startedCards: number; newTaken: number }[]> } }).kataFake;
+      const decks = await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
       // Each deck's share of the day's new-card slots, oldest cards first.
       const fresh = decks.reduce((sum, d) => sum + d.startedCards + d.newTaken, 0);
       return {
@@ -333,7 +331,7 @@ test("a_new_deck_into_a_collection_deleted_elsewhere_says_so", async ({ page }) 
 interface WorkloadFake {
   setSetting(name: string, value: string): Promise<void>;
   setDeckCourse(deck: string, change: { nice?: boolean }): Promise<void>;
-  decks(day: number): Promise<{ id: string }[]>;
+  decks(day: { zone: string; now: number }): Promise<{ id: string }[]>;
 }
 
 interface Change {
@@ -356,7 +354,7 @@ async function elsewhere(page: Page, change: Change): Promise<void> {
     };
     if (change.dailyMinutes !== undefined) await fake.setSetting("daily_minutes", String(change.dailyMinutes));
     if (change.niceFirst) {
-      const [first] = await fake.decks(Date.now());
+      const [first] = await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
       await fake.setDeckCourse(first?.id ?? "", { nice: true });
     }
     if (change.holiday) {

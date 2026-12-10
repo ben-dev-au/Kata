@@ -9,7 +9,7 @@
   import ReadyBar from "../home/ReadyBar.svelte";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
-  import { dayInfo } from "../nav/day";
+  import { calendarDate } from "../nav/day";
 
   interface Group {
     readonly key: string;
@@ -30,12 +30,11 @@
   /** Answers that can't be saved yet, while today's offer waits for them. */
   let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
-  const day = $derived(dayInfo(library.day));
 
   $effect(() => {
     void library.changes;
     const read = ++todayReads;
-    library.core.today(day).then(
+    library.core.today(library.day).then(
       (found) => {
         if (read === todayReads) {
           today = found;
@@ -105,12 +104,12 @@
 <header class="head">
   <div class="heading">
     <h1 class="title" tabindex="-1">Home</h1>
-    <DateStamp day={library.day} />
+    <DateStamp day={calendarDate(library.date)} />
   </div>
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} localDay={day.localDay}>{@render newMenu()}</ReadyBar>
+<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} localDay={library.date}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} />
 
 <div class="sections">

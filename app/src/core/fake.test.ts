@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The fake's own made-up data behaves as a real library would.
 import { expect, test, vi } from "vitest";
-import { dayInfo, todayInfo } from "../nav/day";
-import type { PromptRef } from "./api";
+import { todayHere } from "../nav/day";
+import { deviceZone } from "./zoned";
+import type { Day, PromptRef } from "./api";
 import { FakeCore, SCREENSHOT } from "./fake";
 
-function today(): number {
-  const day = new Date();
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
+function today(): Day {
+  return todayHere();
 }
 
 test("good on every card asked never loses mastered ones", async () => {
   const core = new FakeCore(SCREENSHOT);
   const [deck] = await core.decks(today());
   if (!deck) throw new Error("no deck");
-  const page = await core.study({ scope: { kind: "deck", deck: deck.id }, mode: "flip", day: todayInfo(), cards: null }, null, 500);
+  const page = await core.study({ scope: { kind: "deck", deck: deck.id }, mode: "flip", day: todayHere(), cards: null }, null, 500);
   expect(page.prompts.length).toBeGreaterThan(0);
   for (const asked of page.prompts) {
     await core.review(asked.view.prompt, "good", "flip", 1_000);
@@ -143,9 +142,9 @@ test("a mastered card given a new cloze is mastered again only once that cloze i
 });
 
 /** A Flip session's second page, of `day`, once `between` has run after its first (5 prompts). */
-async function secondPage(core: FakeCore, day: ReturnType<typeof todayInfo>, between: () => Promise<void>): Promise<string[]> {
+async function secondPage(core: FakeCore, day: Day, between: () => Promise<void>): Promise<string[]> {
   const query = (d: typeof day) => ({ scope: { kind: "all" as const }, mode: "flip" as const, day: d, cards: null, ask: "today" as const });
-  const first = await core.study(query(todayInfo()), null, 5);
+  const first = await core.study(query(todayHere()), null, 5);
   if (first.next === null) throw new Error("more to ask");
   await between();
   const asked = new Set(first.prompts.map((p) => p.view.prompt.card));
@@ -174,16 +173,16 @@ test("a session keeps its own kind of page when the settings change under it, as
 
 async function keepsItsKindOfPage(): Promise<void> {
   let core = await newLibrary();
-  expect(await secondPage(core, todayInfo(), () => core.setSetting("daily_minutes", "60"))).toHaveLength(5);
+  expect(await secondPage(core, todayHere(), () => core.setSetting("daily_minutes", "60"))).toHaveLength(5);
   core = await newLibrary();
   await core.setSetting("daily_minutes", "60");
-  await secondPage(core, todayInfo(), () => core.setSetting("daily_minutes", "null"));
+  await secondPage(core, todayHere(), () => core.setSetting("daily_minutes", "null"));
   core = await newLibrary();
   const now = new Date();
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const date = `${String(tomorrow.getFullYear())}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
   await core.setSetting("holidays", JSON.stringify([{ from: date, to: date }]));
-  expect(await secondPage(core, dayInfo(tomorrow), () => Promise.resolve())).toHaveLength(5);
+  expect(await secondPage(core, { zone: deviceZone(), now: tomorrow.getTime() }, () => Promise.resolve())).toHaveLength(5);
 }
 
 /** The local date `days` from today, as YYYY-MM-DD. */
@@ -200,7 +199,7 @@ function dateIn(days: number): string {
  * and how many of today's offer were left unasked.
  */
 async function runSession(core: FakeCore, between: () => Promise<void> = () => Promise.resolve()): Promise<[number, number]> {
-  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "today" as const };
+  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayHere(), cards: null, ask: "today" as const };
   const held: PromptRef[] = [];
   // The session holds every prompt it was given, answered or not.
   const given: PromptRef[] = [];
@@ -224,7 +223,7 @@ async function runSession(core: FakeCore, between: () => Promise<void> = () => P
         await between();
       }
     }
-    if (next === null) return [twice, (await core.today(todayInfo())).offered.length];
+    if (next === null) return [twice, (await core.today(todayHere())).offered.length];
   }
 }
 
@@ -303,7 +302,7 @@ test("a session holds still when near decks change, as in the core", async () =>
 
 test("a later page without what the session was given is refused, as in the core", async () => {
   const { core } = await twoNearDecks(3, 30);
-  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "today" as const };
+  const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayHere(), cards: null, ask: "today" as const };
   const first = await core.study(query, null, 20);
   if (first.next === null) throw new Error("more to ask");
   const given = first.prompts.map((p) => p.view.prompt);
@@ -314,22 +313,24 @@ test("a later page without what the session was given is refused, as in the core
   expect(page.prompts.filter((p) => ids.has(`${p.view.prompt.card}/${p.view.prompt.key}`))).toEqual([]);
 });
 
-test("a day can be 20 to 28 hours long, as in the core", async () => {
+test("a day is asked for by a time zone the database holds, near now, as in the core", async () => {
   const core = await newLibrary();
-  const day = todayInfo();
-  const lasting = (hours: number) => ({ ...day, nextDayStart: day.dayStart + hours * 3_600_000 });
-  const query = (hours: number) => ({ scope: { kind: "all" as const }, mode: "flip" as const, day: lasting(hours), cards: null, ask: "today" as const });
-  for (const hours of [20, 22, 26, 28]) {
-    expect((await core.today(lasting(hours))).offered, `${String(hours)} hours`).toHaveLength(15);
-    expect((await core.study(query(hours), null, 20)).prompts, `${String(hours)} hours`).toHaveLength(15);
+  const query = (day: Day) => ({ scope: { kind: "all" as const }, mode: "flip" as const, day, cards: null, ask: "today" as const });
+  for (const zone of ["Etc/Unknown", "+10:00", "", "Australia/Sydney ", "Mars/Olympus_Mons"]) {
+    const day = { zone, now: Date.now() };
+    const refused = { detail: { kind: "unknownZone", zone } };
+    await expect(core.decks(day), JSON.stringify(zone)).rejects.toMatchObject(refused);
+    await expect(core.today(day), JSON.stringify(zone)).rejects.toMatchObject(refused);
+    await expect(core.study(query(day), null, 20), JSON.stringify(zone)).rejects.toMatchObject(refused);
   }
-  await core.setSetting("daily_minutes", "60");
-  for (const hours of [22, 26]) {
-    expect((await core.study(query(hours), null, 20)).prompts, `${String(hours)} hours, with a daily time`).toHaveLength(15);
+  // Linked names are the zones they link to, in any case.
+  for (const zone of ["Asia/Calcutta", "australia/sydney", "UTC"]) {
+    expect(await core.decks({ zone, now: Date.now() }), zone).toHaveLength(1);
   }
-  for (const hours of [-24, 0, 12, 19, 29, 48]) {
-    await expect(core.today(lasting(hours)), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
-    await expect(core.study(query(hours), null, 20), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
+  for (const hours of [-37, 37]) {
+    const day = { zone: "UTC", now: Date.now() + hours * 3_600_000 };
+    await expect(core.today(day), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
+    await expect(core.study(query(day), null, 20), `${String(hours)} hours`).rejects.toMatchObject({ detail: { kind: "badInput" } });
   }
 });
 
@@ -346,13 +347,13 @@ test("studying early leaves out what was answered since the session began, as in
     }
     await core.setSetting("daily_minutes", "20");
     await core.setSetting("holidays", JSON.stringify([{ from: dateIn(1), to: dateIn(14) }]));
-    const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayInfo(), cards: null, ask: "early" as const };
+    const query = { scope: { kind: "all" as const }, mode: "flip" as const, day: todayHere(), cards: null, ask: "early" as const };
     const first = await core.study(query, null, 4);
     const asked = first.prompts.map((p) => p.view.prompt.card);
     expect(asked).toEqual(cards.slice(0, 4));
     vi.setSystemTime(Date.now() + 1_000);
     core.answerElsewhere({ card: cards[6] ?? "", key: "front" }, "hard", 10_000, Date.now());
-    expect((await core.today(todayInfo())).early.map((p) => p.card), "still due while away").toContain(cards[6]);
+    expect((await core.today(todayHere())).early.map((p) => p.card), "still due while away").toContain(cards[6]);
     let next = first.next;
     while (next !== null) {
       const page = await core.study({ ...query, holding: asked.map((card) => ({ card, key: "front" })) }, next, 4);
