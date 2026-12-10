@@ -1120,7 +1120,7 @@ fn held_without_locks(dir: &Path) -> Result<DataFolder, kata_app::data_folder::N
 /// takes none, and the folder for this machine's locks can't be made.
 fn unguarded(dir: &Path) -> DataFolder {
     let nowhere = dir.join("library.kata").join("locks");
-    let folder = DataFolder::hold_with(dir, &nowhere, no_locks).unwrap();
+    let folder = DataFolder::hold_in(dir, &[&nowhere], no_locks).unwrap();
     assert!(!folder.is_held(), "unguarded, the library still opens");
     folder
 }
@@ -1534,10 +1534,10 @@ fn emptied(locks: &Path) {
 fn a_lock_on_this_machine_deleted_under_kata_is_taken_again() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
-    let first = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
     emptied(locks.path());
     assert!(first.is_held(), "taken again");
-    let second = DataFolder::hold_with(dir.path(), locks.path(), no_locks);
+    let second = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks);
     assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
 }
 
@@ -1545,9 +1545,9 @@ fn a_lock_on_this_machine_deleted_under_kata_is_taken_again() {
 fn a_lock_on_this_machine_deleted_and_taken_by_another_kata_leaves_this_one_unguarded() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
-    let first = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
     emptied(locks.path());
-    let second = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    let second = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
     assert!(second.is_held());
     assert!(!first.is_held(), "another Kata holds it now");
     let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
@@ -1668,4 +1668,28 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     expected.push("Hard");
     assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), expected);
     assert!(!file(dir.path()).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_folder_that_takes_no_lock_falls_back_to_the_temporary_folder() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    // The cache folder can't hold a lock (here, it can't be made at all),
+    // and the data folder's disk takes none.
+    let blocked = dir.path().join("not-a-folder");
+    fs::write(&blocked, b"").unwrap();
+    let cache = blocked.join("cache");
+    let first = DataFolder::hold_with(dir.path(), &cache, no_locks).unwrap();
+    assert!(first.is_held(), "held by a lock in the temporary folder");
+    let second = DataFolder::hold_with(dir.path(), &cache, no_locks);
+    assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
+    // Deleted there, as the system's cleaner may, it is taken again.
+    let folder = fs::metadata(dir.path()).unwrap();
+    let lock = std::env::temp_dir().join(format!("kata-{:x}-{:x}.lock", folder.dev(), folder.ino()));
+    fs::remove_file(&lock).unwrap();
+    assert!(first.is_held(), "taken again");
+    assert!(lock.exists());
+    let third = DataFolder::hold_with(dir.path(), &cache, no_locks);
+    assert!(matches!(third, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{third:?}");
 }

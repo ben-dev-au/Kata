@@ -7,14 +7,19 @@
 //! Held by two exclusive locks, each released by the system when the Kata
 //! holding it ends, however it ends (a crash, or the app's own exit, which
 //! drops nothing): one on a small file in the folder, and one on a file in
-//! a folder on this machine's own disk (the app's cache), named by which
-//! folder the data folder is on its disk (device and inode), so every
-//! spelling of its path names one lock. A lock that fails in passing (no
-//! locks free just now) is tried again. Kata never removes a lock file:
-//! removing one lets two holders in. A cleaner emptying the cache can, so
-//! before each keep or replay the local lock file is checked to be still
-//! the one held. One gone is taken again; if another Kata took it first,
-//! this one stands down, as if unguarded.
+//! a folder on this machine's own disk, named by which folder the data
+//! folder is on its disk (device and inode), so every spelling of its path
+//! names one lock. That lock is taken in the app's cache folder and in the
+//! system's temporary folder (`$TMPDIR`) too, which is always on this
+//! machine: in a network home the cache folder may be on a disk that
+//! takes no locks. Taking both, not the second only when the first fails,
+//! means a lock failing for one Kata alone never lets two in. A lock that
+//! fails in passing (no locks free just now) is tried again. Kata never
+//! removes a lock file: removing one lets two holders in. A cleaner
+//! emptying either folder can, so before each keep or replay each local
+//! lock file is checked to be still the one held. One gone is taken
+//! again; if another Kata took it first, this one stands down, as if
+//! unguarded.
 //!
 //! The local lock keeps a second Kata on this machine out even where the
 //! data folder's disk takes no locks (some network homes), and whichever
@@ -49,8 +54,9 @@ const LOCK_PAUSE: Duration = Duration::from_millis(50);
 struct Guard {
     #[allow(dead_code, reason = "held for its lock, never read")]
     folder: Option<File>,
-    /// Taken again if its file is deleted, or let go to another Kata.
-    local: Mutex<Option<LocalLock>>,
+    /// One in each local folder that takes a lock: taken again if its file
+    /// is deleted, or all let go to another Kata.
+    local: Mutex<Vec<LocalLock>>,
 }
 
 /// The lock on this machine's own disk, and where its file is.
@@ -110,7 +116,8 @@ pub enum NotHeld {
 
 impl DataFolder {
     /// Hold `path`, making it if need be, locking it here as well in
-    /// `local`, a folder on this machine's own disk.
+    /// `local`, a folder on this machine's own disk, and in the system's
+    /// temporary folder.
     ///
     /// # Errors
     /// `Elsewhere` while another Kata holds it; `Disk` when the folder or
@@ -129,6 +136,19 @@ impl DataFolder {
         local: &Path,
         lock: impl FnMut(&File) -> Result<(), TryLockError>,
     ) -> Result<Self, NotHeld> {
+        Self::hold_in(path, &[local, &std::env::temp_dir()], lock)
+    }
+
+    /// As [`DataFolder::hold_with`], locking it here in each of `locals`
+    /// only: for tests, a machine with no folder that takes a lock.
+    ///
+    /// # Errors
+    /// As [`DataFolder::hold`].
+    pub fn hold_in(
+        path: &Path,
+        locals: &[&Path],
+        lock: impl FnMut(&File) -> Result<(), TryLockError>,
+    ) -> Result<Self, NotHeld> {
         fs::create_dir_all(path).map_err(NotHeld::Disk)?;
         let file = File::options()
             .create(true)
@@ -138,9 +158,10 @@ impl DataFolder {
             .map_err(NotHeld::Disk)?;
         let mut guard = Guard {
             folder: locked(file, lock).map_err(|()| NotHeld::Elsewhere)?,
-            local: Mutex::new(local_lock(path, local).map_err(|()| NotHeld::Elsewhere)?),
+            local: Mutex::new(local_locks(path, locals).map_err(|()| NotHeld::Elsewhere)?),
         };
-        if guard.folder.is_none() && guard.local.get_mut().unwrap_or_else(PoisonError::into_inner).is_none() {
+        if guard.folder.is_none() && guard.local.get_mut().unwrap_or_else(PoisonError::into_inner).is_empty()
+        {
             eprintln!("kata: the data folder can't be locked here; it opens unguarded");
         }
         Ok(Self {
@@ -159,21 +180,29 @@ impl DataFolder {
         self.guard.folder.is_some() || self.local_held()
     }
 
-    /// Whether this machine's lock is held, its file still the one locked.
-    /// One deleted (a cleaner emptying the cache) is taken again, unless
-    /// another Kata took it first: then this one lets it go for good.
+    /// Whether a lock on this machine is held, its file still the one
+    /// locked. One deleted (a cleaner emptying its folder) is taken again,
+    /// unless another Kata took it first: then this one lets them all go
+    /// for good.
     fn local_held(&self) -> bool {
         let mut local = self.guard.local.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(held) = local.as_ref() else { return false };
-        if held.still_there() {
-            return true;
+        let mut kept = Vec::with_capacity(local.len());
+        for held in local.drain(..) {
+            if held.still_there() {
+                kept.push(held);
+                continue;
+            }
+            eprintln!("kata: the data folder's lock on this machine was deleted; taking it again");
+            let Ok(again) = take_local(&held.path) else {
+                eprintln!(
+                    "kata: another Kata took the data folder's lock on this machine; this one stands down"
+                );
+                return false;
+            };
+            kept.extend(again);
         }
-        eprintln!("kata: the data folder's lock on this machine was deleted; taking it again");
-        *local = take_local(&held.path).ok().flatten();
-        if local.is_none() {
-            eprintln!("kata: the data folder's lock on this machine is lost; this Kata stands down");
-        }
-        local.is_some()
+        *local = kept;
+        !local.is_empty()
     }
 
     /// As held, syncing its list of names with `sync` in place of the
@@ -259,16 +288,29 @@ fn locked(file: File, mut lock: impl FnMut(&File) -> Result<(), TryLockError>) -
     }
 }
 
-/// The lock for the data folder at `path` in `local`, on this machine's
-/// own disk: `None` if none can be made or taken there.
-fn local_lock(path: &Path, local: &Path) -> Result<Option<LocalLock>, ()> {
-    match lock_name(path) {
-        Ok(name) => take_local(&local.join(name)),
+/// The locks for the data folder at `path` in each of `locals`, on this
+/// machine's own disk: none where none can be made or taken. A folder
+/// named twice (the temporary folder standing in for the cache) is
+/// locked once: a second lock on one file would find it taken.
+fn local_locks(path: &Path, locals: &[&Path]) -> Result<Vec<LocalLock>, ()> {
+    let name = match lock_name(path) {
+        Ok(name) => name,
         Err(e) => {
             eprintln!("kata: the data folder's lock on this machine couldn't be named: {e}");
-            Ok(None)
+            return Ok(Vec::new());
         }
+    };
+    let mut taken: Vec<LocalLock> = Vec::new();
+    let mut seen = Vec::new();
+    for local in locals {
+        let folder = fs::canonicalize(local).unwrap_or_else(|_| local.to_path_buf());
+        if seen.contains(&folder) {
+            continue;
+        }
+        taken.extend(take_local(&folder.join(&name))?);
+        seen.push(folder);
     }
+    Ok(taken)
 }
 
 /// Lock the file at `path`, making it and its folder if need be: `None`
