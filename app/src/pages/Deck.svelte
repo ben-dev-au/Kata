@@ -77,6 +77,23 @@
 
   /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
   const plan = $derived(today?.plans.find((p) => p.deck === id) ?? null);
+
+  // Review due is drawn afresh as its state changes (the saving note, the
+  // share due): one that had focus gives it to the one drawn in its place,
+  // so focus never drops to the page.
+  let modes: HTMLElement | undefined = $state();
+  let reviewFocused = false;
+  $effect.pre(() => {
+    void [waiting, share];
+    reviewFocused = modes?.querySelector("[data-mode=review]") === document.activeElement;
+  });
+  $effect(() => {
+    void [waiting, share];
+    if (reviewFocused && document.activeElement === document.body) {
+      modes?.querySelector<HTMLElement>("[data-mode=review]")?.focus();
+    }
+  });
+
   /** The plan takes more than today's time. */
   const over = $derived(plan !== null && today !== null && today.budgetMs !== null && plan.minutesADay * 60_000 > today.budgetMs);
 
@@ -218,7 +235,7 @@
           About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}
         </p>
       {/if}
-      <div class="modes">
+      <div class="modes" bind:this={modes}>
         {#if waiting !== null}
           <!-- Today's offer waits for them: what's due, read now, would count them again. -->
           <button class="mode" data-mode="review" data-answers-waiting onclick={() => void saveThenRead()}>

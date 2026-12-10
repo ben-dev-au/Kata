@@ -1282,8 +1282,10 @@ test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async (
   await page.keyboard.press("Escape");
   await layer(page).locator("[data-unsaved]").getByRole("button", { name: "Close anyway" }).click();
   await expect(layer(page)).toHaveCount(0);
-  // The deck's Review due says so too; Typed opens and says it in Review.
+  // The deck's Review due says so too, and keeps focus drawn as the note.
   await expect(top(page).locator("[data-mode=review]")).toContainText("Saving your last answers first.");
+  await expect(top(page).locator("[data-mode=review]")).toBeFocused();
+  // Typed opens and says it in Review.
   await top(page).locator("[data-mode=typed]").click();
   const note = layer(page).locator("[data-answers-waiting]");
   await expect(note).toContainText("Saving your last answers first.");

@@ -251,6 +251,47 @@ describe("Pages that offer cards while answers can't be saved", () => {
     expect(core.answersWritten).toHaveLength(1);
   });
 
+  test("closing Review on an answer left unsaved gives focus to the deck's saving note", async () => {
+    // jsdom draws nothing, so nothing is moving when Review closes.
+    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+    onTestFinished(() => void Reflect.deleteProperty(Element.prototype, "getAnimations"));
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+    const opener = await vi.waitFor(() => {
+      const found = app.top().querySelector<HTMLElement>("[data-mode=review]");
+      if (!found?.textContent.includes("Review due")) throw new Error("not read yet");
+      return found;
+    });
+    opener.focus();
+    opener.click();
+    const layer = await vi.waitFor(() => {
+      const found = app.target.querySelector<HTMLElement>("[data-review]");
+      if (!found?.querySelector("[data-show]")) throw new Error("not open yet");
+      return found;
+    });
+    core.failWrites(true);
+    layer.querySelector<HTMLElement>("[data-show]")?.click();
+    await vi.waitFor(() => expect(layer.querySelector("[data-grade=good]")).not.toBeNull());
+    layer.querySelector<HTMLElement>("[data-grade=good]")?.click();
+    await vi.waitFor(() => expect(layer.querySelector("[data-saving-failed]")).not.toBeNull());
+    layer.querySelector<HTMLElement>("[data-review-close]")?.click();
+    const ask = await vi.waitFor(() => {
+      const found = layer.querySelector<HTMLElement>("[data-unsaved]");
+      if (!found) throw new Error("not asked yet");
+      return found;
+    });
+    app.button(ask, "Close anyway").click();
+    await vi.waitFor(() => expect(app.target.querySelector("[data-review]")).toBeNull());
+    await vi.waitFor(() => {
+      const note = app.top().querySelector("[data-mode=review][data-answers-waiting]");
+      expect(note).not.toBeNull();
+      expect(document.activeElement).toBe(note);
+    });
+  });
+
   test("the editor says the answers are saved first, and opens the card once Try again saves them", async () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
     const app = await mountApp(core);
