@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Catching up: the days until the due work today leaves is done, each
+//! Catching up: the days until the due work waiting today is done, each
 //! later day shared as the offer shares one. Each prompt answered on the way
 //! comes back as the scheduler would bring it back, counted by its chance
 //! of being recalled (decision 102): with that chance it is remembered and
@@ -75,11 +75,22 @@ struct At {
     elapsed: f32,
     back: Option<Vec<Back>>,
     forgotten: f64,
+    /// For prompts like a sample: each memory with its days since its last
+    /// answer on day `from`. Answered later, they have waited longer, so
+    /// what their answers lead to is worked out for each day they wait.
+    like: Option<Like>,
+}
+
+struct Like {
+    sample: Vec<(Memory, f32)>,
+    from: u32,
+    /// What answers lead to and the share forgotten, by days waited.
+    by_wait: HashMap<u32, (Vec<Back>, f64)>,
 }
 
 impl At {
     const fn new(memory: Option<Memory>, elapsed: f32) -> Self {
-        Self { memory, elapsed, back: None, forgotten: 0.0 }
+        Self { memory, elapsed, back: None, forgotten: 0.0, like: None }
     }
 }
 
@@ -115,30 +126,39 @@ pub(super) struct Returns<'a> {
     steps_left: u32,
 }
 
-/// A memory rounded: its stability to the nearest half power of two, and
-/// its difficulty to easy, middling or hard, with the days since its last
-/// answer to the nearest half power of two for a prompt waiting now. Few enough
-/// that a long estimate follows each day quickly; the first memory of each
-/// stands for it.
+/// A memory rounded: its stability to the nearest half power of two, its
+/// fast stability to the nearest power of two, and its difficulty to easy, middling or hard,
+/// with the days since its last answer to the nearest half power of two for
+/// a prompt waiting now. Few enough that a long estimate follows each day
+/// quickly; the first memory of each stands for it. The fast stability
+/// sets a relearned prompt's next days: memories alike in stability alone
+/// come back days apart, so one standing for the other runs the estimate
+/// long.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Key(Option<(i32, u8)>, Option<i32>);
+struct Key(Option<(i32, i32, u8)>, Option<i32>);
 
 /// Bands to each power of two. One band leaves memories too far apart to
 /// stand for each other: the estimate then runs long for libraries near
 /// their daily time.
 const BANDS: f32 = 2.0;
-/// A number's half power of two, rounded.
+/// A number's band: its power of two in `bands` steps, rounded.
 #[allow(clippy::cast_possible_truncation, reason = "logarithms of days are small")]
-fn band(x: f32) -> i32 {
-    (x.max(1e-3).log2() * BANDS).round() as i32
+fn band(x: f32, bands: f32) -> i32 {
+    (x.max(1e-3).log2() * bands).round() as i32
 }
 
 impl Key {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "difficulties run 1 to 10")]
     fn of(memory: Option<Memory>, waited: Option<f32>) -> Self {
         Self(
-            memory.map(|m| (band(m.stability), (m.difficulty.clamp(1.0, 10.0) / 3.5) as u8)),
-            waited.map(band),
+            memory.map(|m| {
+                (
+                    band(m.stability, BANDS),
+                    band(m.stability_fast, 1.0),
+                    (m.difficulty.clamp(1.0, 10.0) / 3.5) as u8,
+                )
+            }),
+            waited.map(|w| band(w, BANDS)),
         )
     }
 }
@@ -185,23 +205,34 @@ impl<'a> Returns<'a> {
     }
 
     /// Prompts like `sample`, each a memory and the days since its last
-    /// answer, in equal parts. Each counts with its own chance of recall;
-    /// where they lead is worked out once for each rounded memory.
-    ///
-    /// # Errors
-    /// `Scheduler` if FSRS rejects a step.
-    pub(super) fn like(&mut self, sample: &[(Memory, f32)]) -> Result<Node> {
+    /// answer on day `from`, in equal parts. Each counts with its own chance
+    /// of recall on the day it is answered; where they lead is worked out
+    /// once for each rounded memory and wait.
+    pub(super) fn like(&mut self, sample: &[(Memory, f32)], from: u32) -> Node {
         if sample.is_empty() {
-            return Ok(self.gone());
+            return self.gone();
         }
         // Made before what its answers lead to, so it sorts before them and
         // its prompts, waiting longest, are taken first.
-        let node = self.push(At::new(None, 0.0));
+        let like = Like { sample: sample.to_vec(), from, by_wait: HashMap::new() };
+        self.push(At { like: Some(like), ..At::new(None, 0.0) })
+    }
+
+    /// What answering prompts like `node`'s sample `wait` days after its
+    /// day leads to, and the share forgotten.
+    ///
+    /// # Errors
+    /// `Scheduler` if FSRS rejects a step.
+    fn like_after(&mut self, node: Node, wait: u32) -> Result<(Vec<Back>, f64)> {
+        let Some(like) = &self.nodes[node.0 as usize].like else { return Ok((Vec::new(), 0.0)) };
+        let sample = like.sample.clone();
         #[allow(clippy::cast_precision_loss, reason = "a sample of a few prompts")]
         let each = 1.0 / sample.len() as f64;
         let mut back = Vec::new();
         let mut forgotten = 0.0;
-        for &(memory, elapsed) in sample {
+        for (memory, elapsed) in sample {
+            #[allow(clippy::cast_precision_loss, reason = "days within the estimate")]
+            let elapsed = elapsed + wait as f32;
             let key = Key::of(Some(memory), Some(elapsed));
             let next = if let Some(&next) = self.asked.get(&key) {
                 Some(next)
@@ -218,9 +249,7 @@ impl<'a> Returns<'a> {
                 back.extend(next.back(recall, each));
             }
         }
-        let at = &mut self.nodes[node.0 as usize];
-        (at.back, at.forgotten) = (Some(back), forgotten);
-        Ok(node)
+        Ok((back, forgotten))
     }
 
     fn push(&mut self, at: At) -> Node {
@@ -258,9 +287,25 @@ impl<'a> Returns<'a> {
         Ok(Some(Next { recall: f64::from(next.recall.clamp(0.0, 1.0)), good, again }))
     }
 
-    /// What an answer to `node`'s prompts leads to, worked out if not yet.
-    fn back(&mut self, node: Node) -> Result<&[Back]> {
+    /// What an answer to `node`'s prompts on day `day` leads to, worked out
+    /// if not yet.
+    fn back(&mut self, node: Node, day: u32) -> Result<&[Back]> {
         let at = &self.nodes[node.0 as usize];
+        if let Some(like) = &at.like {
+            let wait = day.saturating_sub(like.from);
+            if !like.by_wait.contains_key(&wait) {
+                let found = self.like_after(node, wait)?;
+                if let Some(like) = &mut self.nodes[node.0 as usize].like {
+                    like.by_wait.insert(wait, found);
+                }
+            }
+            let at = &self.nodes[node.0 as usize];
+            return Ok(at
+                .like
+                .as_ref()
+                .and_then(|l| l.by_wait.get(&wait))
+                .map_or(&[], |(back, _)| back.as_slice()));
+        }
         if at.back.is_none() {
             let (back, forgotten) = match self.work_out(at.memory, at.elapsed)? {
                 Some(next) => (next.back(next.recall, 1.0).collect(), 1.0 - next.recall),
@@ -272,32 +317,81 @@ impl<'a> Returns<'a> {
         Ok(self.nodes[node.0 as usize].back.as_deref().unwrap_or_default())
     }
 
-    /// The share of answers to `node`'s prompts expected forgotten.
-    fn forgotten(&mut self, node: Node) -> Result<f64> {
-        self.back(node)?;
-        Ok(self.nodes[node.0 as usize].forgotten)
+    /// The share of answers to `node`'s prompts on day `day` expected
+    /// forgotten.
+    fn forgotten(&mut self, node: Node, day: u32) -> Result<f64> {
+        self.back(node, day)?;
+        let at = &self.nodes[node.0 as usize];
+        Ok(match &at.like {
+            Some(like) => like.by_wait.get(&day.saturating_sub(like.from)).map_or(0.0, |&(_, f)| f),
+            None => at.forgotten,
+        })
     }
 }
 
-/// What waits of one group and kind: how many (in part prompts), by what
-/// an answer to them leads to. Nodes are made in turn, today's due
-/// prompts' first, so taking the lowest first takes the longest waiting.
-/// Kept by node, as there are few.
+/// A count of prompts (in part prompts), and the part of it that is the
+/// due work waiting today: due today, or come back from an answer to it.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(super) struct Count {
+    all: f64,
+    waited: f64,
+}
+
+impl Count {
+    /// `n` prompts of the work waiting today.
+    pub(super) const fn waited(n: f64) -> Self {
+        Self { all: n, waited: n }
+    }
+
+    /// `n` prompts of other work: new, or falling due later.
+    pub(super) const fn other(n: f64) -> Self {
+        Self { all: n, waited: 0.0 }
+    }
+
+    /// `k` of these, what waited today in its share.
+    fn part(self, k: f64) -> Self {
+        let share = if self.all > NONE { (k / self.all).min(1.0) } else { 0.0 };
+        Self { all: k, waited: self.waited * share }
+    }
+
+    fn times(self, share: f64) -> Self {
+        Self { all: self.all * share, waited: self.waited * share }
+    }
+}
+
+impl std::ops::AddAssign for Count {
+    fn add_assign(&mut self, other: Self) {
+        self.all += other.all;
+        self.waited += other.waited;
+    }
+}
+
+impl std::ops::SubAssign for Count {
+    fn sub_assign(&mut self, other: Self) {
+        self.all -= other.all;
+        self.waited -= other.waited;
+    }
+}
+
+/// What waits of one group and kind: how many, by what an answer to them
+/// leads to. Nodes are made in turn, today's due prompts' first, so taking
+/// the lowest first takes the longest waiting. Kept by node, as there are
+/// few.
 #[derive(Default)]
 pub(super) struct Pool {
-    by: Vec<f64>,
+    by: Vec<Count>,
     /// The first node with any waiting.
     first: usize,
-    total: f64,
+    total: Count,
 }
 
 impl Pool {
     /// Adds `n` of `node`.
-    fn add(&mut self, node: Node, n: f64) {
-        if n > NONE {
+    fn add(&mut self, node: Node, n: Count) {
+        if n.all > NONE {
             let i = node.0 as usize;
             if self.by.len() <= i {
-                self.by.resize(i + 1, 0.0);
+                self.by.resize(i + 1, Count::default());
             }
             self.by[i] += n;
             self.first = self.first.min(i);
@@ -309,20 +403,20 @@ impl Pool {
     fn take(&mut self, group: Group, mut n: f64, answered: &mut Answered) {
         while n > NONE && self.first < self.by.len() {
             let k = &mut self.by[self.first];
-            let t = k.min(n);
-            if t > 0.0 {
+            let t = k.part(k.all.min(n));
+            if t.all > 0.0 {
                 answered.push((group, Node(u32::try_from(self.first).unwrap_or(u32::MAX)), t));
             }
             *k -= t;
-            n -= t;
+            n -= t.all;
             self.total -= t;
-            if *k <= NONE {
-                *k = 0.0;
+            if k.all <= NONE {
+                *k = Count::default();
                 self.first += 1;
             }
         }
         if self.first >= self.by.len() {
-            self.total = 0.0;
+            self.total = Count::default();
         }
     }
 
@@ -340,36 +434,41 @@ impl Pool {
         let mut used = 0.0;
         while self.first < self.by.len() {
             let n = self.by[self.first];
-            if n > NONE {
+            if n.all > NONE {
                 let node = Node(u32::try_from(self.first).unwrap_or(u32::MAX));
                 let each = price(node)?.max(1.0);
-                let k = n.min(((room - used) / each).floor().max(0.0));
-                if k > 0.0 {
+                let k = n.part(n.all.min(((room - used) / each).floor().max(0.0)));
+                if k.all > 0.0 {
                     answered.push((group, node, k));
                 }
                 self.by[self.first] -= k;
                 self.total -= k;
-                used += k * each;
-                if n - k > NONE {
+                used += k.all * each;
+                if n.all - k.all > NONE {
                     return Ok((used, false));
                 }
             }
-            self.by[self.first] = 0.0;
+            self.by[self.first] = Count::default();
             self.first += 1;
         }
-        self.total = 0.0;
+        self.total = Count::default();
         Ok((used, true))
     }
 
     /// Each node's count, lowest node first.
-    fn each(&self) -> impl Iterator<Item = (Node, f64)> + '_ {
+    fn each(&self) -> impl Iterator<Item = (Node, Count)> + '_ {
         let node = |i: usize| Node(u32::try_from(i).unwrap_or(u32::MAX));
         self.by
             .iter()
             .enumerate()
             .skip(self.first)
-            .filter(|&(_, &n)| n > NONE)
+            .filter(|&(_, n)| n.all > NONE)
             .map(move |(i, &n)| (node(i), n))
+    }
+
+    /// How many wait, in part prompts.
+    fn waiting(&self) -> f64 {
+        self.total.all
     }
 }
 
@@ -377,21 +476,27 @@ impl Pool {
 pub(super) type Pools = BTreeMap<(Group, bool), Pool>;
 
 /// Answers given on one day: their group, what they lead to, and how many.
-type Answered = Vec<(Group, Node, f64)>;
+type Answered = Vec<(Group, Node, Count)>;
 
 /// What comes back, by the day it comes back on (today 0), to the last
 /// day counted.
 type Coming = Vec<Answered>;
 
-/// Schedules what `answered` on day `day` leads to.
+/// Schedules what `answered` over the `step` days from `day` leads to:
+/// what comes back within them comes back on the day after them.
 ///
 /// # Errors
 /// `Scheduler` if FSRS rejects a step.
-fn answer(returns: &mut Returns, coming: &mut Coming, day: u32, answered: &Answered) -> Result<()> {
+fn answer(
+    returns: &mut Returns,
+    coming: &mut Coming,
+    (day, step): (u32, u32),
+    answered: &Answered,
+) -> Result<()> {
     for &(group, node, n) in answered {
-        for b in returns.back(node)? {
-            if let Some(on) = coming.get_mut(day.saturating_add(b.after) as usize) {
-                on.push((group, b.node, n * b.share));
+        for b in returns.back(node, day)? {
+            if let Some(on) = coming.get_mut(day.saturating_add(b.after.max(step)) as usize) {
+                on.push((group, b.node, n.times(b.share)));
             }
         }
     }
@@ -407,7 +512,7 @@ fn answer(returns: &mut Returns, coming: &mut Coming, day: u32, answered: &Answe
 /// `Scheduler` if FSRS rejects a step.
 fn take_in_order(
     left: &mut Pools,
-    returns: &mut Returns,
+    (returns, day): (&mut Returns, u32),
     older: bool,
     room: f64,
     costs: Costs,
@@ -415,10 +520,10 @@ fn take_in_order(
 ) -> Result<f64> {
     let mut used = 0.0;
     for (&(group, new), pool) in left.iter_mut().filter(|((group, _), _)| (group & OLDER != 0) == older) {
-        if pool.total <= NONE {
+        if pool.waiting() <= NONE {
             continue;
         }
-        let price = |node| Ok(if new { costs.new } else { costs.due(returns.forgotten(node)?) });
+        let price = |node| Ok(if new { costs.new } else { costs.due(returns.forgotten(node, day)?) });
         let (taken, all) = pool.take_within(group, room - used, price, answered)?;
         used += taken;
         if !all {
@@ -439,7 +544,7 @@ fn end_learned_near(left: &mut Pools) {
         .copied()
         .filter(|&(group, _)| {
             let rank = group & !NICE;
-            rank < NOT_NEAR && left.get(&(rank, true)).is_none_or(|p| p.total <= NONE)
+            rank < NOT_NEAR && left.get(&(rank, true)).is_none_or(|p| p.waiting() <= NONE)
         })
         .collect();
     for (group, new) in learned {
@@ -492,17 +597,17 @@ impl Ageing {
         for (mark, nice) in [(0, 0), (1, NICE)] {
             let Some(n) = self.by_mark[mark].get_mut(day as usize).map(std::mem::take) else { continue };
             let Some(current) = left.get_mut(&(NOT_NEAR | nice, true)) else { continue };
-            let n = n.min(current.total);
+            let n = n.min(current.waiting());
             if n > NONE {
                 current.take(NOT_NEAR | nice, n, &mut Vec::new());
-                left.entry((OLDER | nice, true)).or_default().add(unseen, n);
+                left.entry((OLDER | nice, true)).or_default().add(unseen, Count::other(n));
             }
         }
     }
 
     /// Current's new prompts waiting, by mark, before a day's taking.
     fn waiting(left: &Pools) -> [f64; 2] {
-        [0, NICE].map(|nice| left.get(&(NOT_NEAR | nice, true)).map_or(0.0, |p| p.total))
+        [0, NICE].map(|nice| left.get(&(NOT_NEAR | nice, true)).map_or(0.0, Pool::waiting))
     }
 
     /// What a day took of current's new prompts, from `before`, comes off
@@ -520,7 +625,7 @@ impl Ageing {
 }
 
 /// Adds `joining` to what waits, as due prompts of their groups.
-fn join(left: &mut Pools, joining: impl Iterator<Item = (Group, Node, f64)>) {
+fn join(left: &mut Pools, joining: impl Iterator<Item = (Group, Node, Count)>) {
     let mut last: Option<(Group, &mut Pool)> = None;
     for (group, node, n) in joining {
         let pool = match last.take() {
@@ -532,21 +637,33 @@ fn join(left: &mut Pools, joining: impl Iterator<Item = (Group, Node, f64)>) {
     }
 }
 
-fn due_waits(left: &Pools) -> bool {
-    left.iter().filter(|((_, new), _)| !new).map(|(_, pool)| pool.total).sum::<f64>() >= HALF
+/// How much of the due work waiting today is still to answer: not yet
+/// answered, or come back due.
+fn waited(left: &Pools) -> f64 {
+    left.values().map(|pool| pool.total.waited).sum()
 }
 
-/// Days until the due work today leaves is done, today counting as the
-/// first: the last is the first day whose offer holds all that is due.
-/// Each later day is shared as the offer shares one, over what waits
-/// in the day's order: current up to its share (three quarters while a
-/// near deck has must-learn cards to learn), older up to the day's time,
-/// then current again, in whole prompts, and one prompt on a day with time
-/// too short for any; so new cards that come before due ones hold them
-/// back here too, each answer priced as the offer prices it. What the `forecast` brings joins what
-/// waits on its day, and each answer the estimate counts comes back in its
-/// turn. `arrive` adds new prompts that join on a day (a spread's), and
-/// `ageing` moves current's new prompts to older on the day each ages.
+/// Days until the due work waiting today is done, today counting as the
+/// first. That work is what is due today (today's offer too) and what
+/// answers to it bring back: the last day is the first whose offer holds
+/// all of it still to answer. New prompts, prompts falling due later, and
+/// what they bring back are not part of it, but they take the days' time
+/// as the offer gives it them, in its order: so the estimate follows them
+/// all, and which of each count is the waited work.
+///
+/// Each later day is shared as the offer shares one, over what waits in
+/// the day's order: current up to its share (three quarters while a near
+/// deck has must-learn cards to learn), older up to the day's time, then
+/// current again, in whole prompts, and one prompt on a day with time too
+/// short for any; so new cards that come before due ones hold them back
+/// here too, each answer priced as the offer prices it. What the
+/// `forecast` brings joins what waits on its day, and each answer the
+/// estimate counts comes back in its turn. `arrive` adds new prompts that
+/// join on a day (a spread's), and `ageing` moves current's new prompts to
+/// older on the day each ages. From [`WEEKLY_FROM`] days on, a week is
+/// shared as one day with the week's time, what comes back within it
+/// coming back after it, and the day the work is done is the day within
+/// the week its share of the week's taking is.
 ///
 /// # Errors
 /// `Scheduler` if FSRS rejects a step.
@@ -561,38 +678,55 @@ pub(super) fn catching_up(
     let unseen = forecast.returns.unseen();
     let mut days = 1;
     let mut answered = Vec::new();
-    while due_waits(&left) && days < MOST_DAYS {
-        let day = budget(days);
-        let mut joining = BTreeMap::new();
-        arrive(days, day, &mut joining);
-        for (key, n) in joining {
-            #[allow(clippy::cast_precision_loss, reason = "counts of prompts")]
-            left.entry(key).or_default().add(unseen, n as f64);
+    let mut still = waited(&left);
+    while still >= HALF && days < MOST_DAYS {
+        // A week at a time from `WEEKLY_FROM` on: which of its days a
+        // prompt is answered on matters little that far ahead.
+        let step = if days < WEEKLY_FROM { 1 } else { 7.min(MOST_DAYS - days) };
+        let mut time = 0;
+        for n in days..days + step {
+            let day = budget(n);
+            time += day;
+            let mut joining = BTreeMap::new();
+            arrive(n, day, &mut joining);
+            for (key, k) in joining {
+                #[allow(clippy::cast_precision_loss, reason = "counts of prompts")]
+                left.entry(key).or_default().add(unseen, Count::other(k as f64));
+            }
+            forecast.on(n, &mut left)?;
+            ageing.on(n, &mut left, unseen);
         }
-        forecast.on(days, &mut left)?;
-        ageing.on(days, &mut left, unseen);
         end_learned_near(&mut left);
-        let near = left.iter().any(|(&(group, new), p)| group < NOT_NEAR && new && p.total > NONE);
+        let near = left.iter().any(|(&(group, new), p)| group < NOT_NEAR && new && p.waiting() > NONE);
         let share = if near { 75 } else { own_share.min(100) };
-        #[allow(clippy::cast_precision_loss, reason = "milliseconds of a day")]
-        let (day_ms, current_ms) = (day as f64, (day * share / 100) as f64);
+        #[allow(clippy::cast_precision_loss, reason = "milliseconds of a few days")]
+        let (step_ms, current_ms) = (time as f64, (time * share / 100) as f64);
         answered.clear();
         let waiting = Ageing::waiting(&left);
         let returns = &mut forecast.returns;
-        let mut used = take_in_order(&mut left, returns, false, current_ms, costs, &mut answered)?;
-        used += take_in_order(&mut left, returns, true, day_ms - used, costs, &mut answered)?;
-        used += take_in_order(&mut left, returns, false, day_ms - used, costs, &mut answered)?;
-        // Current sorts before older, so this is the offer's one prompt.
+        let mut used = take_in_order(&mut left, (returns, days), false, current_ms, costs, &mut answered)?;
+        used += take_in_order(&mut left, (returns, days), true, step_ms - used, costs, &mut answered)?;
+        used += take_in_order(&mut left, (returns, days), false, step_ms - used, costs, &mut answered)?;
+        // Current sorts before older, so this is the offer's one prompt a day.
         if used <= 0.0
-            && day > 0
-            && let Some((&(group, _), pool)) = left.iter_mut().find(|(_, p)| p.total > NONE)
+            && time > 0
+            && let Some((&(group, _), pool)) = left.iter_mut().find(|(_, p)| p.waiting() > NONE)
         {
-            let n = pool.total.min(1.0);
+            let n = pool.waiting().min(f64::from(step));
             pool.take(group, n, &mut answered);
         }
         ageing.taken(waiting, &left);
-        answer(&mut forecast.returns, &mut forecast.coming, days, &answered)?;
-        days += 1;
+        answer(&mut forecast.returns, &mut forecast.coming, (days, step), &answered)?;
+        let before = std::mem::replace(&mut still, waited(&left));
+        if still < HALF && step > 1 {
+            // Done within the step: on the day its share of the step's
+            // taking of what waited is.
+            let share = ((before - HALF) / (before - still).max(NONE)).clamp(0.0, 1.0);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a day within a week")]
+            let within = (share * f64::from(step)).ceil().max(1.0) as u32;
+            return Ok(days + within);
+        }
+        days += step;
     }
     Ok(days)
 }
@@ -616,15 +750,12 @@ pub(super) struct Forecast<'a, 'c> {
 impl<'a, 'c> Forecast<'a, 'c> {
     /// From the due prompts in `read` (in the day's order) but those in
     /// `extra`, at `now`.
-    ///
-    /// # Errors
-    /// Database errors; `Scheduler` if FSRS rejects a step.
     pub(super) fn read<'r>(
         scheduler: &'a Scheduler,
         read: impl Iterator<Item = &'r Candidate>,
         extra: &HashSet<PromptRef>,
         now: i64,
-    ) -> Result<Self> {
+    ) -> Self {
         let mut groups: BTreeMap<Group, Vec<&Candidate>> = BTreeMap::new();
         for c in read.filter(|c| !c.at.new && c.at.group != AHEAD && !extra.contains(&c.prompt)) {
             groups.entry(c.at.group).or_default().push(c);
@@ -656,27 +787,24 @@ impl<'a, 'c> Forecast<'a, 'c> {
                 }
             }
             if !sample.is_empty() {
-                likes.by_group.insert(group, likes.returns.like(&sample)?);
+                likes.by_group.insert(group, likes.returns.like(&sample, 0));
                 likes.asked.extend(sample);
             }
         }
-        Ok(likes)
+        likes
     }
 
     /// What answering one of `group`'s due prompts leads to.
-    ///
-    /// # Errors
-    /// `Scheduler` if FSRS rejects a step.
-    pub(super) fn of(&mut self, group: Group) -> Result<Node> {
+    pub(super) fn of(&mut self, group: Group) -> Node {
         if let Some(&node) = self.by_group.get(&group) {
-            return Ok(node);
+            return node;
         }
         if let Some(all) = self.all {
-            return Ok(all);
+            return all;
         }
-        let all = self.returns.like(&self.asked.clone())?;
+        let all = self.returns.like(&self.asked.clone(), 0);
         self.all = Some(all);
-        Ok(all)
+        all
     }
 
     /// Counts what today's `offered` prompts (but those in `extra`) bring
@@ -692,9 +820,13 @@ impl<'a, 'c> Forecast<'a, 'c> {
         let unseen = self.returns.unseen();
         let mut today = Vec::with_capacity(answered.len());
         for ((group, new), n) in answered {
-            today.push((group, if new { unseen } else { self.of(group)? }, n));
+            today.push(if new {
+                (group, unseen, Count::other(n))
+            } else {
+                (group, self.of(group), Count::waited(n))
+            });
         }
-        answer(&mut self.returns, &mut self.coming, 0, &today)
+        answer(&mut self.returns, &mut self.coming, (0, 1), &today)
     }
 
     /// Counts the prompts `falling` finds as they fall due.
@@ -714,18 +846,19 @@ impl<'a, 'c> Forecast<'a, 'c> {
 
     /// What waits as [`Pools`]: due prompts as their group's, new ones as
     /// never answered.
-    ///
-    /// # Errors
-    /// `Scheduler` if FSRS rejects a step.
-    pub(super) fn pools(&mut self, left: BTreeMap<(Group, bool), u64>) -> Result<Pools> {
+    pub(super) fn pools(&mut self, left: BTreeMap<(Group, bool), u64>) -> Pools {
         let unseen = self.returns.unseen();
         let mut pools = Pools::new();
         for ((group, new), n) in left {
-            let node = if new { unseen } else { self.of(group)? };
             #[allow(clippy::cast_precision_loss, reason = "counts of prompts")]
-            pools.entry((group, new)).or_default().add(node, n as f64);
+            let (node, n) = if new {
+                (unseen, Count::other(n as f64))
+            } else {
+                (self.of(group), Count::waited(n as f64))
+            };
+            pools.entry((group, new)).or_default().add(node, n);
         }
-        Ok(pools)
+        pools
     }
 }
 
@@ -853,7 +986,7 @@ impl<'c> Falling<'c> {
         if sample.is_empty() {
             sample = self.sample(if from <= 1 { self.due_by.saturating_add(1) } else { at(from) })?;
         }
-        let node = returns.like(&sample)?;
+        let node = returns.like(&sample, middle.max(1));
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(args))?;
         let count = |n: i64| u64::try_from(n).unwrap_or(0);
@@ -875,8 +1008,11 @@ impl<'c> Falling<'c> {
             #[allow(clippy::cast_precision_loss, reason = "counts of prompts and days")]
             for day in first..end {
                 let Some(of_day) = self.by_day.get_mut(day as usize) else { continue };
-                of_day
-                    .extend(found.iter().map(|&(group, k)| (group, node, k as f64 / f64::from(end - first))));
+                of_day.extend(
+                    found
+                        .iter()
+                        .map(|&(group, k)| (group, node, Count::other(k as f64 / f64::from(end - first)))),
+                );
             }
         }
         Ok(())

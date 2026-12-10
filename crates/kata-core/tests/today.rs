@@ -319,6 +319,33 @@ fn time_used_on_another_device_counts() {
     assert_eq!(today.offered, due[3..3 + a.fit(&due[3..], 300_000)]);
 }
 
+/// The offer's prices worked out by hand (decision 102), not by the
+/// pricing rule this file's helpers share with the core: with no answer
+/// times to go on, a remembered answer takes 10 s and an Again one
+/// 10 × 19.38 / 12.38 = 15.654 s, so a prompt with a chance of recall R
+/// costs 10 000 + (1 − R) × 5 654 ms. Each case: cards answered Good once,
+/// `days` ago, FSRS's chance of recall for them now, and how many fit in
+/// ten minutes (600 000 ms):
+/// - 6 days, R 0.8916: 10 613 ms each; 56 × 10 613 = 594 328, a 57th
+///   would make 604 941.
+/// - 30 days, R 0.8128: 11 059 ms; 54 × 11 059 = 597 186 (55: 608 245).
+/// - 200 days, R 0.7047: 11 670 ms; 51 × 11 670 = 595 170 (52: 606 840).
+#[test]
+fn the_offer_prices_as_worked_out_by_hand() {
+    for (days, recall, fits) in [(6, 0.8916, 56), (30, 0.8128, 54), (200, 0.7047, 51)] {
+        let mut d = Day::new();
+        let deck = d.deck("Older");
+        let due = d.due_cards(deck, 100, days);
+        d.minutes(10);
+        let scheduler = Scheduler::new(DEFAULT_RETENTION).unwrap();
+        let card = d.lib.card(due[0].card).unwrap().unwrap();
+        let s = card.prompts[0].1;
+        let r = scheduler.recall(s.memory.unwrap(), s.last_review_ms.unwrap(), NOW);
+        assert!((f64::from(r) - recall).abs() < 0.0001, "{days} days: recall {r}");
+        assert_eq!(d.today().offered.len(), fits, "{days} days");
+    }
+}
+
 #[test]
 fn a_retracted_answer_gives_its_time_back() {
     let mut d = Day::new();
@@ -1594,7 +1621,9 @@ fn catching_up_follows_a_spread_of_nice_cards() {
     assert_eq!(only(&today.offered, &due), due[..d.fit(&due, 150_000)]);
     // Then near no more, so half each: 12 nice and about 26 older a day. The
     // spread's 182 left come 67, 67 and 48; the 287 older left at 10 s each
-    // would take today and 10 more, and with nearly a quarter of each day's
-    // forgotten, taking longer and back the next day, today and 16 more.
-    assert_eq!(today.catching_up_days, Some(17));
+    // would take today and 10 more. Nearly a quarter of each day's are
+    // forgotten, more the longer they have waited, taking longer and back
+    // the next day; and those back are still the work that waited today, so
+    // it is done only on a day that answers them too: today and 20 more.
+    assert_eq!(today.catching_up_days, Some(21));
 }

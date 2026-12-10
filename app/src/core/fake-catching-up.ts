@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Catching up by the core's rules (`store/catching_up.rs`), over the made-up
-// library's own schedule. The days until the due work today leaves is done,
+// library's own schedule. The days until the due work waiting today is done,
 // each later day shared as the offer shares one. Each prompt answered on the
 // way comes back as the schedule would bring it back, counted by its chance
 // of being recalled (decision 102): with that chance on a Good's day,
 // otherwise on an Again's (the next day at the soonest). The share expected
 // forgotten takes the Again answers' time, as the offer prices it. Prompts
 // not yet due join on the day they fall due. Counts here may be part
-// prompts. The last day is the first whose offer holds all that is due.
+// prompts. The work waiting today is what is due today (today's offer too)
+// and what answers to it bring back; the last day is the first whose offer
+// holds all of it still to answer. Other work takes the days' time in the
+// offer's order, so each count carries the part of it that waited today.
 //
 // The made-up schedule has fixed intervals, so its memory is how many times
 // a prompt was answered and its last interval, and its chance of recall is
@@ -128,6 +131,8 @@ interface At {
   elapsedMs: number;
   back: Back[] | null;
   forgotten: number;
+  /** For prompts like a sample: each memory with its time since its last answer on day `from`, and what answers lead to by days waited after it. */
+  like?: { sample: readonly [Memory, number][]; from: number; byWait: Map<number, [Back[], number]> };
 }
 
 class Returns {
@@ -146,15 +151,20 @@ class Returns {
     return this.#node(null, 0);
   }
 
-  /** Prompts like `sample` (each a memory and the time since its last answer), in equal parts. */
-  like(sample: readonly [Memory, number][]): number {
+  /** Prompts like `sample` (each a memory and the time since its last answer on day `from`), in equal parts, each counted at its recall on the day it is answered. */
+  like(sample: readonly [Memory, number][], from: number): number {
     if (sample.length === 0) return this.gone();
     // Made before what its answers lead to, so its prompts, waiting longest, are taken first.
-    const node = this.#push({ memory: null, elapsedMs: 0, back: null, forgotten: 0 });
+    return this.#push({ memory: null, elapsedMs: 0, back: null, forgotten: 0, like: { sample, from, byWait: new Map() } });
+  }
+
+  /** What answering prompts like a sample `wait` days after its day leads to, and the share forgotten. */
+  #likeAfter(sample: readonly [Memory, number][], wait: number): [Back[], number] {
     const each = 1 / sample.length;
     const back: Back[] = [];
     let forgotten = 0;
-    for (const [memory, elapsedMs] of sample) {
+    for (const [memory, sinceMs] of sample) {
+      const elapsedMs = sinceMs + wait * DAY_MS;
       const key = `${String(memory.reps)}/${String(daysAfter(memory.intervalMs))}/${String(band(elapsedMs / DAY_MS))}`;
       let next = this.#asked.get(key) ?? null;
       if (next === null) {
@@ -165,12 +175,18 @@ class Returns {
       forgotten += (1 - chance) * each;
       if (next) back.push(...backOf(next, chance, each));
     }
-    const at = this.nodes[node];
-    if (at) {
-      at.back = back;
-      at.forgotten = forgotten;
+    return [back, forgotten];
+  }
+
+  /** A sampled node's answers on day `day`, worked out once for each wait. */
+  #likeOn(like: NonNullable<At["like"]>, day: number): [Back[], number] {
+    const wait = Math.max(0, day - like.from);
+    let found = like.byWait.get(wait);
+    if (!found) {
+      found = this.#likeAfter(like.sample, wait);
+      like.byWait.set(wait, found);
     }
-    return node;
+    return found;
   }
 
   #push(node: At): number {
@@ -198,9 +214,11 @@ class Returns {
     return { recall: recall(memory, elapsedMs), good: to(INTERVAL_MS.good * 2 ** (memory?.reps ?? 0)), again: to(INTERVAL_MS.again) };
   }
 
-  back(node: number): Back[] {
+  /** What an answer to `node`'s prompts on day `day` leads to. */
+  back(node: number, day: number): Back[] {
     const at = this.nodes[node];
     if (!at) return [];
+    if (at.like) return this.#likeOn(at.like, day)[0];
     if (at.back === null) {
       const next = this.#workOut(at.memory, at.elapsedMs);
       at.back = next ? backOf(next, next.recall, 1) : [];
@@ -209,66 +227,91 @@ class Returns {
     return at.back;
   }
 
-  /** The share of answers to `node`'s prompts expected forgotten. */
-  forgotten(node: number): number {
-    this.back(node);
-    return this.nodes[node]?.forgotten ?? 0;
+  /** The share of answers to `node`'s prompts on day `day` expected forgotten. */
+  forgotten(node: number, day: number): number {
+    const at = this.nodes[node];
+    if (at?.like) return this.#likeOn(at.like, day)[1];
+    this.back(node, day);
+    return at?.forgotten ?? 0;
   }
 }
 
-/** What waits of one group and kind, by node; the lowest node waits longest. */
+/** Answers on one day: group, node, how many, and how many of them are the work waiting today. */
+type Answered = [number, number, number, number][];
+
+/** What waits of one group and kind, by node; the lowest node waits longest. Each node's count carries the part that is the work waiting today. */
 class Pool {
   readonly by: number[] = [];
+  readonly waitedBy: number[] = [];
   first = 0;
   total = 0;
+  waited = 0;
 
-  add(node: number, n: number): void {
+  add(node: number, n: number, waited: number): void {
     if (n <= NONE) return;
-    while (this.by.length <= node) this.by.push(0);
+    while (this.by.length <= node) {
+      this.by.push(0);
+      this.waitedBy.push(0);
+    }
     this.by[node] = (this.by[node] ?? 0) + n;
+    this.waitedBy[node] = (this.waitedBy[node] ?? 0) + waited;
     this.first = Math.min(this.first, node);
     this.total += n;
+    this.waited += waited;
+  }
+
+  /** Takes `k` of the first node, the work waiting today in its share, noting it as answered. */
+  #takeFirst(group: number, k: number, answered: Answered): void {
+    const n = this.by[this.first] ?? 0;
+    const w = n > NONE ? ((this.waitedBy[this.first] ?? 0) * Math.min(1, k / n)) : 0;
+    if (k > 0) answered.push([group, this.first, k, w]);
+    this.by[this.first] = n - k;
+    this.waitedBy[this.first] = (this.waitedBy[this.first] ?? 0) - w;
+    this.total -= k;
+    this.waited -= w;
+  }
+
+  #next(): void {
+    this.by[this.first] = 0;
+    this.waitedBy[this.first] = 0;
+    this.first += 1;
   }
 
   /**
    * Takes whole prompts from the front while they fit in `room` ms, each at its node's `price`, stopping at the
    * first that doesn't; part prompts are taken whole when they fit. Gives the ms taken, and whether all were.
    */
-  takeWithin(group: number, room: number, price: (node: number) => number, answered: [number, number, number][]): [number, boolean] {
+  takeWithin(group: number, room: number, price: (node: number) => number, answered: Answered): [number, boolean] {
     let used = 0;
     while (this.first < this.by.length) {
       const n = this.by[this.first] ?? 0;
       if (n > NONE) {
         const each = Math.max(1, price(this.first));
         const k = Math.min(n, Math.max(0, Math.floor((room - used) / each)));
-        if (k > 0) answered.push([group, this.first, k]);
-        this.by[this.first] = n - k;
-        this.total -= k;
+        this.#takeFirst(group, k, answered);
         used += k * each;
         if (n - k > NONE) return [used, false];
       }
-      this.by[this.first] = 0;
-      this.first += 1;
+      this.#next();
     }
     this.total = 0;
+    this.waited = 0;
     return [used, true];
   }
 
-  take(group: number, n: number, answered: [number, number, number][]): void {
+  take(group: number, n: number, answered: Answered): void {
     let left = n;
     while (left > NONE && this.first < this.by.length) {
       const k = this.by[this.first] ?? 0;
       const t = Math.min(k, left);
-      if (t > 0) answered.push([group, this.first, t]);
-      this.by[this.first] = k - t;
+      this.#takeFirst(group, t, answered);
       left -= t;
-      this.total -= t;
-      if (k - t <= NONE) {
-        this.by[this.first] = 0;
-        this.first += 1;
-      }
+      if (k - t <= NONE) this.#next();
     }
-    if (this.first >= this.by.length) this.total = 0;
+    if (this.first >= this.by.length) {
+      this.total = 0;
+      this.waited = 0;
+    }
   }
 }
 
@@ -298,7 +341,7 @@ export interface Start {
  * the estimate reaches it, as the core reads it: each stretch twice the days read so far, counted a day each and
  * then a week each (spread evenly over the week), and answered as the few soonest from its middle on are.
  */
-function fallingDue(start: Start, returns: Returns): (n: number) => [number, number, number][] {
+function fallingDue(start: Start, returns: Returns): (n: number) => Answered {
   const { day, dueBy } = start;
   const bounds: number[] = [];
   for (let n = 0; n <= MOST_DAYS; n += 1) bounds.push(n === 1 ? dueBy + 1 : startOfDay(day.zone, day.localDay + n));
@@ -308,12 +351,12 @@ function fallingDue(start: Start, returns: Returns): (n: number) => [number, num
       .filter((p) => p.due >= from)
       .slice(0, SAMPLE)
       .flatMap((p): [Memory, number][] => (p.last === null ? [] : [[{ reps: p.reps, intervalMs: p.due - p.last }, p.due - p.last]]));
-  const byDay = new Map<number, [number, number, number][]>();
+  const byDay = new Map<number, Answered>();
   const read = (from: number, to: number) => {
     const middle = Math.floor((from + to) / 2);
     let asked = sample(bounds[middle] ?? Infinity);
     if (asked.length === 0) asked = sample(bounds[from] ?? Infinity);
-    const node = returns.like(asked);
+    const node = returns.like(asked, Math.max(1, middle));
     for (let n = from; n < to; ) {
       const end = Math.min(to, n + (n < WEEKLY_FROM ? 1 : 7));
       const counts = new Map<number, number>();
@@ -322,7 +365,7 @@ function fallingDue(start: Start, returns: Returns): (n: number) => [number, num
       }
       for (let d = n; d < end; d += 1) {
         const of = byDay.get(d) ?? [];
-        for (const [group, k] of counts) of.push([group, node, k / (end - n)]);
+        for (const [group, k] of counts) of.push([group, node, k / (end - n), 0]);
         byDay.set(d, of);
       }
       n = end;
@@ -339,7 +382,7 @@ function fallingDue(start: Start, returns: Returns): (n: number) => [number, num
   };
 }
 
-/** The days until the due work today leaves is done, today counting as the first. */
+/** The days until the due work waiting today is done, today counting as the first. */
 export function catchingUp(start: Start): number {
   const returns = new Returns();
   // Each group's sample: its first due prompts read, spread through them.
@@ -361,7 +404,7 @@ export function catchingUp(start: Start): number {
       if (p && memory && p.last !== null) sample.push([memory, start.dueBy - p.last]);
     }
     if (sample.length > 0) {
-      byGroup.set(group, returns.like(sample));
+      byGroup.set(group, returns.like(sample, 0));
       asked.push(...sample);
     }
   }
@@ -369,17 +412,18 @@ export function catchingUp(start: Start): number {
   const of = (group: number): number => {
     const found = byGroup.get(group);
     if (found !== undefined) return found;
-    all ??= returns.like(asked);
+    all ??= returns.like(asked, 0);
     return all;
   };
   const unseen = returns.unseen();
-  const coming: [number, number, number][][] = Array.from({ length: MOST_DAYS }, () => []);
-  const answer = (day: number, answered: readonly [number, number, number][]) => {
-    for (const [group, node, n] of answered) {
-      for (const b of returns.back(node)) coming[day + b.after]?.push([group, b.node, n * b.share]);
+  const coming: Answered[] = Array.from({ length: MOST_DAYS }, () => []);
+  /** Schedules what answers over the `step` days from `day` lead to: what comes back within them comes back on the day after them. */
+  const answer = (day: number, answered: Readonly<Answered>, step = 1) => {
+    for (const [group, node, n, waited] of answered) {
+      for (const b of returns.back(node, day)) coming[day + Math.max(b.after, step)]?.push([group, b.node, n * b.share, waited * b.share]);
     }
   };
-  // Today's offer is answered today.
+  // Today's offer is answered today: its due prompts are work waiting today.
   const today = new Map<number, number>();
   for (const a of start.offered) {
     if (a.group === AHEAD) continue;
@@ -388,7 +432,9 @@ export function catchingUp(start: Start): number {
   }
   answer(
     0,
-    [...today.entries()].sort((a, b) => a[0] - b[0]).map(([key, n]): [number, number, number] => [key >> 1, key % 2 === 1 ? unseen : of(key >> 1), n]),
+    [...today.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([key, n]): [number, number, number, number] => (key % 2 === 1 ? [key >> 1, unseen, n, 0] : [key >> 1, of(key >> 1), n, n])),
   );
   const falling = fallingDue(start, returns);
 
@@ -401,22 +447,26 @@ export function catchingUp(start: Start): number {
     }
     return found;
   };
-  for (const [key, n] of start.left) pool(key).add(key % 2 === 1 ? unseen : of(key >> 1), n);
+  for (const [key, n] of start.left) {
+    if (key % 2 === 1) pool(key).add(unseen, n, 0);
+    else pool(key).add(of(key >> 1), n, n);
+  }
   const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
   const { costs } = start;
   // Each answer is priced as the offer prices it.
-  const takeInOrder = (isOlder: boolean, room: number, answered: [number, number, number][]): number => {
+  const takeInOrder = (day: number, isOlder: boolean, room: number, answered: Answered): number => {
     let used = 0;
     for (const [key, p] of inOrder()) {
       if ((((key >> 1) & OLDER) !== 0) !== isOlder || p.total <= NONE) continue;
       const isNew = key % 2 === 1;
-      const [taken, all] = p.takeWithin(key >> 1, room - used, (node) => (isNew ? costs.new : dueCost(costs, returns.forgotten(node))), answered);
+      const [taken, all] = p.takeWithin(key >> 1, room - used, (node) => (isNew ? costs.new : dueCost(costs, returns.forgotten(node, day))), answered);
       used += taken;
       if (!all) break;
     }
     return used;
   };
-  const dueWaits = () => inOrder().reduce((sum, [key, p]) => sum + (key % 2 === 0 ? p.total : 0), 0) >= HALF;
+  /** How much of the work waiting today is still to answer: not yet answered, or come back due. */
+  const waitedLeft = () => inOrder().reduce((sum, [, p]) => sum + p.waited, 0);
   /** A near deck with no must-learn card left to learn is near no more. */
   const endLearnedNear = () => {
     const learned = inOrder().filter(([key]) => {
@@ -427,7 +477,7 @@ export function catchingUp(start: Start): number {
       left.delete(key);
       const to = pool((NOT_NEAR | ((key >> 1) & NICE)) * 2 + (key % 2));
       p.by.forEach((n, node) => {
-        to.add(node, n);
+        to.add(node, n, p.waitedBy[node] ?? 0);
       });
     }
   };
@@ -451,33 +501,40 @@ export function catchingUp(start: Start): number {
       const k = Math.min(leaving, current?.total ?? 0);
       if (current && k > NONE) {
         current.take(NOT_NEAR | nice, k, []);
-        pool((OLDER | nice) * 2 + 1).add(unseen, k);
+        pool((OLDER | nice) * 2 + 1).add(unseen, k, 0);
       }
     }
   };
   let days = 1;
-  // The last day is the one whose offer leaves no due prompt out.
-  while (dueWaits() && days < MOST_DAYS) {
-    const dayMs = start.budget(days);
-    const joining = new Map<number, number>();
-    start.arrive(days, dayMs, joining);
-    for (const [key, n] of joining) pool(key).add(unseen, n);
-    for (const [group, node, n] of coming[days] ?? []) pool(group * 2).add(node, n);
-    for (const [group, node, n] of falling(days)) pool(group * 2).add(node, n);
-    age(days);
+  let still = waitedLeft();
+  // The last day is the one whose offer leaves none of the work waiting today out.
+  while (still >= HALF && days < MOST_DAYS) {
+    // A week at a time from WEEKLY_FROM on, as one day with the week's time.
+    const step = days < WEEKLY_FROM ? 1 : Math.min(7, MOST_DAYS - days);
+    let time = 0;
+    for (let n = days; n < days + step; n += 1) {
+      const dayMs = start.budget(n);
+      time += dayMs;
+      const joining = new Map<number, number>();
+      start.arrive(n, dayMs, joining);
+      for (const [key, k] of joining) pool(key).add(unseen, k, 0);
+      for (const [group, node, k, waited] of coming[n] ?? []) pool(group * 2).add(node, k, waited);
+      for (const [group, node, k, waited] of falling(n)) pool(group * 2).add(node, k, waited);
+      age(n);
+    }
     endLearnedNear();
     const isNear = inOrder().some(([key, p]) => key >> 1 < NOT_NEAR && key % 2 === 1 && p.total > NONE);
     const share = isNear ? 75 : Math.min(100, start.ownShare);
-    const currentMs = Math.floor((dayMs * share) / 100);
-    const answered: [number, number, number][] = [];
+    const currentMs = Math.floor((time * share) / 100);
+    const answered: Answered = [];
     const before = currentNew();
-    let used = takeInOrder(false, currentMs, answered);
-    used += takeInOrder(true, dayMs - used, answered);
-    used += takeInOrder(false, dayMs - used, answered);
-    if (used <= 0 && dayMs > 0) {
+    let used = takeInOrder(days, false, currentMs, answered);
+    used += takeInOrder(days, true, time - used, answered);
+    used += takeInOrder(days, false, time - used, answered);
+    if (used <= 0 && time > 0) {
       // A day too short for any prompt still offers one: current sorts first.
       const first = inOrder().find(([, p]) => p.total > NONE);
-      if (first) first[1].take(first[0] >> 1, Math.min(1, first[1].total), answered);
+      if (first) first[1].take(first[0] >> 1, Math.min(step, first[1].total), answered);
     }
     // What the day took of current's new prompts comes off those that age, in their share of what waited.
     const after = currentNew();
@@ -486,8 +543,15 @@ export function catchingUp(start: Start): number {
       const waited = before[mark] ?? 0;
       if (taken > NONE && waited > NONE) takeAgeing(mark, taken * Math.min(1, (ageing[mark] ?? []).reduce((a, b) => a + b, 0) / waited));
     }
-    answer(days, answered);
-    days += 1;
+    answer(days, answered, step);
+    const was = still;
+    still = waitedLeft();
+    if (still < HALF && step > 1) {
+      // Done within the week: on the day its share of the week's taking of what waited is.
+      const part = Math.min(1, Math.max(0, (was - HALF) / Math.max(was - still, NONE)));
+      return days + Math.max(1, Math.ceil(part * step));
+    }
+    days += step;
   }
   return days;
 }

@@ -267,7 +267,7 @@ fn limited(
     let catching_up_days = match waits {
         Some((left, held)) => {
             let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
-            let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by)?;
+            let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by);
             forecast.offered_today(&places, &extra)?;
             forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
             let ageing = ageing(&counts, &courses.coming, &places);
@@ -354,7 +354,7 @@ fn estimate(
     date: LocalDate,
 ) -> Result<u32> {
     let budget = |n: u32| day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0);
-    let left = forecast.pools(left)?;
+    let left = forecast.pools(left);
     catching_up(left, &mut forecast, priced, u64::from(workload.current_share), budget, |n, time, left| {
         for a in &mut ahead {
             let all = a.left[0] + a.left[1];
