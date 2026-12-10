@@ -95,12 +95,22 @@ pub fn run(scenario: &Scenario, seed: u64) -> Outcome {
 /// As [`run`].
 #[must_use]
 pub fn run_with(scenario: &Scenario, seed: u64, order: Order) -> Outcome {
+    run_by(scenario, Learner::new(seed), order)
+}
+
+/// [`run_with`] for this `learner`, seeded as its own seed.
+///
+/// # Panics
+/// As [`run`].
+#[must_use]
+pub fn run_by(scenario: &Scenario, learner: Learner, order: Order) -> Outcome {
+    let seed = learner.seed();
     kata_core::ids::seed_ids(seed);
     let first: LocalDate = FIRST_DAY.parse().expect("a date");
     let midnight = first.days_since_1970() * DAY_MS;
     let clock = ManualClock::new(midnight);
     let lib = Library::open_in_memory(Box::new(clock.clone())).expect("an in-memory library opens");
-    let mut run = Run { lib, clock, learner: Learner::new(seed), known: HashMap::new(), topics: Vec::new() };
+    let mut run = Run { lib, clock, learner, known: HashMap::new(), topics: Vec::new() };
     run.settings(scenario, first);
     let mut outcome = Outcome { per_day: Vec::new(), assessments: Vec::new() };
     for day in 0..scenario.days {
@@ -238,7 +248,7 @@ impl Run {
         let schedule = self.known.get(&prompt);
         let new = schedule.is_none_or(|s| s.memory.is_none());
         let again = !self.learner.remembers(schedule, now);
-        let ms = Learner::time_ms(new, again);
+        let ms = self.learner.time_ms(new, again);
         self.clock.advance(i64::from(ms));
         let grade = if again { Grade::Again } else { Grade::Good };
         let done = self.lib.review(prompt, grade, StudyMode::Flip, ms).expect("an answer");

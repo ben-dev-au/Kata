@@ -16,6 +16,7 @@ pub struct Learner {
     seed: u64,
     state: u64,
     fsrs: FSRS,
+    again_ms: u32,
 }
 
 impl Learner {
@@ -24,7 +25,14 @@ impl Learner {
     #[must_use]
     pub fn new(seed: u64) -> Self {
         let fsrs = FSRS::new(&DEFAULT_PARAMETERS).expect("FSRS takes its own defaults");
-        Self { seed, state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, fsrs }
+        Self { seed, state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, fsrs, again_ms: AGAIN_MS }
+    }
+
+    /// The same learner, but its Again answers take `again_ms` more than
+    /// others rather than the measured time to read the answer.
+    #[must_use]
+    pub fn again_taking(self, again_ms: u32) -> Self {
+        Self { again_ms, ..self }
     }
 
     #[must_use]
@@ -55,8 +63,8 @@ impl Learner {
 
     /// How long an answer takes.
     #[must_use]
-    pub const fn time_ms(new: bool, again: bool) -> u32 {
-        (if new { NEW_MS } else { SEEN_MS }) + if again { AGAIN_MS } else { 0 }
+    pub const fn time_ms(&self, new: bool, again: bool) -> u32 {
+        (if new { NEW_MS } else { SEEN_MS }) + if again { self.again_ms } else { 0 }
     }
 
     /// A number in [0, 1): xorshift, so a seed always gives the same learner.
