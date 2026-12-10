@@ -2075,3 +2075,33 @@ fn leaving_an_edit_unsaved_leaves_a_failed_kept_write_failed() {
     let settled = shared.settle_writes(std::time::Duration::from_secs(60));
     assert_eq!((settled.saving, settled.failed), (false, None));
 }
+
+#[test]
+fn while_answers_wait_unwritten_reads_that_offer_cards_leave_them_out() {
+    let dir = tempfile::tempdir().unwrap();
+    // Answers to card 0 kept from last time, and one to card 1 this session,
+    // none written: the library is busy.
+    let (shared, cards, other) = opened_with_kept_waiting(dir.path());
+    assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    let local_day = i32::try_from((T0 + DAY).div_euclid(DAY)).unwrap();
+    let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
+    let today = shared.offer_after_writes(|lib, out| commands::today_leaving_out(lib, &day, out)).unwrap();
+    let offered: Vec<String> = today.offered.iter().map(|p| p.card.to_string()).collect();
+    assert_eq!(offered, Vec::<String>::new(), "offered again");
+    assert_eq!(today.by_deck, []);
+    let input = commands::StudyInput {
+        scope: commands::ScopeInput::All,
+        mode: StudyMode::Flip,
+        day,
+        cards: None,
+        ask: kata_core::store::Ask::Today,
+        holding: vec![],
+    };
+    let page = shared
+        .offer_after_writes(|lib, out| commands::study_leaving_out(lib, &input, None, 10, out))
+        .unwrap();
+    let asked: Vec<String> = page.prompts.iter().map(|p| p.view.prompt.card.to_string()).collect();
+    assert_eq!((asked, page.total), (vec![], Some(0)), "asked again");
+    other.execute_batch("COMMIT").unwrap();
+}

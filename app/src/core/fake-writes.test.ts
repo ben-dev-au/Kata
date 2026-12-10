@@ -439,3 +439,21 @@ test("leaving an edit unsaved leaves a failed kept write failed, as the core doe
   expect((await core.settleWrites()).failed).toBe(failed);
   expect(core.answersWritten).toEqual([]);
 });
+
+test("while answers wait unwritten, reads that offer cards leave them out, as the core does", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  first.failWrites(true);
+  await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  await first.requestQuit();
+  await first.quitAnyway();
+  // The answer kept from last time, and one given now, neither written.
+  const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  await core.review({ card: b, key: "front" }, "good", "flip", 1_000);
+  const day = todayInfo();
+  const today = await core.today(day);
+  expect([today.offered, today.byDeck]).toEqual([[], []]);
+  const page = await core.study({ scope: { kind: "all" }, mode: "flip", day, cards: null }, null, 10);
+  expect([page.prompts, page.total]).toEqual([[], 0]);
+});

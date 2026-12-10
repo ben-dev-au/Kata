@@ -777,7 +777,21 @@ export class FakeCore implements CoreApi {
   }
 
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
-    return this.#afterWrites(() => this.#studyRead(query, after, limit));
+    return this.#offerAfterWrites((out) => this.#studyLeavingOut(query, after, limit, out));
+  }
+
+  /** As the core's: a page with the prompts in `out` left out, and never one all left out but the last. */
+  async #studyLeavingOut(query: StudyQuery, after: string | null, limit: number, out: ReadonlySet<string>): Promise<StudyPage> {
+    let from = after;
+    for (;;) {
+      const page = await this.#studyRead(query, from, limit);
+      const prompts = page.prompts.filter((p) => !out.has(`${p.view.prompt.card}/${p.view.prompt.key}`));
+      const total = page.total === null ? null : Math.max(0, page.total - (page.prompts.length - prompts.length));
+      if (prompts.length > 0 || page.next === null) {
+        return { ...page, prompts, total };
+      }
+      from = page.next;
+    }
   }
 
   #studyRead(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
@@ -806,10 +820,22 @@ export class FakeCore implements CoreApi {
   }
 
   today(day: DayInfo): Promise<Today> {
-    return this.#afterWrites(() =>
+    return this.#offerAfterWrites((out) =>
       this.#answer(() => {
         checkDayInfo(day);
-        return offer(this.#todaySource(day.dayStart), day, Date.now()).today;
+        const today = offer(this.#todaySource(day.dayStart), day, Date.now()).today;
+        if (out.size === 0) {
+          return today;
+        }
+        // As the core's: answers not yet written are left out, and their decks' counts with them.
+        const left = (p: PromptRef) => out.has(`${p.card}/${p.key}`);
+        const fewer = new Map<string, number>();
+        for (const p of today.offered.filter(left)) {
+          const deck = this.#cardsById.get(p.card)?.deck;
+          if (deck !== undefined) fewer.set(deck, (fewer.get(deck) ?? 0) + 1);
+        }
+        const byDeck = today.byDeck.map(([deck, n]): [string, number] => [deck, n - (fewer.get(deck) ?? 0)]).filter(([, n]) => n > 0);
+        return { ...today, offered: today.offered.filter((p) => !left(p)), early: today.early.filter((p) => !left(p)), byDeck };
       }),
     );
   }
@@ -1585,6 +1611,11 @@ export class FakeCore implements CoreApi {
   /** As the core's reads that offer cards to answer, or open one to edit: `read` once the writes queued before it are written, and those kept last time. */
   #afterWrites<T>(read: () => Promise<T>): Promise<T> {
     return this.#writes.empty ? read() : this.#writes.caughtUp().then(read);
+  }
+
+  /** As the core's reads that offer cards to answer: `read`, given the prompts answered but not yet written (a write failed), to leave out. */
+  #offerAfterWrites<T>(read: (out: ReadonlySet<string>) => Promise<T>): Promise<T> {
+    return this.#afterWrites(() => read(this.#writes.answeredUnwritten()));
   }
 
   /** As the core's reads that only show the library: `read` once this session's writes queued before it are written, not waiting for those kept last time. */

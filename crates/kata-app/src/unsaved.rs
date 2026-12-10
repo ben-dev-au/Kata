@@ -37,7 +37,7 @@
 //! A file that can't be read, or that a newer Kata wrote, is never deleted:
 //! it is set aside under another name beside it, and the log says where.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -745,6 +745,22 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
         *count = count.saturating_add(1);
     }
     left
+}
+
+/// The prompts the answers kept in `folder` are for: each, as none may be
+/// known written, so a card answered last time is never offered again
+/// before its answer is written.
+pub(crate) fn answered_waiting(folder: &DataFolder) -> HashSet<PromptRef> {
+    let file = match read_at(&path_in(folder.path())) {
+        Read::Kept(file) => file,
+        Read::Missing | Read::Unreadable(_) | Read::Unsure(_) => return HashSet::new(),
+    };
+    file.items()
+        .filter_map(|item| match item {
+            Kept::Review { prompt, .. } => Some(*prompt),
+            Kept::Retract { .. } | Kept::Edit { .. } => None,
+        })
+        .collect()
 }
 
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes

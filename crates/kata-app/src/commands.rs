@@ -3,6 +3,8 @@
 //! so they are tested without Tauri. Ids arrive as text and are parsed
 //! here, with the core's own parsers; a bad one is an error, never a panic.
 
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::str::FromStr;
 
 mod editing;
@@ -327,6 +329,34 @@ pub fn study(
     Ok(lib.study_holding(&query, after, limit, &holding)?)
 }
 
+/// As [`study`], leaving out the prompts in `out`: answered, the answers
+/// not yet written.
+///
+/// # Errors
+/// As [`study`].
+pub fn study_leaving_out<S: BuildHasher>(
+    lib: &Library,
+    input: &StudyInput,
+    after: Option<&str>,
+    limit: u32,
+    out: &HashSet<PromptRef, S>,
+) -> Result<StudyPage, CommandError> {
+    let mut after = after.map(str::to_owned);
+    loop {
+        let mut page = study(lib, input, after.as_deref(), limit)?;
+        let asked = page.prompts.len();
+        page.prompts.retain(|p| !out.contains(&p.view.prompt));
+        let left_out = u32::try_from(asked - page.prompts.len()).unwrap_or(u32::MAX);
+        page.total = page.total.map(|total| total.saturating_sub(left_out));
+        // A page all left out is never given: a session would take it for
+        // its last. The next is read in its place.
+        if !page.prompts.is_empty() || page.next.is_none() {
+            return Ok(page);
+        }
+        after = page.next;
+    }
+}
+
 /// The workload settings, each its value or its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -502,6 +532,32 @@ pub fn next_due(lib: &Library, scope_input: &ScopeInput) -> Result<Option<i64>, 
 /// errors.
 pub fn today(lib: &Library, day: &DayInput) -> Result<Today, CommandError> {
     Ok(lib.today(&checked_day_info(lib, day)?)?)
+}
+
+/// As [`today`], leaving out the prompts in `out`: answered, the answers
+/// not yet written.
+///
+/// # Errors
+/// As [`today`].
+pub fn today_leaving_out<S: BuildHasher>(
+    lib: &Library,
+    day: &DayInput,
+    out: &HashSet<PromptRef, S>,
+) -> Result<Today, CommandError> {
+    let mut today = today(lib, day)?;
+    let mut fewer: HashMap<DeckId, u32> = HashMap::new();
+    for prompt in today.offered.iter().filter(|p| out.contains(p)) {
+        if let Some(card) = lib.card(prompt.card)? {
+            *fewer.entry(card.deck).or_default() += 1;
+        }
+    }
+    today.offered.retain(|p| !out.contains(p));
+    today.early.retain(|p| !out.contains(p));
+    for (deck, count) in &mut today.by_deck {
+        *count = count.saturating_sub(fewer.get(deck).copied().unwrap_or(0));
+    }
+    today.by_deck.retain(|(_, count)| *count > 0);
+    Ok(today)
 }
 
 /// `day`, when it starts within [`DAY_WINDOW_MS`] of the library's clock,

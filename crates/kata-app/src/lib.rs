@@ -20,9 +20,11 @@ pub mod state;
 pub mod unsaved;
 pub mod writes;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use kata_core::answer::Accents;
+use kata_core::ids::PromptRef;
 use kata_core::model::{Grade, StudyMode};
 use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary, StudyPage};
 use tauri::Manager;
@@ -62,14 +64,32 @@ async fn on_library<T: Send + 'static>(
 }
 
 /// As [`on_library`], once the writes queued before it are written, and
-/// the writes kept from last time: for the reads that offer cards to
-/// answer, or open one to edit.
+/// the writes kept from last time: for the reads of a card to study or
+/// edit.
 async fn after_writes<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     run_on_library(shared, timing, Order::AfterWrites, f).await
+}
+
+/// As [`after_writes`], for the reads that offer cards to answer: `f` is
+/// also given the prompts answered whose answers aren't written yet (a
+/// write failed), to leave out, so none is offered again.
+async fn offer_after_writes<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    f: impl FnOnce(&mut kata_core::store::Library, &HashSet<PromptRef>) -> Result<T, CommandError>
+    + Send
+    + 'static,
+) -> Result<T, CommandError> {
+    let shared = Arc::clone(&shared);
+    let answer = tauri::async_runtime::spawn_blocking(move || shared.offer_after_writes(f))
+        .await
+        .map_err(|e| CommandError::Failed { message: e.to_string() })?;
+    timing.mark(Mark::FirstAnswer);
+    answer
 }
 
 /// As [`on_library`], once the writes queued before it are written, but
@@ -221,17 +241,21 @@ async fn study(
     after: Option<String>,
     limit: u32,
 ) -> Result<StudyPage, CommandError> {
-    after_writes(shared, timing, move |lib| commands::study(lib, &query, after.as_deref(), limit)).await
+    offer_after_writes(shared, timing, move |lib, out| {
+        commands::study_leaving_out(lib, &query, after.as_deref(), limit, out)
+    })
+    .await
 }
 
-/// What today offers, once queued writes have landed.
+/// What today offers, once queued writes have landed: answers that
+/// couldn't be written left out.
 #[tauri::command]
 async fn today(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     day: commands::DayInput,
 ) -> Result<kata_core::store::Today, CommandError> {
-    after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
+    offer_after_writes(shared, timing, move |lib, out| commands::today_leaving_out(lib, &day, out)).await
 }
 
 /// The workload settings, once this session's queued writes have landed.
