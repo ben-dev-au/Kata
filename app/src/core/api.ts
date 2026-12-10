@@ -115,6 +115,14 @@ export interface CountedDay {
   endMs: number;
 }
 
+/** When the next review falls due, and the date the core counts it on in the user's zone. */
+export interface NextDue {
+  /** The instant (ms). */
+  at: number;
+  /** Its date, as days since 1970-01-01. */
+  localDay: number;
+}
+
 /** Every deck with its counts, and the day they were counted for. */
 export interface DeckList {
   day: CountedDay;
@@ -534,8 +542,8 @@ export interface CoreApi {
   keptWritten(): Promise<OpeningNotice[]>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
-  /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */
-  nextDue(scope: Scope): Promise<number | null>;
+  /** When something in `scope` is next due, with the date it falls on in `day`'s zone; `null` when nothing is waiting. */
+  nextDue(scope: Scope, day: Day): Promise<NextDue | null>;
   /** Tell the core the first screen has painted, for launch timing. Only the first call counts. */
   launched(): Promise<void>;
   /** Add cards to the deck in one change; their ids. */

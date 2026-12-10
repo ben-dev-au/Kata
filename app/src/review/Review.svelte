@@ -5,7 +5,7 @@
      card" opens the editor in its place, and Done shows the card changed. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { answersWaiting, type EditableCard, type Grade, type StudyPrompt, type Waiting } from "../core/api";
+  import { answersWaiting, type EditableCard, type Grade, type NextDue, type StudyPrompt, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import { growFrom, shrinkInto } from "../motion/grow";
@@ -62,7 +62,7 @@
   let lit = $state<Grade | null>(null);
   let hint = $state(HINT);
   /** When the next review is due, read once the session is done and written. */
-  let next = $state<number | null>(null);
+  let next = $state<NextDue | null>(null);
   let minutes = $state(1);
   let finished = false;
   /** Bumped each time the done card is read, so a late read for an earlier one is dropped. */
@@ -90,7 +90,7 @@
       const read = ++reads;
       void session
         .settled()
-        .then(() => library.core.nextDue(scope))
+        .then(() => library.core.nextDue(scope, library.now()))
         .then((at) => {
           if (read === reads) {
             next = at;

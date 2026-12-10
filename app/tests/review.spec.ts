@@ -334,9 +334,9 @@ test("the_next_review_date_shows", async ({ page }) => {
   const stamp = layer(page).locator("[data-next] [data-date-stamp]");
   await expect(stamp).toHaveText(/^[A-Z]{3} \d{1,2} [A-Z]{3}$/);
   const expected = await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { nextDue(scope: unknown): Promise<number | null>; deckNamed(name: string): string } }).kataFake;
-    const at = await fake.nextDue({ kind: "deck", deck: fake.deckNamed("One due") });
-    return at === null ? "" : String(new Date(at).getDate());
+    const fake = (window as unknown as { kataFake: { nextDue(scope: unknown, day: { zone: string; now: number }): Promise<{ at: number; localDay: number } | null>; deckNamed(name: string): string } }).kataFake;
+    const next = await fake.nextDue({ kind: "deck", deck: fake.deckNamed("One due") }, { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
+    return next === null ? "" : String(new Date(next.localDay * 86_400_000).getUTCDate());
   });
   expect((await stamp.textContent())?.split(" ")[1]).toBe(expected);
 });
@@ -697,9 +697,9 @@ test("undo_from_the_done_card_reads_the_date_again", async ({ page }) => {
   const stamp = layer(page).locator("[data-next] [data-date-stamp]");
   const expected = () =>
     page.evaluate(async () => {
-      const made = (window as unknown as { kataFake: { nextDue(scope: unknown): Promise<number | null>; deckNamed(name: string): string } }).kataFake;
-      const at = await made.nextDue({ kind: "deck", deck: made.deckNamed("Single") });
-      return at === null ? "" : String(new Date(at).getDate());
+      const made = (window as unknown as { kataFake: { nextDue(scope: unknown, day: { zone: string; now: number }): Promise<{ at: number; localDay: number } | null>; deckNamed(name: string): string } }).kataFake;
+      const next = await made.nextDue({ kind: "deck", deck: made.deckNamed("Single") }, { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
+      return next === null ? "" : String(new Date(next.localDay * 86_400_000).getUTCDate());
     });
   await reveal(page);
   await page.keyboard.press("2");

@@ -490,11 +490,12 @@ fn a_later_page_of_today_leaves_out_what_the_session_holds() {
 #[test]
 fn a_review_moves_the_card_out_of_due() {
     let (mut lib, clock, ids) = study_library(1);
-    assert_eq!(commands::next_due(&lib, &ScopeInput::All).unwrap(), None);
+    assert_eq!(commands::next_due(&lib, &ScopeInput::All, &day(T0)).unwrap(), None);
     let first = commands::review(&mut lib, &front_of(ids[0]), Grade::Again, StudyMode::Flip, 1_000).unwrap();
     let due = first.due_ms.expect("a reviewed prompt has a due time");
     assert!(due > T0);
-    assert_eq!(commands::next_due(&lib, &ScopeInput::All).unwrap(), Some(due));
+    let next = commands::next_due(&lib, &ScopeInput::All, &day(T0)).unwrap().unwrap();
+    assert_eq!(next.at, due);
     clock.set(due);
     let day = due - HOUR_MS;
     assert_eq!(asked(&commands::study(&lib, &flip(day), None, 10).unwrap()), ids);
@@ -516,7 +517,7 @@ fn retract_puts_it_back() {
     assert_eq!(page.prompts[0].state, CardState::New);
     // Undoing twice does nothing more.
     commands::retract(&mut lib, &reviewed.review).unwrap();
-    assert_eq!(commands::next_due(&lib, &ScopeInput::All).unwrap(), None);
+    assert_eq!(commands::next_due(&lib, &ScopeInput::All, &day(T0)).unwrap(), None);
     let unknown = format!("{}:999", reviewed.review.split_once(':').unwrap().0);
     assert_eq!(commands::retract(&mut lib, &unknown), Err(CommandError::Gone));
     for bad in ["x", "", &format!("{}:0", ids[0])] {
@@ -779,4 +780,23 @@ fn the_webview_knows_every_error_kind_a_command_can_send() {
     let known: Vec<String> =
         serde_json::from_str(include_str!("../../../app/src/core/error-kinds.json")).unwrap();
     assert_eq!(known, sent);
+}
+
+/// The next review comes with the date the core counts it on, in the zone
+/// the app sent, so the app never dates an instant itself.
+#[test]
+fn the_next_review_comes_with_the_date_it_falls_on() {
+    let (mut lib, _, ids) = study_library(1);
+    commands::review(&mut lib, &front_of(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
+    let zone = "America/Havana";
+    let sent = commands::DayInput { zone: zone.into(), now: T0 };
+    let next = commands::next_due(&lib, &ScopeInput::All, &sent).unwrap().unwrap();
+    assert_eq!(next.local_day, Day::in_zone(zone, next.at).unwrap().local_day());
+    let json = serde_json::to_value(next).unwrap();
+    assert_eq!(json, serde_json::json!({ "at": next.at, "localDay": next.local_day }));
+    let unknown = commands::DayInput { zone: "Mars/Olympus_Mons".into(), now: T0 };
+    assert!(matches!(
+        commands::next_due(&lib, &ScopeInput::All, &unknown),
+        Err(CommandError::UnknownZone { .. })
+    ));
 }

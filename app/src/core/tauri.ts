@@ -16,6 +16,7 @@ import {
   type CoreErrorDetail,
   type Day,
   type DeckList,
+  type NextDue,
   type EditableCard,
   type EditOutcome,
   type Grade,
@@ -155,8 +156,8 @@ export class TauriCore implements CoreApi {
     return call("check_typed", { prompt, given, accents });
   }
 
-  nextDue(scope: Scope): Promise<number | null> {
-    return call("next_due", { scope });
+  nextDue(scope: Scope, day: Day): Promise<NextDue | null> {
+    return call("next_due", { scope, day });
   }
 
   launched(): Promise<void> {

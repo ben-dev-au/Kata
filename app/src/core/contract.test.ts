@@ -91,7 +91,7 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "check_typed":
           return await fake.checkTyped(a["prompt"] as PromptRef, text("given"), a["accents"] as Accents);
         case "next_due":
-          return await fake.nextDue(a["scope"] as Scope);
+          return await fake.nextDue(a["scope"] as Scope, a["day"] as Day);
         case "launched":
           return await fake.launched();
         case "add_cards":
@@ -542,7 +542,7 @@ test("each argument reaches its command by name", async () => {
   await core.openingNotices();
   await core.keptWritten();
   await core.checkTyped(prompt, "g", "ignore");
-  await core.nextDue({ kind: "deck", deck: "d" });
+  await core.nextDue({ kind: "deck", deck: "d" }, day);
   const card: CardInput = { kind: "basic", front: "f", back: "b", extra: "", choices: [] };
   await core.addCards("d", [card]);
   await core.cardForEdit("i");
@@ -582,7 +582,7 @@ test("each argument reaches its command by name", async () => {
     ["opening_notices", {}],
     ["kept_written", {}],
     ["check_typed", { prompt, given: "g", accents: "ignore" }],
-    ["next_due", { scope: { kind: "deck", deck: "d" } }],
+    ["next_due", { scope: { kind: "deck", deck: "d" }, day }],
     ["add_cards", { deck: "d", cards: [card] }],
     ["card_for_edit", { id: "i" }],
     ["edit_card", { id: "i", seen: "s", edit: { back: "b" } }],
@@ -784,7 +784,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     expect(after?.reviewedToday).toBe(before.reviewedToday + 1);
     const again = await session(core, flip(), 50);
     expect(again.prompts.map(promptId)).not.toContain(promptId(first));
-    expect(await core.nextDue({ kind: "all" })).not.toBeNull();
+    expect(await core.nextDue({ kind: "all" }, today())).not.toBeNull();
   });
 
   test("a new card begun counts against the cards left today", async () => {
@@ -1042,7 +1042,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     expect((await failure(core.study(flip(), null, 0))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), null, MAX_PAGE + 1))).kind).toBe("badInput");
     expect((await failure(core.study(flip({ kind: "deck", deck: "x" }), null, 10))).kind).toBe("badId");
-    expect((await failure(core.nextDue({ kind: "deck", deck: "x" }))).kind).toBe("badId");
+    expect((await failure(core.nextDue({ kind: "deck", deck: "x" }, today()))).kind).toBe("badId");
   });
 });
 

@@ -376,8 +376,9 @@ async fn next_due(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     scope: ScopeInput,
-) -> Result<Option<i64>, CommandError> {
-    on_library(shared, timing, move |lib| commands::next_due(lib, &scope)).await
+    day: commands::DayInput,
+) -> Result<Option<commands::NextDue>, CommandError> {
+    on_library(shared, timing, move |lib| commands::next_due(lib, &scope, &day)).await
 }
 
 /// The webview's report that its first screen has painted. Only the first

@@ -28,7 +28,9 @@ class DayCore extends FakeCore {
 
 test("a deck's page reads today for the day its counts are for", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const core = new DayCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
   const app = await mountApp(core);
   onTestFinished(() => app.close());

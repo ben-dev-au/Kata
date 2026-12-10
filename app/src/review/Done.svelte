@@ -9,6 +9,7 @@
   import { stampText } from "../home/stamp";
   import { calendarDate } from "../nav/day";
   import { DURATION } from "../motion/spring";
+  import type { NextDue } from "../core/api";
   import type { SessionSummary } from "./session.svelte";
 
   interface Props {
@@ -20,8 +21,8 @@
     name: string;
     summary: SessionSummary;
     minutes: number;
-    /** When the next review is due (ms), once known. */
-    next: number | null;
+    /** When the next review is due, with the date the core counts it on, once known. */
+    next: NextDue | null;
     /** Today's date as the core counts it (days since 1970), or `null` before the library is read. */
     date: number | null;
     reduced: boolean;
@@ -126,7 +127,7 @@
     </div>
   </div>
   {#if !practice && next !== null}
-    <p class="next" data-next bind:this={nextEl}>Next review <DateStamp day={new Date(next)} /></p>
+    <p class="next" data-next bind:this={nextEl}>Next review <DateStamp day={calendarDate(next.localDay)} /></p>
   {/if}
 </div>
 

@@ -500,12 +500,30 @@ pub fn check_typed(
     Ok(TypedVerdict { right: typed_matches(&expected, given, accents), expected: expected.text })
 }
 
-/// The earliest time after now that a prompt in `scope` falls due.
+/// The earliest time after now that a prompt in `scope` falls due, with
+/// the date it falls on in the user's time zone (`day`'s).
 ///
 /// # Errors
-/// `BadId` for a deck that isn't an id; the library's own errors.
-pub fn next_due(lib: &Library, scope_input: &ScopeInput) -> Result<Option<i64>, CommandError> {
-    Ok(lib.next_due(scope(scope_input)?)?)
+/// `BadId` for a deck that isn't an id; as [`checked_day`]; the library's
+/// own errors.
+pub fn next_due(
+    lib: &Library,
+    scope_input: &ScopeInput,
+    day: &DayInput,
+) -> Result<Option<NextDue>, CommandError> {
+    checked_day(lib, day)?;
+    let Some(at) = lib.next_due(scope(scope_input)?)? else { return Ok(None) };
+    Ok(Some(NextDue { at, local_day: Day::in_zone(&day.zone, at)?.local_day() }))
+}
+
+/// When the next review falls due, and on which of the user's dates.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextDue {
+    /// The instant (ms).
+    pub at: i64,
+    /// The date the core counts it on, as days since 1970-01-01.
+    pub local_day: i32,
 }
 
 /// What today offers on the user's day.

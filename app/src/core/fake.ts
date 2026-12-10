@@ -24,6 +24,7 @@ import {
   type CoreApi,
   type Day,
   type DeckList,
+  type NextDue,
   type DeckSummary,
   type EditableCard,
   type EditOutcome,
@@ -975,8 +976,9 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  nextDue(scope: Scope): Promise<number | null> {
+  nextDue(scope: Scope, asked: Day): Promise<NextDue | null> {
     return this.#answer(() => {
+      checkDay(asked);
       const now = Date.now();
       let next: number | null = null;
       for (const card of this.#inScope(scope)) {
@@ -986,7 +988,7 @@ export class FakeCore implements CoreApi {
           }
         }
       }
-      return next;
+      return next === null ? null : { at: next, localDay: dayIn(asked.zone, next).localDay };
     });
   }
 

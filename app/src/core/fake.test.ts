@@ -2,7 +2,7 @@
 // The fake's own made-up data behaves as a real library would.
 import { expect, test, vi } from "vitest";
 import { todayHere } from "../nav/day";
-import { deviceZone } from "./zoned";
+import { deviceZone, localDay } from "./zoned";
 import type { Day, PromptRef } from "./api";
 import { FakeCore, SCREENSHOT } from "./fake";
 
@@ -322,6 +322,7 @@ test("a day is asked for by a time zone the database holds, near now, as in the 
     await expect(core.decks(day), JSON.stringify(zone)).rejects.toMatchObject(refused);
     await expect(core.today(day), JSON.stringify(zone)).rejects.toMatchObject(refused);
     await expect(core.study(query(day), null, 20), JSON.stringify(zone)).rejects.toMatchObject(refused);
+    await expect(core.nextDue({ kind: "all" }, day), JSON.stringify(zone)).rejects.toMatchObject(refused);
   }
   // Linked names are the zones they link to, in any case.
   for (const zone of ["Asia/Calcutta", "australia/sydney", "UTC"]) {
@@ -363,5 +364,16 @@ test("studying early leaves out what was answered since the session began, as in
     expect(asked, "each once, and not the one answered since").toEqual(cards.filter((c) => c !== cards[6]));
   } finally {
     vi.useRealTimers();
+  }
+});
+
+test("the next review comes with the date it falls on in the zone asked, as in the core", async () => {
+  const core = await newLibrary();
+  const [first] = (await core.study({ scope: { kind: "all" }, mode: "flip", day: { zone: "UTC", now: Date.now() }, cards: null }, null, 1)).prompts;
+  if (!first) throw new Error("nothing to ask");
+  core.answerElsewhere(first.view.prompt, "easy", 5_000, Date.now());
+  for (const zone of ["America/Havana", "Pacific/Kiritimati"]) {
+    const next = await core.nextDue({ kind: "all" }, { zone, now: Date.now() });
+    expect(next?.localDay, zone).toBe(next === null ? undefined : localDay(zone, next.at));
   }
 });
