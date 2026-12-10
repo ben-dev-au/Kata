@@ -6,8 +6,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, PromptInput};
 use kata_app::data_folder::DataFolder;
@@ -1606,11 +1608,31 @@ fn a_lock_on_this_machine_deleted_and_taken_by_another_kata_leaves_this_one_ungu
     assert_eq!(unsaved::replay(&first, &mut lib, &mut Vec::new()), Replayed::Unguarded);
 }
 
+/// The data folder `dir` held as a Kata opening holds it, with `lock`,
+/// looking at once to take it back from another Kata it stood down for.
+fn held_looking_at_once(
+    dir: &Path,
+    locks: &Path,
+    lock: impl FnMut(&std::fs::File) -> Result<(), std::fs::TryLockError> + Send + 'static,
+) -> DataFolder {
+    DataFolder::hold_in(dir, &[locks], lock).unwrap().retaking_every(Duration::ZERO)
+}
+
+/// A disk whose locks fail while a Kata opens (every try), and work after.
+fn failing_while_opening() -> impl FnMut(&std::fs::File) -> Result<(), std::fs::TryLockError> + Send + 'static
+{
+    let mut tries = 0;
+    move |file| {
+        tries += 1;
+        if tries <= 3 { no_locks(file) } else { std::fs::File::try_lock(file) }
+    }
+}
+
 #[test]
 fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
-    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    let first = held_looking_at_once(dir.path(), locks.path(), no_locks);
     emptied(locks.path());
     let second = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
     assert!(!first.is_held(), "another Kata holds it now");
@@ -1625,8 +1647,8 @@ fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
 fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
-    // This one's folder lock failed (a flaky disk): it holds the local ones only.
-    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    // This one's folder lock failed as it opened: it holds the local ones only.
+    let first = held_looking_at_once(dir.path(), locks.path(), failing_while_opening());
     emptied(locks.path());
     let second = DataFolder::hold_in(dir.path(), &[locks.path()], std::fs::File::try_lock).unwrap();
     assert!(!first.is_held(), "another Kata holds it now");
@@ -1638,22 +1660,12 @@ fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
     assert!(first.is_held(), "taken back once that one lets go");
 }
 
-/// A disk whose locks fail while a Kata opens (every try), and work after.
-fn failing_while_opening() -> impl FnMut(&std::fs::File) -> Result<(), std::fs::TryLockError> + Send + 'static
-{
-    let mut tries = 0;
-    move |file| {
-        tries += 1;
-        if tries <= 3 { no_locks(file) } else { std::fs::File::try_lock(file) }
-    }
-}
-
 #[test]
 fn a_deleted_lock_is_never_taken_again_while_another_kata_holds_the_folders_own() {
     let dir = tempfile::tempdir().unwrap();
     let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     // This one's folder lock failed as it opened: it holds the local ones only.
-    let first = DataFolder::hold_in(dir.path(), &[here.path()], failing_while_opening()).unwrap();
+    let first = held_looking_at_once(dir.path(), here.path(), failing_while_opening());
     // Another Kata, its local locks in other folders, holds the folder's own.
     let second = DataFolder::hold_in(dir.path(), &[there.path()], std::fs::File::try_lock).unwrap();
     assert!(second.is_held());
@@ -1665,11 +1677,46 @@ fn a_deleted_lock_is_never_taken_again_while_another_kata_holds_the_folders_own(
 }
 
 #[test]
+fn a_kata_stood_down_where_the_folders_lock_errors_looks_again_once_a_second_without_pausing() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    // The folder's disk errors on every lock asked of it.
+    let asked = Arc::new(AtomicU32::new(0));
+    let counted = {
+        let asked = Arc::clone(&asked);
+        move |file: &std::fs::File| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            no_locks(file)
+        }
+    };
+    let first = DataFolder::hold_in(dir.path(), &[locks.path()], counted).unwrap();
+    // A cleaner empties the local folder, and another Kata takes the lock there.
+    emptied(locks.path());
+    let second = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    let opened = asked.load(Ordering::SeqCst);
+    let started = Instant::now();
+    assert!(!first.is_held(), "stood down");
+    let looked = asked.load(Ordering::SeqCst);
+    assert!(looked > opened, "the folder's lock is asked of its own disk");
+    for _ in 0..20 {
+        assert!(!first.is_held());
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), looked, "not asked again within the second");
+    // Two pauses of 50 ms would be one look paused between its tries.
+    assert!(started.elapsed() < Duration::from_millis(90), "never paused: {:?}", started.elapsed());
+    // Once that one lets go, the next look a second on takes it back.
+    drop(second);
+    thread::sleep(Duration::from_millis(1100));
+    assert!(first.is_held(), "taken back");
+    assert!(asked.load(Ordering::SeqCst) > looked);
+}
+
+#[test]
 fn a_replay_that_loses_the_folder_after_its_last_write_leaves_the_file_to_its_holder() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
     three_kept(dir.path());
-    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    let first = held_looking_at_once(dir.path(), locks.path(), no_locks);
     let mut lib = reopened(dir.path());
     // Once the last is written, another Kata takes the folder.
     let mut second = None;
@@ -1696,7 +1743,7 @@ fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go()
     // Opened while the library is busy, on a disk that takes no locks.
     let clock = ManualClock::new(T0 + DAY);
     let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
-    shared.use_folder(DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap());
+    shared.use_folder(held_looking_at_once(dir.path(), locks.path(), no_locks));
     let mut lib = Library::open(&dir.path().join("library.kata"), Box::new(clock)).unwrap();
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
