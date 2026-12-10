@@ -63,6 +63,11 @@ test("a clock change back across midnight keeps the day the clock reached first"
   expect([before.localDay, before.end]).toEqual([day("2007-11-03"), at("2007-11-04T00:00:00-02:30")]);
 });
 
+test("a jump across midnight not on the hour starts the day at the jump", () => {
+  // Toronto's clocks jumped from 23:30 to 00:30 on 30 March 1919.
+  check("America/Toronto", "1919-03-31T04:30:00Z", "1919-03-31", "1919-03-31T04:30:00Z", "1919-04-01T00:00:00-04:00");
+});
+
 test("every instant lies in its own day, and days follow on", () => {
   const holds = (zone: string, t: number) => {
     const found = dayIn(zone, t);
@@ -80,6 +85,8 @@ test("every instant lies in its own day, and days follow on", () => {
     ["America/Santiago", "2026-01-01T00:00:00Z"],
     ["America/Havana", "2026-01-01T00:00:00Z"],
     ["Pacific/Apia", "2011-01-01T00:00:00Z"],
+    ["America/Toronto", "1919-01-01T00:00:00Z"],
+    ["America/Nassau", "1919-01-01T00:00:00Z"],
   ];
   for (const [zone, from] of zones) {
     for (let step = 0; step < (366 * 24 * 60) / 47; step += 1) {

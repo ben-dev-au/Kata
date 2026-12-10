@@ -5,7 +5,7 @@
 //! platform gives the same answer.
 
 use jiff::Timestamp;
-use jiff::tz::{TimeZone, TimeZoneDatabase};
+use jiff::tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase};
 
 use crate::date::LocalDate;
 use crate::error::{CoreError, Result};
@@ -96,11 +96,9 @@ impl Day {
     /// The first moment of `date` in this day's time zone, in ms.
     #[must_use]
     pub fn start_of(&self, date: LocalDate) -> i64 {
-        // A midnight a clock change skips is read as the moment after the
-        // gap, and one that comes twice as the first.
         civil(date)
-            .and_then(|d| d.to_zoned_datetime(self.zone.clone()).ok())
-            .map_or(if date < self.date { i64::MIN } else { i64::MAX }, |z| z.timestamp().as_millisecond())
+            .and_then(|d| first_reading(&self.zone, d))
+            .map_or(if date < self.date { i64::MIN } else { i64::MAX }, Timestamp::as_millisecond)
     }
 
     /// The first moment after `date` in this day's time zone, in ms.
@@ -131,6 +129,21 @@ fn zone_named(zone: &str) -> Result<TimeZone> {
         .ok()
         .filter(|tz| !tz.is_unknown())
         .ok_or_else(|| CoreError::UnknownZone(zone.to_owned()))
+}
+
+/// The first moment the clock in `zone` reads `date` or later: its
+/// midnight, the first of two where a clock goes back across it, or where a
+/// clock change jumps over it, the jump itself (00:30 after a jump from
+/// 23:30, say), which is the moment the clock first reads the date.
+fn first_reading(zone: &TimeZone, date: jiff::civil::Date) -> Option<Timestamp> {
+    let midnight = zone.to_ambiguous_timestamp(date.to_datetime(jiff::civil::Time::midnight()));
+    if !matches!(midnight.offset(), AmbiguousOffset::Gap { .. }) {
+        return midnight.earlier().ok();
+    }
+    // Midnight read on the clock as it was before the jump falls past the
+    // gap; the jump is the last change at or before that moment.
+    let past = midnight.later().ok()?.checked_add(jiff::SignedDuration::from_nanos(1)).ok()?;
+    zone.preceding(past).next().map(|change| change.timestamp())
 }
 
 /// `date` as the time zone database's own date type.
@@ -252,6 +265,22 @@ mod tests {
         assert_eq!((before.date(), before.end_ms()), (date("2007-11-03"), day.start_ms()));
     }
 
+    /// Toronto's clocks jumped from 23:30 to 00:30 on 30 March 1919: the
+    /// 31st began at the jump itself, the first moment its date was read,
+    /// not at 01:00.
+    #[test]
+    fn a_jump_across_midnight_not_on_the_hour_starts_the_day_at_the_jump() {
+        check(
+            "America/Toronto",
+            "1919-03-31T04:30:00Z",
+            "1919-03-31",
+            "1919-03-31T04:30:00Z",
+            "1919-04-01T00:00:00-04:00",
+        );
+        let before = Day::in_zone("America/Toronto", at("1919-03-31T04:30:00Z") - 1).unwrap();
+        assert_eq!(before.date(), date("1919-03-30"));
+    }
+
     /// Every instant in a sweep lies in its day, and days follow on with
     /// no gap or overlap: across whole years of zones with clock changes of
     /// every kind, and minute by minute across St John's change.
@@ -272,6 +301,8 @@ mod tests {
             ("America/Santiago", "2026-01-01T00:00:00Z"),
             ("America/Havana", "2026-01-01T00:00:00Z"),
             ("Pacific/Apia", "2011-01-01T00:00:00Z"),
+            ("America/Toronto", "1919-01-01T00:00:00Z"),
+            ("America/Nassau", "1919-01-01T00:00:00Z"),
         ];
         for (zone, from) in zones {
             for step in 0..(366 * 24 * 60 / 7) {
