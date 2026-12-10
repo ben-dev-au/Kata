@@ -53,6 +53,7 @@ async function openBrowse(page: Page, url = "/"): Promise<void> {
 }
 
 test("typing_filters_as_you_go", async ({ page }) => {
+  await page.clock.install();
   await openBrowse(page);
   await expect(heading(page)).toHaveText(cards(await expected(page, {})));
   // Count the searches the screen starts (first pages), not those this test asks for.
@@ -67,12 +68,19 @@ test("typing_filters_as_you_go", async ({ page }) => {
       return real(query, after, limit);
     };
   });
-  await field(page).pressSequentially("mitochondria", { delay: 20 });
+  // Keys 20 ms apart are one search, after the typing stops. The page's
+  // clock moves 20 ms after each key, however slowly the keys arrive.
+  await page.clock.pauseAt(Date.now() + 60_000);
+  for (const key of "mitochondria") {
+    await field(page).press(key);
+    await page.clock.runFor(20);
+  }
+  await page.clock.runFor(1_000);
   const one = await expected(page, { text: "mitochondria" });
   expect(one).toBeGreaterThan(0);
   await expect(heading(page)).toHaveText(cards(one));
-  // Keys 20 ms apart are one search, after the typing stops.
   expect(await page.evaluate(() => (window as unknown as { searches: string[] }).searches)).toEqual(["mitochondria"]);
+  await page.clock.resume();
   await expect(top(page).locator("[data-collection]")).toHaveCount(0);
   await field(page).pressSequentially(" anatomy");
   const two = await expected(page, { text: "mitochondria anatomy" });
