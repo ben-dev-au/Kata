@@ -1070,8 +1070,8 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     for name in names {
         let Some(id) = own_file_id(&name) else { continue };
         // Taken in before: only its file is left to remove, once the file
-        // naming it surely lasts. One that can't be removed is told once,
-        // and the file records that it was.
+        // naming it surely lasts. One that can't be removed is told until
+        // the page has heard it (see [`record_told`]).
         if file.gathered.contains(&id) {
             if !*lasts.get_or_insert_with(|| synced(held)) {
                 continue;
@@ -1082,13 +1082,7 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
                     file.told_not_removed.retain(|taken| *taken != id);
                     changed = true;
                 }
-                Err(e) => {
-                    let told = file.told_not_removed.contains(&id);
-                    if not_removed(held, name, &e, told, notices) {
-                        file.told_not_removed.push(id);
-                        changed = true;
-                    }
-                }
+                Err(e) => not_removed(held, name, &e, file.told_not_removed.contains(&id), notices),
             }
             continue;
         }
@@ -1148,20 +1142,34 @@ fn synced(held: &DataFolder) -> bool {
 
 /// A file of its own taken in before, its writes in the file or written,
 /// that couldn't be removed for `why`: left for the rest of this session,
-/// and told once, unless `told` at an open before. Whether it was told now.
-fn not_removed(
-    held: &DataFolder,
-    name: String,
-    why: &io::Error,
-    told: bool,
-    notices: &mut Vec<Notice>,
-) -> bool {
+/// and told once, unless the page heard it at an open before (`told`).
+fn not_removed(held: &DataFolder, name: String, why: &io::Error, told: bool, notices: &mut Vec<Notice>) {
     eprintln!("kata: {name}, taken in, couldn't be removed ({why})");
-    let tell = held.leave(&name) && !told;
-    if tell {
+    if held.leave(&name) && !told {
         notices.push(Notice::NotRemoved { file: name });
     }
-    tell
+}
+
+/// The page has heard that the files `heard` couldn't be removed: record
+/// it in the file in `held`, so no later open tells them again. Never
+/// while the file is being replayed; a fault only means they are told
+/// again.
+pub(crate) fn record_told(held: &DataFolder, heard: &[String]) {
+    if !held.is_held() {
+        return;
+    }
+    let Read::Kept(mut file) = read(held.path()) else { return };
+    let before = file.told_not_removed.len();
+    for id in heard.iter().filter_map(|name| own_file_id(name)) {
+        if file.gathered.contains(&id) && !file.told_not_removed.contains(&id) {
+            file.told_not_removed.push(id);
+        }
+    }
+    if file.told_not_removed.len() != before
+        && let Err(e) = store(held, &file)
+    {
+        eprintln!("kata: {UNSAVED_FILE} couldn't record what was told: {e}");
+    }
 }
 
 /// Leave the file `name` in `held` as it is for the rest of this session,

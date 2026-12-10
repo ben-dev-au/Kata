@@ -2020,12 +2020,17 @@ fn a_file_taken_in_that_can_never_be_removed_is_told_once_then_left_quiet() {
     let _ = unsaved::replay(&held_failing_syncs(dir.path(), &[1]), &mut lib, &mut Vec::new());
     let _freed = FreedAfter(own.clone());
     immutable(&own);
-    // Written at the next open, and the file that stays told of, once.
-    let folder = held(dir.path());
-    let mut told = Vec::new();
-    assert_eq!(unsaved::replay(&folder, &mut lib, &mut told), Replayed::Written);
-    assert_eq!(told, [Notice::NotRemoved { file: name }]);
-    drop(folder);
+    // Written at the next open, and the file that stays told of, once the
+    // page hears it.
+    drop(lib);
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(held(dir.path()));
+    let mut opened = reopened(dir.path());
+    shared.replay_kept_within(&mut opened, WHOLE);
+    shared.opener().finish(Ok(opened));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::NotRemoved { file: name }]));
+    drop(shared);
+    let mut lib = reopened(dir.path());
     let stored = fs::metadata(file(dir.path())).unwrap().ino();
     // Every open after: nothing more told, nothing stored again, and
     // nothing said to wait while another Kata holds the folder.
@@ -2104,4 +2109,33 @@ fn while_answers_wait_unwritten_reads_that_offer_cards_leave_them_out() {
     let asked: Vec<String> = page.prompts.iter().map(|p| p.view.prompt.card.to_string()).collect();
     assert_eq!((asked, page.total), (vec![], Some(0)), "asked again");
     other.execute_batch("COMMIT").unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_that_cant_be_removed_is_told_until_the_page_has_heard() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let name = own.file_name().unwrap().to_string_lossy().into_owned();
+    let mut lib = reopened(dir.path());
+    // Taken in, named so, but left standing: the folder couldn't be synced.
+    let _ = unsaved::replay(&held_failing_syncs(dir.path(), &[1]), &mut lib, &mut Vec::new());
+    drop(lib);
+    let _freed = FreedAfter(own.clone());
+    immutable(&own);
+    let session = || {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+        shared.use_folder(held(dir.path()));
+        let mut lib = reopened(dir.path());
+        shared.replay_kept_within(&mut lib, WHOLE);
+        shared.opener().finish(Ok(lib));
+        shared
+    };
+    // An open whose page never asks what it found: still to tell.
+    drop(session());
+    let heard = session();
+    assert_eq!(heard.opening_notices(), Ok(vec![Notice::NotRemoved { file: name }]));
+    drop(heard);
+    // Heard: never told again.
+    assert_eq!(session().opening_notices(), Ok(vec![]));
 }

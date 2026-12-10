@@ -199,7 +199,18 @@ impl Shared {
     /// `OpenFailed` when the library couldn't be opened.
     pub fn opening_notices(&self) -> Result<Vec<Notice>, CommandError> {
         self.with(|_| Ok(()))?;
-        Ok(std::mem::take(&mut *self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner)))
+        let found =
+            std::mem::take(&mut *self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner));
+        self.heard(&found);
+        Ok(found)
+    }
+
+    /// Record in the kept file that the page heard the files `heard`
+    /// couldn't be removed.
+    pub(crate) fn record_told(&self, heard: &[String]) {
+        if let Some(folder) = self.quitting.folder() {
+            unsaved::record_told(&folder, heard);
+        }
     }
 
     /// Whether the app may go now: everything was written or kept.

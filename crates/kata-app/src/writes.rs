@@ -212,6 +212,9 @@ struct Queue {
     writing_kept: bool,
     failed: Option<String>,
     gone: Vec<Ticket>,
+    /// Files taken in that couldn't be removed, the page has heard of,
+    /// to record as told once no replay is writing the kept file.
+    heard: Vec<String>,
     reviews: BTreeMap<Ticket, EventId>,
     next_ticket: u64,
     next_edit: u64,
@@ -915,7 +918,38 @@ impl Shared {
         while queue.kept.is_some() {
             queue = writes.wait(queue);
         }
-        std::mem::take(&mut queue.kept_found)
+        let found = std::mem::take(&mut queue.kept_found);
+        drop(queue);
+        self.heard(&found);
+        found
+    }
+
+    /// `notices` have reached the page: the files taken in that couldn't
+    /// be removed among them are recorded as told, now, or once the kept
+    /// writes being written stop.
+    pub(crate) fn heard(&self, notices: &[Notice]) {
+        let mut queue = self.writes().lock();
+        queue.heard.extend(notices.iter().filter_map(|notice| match notice {
+            Notice::NotRemoved { file } => Some(file.clone()),
+            _ => None,
+        }));
+        drop(self.record_heard(queue));
+    }
+
+    /// Record what the page has heard, unless a replay writes the kept
+    /// file now (it records it once done) or the app is quitting.
+    fn record_heard<'a>(&'a self, mut queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
+        if queue.heard.is_empty() || queue.writing_kept || queue.closed {
+            return queue;
+        }
+        let heard = std::mem::take(&mut queue.heard);
+        queue.writing_kept = true;
+        drop(queue);
+        self.record_told(&heard);
+        let mut queue = self.writes().lock();
+        queue.writing_kept = false;
+        self.writes().changed.notify_all();
+        queue
     }
 
     /// Write what is left of the writes kept last time, ahead of the queue:
@@ -940,7 +974,7 @@ impl Shared {
             }
         }
         self.writes().changed.notify_all();
-        queue
+        self.record_heard(queue)
     }
 
     /// Start the writer if it isn't running, and wake it.
