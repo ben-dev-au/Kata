@@ -680,3 +680,52 @@ fn a_session_can_ask_everything_due() {
     .unwrap();
     assert_eq!(without.ask, Ask::Today, "today's offer unless asked");
 }
+
+/// One of each error a command can send the webview. The match names every
+/// kind without a catch-all, so a new kind can't build until it is here.
+fn each_error() -> Vec<CommandError> {
+    let all = vec![
+        CommandError::OpenFailed(kata_app::state::OpenFailed {
+            reason: OpenFailure::Locked,
+            folder: String::new(),
+        }),
+        CommandError::BadId { id: String::new() },
+        CommandError::BadName { reason: NameProblem::Empty },
+        CommandError::BadInput { message: String::new() },
+        CommandError::Gone,
+        CommandError::TooLarge { field: commands::FieldName::Front },
+        CommandError::NotAnImage,
+        CommandError::Failed { message: String::new() },
+        CommandError::AnswersWaiting { answers: 1 },
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for error in &all {
+        let kind = match error {
+            CommandError::OpenFailed(_) => 0,
+            CommandError::BadId { .. } => 1,
+            CommandError::BadName { .. } => 2,
+            CommandError::BadInput { .. } => 3,
+            CommandError::Gone => 4,
+            CommandError::TooLarge { .. } => 5,
+            CommandError::NotAnImage => 6,
+            CommandError::Failed { .. } => 7,
+            CommandError::AnswersWaiting { .. } => 8,
+        };
+        seen.insert(kind);
+    }
+    assert_eq!(seen.len(), all.len(), "one of each kind");
+    all
+}
+
+#[test]
+fn the_webview_knows_every_error_kind_a_command_can_send() {
+    let sent: Vec<String> = each_error()
+        .iter()
+        .map(|e| serde_json::to_value(e).unwrap()["kind"].as_str().unwrap().to_owned())
+        .collect();
+    // The webview's bridge reads its kinds from this file: one it doesn't
+    // know reaches the screens as a plain failure.
+    let known: Vec<String> =
+        serde_json::from_str(include_str!("../../../app/src/core/error-kinds.json")).unwrap();
+    assert_eq!(known, sent);
+}

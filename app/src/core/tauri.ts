@@ -35,7 +35,10 @@ import {
   type Workload,
 } from "./api";
 
-const KINDS = new Set(["openFailed", "badId", "badName", "badInput", "gone", "tooLarge", "notAnImage", "failed"]);
+import errorKinds from "./error-kinds.json";
+
+/** Every kind of error a command can send: the core's tests check this list against its own. */
+const KINDS: ReadonlySet<string> = new Set(errorKinds);
 
 function isDetail(value: unknown): value is CoreErrorDetail {
   return typeof value === "object" && value !== null && KINDS.has(String((value as { kind?: unknown }).kind));

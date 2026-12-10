@@ -4,6 +4,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  answersWaiting,
   CoreError,
   MAX_FIELD_BYTES,
   MAX_MEDIA_BYTES,
@@ -28,6 +29,7 @@ import { readyAll, readyIn } from "../home/ready";
 import { dayInfo, todayInfo } from "../nav/day";
 import { FakeCore, LARGE, SCREENSHOT, type DeckSpec } from "./fake";
 import { TauriCore } from "./tauri";
+import errorKinds from "./error-kinds.json";
 import typedCases from "./typed-cases.json";
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -479,6 +481,25 @@ test("a failed open reaches the screens as a CoreError", async () => {
   await expect(new TauriCore().decks(today())).rejects.toEqual(new CoreError({ kind: "openFailed", reason: "locked", folder: "/somewhere" }));
   await expect(new FakeCore({ failure: "locked" }).decks(today())).rejects.toBeInstanceOf(CoreError);
   await expect(new FakeCore({ failure: "locked" }).browse(ALL, null, 10)).rejects.toBeInstanceOf(CoreError);
+});
+
+test("every error kind the core can send reaches the screens as itself", async () => {
+  for (const kind of errorKinds) {
+    mockIPC(() => {
+      throw { kind };
+    });
+    const error: unknown = await new TauriCore().decks(today()).catch((e: unknown) => e);
+    expect((error as CoreError).detail.kind, kind).toBe(kind);
+  }
+});
+
+test("a read refused while answers wait reaches the screens with how many", async () => {
+  mockIPC(() => {
+    throw { kind: "answersWaiting", answers: 2 };
+  });
+  const error: unknown = await new TauriCore().cardForEdit("x").catch((e: unknown) => e);
+  expect(error).toEqual(new CoreError({ kind: "answersWaiting", answers: 2 }));
+  expect(answersWaiting(error)).toBe(2);
 });
 
 test("an error the core didn't shape is still a CoreError", async () => {
