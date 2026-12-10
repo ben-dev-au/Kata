@@ -794,9 +794,11 @@ fn the_folder_is_synced_after_each_change_to_its_names() {
     use Step::{Marked, Written};
     let dir = tempfile::tempdir().unwrap();
     three_kept(dir.path());
-    // Each mark renames the file over; the last write removes it.
-    let marked = |n| [None, Some(Marked(n)), Some(Written(n))];
-    let each: Vec<_> = (0..3).flat_map(marked).chain([None]).collect();
+    // The file is stored naming a log of marks, and the log begun, each
+    // renamed into place; each mark is added to the log, renaming nothing;
+    // the last write removes the file.
+    let marked = |n| [Some(Marked(n)), Some(Written(n))];
+    let each: Vec<_> = [None, None].into_iter().chain((0..3).flat_map(marked)).chain([None]).collect();
     assert_eq!(steps_replaying(dir.path()), each);
     // A file set aside is renamed.
     fs::write(file(dir.path()), b"not json").unwrap();
@@ -1054,17 +1056,15 @@ fn kept_writes_all_written_in_session_whose_file_cant_be_removed_hold_nothing_up
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept(dir.path());
     let _freed = FreedAfter(file(dir.path()));
-    // Once armed, the file is made immutable as soon as its last write is
-    // marked: written, it then can't be removed.
+    // Once armed, the file is made immutable as soon as it is stored to
+    // write what it holds, naming its log of marks: written, it then can't
+    // be removed.
     let armed = Arc::new(AtomicBool::new(false));
     let kept = file(dir.path());
     let arming = Arc::clone(&armed);
     let folder = held_syncing(dir.path(), move || {
-        let marked: serde_json::Value = serde_json::from_slice(&fs::read(&kept)?)?;
-        let last = marked["batches"].as_array().is_some_and(|b| b.len() == 1)
-            && marked["batches"][0]["items"].as_array().is_some_and(|i| i.len() == 1)
-            && marked["writing"].is_object();
-        if last && arming.load(Ordering::SeqCst) {
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&kept)?)?;
+        if stored["progress"].is_string() && arming.load(Ordering::SeqCst) {
             immutable(&kept);
         }
         Ok(())
@@ -1405,10 +1405,10 @@ fn an_edit_kept_aside_whose_folder_sync_failed_is_told_where() {
     let mut lib = reopened(dir.path());
     let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
     commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
-    // The first sync, of the replay's mark, goes through; the next, after
-    // the edit is kept aside, fails.
+    // The syncs of the file and its log of marks go through; the next,
+    // after the edit is kept aside, fails.
     let mut notices = Vec::new();
-    let replayed = unsaved::replay(&held_failing_syncs(dir.path(), &[2]), &mut lib, &mut notices);
+    let replayed = unsaved::replay(&held_failing_syncs(dir.path(), &[3]), &mut lib, &mut notices);
     assert_eq!(replayed, Replayed::Written);
     let (_, why, kept) = one_not_applied(dir.path(), &notices);
     assert_eq!(why, NotAppliedWhy::ChangedElsewhere);
@@ -1525,4 +1525,73 @@ fn a_lock_on_this_machine_deleted_and_taken_by_another_kata_leaves_this_one_ungu
     assert!(!first.is_held(), "another Kata holds it now");
     let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
     assert_eq!(unsaved::replay(&first, &mut lib, &mut Vec::new()), Replayed::Unguarded);
+}
+
+#[test]
+fn a_mark_cut_short_in_the_log_marks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept_written_to(dir.path(), 1);
+    // Kata stopped as it added the next mark: half a line.
+    let log = dir.path().join(unsaved::PROGRESS_FILE);
+    let mut cut = fs::read(&log).unwrap();
+    cut.extend_from_slice(br#"{"device":"#);
+    fs::write(&log, cut).unwrap();
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn writes_kept_again_after_a_replay_stopped_are_each_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept_written_to(dir.path(), 1);
+    // That session quits anyway too, keeping an answer of its own: the
+    // file is stored again, without its log.
+    let card: kata_core::ids::CardId = cards[1].parse().unwrap();
+    let prompt = kata_core::ids::PromptRef { card, key: "front".parse().unwrap() };
+    let answer = Kept::Review {
+        ticket: 0,
+        prompt,
+        grade: Grade::Hard,
+        mode: StudyMode::Flip,
+        duration_ms: 1_000,
+        at_ms: T0,
+    };
+    unsaved::keep(&held(dir.path()), Batch::began_at(T0 + DAY), vec![answer]).unwrap();
+    assert!(kept_json(dir.path()).get("progress").is_none());
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let mut written = grades(&lib);
+    written.sort();
+    assert_eq!(written, ["Again", "Easy", "Good", "Hard"]);
+    assert!(!dir.path().join(unsaved::PROGRESS_FILE).exists(), "tidied once all is written");
+}
+
+#[test]
+fn a_mark_logged_for_a_write_never_made_is_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    // Kata stops as the first mark is made lasting, before its write.
+    let count = Arc::new(Mutex::new(0));
+    let crashed = std::panic::catch_unwind(|| {
+        let count = Arc::clone(&count);
+        let folder = held(dir.path()).full_sync_with(move |file| {
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            // The file and the log, each with the folder, then the mark.
+            assert_ne!(*count, 5, "the crash");
+            file.sync_all()
+        });
+        let mut lib = reopened(dir.path());
+        unsaved::replay(&folder, &mut lib, &mut Vec::new())
+    });
+    assert!(crashed.is_err());
+    let log = fs::read_to_string(dir.path().join(unsaved::PROGRESS_FILE)).unwrap();
+    assert_eq!(log.lines().count(), 2, "begun, and one mark: {log}");
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let of = |card: &str| -> Vec<String> {
+        reviews_in(&lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect()
+    };
+    assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
 }

@@ -9,12 +9,18 @@
 //! The file is always replaced whole: written beside, then renamed over, so
 //! a crash leaves the old file or the new one, never half of one.
 //!
-//! Replaying never writes an item twice. Before each write the file marks
-//! the item at its head with how far this session's writer has reached. If
-//! Kata stops before the file is updated, the next replay finds the mark:
-//! the head was written if that writer reached past it, and is skipped. A
-//! mark that can't be cleared after a failed write is never passed: the
-//! session writes on under a new writer id (`Library::new_writer`).
+//! Replaying never writes an item twice. Before each write, a mark of how
+//! far this session's writer has reached is added to a log beside the file
+//! ([`PROGRESS_FILE`]), one line a write, made lasting before the write:
+//! appending a line costs one sync, where replacing the file costs two and
+//! grows with it. The log belongs to the file as it was stored when the log
+//! began, which names it: each mark but the last stands for a write done,
+//! and the last marks the item then at the head. If Kata stops, the next
+//! replay reads the file with its log: the head was written if the last
+//! mark's writer reached past it, and is skipped. A mark that can't be
+//! cleared after a failed write is never passed: the session writes on
+//! under a new writer id (`Library::new_writer`). Whenever the file is
+//! stored again, it stands as the log has brought it, and names no log.
 //!
 //! Each session's writes are kept as a batch of their own, under an id:
 //! what pairs one write with another (an undo with its answer, an edit
@@ -57,11 +63,18 @@ pub const NOT_APPLIED_FILE: &str = "unsaved-writes.not-applied.json";
 /// The version of the file of edits not applied.
 pub const NOT_APPLIED_VERSION: u32 = 1;
 
-/// The file's version: each session's writes as a batch. One this Kata
-/// doesn't know is set aside, never read. The first (one list of writes,
-/// from builds before batches) is read as a single batch, begun before
-/// any other.
-pub const UNSAVED_VERSION: u32 = 2;
+/// The file's version: each session's writes as a batch, and the log of
+/// marks it names. One this Kata doesn't know is set aside, never read.
+/// The first (one list of writes, from builds before batches) is read as a
+/// single batch, begun before any other; the second, from before the log,
+/// as naming none.
+pub const UNSAVED_VERSION: u32 = 3;
+
+/// The log of marks beside the file, while a replay writes it.
+pub const PROGRESS_FILE: &str = "unsaved-writes.progress";
+
+/// The log's version, in its first line.
+const PROGRESS_VERSION: u32 = 1;
 
 /// One session's kept writes: an id of its own, fresh each session, and
 /// kept once, however often keeping them is tried; and when the session
@@ -148,6 +161,10 @@ struct UnsavedFile {
     /// folder: told at the next open, once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     set_aside: Vec<String>,
+    /// The log of marks begun with the file as stored, by its id. Read
+    /// in when the file is read, so never set but in that store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress: Option<uuid::Uuid>,
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -172,8 +189,22 @@ impl UnsavedFile {
             batches: VecDeque::new(),
             writing: None,
             set_aside: vec![],
+            progress: None,
             rest: serde_json::Map::new(),
         }
+    }
+
+    /// Take in the marks logged beside the file in `folder` since it was
+    /// stored: each but the last stands for the head written, and the last
+    /// marks the head now.
+    fn take_progress(&mut self, folder: &Path) {
+        let Some(id) = self.progress.take() else { return };
+        let marks = marks_logged(folder, id);
+        let Some((last, done)) = marks.split_last() else { return };
+        for _ in done {
+            self.pop_head();
+        }
+        self.writing = Some(*last);
     }
 
     /// Add `batch`, unless the file holds it already, in the order the
@@ -319,8 +350,15 @@ pub fn any_kept(folder: &DataFolder) -> bool {
     path_in(folder.path()).exists() || own_files(folder.path()).is_ok_and(|found| !found.is_empty())
 }
 
+/// The file in `folder`, its log of marks taken in.
 fn read(folder: &Path) -> Read {
-    read_at(&path_in(folder))
+    match read_at(&path_in(folder)) {
+        Read::Kept(mut file) => {
+            file.take_progress(folder);
+            Read::Kept(file)
+        }
+        other => other,
+    }
 }
 
 fn read_at(path: &Path) -> Read {
@@ -333,13 +371,16 @@ fn read_at(path: &Path) -> Read {
         .ok()
         .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
     match version {
-        Some(v) if v == u64::from(UNSAVED_VERSION) => match serde_json::from_slice::<UnsavedFile>(&bytes) {
-            Ok(mut file) => {
-                file.batches.retain(|batch| !batch.items.is_empty());
-                Read::Kept(file)
+        Some(v) if v == u64::from(UNSAVED_VERSION) || v == 2 => {
+            match serde_json::from_slice::<UnsavedFile>(&bytes) {
+                Ok(mut file) => {
+                    file.version = UNSAVED_VERSION;
+                    file.batches.retain(|batch| !batch.items.is_empty());
+                    Read::Kept(file)
+                }
+                Err(e) => Read::Unreadable(format!("not a list of writes: {e}")),
             }
-            Err(e) => Read::Unreadable(format!("not a list of writes: {e}")),
-        },
+        }
         // One batch, begun before any other; its mark, if any, marks its head.
         Some(1) => match serde_json::from_slice::<FirstFile>(&bytes) {
             Ok(first) => {
@@ -385,6 +426,63 @@ fn put_whole(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
     held.sync_file(&out)?;
     drop(out);
     fs::rename(&beside, path)
+}
+
+/// The log's first line: the file it belongs to.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProgressHead {
+    version: u32,
+    file: uuid::Uuid,
+}
+
+fn progress_in(folder: &Path) -> PathBuf {
+    folder.join(PROGRESS_FILE)
+}
+
+/// The marks logged in `folder` for the file stored under `id`, in order:
+/// none if the log is another's, and none from a line cut short on.
+fn marks_logged(folder: &Path, id: uuid::Uuid) -> Vec<Mark> {
+    let Ok(bytes) = fs::read(progress_in(folder)) else { return Vec::new() };
+    let mut lines = bytes.split_inclusive(|b| *b == b'\n').map(|line| line.strip_suffix(b"\n"));
+    let head = lines.next().flatten().and_then(|line| serde_json::from_slice::<ProgressHead>(line).ok());
+    if !head.is_some_and(|head| head.version == PROGRESS_VERSION && head.file == id) {
+        return Vec::new();
+    }
+    lines.map_while(|line| line.and_then(|line| serde_json::from_slice(line).ok())).collect()
+}
+
+/// A log of marks begun, open to add to.
+struct Progress {
+    out: fs::File,
+}
+
+impl Progress {
+    /// Store `file` as it stands, naming a fresh log, then begin that log.
+    /// In that order: until the log is begun, the file names a log that
+    /// isn't there, which marks nothing, and the log it named before
+    /// stays as long as the file names it.
+    fn begin(held: &DataFolder, file: &mut UnsavedFile) -> io::Result<Self> {
+        let id = uuid::Uuid::new_v4();
+        file.progress = Some(id);
+        let stored = store(held, file);
+        file.progress = None;
+        stored?;
+        let mut first = serde_json::to_vec(&ProgressHead { version: PROGRESS_VERSION, file: id })
+            .map_err(io::Error::other)?;
+        first.push(b'\n');
+        let path = progress_in(held.path());
+        write_whole(held, &path, &first)?;
+        Ok(Self { out: fs::OpenOptions::new().append(true).open(path)? })
+    }
+
+    /// Add `mark`, lasting once this returns.
+    fn log(&mut self, held: &DataFolder, mark: Mark) -> io::Result<()> {
+        let mut line = serde_json::to_vec(&mark).map_err(io::Error::other)?;
+        line.push(b'\n');
+        self.out.write_all(&line)?;
+        held.sync_file(&self.out)
+    }
 }
 
 /// A kept edit not written, as kept for the person to find.
@@ -623,26 +721,35 @@ pub fn replay_with(
         return Replayed::Stopped(message(&e));
     }
     let mut n = 0;
-    // Once a mark may stand in the file, a stop leaves it there.
+    // Once a mark may stand, in the file or its log, a stop leaves it there.
     let mut marked = false;
+    let mut progress: Option<Progress> = None;
     while let Some(head) = file.head().cloned() {
         let reached = match lib.written_by(lib.device()) {
             Ok(seq) => seq,
             Err(e) => return stopped(lib, marked, e.to_string()),
         };
-        file.writing = Some(Mark { device: lib.device(), seq: reached });
+        let log = match &mut progress {
+            Some(log) => log,
+            None => match Progress::begin(held, &mut file) {
+                Ok(log) => progress.insert(log),
+                Err(e) => return stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be updated: {e}")),
+            },
+        };
         marked = true;
-        if let Err(e) = store(held, &file) {
-            return stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be updated: {e}"));
+        if let Err(e) = log.log(held, Mark { device: lib.device(), seq: reached }) {
+            return stopped(lib, marked, format!("{PROGRESS_FILE} couldn't be added to: {e}"));
         }
         step(Step::Marked(n));
+        let mut followed = false;
         match write_kept(lib, &head) {
             Err(e) if !lasting(&e) => {
-                // Certainly not written: the mark goes, or this session's
-                // later writes would pass it and the head be taken as
-                // written. If it can't go, this session writes on under a
-                // new writer id, which leaves the mark's writer where it
-                // stopped: the mark then always reads as not written.
+                // Certainly not written: the mark goes, the file stored as
+                // it stands, naming no log, or this session's later writes
+                // would pass it and the head be taken as written. If it
+                // can't go, this session writes on under a new writer id,
+                // which leaves the mark's writer where it stopped: the mark
+                // then always reads as not written.
                 file.writing = None;
                 let cleared = store(held, &file);
                 return stopped(lib, cleared.is_err(), message(&e));
@@ -657,13 +764,18 @@ pub fn replay_with(
                 // never stored, is dropped as the queue drops it while open.
                 (_, _) => match done {
                     Err(e) => eprintln!("kata: a write kept from quitting was dropped: {}", message(&e)),
-                    Ok(done) => follow(file.head_batch(), &head, &done),
+                    Ok(done) => followed = follow(file.head_batch(), &head, &done),
                 },
             },
         }
         step(Step::Written(n));
         n += 1;
         file.pop_head();
+        // What a write told those after it is in no mark: the file is
+        // stored as it now stands before the next, beginning a new log.
+        if followed {
+            progress = None;
+        }
     }
     // Every item is written and marked done but the head's: a file left
     // behind is found written by its mark at the next replay, and removed
@@ -674,9 +786,15 @@ pub fn replay_with(
         return Replayed::NotRemoved(format!("{UNSAVED_FILE} couldn't be removed: {e}"));
     }
     // Removed. Should the removal not last, the file comes back as it was
-    // last stored, its head marked and written, so nothing is written twice.
+    // last stored, with its log, so nothing is written twice.
     if let Err(e) = held.sync_names() {
         eprintln!("kata: {UNSAVED_FILE} is removed, but the data folder couldn't be synced: {e}");
+    }
+    // Belonging to no file now, the log marks nothing: removed only to tidy.
+    if let Err(e) = fs::remove_file(progress_in(held.path()))
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("kata: {PROGRESS_FILE} couldn't be removed: {e}");
     }
     Replayed::Written
 }
@@ -820,31 +938,36 @@ fn settle_mark(lib: &mut Library, file: &mut UnsavedFile) -> Result<(), CommandE
 /// edit from the same read goes from the new stamp. Another session's
 /// writes are never told: a ticket names an answer only in its own
 /// session, and an edit read in another session meets this one as a
-/// change made since.
-fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) {
-    let Some(items) = batch else { return };
+/// change made since. `batch` begins with the written item itself, never
+/// told. `true` if any after it was.
+fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) -> bool {
+    let Some(items) = batch else { return false };
+    let mut told = false;
     match (written, done) {
         (Kept::Review { ticket, .. }, Done::Review(review)) => {
-            for item in items.iter_mut() {
+            for item in items.iter_mut().skip(1) {
                 if let Kept::Retract { ticket: t, review: r @ None } = item
                     && t == ticket
                 {
                     *r = Some(*review);
+                    told = true;
                 }
             }
         }
         (Kept::Edit { card, seen, .. }, Done::Edit(EditOutcomeView::Saved { seen: now })) => {
-            for item in items.iter_mut() {
+            for item in items.iter_mut().skip(1) {
                 if let Kept::Edit { card: c, seen: s, .. } = item
                     && c == card
                     && s == seen
                 {
                     s.clone_from(now);
+                    told = true;
                 }
             }
         }
         _ => {}
     }
+    told
 }
 
 #[cfg(test)]
