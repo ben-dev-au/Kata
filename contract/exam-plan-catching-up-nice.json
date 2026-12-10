@@ -1,8 +1,8 @@
 {
-  "about": "Catching up counts a near deck's spread must-learn first, then nice (decision 96): 30 new cards over 3 days are 10 a day, and once today takes the one must-learn card the deck is near no more, so the days after give current half, not three quarters: the 45 older cards left, 15 a day with the forgotten back the next day, take 4 more days.",
+  "about": "Catching up counts a near deck's spread must-learn first, then nice (decision 96): 30 new cards over 3 days are 10 a day, and once today takes the one must-learn card the deck is near no more, so the days after give current half, not three quarters: the 42 older cards left, 13 a day (each dearer for the fifth or so expected forgotten) with the forgotten back the next day, take 4 more days.",
   "steps": [
     {"deck": "Old"},
-    {"add": {"deck": "Old", "kind": "basic", "count": 52}},
+    {"add": {"deck": "Old", "kind": "basic", "count": 48}},
     {"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 25000}},
     {"answer": {"card": 1, "key": "front", "grade": "good", "durationMs": 25000}},
     {"answer": {"card": 2, "key": "front", "grade": "good", "durationMs": 25000}},
@@ -51,13 +51,13 @@
     {"answer": {"card": 45, "key": "front", "grade": "good", "durationMs": 25000}},
     {"answer": {"card": 46, "key": "front", "grade": "good", "durationMs": 25000}},
     {"answer": {"card": 47, "key": "front", "grade": "good", "durationMs": 25000}},
-    {"answer": {"card": 48, "key": "front", "grade": "good", "durationMs": 25000}},
-    {"answer": {"card": 49, "key": "front", "grade": "good", "durationMs": 25000}},
-    {"answer": {"card": 50, "key": "front", "grade": "good", "durationMs": 25000}},
-    {"answer": {"card": 51, "key": "front", "grade": "good", "durationMs": 25000}},
     {"wait": 2592000000},
     {"deck": "Course"},
     {"add": {"deck": "Course", "kind": "basic", "count": 30}},
+    {"nice": {"card": 49, "value": true}},
+    {"nice": {"card": 50, "value": true}},
+    {"nice": {"card": 51, "value": true}},
+    {"nice": {"card": 52, "value": true}},
     {"nice": {"card": 53, "value": true}},
     {"nice": {"card": 54, "value": true}},
     {"nice": {"card": 55, "value": true}},
@@ -83,12 +83,8 @@
     {"nice": {"card": 75, "value": true}},
     {"nice": {"card": 76, "value": true}},
     {"nice": {"card": 77, "value": true}},
-    {"nice": {"card": 78, "value": true}},
-    {"nice": {"card": 79, "value": true}},
-    {"nice": {"card": 80, "value": true}},
-    {"nice": {"card": 81, "value": true}},
     {"deckField": {"deck": "Course", "assessments": ["2026-01-07"]}},
     {"setting": {"name": "daily_minutes", "value": 5}},
-    {"today": {"offered": [52, 53, 54, 55, 56, 57, 58, 59, 60, 0, 1, 2, 3, 4, 5, 6], "catchingUpDays": 5}}
+    {"today": {"offered": [48, 49, 50, 51, 52, 53, 54, 55, 56, 0, 1, 2, 3, 4, 5], "catchingUpDays": 5}}
   ]
 }

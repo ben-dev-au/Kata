@@ -21,6 +21,12 @@ use kata_core::store::{Ask, DeckPlan, Library, Order, Scope, StudyQuery, Today};
 /// Nine in the morning, 60 days after T0's day.
 const NOW: i64 = (T0 / DAY_MS + 60) * DAY_MS + 9 * HOUR_MS;
 
+/// A seen prompt's time with too few answers to measure, and an Again
+/// answer's: half as long again, as FSRS's answer times have it (19.38 s to
+/// a Good's 12.38 s).
+const SEEN_MS: f64 = 10_000.0;
+const AGAIN_MS: f64 = (10_000 * 1938 / 1238) as f64;
+
 /// The UTC day holding `now`, as a device in UTC sees it.
 fn day_of(now: i64) -> day::Day {
     day::Day::utc(now)
@@ -89,6 +95,39 @@ impl Day {
     fn today(&self) -> Today {
         self.lib.today(&day_of(self.clock.now_ms())).unwrap()
     }
+
+    /// What the offer prices each of `prompts` at now (decision 102): the
+    /// seen time, and an Again answer's for the share expected forgotten.
+    fn prices(&self, prompts: &[PromptRef]) -> Vec<u64> {
+        let scheduler = Scheduler::new(DEFAULT_RETENTION).unwrap();
+        let price = |p: &PromptRef| {
+            let card = self.lib.card(p.card).unwrap().unwrap();
+            let (_, s) = card.prompts.iter().find(|(key, _)| *key == p.key).unwrap();
+            let recall = scheduler.recall(s.memory.unwrap(), s.last_review_ms.unwrap(), self.clock.now_ms());
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "ms of an answer")]
+            let ms = (SEEN_MS + (1.0 - f64::from(recall)) * (AGAIN_MS - SEEN_MS)).round() as u64;
+            ms
+        };
+        prompts.iter().map(price).collect()
+    }
+
+    /// The time the offer prices `prompts` at, together.
+    fn cost(&self, prompts: &[PromptRef]) -> u64 {
+        self.prices(prompts).iter().sum()
+    }
+
+    /// How many of due `prompts`, in order, fit in `room_ms` as the offer
+    /// prices them, stopping at the first that doesn't.
+    fn fit(&self, prompts: &[PromptRef], room_ms: u64) -> usize {
+        let mut used = 0;
+        let mut fits = |&ms: &u64| {
+            used += ms;
+            used <= room_ms
+        };
+        // Past the room's worth at the cheapest price, none can fit.
+        let most = usize::try_from(room_ms / 10_000 + 1).unwrap().min(prompts.len());
+        self.prices(&prompts[..most]).iter().take_while(|ms| fits(ms)).count()
+    }
 }
 
 #[test]
@@ -134,12 +173,13 @@ fn an_order_by_recall_chooses_from_every_due_prompt() {
     d.minutes(60);
     assert!(d.lib.today_with(&day, Order::MostOverdue).unwrap().offered.contains(&late), "due today");
     d.minutes(5);
+    let n = d.fit(&overdue, 300_000);
     let most_overdue = d.lib.today_with(&day, Order::MostOverdue).unwrap().offered;
-    assert_eq!(most_overdue, overdue[..30]);
+    assert_eq!(most_overdue, overdue[..n]);
     let least = d.lib.today_with(&day, Order::LeastAtRisk).unwrap().offered;
     assert_eq!(least.first(), Some(&late), "the least at risk is the latest due");
     let most = d.lib.today_with(&day, Order::MostAtRisk).unwrap().offered;
-    assert_eq!(most.len(), 30);
+    assert_eq!(most.len(), n);
     assert!(!most.contains(&late));
 }
 
@@ -161,15 +201,18 @@ fn the_offer_fits_the_time_left() {
     let today = d.today();
     assert_eq!(today.budget_ms, Some(600_000));
     assert_eq!(today.minutes_left, Some(10));
-    // 10 s each, the time until 50 answers to seen prompts say otherwise.
-    assert_eq!(today.offered, due[..60]);
+    // 10 s each, the time until 50 answers to seen prompts say otherwise,
+    // and an Again answer's for the fifth or so expected forgotten: 54.
+    let n = d.fit(&due, 600_000);
+    assert_eq!(n, 54);
+    assert_eq!(today.offered, due[..n]);
     for &p in &due[..6] {
         d.answer(p, 10_000);
     }
     let today = d.today();
     assert_eq!(today.used_ms, 60_000);
     assert_eq!(today.minutes_left, Some(9));
-    assert_eq!(today.offered, due[6..60], "the rest of the same offer");
+    assert_eq!(today.offered, due[6..n], "the rest of the same offer");
 }
 
 #[test]
@@ -180,7 +223,9 @@ fn current_gets_half_and_gives_back_what_it_leaves() {
     let old = d.due_cards(older, 100, 30);
     let new = d.due_cards(current, 100, 10);
     d.minutes(10);
-    let expected: Vec<PromptRef> = new[..30].iter().chain(&old[..30]).copied().collect();
+    let n = d.fit(&new, 300_000);
+    let o = d.fit(&old, 600_000 - d.cost(&new[..n]));
+    let expected: Vec<PromptRef> = new[..n].iter().chain(&old[..o]).copied().collect();
     assert_eq!(d.today().offered, expected, "half each, current first");
 
     let mut d = Day::new();
@@ -189,7 +234,8 @@ fn current_gets_half_and_gives_back_what_it_leaves() {
     let old = d.due_cards(older, 100, 30);
     let new = d.due_cards(current, 5, 10);
     d.minutes(10);
-    let expected: Vec<PromptRef> = new.iter().chain(&old[..55]).copied().collect();
+    let o = d.fit(&old, 600_000 - d.cost(&new));
+    let expected: Vec<PromptRef> = new.iter().chain(&old[..o]).copied().collect();
     assert_eq!(d.today().offered, expected, "what current leaves goes to older");
 }
 
@@ -204,7 +250,7 @@ fn an_assessment_within_5_days_gets_three_quarters() {
         let topic = d.new_cards(course, 100, 30);
         d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(days)])]).unwrap();
         d.minutes(10);
-        let older_count = (600 - current * 25) / 10;
+        let older_count = d.fit(&old, 600_000 - current as u64 * 25_000);
         let expected: Vec<PromptRef> = topic[..current].iter().chain(&old[..older_count]).copied().collect();
         assert_eq!(d.today().offered, expected, "an assessment in {days} days");
     }
@@ -219,16 +265,19 @@ fn must_learn_comes_first_and_nice_is_counted() {
     d.mark_nice(&nice);
     d.minutes(10);
     let today = d.today();
-    let expected: Vec<PromptRef> = must.iter().chain(&nice[..10]).copied().collect();
+    let n = d.fit(&nice, 600_000 - d.cost(&must));
+    let expected: Vec<PromptRef> = must.iter().chain(&nice[..n]).copied().collect();
     assert_eq!(today.offered, expected, "must-learn first, though less overdue");
-    assert_eq!(today.nice_waiting, 40);
+    assert_eq!(today.nice_waiting, u32::try_from(50 - n).unwrap());
 }
 
 /// Home says how many nice-to-learn cards wait, so a reversed card counts
 /// once, whether both its sides wait or only one.
 #[test]
 fn nice_waiting_counts_cards_not_prompts() {
-    for (must, offered_nice, waiting) in [(59, 1, 2), (58, 2, 1)] {
+    // A month overdue, each due prompt is 10 s and an Again answer's time
+    // for the fifth or so expected forgotten: 54 fit in 600 s.
+    for (must, offered_nice, waiting) in [(53, 1, 2), (52, 2, 1)] {
         let mut d = Day::new();
         let deck = d.deck("Older");
         d.due_cards(deck, must, 31);
@@ -267,7 +316,7 @@ fn time_used_on_another_device_counts() {
     send(&b, &mut a.lib);
     let today = a.today();
     assert_eq!(today.used_ms, 300_000);
-    assert_eq!(today.offered, due[3..33]);
+    assert_eq!(today.offered, due[3..3 + a.fit(&due[3..], 300_000)]);
 }
 
 #[test]
@@ -281,7 +330,7 @@ fn a_retracted_answer_gives_its_time_back() {
     d.lib.retract(answer).unwrap();
     let today = d.today();
     assert_eq!(today.used_ms, 0);
-    assert_eq!(today.offered, due[..60]);
+    assert_eq!(today.offered, due[..d.fit(&due, 600_000)]);
 }
 
 #[test]
@@ -319,7 +368,7 @@ fn twenty_thousand_due_after_a_year_away() {
     let due = d.due_cards(deck, 20_000, 365);
     d.minutes(15);
     let today = d.today();
-    assert_eq!(today.offered, due[..90]);
+    assert_eq!(today.offered, due[..d.fit(&due, 900_000)]);
     // 200,000 s of due work at 900 s a day would be 223 days, but after a
     // year a third of the answers are forgotten and come back to be learned
     // again, and the rest come back for review within the year: more than
@@ -334,8 +383,9 @@ fn old_new_cards_follow_older_due_ones() {
     let fresh = d.new_cards(deck, 20, 60);
     let due = d.due_cards(deck, 20, 30);
     d.minutes(10);
-    // 200 s of due cards, then 400 s of new ones at 25 s each.
-    let expected: Vec<PromptRef> = due.iter().chain(&fresh[..16]).copied().collect();
+    // The due cards, then new ones at 25 s each in the time they leave.
+    let new = usize::try_from((600_000 - d.cost(&due)) / 25_000).unwrap();
+    let expected: Vec<PromptRef> = due.iter().chain(&fresh[..new]).copied().collect();
     assert_eq!(d.today().offered, expected);
 }
 
@@ -381,8 +431,8 @@ fn a_64th_near_deck_still_gets_three_quarters() {
     d.lib.set_deck(last, vec![DeckField::Assessments(vec![date_in(3)])]).unwrap();
     d.lib.set_setting(Setting::FinalDays, "14").unwrap();
     d.minutes(10);
-    // 450 s for current: 18 new (25 s each); 150 s for older: 15 due.
-    let expected: Vec<PromptRef> = fresh[..18].iter().chain(&due[..15]).copied().collect();
+    // 450 s for current: 18 new (25 s each); 150 s for older's due.
+    let expected: Vec<PromptRef> = fresh[..18].iter().chain(&due[..d.fit(&due, 150_000)]).copied().collect();
     assert_eq!(d.today().offered, expected);
 }
 
@@ -403,7 +453,7 @@ fn the_three_quarters_end_when_must_learn_is_all_seen() {
     // Half again: 300 s for current, less the 125 s its answers took; the
     // five nice-to-learn (125 s) fit, and older has its 300 s and the 50 s
     // current leaves.
-    let expected: Vec<PromptRef> = topic[5..].iter().chain(&old[..35]).copied().collect();
+    let expected: Vec<PromptRef> = topic[5..].iter().chain(&old[..d.fit(&old, 350_000)]).copied().collect();
     assert_eq!(d.today().offered, expected);
 }
 
@@ -431,18 +481,20 @@ fn catching_up_counts_easy_days_and_holidays_ahead() {
     // 3,000 s of due work, 600 s a day, would be today and 4 more. But the
     // fifth or so of each day's answers are forgotten (a month overdue),
     // taking an Again answer's time (with too few to go by, half as long
-    // again as the rest) and back the next day: today and 6 more.
-    assert_eq!(d.today().catching_up_days, Some(7));
-    // Tomorrow and the day after easy (300 s each): one day more.
+    // again as the rest) and back the next day: today and 7 more, the
+    // last day's offer holding all that waits.
+    assert_eq!(d.today().catching_up_days, Some(8));
+    // Tomorrow and the day after easy (300 s each): two days more, the
+    // day's work they lose and its forgotten coming back.
     let weekday =
         |days: i64| LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS) + days).unwrap().weekday();
     d.lib.set_setting(Setting::EasyDays, &format!("[{},{}]", weekday(1), weekday(2))).unwrap();
-    assert_eq!(d.today().catching_up_days, Some(8));
+    assert_eq!(d.today().catching_up_days, Some(10));
     // Days 3 to 5 a holiday, none of them counting, and days 8 and 9 the
-    // easy weekdays again: four days more.
+    // easy weekdays again: three days more.
     let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date_in(3), date_in(5));
     d.lib.set_setting(Setting::Holidays, &holiday).unwrap();
-    assert_eq!(d.today().catching_up_days, Some(12));
+    assert_eq!(d.today().catching_up_days, Some(13));
 }
 
 /// The estimate shares each day as the offer does: what one side doesn't
@@ -508,8 +560,10 @@ fn catching_up_shares_each_day_as_the_offer_does() {
     assert_eq!(d.today().catching_up_days, Some(3));
 
     // Current's share at 100% with one current card due: the older cards
-    // get the day it leaves. 59 older due: 29 today beside the current one,
-    // 30 tomorrow, and the fifth or so of today's forgotten the day after.
+    // get the day it leaves. 59 older due, each 10 s and an Again answer's
+    // time for the fifth or so expected forgotten: 26 today beside the
+    // current one, 27 tomorrow, and the rest with today's forgotten the day
+    // after.
     let mut d = Day::new();
     let older = d.deck("Older");
     let current = d.deck("Current");
@@ -526,24 +580,26 @@ fn catching_up_shares_each_day_as_the_offer_does() {
     d.due_cards(older, 120, 30);
     d.new_cards(current, 200, 5);
     d.minutes(10);
-    // 1,200 s of older due work, 300 s a day, is 4 days, and the forgotten
-    // coming back make it 5.
-    assert_eq!(d.today().catching_up_days, Some(5));
+    // 1,200 s of older due work at 10 s, 300 s a day, would be 4 days; the
+    // fifth or so expected forgotten take an Again answer's time and come
+    // back, making it 6.
+    assert_eq!(d.today().catching_up_days, Some(6));
 
     // Current's share at 100% with 31 current cards due and 300 s a day:
-    // 30 today, and the last tomorrow with the four or so of today's that
-    // are forgotten.
+    // 27 today at 10 s and more for the tenth or so expected forgotten, and
+    // the other 4 tomorrow with the three or so of today's forgotten.
     let mut d = Day::new();
     let current = d.deck("Current");
     d.due_cards(current, 31, 10);
     d.minutes(5);
     d.lib.set_setting(Setting::CurrentShare, "100").unwrap();
-    assert_eq!(d.today().offered.len(), 30);
+    assert_eq!(d.today().offered.len(), 27);
     assert_eq!(d.today().catching_up_days, Some(2));
 
-    // Current's share at 100% with one current new card: 57 of 101 older
-    // due today beside it (25 s and 570 s), the other 44 tomorrow with the
-    // 11 or so of today's that are forgotten.
+    // Current's share at 100% with one current new card: the older due
+    // today beside it (25 s, and 51 of 101 older in the 575 s left), and
+    // the other 50 with the 10 or so of today's that are forgotten are more
+    // than tomorrow holds: today and two more.
     let mut d = Day::new();
     let older = d.deck("Older");
     let current = d.deck("Current");
@@ -551,9 +607,9 @@ fn catching_up_shares_each_day_as_the_offer_does() {
     let fresh = d.new_cards(current, 1, 5);
     d.minutes(10);
     d.lib.set_setting(Setting::CurrentShare, "100").unwrap();
-    let expected: Vec<PromptRef> = fresh.iter().chain(&due[..57]).copied().collect();
+    let expected: Vec<PromptRef> = fresh.iter().chain(&due[..d.fit(&due, 575_000)]).copied().collect();
     assert_eq!(d.today().offered, expected);
-    assert_eq!(d.today().catching_up_days, Some(2));
+    assert_eq!(d.today().catching_up_days, Some(3));
 }
 
 #[test]
@@ -571,13 +627,16 @@ fn a_session_asks_todays_offer_page_by_page() {
     let mut asked = Vec::new();
     let mut held: Vec<PromptRef> = Vec::new();
     let mut page = d.lib.study(&query(Scope::All), None, 20).unwrap();
-    assert_eq!(page.total, Some(60));
+    assert_eq!(page.total, Some(u32::try_from(offer.len()).unwrap()));
     loop {
         let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
         let next = page.next.clone();
         held.extend(&prompts);
+        // Each answer takes what the offer priced it at, so the day's time
+        // left holds the rest of the offer.
         for p in held.drain(..prompts.len() / 2).collect::<Vec<_>>() {
-            d.answer(p, 10_000);
+            let ms = d.prices(&[p])[0];
+            d.answer(p, u32::try_from(ms).unwrap());
         }
         asked.extend(prompts);
         let Some(after) = next else { break };
@@ -594,8 +653,9 @@ fn a_session_asks_todays_offer_page_by_page() {
     d.minutes(10);
     let page = d.lib.study(&query(Scope::Deck(current)), None, 50).unwrap();
     let prompts: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
-    assert_eq!(prompts, new[..30], "a deck's part of today");
-    assert_eq!(page.total, Some(30));
+    let n = d.fit(&new, 300_000);
+    assert_eq!(prompts, new[..n], "a deck's part of today");
+    assert_eq!(page.total, Some(u32::try_from(n).unwrap()));
 }
 
 /// The local day `days` from now.
@@ -626,10 +686,10 @@ fn an_easy_day_gets_half() {
     let weekday = LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS)).unwrap().weekday();
     d.lib.set_setting(Setting::EasyDays, &format!("[{weekday}]")).unwrap();
     let today = d.today();
-    // Half of 15 minutes, rounded down to whole minutes: 420 s, 42 at 10 s.
+    // Half of 15 minutes, rounded down to whole minutes: 420 s.
     assert_eq!(today.budget_ms, Some(420_000));
     assert_eq!(today.minutes_left, Some(7));
-    assert_eq!(today.offered, due[..42]);
+    assert_eq!(today.offered, due[..d.fit(&due, 420_000)]);
     // Easy days need a daily time to halve.
     d.lib.set_setting(Setting::DailyMinutes, "null").unwrap();
     assert_eq!(d.today().offered, due);
@@ -716,8 +776,8 @@ fn a_holiday_removed_while_away_brings_catching_up() {
     let today = d.today();
     // The work waited: 3,000 s of it, 600 s a day, and the forgotten taking
     // longer and back the next day.
-    assert_eq!(today.offered, due[..60]);
-    assert_eq!((today.holiday_until, today.catching_up_days), (None, Some(7)));
+    assert_eq!(today.offered, due[..d.fit(&due, 600_000)]);
+    assert_eq!((today.holiday_until, today.catching_up_days), (None, Some(8)));
 }
 
 #[test]
@@ -754,7 +814,7 @@ fn all_due_asks_phase_6s_rule_with_a_daily_time() {
     let due = d.due_cards(deck, 100, 30);
     let fresh = d.new_cards(deck, 30, 30);
     d.minutes(5);
-    assert_eq!(flip_session(&d, day_of(NOW)), due[..30], "today's share: 300 s");
+    assert_eq!(flip_session(&d, day_of(NOW)), due[..d.fit(&due, 300_000)], "today's share: 300 s");
     let query = StudyQuery {
         scope: Scope::Deck(deck),
         mode: StudyMode::Flip,
@@ -1479,15 +1539,15 @@ fn catching_up_follows_a_spread() {
     d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(52)])]).unwrap();
     d.minutes(10);
     let today = d.today();
-    // 10 a day of the 500 over 50 days (250 s), and 35 of the older (350 s):
-    // 300 at 35 a day would be today and 8 more. But the older waited two
+    // 10 a day of the 500 over 50 days (250 s), and the older in the 350 s
+    // left: 35 at 10 s would be today and 8 more. But the older waited two
     // months, so nearly a quarter of each day's are forgotten, taking
     // longer and back the next day, and from the fifth day the course's
     // learned cards come back due, taking current's time before its new
-    // ones: today and 14 more.
+    // ones: today and 15 more.
     assert_eq!(only(&today.offered, &topic).len(), 10);
-    assert_eq!(only(&today.offered, &due).len(), 35);
-    assert_eq!(today.catching_up_days, Some(15));
+    assert_eq!(only(&today.offered, &due).len(), d.fit(&due, 350_000));
+    assert_eq!(today.catching_up_days, Some(16));
     let (promised, normal) = promise_and_normal(&mut d);
     assert!(normal <= i64::from(promised), "promised {promised}, normal on day {normal}");
 }
@@ -1507,12 +1567,13 @@ fn catching_up_follows_a_spread_of_nice_cards() {
     d.minutes(10);
     let today = d.today();
     // A spread of 200 over 3 days is 67 a day. Today is near: 450 s for
-    // current (the must-learn card and 17 nice) and 150 s for older (15).
+    // current (the must-learn card and 17 nice) and 150 s for older (13,
+    // each 10 s and more for the quarter or so expected forgotten).
     assert_eq!(only(&today.offered, &topic), topic[..18]);
-    assert_eq!(only(&today.offered, &due), due[..15]);
-    // Then near no more, so half each: 12 nice and 30 older a day. The
-    // spread's 182 left come 67, 67 and 48; 285 older would take today and
-    // 10 more, and with nearly a quarter of each day's forgotten, taking
-    // longer and back the next day, today and 16 more.
+    assert_eq!(only(&today.offered, &due), due[..d.fit(&due, 150_000)]);
+    // Then near no more, so half each: 12 nice and about 26 older a day. The
+    // spread's 182 left come 67, 67 and 48; the 287 older left at 10 s each
+    // would take today and 10 more, and with nearly a quarter of each day's
+    // forgotten, taking longer and back the next day, today and 16 more.
     assert_eq!(today.catching_up_days, Some(17));
 }

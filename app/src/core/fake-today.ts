@@ -6,7 +6,7 @@
 // unseen), older cards the rest, must-learn first on each side, each prompt
 // costing the time recent answers took.
 import { CoreError, MAX_PAGE, type DeckPlan, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
-import { catchingUp, type Asked } from "./fake-catching-up";
+import { catchingUp, dueCost, recallAt, type Asked, type Costs } from "./fake-catching-up";
 import { counted, startOfDay, type ZonedDay } from "./zoned";
 
 const DAY_MS = 86_400_000;
@@ -347,7 +347,13 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
     return false;
   });
   older.sort((a, b) => compare(a.at, b.at));
-  const cost = (o: Offered) => (o.at.isNew ? times.newMs : times.seenMs);
+  const costs: Costs = { seen: Math.max(1, times.seenMs), again: Math.max(1, times.againMs), new: Math.max(1, times.newMs) };
+  // A due prompt is priced by its chance of recall now, as the estimate prices it.
+  const cost = (o: Offered) => {
+    if (o.at.isNew) return costs.new;
+    const p = byPrompt.get(`${o.prompt.card}/${o.prompt.key}`);
+    return Math.round(dueCost(costs, 1 - (p ? recallAt(p, dueBy) : 1)));
+  };
   const currentBudget = Math.floor((budget * share) / 100);
   let spent = used;
   let spentCurrent = usedCurrent;
@@ -407,7 +413,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
       return { group: o.at.group, isNew: o.at.isNew, key: `${o.prompt.card}/${o.prompt.key}`, due: p?.due ?? null, last: p?.last ?? null, reps: p?.reps ?? 0 };
     };
     // Due prompts are read up to what the time left holds, as the core reads them.
-    const limit = Math.floor(Math.max(0, budget - used) / Math.max(times.seenMs, SHORTEST_MS)) + 1;
+    const limit = Math.floor(Math.max(0, budget - used) / Math.max(Math.min(costs.seen, costs.again), SHORTEST_MS)) + 1;
     const read: Asked[] = [];
     const readOf = new Map<number, number>();
     for (const o of [...current, ...older]) {
@@ -430,7 +436,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
       day,
       dueBy,
       budget: (n) => dayBudget(workload, day.localDay + n) ?? 0,
-      costs: { seen: Math.max(1, times.seenMs), again: Math.max(1, times.againMs), new: Math.max(1, times.newMs) },
+      costs,
       ownShare: workload.currentShare,
       arrive: (n, dayMs, joining) => {
         for (const a of ahead.values()) {

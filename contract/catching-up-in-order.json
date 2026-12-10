@@ -1,5 +1,5 @@
 {
-  "about": "Catching up follows the day's order (decision 82): older new cards take older's half, so current's due cards get only their share, 15 a day. 45 left, with about one in ten answered forgotten and back the next day, is today and four more.",
+  "about": "Catching up follows the day's order (decision 82): older new cards take older's half, so current's due cards get only their share, 14 a day, each a little dearer for the tenth or so expected forgotten. 46 left, with those forgotten back the next day, is today and four more.",
   "steps": [
     {"deck": "Older"},
     {"add": {"deck": "Older", "kind": "basic", "count": 100}},
@@ -68,6 +68,6 @@
     {"answer": {"card": 159, "key": "front", "grade": "good", "durationMs": 10000}},
     {"wait": 432000000},
     {"setting": {"name": "daily_minutes", "value": 5}},
-    {"today": {"offered": [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "catchingUpDays": 5}}
+    {"today": {"offered": [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "catchingUpDays": 5}}
   ]
 }

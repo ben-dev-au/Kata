@@ -53,6 +53,35 @@ impl Library {
     }
 }
 
+/// What one answer is expected to take, in ms: a new prompt's the new
+/// prompts' time; a due prompt's the seen prompts' time, but for the share
+/// of its answers expected forgotten, which takes the Again answers' time.
+/// Today's offer and the catching-up estimate both price answers so.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Costs {
+    pub(super) seen: f64,
+    pub(super) again: f64,
+    pub(super) new: f64,
+}
+
+impl Costs {
+    pub(super) fn of(times: Times) -> Self {
+        let ms = |t: u32| f64::from(t.max(1));
+        Self { seen: ms(times.answers.seen_ms), again: ms(times.again_ms), new: ms(times.answers.new_ms) }
+    }
+
+    /// A due prompt `forgotten` (0 to 1) of whose answers are expected
+    /// forgotten: with a chance of recall R, 1 minus R.
+    pub(super) fn due(self, forgotten: f64) -> f64 {
+        self.seen + forgotten.clamp(0.0, 1.0) * (self.again - self.seen)
+    }
+
+    /// The fewest ms any due prompt can take.
+    pub(super) fn least_due(self) -> f64 {
+        self.seen.min(self.again)
+    }
+}
+
 /// [`Library::answer_times`], read through `conn`.
 pub(super) fn answer_times_of(conn: &Connection) -> Result<AnswerTimes> {
     Ok(times_of(conn)?.answers)

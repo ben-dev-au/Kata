@@ -17,12 +17,12 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::NOT_RETRACTED;
-use super::catching_up::{Costs, Falling, Forecast, catching_up};
+use super::catching_up::{Falling, Forecast, catching_up};
 use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
 use super::study::begun_today;
-use super::times::{SHORTEST_MS, Times, times_of};
+use super::times::{Costs, SHORTEST_MS, times_of};
 use crate::date::LocalDate;
 use crate::day::Day;
 use crate::error::Result;
@@ -118,6 +118,16 @@ pub(super) struct Candidate {
     pub at: Place,
     pub prompt: PromptRef,
     pub deck: Uuid,
+    /// Its memory and last answer, which price its answer by its chance of
+    /// recall; `None` for one never answered, or read without them.
+    pub memory: Option<(Memory, i64)>,
+}
+
+impl Candidate {
+    /// Its chance of recall at `now`: 1 for one with no memory read.
+    pub(super) fn recall(&self, scheduler: &Scheduler, now: i64) -> f32 {
+        self.memory.map_or(1.0, |(memory, last)| scheduler.recall(memory, last, now))
+    }
 }
 
 /// The day's offer, with its places, before Home's counts.
@@ -181,7 +191,9 @@ fn limited(
     budget: u64,
 ) -> Result<Offer> {
     let date = day.date();
-    let Times { answers: times, again_ms } = times_of(conn)?;
+    let read_times = times_of(conn)?;
+    let times = read_times.answers;
+    let costs = Costs::of(read_times);
     let courses = Courses::read(conn, date, workload)?;
     // Cards added since this many days' midnight are current.
     let cut = date.add_days(-i64::from(workload.current_days)).map_or(i64::MIN, |d| day.start_of(d));
@@ -191,8 +203,10 @@ fn limited(
     let left = budget.saturating_sub(used);
     // No read needs more than the time left holds at its kind's time (and
     // one more, for a day with time for none).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "milliseconds of an answer")]
+    let least_due = costs.least_due() as u64;
     let limits = (
-        left / u64::from(times.seen_ms.max(SHORTEST_MS)) + 1,
+        left / least_due.max(u64::from(SHORTEST_MS)) + 1,
         left / u64::from(times.new_ms.max(SHORTEST_MS)) + 1,
     );
     let counts = Counts::read(conn, cut, due_by, &courses.coming)?;
@@ -230,7 +244,11 @@ fn limited(
     current.dedup_by_key(|c| c.prompt);
     hold_back_new(&mut current, &plans);
     behind.sort_by_key(|c| c.at);
-    let cost = |c: &Candidate| u64::from(if c.at.new { times.new_ms } else { times.seen_ms });
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "milliseconds of an answer")]
+    let cost = |c: &Candidate| {
+        let forgotten = || 1.0 - f64::from(c.recall(scheduler, due_by));
+        (if c.at.new { costs.new } else { costs.due(forgotten()) }).round() as u64
+    };
     let (taken_current, taken_older) =
         fill(&current, &behind, cost, budget, used, used_current, budget * u64::from(share) / 100);
     let places: Vec<Candidate> =
@@ -249,15 +267,9 @@ fn limited(
     let catching_up_days = match waits {
         Some((left, held)) => {
             let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
-            let mut forecast =
-                Forecast::read(conn, scheduler, current.iter().chain(&behind), &extra, due_by)?;
+            let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by)?;
             forecast.offered_today(&places, &extra)?;
             forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
-            let costs = Costs {
-                seen: f64::from(times.seen_ms.max(1)),
-                again: f64::from(again_ms.max(1)),
-                new: f64::from(times.new_ms.max(1)),
-            };
             Some(estimate(left, ahead, forecast, costs, workload, date)?)
         }
         None => None,
@@ -798,31 +810,38 @@ fn candidate(
     let ord: i64 = r.get(2)?;
     let due: Option<i64> = r.get(3)?;
     let deck: Uuid = r.get(4)?;
-    let sort = match recall {
-        Some((scheduler, order, now)) if !new && order != Order::MostOverdue => {
+    let (sort, memory) = match recall {
+        Some((scheduler, order, now)) if !new => {
             let memory = match (r.get(5)?, r.get(6)?, r.get(7)?) {
                 (Some(stability), Some(difficulty), Some(stability_fast)) => {
                     Some(Memory { stability, difficulty, stability_fast })
                 }
                 _ => None,
             };
-            let last: Option<i64> = r.get(8)?;
-            recall_sort(scheduler, order, memory.zip(last), now)
+            let memory = memory.zip(r.get::<_, Option<i64>>(8)?);
+            // Most overdue sorts by due; recall is worked out only to price
+            // what the day takes.
+            let sort = if order == Order::MostOverdue {
+                due.unwrap_or(0)
+            } else {
+                recall_sort(order, memory.map_or(1.0, |(memory, last)| scheduler.recall(memory, last, now)))
+            };
+            (sort, memory)
         }
-        _ => due.unwrap_or(0),
+        _ => (due.unwrap_or(0), None),
     };
     Ok(parse_key(&key).map(|key| Candidate {
         at: Place { group, new, sort, card, ord },
         prompt: PromptRef { card: CardId::from_uuid(card), key },
         deck,
+        memory,
     }))
 }
 
 /// A sort value for predicted recall now, lowest first for most at risk.
-fn recall_sort(scheduler: &Scheduler, order: Order, memory: Option<(Memory, i64)>, now: i64) -> i64 {
-    let Some((memory, last)) = memory else { return 0 };
+fn recall_sort(order: Order, recall: f32) -> i64 {
     #[allow(clippy::cast_possible_truncation, reason = "recall is between 0 and 1")]
-    let scaled = (f64::from(scheduler.recall(memory, last, now)) * 1e9) as i64;
+    let scaled = (f64::from(recall) * 1e9) as i64;
     if order == Order::LeastAtRisk { -scaled } else { scaled }
 }
 
@@ -1014,16 +1033,15 @@ struct Reads<'a> {
     counts: &'a Counts,
 }
 
-impl Reads<'_> {
-    /// Columns a candidate needs, with the recall order's when it has one.
-    fn columns(&self) -> &'static str {
-        if self.order == Order::MostOverdue {
-            "p.card, p.key, p.ord, p.due, p.deck"
-        } else {
-            "p.card, p.key, p.ord, p.due, p.deck, p.stability, p.difficulty, p.stability_fast, p.last_review"
-        }
-    }
+/// The columns a new candidate is read from, all in the covering indexes.
+const NEW_COLUMNS: &str = "p.card, p.key, p.ord, p.due, p.deck";
 
+/// The columns a due candidate is read from: with its memory, which prices
+/// it and sorts it by recall.
+const CANDIDATE_COLUMNS: &str =
+    "p.card, p.key, p.ord, p.due, p.deck, p.stability, p.difficulty, p.stability_fast, p.last_review";
+
+impl Reads<'_> {
     /// One side's due prompts and then its new ones, of one kind.
     fn side(&self, side: Side<'_>, nice: bool) -> Result<Vec<Candidate>> {
         let mut args = vec![Value::Integer(i64::from(nice)), Value::Integer(self.cut)];
@@ -1095,6 +1113,7 @@ impl Reads<'_> {
                 at: Place { group: AHEAD, new: false, sort, card, ord },
                 prompt: PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? },
                 deck,
+                memory: Some((memory, last)),
             });
         }
         Ok(found)
@@ -1150,7 +1169,7 @@ impl Reads<'_> {
             let sql = format!(
                 "SELECT {} FROM prompts p INDEXED BY {index}
                  WHERE p.active = 1 AND p.studyable = 1 AND {filter} AND {due} ORDER BY {order} LIMIT ?{}",
-                self.columns(),
+                if new { NEW_COLUMNS } else { CANDIDATE_COLUMNS },
                 args.len()
             );
             let mut stmt = self.conn.prepare_cached(&sql)?;

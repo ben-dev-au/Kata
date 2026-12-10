@@ -1,8 +1,8 @@
 {
-  "about": "Catching up counts the cards it answers coming back (decision 102): 58 due at 10 s and 5 minutes a day would be 30 today and 28 tomorrow, but about one in ten of today's 30 is forgotten and back tomorrow, and 28 and those 3 are more than a day holds: today and two more.",
+  "about": "Catching up counts the cards it answers coming back (decision 102): 56 due at 10 s, each a little dearer for the tenth or so expected forgotten, at 5 minutes a day would be 28 today and 28 tomorrow, but about one in ten of today's 28 is forgotten and back tomorrow, and 28 and those 3 are more than a day holds: today and two more.",
   "steps": [
     {"deck": "Current"},
-    {"add": {"deck": "Current", "kind": "basic", "count": 58}},
+    {"add": {"deck": "Current", "kind": "basic", "count": 56}},
     {"answer": {"card": 0, "key": "front", "grade": "good"}},
     {"answer": {"card": 1, "key": "front", "grade": "good"}},
     {"answer": {"card": 2, "key": "front", "grade": "good"}},
@@ -59,10 +59,8 @@
     {"answer": {"card": 53, "key": "front", "grade": "good"}},
     {"answer": {"card": 54, "key": "front", "grade": "good"}},
     {"answer": {"card": 55, "key": "front", "grade": "good"}},
-    {"answer": {"card": 56, "key": "front", "grade": "good"}},
-    {"answer": {"card": 57, "key": "front", "grade": "good"}},
     {"wait": 432000000},
     {"setting": {"name": "daily_minutes", "value": 5}},
-    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29], "catchingUpDays": 3}}
+    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27], "catchingUpDays": 3}}
   ]
 }

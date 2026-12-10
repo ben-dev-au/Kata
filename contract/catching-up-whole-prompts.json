@@ -1,5 +1,5 @@
 {
-  "about": "Catching up counts whole prompts, as the offer takes them: new cards take 35 s, so eight use 280 s of current's 300 and the rest goes to older, which answers 32 a day. 64 left, with about one in ten answered forgotten and back the next day, is today and three more.",
+  "about": "Catching up counts whole prompts, as the offer takes them: new cards take 35 s, so eight use 280 s of current's 300 and the rest goes to older, which answers 30 a day, each a little dearer for the tenth or so expected forgotten. 66 left, with those forgotten back the next day, is today and three more.",
   "steps": [
     {"deck": "Older"},
     {"add": {"deck": "Older", "kind": "basic", "count": 96}},
@@ -104,6 +104,6 @@
     {"deck": "Current"},
     {"add": {"deck": "Current", "kind": "basic", "count": 50}},
     {"setting": {"name": "daily_minutes", "value": 10}},
-    {"today": {"offered": [96, 97, 98, 99, 100, 101, 102, 103, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31], "catchingUpDays": 4}}
+    {"today": {"offered": [96, 97, 98, 99, 100, 101, 102, 103, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29], "catchingUpDays": 4}}
   ]
 }

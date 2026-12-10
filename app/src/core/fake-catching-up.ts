@@ -5,9 +5,9 @@
 // way comes back as the schedule would bring it back, counted by its chance
 // of being recalled (decision 102): with that chance on a Good's day,
 // otherwise on an Again's (the next day at the soonest). The share expected
-// forgotten takes the Again answers' time. Prompts not yet due join on the
-// day they fall due. Counts here may be part prompts. The last day is the
-// first whose offer, pricing prompts as the offer does, holds all that is due.
+// forgotten takes the Again answers' time, as the offer prices it. Prompts
+// not yet due join on the day they fall due. Counts here may be part
+// prompts. The last day is the first whose offer holds all that is due.
 //
 // The made-up schedule has fixed intervals, so its memory is how many times
 // a prompt was answered and its last interval, and its chance of recall is
@@ -69,6 +69,24 @@ function memoryOf(p: { due: number | null; last: number | null; reps: number }):
 function recall(memory: Memory | null, elapsedMs: number): number {
   if (memory === null) return 1;
   return 0.9 ** ((Math.max(0, elapsedMs) / Math.max(memory.intervalMs, DAY_MS)) ** FORGETTING);
+}
+
+/** What answers take (ms): a seen prompt's, an Again answer's and a new prompt's. */
+export interface Costs {
+  seen: number;
+  again: number;
+  new: number;
+}
+
+/** A due prompt's answer, `forgotten` (0 to 1) of which is expected forgotten: the seen time, and the Again time for that share. Today's offer and the estimate both price answers so. */
+export function dueCost(costs: Costs, forgotten: number): number {
+  return costs.seen + Math.min(1, Math.max(0, forgotten)) * (costs.again - costs.seen);
+}
+
+/** A prompt's chance of recall at `at`: 1 for one never answered. */
+export function recallAt(p: { due: number | null; last: number | null; reps: number }, at: number): number {
+  const memory = memoryOf(p);
+  return memory && p.last !== null ? recall(memory, at - p.last) : 1;
 }
 
 /** The days until an interval's prompt comes back: the next day at the soonest. */
@@ -267,8 +285,7 @@ export interface Start {
   dueBy: number;
   /** The time of day `n` (today 0). */
   budget: (n: number) => number;
-  /** What an answer takes: a seen prompt's, an Again answer's and a new prompt's (ms). */
-  costs: { seen: number; again: number; new: number };
+  costs: Costs;
   ownShare: number;
   /** New prompts that join on day `n` with `time`, by key (a spread's). */
   arrive: (n: number, time: number, joining: Map<number, number>) => void;
@@ -385,41 +402,19 @@ export function catchingUp(start: Start): number {
   for (const [key, n] of start.left) pool(key).add(key % 2 === 1 ? unseen : of(key >> 1), n);
   const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
   const { costs } = start;
-  // A due prompt costs the seen time, and the Again time for the share of its answers expected forgotten.
+  // Each answer is priced as the offer prices it.
   const takeInOrder = (isOlder: boolean, room: number, answered: [number, number, number][]): number => {
     let used = 0;
     for (const [key, p] of inOrder()) {
       if ((((key >> 1) & OLDER) !== 0) !== isOlder || p.total <= NONE) continue;
       const isNew = key % 2 === 1;
-      const [taken, all] = p.takeWithin(key >> 1, room - used, (node) => (isNew ? costs.new : costs.seen + returns.forgotten(node) * (costs.again - costs.seen)), answered);
+      const [taken, all] = p.takeWithin(key >> 1, room - used, (node) => (isNew ? costs.new : dueCost(costs, returns.forgotten(node))), answered);
       used += taken;
       if (!all) break;
     }
     return used;
   };
-  /** Whether a day's offer, pricing every due prompt at the seen time as the offer does, leaves no due prompt out. */
-  const offerHoldsAll = (dayMs: number, currentMs: number): boolean => {
-    const counts = inOrder().map(([key, p]): [number, number] => [key, p.total]);
-    const take = (isOlder: boolean, room: number): number => {
-      let used = 0;
-      for (const entry of counts) {
-        const [key, n] = entry;
-        if ((((key >> 1) & OLDER) !== 0) !== isOlder || n <= NONE) continue;
-        const each = key % 2 === 1 ? costs.new : costs.seen;
-        const k = Math.min(n, Math.max(0, Math.floor((room - used) / each)));
-        entry[1] = n - k;
-        used += k * each;
-        if (n - k > NONE) break;
-      }
-      return used;
-    };
-    let used = take(false, currentMs);
-    used += take(true, dayMs - used);
-    used += take(false, dayMs - used);
-    const first = counts.find(([, n]) => n > NONE);
-    if (used <= 0 && dayMs > 0 && first) first[1] -= Math.min(1, first[1]);
-    return counts.reduce((sum, [key, n]) => sum + (key % 2 === 0 ? n : 0), 0) < HALF;
-  };
+  const dueWaits = () => inOrder().reduce((sum, [key, p]) => sum + (key % 2 === 0 ? p.total : 0), 0) >= HALF;
   /** A near deck with no must-learn card left to learn is near no more. */
   const endLearnedNear = () => {
     const learned = inOrder().filter(([key]) => {
@@ -435,7 +430,8 @@ export function catchingUp(start: Start): number {
     }
   };
   let days = 1;
-  while (days < MOST_DAYS) {
+  // The last day is the one whose offer leaves no due prompt out.
+  while (dueWaits() && days < MOST_DAYS) {
     const dayMs = start.budget(days);
     const joining = new Map<number, number>();
     start.arrive(days, dayMs, joining);
@@ -446,8 +442,6 @@ export function catchingUp(start: Start): number {
     const isNear = inOrder().some(([key, p]) => key >> 1 < NOT_NEAR && key % 2 === 1 && p.total > NONE);
     const share = isNear ? 75 : Math.min(100, start.ownShare);
     const currentMs = Math.floor((dayMs * share) / 100);
-    // This day's offer is the last that catching up takes.
-    if (offerHoldsAll(dayMs, currentMs)) return days + 1;
     const answered: [number, number, number][] = [];
     let used = takeInOrder(false, currentMs, answered);
     used += takeInOrder(true, dayMs - used, answered);

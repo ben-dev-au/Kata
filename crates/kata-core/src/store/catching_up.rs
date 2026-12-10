@@ -20,6 +20,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
 use uuid::Uuid;
 
+use super::times::Costs;
 use super::today::{AHEAD, Candidate, Group, NICE, NOT_NEAR, OLDER, list};
 use crate::date::LocalDate;
 use crate::day::Day;
@@ -80,16 +81,6 @@ impl At {
     const fn new(memory: Option<Memory>, elapsed: f32) -> Self {
         Self { memory, elapsed, back: None, forgotten: 0.0 }
     }
-}
-
-/// What one answer takes, in ms: a due prompt's the seen prompts' time,
-/// but for the share expected forgotten, which takes the Again answers'
-/// time; a new prompt's its own.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Costs {
-    pub(super) seen: f64,
-    pub(super) again: f64,
-    pub(super) new: f64,
 }
 
 /// What one answer leads to: a Good's days and node, and an Again's, each
@@ -410,8 +401,7 @@ fn answer(returns: &mut Returns, coming: &mut Coming, day: u32, answered: &Answe
 /// Takes whole prompts of one side (older or current) in the day's order
 /// while they fit in `room` ms, stopping at the first that doesn't, as the
 /// offer does; the ms taken. Part prompts are taken whole when they fit.
-/// A due prompt costs the seen time, and the Again time for the share of
-/// its answers expected forgotten.
+/// Each is priced as the offer prices it ([`Costs`]).
 ///
 /// # Errors
 /// `Scheduler` if FSRS rejects a step.
@@ -428,13 +418,7 @@ fn take_in_order(
         if pool.total <= NONE {
             continue;
         }
-        let price = |node| {
-            Ok(if new {
-                costs.new
-            } else {
-                costs.seen + returns.forgotten(node)? * (costs.again - costs.seen)
-            })
-        };
+        let price = |node| Ok(if new { costs.new } else { costs.due(returns.forgotten(node)?) });
         let (taken, all) = pool.take_within(group, room - used, price, answered)?;
         used += taken;
         if !all {
@@ -480,49 +464,18 @@ fn join(left: &mut Pools, joining: impl Iterator<Item = (Group, Node, f64)>) {
     }
 }
 
-/// Whether a day's offer leaves no due prompt out: the offer prices every
-/// due prompt at the seen time, as Home's promise is kept on the first
-/// day whose offer holds all that is due. Taken as [`take_in_order`]
-/// takes, over the counts alone.
-fn offer_holds_all(left: &Pools, day_ms: f64, current_ms: f64, costs: Costs) -> bool {
-    let mut counts: Vec<((Group, bool), f64)> = left.iter().map(|(&key, pool)| (key, pool.total)).collect();
-    let mut take = |older: bool, room: f64| {
-        let mut used = 0.0;
-        for ((_, new), n) in counts.iter_mut().filter(|((group, _), _)| (group & OLDER != 0) == older) {
-            if *n <= NONE {
-                continue;
-            }
-            let each = if *new { costs.new } else { costs.seen };
-            let k = n.min(((room - used) / each).floor().max(0.0));
-            *n -= k;
-            used += k * each;
-            if *n > NONE {
-                break;
-            }
-        }
-        used
-    };
-    let mut used = take(false, current_ms);
-    used += take(true, day_ms - used);
-    used += take(false, day_ms - used);
-    if used <= 0.0
-        && day_ms > 0.0
-        && let Some((_, n)) = counts.iter_mut().find(|(_, n)| *n > NONE)
-    {
-        *n -= n.min(1.0);
-    }
-    counts.iter().filter(|((_, new), _)| !new).map(|(_, n)| n).sum::<f64>() < HALF
+fn due_waits(left: &Pools) -> bool {
+    left.iter().filter(|((_, new), _)| !new).map(|(_, pool)| pool.total).sum::<f64>() >= HALF
 }
 
-/// Days until the first day whose offer holds all that is due, today
-/// counting as the first. Each later day is shared as the offer shares one, over what waits
+/// Days until the due work today leaves is done, today counting as the
+/// first: the last is the first day whose offer holds all that is due.
+/// Each later day is shared as the offer shares one, over what waits
 /// in the day's order: current up to its share (three quarters while a
 /// near deck has must-learn cards to learn), older up to the day's time,
 /// then current again, in whole prompts, and one prompt on a day with time
 /// too short for any; so new cards that come before due ones hold them
-/// back here too. A day's work is its time at what answers are expected to
-/// take ([`Costs`]), while its offer, which says whether it is the last,
-/// prices them as the offer does. What the `forecast` brings joins what
+/// back here too, each answer priced as the offer prices it. What the `forecast` brings joins what
 /// waits on its day, and each answer the estimate counts comes back in its
 /// turn. `arrive` adds new prompts that join on a day (a spread's).
 ///
@@ -539,7 +492,7 @@ pub(super) fn catching_up(
     let unseen = forecast.returns.unseen();
     let mut days = 1;
     let mut answered = Vec::new();
-    while days < MOST_DAYS {
+    while due_waits(&left) && days < MOST_DAYS {
         let day = budget(days);
         let mut joining = BTreeMap::new();
         arrive(days, day, &mut joining);
@@ -553,10 +506,6 @@ pub(super) fn catching_up(
         let share = if near { 75 } else { own_share.min(100) };
         #[allow(clippy::cast_precision_loss, reason = "milliseconds of a day")]
         let (day_ms, current_ms) = (day as f64, (day * share / 100) as f64);
-        if offer_holds_all(&left, day_ms, current_ms, costs) {
-            // This day's offer is the last that catching up takes.
-            return Ok(days + 1);
-        }
         answered.clear();
         let returns = &mut forecast.returns;
         let mut used = take_in_order(&mut left, returns, false, current_ms, costs, &mut answered)?;
@@ -599,19 +548,15 @@ impl<'a, 'c> Forecast<'a, 'c> {
     /// # Errors
     /// Database errors; `Scheduler` if FSRS rejects a step.
     pub(super) fn read<'r>(
-        conn: &Connection,
         scheduler: &'a Scheduler,
         read: impl Iterator<Item = &'r Candidate>,
         extra: &HashSet<PromptRef>,
         now: i64,
     ) -> Result<Self> {
-        let mut groups: BTreeMap<Group, Vec<PromptRef>> = BTreeMap::new();
+        let mut groups: BTreeMap<Group, Vec<&Candidate>> = BTreeMap::new();
         for c in read.filter(|c| !c.at.new && c.at.group != AHEAD && !extra.contains(&c.prompt)) {
-            groups.entry(c.at.group).or_default().push(c.prompt);
+            groups.entry(c.at.group).or_default().push(c);
         }
-        let mut stmt = conn.prepare_cached(
-            "SELECT stability, difficulty, stability_fast, last_review FROM prompts WHERE card = ?1 AND key = ?2",
-        )?;
         let mut likes = Self {
             returns: Returns::new(scheduler),
             by_group: HashMap::new(),
@@ -628,19 +573,14 @@ impl<'a, 'c> Forecast<'a, 'c> {
             let k = prompts.len().min(room);
             let mut sample = Vec::with_capacity(k);
             for i in 0..k {
-                let p = prompts[i * prompts.len() / k];
-                let row: (Option<f32>, Option<f32>, Option<f32>, Option<i64>) = stmt
-                    .query_row(params![p.card.as_uuid(), p.key.to_string()], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                    })?;
-                if let (Some(stability), Some(difficulty), Some(stability_fast), Some(last)) = row {
+                if let Some((memory, last)) = prompts[i * prompts.len() / k].memory {
                     #[allow(
                         clippy::cast_precision_loss,
                         clippy::cast_possible_truncation,
                         reason = "days need no more"
                     )]
                     let elapsed = ((now - last).max(0) as f64 / DAY_MS as f64) as f32;
-                    sample.push((Memory { stability, difficulty, stability_fast }, elapsed));
+                    sample.push((memory, elapsed));
                 }
             }
             if !sample.is_empty() {

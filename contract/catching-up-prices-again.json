@@ -1,5 +1,5 @@
 {
-  "about": "Catching up prices the answers it expects forgotten at the person's own Again time (decision 102): 60 Good answers at 10 s and 25 Again answers at 40 s, so the median of every seen answer is 10 s but an Again answer's is 40 s. The 140 cards a day overdue and the 25 forgotten, at 10 minutes a day, are today and three more; with Again answers at 10 s they would be today and two more.",
+  "about": "Catching up prices the answers it expects forgotten at the person's own Again time, as the offer does (decision 102): 60 Good answers at 10 s and 25 Again answers at 40 s, so the median of every seen answer is 10 s but an Again answer's is 40 s. The 140 cards answered once 11 days ago each take 10 s, and 40 s for the one in seven or so expected forgotten, so 10 minutes holds 42 today, and those and the 25 forgotten are today and four more; with Again answers at 10 s, 10 minutes would hold 60, and today and three more.",
   "steps": [
     {"deck": "Older"},
     {"add": {"deck": "Older", "kind": "basic", "count": 225}},
@@ -228,7 +228,7 @@
     {"answer": {"card": 222, "key": "front", "grade": "good", "durationMs": 25000}},
     {"answer": {"card": 223, "key": "front", "grade": "good", "durationMs": 25000}},
     {"answer": {"card": 224, "key": "front", "grade": "good", "durationMs": 25000}},
-    {"wait": 432000000},
+    {"wait": 864000000},
     {"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 10000}},
     {"answer": {"card": 1, "key": "front", "grade": "good", "durationMs": 10000}},
     {"answer": {"card": 2, "key": "front", "grade": "good", "durationMs": 10000}},
@@ -316,6 +316,6 @@
     {"answer": {"card": 84, "key": "front", "grade": "again", "durationMs": 40000}},
     {"wait": 86400000},
     {"setting": {"name": "daily_minutes", "value": 10}},
-    {"today": {"offered": [85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144], "catchingUpDays": 4}}
+    {"today": {"offered": [85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126], "catchingUpDays": 5}}
   ]
 }
