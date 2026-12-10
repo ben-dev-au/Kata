@@ -5,7 +5,7 @@
      card" opens the editor in its place, and Done shows the card changed. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { answersWaiting, type EditableCard, type Grade, type StudyPrompt } from "../core/api";
+  import { answersWaiting, type EditableCard, type Grade, type StudyPrompt, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import { growFrom, shrinkInto } from "../motion/grow";
@@ -58,7 +58,7 @@
   let editProblem = $state("");
   let opened = $state<"opening" | "open" | "failed" | "waiting">("opening");
   /** Answers that can't be saved yet, while the session waits for them to begin. */
-  let waitingAnswers = $state(0);
+  let waitingAnswers = $state<Waiting>({ answers: 0, elsewhere: false });
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
   let hint = $state(HINT);
@@ -426,10 +426,10 @@
 <svelte:window {onkeydown} />
 
 <!-- In place of the cards while answers can't be saved yet: reading on would offer them again. -->
-{#snippet savingFirst(answers: number, onretry: () => void)}
+{#snippet savingFirst(waiting: Waiting, onretry: () => void)}
   <div class="note" role="alert" data-answers-waiting>
     <p class="done">{SAVING_FIRST}</p>
-    <p class="muted">{notSavedYet(answers)}</p>
+    <p class="muted">{notSavedYet(waiting)}</p>
     <button class="btn" onclick={onretry}>Try again</button>
   </div>
 {/snippet}

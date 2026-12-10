@@ -2,7 +2,7 @@
 <!-- The card editor as a page: new cards for a deck (`deck`), one at a time
      or many in a table, or one card to change (`id`). -->
 <script lang="ts">
-  import { answersWaiting, type EditableCard } from "../core/api";
+  import { answersWaiting, type EditableCard, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import ManyCards from "../editor/ManyCards.svelte";
@@ -17,7 +17,7 @@
   let card = $state.raw<EditableCard | null | undefined>(id === null ? null : undefined);
   let failed = $state(false);
   /** Answers that can't be saved yet, while opening the card waits for them. */
-  let waiting = $state<number | null>(null);
+  let waiting = $state.raw<Waiting | null>(null);
   let many = $state(false);
   /** Many cards, once opened, stays open beneath One card, so switching keeps what's written in both. */
   let manyOpened = $state(false);

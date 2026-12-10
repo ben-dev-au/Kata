@@ -413,8 +413,13 @@ export type CoreErrorDetail =
   /** Bytes that aren't a PNG, JPEG, GIF or WebP image. */
   | { kind: "notAnImage" }
   | { kind: "failed"; message: string }
-  /** A read that offers cards, refused while `answers` given can't be saved yet (a write failed): it would offer them again. Saving them first answers it. */
-  | { kind: "answersWaiting"; answers: number };
+  /**
+   * A read that offers cards, refused while `answers` given can't be saved
+   * yet (a write failed): it would offer them again. Saving them first
+   * answers it. `elsewhere` when those kept from last time wait because
+   * another copy of Kata holds the library.
+   */
+  | { kind: "answersWaiting"; answers: number; elsewhere: boolean };
 
 export class CoreError extends Error {
   readonly detail: CoreErrorDetail;
@@ -426,9 +431,15 @@ export class CoreError extends Error {
   }
 }
 
-/** How many answers wait to be saved, when `error` refuses a read that offers cards until they are; otherwise `null`. */
-export function answersWaiting(error: unknown): number | null {
-  return error instanceof CoreError && error.detail.kind === "answersWaiting" ? error.detail.answers : null;
+/** Answers that wait to be saved, and whether another copy of Kata holds the library meanwhile. */
+export interface Waiting {
+  answers: number;
+  elsewhere: boolean;
+}
+
+/** The answers that wait to be saved, when `error` refuses a read that offers cards until they are; otherwise `null`. */
+export function answersWaiting(error: unknown): Waiting | null {
+  return error instanceof CoreError && error.detail.kind === "answersWaiting" ? { answers: error.detail.answers, elsewhere: error.detail.elsewhere } : null;
 }
 
 /** Whether `error` says the thing named was deleted, perhaps on another device. */

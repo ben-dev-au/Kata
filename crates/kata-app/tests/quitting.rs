@@ -781,7 +781,7 @@ fn a_read_that_offers_cards_says_kept_answers_wait_while_they_cant_be_written() 
     let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
     // The kept answers stopped short: read now, today would offer card 0 again.
     let read = shared.after_writes(|lib| commands::today(lib, &day)).map(|_| ());
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3 }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false }));
     other.execute_batch("COMMIT").unwrap();
     shared.retry_writes();
     // Saved on Try again: then today is read, with them written.
@@ -1604,6 +1604,50 @@ fn a_lock_on_this_machine_deleted_and_taken_by_another_kata_leaves_this_one_ungu
     assert!(!first.is_held(), "another Kata holds it now");
     let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
     assert_eq!(unsaved::replay(&first, &mut lib, &mut Vec::new()), Replayed::Unguarded);
+}
+
+#[test]
+fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    emptied(locks.path());
+    let second = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    assert!(!first.is_held(), "another Kata holds it now");
+    assert!(!first.is_held(), "still theirs");
+    drop(second);
+    assert!(first.is_held(), "taken back");
+    let third = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks);
+    assert!(matches!(third, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{third:?}");
+}
+
+#[test]
+fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // Opened while the library is busy, on a disk that takes no locks.
+    let clock = ManualClock::new(T0 + DAY);
+    let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
+    shared.use_folder(DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap());
+    let mut lib = Library::open(&dir.path().join("library.kata"), Box::new(clock)).unwrap();
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.replay_kept_within(&mut lib, WHOLE);
+    shared.opener().finish(Ok(lib));
+    assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
+    // Its lock is deleted, and another Kata takes the folder.
+    emptied(locks.path());
+    let second = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    other.execute_batch("COMMIT").unwrap();
+    shared.retry_writes();
+    assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+    // Once that one lets go, Try again takes the folder back and writes them.
+    drop(second);
+    shared.retry_writes();
+    assert_eq!(shared.after_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
 }
 
 #[test]

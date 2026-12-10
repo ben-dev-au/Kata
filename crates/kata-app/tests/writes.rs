@@ -420,7 +420,7 @@ fn a_read_that_offers_cards_says_answers_wait_while_they_cant_be_written() {
         ran = true;
         Ok(())
     });
-    assert_eq!((read, ran), (Err(CommandError::AnswersWaiting { answers: 2 }), false));
+    assert_eq!((read, ran), (Err(CommandError::AnswersWaiting { answers: 2, elsewhere: false }), false));
     // A read that only shows the library answers all the same.
     assert_eq!(shared.after_own_writes(|_| Ok(())), Ok(()));
     other.execute_batch("COMMIT").unwrap();

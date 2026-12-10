@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
-  import { answersWaiting, isGone, type DeckSummary, type Today } from "../core/api";
+  import { answersWaiting, isGone, type DeckSummary, type Today, type Waiting } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
   import DeckItem from "../home/DeckItem.svelte";
@@ -28,7 +28,7 @@
   /** What today offers, read with the decks: on each visit, change and focus. */
   let today = $state<Today | null>(null);
   /** Answers that can't be saved yet, while today's offer waits for them. */
-  let waiting = $state<number | null>(null);
+  let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
   const day = $derived(dayInfo(library.day));
 

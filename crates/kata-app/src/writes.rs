@@ -233,6 +233,8 @@ struct Queue {
     kept: Option<Unsaved>,
     /// What writing them found, for the page once they are all written.
     kept_found: Vec<Notice>,
+    /// They last stopped because another Kata holds the data folder.
+    kept_elsewhere: bool,
 }
 
 impl CardRecord {
@@ -296,6 +298,8 @@ struct Stopped {
     /// The answers that can't be written yet, when the head failed with
     /// some still queued or kept.
     answers_waiting: Option<u32>,
+    /// Those kept wait because another Kata holds the data folder.
+    elsewhere: bool,
 }
 
 /// The queue, held by [`Shared`] beside the library.
@@ -722,8 +726,8 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        if let Err(Stopped { answers_waiting: Some(answers), .. }) = self.catch_up(false, true) {
-            return Err(CommandError::AnswersWaiting { answers });
+        if let Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) = self.catch_up(false, true) {
+            return Err(CommandError::AnswersWaiting { answers, elsewhere });
         }
         self.with(f)
     }
@@ -787,8 +791,9 @@ impl Shared {
         // can't come between the two.
         let answers = queue.left().answers;
         let answers_waiting = (queue.failed.is_some() && answers > 0).then_some(answers);
+        let elsewhere = queue.kept.is_some() && queue.kept_elsewhere;
         let message = queue.failed.clone().unwrap_or_else(|| "the app is quitting".into());
-        Err(Stopped { message, answers_waiting })
+        Err(Stopped { message, answers_waiting, elsewhere })
     }
 
     /// Write everything queued, in order, waiting edits included, until a
@@ -945,11 +950,12 @@ impl Shared {
         let mut queue = self.writes().lock();
         queue.writing_kept = false;
         queue.kept_found.extend(found);
+        queue.kept_elsewhere = stopped.as_ref().is_some_and(|stopped| stopped.elsewhere);
         match stopped {
             None => queue.kept = None,
-            Some((left, why)) => {
-                queue.kept = Some(left);
-                queue.failed = Some(why);
+            Some(stopped) => {
+                queue.kept = Some(stopped.left);
+                queue.failed = Some(stopped.why);
             }
         }
         self.writes().changed.notify_all();

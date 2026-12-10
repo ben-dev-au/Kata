@@ -292,7 +292,7 @@ test("a page read while answers can't be saved says they wait, and comes once Tr
   });
   // Read on, the page would offer the cards just answered again.
   expect([session.current, session.done]).toEqual([null, false]);
-  expect(session.waiting).toBeGreaterThan(0);
+  expect(session.waiting?.answers).toBeGreaterThan(0);
   core.failWrites(false);
   await session.retry();
   expect(session.current).not.toBeNull();
@@ -727,7 +727,7 @@ test("today's time, checked while answers can't be saved, waits for Try again an
     session.answer("good");
   }
   await vi.waitFor(() => {
-    expect(session.waiting).toBe(3);
+    expect(session.waiting).toEqual({ answers: 3, elsewhere: false });
   });
   const read = core.todays;
   await new Promise((done) => setTimeout(done, 200));

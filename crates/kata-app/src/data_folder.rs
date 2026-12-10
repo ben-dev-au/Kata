@@ -19,7 +19,7 @@
 //! emptying either folder can, so before each keep or replay each local
 //! lock file is checked to be still the one held. One gone is taken
 //! again; if another Kata took it first, this one stands down, as if
-//! unguarded.
+//! unguarded, until that Kata lets go: then the next check takes it back.
 //!
 //! On macOS `$TMPDIR` is a folder of each user's own, as the cache folder
 //! is: two Katas of one user share both, and so are kept apart by them.
@@ -62,6 +62,9 @@ struct Guard {
     /// One in each local folder that takes a lock: taken again if its file
     /// is deleted, or all let go to another Kata.
     local: Mutex<Vec<LocalLock>>,
+    /// Where the local locks were, once let go to another Kata: taken back
+    /// once that one lets go of them.
+    let_go: Mutex<Vec<PathBuf>>,
 }
 
 /// The lock on this machine's own disk, and where its file is.
@@ -164,6 +167,7 @@ impl DataFolder {
         let mut guard = Guard {
             folder: locked(file, lock).map_err(|()| NotHeld::Elsewhere)?,
             local: Mutex::new(local_locks(path, locals).map_err(|()| NotHeld::Elsewhere)?),
+            let_go: Mutex::new(Vec::new()),
         };
         if guard.folder.is_none() && guard.local.get_mut().unwrap_or_else(PoisonError::into_inner).is_empty()
         {
@@ -187,10 +191,20 @@ impl DataFolder {
 
     /// Whether a lock on this machine is held, its file still the one
     /// locked. One deleted (a cleaner emptying its folder) is taken again,
-    /// unless another Kata took it first: then this one lets them all go
-    /// for good.
+    /// unless another Kata took it first: then this one lets them all go,
+    /// and takes them back once that one has let go of every one.
     fn local_held(&self) -> bool {
         let mut local = self.guard.local.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut let_go = self.guard.let_go.lock().unwrap_or_else(PoisonError::into_inner);
+        if !let_go.is_empty() {
+            let Ok(again) = let_go.iter().map(|path| take_local(path)).collect::<Result<Vec<_>, ()>>() else {
+                return false;
+            };
+            eprintln!("kata: the other Kata let go of the data folder; this one holds it again");
+            *local = again.into_iter().flatten().collect();
+            let_go.clear();
+        }
+        let paths: Vec<PathBuf> = local.iter().map(|held| held.path.clone()).collect();
         let mut kept = Vec::with_capacity(local.len());
         for held in local.drain(..) {
             if held.still_there() {
@@ -202,6 +216,7 @@ impl DataFolder {
                 eprintln!(
                     "kata: another Kata took the data folder's lock on this machine; this one stands down"
                 );
+                *let_go = paths;
                 return false;
             };
             kept.extend(again);

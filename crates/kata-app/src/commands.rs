@@ -63,7 +63,9 @@ pub enum CommandError {
     /// A read that offers cards, refused while `answers` given can't be
     /// written yet (a write failed, or the writes kept from last time
     /// stopped): it would offer them again. Saving them first answers it.
-    AnswersWaiting { answers: u32 },
+    /// `elsewhere` when those kept wait because another Kata holds the
+    /// data folder.
+    AnswersWaiting { answers: u32, elsewhere: bool },
 }
 
 impl CommandError {

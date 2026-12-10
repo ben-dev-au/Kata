@@ -3,7 +3,7 @@
 // answer handed to the core's write queue, one after another, so grading
 // never waits on the disk.
 import { todayInfo } from "../nav/day";
-import { answersWaiting, type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { answersWaiting, type Waiting, type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -75,7 +75,7 @@ export class Session {
   #reading = $state.raw<Promise<void> | null>(null);
   #readFailed = $state(false);
   /** Answers that can't be saved yet, when the next read waits for them: it would offer them again. */
-  #waiting = $state<number | null>(null);
+  #waiting = $state.raw<Waiting | null>(null);
   /** Bumped by `start`, so a page read for an earlier session is dropped. */
   #generation = 0;
   #ops: Op[] = [];
@@ -146,7 +146,7 @@ export class Session {
   }
 
   /** While the next read waits for answers that can't be saved yet: how many. "Try again" saves them, then reads. */
-  get waiting(): number | null {
+  get waiting(): Waiting | null {
     return this.#waiting;
   }
 

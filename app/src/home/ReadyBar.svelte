@@ -3,7 +3,7 @@
      it, or that nothing is, or a holiday, or how to start. -->
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import type { DeckSummary, Today } from "../core/api";
+  import type { DeckSummary, Today, Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import { useApp } from "../nav/context";
   import { holidayLine, PER_MINUTE, readyAll, todayMinutes, todayReady } from "./ready";
@@ -13,7 +13,7 @@
     /** What today offers, once read; `null` until then, or when it couldn't be. */
     today: Today | null;
     /** Answers that can't be saved yet, while today's offer waits for them; `null` when none wait. */
-    waiting?: number | null;
+    waiting?: Waiting | null;
     /** Try again, while answers wait. */
     onretry?: () => void;
     /** Today's local day (days since 1970). */
