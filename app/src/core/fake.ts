@@ -1408,7 +1408,7 @@ export class FakeCore implements CoreApi {
         ord += 1;
       }
     }
-    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, live: r.live }));
+    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, again: r.grade === "again", live: r.live }));
     const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
     return { prompts, answers, assessments, begun: this.#begun(day), workload: this.#workload() };
   }

@@ -17,12 +17,12 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::NOT_RETRACTED;
-use super::catching_up::{Falling, Forecast, catching_up};
+use super::catching_up::{Costs, Falling, Forecast, catching_up};
 use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
 use super::study::begun_today;
-use super::times::{AnswerTimes, SHORTEST_MS, answer_times_of};
+use super::times::{SHORTEST_MS, Times, times_of};
 use crate::date::LocalDate;
 use crate::day::Day;
 use crate::error::Result;
@@ -181,7 +181,7 @@ fn limited(
     budget: u64,
 ) -> Result<Offer> {
     let date = day.date();
-    let times = answer_times_of(conn)?;
+    let Times { answers: times, again_ms } = times_of(conn)?;
     let courses = Courses::read(conn, date, workload)?;
     // Cards added since this many days' midnight are current.
     let cut = date.add_days(-i64::from(workload.current_days)).map_or(i64::MIN, |d| day.start_of(d));
@@ -252,8 +252,13 @@ fn limited(
             let mut forecast =
                 Forecast::read(conn, scheduler, current.iter().chain(&behind), &extra, due_by)?;
             forecast.offered_today(&places, &extra)?;
-            forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)))?;
-            Some(estimate(left, ahead, forecast, times, workload, date)?)
+            forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
+            let costs = Costs {
+                seen: f64::from(times.seen_ms.max(1)),
+                again: f64::from(again_ms.max(1)),
+                new: f64::from(times.new_ms.max(1)),
+            };
+            Some(estimate(left, ahead, forecast, costs, workload, date)?)
         }
         None => None,
     };
@@ -331,14 +336,13 @@ fn estimate(
     left: Waiting,
     mut ahead: Vec<Ahead>,
     mut forecast: Forecast<'_, '_>,
-    times: AnswerTimes,
+    costs: Costs,
     workload: &Workload,
     date: LocalDate,
 ) -> Result<u32> {
-    let cost = |new: bool| u64::from(if new { times.new_ms } else { times.seen_ms });
     let budget = |n: u32| day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0);
     let left = forecast.pools(left)?;
-    catching_up(left, &mut forecast, cost, u64::from(workload.current_share), budget, |n, time, left| {
+    catching_up(left, &mut forecast, costs, u64::from(workload.current_share), budget, |n, time, left| {
         for a in &mut ahead {
             let all = a.left[0] + a.left[1];
             let mut k = if i64::from(n) < a.spread.days { a.spread.share(time).min(all) } else { all };

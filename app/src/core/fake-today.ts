@@ -25,6 +25,13 @@ const LONGEST_MS = 60_000;
 const SEEN = { last: 500, enough: 50, default: 10_000 };
 /** New prompts: the last 100 first answers, once there are 20; 25 s until then. */
 const NEW = { last: 100, enough: 20, default: 25_000 };
+/** Again answers: those among the seen prompts' last 500, once there are 20. */
+const AGAIN_ENOUGH = 20;
+/**
+ * Until then, an Again answer takes the seen prompts' time scaled by how much longer Again answers to reviews
+ * take than Good ones in the FSRS simulator's default costs (fsrs-rs 7.0.0): 19.38 s against 12.38 s.
+ */
+const AGAIN_OVER_GOOD = [1938, 1238] as const;
 
 /** The most prompts listed to study early. */
 const MOST_EARLY = 2_000;
@@ -51,6 +58,7 @@ export interface TodayAnswer {
   key: string;
   at: number;
   durationMs: number;
+  again: boolean;
   /** Not undone. */
   live: boolean;
 }
@@ -112,7 +120,7 @@ function estimate(times: number[], rule: { last: number; enough: number; default
 }
 
 /** Seen and new prompts' times: medians of recent answers not undone. */
-export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; newMs: number } {
+export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; newMs: number; againMs: number } {
   const live = answers.filter((a) => a.live).sort((a, b) => b.at - a.at);
   const firstAt = new Map<string, number>();
   for (const a of live) {
@@ -120,9 +128,16 @@ export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; 
     firstAt.set(key, Math.min(firstAt.get(key) ?? Infinity, a.at));
   }
   const first = (a: TodayAnswer) => firstAt.get(`${a.card}/${a.key}`) === a.at;
+  const seen = live.filter((a) => !first(a)).slice(0, SEEN.last);
+  const seenMs = estimate(seen.map((a) => a.durationMs), SEEN);
   return {
-    seenMs: estimate(live.filter((a) => !first(a)).map((a) => a.durationMs), SEEN),
+    seenMs,
     newMs: estimate(live.filter(first).map((a) => a.durationMs), NEW),
+    // The Again answers' median, for the catching-up estimate's answers it expects forgotten.
+    againMs: estimate(
+      seen.filter((a) => a.again).map((a) => a.durationMs),
+      { last: SEEN.last, enough: AGAIN_ENOUGH, default: Math.floor((seenMs * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1]) },
+    ),
   };
 }
 
@@ -415,7 +430,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
       day,
       dueBy,
       budget: (n) => dayBudget(workload, day.localDay + n) ?? 0,
-      cost: (isNew) => (isNew ? times.newMs : times.seenMs),
+      costs: { seen: Math.max(1, times.seenMs), again: Math.max(1, times.againMs), new: Math.max(1, times.newMs) },
       ownShare: workload.currentShare,
       arrive: (n, dayMs, joining) => {
         for (const a of ahead.values()) {

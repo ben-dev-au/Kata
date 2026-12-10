@@ -4,8 +4,10 @@
 // each later day shared as the offer shares one. Each prompt answered on the
 // way comes back as the schedule would bring it back, counted by its chance
 // of being recalled (decision 102): with that chance on a Good's day,
-// otherwise on an Again's (the next day at the soonest). Prompts not yet due
-// join on the day they fall due. Counts here may be part prompts.
+// otherwise on an Again's (the next day at the soonest). The share expected
+// forgotten takes the Again answers' time. Prompts not yet due join on the
+// day they fall due. Counts here may be part prompts. The last day is the
+// first whose offer, pricing prompts as the offer does, holds all that is due.
 //
 // The made-up schedule has fixed intervals, so its memory is how many times
 // a prompt was answered and its last interval, and its chance of recall is
@@ -103,15 +105,22 @@ function backOf(next: Next, chance: number, of: number): Back[] {
 }
 
 /** The memories the estimate follows, and what an answer to each leads to. */
+interface At {
+  memory: Memory | null;
+  elapsedMs: number;
+  back: Back[] | null;
+  forgotten: number;
+}
+
 class Returns {
-  readonly nodes: { memory: Memory | null; elapsedMs: number; back: Back[] | null }[] = [];
+  readonly nodes: At[] = [];
   readonly #known = new Map<string, number>();
   readonly #asked = new Map<string, Next>();
   #gone: number | null = null;
   #stepsLeft = MOST_STEPS;
 
   gone(): number {
-    if (this.#gone === null) this.#gone = this.#push({ memory: null, elapsedMs: 0, back: [] });
+    if (this.#gone === null) this.#gone = this.#push({ memory: null, elapsedMs: 0, back: [], forgotten: 0 });
     return this.#gone;
   }
 
@@ -123,9 +132,10 @@ class Returns {
   like(sample: readonly [Memory, number][]): number {
     if (sample.length === 0) return this.gone();
     // Made before what its answers lead to, so its prompts, waiting longest, are taken first.
-    const node = this.#push({ memory: null, elapsedMs: 0, back: null });
+    const node = this.#push({ memory: null, elapsedMs: 0, back: null, forgotten: 0 });
     const each = 1 / sample.length;
     const back: Back[] = [];
+    let forgotten = 0;
     for (const [memory, elapsedMs] of sample) {
       const key = `${String(memory.reps)}/${String(daysAfter(memory.intervalMs))}/${String(band(elapsedMs / DAY_MS))}`;
       let next = this.#asked.get(key) ?? null;
@@ -133,14 +143,19 @@ class Returns {
         next = this.#workOut(memory, elapsedMs);
         if (next) this.#asked.set(key, next);
       }
-      if (next) back.push(...backOf(next, recall(memory, elapsedMs), each));
+      const chance = recall(memory, elapsedMs);
+      forgotten += (1 - chance) * each;
+      if (next) back.push(...backOf(next, chance, each));
     }
     const at = this.nodes[node];
-    if (at) at.back = back;
+    if (at) {
+      at.back = back;
+      at.forgotten = forgotten;
+    }
     return node;
   }
 
-  #push(node: { memory: Memory | null; elapsedMs: number; back: Back[] | null }): number {
+  #push(node: At): number {
     this.nodes.push(node);
     return this.nodes.length - 1;
   }
@@ -149,7 +164,7 @@ class Returns {
     const key = memory === null ? "new" : `${String(memory.reps)}/${String(daysAfter(memory.intervalMs))}`;
     const known = this.#known.get(key);
     if (known !== undefined) return known;
-    const node = this.#push({ memory, elapsedMs: after * DAY_MS, back: null });
+    const node = this.#push({ memory, elapsedMs: after * DAY_MS, back: null, forgotten: 0 });
     this.#known.set(key, node);
     return node;
   }
@@ -171,8 +186,15 @@ class Returns {
     if (at.back === null) {
       const next = this.#workOut(at.memory, at.elapsedMs);
       at.back = next ? backOf(next, next.recall, 1) : [];
+      at.forgotten = next ? 1 - next.recall : 0;
     }
     return at.back;
+  }
+
+  /** The share of answers to `node`'s prompts expected forgotten. */
+  forgotten(node: number): number {
+    this.back(node);
+    return this.nodes[node]?.forgotten ?? 0;
   }
 }
 
@@ -188,6 +210,30 @@ class Pool {
     this.by[node] = (this.by[node] ?? 0) + n;
     this.first = Math.min(this.first, node);
     this.total += n;
+  }
+
+  /**
+   * Takes whole prompts from the front while they fit in `room` ms, each at its node's `price`, stopping at the
+   * first that doesn't; part prompts are taken whole when they fit. Gives the ms taken, and whether all were.
+   */
+  takeWithin(group: number, room: number, price: (node: number) => number, answered: [number, number, number][]): [number, boolean] {
+    let used = 0;
+    while (this.first < this.by.length) {
+      const n = this.by[this.first] ?? 0;
+      if (n > NONE) {
+        const each = Math.max(1, price(this.first));
+        const k = Math.min(n, Math.max(0, Math.floor((room - used) / each)));
+        if (k > 0) answered.push([group, this.first, k]);
+        this.by[this.first] = n - k;
+        this.total -= k;
+        used += k * each;
+        if (n - k > NONE) return [used, false];
+      }
+      this.by[this.first] = 0;
+      this.first += 1;
+    }
+    this.total = 0;
+    return [used, true];
   }
 
   take(group: number, n: number, answered: [number, number, number][]): void {
@@ -221,40 +267,57 @@ export interface Start {
   dueBy: number;
   /** The time of day `n` (today 0). */
   budget: (n: number) => number;
-  cost: (isNew: boolean) => number;
+  /** What an answer takes: a seen prompt's, an Again answer's and a new prompt's (ms). */
+  costs: { seen: number; again: number; new: number };
   ownShare: number;
   /** New prompts that join on day `n` with `time`, by key (a spread's). */
   arrive: (n: number, time: number, joining: Map<number, number>) => void;
 }
 
-/** What falls due on each day after today, by group: weekly from `WEEKLY_FROM` days on, and to the last day counted. */
-function fallingDue(start: Start): Map<number, Map<number, number>> {
+/**
+ * What falls due on each day after today, by group, with the node its answers take, read a stretch at a time as
+ * the estimate reaches it, as the core reads it: each stretch twice the days read so far, counted a day each and
+ * then a week each (spread evenly over the week), and answered as the few soonest from its middle on are.
+ */
+function fallingDue(start: Start, returns: Returns): (n: number) => [number, number, number][] {
   const { day, dueBy } = start;
   const bounds: number[] = [];
   for (let n = 0; n <= MOST_DAYS; n += 1) bounds.push(n === 1 ? dueBy + 1 : startOfDay(day.zone, day.localDay + n));
-  const byDay = new Map<number, Map<number, number>>();
-  // The core's buckets: a stretch at a time, each twice the days read so far, a day each and then a week each.
-  const buckets: [number, number][] = [];
-  for (let from = 1; from < MOST_DAYS; from = Math.min(MOST_DAYS, Math.max(from * 2, FIRST_STRETCH))) {
-    const to = Math.min(MOST_DAYS, Math.max(from * 2, FIRST_STRETCH));
+  const later = [...start.later].sort((a, b) => a.due - b.due || (a.card < b.card ? -1 : a.card > b.card ? 1 : 0) || a.ord - b.ord);
+  const sample = (from: number): [Memory, number][] =>
+    later
+      .filter((p) => p.due >= from)
+      .slice(0, SAMPLE)
+      .flatMap((p): [Memory, number][] => (p.last === null ? [] : [[{ reps: p.reps, intervalMs: p.due - p.last }, p.due - p.last]]));
+  const byDay = new Map<number, [number, number, number][]>();
+  const read = (from: number, to: number) => {
+    const middle = Math.floor((from + to) / 2);
+    let asked = sample(bounds[middle] ?? Infinity);
+    if (asked.length === 0) asked = sample(bounds[from] ?? Infinity);
+    const node = returns.like(asked);
     for (let n = from; n < to; ) {
       const end = Math.min(to, n + (n < WEEKLY_FROM ? 1 : 7));
-      buckets.push([n, end]);
+      const counts = new Map<number, number>();
+      for (const p of later) {
+        if ((bounds[n] ?? 0) <= p.due && p.due < (bounds[end] ?? -Infinity)) counts.set(p.group, (counts.get(p.group) ?? 0) + 1);
+      }
+      for (let d = n; d < end; d += 1) {
+        const of = byDay.get(d) ?? [];
+        for (const [group, k] of counts) of.push([group, node, k / (end - n)]);
+        byDay.set(d, of);
+      }
       n = end;
     }
-  }
-  const bucket = (due: number): [number, number] | null => buckets.find(([from, to]) => (bounds[from] ?? 0) <= due && due < (bounds[to] ?? -Infinity)) ?? null;
-  for (const p of start.later) {
-    const found = bucket(p.due);
-    if (!found) continue;
-    const [from, to] = found;
-    for (let n = from; n < to; n += 1) {
-      const of = byDay.get(n) ?? new Map<number, number>();
-      of.set(p.group, (of.get(p.group) ?? 0) + 1 / (to - from));
-      byDay.set(n, of);
+  };
+  let readTo = 1;
+  return (n) => {
+    while (n >= readTo && readTo < MOST_DAYS) {
+      const to = Math.min(MOST_DAYS, Math.max(readTo * 2, FIRST_STRETCH));
+      read(readTo, to);
+      readTo = to;
     }
-  }
-  return byDay;
+    return byDay.get(n) ?? [];
+  };
 }
 
 /** The days until the due work today leaves is done, today counting as the first. */
@@ -308,10 +371,7 @@ export function catchingUp(start: Start): number {
     0,
     [...today.entries()].sort((a, b) => a[0] - b[0]).map(([key, n]): [number, number, number] => [key >> 1, key % 2 === 1 ? unseen : of(key >> 1), n]),
   );
-  // Prompts falling due are answered on time, as the soonest of them are.
-  const soonest = [...start.later].sort((a, b) => a.due - b.due || (a.card < b.card ? -1 : a.card > b.card ? 1 : 0) || a.ord - b.ord).slice(0, SAMPLE);
-  const onTime = returns.like(soonest.flatMap((p): [Memory, number][] => (p.last === null ? [] : [[{ reps: p.reps, intervalMs: p.due - p.last }, p.due - p.last]])));
-  const falling = fallingDue(start);
+  const falling = fallingDue(start, returns);
 
   const left = new Map<number, Pool>();
   const pool = (key: number): Pool => {
@@ -324,19 +384,41 @@ export function catchingUp(start: Start): number {
   };
   for (const [key, n] of start.left) pool(key).add(key % 2 === 1 ? unseen : of(key >> 1), n);
   const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
+  const { costs } = start;
+  // A due prompt costs the seen time, and the Again time for the share of its answers expected forgotten.
   const takeInOrder = (isOlder: boolean, room: number, answered: [number, number, number][]): number => {
     let used = 0;
     for (const [key, p] of inOrder()) {
-      if ((((key >> 1) & OLDER) !== 0) !== isOlder) continue;
-      const n = p.total;
-      if (n <= NONE) continue;
-      const each = Math.max(1, start.cost(key % 2 === 1));
-      const k = Math.min(n, Math.max(0, Math.floor((room - used) / each)));
-      p.take(key >> 1, k, answered);
-      used += k * each;
-      if (n - k > NONE) break;
+      if ((((key >> 1) & OLDER) !== 0) !== isOlder || p.total <= NONE) continue;
+      const isNew = key % 2 === 1;
+      const [taken, all] = p.takeWithin(key >> 1, room - used, (node) => (isNew ? costs.new : costs.seen + returns.forgotten(node) * (costs.again - costs.seen)), answered);
+      used += taken;
+      if (!all) break;
     }
     return used;
+  };
+  /** Whether a day's offer, pricing every due prompt at the seen time as the offer does, leaves no due prompt out. */
+  const offerHoldsAll = (dayMs: number, currentMs: number): boolean => {
+    const counts = inOrder().map(([key, p]): [number, number] => [key, p.total]);
+    const take = (isOlder: boolean, room: number): number => {
+      let used = 0;
+      for (const entry of counts) {
+        const [key, n] = entry;
+        if ((((key >> 1) & OLDER) !== 0) !== isOlder || n <= NONE) continue;
+        const each = key % 2 === 1 ? costs.new : costs.seen;
+        const k = Math.min(n, Math.max(0, Math.floor((room - used) / each)));
+        entry[1] = n - k;
+        used += k * each;
+        if (n - k > NONE) break;
+      }
+      return used;
+    };
+    let used = take(false, currentMs);
+    used += take(true, dayMs - used);
+    used += take(false, dayMs - used);
+    const first = counts.find(([, n]) => n > NONE);
+    if (used <= 0 && dayMs > 0 && first) first[1] -= Math.min(1, first[1]);
+    return counts.reduce((sum, [key, n]) => sum + (key % 2 === 0 ? n : 0), 0) < HALF;
   };
   /** A near deck with no must-learn card left to learn is near no more. */
   const endLearnedNear = () => {
@@ -352,20 +434,22 @@ export function catchingUp(start: Start): number {
       });
     }
   };
-  const dueWaits = () => inOrder().reduce((sum, [key, p]) => sum + (key % 2 === 0 ? p.total : 0), 0) >= HALF;
   let days = 1;
-  while (dueWaits() && days < MOST_DAYS) {
+  while (days < MOST_DAYS) {
     const dayMs = start.budget(days);
     const joining = new Map<number, number>();
     start.arrive(days, dayMs, joining);
     for (const [key, n] of joining) pool(key).add(unseen, n);
     for (const [group, node, n] of coming[days] ?? []) pool(group * 2).add(node, n);
-    for (const [group, n] of falling.get(days) ?? []) pool(group * 2).add(onTime, n);
+    for (const [group, node, n] of falling(days)) pool(group * 2).add(node, n);
     endLearnedNear();
     const isNear = inOrder().some(([key, p]) => key >> 1 < NOT_NEAR && key % 2 === 1 && p.total > NONE);
     const share = isNear ? 75 : Math.min(100, start.ownShare);
+    const currentMs = Math.floor((dayMs * share) / 100);
+    // This day's offer is the last that catching up takes.
+    if (offerHoldsAll(dayMs, currentMs)) return days + 1;
     const answered: [number, number, number][] = [];
-    let used = takeInOrder(false, Math.floor((dayMs * share) / 100), answered);
+    let used = takeInOrder(false, currentMs, answered);
     used += takeInOrder(true, dayMs - used, answered);
     used += takeInOrder(false, dayMs - used, answered);
     if (used <= 0 && dayMs > 0) {

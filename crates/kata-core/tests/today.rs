@@ -428,20 +428,21 @@ fn catching_up_counts_easy_days_and_holidays_ahead() {
     let deck = d.deck("Older");
     d.due_cards(deck, 300, 30);
     d.minutes(10);
-    // 3,000 s of due work, 600 s a day, would be today and 4 more; with the
-    // fifth or so of each day's answers that are forgotten (a month
-    // overdue) back the next day, today and 5 more.
-    assert_eq!(d.today().catching_up_days, Some(6));
+    // 3,000 s of due work, 600 s a day, would be today and 4 more. But the
+    // fifth or so of each day's answers are forgotten (a month overdue),
+    // taking an Again answer's time (with too few to go by, half as long
+    // again as the rest) and back the next day: today and 6 more.
+    assert_eq!(d.today().catching_up_days, Some(7));
     // Tomorrow and the day after easy (300 s each): one day more.
     let weekday =
         |days: i64| LocalDate::from_days_since_1970(NOW.div_euclid(DAY_MS) + days).unwrap().weekday();
     d.lib.set_setting(Setting::EasyDays, &format!("[{},{}]", weekday(1), weekday(2))).unwrap();
-    assert_eq!(d.today().catching_up_days, Some(7));
+    assert_eq!(d.today().catching_up_days, Some(8));
     // Days 3 to 5 a holiday, none of them counting, and days 8 and 9 the
     // easy weekdays again: four days more.
     let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date_in(3), date_in(5));
     d.lib.set_setting(Setting::Holidays, &holiday).unwrap();
-    assert_eq!(d.today().catching_up_days, Some(11));
+    assert_eq!(d.today().catching_up_days, Some(12));
 }
 
 /// The estimate shares each day as the offer does: what one side doesn't
@@ -464,6 +465,35 @@ fn catching_up_counts_cards_falling_due_on_the_way() {
     let (alone, with) = (estimate(0), estimate(120));
     // 120 at 10 s are two days of current's half.
     assert!(with >= alone + 2, "{alone} days alone, {with} with cards falling due");
+}
+
+/// The part of each answer the estimate expects to be forgotten costs
+/// what the person's own Again answers take, not the median of all their
+/// answers (decision 102): an Again answer usually takes longer, reading
+/// the answer.
+#[test]
+fn catching_up_prices_forgotten_answers_at_their_own_time() {
+    let estimate = |again_ms: u32| {
+        let mut d = Day::new();
+        // A log of 60 Good answers at 10 s and 25 Again answers: the
+        // median of all of them is 10 s however long the Again ones take.
+        let log = d.deck("Log");
+        let past = d.due_cards(log, 85, 200);
+        d.clock.set(NOW - 100 * DAY_MS);
+        for (i, &p) in past.iter().enumerate() {
+            d.clock.advance(1_000);
+            let (grade, ms) = if i < 60 { (Grade::Good, 10_000) } else { (Grade::Again, again_ms) };
+            d.lib.review(p, grade, StudyMode::Flip, ms).unwrap();
+        }
+        let older = d.deck("Older");
+        d.due_cards(older, 300, 30);
+        d.minutes(10);
+        let seen = d.lib.answer_times().unwrap().seen_ms;
+        (seen, d.today().catching_up_days.expect("work waits"))
+    };
+    let ((quick_seen, quick), (slow_seen, slow)) = (estimate(10_000), estimate(40_000));
+    assert_eq!((quick_seen, slow_seen), (10_000, 10_000));
+    assert!(slow > quick, "{quick} days with Again answers at 10 s, {slow} at 40 s");
 }
 
 #[test]
@@ -684,10 +714,10 @@ fn a_holiday_removed_while_away_brings_catching_up() {
     assert_eq!((d.today().offered.len(), d.today().catching_up_days), (0, None));
     holidays(&mut d, &[]);
     let today = d.today();
-    // The work waited: 3,000 s of it, 600 s a day, and the forgotten back
-    // the next day.
+    // The work waited: 3,000 s of it, 600 s a day, and the forgotten taking
+    // longer and back the next day.
     assert_eq!(today.offered, due[..60]);
-    assert_eq!((today.holiday_until, today.catching_up_days), (None, Some(6)));
+    assert_eq!((today.holiday_until, today.catching_up_days), (None, Some(7)));
 }
 
 #[test]
@@ -1451,12 +1481,13 @@ fn catching_up_follows_a_spread() {
     let today = d.today();
     // 10 a day of the 500 over 50 days (250 s), and 35 of the older (350 s):
     // 300 at 35 a day would be today and 8 more. But the older waited two
-    // months, so nearly a quarter of each day's are forgotten and back the
-    // next day, and from the fifth day the course's learned cards come back
-    // due, taking current's time before its new ones: today and 13 more.
+    // months, so nearly a quarter of each day's are forgotten, taking
+    // longer and back the next day, and from the fifth day the course's
+    // learned cards come back due, taking current's time before its new
+    // ones: today and 14 more.
     assert_eq!(only(&today.offered, &topic).len(), 10);
     assert_eq!(only(&today.offered, &due).len(), 35);
-    assert_eq!(today.catching_up_days, Some(14));
+    assert_eq!(today.catching_up_days, Some(15));
     let (promised, normal) = promise_and_normal(&mut d);
     assert!(normal <= i64::from(promised), "promised {promised}, normal on day {normal}");
 }
@@ -1481,7 +1512,7 @@ fn catching_up_follows_a_spread_of_nice_cards() {
     assert_eq!(only(&today.offered, &due), due[..15]);
     // Then near no more, so half each: 12 nice and 30 older a day. The
     // spread's 182 left come 67, 67 and 48; 285 older would take today and
-    // 10 more, and with nearly a quarter of each day's forgotten and back
-    // the next day, today and 14 more.
-    assert_eq!(today.catching_up_days, Some(15));
+    // 10 more, and with nearly a quarter of each day's forgotten, taking
+    // longer and back the next day, today and 16 more.
+    assert_eq!(today.catching_up_days, Some(17));
 }
