@@ -240,17 +240,19 @@ impl DataFolder {
 
     /// Make `file`'s bytes lasting, the drive asked to write them through.
     /// A disk that refuses that (SMB and some network disks refuse macOS's
-    /// `F_FULLFSYNC`) gets the system's plain sync instead, as SQLite falls
-    /// back to.
+    /// `F_FULLFSYNC` as not supported) gets the system's plain sync
+    /// instead, as SQLite falls back to. Any other error is a failure: the
+    /// bytes may not be on the disk at all.
     ///
     /// # Errors
-    /// The disk's, when neither sync can be had.
+    /// The disk's.
     pub fn sync_file(&self, file: &File) -> io::Result<()> {
-        (self.full)(file).or_else(|refused| {
-            plain_sync(file).inspect(|()| {
+        match (self.full)(file) {
+            Err(refused) if refuses_full_sync(&refused) => plain_sync(file).inspect(|()| {
                 eprintln!("kata: the disk won't write through to the drive ({refused}); synced plainly");
-            })
-        })
+            }),
+            synced => synced,
+        }
     }
 
     /// Make the folder's list of names lasting, after a change to it: a
@@ -366,14 +368,29 @@ fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
     true
 }
 
+/// Whether `error` is a disk refusing macOS's `F_FULLFSYNC` as one it
+/// doesn't take, as SMB and some network disks do.
+#[cfg(target_os = "macos")]
+fn refuses_full_sync(error: &io::Error) -> bool {
+    use rustix::io::Errno;
+    Errno::from_io_error(error)
+        .is_some_and(|errno| [Errno::NOTSUP, Errno::NOTTY, Errno::INVAL].contains(&errno))
+}
+
+/// Elsewhere a full sync is the system's plain one: nothing to fall back to.
+#[cfg(not(target_os = "macos"))]
+fn refuses_full_sync(_error: &io::Error) -> bool {
+    false
+}
+
 /// The system's plain sync: the bytes reach the drive, maybe not past
 /// its cache.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn plain_sync(file: &File) -> io::Result<()> {
     rustix::fs::fsync(file).map_err(io::Error::from)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "macos"))]
 fn plain_sync(file: &File) -> io::Result<()> {
     file.sync_all()
 }

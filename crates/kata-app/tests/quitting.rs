@@ -1374,11 +1374,13 @@ fn replaying_many_kept_answers_takes() {
 }
 
 /// The data folder `dir`, held, on a disk that refuses to write through
-/// to the drive, as SMB and some network disks do.
+/// to the drive, as SMB and some network disks do (`ENOTSUP`, on macOS).
+#[cfg(target_os = "macos")]
 fn held_refusing_full_sync(dir: &Path) -> DataFolder {
     held(dir).full_sync_with(|_| Err(std::io::Error::from_raw_os_error(45)))
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_disk_that_refuses_to_write_through_still_keeps_and_writes() {
     let dir = tempfile::tempdir().unwrap();
@@ -1692,4 +1694,28 @@ fn a_cache_folder_that_takes_no_lock_falls_back_to_the_temporary_folder() {
     assert!(lock.exists());
     let third = DataFolder::hold_with(dir.path(), &cache, no_locks);
     assert!(matches!(third, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{third:?}");
+}
+
+#[test]
+fn a_disk_failing_to_sync_is_never_taken_for_one_that_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = fs::File::create(dir.path().join("written")).unwrap();
+    // An input/output error: the bytes may not be on the disk at all.
+    let failing = held(dir.path()).full_sync_with(|_| Err(std::io::Error::from_raw_os_error(5)));
+    let synced = failing.sync_file(&file);
+    assert_eq!(synced.map_err(|e| e.raw_os_error()), Err(Some(5)));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn each_way_a_disk_refuses_to_write_through_falls_back_to_a_plain_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = fs::File::create(dir.path().join("written")).unwrap();
+    // Not supported, not a terminal, not valid: as SMB and network disks refuse.
+    for refused in [45, 25, 22] {
+        let refusing =
+            held(dir.path()).full_sync_with(move |_| Err(std::io::Error::from_raw_os_error(refused)));
+        assert!(refusing.sync_file(&file).is_ok(), "error {refused}");
+        drop(refusing);
+    }
 }
