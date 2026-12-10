@@ -1313,3 +1313,64 @@ fn sessions_kept_apart_are_written_in_the_order_they_began() {
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     assert_eq!(grades(&lib), ["Hard", "Easy"]);
 }
+
+/// How long replaying `n` kept answers takes at open. Run by hand:
+/// `cargo test -p kata-app --test quitting -- --ignored --nocapture replaying_many`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn replaying_many_kept_answers_takes() {
+    for n in [100_u64, 400] {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, cards, _other, _) = on_disk(dir.path());
+        drop(shared);
+        let card: kata_core::ids::CardId = cards[0].parse().unwrap();
+        let prompt = kata_core::ids::PromptRef { card, key: "front".parse().unwrap() };
+        let at = |i: u64| T0 + i64::try_from(i).unwrap();
+        let items = (0..n)
+            .map(|i| Kept::Review {
+                ticket: i,
+                prompt,
+                grade: Grade::Good,
+                mode: StudyMode::Flip,
+                duration_ms: 1_000,
+                at_ms: at(i),
+            })
+            .collect();
+        unsaved::keep(&held(dir.path()), Batch::new(), items).unwrap();
+        let mut lib = reopened(dir.path());
+        let started = std::time::Instant::now();
+        assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+        let took = started.elapsed();
+        assert_eq!(grades(&lib).len(), usize::try_from(n).unwrap());
+        eprintln!("{n} kept answers replayed in {took:?}");
+    }
+}
+
+/// The data folder `dir`, held, on a disk that refuses to write through
+/// to the drive, as SMB and some network disks do.
+fn held_refusing_full_sync(dir: &Path) -> DataFolder {
+    held(dir).full_sync_with(|_| Err(std::io::Error::from_raw_os_error(45)))
+}
+
+#[test]
+fn a_disk_that_refuses_to_write_through_still_keeps_and_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (holding, cards, other, _) = on_disk(dir.path());
+    drop(holding);
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(reopened(dir.path())));
+    shared.use_folder(held_refusing_full_sync(dir.path()));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()), "kept, synced as the disk allows");
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    let mut lib = reopened(dir.path());
+    assert_eq!(
+        unsaved::replay(&held_refusing_full_sync(dir.path()), &mut lib, &mut Vec::new()),
+        Replayed::Written
+    );
+    assert_eq!(grades(&lib), ["Good"]);
+}

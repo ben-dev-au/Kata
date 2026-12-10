@@ -60,7 +60,12 @@ pub struct DataFolder {
     path: PathBuf,
     guard: Guard,
     sync: Option<SyncNames>,
+    full: FullSync,
 }
+
+/// Asks the drive itself to write a file's bytes through: the system's
+/// own, or a test's, which refuses as some network disks do.
+type FullSync = Arc<dyn Fn(&File) -> io::Result<()> + Send + Sync>;
 
 impl fmt::Debug for DataFolder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -115,7 +120,7 @@ impl DataFolder {
         if guard.folder.is_none() && guard.local.is_none() {
             eprintln!("kata: the data folder can't be locked here; it opens unguarded");
         }
-        Ok(Self { path: path.to_path_buf(), guard, sync: None })
+        Ok(Self { path: path.to_path_buf(), guard, sync: None, full: Arc::new(File::sync_all) })
     }
 
     /// Whether this Kata holds the folder alone, by either lock. Only then
@@ -132,10 +137,33 @@ impl DataFolder {
         Self { sync: Some(Arc::new(sync)), ..self }
     }
 
+    /// As held, asking the drive to write through with `full` in place of
+    /// the system's: for tests, a disk that refuses, as some network disks
+    /// do.
+    #[must_use]
+    pub fn full_sync_with(self, full: impl Fn(&File) -> io::Result<()> + Send + Sync + 'static) -> Self {
+        Self { full: Arc::new(full), ..self }
+    }
+
     /// Where the folder is.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Make `file`'s bytes lasting, the drive asked to write them through.
+    /// A disk that refuses that (SMB and some network disks refuse macOS's
+    /// `F_FULLFSYNC`) gets the system's plain sync instead, as SQLite falls
+    /// back to.
+    ///
+    /// # Errors
+    /// The disk's, when neither sync can be had.
+    pub fn sync_file(&self, file: &File) -> io::Result<()> {
+        (self.full)(file).or_else(|refused| {
+            plain_sync(file).inspect(|()| {
+                eprintln!("kata: the disk won't write through to the drive ({refused}); synced plainly");
+            })
+        })
     }
 
     /// Make the folder's list of names lasting, after a change to it: a
@@ -146,7 +174,9 @@ impl DataFolder {
     pub fn sync_names(&self) -> io::Result<()> {
         match &self.sync {
             Some(sync) => sync(&self.path),
-            None => sync_folder(&self.path),
+            None if cfg!(unix) => self.sync_file(&File::open(&self.path)?),
+            // Windows can't open a folder as a file; its renames are journalled.
+            None => Ok(()),
         }
     }
 }
@@ -193,16 +223,16 @@ fn local_lock(path: &Path, local: &Path) -> Result<Option<File>, ()> {
     }
 }
 
-/// Make `folder`'s list of names lasting: a rename is a change to it.
+/// The system's plain sync: the bytes reach the drive, maybe not past
+/// its cache.
 #[cfg(unix)]
-fn sync_folder(folder: &Path) -> io::Result<()> {
-    File::open(folder)?.sync_all()
+fn plain_sync(file: &File) -> io::Result<()> {
+    rustix::fs::fsync(file).map_err(io::Error::from)
 }
 
-/// Windows can't open a folder as a file; its renames are journalled.
 #[cfg(not(unix))]
-fn sync_folder(_folder: &Path) -> io::Result<()> {
-    Ok(())
+fn plain_sync(file: &File) -> io::Result<()> {
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -213,7 +243,10 @@ mod tests {
     #[test]
     fn a_folder_that_cant_be_opened_fails_its_sync() {
         let dir = tempfile::tempdir().unwrap();
-        sync_folder(dir.path()).unwrap();
-        assert!(sync_folder(&dir.path().join("missing")).is_err());
+        let local = tempfile::tempdir().unwrap();
+        let held = DataFolder::hold(dir.path(), local.path()).unwrap();
+        held.sync_names().unwrap();
+        fs::remove_dir_all(dir.path()).unwrap();
+        assert!(held.sync_names().is_err());
     }
 }

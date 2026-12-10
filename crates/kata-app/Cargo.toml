@@ -23,11 +23,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 tauri = { version = "=2.13.0", features = ["test"] }
 tempfile = { workspace = true }
 uuid = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 
 # Menus are made on the main thread on macOS, so this test runs there, without the usual harness.
 [[test]]

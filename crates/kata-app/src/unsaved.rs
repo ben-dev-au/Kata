@@ -365,20 +365,20 @@ fn store(held: &DataFolder, file: &UnsavedFile) -> io::Result<()> {
 /// bytes reach the disk before the rename, and the rename before this
 /// returns, so a power cut leaves the old file or the new one.
 fn write_whole(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    put_whole(path, bytes)?;
+    put_whole(held, path, bytes)?;
     held.sync_names()
 }
 
 /// As [`write_whole`], short of syncing the folder: once this returns, the
 /// new file stands in the old one's place. On macOS `sync_all` asks the
 /// drive itself to write through (`F_FULLFSYNC`).
-fn put_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn put_whole(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".new");
     let beside = PathBuf::from(beside);
     let mut out = fs::File::create(&beside)?;
     out.write_all(bytes)?;
-    out.sync_all()?;
+    held.sync_file(&out)?;
     drop(out);
     fs::rename(&beside, path)
 }
@@ -532,7 +532,7 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
 /// be synced: in the file, they must leave the queue, or they would be
 /// written from both.
 fn kept_in(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    put_whole(path, bytes)?;
+    put_whole(held, path, bytes)?;
     if let Err(e) = held.sync_names() {
         eprintln!("kata: writes left on quitting are kept, but the data folder couldn't be synced: {e}");
     }
