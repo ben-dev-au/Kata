@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -965,11 +965,30 @@ fn what_still_waits_is_counted_without_a_write_its_mark_shows_done() {
     assert_eq!(shared.unsaved(), Unsaved { answers: 2, edits: 0, undos: 0 });
 }
 
+/// A process spawned has a copy of every file open in this one until it
+/// starts, and a lock goes with the open file: for that moment a lock let
+/// go here is still held. So a spawn takes this alone, and a test that
+/// needs a lock let go to be free at once shares it for its length.
+static SPAWNING: RwLock<()> = RwLock::new(());
+
+/// Run `command` to its end while no test needs a lock let go to be free
+/// at once.
+fn spawned(command: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    let _alone = SPAWNING.write().unwrap_or_else(PoisonError::into_inner);
+    command.status()
+}
+
+/// Keeps processes from being spawned while held, for a test that needs a
+/// lock let go to be free at once.
+fn no_spawning() -> RwLockReadGuard<'static, ()> {
+    SPAWNING.read().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Lock `path` against being removed or replaced, as macOS's immutable
 /// flag does.
 #[cfg(target_os = "macos")]
 fn immutable(path: &Path) {
-    assert!(std::process::Command::new("chflags").arg("uchg").arg(path).status().unwrap().success());
+    assert!(spawned(std::process::Command::new("chflags").arg("uchg").arg(path)).unwrap().success());
 }
 
 /// Frees `path` of the immutable flag when dropped, however the test ends
@@ -980,7 +999,7 @@ struct FreedAfter(PathBuf);
 #[cfg(target_os = "macos")]
 impl Drop for FreedAfter {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("chflags").arg("nouchg").arg(&self.0).status();
+        let _ = spawned(std::process::Command::new("chflags").arg("nouchg").arg(&self.0));
     }
 }
 
@@ -1186,6 +1205,7 @@ fn a_disk_that_takes_no_locks_is_still_held_and_writes_what_was_kept() {
 #[test]
 fn a_kata_whose_folder_lock_fails_is_still_kept_out_by_one_that_holds() {
     use kata_app::data_folder::NotHeld;
+    let _no_spawning = no_spawning();
     let dir = tempfile::tempdir().unwrap();
     // One holds by the folder's lock; another's lock on it fails outright.
     let hold = || DataFolder::hold_in(dir.path(), &[&locks(dir.path())], std::fs::File::try_lock);
@@ -1630,6 +1650,7 @@ fn failing_while_opening() -> impl FnMut(&std::fs::File) -> Result<(), std::fs::
 
 #[test]
 fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
+    let _no_spawning = no_spawning();
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
     let first = held_looking_at_once(dir.path(), locks.path(), no_locks);
@@ -1645,6 +1666,7 @@ fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
 
 #[test]
 fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
+    let _no_spawning = no_spawning();
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
     // This one's folder lock failed as it opened: it holds the local ones only.
@@ -1662,6 +1684,7 @@ fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
 
 #[test]
 fn a_deleted_lock_is_never_taken_again_while_another_kata_holds_the_folders_own() {
+    let _no_spawning = no_spawning();
     let dir = tempfile::tempdir().unwrap();
     let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     // This one's folder lock failed as it opened: it holds the local ones only.
@@ -1678,6 +1701,7 @@ fn a_deleted_lock_is_never_taken_again_while_another_kata_holds_the_folders_own(
 
 #[test]
 fn a_kata_stood_down_where_the_folders_lock_errors_looks_again_once_a_second_without_pausing() {
+    let _no_spawning = no_spawning();
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
     // The folder's disk errors on every lock asked of it.
@@ -1713,6 +1737,7 @@ fn a_kata_stood_down_where_the_folders_lock_errors_looks_again_once_a_second_wit
 
 #[test]
 fn a_replay_that_loses_the_folder_after_its_last_write_leaves_the_file_to_its_holder() {
+    let _no_spawning = no_spawning();
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
     three_kept(dir.path());
@@ -1737,6 +1762,7 @@ fn a_replay_that_loses_the_folder_after_its_last_write_leaves_the_file_to_its_ho
 
 #[test]
 fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go() {
+    let _no_spawning = no_spawning();
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
     three_kept(dir.path());
