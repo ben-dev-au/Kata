@@ -97,3 +97,13 @@ test("a holiday's dates are read in the zone the device is in now (decision 104)
   expect((await core.today(inNewYork)).holidayUntil).toBe(Date.UTC(2026, 3, 10) / 86_400_000);
   expect((await core.today(dayAt("2026-04-11T10:00:00+10:00"))).holidayUntil).toBeNull();
 });
+
+test("an assessment's date is read in the zone the device is in now (decision 104)", async () => {
+  const [core, deck] = await library("2026-04-01T09:00:00+11:00");
+  core.addCard(deck, "basic", "New", "?");
+  // Set while in Sydney: 13 April is three days from New York's 10 April, but two from Sydney's 11th.
+  await core.setDeckCourse(deck, { assessments: ["2026-04-13"] });
+  await core.setSetting("daily_minutes", "30");
+  expect((await core.today(dayAt("2026-04-11T10:00:00+10:00", "America/New_York"))).plans).toHaveLength(1);
+  expect((await core.today(dayAt("2026-04-11T10:00:00+10:00"))).plans).toEqual([]);
+});

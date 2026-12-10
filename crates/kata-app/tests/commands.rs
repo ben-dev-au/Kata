@@ -791,7 +791,8 @@ fn the_next_review_comes_with_the_date_it_falls_on() {
     // Answered so the review falls due at 02:00 UTC, the evening before in Havana.
     let interval = {
         let (mut probe, _, ids) = study_library(1);
-        let due = commands::review(&mut probe, &front_of(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
+        let due =
+            commands::review(&mut probe, &front_of(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
         due.due_ms.unwrap() - T0
     };
     let (mut lib, clock, ids) = study_library(1);

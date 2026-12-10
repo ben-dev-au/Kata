@@ -227,3 +227,22 @@ fn a_holidays_dates_are_read_in_the_zone_the_device_is_in_now() {
     assert_eq!(lib.today(&in_new_york).unwrap().holiday_until, Some(in_new_york.local_day()));
     assert_eq!(lib.today(&sydney("2026-04-11T10:00:00+10:00")).unwrap().holiday_until, None);
 }
+
+/// Decision 104 for assessments: set while in Sydney, 13 April is three
+/// days from New York's 10 April, so its new cards are still spread there;
+/// from Sydney's 11 April it is two, the last days, with no spread.
+#[test]
+fn an_assessments_date_is_read_in_the_zone_the_device_is_in_now() {
+    let (mut lib, clock, deck) = library("2026-04-01T09:00:00+11:00");
+    lib.add_card(deck, card(CardKind::Basic, "New")).unwrap();
+    lib.set_deck(deck, vec![DeckField::Assessments(vec!["2026-04-13".into()])]).unwrap();
+    lib.set_setting(Setting::DailyMinutes, "30").unwrap();
+    clock.set(at("2026-04-11T10:00:00+10:00"));
+    let in_new_york = Day::in_zone("America/New_York", clock.now_ms()).unwrap();
+    assert_eq!(lib.today(&in_new_york).unwrap().plans.len(), 1, "spread on New York's 10 April");
+    assert_eq!(
+        lib.today(&sydney("2026-04-11T10:00:00+10:00")).unwrap().plans,
+        [],
+        "Sydney's 11 April is in the last days"
+    );
+}
