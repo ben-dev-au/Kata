@@ -55,3 +55,38 @@ test("older linked names and any case are known; anything else isn't", () => {
     expect(isZone(zone), zone).toBe(false);
   }
 });
+
+test("a clock change back across midnight keeps the day the clock reached first", () => {
+  // St John's clocks went back at 00:01 on 4 November 2007: 00:00, then 23:01 of the day before.
+  expect(check("America/St_Johns", "2007-11-04T03:00:00Z", "2007-11-04", "2007-11-04T00:00:00-02:30", "2007-11-05T00:00:00-03:30")).toBe(25 * HOUR_MS);
+  const before = dayIn("America/St_Johns", at("2007-11-04T00:00:00-02:30") - 1);
+  expect([before.localDay, before.end]).toEqual([day("2007-11-03"), at("2007-11-04T00:00:00-02:30")]);
+});
+
+test("every instant lies in its own day, and days follow on", () => {
+  const holds = (zone: string, t: number) => {
+    const found = dayIn(zone, t);
+    const where = `${zone} at ${new Date(t).toISOString()}`;
+    expect(found.start <= t && t < found.end, where).toBe(true);
+    expect(dayIn(zone, found.start), `${where}: its start`).toEqual(found);
+    const next = dayIn(zone, found.end);
+    expect(next.start, `${where}: the next day follows on`).toBe(found.end);
+    expect(next.localDay, `${where}: dates go forward`).toBeGreaterThan(found.localDay);
+  };
+  const zones: [string, string][] = [
+    ["America/St_Johns", "2007-01-01T00:00:00Z"],
+    ["Australia/Sydney", "2026-01-01T00:00:00Z"],
+    ["Australia/Lord_Howe", "2026-01-01T00:00:00Z"],
+    ["America/Santiago", "2026-01-01T00:00:00Z"],
+    ["America/Havana", "2026-01-01T00:00:00Z"],
+    ["Pacific/Apia", "2011-01-01T00:00:00Z"],
+  ];
+  for (const [zone, from] of zones) {
+    for (let step = 0; step < (366 * 24 * 60) / 47; step += 1) {
+      holds(zone, at(from) + step * 47 * 60_000 + (step % 60_000));
+    }
+  }
+  for (let minute = 0; minute < 3 * 24 * 60; minute += 1) {
+    holds("America/St_Johns", at("2007-11-03T00:00:00Z") + minute * 60_000);
+  }
+});

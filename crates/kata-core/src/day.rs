@@ -24,7 +24,11 @@ pub struct Day {
 
 impl Day {
     /// The day holding `at_ms` in the time zone named `zone` (an IANA name,
-    /// such as `Australia/Sydney`).
+    /// such as `Australia/Sydney`): the latest whose first moment has come.
+    /// That is the instant's local date, except where a clock goes back
+    /// across midnight: the repeated time after it belongs to the day the
+    /// clock reached first, so every instant lies in its day and days
+    /// follow on with no gap or overlap.
     ///
     /// # Errors
     /// `UnknownZone` for a name the time zone database doesn't hold;
@@ -40,7 +44,12 @@ impl Day {
             .and_then(|(year, (month, day))| LocalDate::new(year, month, day))
             .ok_or_else(refused)?;
         let mut day = Self { zone: tz, date, start_ms: 0, end_ms: 0 };
-        (day.start_ms, day.end_ms) = (day.start_of(date), day.end_of(date));
+        while let Some(next) = day.date.add_days(1)
+            && day.start_of(next) <= at_ms
+        {
+            day.date = next;
+        }
+        (day.start_ms, day.end_ms) = (day.start_of(day.date), day.end_of(day.date));
         Ok(day)
     }
 
@@ -209,6 +218,56 @@ mod tests {
         assert_eq!(before.date(), date("2026-09-05"));
         assert_eq!(before.end_ms(), day.start_ms());
         assert_eq!(before.end_ms() - before.start_ms(), 24 * HOUR_MS);
+    }
+
+    /// St John's clocks went back at 00:01 from 1987 to 2011, so on
+    /// 4 November 2007 the clock read 00:00 and then 23:01 of the day
+    /// before. The day that holds an instant is the latest whose first
+    /// moment has come: the repeated hour belongs to 4 November, which the
+    /// clock reached first, and its midnight is the first of the two.
+    #[test]
+    fn a_clock_change_back_across_midnight_keeps_the_day_it_reached() {
+        let day = check(
+            "America/St_Johns",
+            "2007-11-04T03:00:00Z",
+            "2007-11-04",
+            "2007-11-04T00:00:00-02:30",
+            "2007-11-05T00:00:00-03:30",
+        );
+        assert_eq!(day.end_ms() - day.start_ms(), 25 * HOUR_MS);
+        let before = Day::in_zone("America/St_Johns", day.start_ms() - 1).unwrap();
+        assert_eq!((before.date(), before.end_ms()), (date("2007-11-03"), day.start_ms()));
+    }
+
+    /// Every instant in a sweep lies in its day, and days follow on with
+    /// no gap or overlap: across whole years of zones with clock changes of
+    /// every kind, and minute by minute across St John's change.
+    #[test]
+    fn every_instant_lies_in_its_own_day() {
+        let holds = |zone: &str, t: i64| {
+            let day = Day::in_zone(zone, t).unwrap();
+            assert!(day.start_ms() <= t && t < day.end_ms(), "{zone} at {t}: {day:?}");
+            assert_eq!(Day::in_zone(zone, day.start_ms()).unwrap(), day, "{zone} at {t}: its start");
+            let next = Day::in_zone(zone, day.end_ms()).unwrap();
+            assert_eq!(next.start_ms(), day.end_ms(), "{zone} at {t}: the next day follows on");
+            assert!(next.date() > day.date(), "{zone} at {t}: dates go forward");
+        };
+        let zones = [
+            ("America/St_Johns", "2007-01-01T00:00:00Z"),
+            ("Australia/Sydney", "2026-01-01T00:00:00Z"),
+            ("Australia/Lord_Howe", "2026-01-01T00:00:00Z"),
+            ("America/Santiago", "2026-01-01T00:00:00Z"),
+            ("America/Havana", "2026-01-01T00:00:00Z"),
+            ("Pacific/Apia", "2011-01-01T00:00:00Z"),
+        ];
+        for (zone, from) in zones {
+            for step in 0..(366 * 24 * 60 / 7) {
+                holds(zone, at(from) + step * 7 * 60_000 + step % 60_000);
+            }
+        }
+        for minute in 0..(3 * 24 * 60) {
+            holds("America/St_Johns", at("2007-11-03T00:00:00Z") + minute * 60_000);
+        }
     }
 
     #[test]
