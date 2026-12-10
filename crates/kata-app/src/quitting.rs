@@ -108,15 +108,20 @@ impl Shared {
 
     /// Write what was kept from quitting anyway into `lib`, before it is
     /// shared, and hold what the person should hear of for the page. Only
-    /// once the data folder is held. What can't be written yet (a busy or
-    /// full disk) is written by the queue before anything this session
-    /// queues, and the person hears it is still being saved.
+    /// once the data folder is held, and for no longer than
+    /// [`unsaved::OPENING_BUDGET`]. What isn't written by then, or can't be
+    /// yet (a busy or full disk), is written by the queue before anything
+    /// this session queues, and the person hears it is still being saved.
     pub fn replay_kept(self: &Arc<Self>, lib: &mut kata_core::store::Library) {
         let Some(folder) = self.quitting.folder() else { return };
         let mut found = Vec::new();
-        match unsaved::replay(&folder, lib, &mut found) {
+        match unsaved::replay_at_open(&folder, lib, &mut found) {
             Replayed::Stopped(why) => {
                 eprintln!("kata: writes kept from quitting wait to be written: {why}");
+                found.push(Notice::StillSaving);
+                self.kept_waiting(unsaved::waiting(&folder, Some(lib)));
+            }
+            Replayed::Paused => {
                 found.push(Notice::StillSaving);
                 self.kept_waiting(unsaved::waiting(&folder, Some(lib)));
             }
@@ -140,7 +145,12 @@ impl Shared {
                     eprintln!("kata: writes kept from quitting are written: {why}");
                     None
                 }
-                Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Unguarded => None,
+                // Pausing is for opening; written without a budget here.
+                Replayed::Nothing
+                | Replayed::Written
+                | Replayed::SetAside(_)
+                | Replayed::Unguarded
+                | Replayed::Paused => None,
             })
         })
         .unwrap_or_else(|e| Some((unsaved::waiting(&folder, None), message(&e))))

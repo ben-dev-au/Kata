@@ -41,7 +41,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeviceId, EventId, PromptRef};
@@ -69,6 +69,15 @@ pub const NOT_APPLIED_VERSION: u32 = 1;
 /// single batch, begun before any other; the second, from before the log,
 /// as naming none.
 pub const UNSAVED_VERSION: u32 = 3;
+
+/// The longest opening waits for writes kept from quitting anyway: what
+/// isn't written by then is written by the queue, first, as the session
+/// goes on.
+pub const OPENING_BUDGET: Duration = Duration::from_millis(200);
+
+/// Of the budget, what is kept for the write under way when it runs out:
+/// a write and its mark take about 8 ms.
+const PAUSE_ROOM: Duration = Duration::from_millis(50);
 
 /// The log of marks beside the file, while a replay writes it.
 pub const PROGRESS_FILE: &str = "unsaved-writes.progress";
@@ -309,6 +318,10 @@ pub enum Replayed {
     SetAside(PathBuf),
     /// The folder isn't held: nothing was read or written.
     Unguarded,
+    /// Its time ran out between writes: what is left is in the file and
+    /// its log, as a crash there would leave them, its last mark showing
+    /// its write made, for the queue to write next.
+    Paused,
 }
 
 enum Read {
@@ -686,12 +699,31 @@ pub enum Step {
     Written(usize),
 }
 
+/// As [`replay`], for opening: writing nothing more once
+/// [`OPENING_BUDGET`] has run, so opening never waits longer, whatever
+/// the count. What is left then waits in the file ([`Replayed::Paused`]).
+pub fn replay_at_open(held: &DataFolder, lib: &mut Library, notices: &mut Vec<Notice>) -> Replayed {
+    let until = Instant::now() + OPENING_BUDGET.saturating_sub(PAUSE_ROOM);
+    replay_until(held, lib, notices, Some(until), |_| ())
+}
+
 /// As [`replay`], calling `step` at each [`Step`]: where a crash would
 /// leave it.
 pub fn replay_with(
     held: &DataFolder,
     lib: &mut Library,
     notices: &mut Vec<Notice>,
+    step: impl FnMut(Step),
+) -> Replayed {
+    replay_until(held, lib, notices, None, step)
+}
+
+/// As [`replay_with`], starting no write after `until`.
+fn replay_until(
+    held: &DataFolder,
+    lib: &mut Library,
+    notices: &mut Vec<Notice>,
+    until: Option<Instant>,
     mut step: impl FnMut(Step),
 ) -> Replayed {
     if !held.is_held() {
@@ -724,7 +756,22 @@ pub fn replay_with(
     // Once a mark may stand, in the file or its log, a stop leaves it there.
     let mut marked = false;
     let mut progress: Option<Progress> = None;
+    // This run's last mark.
+    let mut last = None;
     while let Some(head) = file.head().cloned() {
+        // Out of time, it stops with nothing more to store: the file and
+        // its log stand as a crash here would leave them, and this session
+        // writes on under a new writer, as after a crash, so what its mark
+        // reads stays as it is. Only once the last mark shows its write
+        // made: a write that made nothing (an answer dropped) would be
+        // tried again, so the next is written first.
+        if until.is_some_and(|until| Instant::now() >= until)
+            && last
+                .is_none_or(|mark: Mark| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq))
+        {
+            leave_mark(lib, marked);
+            return Replayed::Paused;
+        }
         let reached = match lib.written_by(lib.device()) {
             Ok(seq) => seq,
             Err(e) => return stopped(lib, marked, e.to_string()),
@@ -737,7 +784,9 @@ pub fn replay_with(
             },
         };
         marked = true;
-        if let Err(e) = log.log(held, Mark { device: lib.device(), seq: reached }) {
+        let mark = Mark { device: lib.device(), seq: reached };
+        last = Some(mark);
+        if let Err(e) = log.log(held, mark) {
             return stopped(lib, marked, format!("{PROGRESS_FILE} couldn't be added to: {e}"));
         }
         step(Step::Marked(n));

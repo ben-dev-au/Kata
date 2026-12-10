@@ -564,8 +564,10 @@ fn a_second_kata_neither_writes_nor_keeps_what_the_first_holds() {
     second.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
     assert!(matches!(second.ask_to_quit(), QuitStep::Held(_)));
     assert!(second.quit_anyway().is_err());
-    // The first writes what was kept, once.
+    // The first writes what was kept, once: at opening, or by its queue
+    // if opening's time runs out.
     first.replay_kept(&mut lib);
+    first.kept_written();
     assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
     assert!(!file(dir.path()).exists());
 }
@@ -1359,6 +1361,15 @@ fn replaying_many_kept_answers_takes() {
         let took = started.elapsed();
         assert_eq!(grades(&lib).len(), usize::try_from(n).unwrap());
         eprintln!("{n} kept answers replayed in {took:?}");
+        // Opening, which writes what it can in its budget.
+        let dir = tempfile::tempdir().unwrap();
+        let (holding, cards, _other, _) = on_disk(dir.path());
+        drop(holding);
+        many_kept(dir.path(), &cards[0], n);
+        let mut lib = reopened(dir.path());
+        let started = std::time::Instant::now();
+        assert_eq!(unsaved::replay_at_open(&held(dir.path()), &mut lib, &mut Vec::new()), Replayed::Paused);
+        eprintln!("opening with {n} kept answers waited {:?}", started.elapsed());
     }
 }
 
@@ -1610,4 +1621,51 @@ fn a_mark_logged_for_a_write_never_made_is_written_once() {
         reviews_in(&lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect()
     };
     assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
+}
+
+/// `n` answers to `card`'s front kept in `dir`, graded in turn, a second apart.
+fn many_kept(dir: &Path, card: &str, n: u64) -> Vec<&'static str> {
+    let card: kata_core::ids::CardId = card.parse().unwrap();
+    let prompt = kata_core::ids::PromptRef { card, key: "front".parse().unwrap() };
+    let grades =
+        [(Grade::Again, "Again"), (Grade::Hard, "Hard"), (Grade::Good, "Good"), (Grade::Easy, "Easy")];
+    let in_turn = |i: u64| grades[usize::try_from(i % 4).unwrap()];
+    let items = (0..n)
+        .map(|i| Kept::Review {
+            ticket: i,
+            prompt,
+            grade: in_turn(i).0,
+            mode: StudyMode::Flip,
+            duration_ms: 1_000,
+            at_ms: T0 + i64::try_from(i).unwrap() * 1_000,
+        })
+        .collect();
+    unsaved::keep(&held(dir), Batch::new(), items).unwrap();
+    (0..n).map(|i| in_turn(i).1).collect()
+}
+
+#[test]
+fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let (holding, cards, _other, _) = on_disk(dir.path());
+    drop(holding);
+    let kept = many_kept(dir.path(), &cards[0], 400);
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(held(dir.path()));
+    let mut lib = reopened(dir.path());
+    let opening = std::time::Instant::now();
+    shared.replay_kept(&mut lib);
+    let waited = opening.elapsed();
+    shared.opener().finish(Ok(lib));
+    assert!(waited <= unsaved::OPENING_BUDGET, "opening waited {waited:?}");
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
+    // The rest is written behind it, each once, in order, before what this
+    // session answers.
+    shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
+    let settled = shared.settle_writes(std::time::Duration::from_secs(60));
+    assert_eq!((settled.saving, settled.failed), (false, None));
+    let mut expected = kept;
+    expected.push("Hard");
+    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), expected);
+    assert!(!file(dir.path()).exists());
 }
