@@ -20,9 +20,11 @@ pub mod state;
 pub mod unsaved;
 pub mod writes;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use kata_core::answer::Accents;
+use kata_core::ids::PromptRef;
 use kata_core::model::{Grade, StudyMode};
 use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary, StudyPage};
 use tauri::Manager;
@@ -78,7 +80,7 @@ async fn after_writes<T: Send + 'static>(
 async fn offer_after_writes<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
-    f: impl FnOnce(&mut kata_core::store::Library, &[kata_core::store::Unwritten]) -> Result<T, CommandError>
+    f: impl FnOnce(&mut kata_core::store::Library, &HashSet<PromptRef>) -> Result<T, CommandError>
     + Send
     + 'static,
 ) -> Result<T, CommandError> {
@@ -240,7 +242,7 @@ async fn study(
     limit: u32,
 ) -> Result<StudyPage, CommandError> {
     offer_after_writes(shared, timing, move |lib, out| {
-        commands::study_pending(lib, &query, after.as_deref(), limit, out)
+        commands::study_leaving_out(lib, &query, after.as_deref(), limit, out)
     })
     .await
 }
@@ -253,7 +255,7 @@ async fn today(
     timing: tauri::State<'_, Timing>,
     day: commands::DayInput,
 ) -> Result<kata_core::store::Today, CommandError> {
-    offer_after_writes(shared, timing, move |lib, out| commands::today_pending(lib, &day, out)).await
+    offer_after_writes(shared, timing, move |lib, out| commands::today_leaving_out(lib, &day, out)).await
 }
 
 /// The workload settings, once this session's queued writes have landed.

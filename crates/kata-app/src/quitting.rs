@@ -7,10 +7,11 @@
 //! Where the quit can't be held (the system ending the app), what is left
 //! is kept in that file all the same.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use kata_core::store::Unwritten;
+use kata_core::ids::PromptRef;
 
 use crate::commands::CommandError;
 use crate::data_folder::{DataFolder, NotHeld};
@@ -168,7 +169,7 @@ impl Shared {
     }
 
     /// The prompts the answers kept last time are for, read from their file.
-    pub(crate) fn kept_answered(&self) -> Vec<Unwritten> {
+    pub(crate) fn kept_answered(&self) -> HashSet<PromptRef> {
         self.quitting.folder().map_or_default(|folder| unsaved::answered_waiting(&folder))
     }
 

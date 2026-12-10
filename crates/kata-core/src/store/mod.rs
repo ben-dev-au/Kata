@@ -22,7 +22,6 @@ mod study;
 mod sync_counts;
 mod times;
 mod today;
-mod unwritten;
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
@@ -57,7 +56,6 @@ pub use self::state::{CardState, MASTERED_DAYS};
 pub use self::study::{Ask, NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
 pub use self::times::AnswerTimes;
 pub use self::today::{DayInfo, DeckPlan, ORDER, Order, Today};
-pub use self::unwritten::Unwritten;
 
 /// A review just recorded: its event, to undo it by, and its prompt's new
 /// schedule.

@@ -11,7 +11,7 @@ use common::{HOUR_MS, T0, device_at, send};
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{Ask, EditOutcome, Library, Scope, StudyQuery, Unwritten};
+use kata_core::store::{Ask, EditOutcome, Library, Scope, StudyQuery};
 use serde_json::Value;
 
 /// A page holds this many prompts, so every story reads several.
@@ -44,8 +44,6 @@ struct Story {
     answers: Vec<kata_core::ids::EventId>,
     /// A second device, made when a story first answers on one.
     elsewhere: Option<(Library, kata_core::clock::ManualClock)>,
-    /// Answers given but not written, as the app's queue tells each read.
-    waiting: Vec<Unwritten>,
 }
 
 impl Story {
@@ -86,7 +84,18 @@ impl Story {
                     .collect();
                 self.cards.extend(self.lib.add_cards(deck, cards).unwrap());
             }
-            "answer" | "answerWaiting" => self.answer(arg, verb == "answerWaiting", at),
+            "answer" => {
+                let key = match arg["key"].as_str().unwrap() {
+                    "front" => PromptKey::Front,
+                    "back" => PromptKey::Back,
+                    other => panic!("{at}: no key {other}"),
+                };
+                let grade: Grade = serde_json::from_value(arg["grade"].clone()).unwrap();
+                let prompt = PromptRef { card: self.card(&arg["card"]), key };
+                let ms = arg["durationMs"].as_u64().map_or(10_000, |ms| u32::try_from(ms).unwrap());
+                let done = self.lib.review(prompt, grade, StudyMode::Flip, ms).unwrap();
+                self.answers.push(done.review);
+            }
             "answerElsewhere" => self.answer_elsewhere(arg),
             "today" => self.today(arg, at),
             "undo" => {
@@ -166,27 +175,8 @@ impl Story {
     }
 
     /// Today's view says what `arg` says.
-    /// Answer one prompt in Flip, or leave the answer waiting unwritten.
-    fn answer(&mut self, arg: &Value, waiting: bool, at: &str) {
-        let key = match arg["key"].as_str().unwrap() {
-            "front" => PromptKey::Front,
-            "back" => PromptKey::Back,
-            other => panic!("{at}: no key {other}"),
-        };
-        let grade: Grade = serde_json::from_value(arg["grade"].clone()).unwrap();
-        let prompt = PromptRef { card: self.card(&arg["card"]), key };
-        let ms = arg["durationMs"].as_u64().map_or(10_000, |ms| u32::try_from(ms).unwrap());
-        if waiting {
-            use kata_core::clock::WallClock as _;
-            self.waiting.push(Unwritten { prompt, at_ms: self.clock.now_ms(), duration_ms: ms });
-        } else {
-            let done = self.lib.review(prompt, grade, StudyMode::Flip, ms).unwrap();
-            self.answers.push(done.review);
-        }
-    }
-
     fn today(&self, arg: &Value, at: &str) {
-        let today = self.lib.today_pending(&common::day_from(self.day_start()), &self.waiting).unwrap();
+        let today = self.lib.today(&common::day_from(self.day_start())).unwrap();
         let numbers = |prompts: &[PromptRef]| -> Vec<usize> {
             prompts.iter().map(|p| self.cards.iter().position(|c| *c == p.card).unwrap()).collect()
         };
@@ -199,17 +189,8 @@ impl Story {
         let today = serde_json::to_value(&today).unwrap();
         for (field, value) in arg.as_object().unwrap() {
             assert!(
-                [
-                    "offered",
-                    "early",
-                    "budgetMs",
-                    "usedMs",
-                    "catchingUpDays",
-                    "niceWaiting",
-                    "holidayUntil",
-                    "plans"
-                ]
-                .contains(&field.as_str()),
+                ["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil", "plans"]
+                    .contains(&field.as_str()),
                 "{at}: no today key {field}"
             );
             if field == "plans" {
@@ -239,7 +220,7 @@ impl Story {
         let ask: Ask = arg.get("ask").map_or(Ask::Today, |a| serde_json::from_value(a.clone()).unwrap());
         let query = StudyQuery { scope, mode, day: common::day_from(self.day_start()), cards, ask };
         let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
-        let mut page = self.lib.study_pending(&query, None, PAGE, &[], &self.waiting).unwrap();
+        let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");
         let mut seen = u32::try_from(page.prompts.len()).unwrap();
         // Nothing is answered, so the session holds every prompt read.
@@ -248,7 +229,7 @@ impl Story {
         let counted = matches!(mode, StudyMode::Flip | StudyMode::Cram) || cards.is_some();
         for _ in 0..1_000 {
             let Some(next) = page.next.clone() else { break };
-            page = self.lib.study_pending(&query, Some(&next), PAGE, &held, &self.waiting).unwrap();
+            page = self.lib.study_holding(&query, Some(&next), PAGE, &held).unwrap();
             held.extend(page.prompts.iter().map(|p| p.view.prompt));
             let left = counted.then_some(asks - seen);
             assert_eq!(page.total, left, "{at}: a later page's count, {seen} in");
@@ -285,7 +266,6 @@ fn the_core_keeps_every_contract_scenario() {
             cards: Vec::new(),
             answers: Vec::new(),
             elsewhere: None,
-            waiting: Vec::new(),
         };
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             story.step(step, &format!("{name} step {i}"));

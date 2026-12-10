@@ -22,7 +22,6 @@ use super::queries::parse_key;
 use super::settings::workload_of;
 use super::study::begun_today;
 use super::times::{AnswerTimes, SHORTEST_MS, answer_times_of};
-use super::unwritten::{self, Pending, Unwritten};
 use crate::date::LocalDate;
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, DeckId, PromptRef};
@@ -187,19 +186,7 @@ impl Library {
     #[doc(hidden)]
     pub fn today_with(&self, day: &DayInfo, order: Order) -> Result<Today> {
         let snapshot = self.read_snapshot()?;
-        Ok(offer(&snapshot, &self.scheduler, day, order, self.wall.now_ms(), &Pending::none())?.today)
-    }
-
-    /// As [`Library::today`], with answers given but not yet written (a
-    /// write failed), read as it will be once they are: their prompts are
-    /// not offered and no longer count as due or new, and their time
-    /// counts as used.
-    ///
-    /// # Errors
-    /// As [`Library::today`].
-    pub fn today_pending(&self, day: &DayInfo, unwritten: &[Unwritten]) -> Result<Today> {
-        let snapshot = self.read_snapshot()?;
-        Ok(offer(&snapshot, &self.scheduler, day, ORDER, self.wall.now_ms(), &Pending::of(unwritten))?.today)
+        Ok(offer(&snapshot, &self.scheduler, day, order, self.wall.now_ms())?.today)
     }
 }
 
@@ -210,18 +197,17 @@ pub(super) fn offer(
     day: &DayInfo,
     order: Order,
     due_by: i64,
-    pending: &Pending<'_>,
 ) -> Result<Offer> {
     let date = day.date()?;
     let workload = workload_of(conn)?;
     if let Some(end) = holiday_end(&workload, date) {
-        return on_holiday(conn, day, &workload, end, pending);
+        return on_holiday(conn, day, &workload, end);
     }
     let mut offer = match day_budget(&workload, Some(date)) {
-        None => no_limit(conn, day, &workload, due_by, pending)?,
-        Some(budget) => limited(conn, scheduler, day, (order, due_by), &workload, budget, pending)?,
+        None => no_limit(conn, day, &workload, due_by)?,
+        Some(budget) => limited(conn, scheduler, day, order, due_by, &workload, budget)?,
     };
-    offer.early = early(conn, day, date, &workload, &offer.places, due_by, pending)?;
+    offer.early = early(conn, day, date, &workload, &offer.places, due_by)?;
     offer.today.early = offer.early.iter().map(|c| c.prompt).collect();
     Ok(offer)
 }
@@ -231,26 +217,24 @@ fn limited(
     conn: &Connection,
     scheduler: &Scheduler,
     day: &DayInfo,
-    (order, due_by): (Order, i64),
+    order: Order,
+    due_by: i64,
     workload: &Workload,
     budget: u64,
-    pending: &Pending<'_>,
 ) -> Result<Offer> {
     let date = day.date()?;
     let times = answer_times_of(conn)?;
     let courses = Courses::read(conn, date, workload)?;
     let cut = day.day_start_ms - i64::from(workload.current_days) * DAY_MS;
     let (used_current, used_older) =
-        used_today(conn, day, pending, |added, deck| courses.is_current(added, deck, cut))?;
+        used_today(conn, day, |added, deck| courses.is_current(added, deck, cut))?;
     let used = used_current + used_older;
     let left = budget.saturating_sub(used);
     // No read needs more than the time left holds at its kind's time (and
-    // one more, for a day with time for none), and the prompts answers
-    // waiting leave out of what it finds.
-    let answered = u64::try_from(pending.len()).unwrap_or(u64::MAX);
+    // one more, for a day with time for none).
     let limits = (
-        left / u64::from(times.seen_ms.max(SHORTEST_MS)) + 1 + answered,
-        left / u64::from(times.new_ms.max(SHORTEST_MS)) + 1 + answered,
+        left / u64::from(times.seen_ms.max(SHORTEST_MS)) + 1,
+        left / u64::from(times.new_ms.max(SHORTEST_MS)) + 1,
     );
     let counts = Counts::read(conn, cut, due_by, &courses.coming)?;
     let reads = Reads { conn, scheduler, due_by, cut, limits, order, counts: &counts };
@@ -283,12 +267,6 @@ fn limited(
     for nice in [false, true] {
         behind.extend(reads.side(Side::Older { coming: &courses.coming }, nice)?);
     }
-    // An answer waiting has its prompt answered already: not offered, nor
-    // counted as waiting. The reads above go by the counts as stored.
-    let mut counts = counts;
-    counts.leave_out(conn, pending, (cut, due_by), &courses.coming)?;
-    current.retain(|c| !pending.has(&c.prompt));
-    behind.retain(|c| !pending.has(&c.prompt));
     current.sort_by_key(|c| c.at);
     current.dedup_by_key(|c| c.prompt);
     hold_back_new(&mut current, &plans);
@@ -313,7 +291,7 @@ fn limited(
         let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
         estimate(left, ahead, times, workload, date)
     });
-    let nice_waiting = nice_cards_waiting(conn, due_by, &places, pending)?;
+    let nice_waiting = nice_cards_waiting(conn, due_by, &places)?;
     let today = Today {
         budget_ms: Some(budget),
         used_ms: used,
@@ -702,35 +680,6 @@ impl Counts {
         Ok(counts)
     }
 
-    /// Leave out the prompts `pending` answers, as they will be once those
-    /// are written: no longer due, nor new. Each is counted where the read
-    /// above counted it, by `cut` and `due_by`.
-    fn leave_out(
-        &mut self,
-        conn: &Connection,
-        pending: &Pending<'_>,
-        (cut, due_by): (i64, i64),
-        coming: &HashSet<Uuid>,
-    ) -> Result<()> {
-        for prompt in pending.prompts() {
-            let Some(held) = unwritten::held(conn, prompt)?.filter(|h| h.askable) else { continue };
-            let kind = match held.due {
-                None => 1,
-                Some(due) if due <= due_by => 0,
-                Some(_) => continue,
-            };
-            let mark = usize::from(held.nice);
-            self.all[mark][kind] = self.all[mark][kind].saturating_sub(1);
-            if held.added >= cut && !coming.contains(&held.deck) {
-                self.recent[mark][kind] = self.recent[mark][kind].saturating_sub(1);
-            }
-            if let Some(of_deck) = self.decks.get_mut(&held.deck) {
-                of_deck[mark][kind] = of_deck[mark][kind].saturating_sub(1);
-            }
-        }
-        Ok(())
-    }
-
     /// The prompts of one mark in the coming decks `pick` takes, due and new.
     fn of_decks(&self, nice: bool, pick: impl Fn(Uuid) -> bool) -> [u64; 2] {
         let mark = usize::from(nice);
@@ -756,12 +705,7 @@ fn due_clause(new: bool, due_by: i64, args: &mut Vec<Value>) -> String {
 /// Nice-to-learn cards with a prompt due by `due_by`, or new, that `offered`
 /// leaves out. Home counts cards (decision 83), and a reversed card is two
 /// prompts.
-fn nice_cards_waiting(
-    conn: &Connection,
-    due_by: i64,
-    offered: &[Candidate],
-    pending: &Pending<'_>,
-) -> Result<u64> {
+fn nice_cards_waiting(conn: &Connection, due_by: i64, offered: &[Candidate]) -> Result<u64> {
     const ELIGIBLE: &str =
         "p.active = 1 AND p.studyable = 1 AND p.nice = 1 AND (p.due <= ?1 OR p.due IS NULL)";
     let all: i64 = conn
@@ -769,37 +713,11 @@ fn nice_cards_waiting(
             "SELECT COUNT(DISTINCT p.card) FROM prompts p INDEXED BY prompts_for_today WHERE {ELIGIBLE}"
         ))?
         .query_row(params![due_by], |r| r.get(0))?;
-    // A prompt with an answer waiting is answered already, as one offered
-    // is asked.
-    let asked: HashSet<PromptRef> =
-        offered.iter().map(|c| c.prompt).chain(pending.prompts().copied()).collect();
-    let nice: HashSet<Uuid> = offered.iter().filter(|c| c.at.group & NICE != 0).map(|c| c.at.card).collect();
-    let mut whole = 0u64;
-    // A card not offered with every prompt answered and waiting: its
-    // prompts read by the card, the table's own key, each eligible one
-    // checked here.
-    let mut stmt = conn.prepare_cached(
-        "SELECT p.key, p.active = 1 AND p.studyable = 1 AND p.nice = 1 AND (p.due <= ?2 OR p.due IS NULL)
-         FROM prompts p WHERE p.card = ?1",
-    )?;
-    let waiting: HashSet<Uuid> =
-        pending.prompts().map(|p| p.card.as_uuid()).filter(|card| !nice.contains(card)).collect();
-    for card in waiting {
-        let mut rows = stmt.query(params![card, due_by])?;
-        let (mut any, mut answered) = (false, true);
-        while let Some(r) = rows.next()? {
-            if r.get::<_, bool>(1)? {
-                any = true;
-                let key: String = r.get(0)?;
-                answered &=
-                    asked.contains(&PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? });
-            }
-        }
-        whole += u64::from(any && answered);
-    }
+    let asked: HashSet<PromptRef> = offered.iter().map(|c| c.prompt).collect();
     let mut args = vec![Value::Integer(due_by)];
-    let Some(cards) = list(nice.into_iter(), &mut args) else {
-        return Ok(u64::try_from(all).unwrap_or(0).saturating_sub(whole));
+    let nice = offered.iter().filter(|c| c.at.group & NICE != 0).map(|c| c.at.card);
+    let Some(cards) = list(nice.collect::<HashSet<_>>().into_iter(), &mut args) else {
+        return Ok(u64::try_from(all).unwrap_or(0));
     };
     // An offered card waits still while any of its prompts is left out.
     let mut stmt = conn
@@ -811,8 +729,8 @@ fn nice_cards_waiting(
         let prompt = PromptRef { card: CardId::from_uuid(card), key: parse_key(&key)? };
         *left_out.entry(card).or_insert(false) |= !asked.contains(&prompt);
     }
-    whole += left_out.values().filter(|&&waits| !waits).count() as u64;
-    Ok(u64::try_from(all).unwrap_or(0).saturating_sub(whole))
+    let whole = left_out.values().filter(|&&waits| !waits).count();
+    Ok(u64::try_from(all).unwrap_or(0).saturating_sub(whole as u64))
 }
 
 /// The time a day gives: none on a holiday, half on an easy day (rounded
@@ -853,17 +771,11 @@ fn local_day(date: LocalDate) -> i32 {
 }
 
 /// A holiday's day: nothing offered, nothing waiting (decision 88).
-fn on_holiday(
-    conn: &Connection,
-    day: &DayInfo,
-    workload: &Workload,
-    end: LocalDate,
-    pending: &Pending<'_>,
-) -> Result<Offer> {
+fn on_holiday(conn: &Connection, day: &DayInfo, workload: &Workload, end: LocalDate) -> Result<Offer> {
     let limited = workload.daily_minutes.is_some();
     let today = Today {
         budget_ms: limited.then_some(0),
-        used_ms: used_today(conn, day, pending, |_, _| false)?.1,
+        used_ms: used_today(conn, day, |_, _| false)?.1,
         offered: Vec::new(),
         by_deck: Vec::new(),
         minutes_left: limited.then_some(0),
@@ -891,7 +803,6 @@ fn early(
     workload: &Workload,
     offered: &[Candidate],
     since: i64,
-    pending: &Pending<'_>,
 ) -> Result<Vec<Candidate>> {
     let Some((from, to)) = holiday_runs(workload).into_iter().find(|&(from, _)| from > date) else {
         return Ok(Vec::new());
@@ -915,7 +826,7 @@ fn early(
     let mut early = Vec::new();
     for row in rows {
         let candidate = row??;
-        if !given.contains(&candidate.prompt) && !pending.has(&candidate.prompt) {
+        if !given.contains(&candidate.prompt) {
             early.push(candidate);
         }
     }
@@ -924,13 +835,7 @@ fn early(
 
 /// Phase 6's rule: everything due, most overdue first, then new prompts of
 /// up to the day's new cards, less those begun today.
-fn no_limit(
-    conn: &Connection,
-    day: &DayInfo,
-    workload: &Workload,
-    due_by: i64,
-    pending: &Pending<'_>,
-) -> Result<Offer> {
+fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) -> Result<Offer> {
     // Each kind is read in due order from the covering index; merged here.
     let mut places = Vec::new();
     for nice in [0, 1] {
@@ -959,11 +864,8 @@ fn no_limit(
     for row in rows {
         places.push(row??);
     }
-    // An answer waiting has its prompt answered already; a new card it
-    // begins keeps its day's slot.
-    places.retain(|c| !pending.has(&c.prompt));
     places.sort_by_key(|c| c.at);
-    let used = used_today(conn, day, pending, |_, _| false)?.1;
+    let used = used_today(conn, day, |_, _| false)?.1;
     let today = Today {
         budget_ms: None,
         used_ms: used,
@@ -1020,15 +922,9 @@ fn recall_sort(scheduler: &Scheduler, order: Order, memory: Option<(Memory, i64)
     if order == Order::LeastAtRisk { -scaled } else { scaled }
 }
 
-/// Today's answer time, every device's, undone ones left out, and the
-/// answers `pending` given today: (current, older) by `current(added,
-/// deck)` of each answer's prompt.
-fn used_today(
-    conn: &Connection,
-    day: &DayInfo,
-    pending: &Pending<'_>,
-    current: impl Fn(i64, Uuid) -> bool,
-) -> Result<(u64, u64)> {
+/// Today's answer time, every device's, undone ones left out: (current,
+/// older) by `current(added, deck)` of each answer's prompt.
+fn used_today(conn: &Connection, day: &DayInfo, current: impl Fn(i64, Uuid) -> bool) -> Result<(u64, u64)> {
     let sql = format!(
         "SELECT r.duration, p.added, p.deck FROM reviews r INDEXED BY reviews_by_time
          LEFT JOIN prompts p ON p.card = r.card AND p.key = r.key
@@ -1043,12 +939,6 @@ fn used_today(
         let deck: Option<Uuid> = r.get(2)?;
         match (added, deck) {
             (Some(added), Some(deck)) if current(added, deck) => used.0 += ms,
-            _ => used.1 += ms,
-        }
-    }
-    for (prompt, ms) in pending.given_between(day.day_start_ms, day.next_day_start_ms) {
-        match unwritten::held(conn, prompt)? {
-            Some(held) if current(held.added, held.deck) => used.0 += ms,
             _ => used.1 += ms,
         }
     }

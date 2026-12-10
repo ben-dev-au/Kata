@@ -2091,7 +2091,7 @@ fn while_answers_wait_unwritten_reads_that_offer_cards_leave_them_out() {
     shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     let local_day = i32::try_from((T0 + DAY).div_euclid(DAY)).unwrap();
     let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
-    let today = shared.offer_after_writes(|lib, out| commands::today_pending(lib, &day, out)).unwrap();
+    let today = shared.offer_after_writes(|lib, out| commands::today_leaving_out(lib, &day, out)).unwrap();
     let offered: Vec<String> = today.offered.iter().map(|p| p.card.to_string()).collect();
     assert_eq!(offered, Vec::<String>::new(), "offered again");
     assert_eq!(today.by_deck, []);
@@ -2103,8 +2103,9 @@ fn while_answers_wait_unwritten_reads_that_offer_cards_leave_them_out() {
         ask: kata_core::store::Ask::Today,
         holding: vec![],
     };
-    let page =
-        shared.offer_after_writes(|lib, out| commands::study_pending(lib, &input, None, 10, out)).unwrap();
+    let page = shared
+        .offer_after_writes(|lib, out| commands::study_leaving_out(lib, &input, None, 10, out))
+        .unwrap();
     let asked: Vec<String> = page.prompts.iter().map(|p| p.view.prompt.card.to_string()).collect();
     assert_eq!((asked, page.total), (vec![], Some(0)), "asked again");
     other.execute_batch("COMMIT").unwrap();

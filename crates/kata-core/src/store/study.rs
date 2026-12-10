@@ -21,7 +21,6 @@ use super::search::{MAX_PAGE, from_hex, to_hex};
 use super::settings::workload_of;
 use super::state::{CardState, STATE_OF_K};
 use super::today::{self, DayInfo};
-use super::unwritten::{Pending, Unwritten};
 use crate::answer::{Answer, answer_key, answer_of, short_answer};
 use crate::error::{CoreError, Result};
 use crate::ids::PromptRef;
@@ -292,8 +291,6 @@ struct Session<'a> {
     searches: Cell<usize>,
     /// Each deck's answers for one side, once many prompts need them.
     pools: RefCell<HashMap<(Uuid, Side), Rc<Pool>>>,
-    /// Answers given but not yet written: their prompts are never asked.
-    pending: Pending<'a>,
 }
 
 /// Which side of other cards gives options for a prompt.
@@ -366,25 +363,6 @@ impl Library {
         limit: u32,
         holding: &[PromptRef],
     ) -> Result<StudyPage> {
-        self.study_pending(query, after, limit, holding, &[])
-    }
-
-    /// As [`Library::study_holding`], with answers given but not yet
-    /// written (a write failed): the session is read as it will be once
-    /// they are, so their prompts are never asked, and the count, a card
-    /// limit and the pages after leave them out.
-    ///
-    /// # Errors
-    /// As [`Library::study_holding`].
-    pub fn study_pending(
-        &self,
-        query: &StudyQuery,
-        after: Option<&str>,
-        limit: u32,
-        holding: &[PromptRef],
-        unwritten: &[Unwritten],
-    ) -> Result<StudyPage> {
-        let pending = Pending::of(unwritten);
         if limit == 0 || limit > MAX_PAGE {
             return Err(CoreError::InvalidInput(format!("a page holds 1 to {MAX_PAGE} prompts")));
         }
@@ -392,7 +370,7 @@ impl Library {
             return Err(CoreError::InvalidInput("a session asks 1 card or more".into()));
         }
         if query.mode == StudyMode::Flip && query.ask == Ask::Early {
-            return self.study_today(query, after, limit, holding, &pending);
+            return self.study_today(query, after, limit, holding);
         }
         if query.mode == StudyMode::Flip && query.ask == Ask::Today {
             // With a daily time, or on a holiday, Flip asks today's offer. A
@@ -406,7 +384,7 @@ impl Library {
                 workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
             };
             if todays {
-                return self.study_today(query, after, limit, holding, &pending);
+                return self.study_today(query, after, limit, holding);
             }
         }
         let cursor = after.map(Cursor::decode).transpose()?;
@@ -418,7 +396,6 @@ impl Library {
             new_per_day: workload_of(&snapshot)?.new_per_day,
             searches: Cell::new(0),
             pools: RefCell::new(HashMap::new()),
-            pending,
         };
         let given = cursor.map_or(0, |c| c.given);
         let cap = query.cards.unwrap_or(u32::MAX);
@@ -490,13 +467,12 @@ impl Library {
         after: Option<&str>,
         limit: u32,
         holding: &[PromptRef],
-        pending: &Pending<'_>,
     ) -> Result<StudyPage> {
         let holding: HashSet<PromptRef> = holding.iter().copied().collect();
         let cursor = after.map(TodayCursor::decode).transpose()?;
         let snapshot = self.read_snapshot()?;
         let start_ms = cursor.map_or_else(|| self.wall.now_ms(), |c| c.start_ms);
-        let offer = today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms, pending)?;
+        let offer = today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms)?;
         let given = cursor.map_or(0, |c| c.given);
         if holding.len() < given as usize {
             return Err(CoreError::InvalidInput(
@@ -572,7 +548,6 @@ impl Library {
             new_per_day: workload_of(&snapshot)?.new_per_day,
             searches: Cell::new(0),
             pools: RefCell::new(HashMap::new()),
-            pending: Pending::none(),
         };
         let state = card_state(&snapshot, now, id.as_uuid())?;
         let mut prompts = Vec::with_capacity(rows.len());
@@ -636,9 +611,6 @@ impl Session<'_> {
     fn conditions(&self, part: Part, args: &mut Vec<Value>) -> String {
         let scope = scope_sql("p", self.query.scope, args);
         let mut sql = format!("{ASKABLE}{scope} AND {}", part.condition(self.start_ms, args));
-        // An answer waiting leaves its prompt out, as it will once written;
-        // a new card it begins still takes its day's slot below.
-        sql.push_str(&self.pending.sql_leaving_out(args));
         if part == Part::New && self.query.mode == StudyMode::Flip {
             args.push(Value::Integer(self.query.day.day_start_ms));
             let begun = begun_today(args.len());
@@ -969,7 +941,6 @@ mod tests {
             new_per_day: NEW_PER_DAY,
             searches: Cell::new(searches),
             pools: RefCell::new(HashMap::new()),
-            pending: Pending::none(),
         };
         let mut out = Vec::new();
         session

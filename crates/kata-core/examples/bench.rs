@@ -15,7 +15,7 @@ use kata_core::ids::{CardId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
 use kata_core::settings::Setting;
-use kata_core::store::{Ask, DayInfo, Library, Scope, StudyQuery, Unwritten};
+use kata_core::store::{Ask, DayInfo, Library, Scope, StudyQuery};
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 20;
@@ -140,17 +140,6 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
     gate.check("today() no limit", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
     lib.set_setting(Setting::DailyMinutes, "60").unwrap();
     gate.check("today() 60 minutes", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
-    // A write failed with 50 of today's offer answered: read as it will be
-    // once they are written.
-    let waiting: Vec<Unwritten> = lib.today(&day).unwrap().offered[..50]
-        .iter()
-        .map(|&prompt| Unwritten { prompt, at_ms: day_start + 9 * 3_600_000, duration_ms: 4_000 })
-        .collect();
-    gate.check(
-        "today() 60 minutes, 50 waiting",
-        median(|| assert_ne!(lib.today_pending(&day, &waiting).unwrap().offered.len(), 0)),
-        5.0,
-    );
     // A year's holiday from tomorrow: what falls due in it is listed to study
     // early, up to the list's most.
     let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date(1), date(366));

@@ -59,24 +59,6 @@ export interface TodaySource {
   /** Cards first answered today. */
   begun: ReadonlySet<string>;
   workload: Workload;
-  /**
-   * Answers given but not yet written (a write failed), read as they will
-   * be once they are, as the core's: their prompts aren't offered nor
-   * counted as due or new, and their time counts as used.
-   */
-  waiting?: readonly TodayAnswer[];
-}
-
-/** Each prompt with an answer waiting, as `card/key`. */
-function waitingIn(source: TodaySource): Set<string> {
-  return new Set((source.waiting ?? []).map((a) => `${a.card}/${a.key}`));
-}
-
-/** The time today's answers took, undone ones left out, and the waiting ones'. */
-function usedOn(source: TodaySource, day: DayInfo): number {
-  return [...source.answers, ...(source.waiting ?? [])]
-    .filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart)
-    .reduce((s, a) => s + a.durationMs, 0);
 }
 
 /** A prompt's place in the day's order. */
@@ -179,7 +161,7 @@ function early(source: TodaySource, day: DayInfo, taken: readonly Offered[], sin
   if (ahead > source.workload.earlyDays) return [];
   const start = day.nextDayStart + (ahead - 1) * DAY_MS;
   const end = day.nextDayStart + (next[1] - day.localDay) * DAY_MS;
-  const given = new Set([...taken.map((o) => `${o.prompt.card}/${o.prompt.key}`), ...waitingIn(source)]);
+  const given = new Set(taken.map((o) => `${o.prompt.card}/${o.prompt.key}`));
   for (const a of source.answers) {
     if (a.live && a.at > since) given.add(`${a.card}/${a.key}`);
   }
@@ -208,7 +190,7 @@ export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today
   const end = holidayEnd(source.workload, day.localDay);
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;
-    const used = usedOn(source, day);
+    const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
     const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
     return { today, places: [], early: [] };
   }
@@ -221,8 +203,6 @@ export function offer(source: TodaySource, day: DayInfo, dueBy: number): { today
 function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Today; places: Offered[] } {
   const { workload } = source;
   const prompts = source.prompts;
-  const waiting = waitingIn(source);
-  const answered = (p: { card: string; key: string }) => waiting.has(`${p.card}/${p.key}`);
   const isDue = (p: TodayPrompt) => p.due !== null && p.due <= dueBy;
   if (workload.dailyMinutes === null) {
     const due = prompts.filter(isDue).map((p) => offered(p, 0));
@@ -230,9 +210,8 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     const others = [...new Set(prompts.filter((p) => p.due === null && !source.begun.has(p.card)).map((p) => p.card))].sort(compareText).slice(0, left);
     const allowed = new Set([...source.begun, ...others]);
     const fresh = prompts.filter((p) => p.due === null && allowed.has(p.card)).map((p) => offered(p, 0));
-    // An answer waiting has its prompt answered; a new card it begins keeps its slot.
-    const places = [...due, ...fresh].filter((o) => !answered(o.prompt)).sort((a, b) => compare(a.at, b.at));
-    const used = usedOn(source, day);
+    const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
+    const used = source.answers.filter((a) => a.live && a.at >= day.dayStart && a.at < day.nextDayStart).reduce((s, a) => s + a.durationMs, 0);
     return {
       today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
@@ -256,7 +235,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   const isCurrent = (p: TodayPrompt) => p.added >= cut || coming.has(p.deck);
   let usedCurrent = 0;
   let usedOlder = 0;
-  for (const a of [...source.answers, ...(source.waiting ?? [])]) {
+  for (const a of source.answers) {
     if (!a.live || a.at < day.dayStart || a.at >= day.nextDayStart) continue;
     const p = byPrompt.get(`${a.card}/${a.key}`);
     if (p && isCurrent(p)) usedCurrent += a.durationMs;
@@ -324,15 +303,12 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
       extras.push({ at: { group: AHEAD, isNew: false, sort: p.due, card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck });
     }
   }
-  // An answer waiting has its prompt answered already: not offered, nor waiting.
-  extras.splice(0, extras.length, ...extras.filter((o) => !answered(o.prompt)));
   const extra = new Set(extras.map((o) => `${o.prompt.card}/${o.prompt.key}`));
   const isExtra = (o: Offered) => extra.has(`${o.prompt.card}/${o.prompt.key}`);
   const share = near.size > 0 ? 75 : workload.currentShare;
   const all: Offered[] = [...extras];
   const older: Offered[] = [];
   for (const p of asked) {
-    if (answered(p)) continue;
     const nice = p.nice ? NICE : 0;
     const rank = near.get(p.deck);
     if (rank !== undefined) all.push(offered(p, rank | nice));
@@ -384,7 +360,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
   const places = [...current.slice(0, takenCurrent), ...older.slice(0, takenOlder)];
   // Prompts offered ahead of their time count as neither due nor waiting.
   const dueOffered = places.filter((p) => !p.at.isNew && !isExtra(p)).length;
-  const dueAll = prompts.filter((p) => isDue(p) && !answered(p)).length;
+  const dueAll = prompts.filter(isDue).length;
   let catchingUpDays: number | null = null;
   if (dueAll > dueOffered) {
     // Each later day shared as the offer shares one, over what waits in the
@@ -466,7 +442,7 @@ function offerOn(source: TodaySource, day: DayInfo, dueBy: number): { today: Tod
     catchingUpDays = days;
   }
   // Home counts cards (decision 83): a card waits while any of its nice prompts is left out.
-  const offeredKeys = new Set([...places.map((p) => `${p.prompt.card}/${p.prompt.key}`), ...waiting]);
+  const offeredKeys = new Set(places.map((p) => `${p.prompt.card}/${p.prompt.key}`));
   const niceWaiting = new Set(prompts.filter((p) => p.nice && (isDue(p) || p.due === null) && !offeredKeys.has(`${p.card}/${p.key}`)).map((p) => p.card)).size;
   const left = Math.max(0, budget - used);
   return {
