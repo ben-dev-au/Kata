@@ -425,32 +425,31 @@ impl Library {
         duration_ms: u32,
         at_ms: i64,
     ) -> Result<Reviewed> {
-        self.in_write(|lib| {
-            lib.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
-            if !lib.prompt_active(prompt)? {
-                return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
-            }
-            // Strictly after this prompt's last review, even if the wall clock
-            // is behind it: the schedule is worked out in review-time order,
-            // and a tie would be settled by writer id, not by which answer
-            // came later.
-            let last = lib.schedule(prompt)?.and_then(|s| s.last_review_ms);
-            let reviewed_at_ms = match last {
-                None => at_ms,
-                Some(last) => at_ms.max(last.checked_add(1).ok_or_else(|| {
-                    CoreError::InvalidInput(
-                        "this prompt's last review is dated at the largest possible time".into(),
-                    )
-                })?),
-            };
-            let events =
-                lib.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
-            let review =
-                events.first().map(|e| e.id).ok_or_else(|| CoreError::NotFound("the review".into()))?;
-            let schedule =
-                lib.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))?;
-            Ok(Reviewed { review, schedule })
-        })
+        self.require_live(Table::Cards, prompt.card.as_uuid(), "card")?;
+        if !self.prompt_active(prompt)? {
+            return Err(CoreError::NotFound(format!("prompt {} of card {}", prompt.key, prompt.card)));
+        }
+        // Strictly after this prompt's last review, even if the wall clock is
+        // behind it: the schedule is worked out in review-time order, and a
+        // tie would be settled by writer id, not by which answer came later.
+        let last = self.schedule(prompt)?.and_then(|s| s.last_review_ms);
+        let reviewed_at_ms = match last {
+            None => at_ms,
+            Some(last) => at_ms.max(last.checked_add(1).ok_or_else(|| {
+                CoreError::InvalidInput(
+                    "this prompt's last review is dated at the largest possible time".into(),
+                )
+            })?),
+        };
+        let (events, schedule) = self.commit_reading(
+            vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })],
+            |conn| {
+                queries::schedule_in(conn, prompt)?
+                    .ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
+            },
+        )?;
+        let review = events.first().map(|e| e.id).ok_or_else(|| CoreError::NotFound("the review".into()))?;
+        Ok(Reviewed { review, schedule })
     }
 
     /// Undoes the review `review` on every device: it stays stored, and its
@@ -461,11 +460,6 @@ impl Library {
     /// # Errors
     /// `NotFound` if no review with that id is stored.
     pub fn retract(&mut self, review: EventId) -> Result<PromptSchedule> {
-        self.in_write(|lib| lib.retract_within(review))
-    }
-
-    /// [`Library::retract`], inside the write transaction it holds.
-    fn retract_within(&mut self, review: EventId) -> Result<PromptSchedule> {
         let seq = seq_value(review.seq)?;
         let found: Option<(uuid::Uuid, String, bool)> = self
             .conn
@@ -482,12 +476,13 @@ impl Library {
             card: CardId::from_uuid(card),
             key: key.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {key:?}")))?,
         };
-        if !retracted {
-            self.commit(vec![Op::Retract { review }])?;
-        }
         // A prompt the card no longer asks, left with no review, keeps no
         // row: it stands as never reviewed.
-        Ok(self.schedule(prompt)?.unwrap_or_default())
+        let read = |conn: &Connection| Ok(queries::schedule_in(conn, prompt)?.unwrap_or_default());
+        if retracted {
+            return read(&self.conn);
+        }
+        self.commit_reading(vec![Op::Retract { review }], read).map(|(_, schedule)| schedule)
     }
 
     // ---------- sync ----------
@@ -792,6 +787,17 @@ impl Library {
     /// Writes and applies one event per op, all in one transaction. Nothing
     /// changes (not even the clock or sequence) if any step fails.
     fn commit(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
+        self.commit_reading(ops, |_| Ok(())).map(|(events, ())| events)
+    }
+
+    /// As `commit`, reading `read` from what the write leaves before it
+    /// commits: a read that fails undoes the write, so an error always
+    /// means nothing was written.
+    fn commit_reading<T>(
+        &mut self,
+        ops: Vec<Op>,
+        read: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<(Vec<Event>, T)> {
         for op in &ops {
             if op.largest_field() > MAX_FIELD_BYTES {
                 return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
@@ -825,13 +831,14 @@ impl Library {
         let changed = render::cards_to_render(&events);
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
+        let read = read(&tx)?;
         tx.commit()?;
         if within {
             self.render_after_write.extend(changed);
         } else {
             self.render_soon(&changed);
         }
-        Ok(events)
+        Ok((events, read))
     }
 
     /// Run `f` holding the write lock, so what it reads stays true until

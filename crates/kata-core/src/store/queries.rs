@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU16;
 
 use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -463,12 +463,17 @@ impl Library {
 
     /// A prompt's stored schedule.
     pub(super) fn schedule(&self, prompt: PromptRef) -> Result<Option<PromptSchedule>> {
-        Ok(self
-            .conn
-            .prepare_cached(&format!("SELECT {SCHEDULE_COLUMNS} FROM prompts WHERE card = ?1 AND key = ?2"))?
-            .query_row(params![prompt.card.as_uuid(), prompt.key.to_string()], |r| schedule_from_row(r, 0))
-            .optional()?)
+        schedule_in(&self.conn, prompt)
     }
+}
+
+/// A prompt's stored schedule, as `conn` reads it: inside a write not yet
+/// committed, what that write leaves.
+pub(super) fn schedule_in(conn: &Connection, prompt: PromptRef) -> Result<Option<PromptSchedule>> {
+    Ok(conn
+        .prepare_cached(&format!("SELECT {SCHEDULE_COLUMNS} FROM prompts WHERE card = ?1 AND key = ?2"))?
+        .query_row(params![prompt.card.as_uuid(), prompt.key.to_string()], |r| schedule_from_row(r, 0))
+        .optional()?)
 }
 
 const SCHEDULE_COLUMNS: &str = "due, last_review, reps, lapses, stability, difficulty, stability_fast";

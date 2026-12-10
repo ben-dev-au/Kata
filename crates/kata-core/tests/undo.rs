@@ -212,3 +212,29 @@ fn an_answer_that_fails_is_never_written() {
     lib.review(front(id), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     assert_eq!(event_count(&lib), before + 1, "written once, when tried again");
 }
+
+#[test]
+fn an_undo_that_fails_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let answer = lib.review(front(id), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    // Undoing works the prompt's schedule out again; a second connection
+    // spoils its count as it is written, so reading it back fails.
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER spoil AFTER UPDATE OF reps ON prompts WHEN NEW.reps >= 0 BEGIN
+                 UPDATE prompts SET reps = -1 WHERE card = NEW.card AND key = NEW.key;
+             END;",
+        )
+        .unwrap();
+    let before = event_count(&lib);
+    assert!(lib.retract(answer.review).is_err());
+    assert_eq!(event_count(&lib), before, "nothing written");
+    other.execute_batch("DROP TRIGGER spoil").unwrap();
+    lib.retract(answer.review).unwrap();
+    assert_eq!(event_count(&lib), before + 1, "written once, when tried again");
+}
