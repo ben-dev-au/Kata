@@ -35,6 +35,9 @@ export function told(notice: OpeningNotice): Told {
   if (notice.kind === "setAside") {
     return { words: "Some changes from last time couldn't be read, so Kata set them aside as", file: notice.file, after: IN_DATA_FOLDER };
   }
+  if (notice.kind === "leftAsItWas") {
+    return { words: "Some changes from last time couldn't be saved yet. Kata left them as they were in", file: notice.file, after: IN_DATA_FOLDER };
+  }
   const card = notice.front === "" ? null : `“${notice.front}”`;
   const words = {
     changedElsewhere: `${card ?? "A card"} was changed elsewhere, so Kata kept that change rather than your edit from last time.`,

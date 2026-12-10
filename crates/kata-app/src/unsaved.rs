@@ -233,6 +233,10 @@ pub enum Notice {
     /// Every write kept in `file` is written, but the file couldn't be
     /// removed: it is settled again at the next open, writing nothing twice.
     NotRemoved { file: String },
+    /// A file of writes kept by a session that couldn't hold the folder
+    /// couldn't be taken in or set aside: left as it was, named in Kata's
+    /// data folder, and nothing in it written this session.
+    LeftAsItWas { file: String },
     /// A file of kept writes couldn't be read: set aside, whole, as `file`,
     /// named in Kata's data folder.
     SetAside { file: String },
@@ -682,7 +686,7 @@ pub fn replay_with(
 /// the file holds already (added before a stop) is added once. One that
 /// can't be read is set aside, and said so in `notices`.
 fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
-    let names = own_files(held.path())?;
+    let names: Vec<_> = own_files(held.path())?.into_iter().filter(|name| !held.leaves(name)).collect();
     if names.is_empty() {
         return Ok(());
     }
@@ -699,13 +703,13 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     for name in names {
         match read_at(&held.path().join(&name)) {
             Read::Kept(own) => {
+                gathered.push((name, own.batches.iter().map(|batch| batch.id).collect::<Vec<_>>()));
                 batches.extend(own.batches);
-                gathered.push(name);
             }
-            Read::Unreadable(why) => {
-                let aside = set_aside(held, &name, &why)?;
-                notices.push(Notice::SetAside { file: name_of(&aside) });
-            }
+            Read::Unreadable(why) => match set_aside(held, &name, &why) {
+                Ok(aside) => notices.push(Notice::SetAside { file: name_of(&aside) }),
+                Err(e) => left_as_it_was(held, name, &e, notices),
+            },
             Read::Missing => {}
         }
     }
@@ -718,13 +722,32 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
         file.add(batch);
     }
     // In the file once it stands renamed into place: the files they came
-    // from go, or they would be gathered again and written twice.
-    kept_in(held, &path_in(held.path()), &serde_json::to_vec(&file).map_err(io::Error::other)?)?;
-    for name in gathered {
-        fs::remove_file(held.path().join(name))?;
+    // from go, or they would be gathered again and written twice. One that
+    // can't go keeps its writes, left out of the file again, for later.
+    let bytes = |file: &UnsavedFile| serde_json::to_vec(file).map_err(io::Error::other);
+    kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
+    let mut kept_out = Vec::new();
+    for (name, ids) in gathered {
+        if let Err(e) = fs::remove_file(held.path().join(&name)) {
+            left_as_it_was(held, name, &e, notices);
+            kept_out.extend(ids);
+        }
+    }
+    if !kept_out.is_empty() {
+        file.batches.retain(|batch| !kept_out.contains(&batch.id));
+        kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
     }
     renamed(held);
     Ok(())
+}
+
+/// Leave the file `name` in `held` as it is for the rest of this session,
+/// for `why`, and tell the person once.
+fn left_as_it_was(held: &DataFolder, name: String, why: &io::Error, notices: &mut Vec<Notice>) {
+    eprintln!("kata: {name} couldn't be taken in or set aside ({why}); left as it was");
+    if held.leave(&name) {
+        notices.push(Notice::LeftAsItWas { file: name });
+    }
 }
 
 /// Stop a replay for `why`. If a mark may stand in the file (`marked`),

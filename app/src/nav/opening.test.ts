@@ -27,6 +27,14 @@ test("a file of kept writes, all saved, that couldn't be removed is named", () =
   });
 });
 
+test("a file of kept changes that couldn't be taken in is named, left for later", () => {
+  expect(told({ kind: "leftAsItWas", file: "unsaved-writes.batch-1.json" })).toEqual({
+    words: "Some changes from last time couldn't be saved yet. Kata left them as they were in",
+    file: "unsaved-writes.batch-1.json",
+    after: AFTER,
+  });
+});
+
 test("kept changes that wait for a folder Kata can hold alone are said so, calmly", () => {
   expect(told({ kind: "keptWaiting" })).toEqual({
     words: "Some changes from last time are waiting to be saved. Kata saves them the next time it opens with its data folder to itself.",

@@ -23,11 +23,12 @@
 //! left on quitting are kept in a file of this session's own, and nothing
 //! kept is written until a Kata holds the folder.
 
+use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -61,6 +62,8 @@ pub struct DataFolder {
     guard: Guard,
     sync: Option<SyncNames>,
     full: FullSync,
+    /// Files in it this session leaves as they are, by name.
+    left: Mutex<HashSet<String>>,
 }
 
 /// Asks the drive itself to write a file's bytes through: the system's
@@ -120,7 +123,13 @@ impl DataFolder {
         if guard.folder.is_none() && guard.local.is_none() {
             eprintln!("kata: the data folder can't be locked here; it opens unguarded");
         }
-        Ok(Self { path: path.to_path_buf(), guard, sync: None, full: Arc::new(File::sync_all) })
+        Ok(Self {
+            path: path.to_path_buf(),
+            guard,
+            sync: None,
+            full: Arc::new(File::sync_all),
+            left: Mutex::new(HashSet::new()),
+        })
     }
 
     /// Whether this Kata holds the folder alone, by either lock. Only then
@@ -149,6 +158,18 @@ impl DataFolder {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Leave the file `name` in the folder as it is for the rest of this
+    /// session: `true` the first time.
+    pub fn leave(&self, name: &str) -> bool {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned())
+    }
+
+    /// Whether this session leaves the file `name` as it is.
+    #[must_use]
+    pub fn leaves(&self, name: &str) -> bool {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).contains(name)
     }
 
     /// Make `file`'s bytes lasting, the drive asked to write them through.

@@ -277,6 +277,8 @@ export type OpeningNotice =
   | { kind: "notRemoved"; file: string }
   /** A file of kept writes couldn't be read: set aside, whole, as `file`, named in Kata's data folder. */
   | { kind: "setAside"; file: string }
+  /** A file of kept writes, named in Kata's data folder, couldn't be taken in: left as it was, its writes saved at a later open. */
+  | { kind: "leftAsItWas"; file: string }
   /**
    * A kept edit wasn't written, for `why`. `front` names the card as it
    * reads now, or last read if it was deleted; `keptIn` is the file in

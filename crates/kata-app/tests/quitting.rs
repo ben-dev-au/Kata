@@ -1439,3 +1439,44 @@ fn writes_gathered_whose_folder_sync_failed_are_written_once() {
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Nothing);
     assert_eq!(grades(&lib), ["Good"]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (holding, cards, other, _) = on_disk(dir.path());
+    drop(holding);
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(reopened(dir.path())));
+    shared.use_folder(unguarded(dir.path()));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    let own = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("unsaved-writes.batch-"))
+        .unwrap();
+    let freed = FreedAfter(own.clone());
+    immutable(&own);
+    // Left, told once, and never in the way: the session writes on.
+    let folder = held(dir.path());
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut notices), Replayed::Written);
+    let name = own.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(notices, [Notice::LeftAsItWas { file: name }]);
+    let mut again = Vec::new();
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut again), Replayed::Nothing);
+    assert_eq!(again, []);
+    assert_eq!(grades(&lib), Vec::<String>::new(), "not written while its file stays");
+    // Freed, the next open writes it, once.
+    drop((freed, folder));
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Nothing);
+    assert_eq!(grades(&lib), ["Good"]);
+}
