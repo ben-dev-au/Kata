@@ -110,17 +110,33 @@ export class Library {
   /**
    * When something in `scope` is next due, dated by the core in the zone in
    * use; a zone the core refuses falls back to UTC, and the notice says so,
-   * as the deck list's read does.
+   * as the deck list's read does. The library is then read again on the
+   * UTC day, so its date and counts agree with the stamp; a failed read
+   * leaves `unread` set, as any read does.
    */
   async nextDue(scope: Scope): Promise<NextDue | null> {
     const { found, refused } = await this.#inZone(this.now(), (d) => this.core.nextDue(scope, d));
     if (refused !== null) {
       this.unknownZone = refused;
+      await this.#readInUtc(refused).catch(() => undefined);
     }
     return found;
   }
 
-  async #read(read: number, asked: Day): Promise<void> {
+  /** Read again on the UTC day, as the core refused the device's zone `refused`. */
+  async #readInUtc(refused: string): Promise<void> {
+    const read = ++this.#reads;
+    const latest = this.#read(read, { zone: "UTC", now: Date.now() }, refused);
+    this.#latest = latest;
+    try {
+      await latest;
+    } finally {
+      this.changes += 1;
+    }
+  }
+
+  /** Reads on `asked`; `refused` is the device's zone when the core is known to refuse it and `asked` is already UTC. */
+  async #read(read: number, asked: Day, refused: string | null = null): Promise<void> {
     let found: DecksRead;
     let collections: readonly CollectionSummary[];
     try {
@@ -137,8 +153,8 @@ export class Library {
     }
     this.day = found.day;
     this.dayRead = found.read.day;
-    this.unknownZone = found.refused;
-    this.#zoneRead = asked.zone;
+    this.unknownZone = found.refused ?? refused;
+    this.#zoneRead = refused ?? asked.zone;
     this.decks = found.read.decks;
     this.collections = collections;
     this.unread = false;

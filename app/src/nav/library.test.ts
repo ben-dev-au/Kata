@@ -482,9 +482,14 @@ test("a_next_review_read_the_core_refuses_falls_back_to_utc_and_says_so", async 
   const [first] = (await core.study({ scope: { kind: "all" }, mode: "flip", day: library.now(), cards: null }, null, 1)).prompts;
   if (!first) throw new Error("nothing to ask");
   core.answerElsewhere(first.view.prompt, "easy", 5_000, Date.now());
+  expect(library.day.zone).toBe("Australia/Sydney");
   const next = await library.nextDue({ kind: "all" });
-  expect(next?.localDay).toBe(next === null ? undefined : Math.floor(next.at / 86_400_000));
+  if (next === null) throw new Error("nothing next");
+  expect(next.localDay).toBe(Math.floor(next.at / 86_400_000));
   expect(core.asked).toEqual(["Australia/Sydney", "UTC"]);
   expect(library.unknownZone).toBe("Australia/Sydney");
   expect(library.now().zone).toBe("UTC");
+  // The library is read again on the UTC day, so Home's date and counts agree with the stamp.
+  expect(library.day.zone).toBe("UTC");
+  expect(library.date).toBe(Math.floor(library.day.now / 86_400_000));
 });
