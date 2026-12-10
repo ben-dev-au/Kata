@@ -419,3 +419,23 @@ test("while writes kept last time are still being saved, a read that shows answe
   expect(offered).toBe(true);
   expect(core.answersWritten).toEqual([`${a}/front:good`, `${b}/front:hard`]);
 });
+
+test("leaving an edit unsaved leaves a failed kept write failed, as the core does", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  first.failWrites(true);
+  await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  await first.requestQuit();
+  await first.quitAnyway();
+  const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  const failed = (await core.settleWrites()).failed;
+  expect(failed).not.toBeNull();
+  await core.editCardLater(b, A, await seenOf(core, b), { front: "Left unsaved" });
+  await core.discardEdit(b, A);
+  core.failWrites(false);
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS);
+  // Not tried again until asked: the failure was the kept write's.
+  expect((await core.settleWrites()).failed).toBe(failed);
+  expect(core.answersWritten).toEqual([]);
+});

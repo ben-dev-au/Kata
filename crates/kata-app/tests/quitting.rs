@@ -2057,3 +2057,21 @@ fn a_file_of_its_own_taken_in_stays_while_no_sync_goes_through() {
     assert!(!own.exists());
     assert_eq!(grades_as_written(&lib), ["Good"]);
 }
+
+#[test]
+fn leaving_an_edit_unsaved_leaves_a_failed_kept_write_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = opened_with_kept_waiting(dir.path());
+    let failed = shared.settle_writes(std::time::Duration::from_secs(60)).failed;
+    assert!(failed.is_some(), "the kept writes stop, the library busy");
+    let seen = shared.after_own_writes(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
+    shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Left unsaved")).unwrap();
+    shared.discard_edit(&cards[1], EDITOR).unwrap();
+    // The failure was the kept writes', not the edit's: it stands until a
+    // retry is asked for.
+    assert_eq!(shared.settle_writes(std::time::Duration::ZERO).failed, failed);
+    other.execute_batch("COMMIT").unwrap();
+    shared.retry_writes();
+    let settled = shared.settle_writes(std::time::Duration::from_secs(60));
+    assert_eq!((settled.saving, settled.failed), (false, None));
+}

@@ -667,7 +667,9 @@ impl Shared {
             at += 1;
             keep
         });
-        if queue.items.front().map(|q| q.seq) != head {
+        // A failure the head dropped was its own, and goes with it; while
+        // the writes kept last time wait ahead of it, the failure is theirs.
+        if queue.kept.is_none() && queue.items.front().map(|q| q.seq) != head {
             queue.failed = None;
         }
         // The editor is leaving: what came of its edits is told no more.
