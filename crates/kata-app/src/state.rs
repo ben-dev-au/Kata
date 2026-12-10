@@ -120,7 +120,7 @@ impl Shared {
             opening: Mutex::new(Opening::Pending),
             opened: Condvar::new(),
             writes: Writes::default(),
-            quitting: Quitting::default(),
+            quitting: Quitting::begun_at(clock.now_ms()),
             clock,
         }
     }

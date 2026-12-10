@@ -54,26 +54,42 @@ pub const UNSAVED_FILE: &str = "unsaved-writes.json";
 /// the card had changed elsewhere, and that change stands.
 pub const NOT_APPLIED_FILE: &str = "unsaved-writes.not-applied.json";
 
-/// The file's version: one this Kata doesn't know is set aside, never read.
-pub const UNSAVED_VERSION: u32 = 1;
+/// The version of the file of edits not applied.
+pub const NOT_APPLIED_VERSION: u32 = 1;
+
+/// The file's version: each session's writes as a batch. One this Kata
+/// doesn't know is set aside, never read. The first (one list of writes,
+/// from builds before batches) is read as a single batch, begun before
+/// any other.
+pub const UNSAVED_VERSION: u32 = 2;
 
 /// One session's kept writes: an id of its own, fresh each session, and
-/// kept once, however often keeping them is tried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Batch(uuid::Uuid);
+/// kept once, however often keeping them is tried; and when the session
+/// began, which orders it among the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Batch {
+    id: uuid::Uuid,
+    began_ms: i64,
+}
 
 impl Default for Batch {
     fn default() -> Self {
-        Self(uuid::Uuid::new_v4())
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        Self::began_at(i64::try_from(now).unwrap_or(i64::MAX))
     }
 }
 
 impl Batch {
-    /// A fresh id, for one session's writes.
+    /// A fresh id, for one session's writes, begun now.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A fresh id, for the writes of a session begun at `began_ms`.
+    #[must_use]
+    pub fn began_at(began_ms: i64) -> Self {
+        Self { id: uuid::Uuid::new_v4(), began_ms }
     }
 }
 
@@ -99,19 +115,31 @@ struct Mark {
     seq: u64,
 }
 
-/// One session's writes, in the order queued.
+/// One session's writes, in the order queued. What this Kata doesn't know
+/// in it (a field a later Kata of the same version added) is kept as it
+/// was; an item it doesn't know makes the file unreadable, set aside whole.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct KeptBatch {
-    id: Batch,
+    id: uuid::Uuid,
+    began_ms: i64,
     items: VecDeque<Kept>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
+impl KeptBatch {
+    fn of(batch: Batch, items: Vec<Kept>) -> Self {
+        Self { id: batch.id, began_ms: batch.began_ms, items: items.into(), rest: serde_json::Map::new() }
+    }
+}
+
+/// The file. What this Kata doesn't know in it is kept as it was.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct UnsavedFile {
     version: u32,
-    /// Each session's writes, in the order the sessions kept them.
+    /// Each session's writes, in the order the sessions began.
     batches: VecDeque<KeptBatch>,
     /// Set while the head is being written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,11 +148,49 @@ struct UnsavedFile {
     /// folder: told at the next open, once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     set_aside: Vec<String>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The first layout: one list of writes.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FirstFile {
+    #[allow(dead_code, reason = "read to match the layout, known to be 1")]
+    version: u32,
+    items: VecDeque<Kept>,
+    #[serde(default)]
+    writing: Option<Mark>,
+    #[serde(default)]
+    set_aside: Vec<String>,
 }
 
 impl UnsavedFile {
     fn begun() -> Self {
-        Self { version: UNSAVED_VERSION, batches: VecDeque::new(), writing: None, set_aside: vec![] }
+        Self {
+            version: UNSAVED_VERSION,
+            batches: VecDeque::new(),
+            writing: None,
+            set_aside: vec![],
+            rest: serde_json::Map::new(),
+        }
+    }
+
+    /// Add `batch`, unless the file holds it already, in the order the
+    /// sessions began. Never before the head's batch: it may be partly
+    /// written, its head marked.
+    fn add(&mut self, batch: KeptBatch) {
+        if batch.items.is_empty() || self.batches.iter().any(|kept| kept.id == batch.id) {
+            return;
+        }
+        let from = usize::from(!self.batches.is_empty());
+        let at = self
+            .batches
+            .iter()
+            .skip(from)
+            .position(|kept| kept.began_ms > batch.began_ms)
+            .map_or(self.batches.len(), |n| n + from);
+        self.batches.insert(at, batch);
     }
 
     /// The write to make next.
@@ -226,23 +292,21 @@ const OWN_FILE_PREFIX: &str = "unsaved-writes.batch-";
 
 /// The file a Kata that can't hold the folder keeps `batch` in.
 fn own_file(folder: &Path, batch: Batch) -> PathBuf {
-    folder.join(format!("{OWN_FILE_PREFIX}{}.json", batch.0))
+    folder.join(format!("{OWN_FILE_PREFIX}{}.json", batch.id))
 }
 
-/// Files of writes kept by Katas that couldn't hold the folder, by name,
-/// oldest first.
+/// Files of writes kept by Katas that couldn't hold the folder, by name.
+/// Each batch in them says when its session began, which orders them.
 fn own_files(folder: &Path) -> io::Result<Vec<String>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry?.file_name().to_string_lossy().into_owned();
         let batch = name.strip_prefix(OWN_FILE_PREFIX).and_then(|rest| rest.strip_suffix(".json"));
         if batch.is_some_and(|id| id.parse::<uuid::Uuid>().is_ok()) {
-            found.push((entry.metadata()?.modified()?, name));
+            found.push(name);
         }
     }
-    found.sort();
-    Ok(found.into_iter().map(|(_, name)| name).collect())
+    Ok(found)
 }
 
 /// Whether any writes are kept in `folder`, held or not.
@@ -272,8 +336,23 @@ fn read_at(path: &Path) -> Read {
             }
             Err(e) => Read::Unreadable(format!("not a list of writes: {e}")),
         },
-        Some(v) => Read::Unreadable(format!("written by a newer Kata (version {v})")),
-        None => Read::Unreadable("not a file of writes".into()),
+        // One batch, begun before any other; its mark, if any, marks its head.
+        Some(1) => match serde_json::from_slice::<FirstFile>(&bytes) {
+            Ok(first) => {
+                let mut file = UnsavedFile {
+                    writing: first.writing,
+                    set_aside: first.set_aside,
+                    ..UnsavedFile::begun()
+                };
+                file.add(KeptBatch::of(Batch::began_at(i64::MIN), first.items.into()));
+                Read::Kept(file)
+            }
+            Err(e) => Read::Unreadable(format!("not a list of writes: {e}")),
+        },
+        Some(v) if v > u64::from(UNSAVED_VERSION) => {
+            Read::Unreadable(format!("written by a newer Kata (version {v})"))
+        }
+        Some(_) | None => Read::Unreadable("not a file of writes".into()),
     }
 }
 
@@ -344,7 +423,8 @@ fn named(front: &str) -> String {
 /// # Errors
 /// The disk's, when it can't be read or set aside: it is left as it is.
 fn not_applied_file(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<NotAppliedFile> {
-    let begun = || NotAppliedFile { version: UNSAVED_VERSION, edits: vec![], rest: serde_json::Map::new() };
+    let begun =
+        || NotAppliedFile { version: NOT_APPLIED_VERSION, edits: vec![], rest: serde_json::Map::new() };
     let bytes = match fs::read(held.path().join(NOT_APPLIED_FILE)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(begun()),
@@ -354,7 +434,7 @@ fn not_applied_file(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<
         .ok()
         .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
     let why = match version {
-        Some(v) if v == u64::from(UNSAVED_VERSION) => match serde_json::from_slice(&bytes) {
+        Some(v) if v == u64::from(NOT_APPLIED_VERSION) => match serde_json::from_slice(&bytes) {
             Ok(file) => return Ok(file),
             Err(e) => format!("not a list of edits: {e}"),
         },
@@ -427,10 +507,8 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
     if !held.is_held() {
         // Another Kata may hold the file: these go in one of their own,
         // added to it by the next Kata to hold the folder.
-        let file = UnsavedFile {
-            batches: VecDeque::from([KeptBatch { id: batch, items: items.into() }]),
-            ..UnsavedFile::begun()
-        };
+        let file =
+            UnsavedFile { batches: VecDeque::from([KeptBatch::of(batch, items)]), ..UnsavedFile::begun() };
         let bytes = serde_json::to_vec(&file).map_err(io::Error::other)?;
         return kept_in(held, &own_file(held.path(), batch), &bytes);
     }
@@ -442,10 +520,10 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
             UnsavedFile { set_aside: vec![name_of(&aside)], ..UnsavedFile::begun() }
         }
     };
-    if file.batches.iter().any(|kept| kept.id == batch) {
+    if file.batches.iter().any(|kept| kept.id == batch.id) {
         return Ok(());
     }
-    file.batches.push_back(KeptBatch { id: batch, items: items.into() });
+    file.add(KeptBatch::of(batch, items));
     kept_in(held, &path_in(held.path()), &serde_json::to_vec(&file).map_err(io::Error::other)?)
 }
 
@@ -610,15 +688,11 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
             UnsavedFile::begun()
         }
     };
-    let mut gathered = Vec::new();
+    let (mut gathered, mut batches) = (Vec::new(), Vec::new());
     for name in names {
         match read_at(&held.path().join(&name)) {
             Read::Kept(own) => {
-                for batch in own.batches {
-                    if !file.batches.iter().any(|kept| kept.id == batch.id) {
-                        file.batches.push_back(batch);
-                    }
-                }
+                batches.extend(own.batches);
                 gathered.push(name);
             }
             Read::Unreadable(why) => {
@@ -630,6 +704,11 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     }
     if gathered.is_empty() {
         return Ok(());
+    }
+    // Earliest begun first: the first may become the head.
+    batches.sort_by_key(|batch| batch.began_ms);
+    for batch in batches {
+        file.add(batch);
     }
     store(held, &file)?;
     for name in gathered {

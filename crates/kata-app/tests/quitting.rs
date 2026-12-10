@@ -186,7 +186,7 @@ fn quitting_anyway_keeps_what_is_left_in_order_in_a_versioned_file() {
     assert!(shared.may_quit());
     other.execute_batch("COMMIT").unwrap();
     let kept: serde_json::Value = serde_json::from_slice(&fs::read(file(dir.path())).unwrap()).unwrap();
-    assert_eq!(kept["version"], 1);
+    assert_eq!(kept["version"], unsaved::UNSAVED_VERSION);
     // One batch: this session's.
     assert_eq!(kept["batches"].as_array().unwrap().len(), 1, "{kept}");
     let items = &kept["batches"][0]["items"];
@@ -1235,4 +1235,81 @@ fn unguarded_writes_whose_folder_sync_failed_are_kept_once_and_let_the_app_go() 
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     assert_eq!(grades(&lib), ["Good"], "written once");
+}
+
+/// The kept file in `dir`, as JSON.
+fn kept_json(dir: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(file(dir)).unwrap()).unwrap()
+}
+
+#[test]
+fn what_this_kata_doesnt_know_in_the_kept_file_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // A later Kata of the same version added fields this one doesn't know.
+    let mut kept = kept_json(dir.path());
+    kept["alsoNew"] = serde_json::json!([true]);
+    kept["batches"][0]["somethingNew"] = serde_json::json!(1);
+    fs::write(file(dir.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+    // Rewritten as the replay goes, then stopped, they stand as they were.
+    let _ = std::panic::catch_unwind(|| {
+        let mut lib = reopened(dir.path());
+        unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+            assert_ne!(step, Step::Written(0), "the crash");
+        });
+    });
+    let now = kept_json(dir.path());
+    assert_eq!(
+        (&now["alsoNew"], &now["batches"][0]["somethingNew"]),
+        (&kept["alsoNew"], &kept["batches"][0]["somethingNew"])
+    );
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn a_kept_file_of_the_first_layout_is_written_as_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // The first layout: one list of writes, no batches.
+    let kept = kept_json(dir.path());
+    let first = serde_json::json!({ "version": 1, "items": kept["batches"][0]["items"] });
+    fs::write(file(dir.path()), serde_json::to_vec(&first).unwrap()).unwrap();
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(notices, []);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+    assert_ne!(kept["version"], 1, "the batches layout has its own version");
+}
+
+#[test]
+fn sessions_kept_apart_are_written_in_the_order_they_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let (holding, cards, other, _) = on_disk(dir.path());
+    drop(holding);
+    // Two sessions that couldn't hold the folder: the later begun quits first.
+    let begun = |at: i64| {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(at))));
+        shared.use_folder(unguarded(dir.path()));
+        shared.opener().finish(Ok(reopened(dir.path())));
+        shared
+    };
+    let (earlier, later) = (begun(T0 + DAY), begun(T0 + DAY + 5));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    for (shared, grade) in [(&earlier, Grade::Hard), (&later, Grade::Easy)] {
+        shared.hold_writer();
+        shared.review_later(&front(&cards[0]), grade, StudyMode::Flip, 1_000).unwrap();
+    }
+    for shared in [&later, &earlier] {
+        assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+        assert_eq!(shared.quit_anyway(), Ok(()));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    other.execute_batch("COMMIT").unwrap();
+    drop((earlier, later));
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Hard", "Easy"]);
 }

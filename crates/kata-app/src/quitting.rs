@@ -53,6 +53,11 @@ pub struct Quitting {
 }
 
 impl Quitting {
+    /// For a session begun at `began_ms`, by the app's clock.
+    pub(crate) fn begun_at(began_ms: i64) -> Self {
+        Self { batch: Batch::began_at(began_ms), ..Self::default() }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
