@@ -28,8 +28,9 @@ const NEW = { last: 100, enough: 20, default: 25_000 };
 /** Again answers: those among the seen prompts' last 500, once there are 20. */
 const AGAIN_ENOUGH = 20;
 /**
- * Until then, an Again answer takes the seen prompts' time scaled by how much longer Again answers to reviews
- * take than Good ones in the FSRS simulator's default costs (fsrs-rs 7.0.0): 19.38 s against 12.38 s.
+ * Until then, an Again answer takes the remembered answers' time scaled by how much longer Again answers to
+ * reviews take than Good ones in the FSRS simulator's default costs (fsrs-rs 7.0.0): 19.38 s against 12.38 s,
+ * no longer than any answer counts.
  */
 const AGAIN_OVER_GOOD = [1938, 1238] as const;
 
@@ -120,7 +121,7 @@ function estimate(times: number[], rule: { last: number; enough: number; default
 }
 
 /** Seen and new prompts' times: medians of recent answers not undone. */
-export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; newMs: number; againMs: number } {
+export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; newMs: number; rememberedMs: number; againMs: number } {
   const live = answers.filter((a) => a.live).sort((a, b) => b.at - a.at);
   const firstAt = new Map<string, number>();
   for (const a of live) {
@@ -130,13 +131,19 @@ export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; 
   const first = (a: TodayAnswer) => firstAt.get(`${a.card}/${a.key}`) === a.at;
   const seen = live.filter((a) => !first(a)).slice(0, SEEN.last);
   const seenMs = estimate(seen.map((a) => a.durationMs), SEEN);
+  // A remembered prompt's time leaves Again answers out: the seen median holds them, so pricing the remembered share at it would count their extra time twice.
+  const rememberedMs = estimate(
+    seen.filter((a) => !a.again).map((a) => a.durationMs),
+    { ...SEEN, default: seenMs },
+  );
   return {
     seenMs,
     newMs: estimate(live.filter(first).map((a) => a.durationMs), NEW),
-    // The Again answers' median, for the catching-up estimate's answers it expects forgotten.
+    rememberedMs,
+    // The Again answers' median, for the share of each due prompt's answers expected forgotten.
     againMs: estimate(
       seen.filter((a) => a.again).map((a) => a.durationMs),
-      { last: SEEN.last, enough: AGAIN_ENOUGH, default: Math.floor((seenMs * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1]) },
+      { last: SEEN.last, enough: AGAIN_ENOUGH, default: Math.min(LONGEST_MS, Math.floor((rememberedMs * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1])) },
     ),
   };
 }
@@ -347,7 +354,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
     return false;
   });
   older.sort((a, b) => compare(a.at, b.at));
-  const costs: Costs = { seen: Math.max(1, times.seenMs), again: Math.max(1, times.againMs), new: Math.max(1, times.newMs) };
+  const costs: Costs = { seen: Math.max(1, times.rememberedMs), again: Math.max(1, times.againMs), new: Math.max(1, times.newMs) };
   // A due prompt is priced by its chance of recall now, as the estimate prices it.
   const cost = (o: Offered) => {
     if (o.at.isNew) return costs.new;

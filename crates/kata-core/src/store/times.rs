@@ -27,17 +27,23 @@ const SEEN: (u32, usize, u32) = (500, 50, 10_000);
 const NEW: (u32, usize, u32) = (100, 20, 25_000);
 /// Again answers: those among the seen prompts' last 500, once there are 20.
 const AGAIN_ENOUGH: usize = 20;
-/// Until then, an Again answer takes the seen prompts' time scaled by how
-/// much longer Again answers to reviews take than Good ones in the default
-/// costs of the FSRS simulator (fsrs-rs 7.0.0, `SimulatorConfig::default`,
-/// `state_rating_costs`): 19.38 s against 12.38 s.
+/// Until then, an Again answer takes the remembered answers' time scaled by
+/// how much longer Again answers to reviews take than Good ones in the
+/// default costs of the FSRS simulator (fsrs-rs 7.0.0,
+/// `SimulatorConfig::default`, `state_rating_costs`): 19.38 s against
+/// 12.38 s.
 const AGAIN_OVER_GOOD: (u32, u32) = (1938, 1238);
 
-/// Answer times with the Again answers' own, for the catching-up estimate,
-/// which counts how many answers it expects to be forgotten.
+/// Answer times with the remembered and the Again answers' own, for pricing
+/// each due prompt by its chance of recall.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Times {
     pub(super) answers: AnswerTimes,
+    /// The median answer among the seen prompts' answers but Again ones:
+    /// what a remembered prompt takes. The seen median holds Again answers
+    /// too, so pricing the remembered share at it would count their extra
+    /// time twice.
+    pub(super) remembered_ms: u32,
     /// The median Again answer among the seen prompts' answers.
     pub(super) again_ms: u32,
 }
@@ -54,9 +60,9 @@ impl Library {
 }
 
 /// What one answer is expected to take, in ms: a new prompt's the new
-/// prompts' time; a due prompt's the seen prompts' time, but for the share
-/// of its answers expected forgotten, which takes the Again answers' time.
-/// Today's offer and the catching-up estimate both price answers so.
+/// prompts' time; a due prompt's the remembered answers' time, but for the
+/// share of its answers expected forgotten, which takes the Again answers'
+/// time. Today's offer and the catching-up estimate both price answers so.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Costs {
     pub(super) seen: f64,
@@ -67,7 +73,7 @@ pub(super) struct Costs {
 impl Costs {
     pub(super) fn of(times: Times) -> Self {
         let ms = |t: u32| f64::from(t.max(1));
-        Self { seen: ms(times.answers.seen_ms), again: ms(times.again_ms), new: ms(times.answers.new_ms) }
+        Self { seen: ms(times.remembered_ms), again: ms(times.again_ms), new: ms(times.answers.new_ms) }
     }
 
     /// A due prompt `forgotten` (0 to 1) of whose answers are expected
@@ -102,23 +108,32 @@ pub(super) fn times_of(conn: &Connection) -> Result<Times> {
         "SELECT r.duration, r.grade FROM reviews r INDEXED BY first_answers WHERE r.first = 1",
         NEW.0,
     )?;
-    let again: Vec<u32> = seen
-        .iter()
-        .filter(|&&(_, grade)| grade == i64::from(Grade::Again.rating()))
-        .map(|&(d, _)| d)
-        .collect();
-    let seen_ms = estimate(seen.into_iter().map(|(d, _)| d).collect(), SEEN.1, SEEN.2);
-    let new_ms = estimate(new.into_iter().map(|(d, _)| d).collect(), NEW.1, NEW.2);
-    Ok(Times {
-        answers: AnswerTimes { seen_ms, new_ms },
-        again_ms: estimate(again, AGAIN_ENOUGH, again_from(seen_ms)),
-    })
+    Ok(times_from(seen, new))
 }
 
-/// An Again answer's time from a seen prompt's, as the FSRS defaults scale it.
-fn again_from(seen_ms: u32) -> u32 {
+/// [`Times`] from the seen prompts' and the new prompts' recent durations
+/// and grades.
+fn times_from(seen: Vec<(u32, i64)>, new: Vec<(u32, i64)>) -> Times {
+    let again_grade = i64::from(Grade::Again.rating());
+    let (again, remembered): (Vec<_>, Vec<_>) =
+        seen.iter().copied().partition(|&(_, grade)| grade == again_grade);
+    let durations = |times: Vec<(u32, i64)>| times.into_iter().map(|(d, _)| d).collect();
+    let seen_ms = estimate(durations(seen), SEEN.1, SEEN.2);
+    let new_ms = estimate(durations(new), NEW.1, NEW.2);
+    let remembered_ms = estimate(durations(remembered), SEEN.1, seen_ms);
+    Times {
+        answers: AnswerTimes { seen_ms, new_ms },
+        remembered_ms,
+        again_ms: estimate(durations(again), AGAIN_ENOUGH, again_from(remembered_ms)),
+    }
+}
+
+/// An Again answer's time from a remembered prompt's, as the FSRS defaults
+/// scale it, no longer than any answer counts.
+fn again_from(remembered_ms: u32) -> u32 {
     let (again, good) = AGAIN_OVER_GOOD;
-    u32::try_from(u64::from(seen_ms) * u64::from(again) / u64::from(good)).unwrap_or(LONGEST_MS)
+    u32::try_from(u64::from(remembered_ms) * u64::from(again) / u64::from(good))
+        .map_or(LONGEST_MS, |ms| ms.min(LONGEST_MS))
 }
 
 /// The newest `limit` durations and grades `select` gives, newest first.
@@ -151,7 +166,24 @@ mod tests {
     #[test]
     fn again_answers_too_few_to_trust_scale_the_seen_time_as_fsrs_does() {
         assert_eq!(again_from(10_000), 15_654);
+        // 50 s would scale to 78 s: an answer counts as 60 s at most.
+        assert_eq!(again_from(50_000), LONGEST_MS);
         assert_eq!(estimate(vec![40_000; AGAIN_ENOUGH - 1], AGAIN_ENOUGH, again_from(10_000)), 15_654);
         assert_eq!(estimate(vec![40_000; AGAIN_ENOUGH], AGAIN_ENOUGH, again_from(10_000)), 40_000);
+    }
+
+    /// Half the seen answers remembered at 8 s, half Again at 30 s: the
+    /// seen median is the middle two's mean, 19 s, but a remembered prompt
+    /// takes 8 s, so a prompt with a 90% chance of recall is priced at
+    /// 0.9 × 8 + 0.1 × 30 = 10.2 s, not 19 + 0.1 × 11 = 20.1 s.
+    #[test]
+    fn the_remembered_share_is_priced_without_again_answers() {
+        let again = i64::from(Grade::Again.rating());
+        let good = i64::from(Grade::Good.rating());
+        let seen = [vec![(8_000, good); 50], vec![(30_000, again); 50]].concat();
+        let times = times_from(seen, Vec::new());
+        assert_eq!((times.answers.seen_ms, times.remembered_ms, times.again_ms), (19_000, 8_000, 30_000));
+        let costs = Costs::of(times);
+        assert!((costs.due(0.1) - 10_200.0).abs() < 1e-6, "{}", costs.due(0.1));
     }
 }
