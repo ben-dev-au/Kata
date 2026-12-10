@@ -2,7 +2,7 @@
 // The fake's own made-up data behaves as a real library would.
 import { expect, test, vi } from "vitest";
 import { todayHere } from "../nav/day";
-import { deviceZone, localDay } from "./zoned";
+import { dayIn, deviceZone } from "./zoned";
 import type { Day, PromptRef } from "./api";
 import { FakeCore, SCREENSHOT } from "./fake";
 
@@ -368,12 +368,21 @@ test("studying early leaves out what was answered since the session began, as in
 });
 
 test("the next review comes with the date it falls on in the zone asked, as in the core", async () => {
-  const core = await newLibrary();
-  const [first] = (await core.study({ scope: { kind: "all" }, mode: "flip", day: { zone: "UTC", now: Date.now() }, cards: null }, null, 1)).prompts;
-  if (!first) throw new Error("nothing to ask");
-  core.answerElsewhere(first.view.prompt, "easy", 5_000, Date.now());
-  for (const zone of ["America/Havana", "Pacific/Kiritimati"]) {
-    const next = await core.nextDue({ kind: "all" }, { zone, now: Date.now() });
-    expect(next?.localDay, zone).toBe(next === null ? undefined : localDay(zone, next.at));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    // Answered at 02:00 UTC, so due (8 days on) at 02:00 UTC: the evening before in both zones.
+    vi.setSystemTime(Date.parse("2026-12-10T02:00:00Z"));
+    const core = await newLibrary();
+    const [first] = (await core.study({ scope: { kind: "all" }, mode: "flip", day: { zone: "UTC", now: Date.now() }, cards: null }, null, 1)).prompts;
+    if (!first) throw new Error("nothing to ask");
+    core.answerElsewhere(first.view.prompt, "easy", 5_000, Date.now());
+    for (const zone of ["America/Havana", "America/Los_Angeles"]) {
+      const next = await core.nextDue({ kind: "all" }, { zone, now: Date.now() });
+      if (next === null) throw new Error(`${zone}: nothing next`);
+      expect(next.localDay, zone).not.toBe(Math.floor(next.at / 86_400_000));
+      expect(next.localDay, zone).toBe(dayIn(zone, next.at).localDay);
+    }
+  } finally {
+    vi.useRealTimers();
   }
 });

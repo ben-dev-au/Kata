@@ -786,15 +786,26 @@ fn the_webview_knows_every_error_kind_a_command_can_send() {
 /// the app sent, so the app never dates an instant itself.
 #[test]
 fn the_next_review_comes_with_the_date_it_falls_on() {
-    let (mut lib, _, ids) = study_library(1);
-    commands::review(&mut lib, &front_of(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
+    const DAY_MS: i64 = 24 * HOUR_MS;
     let zone = "America/Havana";
-    let sent = commands::DayInput { zone: zone.into(), now: T0 };
+    // Answered so the review falls due at 02:00 UTC, the evening before in Havana.
+    let interval = {
+        let (mut probe, _, ids) = study_library(1);
+        let due = commands::review(&mut probe, &front_of(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
+        due.due_ms.unwrap() - T0
+    };
+    let (mut lib, clock, ids) = study_library(1);
+    let answered = T0 + (2 * HOUR_MS - (T0 + interval)).rem_euclid(DAY_MS);
+    clock.set(answered);
+    commands::review(&mut lib, &front_of(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
+    let sent = commands::DayInput { zone: zone.into(), now: answered };
     let next = commands::next_due(&lib, &ScopeInput::All, &sent).unwrap().unwrap();
-    assert_eq!(next.local_day, Day::in_zone(zone, next.at).unwrap().local_day());
+    let in_havana = Day::in_zone(zone, next.at).unwrap().local_day();
+    assert_ne!(in_havana, Day::utc(next.at).local_day(), "Havana's date is not UTC's");
+    assert_eq!(next.local_day, in_havana);
     let json = serde_json::to_value(next).unwrap();
     assert_eq!(json, serde_json::json!({ "at": next.at, "localDay": next.local_day }));
-    let unknown = commands::DayInput { zone: "Mars/Olympus_Mons".into(), now: T0 };
+    let unknown = commands::DayInput { zone: "Mars/Olympus_Mons".into(), now: answered };
     assert!(matches!(
         commands::next_due(&lib, &ScopeInput::All, &unknown),
         Err(CommandError::UnknownZone { .. })
