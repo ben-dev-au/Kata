@@ -2039,3 +2039,21 @@ fn a_file_taken_in_that_can_never_be_removed_is_told_once_then_left_quiet() {
     }
     assert_eq!(grades(&lib), ["Good"]);
 }
+
+#[test]
+fn a_file_of_its_own_taken_in_stays_while_no_sync_goes_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let mut lib = reopened(dir.path());
+    let failing = held_syncing(dir.path(), || Err(std::io::Error::other("the disk is full")));
+    // Taken in, then met again as taken in: neither time may the file taking
+    // it in be known to last.
+    for _ in 0..2 {
+        let _ = unsaved::replay(&failing, &mut lib, &mut Vec::new());
+        assert!(own.exists(), "removed though no sync ever went through");
+    }
+    drop(failing);
+    let _ = replay(dir.path(), &mut lib);
+    assert!(!own.exists());
+    assert_eq!(grades_as_written(&lib), ["Good"]);
+}

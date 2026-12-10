@@ -1048,11 +1048,18 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     };
     let (mut gathered, mut batches) = (Vec::new(), Vec::new());
     let mut changed = false;
+    // Whether the file naming files taken in surely lasts: asked once, of
+    // the first such file met.
+    let mut lasts = None;
     for name in names {
         let Some(id) = own_file_id(&name) else { continue };
-        // Taken in before: only its file is left to remove. One that can't
-        // be is told once, and the file records that it was.
+        // Taken in before: only its file is left to remove, once the file
+        // naming it surely lasts. One that can't be removed is told once,
+        // and the file records that it was.
         if file.gathered.contains(&id) {
+            if !*lasts.get_or_insert_with(|| synced(held)) {
+                continue;
+            }
             match fs::remove_file(held.path().join(&name)) {
                 Ok(()) => {
                     file.gathered.retain(|taken| *taken != id);
@@ -1114,6 +1121,13 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
     renamed(held);
     Ok(())
+}
+
+/// Whether `held`'s names are synced, so a rename made before lasts.
+fn synced(held: &DataFolder) -> bool {
+    held.sync_names()
+        .inspect_err(|e| eprintln!("kata: files taken in are left until the data folder can be synced: {e}"))
+        .is_ok()
 }
 
 /// A file of its own taken in before, its writes in the file or written,
