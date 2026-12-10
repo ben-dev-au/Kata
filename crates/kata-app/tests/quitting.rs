@@ -1772,3 +1772,18 @@ fn writes_kept_while_the_log_cant_be_read_go_beside_the_file_and_are_written_onc
     written.sort();
     assert_eq!(written, ["Again", "Easy", "Good", "Hard"]);
 }
+
+#[test]
+fn the_log_stays_while_the_files_removal_may_not_last() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // The file is removed, but syncing the folder's names after fails: the
+    // removal may not last, and the file come back naming its log.
+    let kept = file(dir.path());
+    let folder = held_syncing(dir.path(), move || {
+        if kept.exists() { Ok(()) } else { Err(std::io::Error::other("the disk is full")) }
+    });
+    let mut lib = reopened(dir.path());
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut Vec::new()), Replayed::Written);
+    assert!(dir.path().join(unsaved::PROGRESS_FILE).exists());
+}

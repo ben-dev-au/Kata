@@ -876,7 +876,9 @@ fn replay_until(
     // Removed. Should the removal not last, the file comes back as it was
     // last stored, with its log, so nothing is written twice.
     if let Err(e) = held.sync_names() {
+        // The file may come back naming its log: the log stays with it.
         eprintln!("kata: {UNSAVED_FILE} is removed, but the data folder couldn't be synced: {e}");
+        return Replayed::Written;
     }
     // Belonging to no file now, the log marks nothing: removed only to tidy.
     if let Err(e) = fs::remove_file(progress_in(held.path()))
