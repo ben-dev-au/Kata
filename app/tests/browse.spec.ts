@@ -20,6 +20,11 @@ function top(page: Page): Locator {
   return page.locator("[data-page][data-top]");
 }
 
+/** Until nothing on the page is moving: on the phone a page opened slides in, and a tap as it lands can miss. */
+async function still(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
+}
+
 function field(page: Page): Locator {
   return page.locator("[data-page=browse]").getByRole("searchbox", { name: "Search cards" });
 }
@@ -100,6 +105,8 @@ test("each_chip_filters_by_state", async ({ page }) => {
 test("the_deck_chip_filters_and_clears", async ({ page }) => {
   await page.goto("/");
   await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await still(page);
   await top(page).getByRole("button", { name: "Search this deck" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "browse");
   const chip = top(page).locator("[data-deck-chip]");
