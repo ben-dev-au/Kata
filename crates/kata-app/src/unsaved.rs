@@ -180,6 +180,10 @@ struct UnsavedFile {
     /// in again, only removed. Each goes once its file is gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gathered: Vec<uuid::Uuid>,
+    /// Of those, the ones the person was told couldn't be removed: told
+    /// once, not at every open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    told_not_removed: Vec<uuid::Uuid>,
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -206,6 +210,7 @@ impl UnsavedFile {
             set_aside: vec![],
             progress: None,
             gathered: vec![],
+            told_not_removed: vec![],
             rest: serde_json::Map::new(),
         }
     }
@@ -381,10 +386,21 @@ fn own_files(folder: &Path) -> io::Result<Vec<String>> {
     Ok(found)
 }
 
-/// Whether any writes are kept in `folder`, held or not.
+/// Whether any writes are kept in `folder`, held or not, to be written:
+/// not a file of their own taken in, all of it in the file or written,
+/// that only stands.
 #[must_use]
 pub fn any_kept(folder: &DataFolder) -> bool {
-    path_in(folder.path()).exists() || own_files(folder.path()).is_ok_and(|found| !found.is_empty())
+    let own = own_files(folder.path()).unwrap_or_default();
+    match read_at(&path_in(folder.path())) {
+        Read::Missing => !own.is_empty(),
+        Read::Kept(file) => {
+            file.head().is_some()
+                || file.writing.is_some()
+                || own.iter().any(|name| own_file_id(name).is_none_or(|id| !file.gathered.contains(&id)))
+        }
+        Read::Unreadable(_) | Read::Unsure(_) => true,
+    }
 }
 
 /// The file in `folder`, its log of marks taken in.
@@ -971,8 +987,17 @@ fn finished(
     // Files of their own taken in that still stand: the file stays, naming
     // them, so they are never taken in again.
     file.gathered.retain(|id| own_file_of(held.path(), *id).exists());
+    let gathered = file.gathered.clone();
+    file.told_not_removed.retain(|id| gathered.contains(id));
     if !file.gathered.is_empty() {
         file.writing = None;
+        // Stored only if it says something new: a file that only names
+        // files standing is left as it is, open after open.
+        if let Ok(bytes) = serde_json::to_vec(&file)
+            && fs::read(path_in(held.path())).is_ok_and(|stored| stored == bytes)
+        {
+            return Replayed::Written;
+        }
         return match store(held, &file) {
             Ok(()) => Replayed::Written,
             Err(e) => stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be updated: {e}")),
@@ -1025,14 +1050,22 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     let mut changed = false;
     for name in names {
         let Some(id) = own_file_id(&name) else { continue };
-        // Taken in before: only its file is left to remove.
+        // Taken in before: only its file is left to remove. One that can't
+        // be is told once, and the file records that it was.
         if file.gathered.contains(&id) {
             match fs::remove_file(held.path().join(&name)) {
                 Ok(()) => {
                     file.gathered.retain(|taken| *taken != id);
+                    file.told_not_removed.retain(|taken| *taken != id);
                     changed = true;
                 }
-                Err(e) => not_removed(held, name, &e, notices),
+                Err(e) => {
+                    let told = file.told_not_removed.contains(&id);
+                    if not_removed(held, name, &e, told, notices) {
+                        file.told_not_removed.push(id);
+                        changed = true;
+                    }
+                }
             }
             continue;
         }
@@ -1085,12 +1118,20 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
 
 /// A file of its own taken in before, its writes in the file or written,
 /// that couldn't be removed for `why`: left for the rest of this session,
-/// and told once.
-fn not_removed(held: &DataFolder, name: String, why: &io::Error, notices: &mut Vec<Notice>) {
+/// and told once, unless `told` at an open before. Whether it was told now.
+fn not_removed(
+    held: &DataFolder,
+    name: String,
+    why: &io::Error,
+    told: bool,
+    notices: &mut Vec<Notice>,
+) -> bool {
     eprintln!("kata: {name}, taken in, couldn't be removed ({why})");
-    if held.leave(&name) {
+    let tell = held.leave(&name) && !told;
+    if tell {
         notices.push(Notice::NotRemoved { file: name });
     }
+    tell
 }
 
 /// Leave the file `name` in `held` as it is for the rest of this session,

@@ -1993,3 +1993,35 @@ fn a_file_of_its_own_stays_until_the_file_taking_it_in_surely_lasts() {
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Nothing);
     assert_eq!(grades(&lib), ["Good"]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_taken_in_that_can_never_be_removed_is_told_once_then_left_quiet() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let name = own.file_name().unwrap().to_string_lossy().into_owned();
+    let mut lib = reopened(dir.path());
+    // Taken in, named so, but left standing: the folder couldn't be synced.
+    let _ = unsaved::replay(&held_failing_syncs(dir.path(), &[1]), &mut lib, &mut Vec::new());
+    let _freed = FreedAfter(own.clone());
+    immutable(&own);
+    // Written at the next open, and the file that stays told of, once.
+    let folder = held(dir.path());
+    let mut told = Vec::new();
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut told), Replayed::Written);
+    assert_eq!(told, [Notice::NotRemoved { file: name }]);
+    drop(folder);
+    let stored = fs::metadata(file(dir.path())).unwrap().ino();
+    // Every open after: nothing more told, nothing stored again, and
+    // nothing said to wait while another Kata holds the folder.
+    for _ in 0..2 {
+        let folder = held(dir.path());
+        let mut again = Vec::new();
+        let _ = unsaved::replay(&folder, &mut lib, &mut again);
+        assert_eq!(again, []);
+        assert_eq!(fs::metadata(file(dir.path())).unwrap().ino(), stored, "stored again");
+        assert!(!unsaved::any_kept(&folder), "said to wait, though all is written");
+    }
+    assert_eq!(grades(&lib), ["Good"]);
+}
