@@ -251,11 +251,6 @@ export class FakeWrites {
     this.#closed = true;
   }
 
-  /** The prompts answered whose answers are not written yet, kept from last time or queued now, as `card/key`. */
-  answeredUnwritten(): Set<string> {
-    return new Set(this.#items.flatMap((item) => (item.kind === "review" ? [`${item.prompt.card}/${item.prompt.key}`] : [])));
-  }
-
   /** What is still queued, by kind. */
   unsaved(): Unsaved {
     const count = (kind: Entry["kind"]) => this.#items.filter((i) => i.kind === kind).length;

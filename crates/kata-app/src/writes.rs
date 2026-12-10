@@ -13,7 +13,7 @@
 //! The writer takes the library's lock one item at a time. Nothing here
 //! waits while holding it: waits are on the queue's own lock.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -231,8 +231,6 @@ struct Queue {
     /// still in their file, and written before anything queued here, as the
     /// head of the queue. How many of each wait.
     kept: Option<Unsaved>,
-    /// The prompts the answers among them are for, while they wait.
-    kept_answered: HashSet<PromptRef>,
     /// What writing them found, for the page once they are all written.
     kept_found: Vec<Notice>,
 }
@@ -703,9 +701,8 @@ impl Shared {
 
     /// Run `f` on the library once everything queued before now is written
     /// (waiting edits at once), and the writes kept from last time, or the
-    /// queue's head has failed: for reads of cards to answer or edit. Past
-    /// a failed head, answers may still wait unwritten: reads that offer
-    /// cards go by [`Shared::offer_after_writes`], which leaves them out.
+    /// queue's head has failed: for reads that offer cards to answer, so a
+    /// card answered last time is never offered again.
     ///
     /// # Errors
     /// As [`Shared::with`].
@@ -716,36 +713,6 @@ impl Shared {
         // A read goes ahead past a failed head.
         let _ = self.catch_up(false, true);
         self.with(f)
-    }
-
-    /// As [`Shared::after_writes`], for reads that offer cards to answer:
-    /// `f` is also given the prompts answered but not yet written, to
-    /// leave out, so a card answered (last time, or in this session) is
-    /// never offered again while a write has failed.
-    ///
-    /// # Errors
-    /// As [`Shared::with`].
-    pub fn offer_after_writes<T>(
-        &self,
-        f: impl FnOnce(&mut Library, &HashSet<PromptRef>) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
-        // Past a failed head, answers may still wait unwritten: kept from
-        // last time, or this session's own.
-        let _ = self.catch_up(false, true);
-        let out = self.answered_unwritten();
-        self.with(|lib| f(lib, &out))
-    }
-
-    /// The prompts answered whose answers are not written yet: kept from
-    /// last time, or queued in this session.
-    fn answered_unwritten(&self) -> HashSet<PromptRef> {
-        let queue = self.writes().lock();
-        let mut out = queue.kept_answered.clone();
-        out.extend(queue.items.iter().filter_map(|q| match &q.item {
-            Item::Review { prompt, .. } => Some(*prompt),
-            _ => None,
-        }));
-        out
     }
 
     /// As [`Shared::after_writes`], without waiting for the writes kept
@@ -888,7 +855,6 @@ impl Shared {
         let count = count.min(queue.items.len());
         queue.items.drain(..count);
         queue.kept = None;
-        queue.kept_answered.clear();
         queue.failed = None;
         drop(queue);
         self.writes().changed.notify_all();
@@ -902,10 +868,8 @@ impl Shared {
     /// Opening couldn't write all the writes kept last time: `left` of them
     /// wait in their file, and are written first, before anything queued.
     pub(crate) fn kept_waiting(self: &Arc<Self>, left: Unsaved) {
-        let answered = self.kept_answered();
         let mut queue = self.writes().lock();
         queue.kept = Some(left);
-        queue.kept_answered = answered;
         self.wake(queue);
     }
 
@@ -961,11 +925,9 @@ impl Shared {
         drop(queue);
         let mut found = Vec::new();
         let stopped = self.replay_left(&mut found);
-        let answered = if stopped.is_some() { self.kept_answered() } else { HashSet::new() };
         let mut queue = self.writes().lock();
         queue.writing_kept = false;
         queue.kept_found.extend(found);
-        queue.kept_answered = answered;
         match stopped {
             None => queue.kept = None,
             Some((left, why)) => {
