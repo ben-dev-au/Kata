@@ -1639,6 +1639,30 @@ fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
 }
 
 #[test]
+fn a_replay_that_loses_the_folder_after_its_last_write_leaves_the_file_to_its_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    let mut lib = reopened(dir.path());
+    // Once the last is written, another Kata takes the folder.
+    let mut second = None;
+    let ended = unsaved::replay_with(&first, &mut lib, &mut Vec::new(), |step| {
+        if step == Step::Written(2) {
+            emptied(locks.path());
+            second = Some(DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap());
+        }
+    });
+    assert_eq!(ended, Replayed::Unguarded);
+    assert!(file(dir.path()).exists(), "the file is the other Kata's to tidy now");
+    // Once it lets go, the file is found written, and nothing twice.
+    drop(second);
+    assert_eq!(unsaved::replay(&first, &mut lib, &mut Vec::new()), Replayed::Written);
+    assert!(!file(dir.path()).exists());
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}
+
+#[test]
 fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();

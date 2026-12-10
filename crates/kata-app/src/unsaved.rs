@@ -890,15 +890,17 @@ impl Replaying {
         notices: &mut Vec<Notice>,
         step: &mut impl FnMut(Step),
     ) -> Option<Replayed> {
+        // Checked before the file is stored or removed at the end too: by
+        // then it may be another Kata's.
+        if !held.is_held() {
+            leave_mark(lib, self.marked);
+            return Some(Replayed::Unguarded);
+        }
         let file = &mut self.file;
         let Some(next) = file.head().cloned() else {
             let file = std::mem::replace(file, UnsavedFile::begun());
             return Some(finished(held, lib, file, self.marked, notices));
         };
-        if !held.is_held() {
-            leave_mark(lib, self.marked);
-            return Some(Replayed::Unguarded);
-        }
         let reached = match lib.written_by(lib.device()) {
             Ok(seq) => seq,
             Err(e) => return Some(stopped(lib, self.marked, e.to_string())),
