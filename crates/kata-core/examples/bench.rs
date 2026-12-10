@@ -128,9 +128,9 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
     }
     // As the app asks: the day worked out from the zone's name on each read.
     let day = || Day::in_zone(ZONE, day_start + 9 * 3_600_000).unwrap();
-    let date = |days: i64| {
-        kata_core::date::LocalDate::from_days_since_1970(day_start / DAY_MS + days).unwrap().to_string()
-    };
+    // Dates counted from the zone's own today.
+    let today = day().date();
+    let date = |days: i64| today.add_days(days).unwrap().to_string();
     clock.set(day_start + 9 * 3_600_000);
     lib.set_deck(decks[2], vec![DeckField::Assessments(vec![date(3)])]).unwrap();
     lib.set_deck(decks[5], vec![DeckField::Assessments(vec![date(20)])]).unwrap();
