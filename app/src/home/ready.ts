@@ -74,13 +74,17 @@ function dailyMinutes(today: Today): number {
   return Math.round((today.budgetMs ?? 0) / 60_000);
 }
 
-/** "Catching up: about 4 days at 15 minutes", or `null` when nothing due waits. */
+/** The core counts catching up a year ahead at most: this many days means not within the year. */
+const PAST_A_YEAR = 366;
+
+/** "Catching up: about 4 days at 15 minutes" ("more than a year" past one), or `null` when nothing due waits. */
 export function catchingUpLine(today: Today): string | null {
   const days = today.catchingUpDays;
   if (days === null) {
     return null;
   }
-  return `Catching up: about ${n(days)} ${days === 1 ? "day" : "days"} at ${String(dailyMinutes(today))} minutes`;
+  const time = days >= PAST_A_YEAR ? "more than a year" : `about ${n(days)} ${days === 1 ? "day" : "days"}`;
+  return `Catching up: ${time} at ${String(dailyMinutes(today))} minutes`;
 }
 
 /** "12 nice-to-learn cards are waiting", or `null` when none are. */

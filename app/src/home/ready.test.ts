@@ -94,6 +94,11 @@ test("catching up says the days and the daily time", () => {
   expect(catchingUpLine(day())).toBeNull();
 });
 
+test("catching up past a year says more than a year", () => {
+  expect(catchingUpLine(day({ catchingUpDays: 365 }))).toBe("Catching up: about 365 days at 15 minutes");
+  expect(catchingUpLine(day({ catchingUpDays: 366 }))).toBe("Catching up: more than a year at 15 minutes");
+});
+
 test("nice-to-learn cards waiting are counted plainly", () => {
   expect(niceLine(12)).toBe("12 nice-to-learn cards are waiting");
   expect(niceLine(1)).toBe("1 nice-to-learn card is waiting");
