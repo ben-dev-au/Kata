@@ -457,3 +457,14 @@ test("while answers wait unwritten, reads that offer cards leave them out, as th
   const page = await core.study({ scope: { kind: "all" }, mode: "flip", day, cards: null }, null, 10);
   expect([page.prompts, page.total]).toEqual([[], 0]);
 });
+
+test("an answer undone before it is written is offered again, as the core's", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs, writesFail: true });
+  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const { ticket } = await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  const day = todayInfo();
+  expect((await core.today(day)).offered.map((p) => p.card)).not.toContain(a);
+  await core.retract(ticket);
+  expect((await core.today(day)).offered.map((p) => p.card)).toContain(a);
+});

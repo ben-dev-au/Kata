@@ -252,10 +252,11 @@ export class FakeWrites {
     this.#closed = true;
   }
 
-  /** The answers not written yet, kept from last time or queued now. */
+  /** The answers not written yet, kept from last time or queued now, that no undo queued after them takes back. */
   unwritten(): TodayAnswer[] {
+    const undone = new Set(this.#items.flatMap((item) => (item.kind === "retract" ? [item.ticket] : [])));
     return this.#items.flatMap((item) =>
-      item.kind === "review" ? [{ card: item.prompt.card, key: item.prompt.key, at: item.at, durationMs: item.durationMs, live: true }] : [],
+      item.kind === "review" && !undone.has(item.ticket) ? [{ card: item.prompt.card, key: item.prompt.key, at: item.at, durationMs: item.durationMs, live: true }] : [],
     );
   }
 

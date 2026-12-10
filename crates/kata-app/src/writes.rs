@@ -736,13 +736,21 @@ impl Shared {
         self.with(|lib| f(lib, &unwritten))
     }
 
-    /// The answers not written yet: kept from last time, or queued in
-    /// this session.
+    /// The answers not written yet that no undo queued after them takes
+    /// back: kept from last time, or queued in this session.
     fn unwritten(&self) -> Vec<Unwritten> {
         let queue = self.writes().lock();
+        let undone: std::collections::HashSet<Ticket> = queue
+            .items
+            .iter()
+            .filter_map(|q| match &q.item {
+                Item::Retract { ticket } => Some(*ticket),
+                _ => None,
+            })
+            .collect();
         let mut out = queue.kept_answered.clone();
         out.extend(queue.items.iter().filter_map(|q| match &q.item {
-            Item::Review { prompt, duration_ms, at_ms, .. } => {
+            Item::Review { ticket, prompt, duration_ms, at_ms, .. } if !undone.contains(ticket) => {
                 Some(Unwritten { prompt: *prompt, at_ms: *at_ms, duration_ms: *duration_ms })
             }
             _ => None,
