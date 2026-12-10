@@ -194,7 +194,7 @@ export class Session {
     ]);
     // Only today's offer, with a daily time, can run out before the time does.
     this.#checkedTime = today?.budgetMs === null || today?.budgetMs === undefined || today.holidayUntil !== null;
-    const before = mastered(decks, query.scope);
+    const before = mastered(decks.decks, query.scope);
     this.#summary = { answered: 0, rightFirstTime: 0, startMastered: before, nowMastered: before };
     this.#query = query;
     this.#give(page.prompts);
@@ -648,9 +648,9 @@ export class Session {
     this.#finishing = (async () => {
       await this.#pumped;
       await this.#watching;
-      const decks = await this.#core.decks(this.#day()).catch(() => null);
-      if (decks && generation === this.#generation) {
-        this.#summary.nowMastered = mastered(decks, query.scope);
+      const read = await this.#core.decks(this.#day()).catch(() => null);
+      if (read && generation === this.#generation) {
+        this.#summary.nowMastered = mastered(read.decks, query.scope);
       }
     })().finally(() => {
       this.#finishing = null;

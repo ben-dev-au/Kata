@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use kata_core::answer::Accents;
 use kata_core::model::{Grade, StudyMode};
-use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary, StudyPage};
+use kata_core::store::{BrowsePage, CollectionSummary, StudyPage};
 use tauri::Manager;
 
 use crate::commands::{
@@ -131,7 +131,7 @@ async fn decks(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     day: commands::DayInput,
-) -> Result<Vec<DeckSummary>, CommandError> {
+) -> Result<commands::DeckList, CommandError> {
     after_own_writes(shared, timing, move |lib| commands::decks(lib, &day)).await
 }
 

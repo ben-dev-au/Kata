@@ -110,6 +110,19 @@ impl Day {
     }
 }
 
+/// What the app is told of a day: its date and its edges, so it never works
+/// one out for itself. The zone is the app's own, as it sent it.
+impl serde::Serialize for Day {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut day = serializer.serialize_struct("Day", 3)?;
+        day.serialize_field("localDay", &self.local_day())?;
+        day.serialize_field("startMs", &self.start_ms)?;
+        day.serialize_field("endMs", &self.end_ms)?;
+        day.end()
+    }
+}
+
 /// The time zone named `zone`, from the bundled database. `Etc/Unknown`,
 /// which some devices give when they can't tell, is no zone.
 fn zone_named(zone: &str) -> Result<TimeZone> {

@@ -191,7 +191,7 @@ const implementations: [string, () => CoreApi][] = [
 
 describe.each(implementations)("%s", (_, make) => {
   test("decks are sorted by name, with ids the core would write", async () => {
-    const decks = await make().decks(today());
+    const { decks } = await make().decks(today());
     expect(decks).toHaveLength(12);
     for (const deck of decks) {
       expect(deck.id).toMatch(ID);
@@ -210,7 +210,7 @@ describe.each(implementations)("%s", (_, make) => {
   test("each deck's collection is listed, or none", async () => {
     const core = make();
     const ids = new Set((await core.collections()).map((c) => c.id));
-    for (const deck of await core.decks(today())) {
+    for (const deck of (await core.decks(today())).decks) {
       expect(deck.collection === null || ids.has(deck.collection)).toBe(true);
     }
   });
@@ -225,7 +225,7 @@ describe.each(implementations)("%s", (_, make) => {
 
   test("pages list every card once, in deck order, and agree with the decks", async () => {
     const core = make();
-    const decks = await core.decks(today());
+    const decks = (await core.decks(today())).decks;
     const rows = await everyRow(core, ALL, 97);
     expect(rows).toHaveLength(decks.reduce((sum, d) => sum + d.total, 0));
     expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
@@ -320,13 +320,13 @@ describe.each(implementations)("%s", (_, make) => {
     expect(collection).toMatch(ID);
     expect((await core.collections()).find((c) => c.id === collection)?.name).toBe("Japanese");
     const deck = await core.createDeck(" Kanji ", collection);
-    let found = (await core.decks(today())).find((d) => d.id === deck);
+    let found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kanji", collection, total: 0, due: 0 });
     await core.renameDeck(deck, "Kana");
     await core.moveDeck(deck, null);
-    found = (await core.decks(today())).find((d) => d.id === deck);
+    found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kana", collection: null });
-    const names = (await core.decks(today())).map((d) => d.name);
+    const names = (await core.decks(today())).decks.map((d) => d.name);
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
     const twin = await core.createDeck("Kana", null);
     expect(twin).not.toBe(deck);
@@ -334,7 +334,7 @@ describe.each(implementations)("%s", (_, make) => {
 
   test("bad names are refused with the reason", async () => {
     const core = make();
-    const deck = (await core.decks(today()))[0]?.id ?? "";
+    const deck = (await core.decks(today())).decks[0]?.id ?? "";
     const cases: [string, string][] = [
       ["", "empty"],
       ["   ", "empty"],
@@ -350,7 +350,7 @@ describe.each(implementations)("%s", (_, make) => {
     }
     const long = "é".repeat(120);
     const made = await core.createDeck(long, null);
-    expect((await core.decks(today())).find((d) => d.id === made)?.name).toBe(long);
+    expect((await core.decks(today())).decks.find((d) => d.id === made)?.name).toBe(long);
   });
 
   test("cards added read back for editing, and an edit from an older read is not saved", async () => {
@@ -364,7 +364,7 @@ describe.each(implementations)("%s", (_, make) => {
     expect(choice).toMatch(ID);
     const read = await core.cardForEdit(choice ?? "");
     expect(read).toMatchObject({ id: choice, deck, kind: "multiple_choice", front: "Capital of Peru?", back: "Lima", extra: "Andes", choices: ["Quito", "La Paz"] });
-    expect((await core.decks(today())).find((d) => d.id === deck)?.total).toBe(2);
+    expect((await core.decks(today())).decks.find((d) => d.id === deck)?.total).toBe(2);
     const saved = await core.editCard(choice ?? "", read?.seen ?? "", { back: "Lima, by the sea" });
     expect(saved.kind).toBe("saved");
     const seen = saved.kind === "saved" ? saved.seen : "";
@@ -441,9 +441,9 @@ describe.each(implementations)("%s", (_, make) => {
   test("the deck's code language is set and listed", async () => {
     const core = make();
     const deck = await core.createDeck("Code", null);
-    expect((await core.decks(today())).find((d) => d.id === deck)?.codeLanguage).toBe("");
+    expect((await core.decks(today())).decks.find((d) => d.id === deck)?.codeLanguage).toBe("");
     await core.setDeckLanguage(deck, "rust");
-    expect((await core.decks(today())).find((d) => d.id === deck)?.codeLanguage).toBe("rust");
+    expect((await core.decks(today())).decks.find((d) => d.id === deck)?.codeLanguage).toBe("rust");
     for (const bad of ["Rust", "c++ ", "x".repeat(33), "a/b"]) {
       expect((await failure(core.setDeckLanguage(deck, bad))).kind, bad).toBe("badInput");
     }
@@ -468,7 +468,7 @@ test("both give the same answers", async () => {
 });
 
 test("the large library holds 35,000 cards", async () => {
-  const decks = await new FakeCore(LARGE).decks(today());
+  const { decks } = await new FakeCore(LARGE).decks(today());
   expect(decks.reduce((sum, d) => sum + d.total, 0)).toBe(35_000);
   expect(new Set(decks.map((d) => d.id)).size).toBe(decks.length);
 });
@@ -698,13 +698,13 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a deck's assessments and nice mark are set", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     if (!deck) throw new Error("no deck");
     await core.setDeckCourse(deck.id, { assessments: ["2027-03-01", "2027-02-01"], nice: true });
-    const row = (await core.decks(today())).find((d) => d.id === deck.id);
+    const row = (await core.decks(today())).decks.find((d) => d.id === deck.id);
     expect([row?.assessments, row?.nice]).toEqual([["2027-02-01", "2027-03-01"], true]);
     await core.setDeckCourse(deck.id, { nice: false });
-    const kept = (await core.decks(today())).find((d) => d.id === deck.id);
+    const kept = (await core.decks(today())).decks.find((d) => d.id === deck.id);
     expect([kept?.assessments.length, kept?.nice]).toEqual([2, false]);
     expect((await failure(core.setDeckCourse(deck.id, { assessments: ["2027-02-30"] }))).kind).toBe("badInput");
     expect((await failure(core.setDeckCourse("x", {}))).kind).toBe("badId");
@@ -712,7 +712,7 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a card's nice mark is an edit", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     const [id] = await core.addCards(deck?.id ?? "", [{ kind: "basic", front: "f", back: "b", extra: "", choices: [] }]);
     const card = await core.cardForEdit(id ?? "");
     await core.editCard(id ?? "", card?.seen ?? "", { nice: true });
@@ -724,14 +724,14 @@ describe.each(studyCores)("%s study", (_, over) => {
     await core.setSetting("daily_minutes", "5");
     const share = await session(core, flip(), 50);
     const all = await session(core, { ...flip(), ask: "allDue" }, 50);
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     expect(all.total).toBe((deck?.due ?? 0) + (deck?.new ?? 0));
     expect(share.total).toBeLessThan(all.total ?? 0);
   });
 
   test("study pages ask due then new", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     if (!deck) throw new Error("no deck");
     const { prompts, total } = await session(core, flip({ kind: "deck", deck: deck.id }), 4);
     expect(total).toBe(deck.due + deck.new);
@@ -773,13 +773,13 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a review moves the card out of due", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const before = (await core.decks(today()))[0];
+    const before = (await core.decks(today())).decks[0];
     const first = (await core.study(flip(), null, 1)).prompts[0];
     if (!before || !first) throw new Error("nothing to study");
     expect(first.state).toBe("due");
     const queued = await core.review(first.view.prompt, "good", "flip", 3_000);
     expect(queued.ticket).toMatch(/^[0-9]+$/);
-    const after = (await core.decks(today()))[0];
+    const after = (await core.decks(today())).decks[0];
     expect(after?.due).toBe(before.due - 1);
     expect(after?.reviewedToday).toBe(before.reviewedToday + 1);
     const again = await session(core, flip(), 50);
@@ -790,7 +790,7 @@ describe.each(studyCores)("%s study", (_, over) => {
   test("a new card begun counts against the cards left today", async () => {
     // More new cards than may be begun in a day.
     const core = over(new FakeCore({ specs: [{ name: "Many", collection: null, cards: 40, due: 2, mastered: 2, reviewedToday: 0 }] }));
-    const before = (await core.decks(today()))[0];
+    const before = (await core.decks(today())).decks[0];
     const page = await core.study(flip(), null, 50);
     const fresh = page.prompts.find((p) => p.state === "new");
     if (!before || !fresh) throw new Error("no new card");
@@ -799,7 +799,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     expect(before.unreviewed).toBeGreaterThan(20);
     expect(before.newCards).toBe(20);
     await core.review(fresh.view.prompt, "good", "flip", 3_000);
-    const after = (await core.decks(today()))[0];
+    const after = (await core.decks(today())).decks[0];
     expect(after?.newLeft).toBe(19);
     // Counted up to the slots left: Review due begins no more.
     expect(after?.newCards).toBe(19);
@@ -833,7 +833,7 @@ describe.each(studyCores)("%s study", (_, over) => {
       const all = cardsOf((await session(core, flip(), 7)).prompts);
       expect(all.size).toBe(20);
       expect(all.has(both.view.prompt.card)).toBe(true);
-      const decks = await core.decks(today());
+      const decks = (await core.decks(today())).decks;
       expect(readyAll(decks).cards).toBe(all.size);
       for (const d of decks) {
         const mine = cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts);
@@ -872,7 +872,7 @@ describe.each(studyCores)("%s study", (_, over) => {
       const again = (await session(core, flip(), 7)).prompts;
       expect(again.filter((p) => p.view.prompt.card === both.view.prompt.card)).toHaveLength(2);
       expect(cardsOf(again).size).toBe(20);
-      const decks = await core.decks(today());
+      const decks = (await core.decks(today())).decks;
       expect(readyAll(decks).cards).toBe(20);
       for (const d of decks) {
         expect(readyIn(d)).toBe(cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts).size);
@@ -892,7 +892,7 @@ describe.each(studyCores)("%s study", (_, over) => {
       }),
     );
     const asked = await session(core, flip(), 50);
-    const decks = await core.decks(today());
+    const decks = (await core.decks(today())).decks;
     const fromDecks = new Set(asked.prompts.map((p) => decks.find((d) => d.id === p.view.deck || d.name === p.view.deck)?.id));
     expect(fromDecks.size).toBe(1);
     expect(readyAll(decks)).toMatchObject({ cards: 20, from: 1 });
@@ -921,18 +921,18 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("retract puts it back", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const before = (await core.decks(today()))[0];
+    const before = (await core.decks(today())).decks[0];
     const fresh = (await session(core, flip(), 50)).prompts.find((p) => p.state === "new");
     if (!before || !fresh) throw new Error("no new card");
     const { ticket } = await core.review(fresh.view.prompt, "easy", "flip", 1_000);
-    expect((await core.decks(today()))[0]?.new).toBe(before.new - 1);
+    expect((await core.decks(today())).decks[0]?.new).toBe(before.new - 1);
     await core.retract(ticket);
-    expect((await core.decks(today()))[0]).toEqual(before);
+    expect((await core.decks(today())).decks[0]).toEqual(before);
     expect((await session(core, flip(), 50)).prompts.map(promptId)).toContain(promptId(fresh));
     // Undoing twice does nothing more, nor does undoing an answer never given; a bad ticket is refused.
     await core.retract(ticket);
     await core.retract("999");
-    expect((await core.decks(today()))[0]).toEqual(before);
+    expect((await core.decks(today())).decks[0]).toEqual(before);
     expect((await failure(core.retract("x"))).kind).toBe("badInput");
   });
 
@@ -994,12 +994,12 @@ describe.each(studyCores)("%s study", (_, over) => {
   test("a suspended card is counted in the total only, and never asked", async () => {
     const fake = new FakeCore({ specs: STUDY });
     const core = over(fake);
-    const [before] = await core.decks(today());
+    const [before] = (await core.decks(today())).decks;
     if (!before) throw new Error("no deck");
     const asked = await session(core, { ...flip(), mode: "cram" }, 50);
     const card = asked.prompts[0]?.view.prompt.card ?? "";
     fake.suspendCard(card);
-    const [after] = await core.decks(today());
+    const [after] = (await core.decks(today())).decks;
     expect(after?.total).toBe(before.total);
     expect((after?.mastered ?? 0) + (after?.learning ?? 0) + (after?.unreviewed ?? 0)).toBe(before.mastered + before.learning + before.unreviewed - 1);
     const again = await session(core, { ...flip(), mode: "cram" }, 50);
@@ -1020,7 +1020,7 @@ describe.each(studyCores)("%s study", (_, over) => {
   test.each(["flip", "typed", "multiple_choice", "match", "cram"] as const)("one card reads as a %s session shows it", async (mode) => {
     const fake = new FakeCore({ specs: STUDY });
     const core = over(fake);
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, day: todayHere(), cards: null };
     const { prompts } = await session(core, query, MAX_PAGE);
     const cards = [...new Set(prompts.map((p) => p.view.prompt.card))];

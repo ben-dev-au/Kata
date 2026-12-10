@@ -39,13 +39,32 @@ fn library() -> Library {
 fn decks_match_the_library() {
     let lib = library();
     assert_eq!(
-        commands::decks(&lib, &day(T0 - HOUR_MS)).unwrap(),
+        commands::decks(&lib, &day(T0 - HOUR_MS)).unwrap().decks,
         lib.decks(&Day::utc(T0 - HOUR_MS)).unwrap()
     );
     assert_eq!(commands::collections(&lib).unwrap(), lib.collections().unwrap());
     let json = serde_json::to_value(commands::decks(&lib, &day(T0)).unwrap()).unwrap();
-    assert!(json[0]["id"].is_string(), "ids cross as strings: {json}");
-    assert!(json[0]["reviewedToday"].is_number(), "names cross in camelCase: {json}");
+    assert!(json["decks"][0]["id"].is_string(), "ids cross as strings: {json}");
+    assert!(json["decks"][0]["reviewedToday"].is_number(), "names cross in camelCase: {json}");
+}
+
+/// The app takes the day from the core, never working one out itself: the
+/// deck list and today's view each say the day they counted, its date and
+/// its edges, from the zone and instant the app sent.
+#[test]
+fn the_deck_list_and_todays_view_say_the_day_they_counted() {
+    let lib = library();
+    let sydney = commands::DayInput { zone: "Australia/Sydney".into(), now: T0 };
+    let used = Day::in_zone("Australia/Sydney", T0).unwrap();
+    let said = serde_json::json!({
+        "localDay": used.local_day(),
+        "startMs": used.start_ms(),
+        "endMs": used.end_ms(),
+    });
+    let decks = serde_json::to_value(commands::decks(&lib, &sydney).unwrap()).unwrap();
+    assert_eq!(decks["day"], said);
+    let today = serde_json::to_value(commands::today(&lib, &sydney).unwrap()).unwrap();
+    assert_eq!(today["day"], said);
 }
 
 #[test]
@@ -667,7 +686,7 @@ fn the_workload_reads_each_setting_and_sets_one() {
 #[test]
 fn a_decks_assessments_and_nice_mark_are_set() {
     let mut lib = library();
-    let deck = commands::decks(&lib, &day(T0)).unwrap()[0].id.to_string();
+    let deck = commands::decks(&lib, &day(T0)).unwrap().decks[0].id.to_string();
     commands::set_deck_course(
         &mut lib,
         &deck,
@@ -675,12 +694,20 @@ fn a_decks_assessments_and_nice_mark_are_set() {
         Some(true),
     )
     .unwrap();
-    let row =
-        commands::decks(&lib, &day(T0)).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
+    let row = commands::decks(&lib, &day(T0))
+        .unwrap()
+        .decks
+        .into_iter()
+        .find(|d| d.id.to_string() == deck)
+        .unwrap();
     assert_eq!((row.assessments, row.nice), (vec!["2027-02-01".to_owned(), "2027-03-01".to_owned()], true));
     commands::set_deck_course(&mut lib, &deck, None, Some(false)).unwrap();
-    let row =
-        commands::decks(&lib, &day(T0)).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
+    let row = commands::decks(&lib, &day(T0))
+        .unwrap()
+        .decks
+        .into_iter()
+        .find(|d| d.id.to_string() == deck)
+        .unwrap();
     assert_eq!((row.assessments.len(), row.nice), (2, false), "a field left out is left as it is");
     let bad = commands::set_deck_course(&mut lib, &deck, Some(vec!["2027-02-30".into()]), None);
     assert!(matches!(bad, Err(CommandError::BadInput { .. })));

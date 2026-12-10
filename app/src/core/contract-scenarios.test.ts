@@ -153,7 +153,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "decks": {
-        const rows = await core.decks(day());
+        const rows = (await core.decks(day())).decks;
         for (const [deck, expected] of Object.entries(arg)) {
           expect(rows.find((r) => r.name === deck), `${at}: ${deck}`).toMatchObject(expected as object);
         }

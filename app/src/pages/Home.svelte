@@ -104,12 +104,12 @@
 <header class="head">
   <div class="heading">
     <h1 class="title" tabindex="-1">Home</h1>
-    <DateStamp day={calendarDate(library.date)} />
+    {#if library.date !== null}<DateStamp day={calendarDate(library.date)} />{/if}
   </div>
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} localDay={library.date}>{@render newMenu()}</ReadyBar>
+<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} />
 
 <div class="sections">

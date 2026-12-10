@@ -67,6 +67,7 @@ test("a deck is all suspended only when it has cards and none counts", () => {
 const DAY = 20_445; // Tuesday 23 December 2025
 
 const day = (more: Partial<Today> = {}): Today => ({
+  day: { localDay: DAY, startMs: DAY * 86_400_000, endMs: (DAY + 1) * 86_400_000 },
   budgetMs: 900_000,
   usedMs: 0,
   offered: [],

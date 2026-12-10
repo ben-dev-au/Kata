@@ -33,6 +33,8 @@ use crate::settings::{FinalCards, Workload};
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Today {
+    /// The day this is for, as worked out from the zone and instant asked.
+    pub day: Day,
     /// The day's time; `None` with no daily time set.
     pub budget_ms: Option<u64>,
     /// Time today's answers took, every device's, undone ones left out.
@@ -252,6 +254,7 @@ fn limited(
     });
     let nice_waiting = nice_cards_waiting(conn, due_by, &places)?;
     let today = Today {
+        day: day.clone(),
         budget_ms: Some(budget),
         used_ms: used,
         offered: places.iter().map(|c| c.prompt).collect(),
@@ -733,6 +736,7 @@ fn local_day(date: LocalDate) -> i32 {
 fn on_holiday(conn: &Connection, day: &Day, workload: &Workload, end: LocalDate) -> Result<Offer> {
     let limited = workload.daily_minutes.is_some();
     let today = Today {
+        day: day.clone(),
         budget_ms: limited.then_some(0),
         used_ms: used_today(conn, day, |_, _| false)?.1,
         offered: Vec::new(),
@@ -823,6 +827,7 @@ fn no_limit(conn: &Connection, day: &Day, workload: &Workload, due_by: i64) -> R
     places.sort_by_key(|c| c.at);
     let used = used_today(conn, day, |_, _| false)?.1;
     let today = Today {
+        day: day.clone(),
         budget_ms: None,
         used_ms: used,
         offered: places.iter().map(|c| c.prompt).collect(),

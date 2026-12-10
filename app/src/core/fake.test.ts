@@ -12,20 +12,20 @@ function today(): Day {
 
 test("good on every card asked never loses mastered ones", async () => {
   const core = new FakeCore(SCREENSHOT);
-  const [deck] = await core.decks(today());
+  const [deck] = (await core.decks(today())).decks;
   if (!deck) throw new Error("no deck");
   const page = await core.study({ scope: { kind: "deck", deck: deck.id }, mode: "flip", day: todayHere(), cards: null }, null, 500);
   expect(page.prompts.length).toBeGreaterThan(0);
   for (const asked of page.prompts) {
     await core.review(asked.view.prompt, "good", "flip", 1_000);
   }
-  const after = (await core.decks(today())).find((d) => d.id === deck.id);
+  const after = (await core.decks(today())).decks.find((d) => d.id === deck.id);
   expect(after?.mastered).toBeGreaterThanOrEqual(deck.mastered);
 });
 
 test("a deleted deck is gone to naming, moving and adding, as in the core", async () => {
   const core = new FakeCore(SCREENSHOT);
-  const [deck] = await core.decks(today());
+  const [deck] = (await core.decks(today())).decks;
   if (!deck) throw new Error("no deck");
   core.deleteDeck(deck.id);
   const kind = (p: Promise<unknown>) => p.then(() => "saved", (e: { detail?: { kind?: string } }) => e.detail?.kind);
@@ -37,7 +37,7 @@ test("a deleted deck is gone to naming, moving and adding, as in the core", asyn
 
 test("a bad name, language or card is refused before a deleted deck is found, as in the core", async () => {
   const core = new FakeCore(SCREENSHOT);
-  const [deck] = await core.decks(today());
+  const [deck] = (await core.decks(today())).decks;
   if (!deck) throw new Error("no deck");
   core.deleteDeck(deck.id);
   const kind = (p: Promise<unknown>) => p.then(() => "saved", (e: { detail?: { kind?: string } }) => e.detail?.kind);
@@ -50,7 +50,7 @@ test("a bad name, language or card is refused before a deleted deck is found, as
 
 test("a bad id, card or deleted deck is found before a locked library, as in the core", async () => {
   const core = new FakeCore(SCREENSHOT);
-  const [deck] = await core.decks(today());
+  const [deck] = (await core.decks(today())).decks;
   if (!deck) throw new Error("no deck");
   core.failWrites(true);
   const kind = (p: Promise<unknown>) => p.then(() => "saved", (e: { detail?: { kind?: string } }) => e.detail?.kind);
@@ -69,7 +69,7 @@ test("names sort with accents and capitals ignored, as in the core", async () =>
     await core.createDeck(name, null);
   }
   expect((await core.collections()).map((c) => c.name)).toEqual(["apple", "Ébène", "Öl", "zebra"]);
-  expect((await core.decks(today())).map((d) => d.name)).toEqual(["apple", "Ébène", "Öl", "zebra"]);
+  expect((await core.decks(today())).decks.map((d) => d.name)).toEqual(["apple", "Ébène", "Öl", "zebra"]);
 });
 
 test("collections sort by name ignoring case, as in the core", async () => {
@@ -81,7 +81,7 @@ test("a reversed card is mastered only when both sides are", async () => {
   const core = new FakeCore({ specs: [] });
   const deck = await core.createDeck("Words", null);
   const card = core.addCard(deck, "reversed", "chat", "cat");
-  const mastered = async () => (await core.decks(today())).find((d) => d.id === deck)?.mastered;
+  const mastered = async () => (await core.decks(today())).decks.find((d) => d.id === deck)?.mastered;
   for (let i = 0; i < 4; i += 1) {
     await core.review({ card, key: "front" }, "easy", "flip", 1_000);
   }
@@ -97,7 +97,7 @@ test("undoing one side of a reversed card keeps it unmastered while the other si
   const core = new FakeCore({ specs: [] });
   const deck = await core.createDeck("Words", null);
   const card = core.addCard(deck, "reversed", "chat", "cat");
-  const mastered = async () => (await core.decks(today())).find((d) => d.id === deck)?.mastered;
+  const mastered = async () => (await core.decks(today())).decks.find((d) => d.id === deck)?.mastered;
   for (const key of ["front", "back"]) {
     for (let i = 0; i < 4; i += 1) {
       await core.review({ card, key }, "easy", "flip", 1_000);
@@ -130,7 +130,7 @@ test("a mastered card given a new cloze is mastered again only once that cloze i
   const core = new FakeCore({ specs: [] });
   const deck = await core.createDeck("Words", null);
   const card = core.addCard(deck, "cloze", "{{c1::chat}} is cat", "");
-  const mastered = async () => (await core.decks(today())).find((d) => d.id === deck)?.mastered;
+  const mastered = async () => (await core.decks(today())).decks.find((d) => d.id === deck)?.mastered;
   for (let i = 0; i < 4; i += 1) {
     await core.review({ card, key: "c1" }, "easy", "flip", 1_000);
   }
@@ -325,7 +325,7 @@ test("a day is asked for by a time zone the database holds, near now, as in the 
   }
   // Linked names are the zones they link to, in any case.
   for (const zone of ["Asia/Calcutta", "australia/sydney", "UTC"]) {
-    expect(await core.decks({ zone, now: Date.now() }), zone).toHaveLength(1);
+    expect((await core.decks({ zone, now: Date.now() })).decks, zone).toHaveLength(1);
   }
   for (const hours of [-37, 37]) {
     const day = { zone: "UTC", now: Date.now() + hours * 3_600_000 };

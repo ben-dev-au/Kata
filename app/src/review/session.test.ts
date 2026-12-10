@@ -154,13 +154,13 @@ test("the last card forgotten comes back last", async () => {
 
 test("undo retracts and shows the card again", async () => {
   const core = new SlowCore({ specs: SPECS });
-  const before = await core.decks(today());
+  const before = (await core.decks(today())).decks;
   const session = await started(core);
   const first = current(session);
   const left = session.left;
   session.answer("easy");
   await session.settled();
-  expect(await core.decks(today())).not.toEqual(before);
+  expect((await core.decks(today())).decks).not.toEqual(before);
   expect(session.canUndo).toBe(true);
   session.undo();
   expect(current(session)).toBe(first);
@@ -168,7 +168,7 @@ test("undo retracts and shows the card again", async () => {
   expect(session.summary.answered).toBe(0);
   expect(session.canUndo).toBe(false);
   await session.settled();
-  expect(await core.decks(today())).toEqual(before);
+  expect((await core.decks(today())).decks).toEqual(before);
   // A forgotten card undone isn't asked twice.
   session.answer("again");
   session.undo();
@@ -179,7 +179,7 @@ test("undo retracts and shows the card again", async () => {
 
 test("undo before the write lands takes it back once it does", async () => {
   const core = new SlowCore({ specs: SPECS });
-  const before = await core.decks(today());
+  const before = (await core.decks(today())).decks;
   const session = await started(core);
   const first = current(session);
   session.answer("good");
@@ -190,7 +190,7 @@ test("undo before the write lands takes it back once it does", async () => {
   expect(current(session)).toBe(second);
   await session.settled();
   expect(core.written[0]).toBe(`${first}:good`);
-  const [after] = await core.decks(today());
+  const [after] = (await core.decks(today())).decks;
   expect(after?.due).toBe((before[0]?.due ?? 0) - 1);
   expect(after?.reviewedToday).toBe((before[0]?.reviewedToday ?? 0) + 1);
 });
@@ -301,7 +301,7 @@ test("a page read while answers can't be saved says they wait, and comes once Tr
 
 test("left counts what will be asked", async () => {
   const core = new FakeCore({ specs: SPECS });
-  const [deck] = await core.decks(today());
+  const [deck] = (await core.decks(today())).decks;
   const session = await started(core);
   expect(session.left).toBe((deck?.due ?? 0) + (deck?.new ?? 0));
   expect(session.summary.startMastered).toBe(deck?.mastered);
@@ -318,7 +318,7 @@ test("left counts what will be asked", async () => {
   expect(session.left).toBe(0);
   expect(session.done).toBe(true);
   await session.settled();
-  const [after] = await core.decks(today());
+  const [after] = (await core.decks(today())).decks;
   expect(session.summary.nowMastered).toBe(after?.mastered);
 });
 
@@ -539,7 +539,7 @@ test("a skipped card changes where it waits", async () => {
 test("past the daily time the session says so once and keeps asking what's due", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
-  const [deck] = await core.decks(today());
+  const [deck] = (await core.decks(today())).decks;
   const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
   if (!deck || !first) throw new Error("no deck");
   // Another device used the day's five minutes.

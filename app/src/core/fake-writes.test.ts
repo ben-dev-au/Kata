@@ -455,7 +455,7 @@ test("while a write has failed, reads that offer cards say answers wait, and ans
   await expect(core.studyCard(b, "flip")).rejects.toEqual(waiting);
   await expect(core.cardForEdit(b)).rejects.toEqual(waiting);
   // Reads that only show the library answer all the same.
-  expect(await core.decks(day)).toHaveLength(1);
+  expect((await core.decks(day)).decks).toHaveLength(1);
   core.failWrites(false);
   await core.retryWrites();
   const page = await core.study(query, null, 10);

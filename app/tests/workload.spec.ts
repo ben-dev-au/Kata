@@ -21,7 +21,7 @@ interface Fake {
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
   workload(): Promise<Workload>;
-  decks(day: { zone: string; now: number }): Promise<{ id: string; assessments: string[]; nice: boolean }[]>;
+  decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; assessments: string[]; nice: boolean }[] }>;
   cardForEdit(id: string): Promise<{ nice: boolean } | null>;
   today(day: { zone: string; now: number }): Promise<{ budgetMs: number | null }>;
 }
@@ -146,7 +146,7 @@ test("a_decks_assessment_dates_and_nice_mark_are_saved", async ({ page }) => {
   await expect(course.locator("[data-assessment]")).toHaveText([/^1 February 2027/, /^1 March 2027/]);
   const saved = () =>
     page.evaluate(async (deck) => {
-      const found = (await (window as unknown as { kataFake: Fake }).kataFake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).find((d) => d.id === deck);
+      const found = (await (window as unknown as { kataFake: Fake }).kataFake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.id === deck);
       return { assessments: found?.assessments, nice: found?.nice };
     }, deck);
   await expect.poll(saved).toEqual({ assessments: ["2027-02-01", "2027-03-01"], nice: false });

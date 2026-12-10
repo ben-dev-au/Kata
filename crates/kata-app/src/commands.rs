@@ -205,8 +205,16 @@ pub fn app_info() -> AppInfo {
 ///
 /// # Errors
 /// As [`checked_day`]; the library's own errors.
-pub fn decks(lib: &Library, day: &DayInput) -> Result<Vec<DeckSummary>, CommandError> {
-    Ok(lib.decks(&checked_day(lib, day)?)?)
+pub fn decks(lib: &Library, day: &DayInput) -> Result<DeckList, CommandError> {
+    let day = checked_day(lib, day)?;
+    Ok(DeckList { decks: lib.decks(&day)?, day })
+}
+
+/// Every deck with its counts, and the day they were counted for.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct DeckList {
+    pub day: Day,
+    pub decks: Vec<DeckSummary>,
 }
 
 /// Every live collection.

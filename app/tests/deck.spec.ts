@@ -79,8 +79,8 @@ test("the_deck_shows_its_modes_cards_and_progress", async ({ page }) => {
   await expect(study.locator("[data-mode] b")).toHaveText(MODES.map(([label]) => label));
   // The time is for the deck's prompts: a reversed card is asked both ways.
   const prompts = await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ name: string; due: number; newCards: number; newLeft: number; startedCards: number }[]> } }).kataFake;
-    const d = (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).find((x) => x.name === "Anatomy");
+    const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ decks: { name: string; due: number; newCards: number; newLeft: number; startedCards: number }[] }> } }).kataFake;
+    const d = (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((x) => x.name === "Anatomy");
     return d ? { due: d.due, fresh: d.startedCards + Math.min(d.newCards, d.newLeft) } : { due: -1, fresh: 0 };
   });
   expect(prompts.due).toBeGreaterThan(due);
@@ -276,8 +276,8 @@ test("two_quick_language_choices_save_the_last", async ({ page }) => {
   await select.selectOption("rust");
   await page.waitForTimeout(1_500);
   const saved = await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: { zone: string; now: number }): Promise<{ id: string; codeLanguage: string }[]> } }).kataFake;
-    return (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).find((d) => d.id === fake.deckNamed("Anatomy"))?.codeLanguage;
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; codeLanguage: string }[] }> } }).kataFake;
+    return (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.id === fake.deckNamed("Anatomy"))?.codeLanguage;
   });
   expect(saved).toBe("rust");
 });
@@ -319,8 +319,8 @@ test("a_move_from_a_closed_settings_page_lands_before_a_newer_one", async ({ pag
   // Once both have landed, the newer choice holds.
   await page.waitForTimeout(3_500);
   const collection = await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: { zone: string; now: number }): Promise<{ id: string; collection: string | null }[]> } }).kataFake;
-    return (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).find((d) => d.id === fake.deckNamed("Anatomy"))?.collection;
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; collection: string | null }[] }> } }).kataFake;
+    return (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.id === fake.deckNamed("Anatomy"))?.collection;
   });
   expect(collection).toBeNull();
 });
@@ -339,8 +339,8 @@ test("a_collection_choice_is_sent_at_once_when_the_app_is_hidden", async ({ page
   });
   const collectionOf = () =>
     page.evaluate(async () => {
-      const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: { zone: string; now: number }): Promise<{ id: string; collection: string | null }[]>; collections(): Promise<{ id: string; name: string }[]> } }).kataFake;
-      const deck = (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).find((d) => d.id === fake.deckNamed("Anatomy"));
+      const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; collection: string | null }[] }>; collections(): Promise<{ id: string; name: string }[]> } }).kataFake;
+      const deck = (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.id === fake.deckNamed("Anatomy"));
       return (await fake.collections()).find((c) => c.id === deck?.collection)?.name ?? null;
     });
   await expect.poll(collectionOf).toBe("Programming");

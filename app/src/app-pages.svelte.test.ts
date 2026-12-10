@@ -104,7 +104,7 @@ describe("a deck's course choices", () => {
     core.release();
     await vi.waitFor(() => expect(core.saves).toHaveLength(2));
     core.release();
-    await vi.waitFor(async () => expect((await core.decks(today()))[0]?.assessments).toEqual(["2027-03-01", "2027-04-01"]));
+    await vi.waitFor(async () => expect((await core.decks(today())).decks[0]?.assessments).toEqual(["2027-03-01", "2027-04-01"]));
     expect(core.saves.map((s) => s.assessments)).toEqual([["2027-03-01"], ["2027-03-01", "2027-04-01"]]);
   });
 
@@ -127,7 +127,7 @@ describe("a deck's course choices", () => {
       expect(toggle.getAttribute("aria-pressed"), `while save ${String(asked)} waits`).toBe("true");
     }
     core.release();
-    await vi.waitFor(async () => expect((await core.decks(today()))[0]?.nice).toBe(true));
+    await vi.waitFor(async () => expect((await core.decks(today())).decks[0]?.nice).toBe(true));
   });
 });
 

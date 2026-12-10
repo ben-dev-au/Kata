@@ -2,7 +2,7 @@
 // The library keeps to the user's day: at midnight, and when the window
 // comes back after a night away, it reloads with the new day.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Day, DeckSummary } from "../core/api";
+import { CoreError, type CountedDay, type Day, type DeckList, type StudyPage, type StudyQuery, type Today } from "../core/api";
 import { FakeCore, SCREENSHOT } from "../core/fake";
 import { daysSince1970, pinDeviceZone } from "../core/pinned-zone";
 import { isZone, localDay } from "../core/zoned";
@@ -187,12 +187,12 @@ class HeldCore extends FakeCore {
 
   override decks(day: Day) {
     const date = localDay(day.zone, day.now);
-    return new Promise<DeckSummary[]>((resolve, reject) => {
+    return new Promise<DeckList>((resolve, reject) => {
       this.held.push({
         day: date,
         finish: () => {
-          void super.decks(day).then((decks) => {
-            resolve(decks.map((d) => ({ ...d, name: String(date) })));
+          void super.decks(day).then((read) => {
+            resolve({ ...read, decks: read.decks.map((d) => ({ ...d, name: String(date) })) });
           });
         },
         fail: () => {
@@ -305,4 +305,113 @@ test("a_time_zone_the_core_does_not_know_counts_days_in_utc_and_says_so", async 
   expect(library.unknownZone).toBeNull();
   expect(library.day.zone).toBe("Australia/Sydney");
   expect(library.date).toBe(december(8));
+});
+
+/** `day` moved `by` ms earlier: the same date, its edges sooner. */
+const sooner = (day: CountedDay, by: number): CountedDay => ({ localDay: day.localDay, startMs: day.startMs - by, endMs: day.endMs - by });
+
+/**
+ * A core whose copy of the time zone rules puts midnight `skewMs` before
+ * the browser's, as a newer or older database can: the core counts its own
+ * day, and the browser's never enters into it.
+ */
+class SkewedCore extends FakeCore {
+  readonly asked: Day[] = [];
+
+  constructor(readonly skewMs: number) {
+    super(SCREENSHOT);
+  }
+
+  override async decks(day: Day): Promise<DeckList> {
+    this.asked.push(day);
+    const read = await super.decks({ ...day, now: day.now + this.skewMs });
+    return { ...read, day: sooner(read.day, this.skewMs) };
+  }
+
+  override async today(day: Day): Promise<Today> {
+    const read = await super.today({ ...day, now: day.now + this.skewMs });
+    return { ...read, day: sooner(read.day, this.skewMs) };
+  }
+}
+
+test("the_day_turns_when_the_cores_day_ends_before_the_browsers_midnight", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(sydney("2026-12-06T23:00:00"));
+  const core = new SkewedCore(30 * 60_000);
+  const library = new Library(core);
+  await library.load();
+  const stop = library.watchDay();
+  expect(library.date).toBe(december(6));
+  await vi.advanceTimersByTimeAsync(29 * 60_000);
+  expect([library.date, core.asked.length]).toEqual([december(6), 1]);
+  // The core's 7 December began at 23:30 on the browser's clock: read at once.
+  await vi.advanceTimersByTimeAsync(60_000 + 1);
+  expect(library.date).toBe(december(7));
+  expect(core.asked).toHaveLength(2);
+  expect(library.dayRead?.startMs).toBe(sydney("2026-12-06T23:30:00").getTime());
+  stop();
+});
+
+test("the_day_holds_until_the_cores_day_ends_past_the_browsers_midnight", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(sydney("2026-12-06T23:50:00"));
+  const core = new SkewedCore(-30 * 60_000);
+  const library = new Library(core);
+  await library.load();
+  const stop = library.watchDay();
+  // The browser's clock reads 7 December, but the core's day is still the 6th.
+  await vi.advanceTimersByTimeAsync(15 * 60_000);
+  expect(library.date).toBe(december(6));
+  expect(await core.today(library.now())).toMatchObject({ day: { localDay: december(6) } });
+  // Its 7 December begins at 00:30 on the browser's clock.
+  await vi.advanceTimersByTimeAsync(24 * 60_000);
+  expect(library.date).toBe(december(6));
+  await vi.advanceTimersByTimeAsync(60_000 + 1);
+  expect(library.date).toBe(december(7));
+  stop();
+});
+
+/** A core whose time zone database lacks `zone`, though the browser's has it. */
+class OlderCore extends FakeCore {
+  readonly asked: string[] = [];
+
+  constructor(readonly lacks: string) {
+    super(SCREENSHOT);
+  }
+
+  #check(day: Day): void {
+    this.asked.push(day.zone);
+    if (day.zone === this.lacks) throw new CoreError({ kind: "unknownZone", zone: day.zone });
+  }
+
+  override decks(day: Day): Promise<DeckList> {
+    this.#check(day);
+    return super.decks(day);
+  }
+
+  override today(day: Day): Promise<Today> {
+    this.#check(day);
+    return super.today(day);
+  }
+
+  override study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+    this.#check(query.day);
+    return super.study(query, after, limit);
+  }
+}
+
+test("a_zone_the_browser_knows_but_the_core_does_not_counts_days_in_utc", async () => {
+  // Newer than some databases: a browser may know it before the core does.
+  const zone = "America/Ciudad_Juarez";
+  expect(isZone(zone)).toBe(true);
+  pinDeviceZone(zone);
+  const core = new OlderCore(zone);
+  const library = new Library(core);
+  await library.load();
+  expect(library.unknownZone).toBe(zone);
+  expect(library.now().zone).toBe("UTC");
+  // Every page asks for the UTC day, so none is refused.
+  await core.today(library.now());
+  await core.study({ scope: { kind: "all" }, mode: "flip", day: library.now(), cards: null }, null, 5);
+  expect(core.asked.slice(1)).toEqual(["UTC", "UTC", "UTC"]);
 });

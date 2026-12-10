@@ -7,6 +7,7 @@
   import { onMount, untrack } from "svelte";
   import DateStamp from "../home/DateStamp.svelte";
   import { stampText } from "../home/stamp";
+  import { calendarDate } from "../nav/day";
   import { DURATION } from "../motion/spring";
   import type { SessionSummary } from "./session.svelte";
 
@@ -21,10 +22,12 @@
     minutes: number;
     /** When the next review is due (ms), once known. */
     next: number | null;
+    /** Today's date as the core counts it (days since 1970), or `null` before the library is read. */
+    date: number | null;
     reduced: boolean;
   }
 
-  const { practice, everyDeck, name, summary, minutes, next, reduced }: Props = $props();
+  const { practice, everyDeck, name, summary, minutes, next, date, reduced }: Props = $props();
 
   /** The leftover sheets, as they lie, and once knocked square. */
   const SHEETS = [
@@ -36,7 +39,8 @@
   const cards = (n: number) => `${n.toLocaleString("en-AU")} ${n === 1 ? "card" : "cards"}`;
   const title = $derived(practice ? "Practice done" : everyDeck ? "Done for today" : "Done for now");
   const gain = $derived(summary.nowMastered - summary.startMastered);
-  const stamp = `DONE ${stampText(new Date()).split(" ").slice(1).join(" ")}`;
+  // svelte-ignore state_referenced_locally
+  const stamp = date === null ? "DONE" : `DONE ${stampText(calendarDate(date)).split(" ").slice(1).join(" ")}`;
 
   let sheets: HTMLElement[] = $state([]);
   let stampEl: HTMLElement | undefined = $state();

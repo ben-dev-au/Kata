@@ -23,6 +23,7 @@ import {
   type CollectionSummary,
   type CoreApi,
   type Day,
+  type DeckList,
   type DeckSummary,
   type EditableCard,
   type EditOutcome,
@@ -51,7 +52,7 @@ import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
 import { normalisedSetting, workloadOf } from "./fake-workload";
-import { dayIn, isZone, type ZonedDay } from "./zoned";
+import { counted, dayIn, isZone, type ZonedDay } from "./zoned";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -604,11 +605,11 @@ export class FakeCore implements CoreApi {
     return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 6 });
   }
 
-  decks(day: Day): Promise<DeckSummary[]> {
+  decks(day: Day): Promise<DeckList> {
     return this.#afterOwnWrites(() => this.#decksRead(day));
   }
 
-  #decksRead(asked: Day): Promise<DeckSummary[]> {
+  #decksRead(asked: Day): Promise<DeckList> {
     return this.#answer(() => {
       const day = checkDay(asked);
       this.#listsReadable();
@@ -620,7 +621,7 @@ export class FakeCore implements CoreApi {
       for (const card of this.#slotted([...this.#cardsById.values()].filter((c) => !c.suspended), begun, slots)) {
         taken.set(card.deck, (taken.get(card.deck) ?? 0) + 1);
       }
-      return this.#decks.map((d) => this.#summary(d, { day, begun, slots, taken }));
+      return { day: counted(day), decks: this.#decks.map((d) => this.#summary(d, { day, begun, slots, taken })) };
     });
   }
 

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Local days in a named time zone, from the browser's copy of the official
 // time zone database (`Intl`), as the core works them out from its own: the
-// made-up library counts days with these, and the app knows when its day
-// turns. Never by adding 24 hours, which is an hour out across a clock change.
+// made-up library counts days with these. The app itself takes every day
+// from the core it asks. Never by adding 24 hours, which is an hour out
+// across a clock change.
+
+import type { CountedDay } from "./api";
 
 const DAY_MS = 86_400_000;
 /** Further from UTC than any zone: a midnight is searched for within this of the UTC one. */
@@ -134,6 +137,11 @@ export interface ZonedDay {
   localDay: number;
   start: number;
   end: number;
+}
+
+/** `day` as the core tells it to the app. */
+export function counted(day: ZonedDay): CountedDay {
+  return { localDay: day.localDay, startMs: day.start, endMs: day.end };
 }
 
 /**

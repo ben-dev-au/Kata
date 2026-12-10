@@ -102,6 +102,25 @@ export interface Day {
   now: number;
 }
 
+/**
+ * A day as the core worked it out and counted it: the one source of the
+ * app's dates and midnights, so the app never works a day out for itself.
+ */
+export interface CountedDay {
+  /** Its date, as days since 1970-01-01. */
+  localDay: number;
+  /** Its first moment (ms). */
+  startMs: number;
+  /** The next day's first moment (ms): the first not in this day. */
+  endMs: number;
+}
+
+/** Every deck with its counts, and the day they were counted for. */
+export interface DeckList {
+  day: CountedDay;
+  decks: DeckSummary[];
+}
+
 /** What a study session asks. */
 export interface StudyQuery {
   scope: Scope;
@@ -158,6 +177,8 @@ export interface Workload {
 
 /** What today offers, and what Home says about it. */
 export interface Today {
+  /** The day this is for. */
+  day: CountedDay;
   /** The day's time (ms), or `null` with no daily time set. */
   budgetMs: number | null;
   /** Time today's answers took, every device's, undone ones left out. */
@@ -457,8 +478,8 @@ export function isGone(error: unknown): boolean {
 
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
-  /** Every deck with its counts, today's on the user's `day`. */
-  decks(day: Day): Promise<DeckSummary[]>;
+  /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
+  decks(day: Day): Promise<DeckList>;
   collections(): Promise<CollectionSummary[]>;
   /** A page of the cards `query` matches, after `after` (a page's `next`), `limit` rows at most (1 to 500). */
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage>;

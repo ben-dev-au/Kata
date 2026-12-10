@@ -6,7 +6,7 @@
 // unseen), older cards the rest, must-learn first on each side, each prompt
 // costing the time recent answers took.
 import { CoreError, MAX_PAGE, type DeckPlan, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
-import { startOfDay, type ZonedDay } from "./zoned";
+import { counted, startOfDay, type ZonedDay } from "./zoned";
 
 const DAY_MS = 86_400_000;
 const NOT_NEAR = 63;
@@ -191,7 +191,7 @@ export function offer(source: TodaySource, day: ZonedDay, dueBy: number): { toda
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;
     const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + a.durationMs, 0);
-    const today: Today = { budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
+    const today: Today = { day: counted(day), budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
     return { today, places: [], early: [] };
   }
   const found = offerOn(source, day, dueBy);
@@ -213,7 +213,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
     const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
     const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + a.durationMs, 0);
     return {
-      today: { budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
+      today: { day: counted(day), budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
     };
   }
@@ -448,6 +448,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
   const left = Math.max(0, budget - used);
   return {
     today: {
+      day: counted(day),
       budgetMs: budget,
       usedMs: used,
       offered: places.map((p) => p.prompt),

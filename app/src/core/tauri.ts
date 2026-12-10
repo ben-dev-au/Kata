@@ -15,7 +15,7 @@ import {
   type CoreApi,
   type CoreErrorDetail,
   type Day,
-  type DeckSummary,
+  type DeckList,
   type EditableCard,
   type EditOutcome,
   type Grade,
@@ -58,7 +58,7 @@ export class TauriCore implements CoreApi {
     return call("app_info");
   }
 
-  decks(day: Day): Promise<DeckSummary[]> {
+  decks(day: Day): Promise<DeckList> {
     return call("decks", { day });
   }
 
