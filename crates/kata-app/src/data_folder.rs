@@ -4,17 +4,26 @@
 //! it never writes the writes kept from quitting, nor keeps its own in the
 //! same file; it shows that another copy has the library open instead.
 //!
-//! Held by an exclusive lock on a small file in the folder, released by
-//! the system when the Kata holding it ends, however it ends. The file is
-//! never removed: removing a lock file lets two holders in. A lock that
-//! fails in passing (no locks free just now) is tried again.
+//! Held by two exclusive locks, each released by the system when the Kata
+//! holding it ends, however it ends (a crash, or the app's own exit, which
+//! drops nothing): one on a small file in the folder, and one on a file in
+//! a folder on this machine's own disk (the app's cache), named by the data
+//! folder's path. A lock that fails in passing (no locks free just now) is
+//! tried again. Lock files are never removed: removing one lets two
+//! holders in.
 //!
-//! On a disk that takes no locks at all (some network homes) the folder is
-//! held by a [`Lease`] instead. Where neither can be had, the library still
-//! opens unguarded: writes left on quitting are kept in a file of this
-//! session's own, and nothing kept is written until a Kata holds the folder.
+//! The local lock keeps a second Kata on this machine out even where the
+//! data folder's disk takes no locks (some network homes), and whichever
+//! lock a flaky disk grants. Two machines using one network home at the
+//! same moment are kept apart only by the folder's own lock, where the disk
+//! takes one: SQLite itself isn't safe across machines there, so that case
+//! is not guarded further.
+//!
+//! Where neither lock can be had, the library still opens unguarded: writes
+//! left on quitting are kept in a file of this session's own, and nothing
+//! kept is written until a Kata holds the folder.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,30 +31,23 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use crate::lease::{Lease, NotLeased};
+use sha2::{Digest, Sha256};
 
 /// The lock file's name in the data folder.
 pub const LOCK_FILE: &str = "kata.lock";
-
-/// The lease file's name in the data folder, on a disk that takes no locks.
-pub const LEASE_FILE: &str = "kata.lease";
-
-/// How often a lease is renewed. One left standing still for
-/// [`crate::lease::STILL_BEATS`] beats is taken over.
-pub const BEAT: Duration = Duration::from_secs(1);
 
 /// How often a lock that fails is tried, and the pause before each retry.
 const LOCK_TRIES: u32 = 3;
 const LOCK_PAUSE: Duration = Duration::from_millis(50);
 
-/// What keeps other Katas out of the folder.
-#[derive(Debug)]
-enum Guard {
-    /// The lock file, held open: closing it lets go.
-    Locked(#[allow(dead_code, reason = "held for its lock, never read")] File),
-    Leased(Lease),
-    /// Nothing: the disk takes neither locks nor a lease.
-    None,
+/// What keeps other Katas out of the folder: each lock file held open,
+/// closing it lets go.
+#[derive(Debug, Default)]
+struct Guard {
+    #[allow(dead_code, reason = "held for its lock, never read")]
+    folder: Option<File>,
+    #[allow(dead_code, reason = "held for its lock, never read")]
+    local: Option<File>,
 }
 
 /// Syncs a folder's list of names in place of the disk's own sync: a
@@ -79,24 +81,25 @@ pub enum NotHeld {
 }
 
 impl DataFolder {
-    /// Hold `path`, making it if need be.
+    /// Hold `path`, making it if need be, locking it here as well in
+    /// `local`, a folder on this machine's own disk.
     ///
     /// # Errors
     /// `Elsewhere` while another Kata holds it; `Disk` when the folder or
     /// its lock file can't be made.
-    pub fn hold(path: &Path) -> Result<Self, NotHeld> {
-        Self::hold_with(path, File::try_lock, BEAT)
+    pub fn hold(path: &Path, local: &Path) -> Result<Self, NotHeld> {
+        Self::hold_with(path, local, File::try_lock)
     }
 
-    /// As [`DataFolder::hold`], locking with `lock`, and renewing a lease
-    /// every `beat`: for tests, a disk that takes no locks, and a quick one.
+    /// As [`DataFolder::hold`], locking the folder's own file with `lock`:
+    /// for tests, a disk that takes no locks.
     ///
     /// # Errors
     /// As [`DataFolder::hold`].
     pub fn hold_with(
         path: &Path,
-        mut lock: impl FnMut(&File) -> Result<(), TryLockError>,
-        beat: Duration,
+        local: &Path,
+        lock: impl FnMut(&File) -> Result<(), TryLockError>,
     ) -> Result<Self, NotHeld> {
         fs::create_dir_all(path).map_err(NotHeld::Disk)?;
         let file = File::options()
@@ -105,40 +108,21 @@ impl DataFolder {
             .write(true)
             .open(path.join(LOCK_FILE))
             .map_err(NotHeld::Disk)?;
-        let held = |guard| Ok(Self { path: path.to_path_buf(), guard, sync: None });
-        let mut tries = 1;
-        let why = loop {
-            match lock(&file) {
-                Ok(()) => return held(Guard::Locked(file)),
-                Err(TryLockError::WouldBlock) => return Err(NotHeld::Elsewhere),
-                Err(TryLockError::Error(e)) if tries == LOCK_TRIES => break e,
-                Err(TryLockError::Error(_)) => {
-                    thread::sleep(LOCK_PAUSE);
-                    tries += 1;
-                }
-            }
+        let guard = Guard {
+            folder: locked(file, lock).map_err(|()| NotHeld::Elsewhere)?,
+            local: local_lock(path, local).map_err(|()| NotHeld::Elsewhere)?,
         };
-        eprintln!("kata: the data folder's disk takes no locks ({why}); holding it by a lease");
-        match Lease::take(&path.join(LEASE_FILE), beat) {
-            Ok(lease) => held(Guard::Leased(lease)),
-            Err(NotLeased::Elsewhere) => Err(NotHeld::Elsewhere),
-            Err(NotLeased::Disk(e)) => {
-                eprintln!("kata: the data folder can't be held here ({e}); it opens unguarded");
-                held(Guard::None)
-            }
+        if guard.folder.is_none() && guard.local.is_none() {
+            eprintln!("kata: the data folder can't be locked here; it opens unguarded");
         }
+        Ok(Self { path: path.to_path_buf(), guard, sync: None })
     }
 
-    /// Whether this Kata holds the folder alone: by its lock, or by a lease
-    /// not taken over since. Only then is the file of kept writes read or
-    /// written.
+    /// Whether this Kata holds the folder alone, by either lock. Only then
+    /// is the file of kept writes read or written.
     #[must_use]
     pub fn is_held(&self) -> bool {
-        match &self.guard {
-            Guard::Locked(_) => true,
-            Guard::Leased(lease) => lease.held(),
-            Guard::None => false,
-        }
+        self.guard.folder.is_some() || self.guard.local.is_some()
     }
 
     /// As held, syncing its list of names with `sync` in place of the
@@ -163,6 +147,48 @@ impl DataFolder {
         match &self.sync {
             Some(sync) => sync(&self.path),
             None => sync_folder(&self.path),
+        }
+    }
+}
+
+/// `file`, locked with `lock`, tried again if it fails in passing: `None`
+/// if it can't be locked at all; `Err` while another Kata holds it.
+fn locked(file: File, mut lock: impl FnMut(&File) -> Result<(), TryLockError>) -> Result<Option<File>, ()> {
+    let mut tries = 1;
+    loop {
+        match lock(&file) {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => return Err(()),
+            Err(TryLockError::Error(e)) if tries == LOCK_TRIES => {
+                eprintln!("kata: a lock on the data folder couldn't be taken: {e}");
+                return Ok(None);
+            }
+            Err(TryLockError::Error(_)) => {
+                thread::sleep(LOCK_PAUSE);
+                tries += 1;
+            }
+        }
+    }
+}
+
+/// The lock for the data folder at `path` in `local`, on this machine's
+/// own disk: `None` if none can be made or taken there.
+fn local_lock(path: &Path, local: &Path) -> Result<Option<File>, ()> {
+    // Two spellings of one folder name one lock.
+    let named = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let hash = Sha256::digest(named.as_os_str().as_encoded_bytes());
+    let name = hash.iter().take(16).fold(String::new(), |mut name, b| {
+        let _ = write!(name, "{b:02x}");
+        name
+    });
+    let file = fs::create_dir_all(local).and_then(|()| {
+        File::options().create(true).truncate(false).write(true).open(local.join(format!("kata-{name}.lock")))
+    });
+    match file {
+        Ok(file) => locked(file, File::try_lock),
+        Err(e) => {
+            eprintln!("kata: the data folder's lock on this machine couldn't be made: {e}");
+            Ok(None)
         }
     }
 }

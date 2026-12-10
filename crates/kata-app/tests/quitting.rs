@@ -52,7 +52,7 @@ fn on_disk(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection, Manua
 fn session(dir: &Path, clock: &ManualClock) -> (Arc<Shared>, rusqlite::Connection) {
     let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
     shared.opener().finish(Ok(reopened(dir)));
-    shared.hold_folder(dir).unwrap();
+    shared.hold_folder(dir, &local()).unwrap();
     (shared, rusqlite::Connection::open(dir.join("library.kata")).unwrap())
 }
 
@@ -102,9 +102,15 @@ fn reviews_in(lib: &Library) -> Vec<(String, String, bool)> {
     reviews.into_iter().map(|(_, review)| review).collect()
 }
 
+/// Where tests lock data folders on this machine's own disk, as the app
+/// does in its cache: each lock is named by its folder's path.
+fn local() -> PathBuf {
+    std::env::temp_dir().join("kata-test-locks")
+}
+
 /// The data folder `dir`, held as a Kata opening holds it.
 fn held(dir: &Path) -> DataFolder {
-    DataFolder::hold(dir).unwrap()
+    DataFolder::hold(dir, &local()).unwrap()
 }
 
 /// Replay what was kept, as opening does; what the person would be told is not looked at.
@@ -358,7 +364,7 @@ fn quitting_anyway_with_nowhere_to_keep_them_stays_held() {
     assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
     // The data folder is gone: a file stands where it was.
     let gone = dir.path().join("gone");
-    shared.hold_folder(&gone).unwrap();
+    shared.hold_folder(&gone, &local()).unwrap();
     fs::remove_dir_all(&gone).unwrap();
     fs::write(&gone, b"").unwrap();
     assert!(matches!(shared.quit_anyway(), Err(CommandError::Failed { .. })));
@@ -467,7 +473,7 @@ fn what_the_next_open_found_is_told_once_the_library_is_open() {
     commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
     // As opening does: the writes kept are written before the library is shared.
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path()).unwrap();
+    shared.hold_folder(dir.path(), &local()).unwrap();
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
     let told = shared.opening_notices().unwrap();
@@ -532,7 +538,7 @@ fn a_second_kata_neither_writes_nor_keeps_what_the_first_holds() {
     let (first, _) = session(dir.path(), &ManualClock::new(T0));
     // A second Kata opened beside it: the library isn't opened, nothing is replayed.
     let second = Arc::new(Shared::default());
-    let refused = second.hold_folder(dir.path()).unwrap_err();
+    let refused = second.hold_folder(dir.path(), &local()).unwrap_err();
     assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
     let mut lib = reopened(dir.path());
     second.replay_kept(&mut lib);
@@ -674,7 +680,7 @@ fn opened_with_kept_waiting(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::
 fn opened_with(dir: &Path) -> (Arc<Shared>, rusqlite::Connection) {
     let clock = ManualClock::new(T0 + DAY);
     let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
-    shared.hold_folder(dir).unwrap();
+    shared.hold_folder(dir, &local()).unwrap();
     let mut lib = Library::open(&dir.join("library.kata"), Box::new(clock)).unwrap();
     let other = rusqlite::Connection::open(dir.join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -709,7 +715,7 @@ fn the_person_hears_kept_writes_are_still_saving_until_they_are() {
         commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
     }
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path()).unwrap();
+    shared.hold_folder(dir.path(), &local()).unwrap();
     let mut lib = reopened(dir.path());
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -893,7 +899,7 @@ fn what_still_waits_is_counted_without_a_write_its_mark_shows_done() {
     beside.push(".new");
     fs::create_dir(&beside).unwrap();
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path()).unwrap();
+    shared.hold_folder(dir.path(), &local()).unwrap();
     let mut lib = reopened(dir.path());
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
@@ -925,7 +931,7 @@ fn a_file_all_written_that_cant_be_removed_never_holds_the_queue_up() {
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept_written_to(dir.path(), 2);
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path()).unwrap();
+    shared.hold_folder(dir.path(), &local()).unwrap();
     let freed = FreedAfter(file(dir.path()));
     immutable(&file(dir.path()));
     let mut lib = reopened(dir.path());
@@ -1015,10 +1021,14 @@ fn a_session_kept_twice_is_kept_once() {
     // Kept, then kept again, as a retry after a step that failed late does.
     let batch = Batch::new();
     unsaved::keep(&folder, batch, items.clone()).unwrap();
-    unsaved::keep(&folder, batch, items).unwrap();
+    unsaved::keep(&folder, batch, items.clone()).unwrap();
+    // So too a session that couldn't hold the folder, in a file of its own.
+    let own = Batch::new();
+    unsaved::keep(&unguarded(dir.path()), own, items.clone()).unwrap();
+    unsaved::keep(&unguarded(dir.path()), own, items).unwrap();
     let mut lib = reopened(dir.path());
     assert_eq!(unsaved::replay(&folder, &mut lib, &mut Vec::new()), Replayed::Written);
-    assert_eq!(grades(&lib), ["Good"]);
+    assert_eq!(grades(&lib), ["Good", "Good"], "each session's answer once");
 }
 
 #[test]
@@ -1083,12 +1093,18 @@ fn no_locks(_: &std::fs::File) -> Result<(), std::fs::TryLockError> {
     Err(std::fs::TryLockError::Error(std::io::ErrorKind::Unsupported.into()))
 }
 
-/// A lease's beat, quick for tests.
-const QUICK: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// The data folder `dir` on a disk that takes no locks, as a Kata opening holds it.
 fn held_without_locks(dir: &Path) -> Result<DataFolder, kata_app::data_folder::NotHeld> {
-    DataFolder::hold_with(dir, no_locks, QUICK)
+    DataFolder::hold_with(dir, &local(), no_locks)
+}
+
+/// The data folder `dir` where no lock of any kind can be had: its disk
+/// takes none, and the folder for this machine's locks can't be made.
+fn unguarded(dir: &Path) -> DataFolder {
+    let nowhere = dir.join("library.kata").join("locks");
+    let folder = DataFolder::hold_with(dir, &nowhere, no_locks).unwrap();
+    assert!(!folder.is_held(), "unguarded, the library still opens");
+    folder
 }
 
 #[test]
@@ -1097,7 +1113,7 @@ fn a_disk_that_takes_no_locks_is_still_held_and_writes_what_was_kept() {
     three_kept(dir.path());
     let shared = Arc::new(Shared::default());
     let folder = held_without_locks(dir.path()).unwrap();
-    assert!(folder.is_held(), "by a lease");
+    assert!(folder.is_held(), "by the lock on this machine");
     shared.use_folder(folder);
     let mut lib = reopened(dir.path());
     shared.replay_kept(&mut lib);
@@ -1105,9 +1121,27 @@ fn a_disk_that_takes_no_locks_is_still_held_and_writes_what_was_kept() {
     assert_eq!(shared.opening_notices(), Ok(vec![]));
     assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
     assert!(!file(dir.path()).exists());
-    // Another Kata on the same disk is refused while this one runs.
+    // Another Kata on this machine is refused while this one runs.
     assert!(matches!(held_without_locks(dir.path()), Err(kata_app::data_folder::NotHeld::Elsewhere)));
     drop(shared);
+}
+
+#[test]
+fn a_kata_whose_folder_lock_fails_is_still_kept_out_by_one_that_holds() {
+    use kata_app::data_folder::NotHeld;
+    let dir = tempfile::tempdir().unwrap();
+    // One holds by the folder's lock; another's lock on it fails outright.
+    let first = DataFolder::hold(dir.path(), &local()).unwrap();
+    assert!(matches!(held_without_locks(dir.path()), Err(NotHeld::Elsewhere)));
+    drop(first);
+    // And the other way about.
+    let first = held_without_locks(dir.path()).unwrap();
+    assert!(matches!(DataFolder::hold(dir.path(), &local()), Err(NotHeld::Elsewhere)));
+    drop(first);
+    // Nothing is left behind to wait on: the next opens at once.
+    let started = std::time::Instant::now();
+    drop(DataFolder::hold(dir.path(), &local()).unwrap());
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
 #[test]
@@ -1121,11 +1155,9 @@ fn a_lock_that_fails_in_passing_is_tried_again() {
             Err(std::fs::TryLockError::Error(std::io::Error::other("no locks free just now")))
         }
     };
-    let folder = DataFolder::hold_with(dir.path(), once, QUICK).unwrap();
-    // Held by the lock itself, not a lease: another Kata is refused at once.
+    let folder = DataFolder::hold_with(dir.path(), &local(), once).unwrap();
     assert!(folder.is_held());
-    assert!(!dir.path().join(kata_app::data_folder::LEASE_FILE).exists());
-    let refused = Shared::default().hold_folder(dir.path()).unwrap_err();
+    let refused = Shared::default().hold_folder(dir.path(), &local()).unwrap_err();
     assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
 }
 
@@ -1134,13 +1166,9 @@ fn with_no_guard_at_all_quitting_anyway_keeps_under_a_name_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept(dir.path());
     let kept = fs::read(file(dir.path())).unwrap();
-    // No locks, and no lease file can be made either.
-    fs::create_dir(dir.path().join(kata_app::data_folder::LEASE_FILE)).unwrap();
     let unguarded = || {
         let shared = Arc::new(Shared::default());
-        let folder = held_without_locks(dir.path()).unwrap();
-        assert!(!folder.is_held(), "unguarded, the library still opens");
-        shared.use_folder(folder);
+        shared.use_folder(unguarded(dir.path()));
         let mut lib = reopened(dir.path());
         shared.replay_kept(&mut lib);
         shared.opener().finish(Ok(lib));
@@ -1165,7 +1193,6 @@ fn with_no_guard_at_all_quitting_anyway_keeps_under_a_name_of_its_own() {
     }
     assert_eq!(fs::read(file(dir.path())).unwrap(), kept, "never touched unguarded");
     // Once Kata can hold the folder, everything kept is written, in order.
-    fs::remove_dir(dir.path().join(kata_app::data_folder::LEASE_FILE)).unwrap();
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     let of = |card: &str| -> Vec<String> {
@@ -1179,4 +1206,33 @@ fn with_no_guard_at_all_quitting_anyway_keeps_under_a_name_of_its_own() {
         .filter(|n| n.starts_with("unsaved-writes"))
         .collect();
     assert_eq!(left, Vec::<String>::new());
+}
+
+#[test]
+fn unguarded_writes_whose_folder_sync_failed_are_kept_once_and_let_the_app_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (holding, cards, other, _) = on_disk(dir.path());
+    drop(holding);
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(reopened(dir.path())));
+    // Kept in a file of its own, renamed into place, but the folder's sync fails.
+    let first = AtomicBool::new(true);
+    shared.use_folder(unguarded(dir.path()).syncing_with(move |_| {
+        if first.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("the disk is full"));
+        }
+        Ok(())
+    }));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    assert!(shared.may_quit());
+    assert_eq!(shared.unsaved(), Unsaved::default());
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Good"], "written once");
 }

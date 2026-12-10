@@ -68,20 +68,21 @@ impl Quitting {
 }
 
 impl Shared {
-    /// Hold `folder`, the app's data folder, for this Kata alone: what is
-    /// left on quitting anyway is kept there, and what was kept there last
-    /// time is written. Held until this is dropped.
+    /// Hold `folder`, the app's data folder, for this Kata alone, locking
+    /// it here as well in `local`, a folder on this machine's own disk: what
+    /// is left on quitting anyway is kept there, and what was kept there
+    /// last time is written. Held until this Kata ends.
     ///
-    /// A disk that takes neither locks nor a lease opens unguarded: what is
-    /// left is kept in a file of this session's own, nothing kept is
-    /// written, and the person hears of any that wait.
+    /// Where neither lock can be had, it opens unguarded: what is left is
+    /// kept in a file of this session's own, nothing kept is written, and
+    /// the person hears of any that wait.
     ///
     /// # Errors
     /// `Locked` while another Kata holds it, `Disk` when it can't be made:
     /// the library is not opened then, and nothing is kept.
-    pub fn hold_folder(&self, folder: &Path) -> Result<(), OpenFailed> {
+    pub fn hold_folder(&self, folder: &Path, local: &Path) -> Result<(), OpenFailed> {
         let failed = |reason| OpenFailed { reason, folder: folder.display().to_string() };
-        match DataFolder::hold(folder) {
+        match DataFolder::hold(folder, local) {
             Ok(held) => {
                 self.use_folder(held);
                 Ok(())

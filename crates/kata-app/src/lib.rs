@@ -8,7 +8,6 @@ pub mod data_folder;
 mod editor_commands;
 pub mod formatter_store;
 pub mod launch;
-pub mod lease;
 pub mod logging;
 pub mod media_scheme;
 pub mod names;
@@ -391,7 +390,10 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     let opener = shared.opener();
     // Held before anything is queued, so a quit while opening keeps what
     // is left; another Kata holding it has the library open already.
-    let held = folder.as_deref().map(|folder| shared.hold_folder(folder)).transpose();
+    // Locked on this machine's own disk too, so a disk that takes no
+    // locks still keeps a second Kata here out.
+    let local = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let held = folder.as_deref().map(|folder| shared.hold_folder(folder, &local)).transpose();
     let replaying = Arc::clone(shared);
     std::thread::spawn(move || {
         let library = held.and_then(|_| state::open_in(folder.as_deref(), logs.as_deref())).map(|mut lib| {

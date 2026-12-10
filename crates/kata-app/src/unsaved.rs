@@ -161,8 +161,8 @@ pub enum Notice {
     /// anything else, and what that finds is told then.
     StillSaving,
     /// Writes kept from quitting wait in the data folder, but this Kata
-    /// can't hold the folder alone (a disk that takes neither locks nor a
-    /// lease): they are written when a Kata next holds it.
+    /// can't hold the folder alone (no lock of any kind could be had): they
+    /// are written when a Kata next holds it.
     KeptWaiting,
     /// Every write kept in `file` is written, but the file couldn't be
     /// removed: it is settled again at the next open, writing nothing twice.
@@ -416,9 +416,7 @@ fn set_aside(held: &DataFolder, name: &str, why: &str) -> io::Result<PathBuf> {
 /// it already holds (a replay that hasn't finished): those were queued
 /// first. A batch the file holds already is kept once.
 ///
-/// Once the file stands renamed into place they are kept, even if the
-/// folder then can't be synced: in the file, they must leave the queue,
-/// or they would be written from both.
+/// Once the file stands renamed into place they are kept ([`kept_in`]).
 ///
 /// # Errors
 /// The disk's, when the file can't be written; nothing is kept then.
@@ -434,7 +432,7 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
             ..UnsavedFile::begun()
         };
         let bytes = serde_json::to_vec(&file).map_err(io::Error::other)?;
-        return write_whole(held, &own_file(held.path(), batch), &bytes);
+        return kept_in(held, &own_file(held.path(), batch), &bytes);
     }
     let mut file = match read(held.path()) {
         Read::Kept(file) => file,
@@ -448,7 +446,15 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
         return Ok(());
     }
     file.batches.push_back(KeptBatch { id: batch, items: items.into() });
-    put_whole(&path_in(held.path()), &serde_json::to_vec(&file).map_err(io::Error::other)?)?;
+    kept_in(held, &path_in(held.path()), &serde_json::to_vec(&file).map_err(io::Error::other)?)
+}
+
+/// Replace `path` in `held` with `bytes`, writes kept. Once the file
+/// stands renamed into place they are kept, even if the folder then can't
+/// be synced: in the file, they must leave the queue, or they would be
+/// written from both.
+fn kept_in(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put_whole(path, bytes)?;
     if let Err(e) = held.sync_names() {
         eprintln!("kata: writes left on quitting are kept, but the data folder couldn't be synced: {e}");
     }
@@ -739,10 +745,11 @@ mod tests {
     fn a_file_written_whole_syncs_its_folder() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("whole.json");
-        write_whole(&DataFolder::hold(dir.path()).unwrap(), &path, b"first").unwrap();
+        let local = tempfile::tempdir().unwrap();
+        write_whole(&DataFolder::hold(dir.path(), local.path()).unwrap(), &path, b"first").unwrap();
         // The folder is synced once the new file stands in the old one's place.
         let synced = Arc::new(Mutex::new(Vec::new()));
-        let held = DataFolder::hold(dir.path()).unwrap().syncing_with({
+        let held = DataFolder::hold(dir.path(), local.path()).unwrap().syncing_with({
             let synced = Arc::clone(&synced);
             move |folder| {
                 synced.lock().unwrap().push((folder.to_path_buf(), fs::read(folder.join("whole.json"))?));
