@@ -225,7 +225,7 @@ impl Run {
         let topics = self.topics.iter().zip(0u32..).filter(|(t, _)| t.assessed_on == Some(day));
         topics
             .map(|(t, topic)| {
-                let total: f64 = t.must.iter().map(|p| self.learner.recall(self.known.get(p), now)).sum();
+                let total: f64 = t.must.iter().map(|p| self.learner.recall(*p, self.known.get(p), now)).sum();
                 #[allow(clippy::cast_precision_loss, reason = "a count of cards")]
                 let must_recall = if t.must.is_empty() { 0.0 } else { total / t.must.len() as f64 };
                 Assessed { topic, day, must_recall }
@@ -316,7 +316,7 @@ impl Run {
         }
         let schedule = self.known.get(&prompt);
         let new = schedule.is_none_or(|s| s.memory.is_none());
-        let again = !self.learner.remembers(schedule, now);
+        let again = !self.learner.remembers(prompt, schedule, now);
         let ms = self.learner.time_ms(new, again);
         self.clock.advance(i64::from(ms));
         let grade = if again { Grade::Again } else { Grade::Good };

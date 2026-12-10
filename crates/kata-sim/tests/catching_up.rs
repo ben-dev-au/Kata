@@ -5,6 +5,9 @@
 //! The promise made the day back is compared with the days it took to
 //! answer what waited that day.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use kata_core::store::ORDER;
 use kata_sim::learner::Learner;
 use kata_sim::scenario::{Course, Scenario};
@@ -92,21 +95,26 @@ impl Kept {
     }
 }
 
-/// How much longer than another answer an Again answer takes.
+/// Who answers: how they remember, and how long Again answers take.
 #[derive(Clone, Copy, Debug)]
 enum Again {
-    /// No longer, as Kata's cost rule counts it: every seen answer at the
-    /// median time.
+    /// FSRS's own predictions, every seen answer at one time, Again too.
     AsCounted,
-    /// The time to read the answer too, as FSRS's answer times have it.
+    /// FSRS's own predictions, Again answers taking the time to read the
+    /// answer too, as FSRS's answer times have it.
     AsMeasured,
+    /// A learner of their own: forgetting faster or slower than FSRS's
+    /// defaults predict, card by card, with answer times spread about their
+    /// own medians (see `kata_sim::learner`). The estimate knows them only
+    /// by their review log.
+    Own,
 }
 
 fn measure(history: History, again: Again) -> Option<Kept> {
-    let learner = Learner::new(history.seed);
     let learner = match again {
-        Again::AsCounted => learner.again_taking(0),
-        Again::AsMeasured => learner,
+        Again::AsCounted => Learner::new(history.seed).again_taking(0),
+        Again::AsMeasured => Learner::new(history.seed),
+        Again::Own => Learner::own(history.seed),
     };
     let options = Options { watch_from: Some(history.back()), whole_offer: false };
     let outcome = run_watched(&history.scenario(), learner, ORDER, options);
@@ -131,12 +139,18 @@ fn at(values: &[i64], share: f64) -> i64 {
     values[i]
 }
 
-/// Holds the promise to its target over 64 histories, answered with
-/// `again`'s times.
+/// Histories the promise is held to its target over: enough that the 95%
+/// interval of the share running short (about 2 points either way at 15%)
+/// sits under its bound, and that the p90 doesn't move from run to run.
+const HISTORIES: u32 = 1_024;
+
+/// Holds the promise to its target over `count` histories, answered by
+/// `again`'s learner.
 ///
 /// The accuracy Home's promise is held to over these histories:
 /// - the median history is within a day of its promise, either way;
-/// - at most one in five takes longer than promised;
+/// - at most one in five takes longer than promised: the Wilson 95%
+///   interval of the share that does lies under a fifth;
 /// - nine in ten take at most a day longer than promised;
 /// - none is done more than a week sooner than promised.
 ///
@@ -146,13 +160,9 @@ fn at(values: &[i64], share: f64) -> i64 {
 /// still runs short some of the time; counting the last part day as a
 /// whole one keeps that to a minority. A promise far too long misleads
 /// too: it tells someone the way back is longer than it is.
-fn keeps_its_promise(again: Again) {
-    let histories: Vec<History> = (0..64).map(History::nth).collect();
-    let kept: Vec<Kept> = std::thread::scope(|s| {
-        let runs: Vec<_> = histories.iter().map(|&h| s.spawn(move || measure(h, again))).collect();
-        runs.into_iter().filter_map(|r| r.join().expect("a run")).collect()
-    });
-    for k in &kept {
+fn keeps_its_promise(again: Again, count: u32) {
+    let kept = measure_all(again, count);
+    for k in kept.iter().filter(|k| k.late() > 1 || k.late() < -3) {
         println!(
             "{:?} promised {} took {} ({:+}), all cards {} ({:+})",
             k.history,
@@ -167,12 +177,55 @@ fn keeps_its_promise(again: Again) {
     println!("{} histories, all cards (shown only): {all}", kept.len());
     let waited = Lateness::of(kept.iter().map(|k| k.late()).collect());
     println!("{} histories, what waited the day back: {waited}", kept.len());
-    let Lateness { median, p90, least, short_share, .. } = waited;
-    assert!(kept.len() >= 48, "most histories have work waiting the day back: {}", kept.len());
+    let Lateness { median, p90, least, short, .. } = waited;
+    let (low, high) = wilson(short, kept.len());
+    println!("short: 95% interval {:.1}% to {:.1}%", 100.0 * low, 100.0 * high);
+    assert!(
+        kept.len() * 4 >= count as usize * 3,
+        "most histories have work waiting the day back: {}",
+        kept.len()
+    );
     assert!(median.abs() <= 1, "median {median:+} days late");
-    assert!(short_share <= 0.2, "{:.0}% took longer than promised", 100.0 * short_share);
+    assert!(high < 0.2, "{short} of {} took longer than promised: up to {:.1}%", kept.len(), 100.0 * high);
     assert!(p90 <= 1, "p90 {p90:+} days late");
     assert!(least >= -7, "a history done {} days sooner than promised", -least);
+}
+
+/// Measures the first `count` histories on all cores, in order.
+fn measure_all(again: Again, count: u32) -> Vec<Kept> {
+    let next = AtomicU32::new(0);
+    let kept = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    if n >= count {
+                        break;
+                    }
+                    if let Some(k) = measure(History::nth(n), again) {
+                        kept.lock().expect("no run panics holding it").push((n, k));
+                    }
+                }
+            });
+        }
+    });
+    let mut kept = kept.into_inner().expect("no run panicked holding it");
+    kept.sort_unstable_by_key(|&(n, _)| n);
+    kept.into_iter().map(|(_, k)| k).collect()
+}
+
+/// The Wilson score interval, 95%, of `k` in `n`.
+fn wilson(k: usize, n: usize) -> (f64, f64) {
+    const Z: f64 = 1.96;
+    #[allow(clippy::cast_precision_loss, reason = "counts of histories")]
+    let (k, n) = (k as f64, n as f64);
+    let p = k / n;
+    let centre = p + Z * Z / (2.0 * n);
+    let spread = Z * (p * (1.0 - p) / n + Z * Z / (4.0 * n * n)).sqrt();
+    let scale = 1.0 + Z * Z / n;
+    ((centre - spread) / scale, (centre + spread) / scale)
 }
 
 /// Days late over the histories (above 0 late, below 0 early).
@@ -181,35 +234,33 @@ struct Lateness {
     p90: i64,
     most: i64,
     least: i64,
-    short_share: f64,
+    /// Histories that took longer than promised, of `of`.
+    short: usize,
+    of: usize,
 }
 
 impl Lateness {
     fn of(mut late: Vec<i64>) -> Self {
         late.sort_unstable();
-        let short = late.iter().filter(|&&d| d > 0).count();
-        #[allow(clippy::cast_precision_loss, reason = "a few dozen histories")]
-        let short_share = short as f64 / late.len() as f64;
         Self {
             median: at(&late, 0.5),
             p90: at(&late, 0.9),
             most: late[late.len() - 1],
             least: late[0],
-            short_share,
+            short: late.iter().filter(|&&d| d > 0).count(),
+            of: late.len(),
         }
     }
 }
 
 impl std::fmt::Display for Lateness {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[allow(clippy::cast_precision_loss, reason = "counts of histories")]
+        let short = 100.0 * self.short as f64 / self.of as f64;
         write!(
             f,
-            "days late: median {:+}, p90 {:+}, most {:+}, least {:+}; short {:.0}%",
-            self.median,
-            self.p90,
-            self.most,
-            self.least,
-            100.0 * self.short_share
+            "days late: median {:+}, p90 {:+}, most {:+}, least {:+}; short {} ({:.1}%)",
+            self.median, self.p90, self.most, self.least, self.short, short
         )
     }
 }
@@ -219,7 +270,7 @@ impl std::fmt::Display for Lateness {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_promise_after_a_break_is_kept() {
-    keeps_its_promise(Again::AsCounted);
+    keeps_its_promise(Again::AsCounted, HISTORIES);
 }
 
 /// A learner whose Again answers take longer, reading the answer: as
@@ -230,5 +281,38 @@ fn the_promise_after_a_break_is_kept() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_promise_after_a_break_is_kept_reading_forgotten_answers() {
-    keeps_its_promise(Again::AsMeasured);
+    keeps_its_promise(Again::AsMeasured, HISTORIES);
+}
+
+/// A learner the estimate's models don't describe: the promise rests on
+/// what their review log shows.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn the_promise_after_a_break_is_kept_for_a_learner_of_their_own() {
+    keeps_its_promise(Again::Own, HISTORIES);
+}
+
+/// A few histories, quick enough for a debug run: each promise made is a
+/// count of days the history can reach, and none is far out.
+#[test]
+fn a_few_promises_after_a_break_are_near() {
+    let kept: Vec<Kept> = (0..4).filter_map(|n| measure(History::nth(n), Again::Own)).collect();
+    assert!(!kept.is_empty(), "work waits the day back in some");
+    for k in kept {
+        println!("{k:?}");
+        assert!((1..=AFTER).contains(&k.promised), "{k:?}");
+        assert!(k.late().abs() <= 7, "{k:?}");
+    }
+}
+
+/// A history whose last days back are nearly full: an estimate that
+/// stopped only once under half a prompt of all due work waited promised
+/// more than a year here, for a catch-up done in under a month.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn a_nearly_full_day_still_ends_the_promise() {
+    let history = History { weeks_before: 10, per_topic: 60, minutes: 10, away: 26, seed: 1063 };
+    let kept = measure(history, Again::AsMeasured).expect("work waits the day back");
+    println!("promised {} took {}", kept.promised, kept.took);
+    assert!(kept.late().abs() <= 7, "promised {} for {} days", kept.promised, kept.took);
 }

@@ -31,11 +31,13 @@ fn history(n: u32) -> Scenario {
 /// How much longer than the day's time each full day's offer took, as a
 /// share of the day's time (below 0, shorter). A full day's offer leaves
 /// due work out, so the day's time, not the work, is what it fills.
-fn overruns(n: u32) -> Vec<f64> {
+fn overruns(n: u32, own: bool) -> Vec<f64> {
     let scenario = history(n);
     let budget = f64::from(scenario.daily_minutes.unwrap_or(0));
     let options = Options { watch_from: None, whole_offer: true };
-    let outcome = run_watched(&scenario, Learner::new(u64::from(n) + 1), ORDER, options);
+    let seed = u64::from(n) + 1;
+    let learner = if own { Learner::own(seed) } else { Learner::new(seed) };
+    let outcome = run_watched(&scenario, learner, ORDER, options);
     let full = outcome.per_day.iter().filter(|d| d.answered > 0 && d.catching_up_days.is_some());
     full.map(|d| d.minutes / budget - 1.0).collect()
 }
@@ -59,8 +61,20 @@ fn at(values: &[f64], share: f64) -> f64 {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn a_days_offer_fits_its_time() {
+    fits_its_time(false);
+}
+
+/// The same for learners of their own, whose answer times spread about
+/// their medians (see `kata_sim::learner`).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn a_days_offer_fits_its_time_for_a_learner_of_their_own() {
+    fits_its_time(true);
+}
+
+fn fits_its_time(own: bool) {
     let mut over: Vec<f64> = std::thread::scope(|s| {
-        let runs: Vec<_> = (0..32).map(|n| s.spawn(move || overruns(n))).collect();
+        let runs: Vec<_> = (0..32).map(|n| s.spawn(move || overruns(n, own))).collect();
         runs.into_iter().flat_map(|r| r.join().expect("a run")).collect()
     });
     over.sort_unstable_by(f64::total_cmp);
