@@ -88,3 +88,12 @@ test("the last days read a card's recall at the date's own midnight across a cha
   const today = dayAt("2026-04-04T09:00:00+11:00");
   expect((await core.today(today)).offered).toEqual([weak]);
 });
+
+test("a holiday's dates are read in the zone the device is in now (decision 104)", async () => {
+  const [core] = await library("2026-04-01T09:00:00+11:00");
+  // Set while in Sydney; 10 April is a holiday on New York's 10 April, though Sydney's has ended.
+  await core.setSetting("holidays", JSON.stringify([{ from: "2026-04-10", to: "2026-04-10" }]));
+  const inNewYork = dayAt("2026-04-11T10:00:00+10:00", "America/New_York");
+  expect((await core.today(inNewYork)).holidayUntil).toBe(Date.UTC(2026, 3, 10) / 86_400_000);
+  expect((await core.today(dayAt("2026-04-11T10:00:00+10:00"))).holidayUntil).toBeNull();
+});

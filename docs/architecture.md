@@ -107,7 +107,9 @@ A card is in one of four states, as lists show it:
 
 A day is the user's local calendar day, in the device's time zone. The app sends the zone's IANA name (`Australia/Sydney`, as `Intl` gives it) and an instant with every command that needs a day; the core works out the rest (`day.rs`, with `jiff` and the time zone database built into the app, so every device reads the same rules). A `Day` is built only from a zone and an instant, so its date and edges always agree: it starts at the zone's midnight (or, where a clock change skips midnight, the moment after the gap) and ends where the next day starts, so a day can last 23, 24.5 or 25 hours. The day holding an instant is the latest whose first moment has come: where a clock went back across midnight (St John's, 1987 to 2011), the repeated time belongs to the day the clock reached first, so days follow on with no gap or overlap. Every "today" runs from the start up to the end, never past it: the deck list, today's offer, Flip's new-card slots and the day's time used. Every other midnight (a holiday's first and last, the current cut, an assessment date's morning) is that date's own midnight in the zone, never one found by adding 24 hours.
 
-The core says back the day it counted (its date, start and end) with the deck list and today's view, and the app takes every date and midnight from that: Home's date and ready bar, the Done stamp, and when to read again. The browser only names the zone, since its copy of the database can differ from the core's (Cuba's clocks from November 2026, say).
+Holiday and assessment dates are calendar dates, read in the zone the device is in now (decision 104): a date set in Sydney means that date wherever the person is, like an all-day event.
+
+The core says back the day it counted (its date, start and end) with the deck list and today's view, and the app takes every date and midnight from that: Home's date and ready bar, the Done stamps (next review included: `next_due` takes the day and says the date it falls on), and when to read again. The browser only names the zone, since its copy of the database can differ from the core's (Cuba's clocks from November 2026, say).
 
 A zone the database doesn't hold (or `Etc/Unknown`, which a device gives when it can't tell) is refused as `unknownZone`, naming it. The app then counts days in UTC and says so in a notice until the zone is one the core knows: a known, visible fallback rather than a day silently a few hours out. The made-up library works days out the same way from the browser's own copy of the database (`core/zoned.ts`), and the contract scenarios pin zones on clock-change days so the two agree.
 
@@ -219,7 +221,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `settle_writes` | Once no answer or undo is left to write, a write has failed, or 5 s have passed: whether answers are still being saved, why the head of the queue failed, and the tickets of answers dropped since last asked (their card went). |
 | `retry_writes` | Try the failed write again. |
 | `check_typed` | Check a typed answer (at most 1,000 characters) against the prompt's own, with accents counting or not. |
-| `next_due` | When something is next due, in every deck or one. |
+| `next_due` | When something is next due, in every deck or one, with the date it falls on in the `day`'s time zone. |
 | `launched` | The webview's first paint (see "Launch timing"). |
 | `add_cards` | Add cards to a deck in one change, a multiple-choice card with its own options. |
 | `card_for_edit` | A card as the editor shows it, with `seen`: a stamp of its last change. |

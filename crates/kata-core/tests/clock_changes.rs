@@ -213,3 +213,17 @@ fn a_device_that_changes_zone_reads_the_new_zones_day() {
     let yesterday = Day::in_zone("America/New_York", in_new_york.start_ms() - 1).unwrap();
     assert_eq!(lib.today(&yesterday).unwrap().used_ms, 5_000);
 }
+
+/// Decision 104: a holiday's dates are calendar dates, read in the zone the
+/// device is in now, like an all-day event. Set while in Sydney, 10 April
+/// is a holiday on New York's 10 April, though Sydney's has already ended.
+#[test]
+fn a_holidays_dates_are_read_in_the_zone_the_device_is_in_now() {
+    let (mut lib, clock, _) = library("2026-04-01T09:00:00+11:00");
+    holiday(&mut lib, "2026-04-10", "2026-04-10");
+    clock.set(at("2026-04-11T10:00:00+10:00"));
+    let in_new_york = Day::in_zone("America/New_York", clock.now_ms()).unwrap();
+    assert_eq!(in_new_york.date().to_string(), "2026-04-10");
+    assert_eq!(lib.today(&in_new_york).unwrap().holiday_until, Some(in_new_york.local_day()));
+    assert_eq!(lib.today(&sydney("2026-04-11T10:00:00+10:00")).unwrap().holiday_until, None);
+}
