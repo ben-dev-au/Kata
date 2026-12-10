@@ -709,3 +709,32 @@ test("on today's offer every card is asked once, a skipped one included, as late
   expect(shown.at(-1)).toBe(skipped);
   expect((await core.today(todayInfo())).offered).toEqual([]);
 });
+
+test("today's time, checked while answers can't be saved, waits for Try again and is checked once then", async () => {
+  class Counting extends FakeCore {
+    todays = 0;
+    override today(day: Parameters<FakeCore["today"]>[0]) {
+      this.todays += 1;
+      // Read on and on, the check never ends: stop answering, so the test does.
+      return this.todays > 50 ? new Promise<never>(() => undefined) : super.today(day);
+    }
+  }
+  const core = new Counting({ specs: [{ name: "S", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+  await core.setSetting("daily_minutes", "60");
+  const session = await started(core);
+  core.failWrites(true);
+  for (let i = 0; i < 10 && session.current; i += 1) {
+    session.answer("good");
+  }
+  await vi.waitFor(() => {
+    expect(session.waiting).toBe(3);
+  });
+  const read = core.todays;
+  await new Promise((done) => setTimeout(done, 200));
+  // Said once, and not read again until asked.
+  expect([core.todays, session.readFailed, session.done]).toEqual([read, true, false]);
+  core.failWrites(false);
+  await session.retry();
+  await session.settled();
+  expect([core.todays, session.waiting, session.done]).toEqual([read + 1, null, true]);
+});

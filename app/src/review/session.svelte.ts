@@ -100,6 +100,8 @@ export class Session {
   #shownAt = 0;
   /** Whether today's time has been checked once today's offer ran out; set from the start with no daily time. */
   #checkedTime = false;
+  /** The time check waited for answers that couldn't be saved: "Try again" checks it again. */
+  #timeWaits = false;
   #note = $state<string | null>(null);
 
   /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
@@ -179,6 +181,7 @@ export class Session {
     this.#reading = null;
     this.#readFailed = false;
     this.#waiting = null;
+    this.#timeWaits = false;
     this.#last = null;
     this.#seen.clear();
     this.#given.clear();
@@ -383,8 +386,12 @@ export class Session {
       while (this.#pumped) {
         await this.#pumped;
       }
-      // Today's time, checked when the offer ran out, is checked again.
-      this.#finishIfDone();
+      if (this.#timeWaits) {
+        // Today's time, checked when the offer ran out, is checked again.
+        this.#timeWaits = false;
+        this.#checkedTime = false;
+        this.#finishIfDone();
+      }
     }
     this.#readAhead();
     await this.#reading;
@@ -617,7 +624,7 @@ export class Session {
         // one that waits for answers is read again on "Try again".
         const waiting = answersWaiting(error);
         if (waiting !== null && generation === this.#generation) {
-          this.#checkedTime = false;
+          this.#timeWaits = true;
           this.#readFailed = true;
           this.#waiting = waiting;
         }
