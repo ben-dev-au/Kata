@@ -9,8 +9,11 @@ use kata_core::scheduler::{DAY_MS, PromptSchedule};
 const SEEN_MS: u32 = 10_000;
 /// A prompt never seen takes longer: reading it for the first time.
 const NEW_MS: u32 = 25_000;
-/// Answering Again costs this much more: reading the answer.
-const AGAIN_MS: u32 = 15_000;
+/// Answering Again costs this much more: reading the answer. Again
+/// answers to reviews take 19.38 s to Good's 12.38 s in the default costs
+/// of the FSRS simulator (fsrs-rs 7.0.0, `SimulatorConfig::default`,
+/// `state_rating_costs`), so a seen prompt's time scaled the same.
+const AGAIN_MS: u32 = SEEN_MS * 1938 / 1238 - SEEN_MS;
 
 pub struct Learner {
     seed: u64,

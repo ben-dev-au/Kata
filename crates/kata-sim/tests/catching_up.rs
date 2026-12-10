@@ -90,7 +90,7 @@ enum Again {
     /// No longer, as Kata's cost rule counts it: every seen answer at the
     /// median time.
     AsCounted,
-    /// The learner's measured time to read the answer too.
+    /// The time to read the answer too, as FSRS's answer times have it.
     AsMeasured,
 }
 
@@ -126,13 +126,15 @@ fn at(values: &[i64], share: f64) -> i64 {
 /// The accuracy Home's promise is held to over these histories:
 /// - the median history is within a day of its promise, either way;
 /// - at most one in five takes longer than promised;
-/// - nine in ten take at most a day longer than promised.
+/// - nine in ten take at most a day longer than promised;
+/// - none is done more than a week sooner than promised.
 ///
 /// "About N days" may be a day out in a typical case, but a promise that
 /// runs short is the one that lets the learner down, so it must be rare
 /// and small. An estimate of expected work, with random answers around it,
 /// still runs short some of the time; counting the last part day as a
-/// whole one keeps that to a minority.
+/// whole one keeps that to a minority. A promise far too long misleads
+/// too: it tells someone the way back is longer than it is.
 fn keeps_its_promise(again: Again) {
     let histories: Vec<History> = (0..64).map(History::nth).collect();
     let kept: Vec<Kept> = std::thread::scope(|s| {
@@ -159,24 +161,24 @@ fn keeps_its_promise(again: Again) {
     assert!(median.abs() <= 1, "median {median:+} days late");
     assert!(short_share <= 0.2, "{:.0}% took longer than promised", 100.0 * short_share);
     assert!(p90 <= 1, "p90 {p90:+} days late");
+    assert!(late[0] >= -7, "a history done {} days sooner than promised", -late[0]);
 }
 
-/// A learner whose answers take what the cost rule counts them at, so the
-/// promise is measured on its model of who comes back and when.
+/// A learner whose Again answers take no longer than any other, so the
+/// promise is measured on its model of who comes back and when alone.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_promise_after_a_break_is_kept() {
     keeps_its_promise(Again::AsCounted);
 }
 
-/// A learner whose Again answers take 15 s more to read the answer. The
-/// cost rule prices every seen answer at the median, which Again answers
-/// (a minority) don't move, so each forgotten card costs more than the
-/// promise counts and a third of histories run a day or more short.
-/// Meeting the target needs the cost rule to price Again answers apart,
-/// which is the owner's call.
+/// A learner whose Again answers take longer, reading the answer: as
+/// much longer as the FSRS simulator's default answer times have them
+/// (see `kata_sim::learner`). The estimate prices the part of each answer
+/// it expects forgotten at the person's own Again time, so the promise
+/// holds for them too.
 #[test]
-#[ignore = "fails until the cost rule prices Again answers at their own time"]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_promise_after_a_break_is_kept_reading_forgotten_answers() {
     keeps_its_promise(Again::AsMeasured);
 }
