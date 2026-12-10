@@ -780,24 +780,67 @@ fn replay_until(
     until: Option<Instant>,
     mut step: impl FnMut(Step),
 ) -> Replayed {
+    let mut replaying = match begin_replay(held, lib, notices) {
+        Ok(replaying) => replaying,
+        Err(ended) => return ended,
+    };
+    loop {
+        // Out of time, it stops with nothing more to store: the file and
+        // its log stand as a crash here would leave them, and this session
+        // writes on under a new writer, as after a crash.
+        if until.is_some_and(|until| Instant::now() >= until) && replaying.may_pause(lib) {
+            leave_mark(lib, replaying.marked);
+            return Replayed::Paused;
+        }
+        if let Some(ended) = replaying.write_next(held, lib, notices, &mut step) {
+            return ended;
+        }
+    }
+}
+
+/// A replay under way, between writes: what is left of the file, and its
+/// log. Between writes the library may be let go, for reads and the
+/// session's other writes: each write is marked and made while it is held,
+/// and one that tells those after it has the file stored before it is let
+/// go, so what a mark stands for never rests on what came after it.
+pub(crate) struct Replaying {
+    file: UnsavedFile,
+    progress: Option<Progress>,
+    /// Once a mark may stand, in the file or its log, a stop leaves it there.
+    marked: bool,
+    /// This run's last mark.
+    last: Option<Mark>,
+    n: usize,
+}
+
+/// Begin replaying the file in `held` into `lib`: writes kept beside it
+/// taken in, and its head settled by its mark. `Err` with how the replay
+/// ended, when there is nothing to write or it can't begin.
+pub(crate) fn begin_replay(
+    held: &DataFolder,
+    lib: &mut Library,
+    notices: &mut Vec<Notice>,
+) -> Result<Replaying, Replayed> {
     if !held.is_held() {
-        return Replayed::Unguarded;
+        return Err(Replayed::Unguarded);
     }
     if let Err(e) = gather(held, notices) {
-        return Replayed::Stopped(format!("writes kept beside {UNSAVED_FILE} couldn't be added to it: {e}"));
+        return Err(Replayed::Stopped(format!(
+            "writes kept beside {UNSAVED_FILE} couldn't be added to it: {e}"
+        )));
     }
     let mut file = match read(held.path()) {
-        Read::Missing => return Replayed::Nothing,
-        Read::Unsure(why) => return Replayed::Stopped(why),
+        Read::Missing => return Err(Replayed::Nothing),
+        Read::Unsure(why) => return Err(Replayed::Stopped(why)),
         Read::Kept(file) => file,
         Read::Unreadable(why) => {
-            return match set_aside(held, UNSAVED_FILE, &why) {
+            return Err(match set_aside(held, UNSAVED_FILE, &why) {
                 Ok(aside) => {
                     notices.push(Notice::SetAside { file: name_of(&aside) });
                     Replayed::SetAside(aside)
                 }
                 Err(e) => Replayed::Stopped(format!("{UNSAVED_FILE} couldn't be set aside: {e}")),
-            };
+            });
         }
     };
     // Told once: the file says so no more from its next update.
@@ -805,48 +848,67 @@ fn replay_until(
         notices.push(Notice::SetAside { file: name });
     }
     if let Err(e) = settle_mark(lib, &mut file) {
-        return Replayed::Stopped(message(&e));
+        return Err(Replayed::Stopped(message(&e)));
     }
-    let mut n = 0;
-    // Once a mark may stand, in the file or its log, a stop leaves it there.
-    let mut marked = false;
-    let mut progress: Option<Progress> = None;
-    // This run's last mark.
-    let mut last = None;
-    while let Some(head) = file.head().cloned() {
-        // Out of time, it stops with nothing more to store: the file and
-        // its log stand as a crash here would leave them, and this session
-        // writes on under a new writer, as after a crash, so what its mark
-        // reads stays as it is. Only once the last mark shows its write
-        // made: a write that made nothing (an answer dropped) would be
-        // tried again, so the next is written first.
-        if until.is_some_and(|until| Instant::now() >= until)
-            && last
-                .is_none_or(|mark: Mark| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq))
-        {
-            leave_mark(lib, marked);
-            return Replayed::Paused;
+    Ok(Replaying { file, progress: None, marked: false, last: None, n: 0 })
+}
+
+impl Replaying {
+    /// Whether the replay may stop here, writes left: only once the last
+    /// mark shows its write made. A write that made nothing (an answer
+    /// dropped) would be tried again, so the next is written first.
+    fn may_pause(&self, lib: &Library) -> bool {
+        self.file.head().is_some()
+            && self
+                .last
+                .is_none_or(|mark| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq))
+    }
+
+    /// Write the next item, marked first: `None` while more are left, or
+    /// how the replay ended. Not while the folder is no longer held alone:
+    /// then nothing more is written, and the writes wait.
+    pub(crate) fn write_next(
+        &mut self,
+        held: &DataFolder,
+        lib: &mut Library,
+        notices: &mut Vec<Notice>,
+        step: &mut impl FnMut(Step),
+    ) -> Option<Replayed> {
+        let file = &mut self.file;
+        let Some(next) = file.head().cloned() else {
+            let file = std::mem::replace(file, UnsavedFile::begun());
+            return Some(finished(held, lib, file, self.marked, notices));
+        };
+        if !held.is_held() {
+            leave_mark(lib, self.marked);
+            return Some(Replayed::Unguarded);
         }
         let reached = match lib.written_by(lib.device()) {
             Ok(seq) => seq,
-            Err(e) => return stopped(lib, marked, e.to_string()),
+            Err(e) => return Some(stopped(lib, self.marked, e.to_string())),
         };
-        let log = match &mut progress {
+        let log = match &mut self.progress {
             Some(log) => log,
-            None => match Progress::begin(held, &mut file) {
-                Ok(log) => progress.insert(log),
-                Err(e) => return stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be updated: {e}")),
+            None => match Progress::begin(held, file) {
+                Ok(log) => self.progress.insert(log),
+                Err(e) => {
+                    return Some(stopped(
+                        lib,
+                        self.marked,
+                        format!("{UNSAVED_FILE} couldn't be updated: {e}"),
+                    ));
+                }
             },
         };
-        marked = true;
+        self.marked = true;
         let mark = Mark { device: lib.device(), seq: reached };
-        last = Some(mark);
+        self.last = Some(mark);
         if let Err(e) = log.log(held, mark) {
-            return stopped(lib, marked, format!("{PROGRESS_FILE} couldn't be added to: {e}"));
+            return Some(stopped(lib, self.marked, format!("{PROGRESS_FILE} couldn't be added to: {e}")));
         }
-        step(Step::Marked(n));
+        step(Step::Marked(self.n));
         let mut followed = false;
-        match write_kept(lib, &head) {
+        match write_kept(lib, &next) {
             Err(e) if !lasting(&e) => {
                 // Certainly not written: the mark goes, the file stored as
                 // it stands, naming no log, or this session's later writes
@@ -855,10 +917,10 @@ fn replay_until(
                 // which leaves the mark's writer where it stopped: the mark
                 // then always reads as not written.
                 file.writing = None;
-                let cleared = store(held, &file);
-                return stopped(lib, cleared.is_err(), message(&e));
+                let cleared = store(held, file);
+                return Some(stopped(lib, cleared.is_err(), message(&e)));
             }
-            done => match (not_applied(lib, &head, &done), &head) {
+            done => match (not_applied(lib, &next, &done), &next) {
                 (Some((why, front)), Kept::Edit { card, fields, .. }) => {
                     let edit =
                         NotApplied { card: *card, why, card_reads_now: front, your_edit: fields.clone() };
@@ -868,20 +930,33 @@ fn replay_until(
                 // never stored, is dropped as the queue drops it while open.
                 (_, _) => match done {
                     Err(e) => eprintln!("kata: a write kept from quitting was dropped: {}", message(&e)),
-                    Ok(done) => followed = follow(file.head_batch(), &head, &done),
+                    Ok(done) => followed = follow(file.head_batch(), &next, &done),
                 },
             },
         }
-        step(Step::Written(n));
-        n += 1;
+        step(Step::Written(self.n));
+        self.n += 1;
         file.pop_head();
         // What a write told those after it is in no mark: the file is
-        // stored as it now stands before the next, beginning a new log.
+        // stored as it now stands, beginning a new log, before the library
+        // is let go.
         if followed {
-            progress = None;
+            self.progress = None;
+            if file.head().is_some() {
+                match Progress::begin(held, file) {
+                    Ok(log) => self.progress = Some(log),
+                    Err(e) => {
+                        return Some(stopped(
+                            lib,
+                            self.marked,
+                            format!("{UNSAVED_FILE} couldn't be updated: {e}"),
+                        ));
+                    }
+                }
+            }
         }
+        None
     }
-    finished(held, lib, file, marked, notices)
 }
 
 /// Every write in `file` is written: remove it, or keep it while it names

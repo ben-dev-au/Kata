@@ -21,6 +21,11 @@
 //! again; if another Kata took it first, this one stands down, as if
 //! unguarded.
 //!
+//! On macOS `$TMPDIR` is a folder of each user's own, as the cache folder
+//! is: two Katas of one user share both, and so are kept apart by them.
+//! Two users sharing one data folder have neither in common, and are kept
+//! apart only by the folder's own lock.
+//!
 //! The local lock keeps a second Kata on this machine out even where the
 //! data folder's disk takes no locks (some network homes), and whichever
 //! lock a flaky disk grants. Two machines using one network home at the

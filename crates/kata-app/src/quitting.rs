@@ -143,27 +143,45 @@ impl Shared {
     }
 
     /// Write what is left of the writes kept last time: `Some` with how
-    /// many still wait, and why, if a write failed as a busy disk does.
-    /// What the person should hear of is added to `found`.
+    /// many still wait, and why, if a write failed as a busy disk does, or
+    /// the data folder is no longer held alone. One write at a time, the
+    /// library let go between, so reads and the person's other changes
+    /// aren't held up behind them all. What the person should hear of is
+    /// added to `found`.
     pub(crate) fn replay_left(&self, found: &mut Vec<Notice>) -> Option<(Unsaved, String)> {
         let folder = self.quitting.folder()?;
-        self.with(|lib| {
-            Ok(match unsaved::replay(&folder, lib, found) {
-                Replayed::Stopped(why) => Some((unsaved::waiting(&folder, Some(lib)), why)),
-                // Written: a file that couldn't be removed holds nothing up.
-                Replayed::NotRemoved(why) => {
-                    eprintln!("kata: writes kept from quitting are written: {why}");
-                    None
-                }
-                // Pausing is for opening; written without a budget here.
-                Replayed::Nothing
-                | Replayed::Written
-                | Replayed::SetAside(_)
-                | Replayed::Unguarded
-                | Replayed::Paused => None,
-            })
-        })
-        .unwrap_or_else(|e| Some((unsaved::waiting(&folder, None), message(&e))))
+        let mut replaying = match self.with(|lib| Ok(unsaved::begin_replay(&folder, lib, found))) {
+            Ok(Ok(replaying)) => replaying,
+            Ok(Err(ended)) => return self.replay_ended(&folder, ended),
+            Err(e) => return Some((unsaved::waiting(&folder, None), message(&e))),
+        };
+        loop {
+            self.make_way();
+            match self.with(|lib| Ok(replaying.write_next(&folder, lib, found, &mut |_| ()))) {
+                Ok(None) => {}
+                Ok(Some(ended)) => return self.replay_ended(&folder, ended),
+                Err(e) => return Some((unsaved::waiting(&folder, None), message(&e))),
+            }
+        }
+    }
+
+    /// What is left once a replay in `folder` has `ended`, as
+    /// [`Shared::replay_left`] tells it.
+    fn replay_ended(&self, folder: &DataFolder, ended: Replayed) -> Option<(Unsaved, String)> {
+        let waiting = || self.with(|lib| Ok(unsaved::waiting(folder, Some(lib)))).unwrap_or_default();
+        match ended {
+            Replayed::Stopped(why) => Some((waiting(), why)),
+            // Another Kata may hold the folder now: they wait for one that
+            // holds it alone, and this session's writes wait behind them.
+            Replayed::Unguarded => Some((waiting(), "the data folder is no longer this Kata's alone".into())),
+            // Written: a file that couldn't be removed holds nothing up.
+            Replayed::NotRemoved(why) => {
+                eprintln!("kata: writes kept from quitting are written: {why}");
+                None
+            }
+            // Pausing is for opening.
+            Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Paused => None,
+        }
     }
 
     /// Once the library is open: what writing the writes kept last time

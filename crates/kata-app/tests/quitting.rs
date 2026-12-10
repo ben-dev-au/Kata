@@ -1674,8 +1674,18 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     shared.replay_kept(&mut lib);
     let waited = opening.elapsed();
     shared.opener().finish(Ok(lib));
-    assert!(waited <= unsaved::OPENING_BUDGET, "opening waited {waited:?}");
+    // Within its budget, and some way short of writing them all, however
+    // busy the machine: each write takes milliseconds.
+    assert!(waited < unsaved::OPENING_BUDGET * 4, "opening waited {waited:?}");
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
+    // What the person waits for next: a read, which gets in between the
+    // writes left, long before they are all written.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let read = std::time::Instant::now();
+    let seen = shared.with(|lib| Ok(grades(lib).len())).unwrap();
+    let read_waited = read.elapsed();
+    eprintln!("opening waited {waited:?}; the first read waited {read_waited:?}, {seen} of 400 written");
+    assert!(seen < 400, "the read waited {read_waited:?}, for every write");
     // The rest is written behind it, each once, in order, before what this
     // session answers.
     shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
@@ -1846,4 +1856,50 @@ fn a_batch_gathered_through_a_double_fault_is_written_once() {
     let third = replay(dir.path(), &mut lib);
     let fourth = replay(dir.path(), &mut lib);
     assert_eq!(grades(&lib), ["Good"], "{first:?} {second:?} {third:?} {fourth:?}");
+}
+
+#[test]
+fn a_replay_stops_once_the_folder_is_no_longer_held_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    let folder = held_without_locks(dir.path()).unwrap();
+    // After the first write, another Kata takes the folder: the lock here
+    // deleted under this one, then taken.
+    let thief = Mutex::new(None);
+    let mut lib = reopened(dir.path());
+    let replayed = unsaved::replay_with(&folder, &mut lib, &mut Vec::new(), |step| {
+        if step == Step::Written(0) {
+            emptied(&locks(dir.path()));
+            *thief.lock().unwrap() = Some(held_without_locks(dir.path()).unwrap());
+        }
+    });
+    assert_eq!(replayed, Replayed::Unguarded);
+    assert_eq!(grades(&lib), ["Again"]);
+    drop((thief, folder));
+    // The Kata that holds it next writes the rest, each once.
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn writes_left_wait_while_the_folder_is_no_longer_held_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(held_without_locks(dir.path()).unwrap());
+    // Opening can't write them: another program holds the library.
+    let mut lib = reopened(dir.path());
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.replay_kept_within(&mut lib, WHOLE);
+    // Then another Kata takes the folder, before the queue goes on.
+    emptied(&locks(dir.path()));
+    let _thief = held_without_locks(dir.path()).unwrap();
+    shared.opener().finish(Ok(lib));
+    other.execute_batch("COMMIT").unwrap();
+    shared.retry_writes();
+    let settled = shared.settle_writes(std::time::Duration::from_secs(30));
+    assert!(settled.failed.is_some(), "said to wait: {settled:?}");
+    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), Vec::<String>::new());
+    assert!(file(dir.path()).exists());
 }

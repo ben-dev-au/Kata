@@ -5,7 +5,9 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use kata_core::CoreError;
 use kata_core::clock::{SystemClock, WallClock};
@@ -100,6 +102,8 @@ enum Opening {
 pub struct Shared {
     opening: Mutex<Opening>,
     opened: Condvar,
+    /// How many are waiting to take the library now.
+    asking: AtomicUsize,
     pub(crate) writes: Writes,
     pub(crate) quitting: Quitting,
     /// When a queued answer was given.
@@ -119,6 +123,7 @@ impl Shared {
         Self {
             opening: Mutex::new(Opening::Pending),
             opened: Condvar::new(),
+            asking: AtomicUsize::new(0),
             writes: Writes::default(),
             quitting: Quitting::begun_at(clock.now_ms()),
             clock,
@@ -164,7 +169,21 @@ impl Shared {
     /// A command that panicked mid-way leaves the library as SQLite does:
     /// each change is one transaction, so going on is safe.
     fn lock(&self) -> MutexGuard<'_, Opening> {
-        self.opening.lock().unwrap_or_else(PoisonError::into_inner)
+        self.asking.fetch_add(1, Ordering::AcqRel);
+        let opening = self.opening.lock().unwrap_or_else(PoisonError::into_inner);
+        self.asking.fetch_sub(1, Ordering::AcqRel);
+        opening
+    }
+
+    /// Between one long run of writes and the next, let whoever is waiting
+    /// for the library take it first: a lock let go and at once taken
+    /// again is seldom taken by another meanwhile. Briefly: past that, the
+    /// writes go on.
+    pub(crate) fn make_way(&self) {
+        let until = Instant::now() + Duration::from_millis(50);
+        while self.asking.load(Ordering::Acquire) > 0 && Instant::now() < until {
+            std::thread::yield_now();
+        }
     }
 }
 
