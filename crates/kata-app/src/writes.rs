@@ -13,7 +13,7 @@
 //! The writer takes the library's lock one item at a time. Nothing here
 //! waits while holding it: waits are on the queue's own lock.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, EventId, PromptRef};
 use kata_core::model::{Grade, StudyMode};
-use kata_core::store::Library;
+use kata_core::store::{Library, Unwritten};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::commands::{self, CardEdit, CommandError, EditOutcomeView, PromptInput};
@@ -232,7 +232,7 @@ struct Queue {
     /// head of the queue. How many of each wait.
     kept: Option<Unsaved>,
     /// The prompts the answers among them are for, while they wait.
-    kept_answered: HashSet<PromptRef>,
+    kept_answered: Vec<Unwritten>,
     /// What writing them found, for the page once they are all written.
     kept_found: Vec<Notice>,
 }
@@ -727,22 +727,24 @@ impl Shared {
     /// As [`Shared::with`].
     pub fn offer_after_writes<T>(
         &self,
-        f: impl FnOnce(&mut Library, &HashSet<PromptRef>) -> Result<T, CommandError>,
+        f: impl FnOnce(&mut Library, &[Unwritten]) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
         // Past a failed head, answers may still wait unwritten: kept from
         // last time, or this session's own.
         let _ = self.catch_up(false, true);
-        let out = self.answered_unwritten();
-        self.with(|lib| f(lib, &out))
+        let unwritten = self.unwritten();
+        self.with(|lib| f(lib, &unwritten))
     }
 
-    /// The prompts answered whose answers are not written yet: kept from
-    /// last time, or queued in this session.
-    fn answered_unwritten(&self) -> HashSet<PromptRef> {
+    /// The answers not written yet: kept from last time, or queued in
+    /// this session.
+    fn unwritten(&self) -> Vec<Unwritten> {
         let queue = self.writes().lock();
         let mut out = queue.kept_answered.clone();
         out.extend(queue.items.iter().filter_map(|q| match &q.item {
-            Item::Review { prompt, .. } => Some(*prompt),
+            Item::Review { prompt, duration_ms, at_ms, .. } => {
+                Some(Unwritten { prompt: *prompt, at_ms: *at_ms, duration_ms: *duration_ms })
+            }
             _ => None,
         }));
         out
@@ -961,7 +963,7 @@ impl Shared {
         drop(queue);
         let mut found = Vec::new();
         let stopped = self.replay_left(&mut found);
-        let answered = if stopped.is_some() { self.kept_answered() } else { HashSet::new() };
+        let answered = if stopped.is_some() { self.kept_answered() } else { Vec::new() };
         let mut queue = self.writes().lock();
         queue.writing_kept = false;
         queue.kept_found.extend(found);

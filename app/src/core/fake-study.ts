@@ -38,6 +38,8 @@ export interface StudySource {
   state(card: StudyCard): CardState;
   /** The prompt's fields as safe HTML. */
   html(card: StudyCard, key: string): { frontHtml: string; backHtml: string; extraHtml: string; choicesHtml: string[] };
+  /** Prompts with an answer waiting, as `card/key`: never asked, as the core's; a new card one begins keeps its slot. */
+  waiting?: ReadonlySet<string>;
 }
 
 /** Due, then reviewed before the session, then never reviewed. */
@@ -89,6 +91,7 @@ function partOf(schedule: Schedule, start: number): Part | null {
 /** Every prompt the session's parts hold, in order. */
 function ordered(source: StudySource, mode: StudyMode, start: number): Item[] {
   const parts = PARTS[mode];
+  const waiting = source.waiting ?? new Set<string>();
   const items: Item[] = [];
   for (const card of source.cards) {
     let ord = 0;
@@ -103,21 +106,23 @@ function ordered(source: StudySource, mode: StudyMode, start: number): Item[] {
   }
   items.sort((a, b) => compare(a.at, b.at));
   if (mode !== "flip") {
-    return items;
+    return items.filter((item) => !waiting.has(`${item.card.id}/${item.key}`));
   }
   // Flip's new prompts: a card begun today already took its slot, so its
   // others come too; then the first other cards, up to the day's slots left.
   const left = Math.max(0, source.newPerDay - source.begun.size);
   const allowed = new Set<string>();
-  return items.filter((item) => {
-    if (item.at.part !== 2 || source.begun.has(item.card.id)) {
-      return true;
-    }
-    if (allowed.size < left) {
-      allowed.add(item.card.id);
-    }
-    return allowed.has(item.card.id);
-  });
+  return items
+    .filter((item) => {
+      if (item.at.part !== 2 || source.begun.has(item.card.id)) {
+        return true;
+      }
+      if (allowed.size < left) {
+        allowed.add(item.card.id);
+      }
+      return allowed.has(item.card.id);
+    })
+    .filter((item) => !waiting.has(`${item.card.id}/${item.key}`));
 }
 
 /** A small fixed hash of a prompt, to start its options from. */

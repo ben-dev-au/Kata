@@ -3,8 +3,6 @@
 //! so they are tested without Tauri. Ids arrive as text and are parsed
 //! here, with the core's own parsers; a bad one is an error, never a panic.
 
-use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasher;
 use std::str::FromStr;
 
 mod editing;
@@ -22,7 +20,7 @@ use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
     Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DayInfo, DeckSummary, Library, Scope,
-    StudyPage, StudyQuery, Today,
+    StudyPage, StudyQuery, Today, Unwritten,
 };
 use serde::{Deserialize, Serialize};
 
@@ -318,6 +316,23 @@ pub fn study(
     after: Option<&str>,
     limit: u32,
 ) -> Result<StudyPage, CommandError> {
+    study_pending(lib, input, after, limit, &[])
+}
+
+/// As [`study`], with answers given but not yet written (a write failed):
+/// the session is read as it will be once they are, so none of their
+/// prompts is asked, and the count, a card limit and later pages are
+/// exact without them.
+///
+/// # Errors
+/// As [`study`].
+pub fn study_pending(
+    lib: &Library,
+    input: &StudyInput,
+    after: Option<&str>,
+    limit: u32,
+    unwritten: &[Unwritten],
+) -> Result<StudyPage, CommandError> {
     let query = StudyQuery {
         scope: scope(&input.scope)?,
         mode: input.mode,
@@ -326,35 +341,7 @@ pub fn study(
         ask: input.ask,
     };
     let holding = input.holding.iter().map(prompt_ref).collect::<Result<Vec<_>, _>>()?;
-    Ok(lib.study_holding(&query, after, limit, &holding)?)
-}
-
-/// As [`study`], leaving out the prompts in `out`: answered, the answers
-/// not yet written.
-///
-/// # Errors
-/// As [`study`].
-pub fn study_leaving_out<S: BuildHasher>(
-    lib: &Library,
-    input: &StudyInput,
-    after: Option<&str>,
-    limit: u32,
-    out: &HashSet<PromptRef, S>,
-) -> Result<StudyPage, CommandError> {
-    let mut after = after.map(str::to_owned);
-    loop {
-        let mut page = study(lib, input, after.as_deref(), limit)?;
-        let asked = page.prompts.len();
-        page.prompts.retain(|p| !out.contains(&p.view.prompt));
-        let left_out = u32::try_from(asked - page.prompts.len()).unwrap_or(u32::MAX);
-        page.total = page.total.map(|total| total.saturating_sub(left_out));
-        // A page all left out is never given: a session would take it for
-        // its last. The next is read in its place.
-        if !page.prompts.is_empty() || page.next.is_none() {
-            return Ok(page);
-        }
-        after = page.next;
-    }
+    Ok(lib.study_pending(&query, after, limit, &holding, unwritten)?)
 }
 
 /// The workload settings, each its value or its default.
@@ -534,30 +521,14 @@ pub fn today(lib: &Library, day: &DayInput) -> Result<Today, CommandError> {
     Ok(lib.today(&checked_day_info(lib, day)?)?)
 }
 
-/// As [`today`], leaving out the prompts in `out`: answered, the answers
-/// not yet written.
+/// As [`today`], with answers given but not yet written (a write
+/// failed), read as it will be once they are: their prompts aren't
+/// offered, and their time counts as used.
 ///
 /// # Errors
 /// As [`today`].
-pub fn today_leaving_out<S: BuildHasher>(
-    lib: &Library,
-    day: &DayInput,
-    out: &HashSet<PromptRef, S>,
-) -> Result<Today, CommandError> {
-    let mut today = today(lib, day)?;
-    let mut fewer: HashMap<DeckId, u32> = HashMap::new();
-    for prompt in today.offered.iter().filter(|p| out.contains(p)) {
-        if let Some(card) = lib.card(prompt.card)? {
-            *fewer.entry(card.deck).or_default() += 1;
-        }
-    }
-    today.offered.retain(|p| !out.contains(p));
-    today.early.retain(|p| !out.contains(p));
-    for (deck, count) in &mut today.by_deck {
-        *count = count.saturating_sub(fewer.get(deck).copied().unwrap_or(0));
-    }
-    today.by_deck.retain(|(_, count)| *count > 0);
-    Ok(today)
+pub fn today_pending(lib: &Library, day: &DayInput, unwritten: &[Unwritten]) -> Result<Today, CommandError> {
+    Ok(lib.today_pending(&checked_day_info(lib, day)?, unwritten)?)
 }
 
 /// `day`, when it starts within [`DAY_WINDOW_MS`] of the library's clock,

@@ -4,6 +4,7 @@
 // an edit half a second after its last change. A fault that will always
 // fail drops the item; a disk fault stops the queue until it is retried.
 import { CoreError, EDIT_DELAY_MS, isGone, type NotAppliedWhy, type CardEdit, type EditOutcome, type Grade, type OpeningNotice, type PromptRef, type SettledEdit, type StudyMode, type Unsaved, type WriteState } from "./api";
+import type { TodayAnswer } from "./fake-today";
 
 /** How the queue writes each item; each throws a `CoreError` as the core would. */
 export interface Writer {
@@ -251,9 +252,11 @@ export class FakeWrites {
     this.#closed = true;
   }
 
-  /** The prompts answered whose answers are not written yet, kept from last time or queued now, as `card/key`. */
-  answeredUnwritten(): Set<string> {
-    return new Set(this.#items.flatMap((item) => (item.kind === "review" ? [`${item.prompt.card}/${item.prompt.key}`] : [])));
+  /** The answers not written yet, kept from last time or queued now. */
+  unwritten(): TodayAnswer[] {
+    return this.#items.flatMap((item) =>
+      item.kind === "review" ? [{ card: item.prompt.card, key: item.prompt.key, at: item.at, durationMs: item.durationMs, live: true }] : [],
+    );
   }
 
   /** What is still queued, by kind. */

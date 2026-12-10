@@ -37,7 +37,7 @@
 //! A file that can't be read, or that a newer Kata wrote, is never deleted:
 //! it is set aside under another name beside it, and the log says where.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeviceId, EventId, PromptRef};
 use kata_core::model::{Grade, StudyMode};
-use kata_core::store::{EditStamp, Library};
+use kata_core::store::{EditStamp, Library, Unwritten};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{CommandError, EditOutcomeView};
@@ -747,17 +747,19 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
     left
 }
 
-/// The prompts the answers kept in `folder` are for: each, as none may be
-/// known written, so a card answered last time is never offered again
-/// before its answer is written.
-pub(crate) fn answered_waiting(folder: &DataFolder) -> HashSet<PromptRef> {
+/// The answers kept in `folder`: each, as none may be known written, so
+/// a card answered last time is never offered again before its answer is
+/// written.
+pub(crate) fn answered_waiting(folder: &DataFolder) -> Vec<Unwritten> {
     let file = match read_at(&path_in(folder.path())) {
         Read::Kept(file) => file,
-        Read::Missing | Read::Unreadable(_) | Read::Unsure(_) => return HashSet::new(),
+        Read::Missing | Read::Unreadable(_) | Read::Unsure(_) => return Vec::new(),
     };
     file.items()
         .filter_map(|item| match item {
-            Kept::Review { prompt, .. } => Some(*prompt),
+            Kept::Review { prompt, at_ms, duration_ms, .. } => {
+                Some(Unwritten { prompt: *prompt, at_ms: *at_ms, duration_ms: *duration_ms })
+            }
             Kept::Retract { .. } | Kept::Edit { .. } => None,
         })
         .collect()

@@ -69,7 +69,11 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         }
         break;
       }
+      case "answerWaiting":
       case "answer": {
+        // An answer waiting is one whose write fails, as a locked library's
+        // does: it stays queued, and every later write waits behind it.
+        if (verb === "answerWaiting") core.failWrites(true);
         const ms = typeof arg["durationMs"] === "number" ? arg["durationMs"] : 10_000;
         const done = await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", ms);
         answers.push(done.ticket);
@@ -86,6 +90,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const offered = today.offered.map((p) => cards.indexOf(p.card));
         expect(offered, `${at}: offered`).toEqual(arg["offered"]);
         if ("budgetMs" in arg) expect(today.budgetMs, `${at}: budget`).toBe(arg["budgetMs"]);
+        if ("usedMs" in arg) expect(today.usedMs, `${at}: time used`).toBe(arg["usedMs"]);
         if ("catchingUpDays" in arg) expect(today.catchingUpDays, `${at}: catching up`).toBe(arg["catchingUpDays"]);
         if ("niceWaiting" in arg) expect(today.niceWaiting, `${at}: nice waiting`).toBe(arg["niceWaiting"]);
         if ("holidayUntil" in arg) expect(today.holidayUntil, `${at}: holiday until`).toBe(arg["holidayUntil"]);
@@ -95,7 +100,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
           const expected = (arg["plans"] as Record<string, unknown>[]).map((p) => ({ ...p, deck: deckId(p["deck"]) }));
           expect(today.plans, `${at}: plans`).toEqual(expected);
         }
-        const known = new Set(["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil", "plans"]);
+        const known = new Set(["offered", "early", "budgetMs", "usedMs", "catchingUpDays", "niceWaiting", "holidayUntil", "plans"]);
         for (const key of Object.keys(arg)) {
           if (!known.has(key)) throw new Error(`${at}: no today key ${key}`);
         }

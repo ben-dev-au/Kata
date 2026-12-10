@@ -15,6 +15,7 @@ before the clock, wherever the clock is.
 | `{"deck": "A"}` | Make deck A. |
 | `{"add": {"deck": "A", "kind": "basic", "count": 3, "back": "..."}}` | Add cards, numbered from 0 across the story; fronts `Q0`, `Q1`, ...; backs `a0`, `a1`, ... unless `back` is given. |
 | `{"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 25000}}` | Answer one prompt in Flip; the answer took `durationMs` (10,000 unless given). |
+| `{"answerWaiting": {"card": 0, "key": "front", "grade": "good", "durationMs": 25000}}` | Answer as `answer` does, but the write fails and the answer waits unwritten, as after a locked library; each read after it is told of it. A story answers no more once one waits. |
 | `{"answerElsewhere": {"card": 0, "grade": "good", "durationMs": 50000, "at": 0}}` | Answer a card's front on another device, `at` ms from now (0 unless given), and sync both ways. |
 | `{"edit": {"card": 0, "kind": "cloze", "front": "..."}}` | Edit a card from a fresh read, as the editor saves: any of `kind`, `front` and `back`. The save must go through. |
 | `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
@@ -27,4 +28,4 @@ before the clock, wherever the clock is.
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
 | `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |
 | `"ask": "allDue"` (in `study`) | Optional: what Flip asks, `today` (the default), `allDue` or `early`. |
-| `{"today": {"offered": [3, 0], "early": [1], "budgetMs": 300000, "catchingUpDays": null, "niceWaiting": 2, "holidayUntil": null}}` | Today's view offers these cards' prompts, in order. The other keys are optional checks of the same view: `early` as card numbers, `holidayUntil` as a day count from 1970, `plans` as `[{"deck": "A", "newPrompts": 30, "until": "2025-12-07", "minutesADay": 3}]` (decks by name). |
+| `{"today": {"offered": [3, 0], "early": [1], "budgetMs": 300000, "catchingUpDays": null, "niceWaiting": 2, "holidayUntil": null}}` | Today's view offers these cards' prompts, in order. The other keys are optional checks of the same view: `early` as card numbers, `usedMs` as the time today's answers took, `holidayUntil` as a day count from 1970, `plans` as `[{"deck": "A", "newPrompts": 30, "until": "2025-12-07", "minutesADay": 3}]` (decks by name). |
