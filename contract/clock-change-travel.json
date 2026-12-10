@@ -1,0 +1,16 @@
+{
+  "about": "Each call says its time zone, so a device flown from Sydney to New York reads New York's day at once: an answer from Sydney's afternoon of 6 April was New York's 5 April.",
+  "zone": "Australia/Sydney",
+  "start": "2026-04-05T23:00:00.000Z",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 25}},
+    {"wait": 16200000},
+    {"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 5000}},
+    {"decks": {"Words": {"reviewedToday": 1, "newLeft": 19}}},
+    {"zone": "America/New_York"},
+    {"wait": 54000000},
+    {"decks": {"Words": {"reviewedToday": 0, "newLeft": 20}}},
+    {"study": {"deck": "Words", "mode": "flip", "cards": null, "asks": 20}}
+  ]
+}

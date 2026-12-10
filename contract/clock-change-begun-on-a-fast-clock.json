@@ -1,0 +1,16 @@
+{
+  "about": "A card first answered on another device whose clock is a day fast is begun on the day its answer is dated, tomorrow, the day after Sydney's clocks go back: it takes that day's slot, not one of today's.",
+  "zone": "Australia/Sydney",
+  "start": "2026-03-31T22:00:00.000Z",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 30}},
+    {"wait": 388800000},
+    {"answerElsewhere": {"card": 0, "grade": "good", "durationMs": 5000, "at": 86400000}},
+    {"decks": {"Words": {"newLeft": 20, "startedCards": 0, "reviewedToday": 0}}},
+    {"study": {"deck": "Words", "mode": "flip", "cards": null, "asks": 20, "cardsAsked": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]}},
+    {"today": {"offered": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]}},
+    {"wait": 86400000},
+    {"decks": {"Words": {"newLeft": 19, "reviewedToday": 1}}}
+  ]
+}

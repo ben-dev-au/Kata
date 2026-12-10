@@ -7,8 +7,11 @@ list and study pages must say along the way. Two runners tell every story:
 tests and screens use. When both pass, the made-up library counts as the core
 does.
 
-A story starts on an empty library at a fixed time. The day starts an hour
-before the clock, wherever the clock is.
+A story starts on an empty library at `start` (an RFC 3339 instant; an hour
+into 3 December 2025 UTC unless given), and its days are those of `zone` (an
+IANA time zone name; `UTC` unless given). Each call asks for today in that
+zone as the clock says then, so a story on a clock-change day reads that
+day's real edges.
 
 | Step | What it does |
 |---|---|
@@ -23,6 +26,7 @@ before the clock, wherever the clock is.
 | `{"setting": {"name": "daily_minutes", "value": 20}}` | Set a setting that syncs (see `docs/data-model.md`, "Settings"). |
 | `{"undo": 0}` | Undo the story's first answer (answers count from 0, in the order given). |
 | `{"wait": 3600000}` | Move the clock on, in milliseconds. |
+| `{"zone": "America/New_York"}` | From now on, ask for days in this zone, as a device flown there would. |
 | `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
 | `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |

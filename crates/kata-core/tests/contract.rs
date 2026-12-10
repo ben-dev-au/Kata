@@ -7,7 +7,7 @@ mod common;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use common::{HOUR_MS, T0, device_at, send};
+use common::{device_at, send};
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
@@ -17,6 +17,8 @@ use serde_json::Value;
 
 /// A page holds this many prompts, so every story reads several.
 const PAGE: u32 = 4;
+/// When a story starts unless it says: an hour into a UTC day.
+const START: &str = "2025-12-03T01:00:00Z";
 
 /// Every scenario file, by name.
 fn scenarios() -> Vec<(String, Value)> {
@@ -45,12 +47,15 @@ struct Story {
     answers: Vec<kata_core::ids::EventId>,
     /// A second device, made when a story first answers on one.
     elsewhere: Option<(Library, kata_core::clock::ManualClock)>,
+    /// The time zone the story's days are in.
+    zone: String,
 }
 
 impl Story {
-    fn day_start(&self) -> i64 {
+    /// Today in the story's zone, as the clock says now.
+    fn day(&self) -> Day {
         use kata_core::clock::WallClock as _;
-        self.clock.now_ms() - HOUR_MS
+        Day::in_zone(&self.zone, self.clock.now_ms()).unwrap()
     }
 
     fn deck(&self, name: &str) -> DeckId {
@@ -142,8 +147,9 @@ impl Story {
             }
             "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),
             "wait" => self.clock.advance(arg.as_i64().unwrap()),
+            "zone" => arg.as_str().unwrap().clone_into(&mut self.zone),
             "decks" => {
-                let rows = self.lib.decks(&Day::utc(self.day_start())).unwrap();
+                let rows = self.lib.decks(&self.day()).unwrap();
                 for (name, expected) in arg.as_object().unwrap() {
                     let row = rows
                         .iter()
@@ -177,7 +183,7 @@ impl Story {
 
     /// Today's view says what `arg` says.
     fn today(&self, arg: &Value, at: &str) {
-        let today = self.lib.today(&Day::utc(self.day_start())).unwrap();
+        let today = self.lib.today(&self.day()).unwrap();
         let numbers = |prompts: &[PromptRef]| -> Vec<usize> {
             prompts.iter().map(|p| self.cards.iter().position(|c| *c == p.card).unwrap()).collect()
         };
@@ -219,7 +225,7 @@ impl Story {
         let mode: StudyMode = serde_json::from_value(arg["mode"].clone()).unwrap();
         let cards = arg["cards"].as_u64().map(|n| u32::try_from(n).unwrap());
         let ask: Ask = arg.get("ask").map_or(Ask::Today, |a| serde_json::from_value(a.clone()).unwrap());
-        let query = StudyQuery { scope, mode, day: Day::utc(self.day_start()), cards, ask };
+        let query = StudyQuery { scope, mode, day: self.day(), cards, ask };
         let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
         let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");
@@ -259,7 +265,8 @@ fn the_core_keeps_every_contract_scenario() {
     let all = scenarios();
     assert!(all.len() >= 5, "the scenarios are found");
     for (name, scenario) in all {
-        let (lib, clock) = device_at(T0);
+        let start: jiff::Timestamp = scenario["start"].as_str().unwrap_or(START).parse().unwrap();
+        let (lib, clock) = device_at(start.as_millisecond());
         let mut story = Story {
             lib,
             clock,
@@ -267,6 +274,7 @@ fn the_core_keeps_every_contract_scenario() {
             cards: Vec::new(),
             answers: Vec::new(),
             elsewhere: None,
+            zone: scenario["zone"].as_str().unwrap_or("UTC").to_owned(),
         };
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             story.step(step, &format!("{name} step {i}"));
