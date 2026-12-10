@@ -52,7 +52,7 @@ fn on_disk(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection, Manua
 fn session(dir: &Path, clock: &ManualClock) -> (Arc<Shared>, rusqlite::Connection) {
     let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
     shared.opener().finish(Ok(reopened(dir)));
-    shared.hold_folder(dir, &local()).unwrap();
+    shared.use_folder(held(dir));
     (shared, rusqlite::Connection::open(dir.join("library.kata")).unwrap())
 }
 
@@ -108,9 +108,25 @@ fn local() -> PathBuf {
     std::env::temp_dir().join("kata-test-locks")
 }
 
+/// Hold the data folder `dir` with `hold`, as a Kata opening does, once
+/// a session dropped just before has let it go: that session's writer
+/// thread ends, dropping its hold, a moment after its quit.
+fn once_free<T>(mut hold: impl FnMut() -> Result<T, kata_app::data_folder::NotHeld>) -> T {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match hold() {
+            Ok(folder) => return folder,
+            Err(kata_app::data_folder::NotHeld::Elsewhere) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("the data folder can't be held: {e:?}"),
+        }
+    }
+}
+
 /// The data folder `dir`, held as a Kata opening holds it.
 fn held(dir: &Path) -> DataFolder {
-    DataFolder::hold(dir, &local()).unwrap()
+    once_free(|| DataFolder::hold(dir, &local()))
 }
 
 /// Replay what was kept, as opening does; what the person would be told is not looked at.
@@ -364,7 +380,7 @@ fn quitting_anyway_with_nowhere_to_keep_them_stays_held() {
     assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
     // The data folder is gone: a file stands where it was.
     let gone = dir.path().join("gone");
-    shared.hold_folder(&gone, &local()).unwrap();
+    shared.use_folder(held(&gone));
     fs::remove_dir_all(&gone).unwrap();
     fs::write(&gone, b"").unwrap();
     assert!(matches!(shared.quit_anyway(), Err(CommandError::Failed { .. })));
@@ -473,7 +489,7 @@ fn what_the_next_open_found_is_told_once_the_library_is_open() {
     commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
     // As opening does: the writes kept are written before the library is shared.
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path(), &local()).unwrap();
+    shared.use_folder(held(dir.path()));
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
     let told = shared.opening_notices().unwrap();
@@ -680,7 +696,7 @@ fn opened_with_kept_waiting(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::
 fn opened_with(dir: &Path) -> (Arc<Shared>, rusqlite::Connection) {
     let clock = ManualClock::new(T0 + DAY);
     let shared = Arc::new(Shared::with_clock(Box::new(clock.clone())));
-    shared.hold_folder(dir, &local()).unwrap();
+    shared.use_folder(held(dir));
     let mut lib = Library::open(&dir.join("library.kata"), Box::new(clock)).unwrap();
     let other = rusqlite::Connection::open(dir.join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -715,7 +731,7 @@ fn the_person_hears_kept_writes_are_still_saving_until_they_are() {
         commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
     }
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path(), &local()).unwrap();
+    shared.use_folder(held(dir.path()));
     let mut lib = reopened(dir.path());
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -901,7 +917,7 @@ fn what_still_waits_is_counted_without_a_write_its_mark_shows_done() {
     beside.push(".new");
     fs::create_dir(&beside).unwrap();
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path(), &local()).unwrap();
+    shared.use_folder(held(dir.path()));
     let mut lib = reopened(dir.path());
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
@@ -933,7 +949,7 @@ fn a_file_all_written_that_cant_be_removed_never_holds_the_queue_up() {
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept_written_to(dir.path(), 2);
     let shared = Arc::new(Shared::default());
-    shared.hold_folder(dir.path(), &local()).unwrap();
+    shared.use_folder(held(dir.path()));
     let freed = FreedAfter(file(dir.path()));
     immutable(&file(dir.path()));
     let mut lib = reopened(dir.path());
