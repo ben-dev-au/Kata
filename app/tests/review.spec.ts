@@ -1273,3 +1273,26 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
   await expect(page.locator("[data-page=home] [data-time-used]")).toContainText("That's today's time");
   await expect(page.locator("[data-page=home] [data-keep-going]")).toBeVisible();
 });
+
+test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async ({ page }) => {
+  await review(page);
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  // Closed anyway: the answer still waits to be saved.
+  await page.keyboard.press("Escape");
+  await layer(page).locator("[data-unsaved]").getByRole("button", { name: "Close anyway" }).click();
+  await expect(layer(page)).toHaveCount(0);
+  await top(page).locator("[data-mode=review]").click();
+  const note = layer(page).locator("[data-answers-waiting]");
+  await expect(note).toContainText("Saving your last answers first.");
+  await expect(note).toContainText("1 answer isn't saved yet.");
+  await expect(card(page)).toHaveCount(0);
+  // Still failing: said again, and focus stays on Try again.
+  await note.getByRole("button", { name: "Try again" }).click();
+  await expect(note.getByRole("button", { name: "Try again" })).toBeFocused();
+  await fake(page).failWrites(false);
+  await page.keyboard.press("Enter");
+  await expect(card(page)).toBeVisible();
+  await expect(note).toHaveCount(0);
+  expect(await fake(page).answers()).toBe(1);
+});

@@ -2,7 +2,8 @@
 <!-- The card editor as a page: new cards for a deck (`deck`), one at a time
      or many in a table, or one card to change (`id`). -->
 <script lang="ts">
-  import type { EditableCard } from "../core/api";
+  import { answersWaiting, type EditableCard } from "../core/api";
+  import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import ManyCards from "../editor/ManyCards.svelte";
   import { useApp } from "../nav/context";
@@ -15,6 +16,8 @@
   const deck = (() => params["deck"] ?? "")();
   let card = $state.raw<EditableCard | null | undefined>(id === null ? null : undefined);
   let failed = $state(false);
+  /** Answers that can't be saved yet, while opening the card waits for them. */
+  let waiting = $state<number | null>(null);
   let many = $state(false);
   /** Many cards, once opened, stays open beneath One card, so switching keeps what's written in both. */
   let manyOpened = $state(false);
@@ -29,15 +32,31 @@
     return opened;
   });
 
-  // The card is read once: the editor keeps it from then on.
+  /** Read the card, once: the editor keeps it from then on. */
+  function read(cardId: string) {
+    library.core.cardForEdit(cardId).then(
+      (found) => {
+        waiting = null;
+        card = found;
+      },
+      (error: unknown) => {
+        waiting = answersWaiting(error);
+        failed = waiting === null;
+      },
+    );
+  }
+
   $effect(() => {
     if (id !== null) {
-      library.core.cardForEdit(id).then(
-        (read) => (card = read),
-        () => (failed = true),
-      );
+      read(id);
     }
   });
+
+  /** Try again: save the answers waiting, then read the card. */
+  async function saveThenRead(cardId: string) {
+    await library.core.retryWrites().catch(() => undefined);
+    read(cardId);
+  }
 </script>
 
 {#if id === null}
@@ -62,6 +81,9 @@
   {/if}
 {:else if failed}
   <PageHead title="Edit card" sub="Kata couldn't read this card. Go back and try again." back />
+{:else if waiting !== null}
+  <PageHead title="Edit card" sub="{SAVING_FIRST} {notSavedYet(waiting)}" back />
+  <button class="retry" data-answers-waiting onclick={() => void saveThenRead(id)}>Try again</button>
 {:else if card === null}
   <PageHead title="Card not found" sub="It may have been deleted on another device." back />
 {:else if card}
@@ -72,6 +94,20 @@
 {/if}
 
 <style>
+  .retry {
+    min-height: 2.75rem;
+    padding: 0 1.125rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    font-size: 0.9375rem;
+    cursor: pointer;
+  }
+
   .mode {
     display: inline-flex;
     gap: 0.25rem;

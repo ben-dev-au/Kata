@@ -5,7 +5,8 @@
      card" opens the editor in its place, and Done shows the card changed. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import type { EditableCard, Grade, StudyPrompt } from "../core/api";
+  import { answersWaiting, type EditableCard, type Grade, type StudyPrompt } from "../core/api";
+  import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import { growFrom, shrinkInto } from "../motion/grow";
   import "./acts.css";
@@ -55,7 +56,9 @@
   let editing = $state.raw<EditableCard | null>(null);
   let editor = $state<ReturnType<typeof CardEditor>>();
   let editProblem = $state("");
-  let opened = $state<"opening" | "open" | "failed">("opening");
+  let opened = $state<"opening" | "open" | "failed" | "waiting">("opening");
+  /** Answers that can't be saved yet, while the session waits for them to begin. */
+  let waitingAnswers = $state(0);
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
   let hint = $state(HINT);
@@ -135,8 +138,25 @@
       opened = "open";
       await tick();
       focusAct();
-    } catch {
-      opened = "failed";
+    } catch (error) {
+      const waiting = answersWaiting(error);
+      if (waiting === null) {
+        opened = "failed";
+        return;
+      }
+      // Begun now, the session would offer cards already answered.
+      waitingAnswers = waiting;
+      opened = "waiting";
+    }
+  }
+
+  /** Try again: save the answers waiting, then begin. */
+  async function saveThenBegin() {
+    await library.core.retryWrites().catch(() => undefined);
+    await begin();
+    await tick();
+    if (opened === "waiting") {
+      layer.querySelector<HTMLElement>("[data-answers-waiting] button")?.focus();
     }
   }
 
@@ -275,7 +295,7 @@
     await session.retry();
     await tick();
     if (session.readFailed) {
-      layer.querySelector<HTMLElement>("[data-read-failed] button")?.focus();
+      layer.querySelector<HTMLElement>("[data-read-failed] button, [data-answers-waiting] button")?.focus();
     } else {
       focusAct();
     }
@@ -321,8 +341,9 @@
       } else {
         session.drop(shown);
       }
-    } catch {
-      editProblem = "Kata couldn't open this card. Try again.";
+    } catch (error) {
+      const waiting = answersWaiting(error);
+      editProblem = waiting === null ? "Kata couldn't open this card. Try again." : `Kata saves your last answers before it opens a card. ${notSavedYet(waiting)}`;
     }
   }
 
@@ -404,6 +425,15 @@
 
 <svelte:window {onkeydown} />
 
+<!-- In place of the cards while answers can't be saved yet: reading on would offer them again. -->
+{#snippet savingFirst(answers: number, onretry: () => void)}
+  <div class="note" role="alert" data-answers-waiting>
+    <p class="done">{SAVING_FIRST}</p>
+    <p class="muted">{notSavedYet(answers)}</p>
+    <button class="btn" onclick={onretry}>Try again</button>
+  </div>
+{/snippet}
+
 <div class="review" data-review role="dialog" aria-modal="true" aria-labelledby="review-title" bind:this={layer}>
   <Peeks decks={library.decks.filter((d) => scope.kind === "all" || d.id !== scope.deck)} />
   <div class="content" bind:this={content}>
@@ -479,6 +509,8 @@
           <p>Your cards couldn't be read.</p>
           <button class="btn" onclick={begin}>Try again</button>
         </div>
+      {:else if opened === "waiting"}
+        {@render savingFirst(waitingAnswers, () => void saveThenBegin())}
       {:else if matching}
         {#key board}
           <MatchBoard prompts={board} reduced={motion.reduced} onmatch={matched} onsay={say} ondone={() => (board = [])} />
@@ -488,6 +520,8 @@
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} frozen={waiting} {onfeel} ongrade={grade} bind:card />
       {:else if opened === "open" && !current && !session.readFailed && !session.done}
         <p class="note muted" role="status" data-reading>Reading your next cards.</p>
+      {:else if opened === "open" && !current && session.waiting !== null}
+        {@render savingFirst(session.waiting, () => void readAgain())}
       {:else if opened === "open" && !current && session.readFailed}
         <div class="note" role="alert" data-read-failed>
           <p class="done">Your next cards couldn't be read.</p>

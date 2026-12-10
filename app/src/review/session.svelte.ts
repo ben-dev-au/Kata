@@ -3,7 +3,7 @@
 // answer handed to the core's write queue, one after another, so grading
 // never waits on the disk.
 import { todayInfo } from "../nav/day";
-import { type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { answersWaiting, type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -74,6 +74,8 @@ export class Session {
   #next = $state.raw<string | null>(null);
   #reading = $state.raw<Promise<void> | null>(null);
   #readFailed = $state(false);
+  /** Answers that can't be saved yet, when the next read waits for them: it would offer them again. */
+  #waiting = $state<number | null>(null);
   /** Bumped by `start`, so a page read for an earlier session is dropped. */
   #generation = 0;
   #ops: Op[] = [];
@@ -133,12 +135,17 @@ export class Session {
   }
 
   get done(): boolean {
-    return this.#query !== null && this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null;
+    return this.#query !== null && this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null && this.#waiting === null;
   }
 
   /** The next page couldn't be read; "Try again" reads it again. */
   get readFailed(): boolean {
     return this.#readFailed;
+  }
+
+  /** While the next read waits for answers that can't be saved yet: how many. "Try again" saves them, then reads. */
+  get waiting(): number | null {
+    return this.#waiting;
   }
 
   get saving(): Saving {
@@ -171,6 +178,7 @@ export class Session {
     this.#next = null;
     this.#reading = null;
     this.#readFailed = false;
+    this.#waiting = null;
     this.#last = null;
     this.#seen.clear();
     this.#given.clear();
@@ -359,14 +367,27 @@ export class Session {
     }
   }
 
-  /** "Try again": write what failed, and read a page that failed. Resolves once that page is read (or fails again). */
-  retry(): Promise<void> {
-    if (this.#saving === "failed") {
+  /**
+   * "Try again": write what failed, and read a page that failed. Resolves
+   * once that page is read (or fails again). A read that waited for
+   * answers is read once they are handed back to be written.
+   */
+  async retry(): Promise<void> {
+    const waited = this.#waiting !== null;
+    if (this.#saving === "failed" || waited) {
       this.#ops.push({ kind: "retry" });
     }
     this.#pump();
+    if (waited) {
+      // Calls sent together may arrive in any order: the read follows the retry.
+      while (this.#pumped) {
+        await this.#pumped;
+      }
+      // Today's time, checked when the offer ran out, is checked again.
+      this.#finishIfDone();
+    }
     this.#readAhead();
-    return this.#reading ?? Promise.resolve();
+    await this.#reading;
   }
 
   /** Resolves once nothing is being written (all written, or a write failed) and the summary is read. */
@@ -526,16 +547,18 @@ export class Session {
           return;
         }
         this.#next = page.next;
+        this.#waiting = null;
         // A counted page says what's left now, so cards deleted meanwhile drop out.
         const left = page.total ?? this.#unread;
         this.#unread = page.next === null ? 0 : Math.max(0, left - page.prompts.length);
         this.#give(page.prompts);
         this.#queue = [...this.#queue, ...page.prompts];
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         // Read again on the next answer, or on "Try again".
         if (generation === this.#generation) {
           this.#readFailed = true;
+          this.#waiting = answersWaiting(error);
         }
       })
       .finally(() => {
@@ -559,6 +582,8 @@ export class Session {
       return;
     }
     this.#checkedTime = true;
+    this.#readFailed = false;
+    this.#waiting = null;
     const generation = this.#generation;
     this.#reading = (async () => {
       // The core counts the time of answers in its queue: hand it the last ones first.
@@ -587,8 +612,16 @@ export class Session {
         this.#shownAt = performance.now();
       }
     })()
-      // A read that fails leaves the session done, as today's offer is.
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        // A read that fails leaves the session done, as today's offer is;
+        // one that waits for answers is read again on "Try again".
+        const waiting = answersWaiting(error);
+        if (waiting !== null && generation === this.#generation) {
+          this.#checkedTime = false;
+          this.#readFailed = true;
+          this.#waiting = waiting;
+        }
+      })
       .finally(() => {
         if (generation === this.#generation) {
           this.#reading = null;

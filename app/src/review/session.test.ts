@@ -280,6 +280,27 @@ test("a failed write is kept and retried", async () => {
   expect(session.saving).toBe("idle");
 });
 
+test("a page read while answers can't be saved says they wait, and comes once Try again saves them", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  const session = await started(core);
+  core.failWrites(true);
+  for (let i = 0; i < PAGE && session.current; i += 1) {
+    session.answer("good");
+  }
+  await vi.waitFor(() => {
+    expect(session.readFailed).toBe(true);
+  });
+  // Read on, the page would offer the cards just answered again.
+  expect([session.current, session.done]).toEqual([null, false]);
+  expect(session.waiting).toBeGreaterThan(0);
+  core.failWrites(false);
+  await session.retry();
+  expect(session.current).not.toBeNull();
+  expect([session.readFailed, session.waiting]).toEqual([false, null]);
+  await session.settled();
+  expect(core.answersWritten).toHaveLength(PAGE);
+});
+
 test("left counts what will be asked", async () => {
   const core = new FakeCore({ specs: SPECS });
   const [deck] = await core.decks(today());
