@@ -27,9 +27,9 @@ test("a file of kept writes, all saved, that couldn't be removed is named", () =
   });
 });
 
-test("a disk where changes can't be kept is said so, calmly", () => {
-  expect(told({ kind: "cantKeep" })).toEqual({
-    words: "Kata can't keep unsaved changes on this disk for next time, so if a change hasn't saved when you quit, it won't be kept.",
+test("kept changes that wait for a folder Kata can hold alone are said so, calmly", () => {
+  expect(told({ kind: "keptWaiting" })).toEqual({
+    words: "Some changes from last time are waiting to be saved. Kata saves them the next time it opens with its data folder to itself.",
     file: null,
     after: "",
   });

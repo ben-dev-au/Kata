@@ -8,6 +8,7 @@ pub mod data_folder;
 mod editor_commands;
 pub mod formatter_store;
 pub mod launch;
+pub mod lease;
 pub mod logging;
 pub mod media_scheme;
 pub mod names;

@@ -23,7 +23,10 @@
 //! never kept again.
 //!
 //! Only the Kata holding the data folder ([`DataFolder`]) reads or writes
-//! the file, so two copies of Kata never write the same item.
+//! the file, so two copies of Kata never write the same item. A Kata that
+//! can't hold it keeps its writes in a file of its own beside it, named by
+//! its batch, so no two clash; the next Kata to hold the folder adds them
+//! to the file and writes them.
 //!
 //! A file that can't be read, or that a newer Kata wrote, is never deleted:
 //! it is set aside under another name beside it, and the log says where.
@@ -157,9 +160,10 @@ pub enum Notice {
     /// Some kept writes couldn't be written yet: they are written before
     /// anything else, and what that finds is told then.
     StillSaving,
-    /// The data folder's disk takes no locks, so writes left on quitting
-    /// can't be kept safely there: none are kept, nor written from there.
-    CantKeep,
+    /// Writes kept from quitting wait in the data folder, but this Kata
+    /// can't hold the folder alone (a disk that takes neither locks nor a
+    /// lease): they are written when a Kata next holds it.
+    KeptWaiting,
     /// Every write kept in `file` is written, but the file couldn't be
     /// removed: it is settled again at the next open, writing nothing twice.
     NotRemoved { file: String },
@@ -202,6 +206,8 @@ pub enum Replayed {
     /// The file couldn't be read, or a newer Kata wrote it: set aside at
     /// this path, untouched, and nothing written.
     SetAside(PathBuf),
+    /// The folder isn't held: nothing was read or written.
+    Unguarded,
 }
 
 enum Read {
@@ -214,8 +220,43 @@ fn path_in(folder: &Path) -> PathBuf {
     folder.join(UNSAVED_FILE)
 }
 
+/// The prefix of a file of writes kept by a Kata that couldn't hold the
+/// folder: its batch id follows, then `.json`.
+const OWN_FILE_PREFIX: &str = "unsaved-writes.batch-";
+
+/// The file a Kata that can't hold the folder keeps `batch` in.
+fn own_file(folder: &Path, batch: Batch) -> PathBuf {
+    folder.join(format!("{OWN_FILE_PREFIX}{}.json", batch.0))
+}
+
+/// Files of writes kept by Katas that couldn't hold the folder, by name,
+/// oldest first.
+fn own_files(folder: &Path) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let batch = name.strip_prefix(OWN_FILE_PREFIX).and_then(|rest| rest.strip_suffix(".json"));
+        if batch.is_some_and(|id| id.parse::<uuid::Uuid>().is_ok()) {
+            found.push((entry.metadata()?.modified()?, name));
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, name)| name).collect())
+}
+
+/// Whether any writes are kept in `folder`, held or not.
+#[must_use]
+pub fn any_kept(folder: &DataFolder) -> bool {
+    path_in(folder.path()).exists() || own_files(folder.path()).is_ok_and(|found| !found.is_empty())
+}
+
 fn read(folder: &Path) -> Read {
-    let bytes = match fs::read(path_in(folder)) {
+    read_at(&path_in(folder))
+}
+
+fn read_at(path: &Path) -> Read {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Missing,
         Err(e) => return Read::Unreadable(e.to_string()),
@@ -385,6 +426,16 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
     if items.is_empty() {
         return Ok(());
     }
+    if !held.is_held() {
+        // Another Kata may hold the file: these go in one of their own,
+        // added to it by the next Kata to hold the folder.
+        let file = UnsavedFile {
+            batches: VecDeque::from([KeptBatch { id: batch, items: items.into() }]),
+            ..UnsavedFile::begun()
+        };
+        let bytes = serde_json::to_vec(&file).map_err(io::Error::other)?;
+        return write_whole(held, &own_file(held.path(), batch), &bytes);
+    }
     let mut file = match read(held.path()) {
         Read::Kept(file) => file,
         Read::Missing => UnsavedFile::begun(),
@@ -450,6 +501,12 @@ pub fn replay_with(
     notices: &mut Vec<Notice>,
     mut step: impl FnMut(Step),
 ) -> Replayed {
+    if !held.is_held() {
+        return Replayed::Unguarded;
+    }
+    if let Err(e) = gather(held, notices) {
+        return Replayed::Stopped(format!("writes kept beside {UNSAVED_FILE} couldn't be added to it: {e}"));
+    }
     let mut file = match read(held.path()) {
         Read::Missing => return Replayed::Nothing,
         Read::Kept(file) => file,
@@ -527,6 +584,52 @@ pub fn replay_with(
         eprintln!("kata: {UNSAVED_FILE} is removed, but the data folder couldn't be synced: {e}");
     }
     Replayed::Written
+}
+
+/// Add the writes kept in files of their own, by Katas that couldn't hold
+/// the folder, to the file, oldest first, then remove those files. A batch
+/// the file holds already (added before a stop) is added once. One that
+/// can't be read is set aside, and said so in `notices`.
+fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
+    let names = own_files(held.path())?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut file = match read(held.path()) {
+        Read::Kept(file) => file,
+        Read::Missing => UnsavedFile::begun(),
+        Read::Unreadable(why) => {
+            let aside = set_aside(held, UNSAVED_FILE, &why)?;
+            notices.push(Notice::SetAside { file: name_of(&aside) });
+            UnsavedFile::begun()
+        }
+    };
+    let mut gathered = Vec::new();
+    for name in names {
+        match read_at(&held.path().join(&name)) {
+            Read::Kept(own) => {
+                for batch in own.batches {
+                    if !file.batches.iter().any(|kept| kept.id == batch.id) {
+                        file.batches.push_back(batch);
+                    }
+                }
+                gathered.push(name);
+            }
+            Read::Unreadable(why) => {
+                let aside = set_aside(held, &name, &why)?;
+                notices.push(Notice::SetAside { file: name_of(&aside) });
+            }
+            Read::Missing => {}
+        }
+    }
+    if gathered.is_empty() {
+        return Ok(());
+    }
+    store(held, &file)?;
+    for name in gathered {
+        fs::remove_file(held.path().join(name))?;
+    }
+    held.sync_names()
 }
 
 /// Stop a replay for `why`. If a mark may stand in the file (`marked`),

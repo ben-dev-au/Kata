@@ -943,31 +943,6 @@ fn a_file_all_written_that_cant_be_removed_never_holds_the_queue_up() {
 }
 
 #[test]
-fn a_disk_that_cant_lock_opens_without_keeping_and_says_so() {
-    use std::fs::{File, TryLockError};
-    let dir = tempfile::tempdir().unwrap();
-    three_kept(dir.path());
-    let kept = fs::read(file(dir.path())).unwrap();
-    // Some network homes take no locks at all.
-    let no_locks = |_: &File| Err(TryLockError::Error(std::io::ErrorKind::Unsupported.into()));
-    let shared = Arc::new(Shared::default());
-    assert_eq!(shared.hold_folder_with(dir.path(), no_locks), Ok(()), "the library still opens");
-    // Unguarded, nothing kept is written, nor anything kept.
-    let mut lib = reopened(dir.path());
-    shared.replay_kept(&mut lib);
-    shared.opener().finish(Ok(lib));
-    assert_eq!(shared.opening_notices(), Ok(vec![Notice::CantKeep]));
-    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), Vec::<String>::new());
-    assert_eq!(fs::read(file(dir.path())).unwrap(), kept, "left as it was");
-    // Another Kata holding the folder still refuses it.
-    let first = held(dir.path());
-    let second = Shared::default();
-    let refused = second.hold_folder_with(dir.path(), File::try_lock).unwrap_err();
-    assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
-    drop(first);
-}
-
-#[test]
 fn writes_kept_whose_folder_sync_failed_are_kept_once_and_let_the_app_go() {
     let dir = tempfile::tempdir().unwrap();
     let (unsynced, cards, other, _) = on_disk(dir.path());
@@ -1101,4 +1076,107 @@ fn kept_writes_all_written_in_session_whose_file_cant_be_removed_hold_nothing_up
     assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy", "Hard"]);
     assert_eq!(shared.kept_written(), [Notice::NotRemoved { file: UNSAVED_FILE.into() }]);
     assert!(file(dir.path()).exists(), "left, written, for the next open to remove");
+}
+
+/// A disk that takes no locks at all, as some network homes are.
+fn no_locks(_: &std::fs::File) -> Result<(), std::fs::TryLockError> {
+    Err(std::fs::TryLockError::Error(std::io::ErrorKind::Unsupported.into()))
+}
+
+/// A lease's beat, quick for tests.
+const QUICK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The data folder `dir` on a disk that takes no locks, as a Kata opening holds it.
+fn held_without_locks(dir: &Path) -> Result<DataFolder, kata_app::data_folder::NotHeld> {
+    DataFolder::hold_with(dir, no_locks, QUICK)
+}
+
+#[test]
+fn a_disk_that_takes_no_locks_is_still_held_and_writes_what_was_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    let shared = Arc::new(Shared::default());
+    let folder = held_without_locks(dir.path()).unwrap();
+    assert!(folder.is_held(), "by a lease");
+    shared.use_folder(folder);
+    let mut lib = reopened(dir.path());
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.opening_notices(), Ok(vec![]));
+    assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+    assert!(!file(dir.path()).exists());
+    // Another Kata on the same disk is refused while this one runs.
+    assert!(matches!(held_without_locks(dir.path()), Err(kata_app::data_folder::NotHeld::Elsewhere)));
+    drop(shared);
+}
+
+#[test]
+fn a_lock_that_fails_in_passing_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut failed = false;
+    let once = move |f: &std::fs::File| {
+        if std::mem::replace(&mut failed, true) {
+            f.try_lock()
+        } else {
+            Err(std::fs::TryLockError::Error(std::io::Error::other("no locks free just now")))
+        }
+    };
+    let folder = DataFolder::hold_with(dir.path(), once, QUICK).unwrap();
+    // Held by the lock itself, not a lease: another Kata is refused at once.
+    assert!(folder.is_held());
+    assert!(!dir.path().join(kata_app::data_folder::LEASE_FILE).exists());
+    let refused = Shared::default().hold_folder(dir.path()).unwrap_err();
+    assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
+}
+
+#[test]
+fn with_no_guard_at_all_quitting_anyway_keeps_under_a_name_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let kept = fs::read(file(dir.path())).unwrap();
+    // No locks, and no lease file can be made either.
+    fs::create_dir(dir.path().join(kata_app::data_folder::LEASE_FILE)).unwrap();
+    let unguarded = || {
+        let shared = Arc::new(Shared::default());
+        let folder = held_without_locks(dir.path()).unwrap();
+        assert!(!folder.is_held(), "unguarded, the library still opens");
+        shared.use_folder(folder);
+        let mut lib = reopened(dir.path());
+        shared.replay_kept(&mut lib);
+        shared.opener().finish(Ok(lib));
+        shared
+    };
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    for grade in [Grade::Hard, Grade::Easy] {
+        let shared = unguarded();
+        // What was kept is told of, never written, and left as it was.
+        assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+        assert_eq!(
+            serde_json::to_value(Notice::KeptWaiting).unwrap(),
+            serde_json::json!({ "kind": "keptWaiting" })
+        );
+        assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), Vec::<String>::new());
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        shared.hold_writer();
+        shared.review_later(&front(&cards[1]), grade, StudyMode::Flip, 1_000).unwrap();
+        assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+        assert_eq!(shared.quit_anyway(), Ok(()));
+        other.execute_batch("COMMIT").unwrap();
+    }
+    assert_eq!(fs::read(file(dir.path())).unwrap(), kept, "never touched unguarded");
+    // Once Kata can hold the folder, everything kept is written, in order.
+    fs::remove_dir(dir.path().join(kata_app::data_folder::LEASE_FILE)).unwrap();
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let of = |card: &str| -> Vec<String> {
+        reviews_in(&lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect()
+    };
+    assert_eq!(of(&cards[0]), ["Again", "Good", "Easy"]);
+    assert_eq!(of(&cards[1]), ["Hard", "Easy"]);
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("unsaved-writes"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
 }

@@ -7,7 +7,6 @@
 //! Where the quit can't be held (the system ending the app), what is left
 //! is kept in that file all the same.
 
-use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -73,44 +72,26 @@ impl Shared {
     /// left on quitting anyway is kept there, and what was kept there last
     /// time is written. Held until this is dropped.
     ///
-    /// A disk that takes no locks isn't held: the library opens, but
-    /// nothing is kept or replayed, and the person is told.
+    /// A disk that takes neither locks nor a lease opens unguarded: what is
+    /// left is kept in a file of this session's own, nothing kept is
+    /// written, and the person hears of any that wait.
     ///
     /// # Errors
     /// `Locked` while another Kata holds it, `Disk` when it can't be made:
     /// the library is not opened then, and nothing is kept.
     pub fn hold_folder(&self, folder: &Path) -> Result<(), OpenFailed> {
-        self.hold_folder_with(folder, File::try_lock)
-    }
-
-    /// As [`Shared::hold_folder`], locking with `lock`: for tests, a disk
-    /// that takes no locks.
-    ///
-    /// # Errors
-    /// As [`Shared::hold_folder`].
-    pub fn hold_folder_with(
-        &self,
-        folder: &Path,
-        lock: impl FnOnce(&File) -> Result<(), TryLockError>,
-    ) -> Result<(), OpenFailed> {
         let failed = |reason| OpenFailed { reason, folder: folder.display().to_string() };
-        let held = match DataFolder::hold_with(folder, lock) {
-            Ok(held) => held,
-            Err(NotHeld::Elsewhere) => return Err(failed(OpenFailure::Locked)),
-            // Opened unguarded: nothing is kept or replayed, and the person
-            // hears that unsaved changes can't be kept on this disk.
-            Err(NotHeld::CantLock(e)) => {
-                eprintln!("kata: the data folder's disk takes no locks ({e}); nothing is kept there");
-                self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).push(Notice::CantKeep);
-                return Ok(());
+        match DataFolder::hold(folder) {
+            Ok(held) => {
+                self.use_folder(held);
+                Ok(())
             }
+            Err(NotHeld::Elsewhere) => Err(failed(OpenFailure::Locked)),
             Err(NotHeld::Disk(e)) => {
                 eprintln!("kata: the data folder couldn't be held: {e}");
-                return Err(failed(OpenFailure::Disk));
+                Err(failed(OpenFailure::Disk))
             }
-        };
-        self.use_folder(held);
-        Ok(())
+        }
     }
 
     /// Keep what is left on quitting anyway in `held`, the data folder
@@ -134,7 +115,8 @@ impl Shared {
                 self.kept_waiting(unsaved::waiting(&folder, Some(lib)));
             }
             Replayed::NotRemoved(why) => eprintln!("kata: writes kept from quitting are written: {why}"),
-            Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) => {}
+            Replayed::Unguarded if unsaved::any_kept(&folder) => found.push(Notice::KeptWaiting),
+            Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Unguarded => {}
         }
         self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
     }
@@ -152,7 +134,7 @@ impl Shared {
                     eprintln!("kata: writes kept from quitting are written: {why}");
                     None
                 }
-                Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) => None,
+                Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Unguarded => None,
             })
         })
         .unwrap_or_else(|e| Some((unsaved::waiting(&folder, None), message(&e))))
