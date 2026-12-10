@@ -1622,6 +1622,23 @@ fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
 }
 
 #[test]
+fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    // This one's folder lock failed (a flaky disk): it holds the local ones only.
+    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
+    emptied(locks.path());
+    let second = DataFolder::hold_in(dir.path(), &[locks.path()], std::fs::File::try_lock).unwrap();
+    assert!(!first.is_held(), "another Kata holds it now");
+    // A cleaner empties the local locks again: the other still holds the folder's own.
+    emptied(locks.path());
+    assert!(!first.is_held(), "still theirs by the folder's own lock");
+    assert!(second.is_held());
+    drop(second);
+    assert!(first.is_held(), "taken back once that one lets go");
+}
+
+#[test]
 fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();

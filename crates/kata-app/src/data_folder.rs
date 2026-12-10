@@ -197,6 +197,9 @@ impl DataFolder {
         let mut local = self.guard.local.lock().unwrap_or_else(PoisonError::into_inner);
         let mut let_go = self.guard.let_go.lock().unwrap_or_else(PoisonError::into_inner);
         if !let_go.is_empty() {
+            if !self.folder_lock_free() {
+                return false;
+            }
             let Ok(again) = let_go.iter().map(|path| take_local(path)).collect::<Result<Vec<_>, ()>>() else {
                 return false;
             };
@@ -212,7 +215,8 @@ impl DataFolder {
                 continue;
             }
             eprintln!("kata: the data folder's lock on this machine was deleted; taking it again");
-            let Ok(again) = take_local(&held.path) else {
+            let again = if self.folder_lock_free() { take_local(&held.path) } else { Err(()) };
+            let Ok(again) = again else {
                 eprintln!(
                     "kata: another Kata took the data folder's lock on this machine; this one stands down"
                 );
@@ -223,6 +227,17 @@ impl DataFolder {
         }
         *local = kept;
         !local.is_empty()
+    }
+
+    /// Whether no other Kata holds the folder's own lock, for taking the
+    /// locks on this machine again: a deleted one made again is a new file,
+    /// which proves nothing about who holds the folder. Where the folder's
+    /// disk takes no locks, nothing says otherwise.
+    fn folder_lock_free(&self) -> bool {
+        let file = File::options().create(true).truncate(false).write(true).open(self.path.join(LOCK_FILE));
+        // Held only for the look, and let go at once. Asked only while this
+        // Kata holds no lock on that file itself.
+        file.map_or(true, |file| locked(file, File::try_lock).is_ok())
     }
 
     /// As held, syncing its list of names with `sync` in place of the
