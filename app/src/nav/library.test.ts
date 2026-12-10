@@ -334,18 +334,20 @@ class SkewedCore extends FakeCore {
   }
 }
 
+// Each starts half a minute past the minute, so the minute's check never
+// lands on the core's midnight: only waiting for the day's end turns it.
 test("the_day_turns_when_the_cores_day_ends_before_the_browsers_midnight", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(sydney("2026-12-06T23:00:00"));
+  vi.setSystemTime(sydney("2026-12-06T23:00:30"));
   const core = new SkewedCore(30 * 60_000);
   const library = new Library(core);
   await library.load();
   const stop = library.watchDay();
   expect(library.date).toBe(december(6));
-  await vi.advanceTimersByTimeAsync(29 * 60_000);
+  // A moment before the core's 7 December begins, at 23:30 on the browser's clock.
+  await vi.advanceTimersByTimeAsync(29 * 60_000 + 29_999);
   expect([library.date, core.asked.length]).toEqual([december(6), 1]);
-  // The core's 7 December began at 23:30 on the browser's clock: read at once.
-  await vi.advanceTimersByTimeAsync(60_000 + 1);
+  await vi.advanceTimersByTimeAsync(2);
   expect(library.date).toBe(december(7));
   expect(core.asked).toHaveLength(2);
   expect(library.dayRead?.startMs).toBe(sydney("2026-12-06T23:30:00").getTime());
@@ -354,7 +356,7 @@ test("the_day_turns_when_the_cores_day_ends_before_the_browsers_midnight", async
 
 test("the_day_holds_until_the_cores_day_ends_past_the_browsers_midnight", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(sydney("2026-12-06T23:50:00"));
+  vi.setSystemTime(sydney("2026-12-06T23:50:30"));
   const core = new SkewedCore(-30 * 60_000);
   const library = new Library(core);
   await library.load();
@@ -362,11 +364,11 @@ test("the_day_holds_until_the_cores_day_ends_past_the_browsers_midnight", async 
   // The browser's clock reads 7 December, but the core's day is still the 6th.
   await vi.advanceTimersByTimeAsync(15 * 60_000);
   expect(library.date).toBe(december(6));
-  expect(await core.today(library.now())).toMatchObject({ day: { localDay: december(6) } });
-  // Its 7 December begins at 00:30 on the browser's clock.
-  await vi.advanceTimersByTimeAsync(24 * 60_000);
+  expect(library.dayRead).toMatchObject({ localDay: december(6), endMs: sydney("2026-12-07T00:30:00").getTime() });
+  // A moment before its 7 December begins, at 00:30 on the browser's clock.
+  await vi.advanceTimersByTimeAsync(24 * 60_000 + 29_999);
   expect(library.date).toBe(december(6));
-  await vi.advanceTimersByTimeAsync(60_000 + 1);
+  await vi.advanceTimersByTimeAsync(2);
   expect(library.date).toBe(december(7));
   stop();
 });
@@ -414,4 +416,45 @@ test("a_zone_the_browser_knows_but_the_core_does_not_counts_days_in_utc", async 
   await core.today(library.now());
   await core.study({ scope: { kind: "all" }, mode: "flip", day: library.now(), cards: null }, null, 5);
   expect(core.asked.slice(1)).toEqual(["UTC", "UTC", "UTC"]);
+});
+
+/** A core whose time zone database has `zone`, newer than the browser's: it counts the zone as `like`. */
+class NewerCore extends FakeCore {
+  readonly asked: string[] = [];
+
+  constructor(
+    readonly zone: string,
+    readonly like: string,
+  ) {
+    super(SCREENSHOT);
+  }
+
+  #known(day: Day): Day {
+    this.asked.push(day.zone);
+    return day.zone === this.zone ? { ...day, zone: this.like } : day;
+  }
+
+  override decks(day: Day): Promise<DeckList> {
+    return super.decks(this.#known(day));
+  }
+
+  override today(day: Day): Promise<Today> {
+    return super.today(this.#known(day));
+  }
+}
+
+test("a_zone_the_core_knows_but_the_browser_does_not_is_still_sent_and_the_cores_day_used", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(sydney("2026-12-07T09:00:00"));
+  const zone = "Antarctica/Newer_Station";
+  expect(isZone(zone)).toBe(false);
+  pinDeviceZone(zone);
+  const core = new NewerCore(zone, "Australia/Sydney");
+  const library = new Library(core);
+  await library.load();
+  expect(library.unknownZone).toBeNull();
+  expect([library.day.zone, library.now().zone]).toEqual([zone, zone]);
+  expect(library.dayRead).toEqual((await core.decks({ zone, now: Date.now() })).day);
+  expect(library.date).toBe(december(7));
+  expect(core.asked).toEqual([zone, zone]);
 });
