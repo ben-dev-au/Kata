@@ -490,7 +490,7 @@ fn what_the_next_open_found_is_told_once_the_library_is_open() {
     // As opening does: the writes kept are written before the library is shared.
     let shared = Arc::new(Shared::default());
     shared.use_folder(held(dir.path()));
-    shared.replay_kept(&mut lib);
+    shared.replay_kept_within(&mut lib, WHOLE);
     shared.opener().finish(Ok(lib));
     let told = shared.opening_notices().unwrap();
     assert!(matches!(told.as_slice(), [Notice::EditNotApplied { .. }]), "{told:?}");
@@ -557,7 +557,7 @@ fn a_second_kata_neither_writes_nor_keeps_what_the_first_holds() {
     let refused = second.hold_folder(dir.path(), &local()).unwrap_err();
     assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
     let mut lib = reopened(dir.path());
-    second.replay_kept(&mut lib);
+    second.replay_kept_within(&mut lib, WHOLE);
     assert_eq!(grades(&lib), Vec::<String>::new(), "nothing written by the second");
     // Nor can it keep anything in the first one's file.
     second.opener().finish(Err(refused));
@@ -566,7 +566,7 @@ fn a_second_kata_neither_writes_nor_keeps_what_the_first_holds() {
     assert!(second.quit_anyway().is_err());
     // The first writes what was kept, once: at opening, or by its queue
     // if opening's time runs out.
-    first.replay_kept(&mut lib);
+    first.replay_kept_within(&mut lib, WHOLE);
     first.kept_written();
     assert_eq!(grades(&lib), ["Again", "Good", "Easy"]);
     assert!(!file(dir.path()).exists());
@@ -683,6 +683,10 @@ fn a_file_set_aside_while_quitting_is_told_once_at_the_next_open() {
 
 const DAY: i64 = 86_400_000;
 
+/// A budget for writing what was kept at opening that never runs out,
+/// for tests of what opening writes, whatever else the machine is doing.
+const WHOLE: std::time::Duration = std::time::Duration::from_secs(3_600);
+
 /// Kept writes of three answers to card 0, and a session opening a day
 /// later while another program holds the library, so they can't be
 /// written yet: the session, its clock, and the other program's hold.
@@ -702,7 +706,7 @@ fn opened_with(dir: &Path) -> (Arc<Shared>, rusqlite::Connection) {
     let mut lib = Library::open(&dir.join("library.kata"), Box::new(clock)).unwrap();
     let other = rusqlite::Connection::open(dir.join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    shared.replay_kept(&mut lib);
+    shared.replay_kept_within(&mut lib, WHOLE);
     shared.opener().finish(Ok(lib));
     (shared, other)
 }
@@ -737,7 +741,7 @@ fn the_person_hears_kept_writes_are_still_saving_until_they_are() {
     let mut lib = reopened(dir.path());
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    shared.replay_kept(&mut lib);
+    shared.replay_kept_within(&mut lib, WHOLE);
     shared.opener().finish(Ok(lib));
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
     assert_eq!(shared.unsaved(), Unsaved { answers: 0, edits: 1, undos: 0 }, "a quit now would say so");
@@ -921,7 +925,7 @@ fn what_still_waits_is_counted_without_a_write_its_mark_shows_done() {
     let shared = Arc::new(Shared::default());
     shared.use_folder(held(dir.path()));
     let mut lib = reopened(dir.path());
-    shared.replay_kept(&mut lib);
+    shared.replay_kept_within(&mut lib, WHOLE);
     shared.opener().finish(Ok(lib));
     assert_eq!(shared.unsaved(), Unsaved { answers: 2, edits: 0, undos: 0 });
 }
@@ -955,7 +959,7 @@ fn a_file_all_written_that_cant_be_removed_never_holds_the_queue_up() {
     let freed = FreedAfter(file(dir.path()));
     immutable(&file(dir.path()));
     let mut lib = reopened(dir.path());
-    shared.replay_kept(&mut lib);
+    shared.replay_kept_within(&mut lib, WHOLE);
     shared.opener().finish(Ok(lib));
     shared.review_later(&front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
     let settled = shared.settle_writes(std::time::Duration::from_secs(30));
@@ -1093,7 +1097,7 @@ fn kept_writes_all_written_in_session_whose_file_cant_be_removed_hold_nothing_up
     let mut lib = reopened(dir.path());
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    shared.replay_kept(&mut lib);
+    shared.replay_kept_within(&mut lib, WHOLE);
     shared.opener().finish(Ok(lib));
     armed.store(true, Ordering::SeqCst);
     shared.review_later(&front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
@@ -1134,7 +1138,7 @@ fn a_disk_that_takes_no_locks_is_still_held_and_writes_what_was_kept() {
     assert!(folder.is_held(), "by the lock on this machine");
     shared.use_folder(folder);
     let mut lib = reopened(dir.path());
-    shared.replay_kept(&mut lib);
+    shared.replay_kept_within(&mut lib, WHOLE);
     shared.opener().finish(Ok(lib));
     assert_eq!(shared.opening_notices(), Ok(vec![]));
     assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
@@ -1188,7 +1192,7 @@ fn with_no_guard_at_all_quitting_anyway_keeps_under_a_name_of_its_own() {
         let shared = Arc::new(Shared::default());
         shared.use_folder(unguarded(dir.path()));
         let mut lib = reopened(dir.path());
-        shared.replay_kept(&mut lib);
+        shared.replay_kept_within(&mut lib, WHOLE);
         shared.opener().finish(Ok(lib));
         shared
     };
@@ -1368,7 +1372,10 @@ fn replaying_many_kept_answers_takes() {
         many_kept(dir.path(), &cards[0], n);
         let mut lib = reopened(dir.path());
         let started = std::time::Instant::now();
-        assert_eq!(unsaved::replay_at_open(&held(dir.path()), &mut lib, &mut Vec::new()), Replayed::Paused);
+        assert_eq!(
+            unsaved::replay_at_open(&held(dir.path()), &mut lib, &mut Vec::new(), unsaved::OPENING_BUDGET),
+            Replayed::Paused
+        );
         eprintln!("opening with {n} kept answers waited {:?}", started.elapsed());
     }
 }
@@ -1718,4 +1725,50 @@ fn each_way_a_disk_refuses_to_write_through_falls_back_to_a_plain_sync() {
         assert!(refusing.sync_file(&file).is_ok(), "error {refused}");
         drop(refusing);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_log_of_marks_that_cant_be_read_stops_the_replay_rather_than_write_twice() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept_written_to(dir.path(), 1);
+    let log = dir.path().join(unsaved::PROGRESS_FILE);
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut lib = reopened(dir.path());
+    let stopped = replay(dir.path(), &mut lib);
+    assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
+    // Readable again, it is written from where the log says, each once.
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let of: Vec<String> = reviews_in(&lib).into_iter().filter(|r| r.0 == cards[0]).map(|r| r.1).collect();
+    assert_eq!(of, ["Again", "Good", "Easy"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_kept_while_the_log_cant_be_read_go_beside_the_file_and_are_written_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept_written_to(dir.path(), 1);
+    let log = dir.path().join(unsaved::PROGRESS_FILE);
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    let card: kata_core::ids::CardId = cards[1].parse().unwrap();
+    let prompt = kata_core::ids::PromptRef { card, key: "front".parse().unwrap() };
+    let answer = Kept::Review {
+        ticket: 0,
+        prompt,
+        grade: Grade::Hard,
+        mode: StudyMode::Flip,
+        duration_ms: 1_000,
+        at_ms: T0,
+    };
+    unsaved::keep(&held(dir.path()), Batch::began_at(T0 + DAY), vec![answer]).unwrap();
+    assert!(kept_json(dir.path()).get("progress").is_some(), "the file, and so its log, left as they were");
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut lib = reopened(dir.path());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    let mut written = grades(&lib);
+    written.sort();
+    assert_eq!(written, ["Again", "Easy", "Good", "Hard"]);
 }

@@ -113,9 +113,19 @@ impl Shared {
     /// yet (a busy or full disk), is written by the queue before anything
     /// this session queues, and the person hears it is still being saved.
     pub fn replay_kept(self: &Arc<Self>, lib: &mut kata_core::store::Library) {
+        self.replay_kept_within(lib, unsaved::OPENING_BUDGET);
+    }
+
+    /// As [`Shared::replay_kept`], within `budget`: for tests, one that
+    /// never runs out, whatever else the machine is doing.
+    pub fn replay_kept_within(
+        self: &Arc<Self>,
+        lib: &mut kata_core::store::Library,
+        budget: std::time::Duration,
+    ) {
         let Some(folder) = self.quitting.folder() else { return };
         let mut found = Vec::new();
-        match unsaved::replay_at_open(&folder, lib, &mut found) {
+        match unsaved::replay_at_open(&folder, lib, &mut found, budget) {
             Replayed::Stopped(why) => {
                 eprintln!("kata: writes kept from quitting wait to be written: {why}");
                 found.push(Notice::StillSaving);

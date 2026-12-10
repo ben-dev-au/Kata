@@ -206,14 +206,19 @@ impl UnsavedFile {
     /// Take in the marks logged beside the file in `folder` since it was
     /// stored: each but the last stands for the head written, and the last
     /// marks the head now.
-    fn take_progress(&mut self, folder: &Path) {
-        let Some(id) = self.progress.take() else { return };
-        let marks = marks_logged(folder, id);
-        let Some((last, done)) = marks.split_last() else { return };
+    ///
+    /// # Errors
+    /// The disk's, when the log is there but can't be read: what it marks
+    /// can't be known, so nothing may be read from the file until it can.
+    fn take_progress(&mut self, folder: &Path) -> io::Result<()> {
+        let Some(id) = self.progress.take() else { return Ok(()) };
+        let marks = marks_logged(folder, id)?;
+        let Some((last, done)) = marks.split_last() else { return Ok(()) };
         for _ in done {
             self.pop_head();
         }
         self.writing = Some(*last);
+        Ok(())
     }
 
     /// Add `batch`, unless the file holds it already, in the order the
@@ -327,6 +332,9 @@ pub enum Replayed {
 enum Read {
     Missing,
     Unreadable(String),
+    /// The file is there, but its log of marks can't be read: what is
+    /// written of it can't be known, so it is left, untouched, for later.
+    Unsure(String),
     Kept(UnsavedFile),
 }
 
@@ -366,10 +374,10 @@ pub fn any_kept(folder: &DataFolder) -> bool {
 /// The file in `folder`, its log of marks taken in.
 fn read(folder: &Path) -> Read {
     match read_at(&path_in(folder)) {
-        Read::Kept(mut file) => {
-            file.take_progress(folder);
-            Read::Kept(file)
-        }
+        Read::Kept(mut file) => match file.take_progress(folder) {
+            Ok(()) => Read::Kept(file),
+            Err(e) => Read::Unsure(format!("{PROGRESS_FILE} couldn't be read: {e}")),
+        },
         other => other,
     }
 }
@@ -454,15 +462,23 @@ fn progress_in(folder: &Path) -> PathBuf {
 }
 
 /// The marks logged in `folder` for the file stored under `id`, in order:
-/// none if the log is another's, and none from a line cut short on.
-fn marks_logged(folder: &Path, id: uuid::Uuid) -> Vec<Mark> {
-    let Ok(bytes) = fs::read(progress_in(folder)) else { return Vec::new() };
+/// none if there is no log, or it is another's, and none from a line cut
+/// short on.
+///
+/// # Errors
+/// The disk's, when the log is there but can't be read.
+fn marks_logged(folder: &Path, id: uuid::Uuid) -> io::Result<Vec<Mark>> {
+    let bytes = match fs::read(progress_in(folder)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
     let mut lines = bytes.split_inclusive(|b| *b == b'\n').map(|line| line.strip_suffix(b"\n"));
     let head = lines.next().flatten().and_then(|line| serde_json::from_slice::<ProgressHead>(line).ok());
     if !head.is_some_and(|head| head.version == PROGRESS_VERSION && head.file == id) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    lines.map_while(|line| line.and_then(|line| serde_json::from_slice(line).ok())).collect()
+    Ok(lines.map_while(|line| line.and_then(|line| serde_json::from_slice(line).ok())).collect())
 }
 
 /// A log of marks begun, open to add to.
@@ -619,15 +635,24 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
     if items.is_empty() {
         return Ok(());
     }
-    if !held.is_held() {
-        // Another Kata may hold the file: these go in one of their own,
-        // added to it by the next Kata to hold the folder.
+    // In a file of their own, added to the file by the next Kata to hold
+    // the folder and read it.
+    let own = |items| {
         let file =
             UnsavedFile { batches: VecDeque::from([KeptBatch::of(batch, items)]), ..UnsavedFile::begun() };
         let bytes = serde_json::to_vec(&file).map_err(io::Error::other)?;
-        return kept_in(held, &own_file(held.path(), batch), &bytes);
+        kept_in(held, &own_file(held.path(), batch), &bytes)
+    };
+    if !held.is_held() {
+        // Another Kata may hold the file.
+        return own(items);
     }
     let mut file = match read(held.path()) {
+        // Stored again now, its log would be lost.
+        Read::Unsure(why) => {
+            eprintln!("kata: writes left on quitting are kept beside {UNSAVED_FILE}: {why}");
+            return own(items);
+        }
         Read::Kept(file) => file,
         Read::Missing => UnsavedFile::begun(),
         Read::Unreadable(why) => {
@@ -665,7 +690,15 @@ fn renamed(held: &DataFolder) {
 /// head its mark shows written in `lib`. Without the library, every item.
 #[must_use]
 pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
-    let Read::Kept(file) = read(folder.path()) else { return Unsaved::default() };
+    let file = match read(folder.path()) {
+        Read::Kept(file) => file,
+        // Each counted, as none is known written.
+        Read::Unsure(_) => match read_at(&path_in(folder.path())) {
+            Read::Kept(file) => file,
+            _ => return Unsaved::default(),
+        },
+        Read::Missing | Read::Unreadable(_) => return Unsaved::default(),
+    };
     let head_written = file
         .writing
         .zip(lib)
@@ -699,12 +732,17 @@ pub enum Step {
     Written(usize),
 }
 
-/// As [`replay`], for opening: writing nothing more once
-/// [`OPENING_BUDGET`] has run, so opening never waits longer, whatever
+/// As [`replay`], for opening: writing nothing more once `budget`
+/// ([`OPENING_BUDGET`]) has run, so opening never waits longer, whatever
 /// the count. What is left then waits in the file ([`Replayed::Paused`]).
-pub fn replay_at_open(held: &DataFolder, lib: &mut Library, notices: &mut Vec<Notice>) -> Replayed {
-    let until = Instant::now() + OPENING_BUDGET.saturating_sub(PAUSE_ROOM);
-    replay_until(held, lib, notices, Some(until), |_| ())
+pub fn replay_at_open(
+    held: &DataFolder,
+    lib: &mut Library,
+    notices: &mut Vec<Notice>,
+    budget: Duration,
+) -> Replayed {
+    let until = Instant::now().checked_add(budget.saturating_sub(PAUSE_ROOM));
+    replay_until(held, lib, notices, until, |_| ())
 }
 
 /// As [`replay`], calling `step` at each [`Step`]: where a crash would
@@ -734,6 +772,7 @@ fn replay_until(
     }
     let mut file = match read(held.path()) {
         Read::Missing => return Replayed::Nothing,
+        Read::Unsure(why) => return Replayed::Stopped(why),
         Read::Kept(file) => file,
         Read::Unreadable(why) => {
             return match set_aside(held, UNSAVED_FILE, &why) {
@@ -860,6 +899,7 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     let mut file = match read(held.path()) {
         Read::Kept(file) => file,
         Read::Missing => UnsavedFile::begun(),
+        Read::Unsure(why) => return Err(io::Error::other(why)),
         Read::Unreadable(why) => {
             let aside = set_aside(held, UNSAVED_FILE, &why)?;
             notices.push(Notice::SetAside { file: name_of(&aside) });
@@ -877,7 +917,8 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
                 Ok(aside) => notices.push(Notice::SetAside { file: name_of(&aside) }),
                 Err(e) => left_as_it_was(held, name, &e, notices),
             },
-            Read::Missing => {}
+            // A file of its own names no log.
+            Read::Missing | Read::Unsure(_) => {}
         }
     }
     if gathered.is_empty() {
