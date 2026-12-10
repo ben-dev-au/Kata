@@ -10,24 +10,20 @@ use std::collections::HashSet;
 use common::{HOUR_MS, T0, card, device_at, send};
 use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::date::LocalDate;
+use kata_core::day;
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::scheduler::{DAY_MS, DEFAULT_RETENTION, Scheduler};
 use kata_core::settings::Setting;
-use kata_core::store::{Ask, DayInfo, DeckPlan, Library, Order, Scope, StudyQuery, Today};
+use kata_core::store::{Ask, DeckPlan, Library, Order, Scope, StudyQuery, Today};
 
 /// Nine in the morning, 60 days after T0's day.
 const NOW: i64 = (T0 / DAY_MS + 60) * DAY_MS + 9 * HOUR_MS;
 
 /// The UTC day holding `now`, as a device in UTC sees it.
-fn day_of(now: i64) -> DayInfo {
-    let day = now.div_euclid(DAY_MS);
-    DayInfo {
-        day_start_ms: day * DAY_MS,
-        next_day_start_ms: (day + 1) * DAY_MS,
-        local_day: i32::try_from(day).unwrap(),
-    }
+fn day_of(now: i64) -> day::Day {
+    day::Day::utc(now)
 }
 
 fn date_in(days: i64) -> String {
@@ -145,28 +141,6 @@ fn an_order_by_recall_chooses_from_every_due_prompt() {
     let most = d.lib.today_with(&day, Order::MostAtRisk).unwrap().offered;
     assert_eq!(most.len(), 30);
     assert!(!most.contains(&late));
-}
-
-/// A clock change of up to four hours makes a day of 20 to 28 hours (one
-/// time zone moves two); a day of any other length isn't one.
-#[test]
-fn a_day_can_be_20_to_28_hours_long() {
-    let mut d = Day::new();
-    let deck = d.deck("Older");
-    let due = d.due_cards(deck, 3, 30);
-    let start = day_of(NOW).day_start_ms;
-    let lasting = |hours: i64| DayInfo { next_day_start_ms: start + hours * HOUR_MS, ..day_of(NOW) };
-    for hours in [20, 22, 23, 25, 26, 28] {
-        assert_eq!(d.lib.today(&lasting(hours)).unwrap().offered, due, "{hours} hours");
-        assert_eq!(flip_session(&d, lasting(hours)), due, "a session on a day of {hours} hours");
-    }
-    for hours in [-24, 0, 12, 19, 29, 48] {
-        let refused = d.lib.today(&lasting(hours));
-        assert!(matches!(refused, Err(kata_core::CoreError::InvalidInput(_))), "{hours} hours: {refused:?}");
-        let query = StudyQuery { day: lasting(hours), ..flip_query(day_of(NOW)) };
-        let refused = d.lib.study(&query, None, 20);
-        assert!(matches!(refused, Err(kata_core::CoreError::InvalidInput(_))), "{hours} hours: {refused:?}");
-    }
 }
 
 #[test]
@@ -579,7 +553,7 @@ fn holidays(d: &mut Day, spans: &[(i64, i64)]) {
     d.lib.set_setting(Setting::Holidays, &format!("[{}]", list.join(","))).unwrap();
 }
 
-fn flip_session(d: &Day, day: DayInfo) -> Vec<PromptRef> {
+fn flip_session(d: &Day, day: day::Day) -> Vec<PromptRef> {
     let query = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None, ask: Ask::Today };
     d.lib.study(&query, None, 100).unwrap().prompts.iter().map(|p| p.view.prompt).collect()
 }
@@ -791,7 +765,7 @@ fn studying_early_leaves_out_what_was_answered_since() {
     assert_eq!(asked, expected, "each once, and not the one answered since");
 }
 
-fn flip_query(day: DayInfo) -> StudyQuery {
+fn flip_query(day: day::Day) -> StudyQuery {
     StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None, ask: Ask::Today }
 }
 
@@ -799,7 +773,7 @@ fn flip_query(day: DayInfo) -> StudyQuery {
 /// run after its first page (asked of today, 20 prompts).
 fn second_page(
     d: &mut Day,
-    day: DayInfo,
+    day: day::Day,
     between: impl FnOnce(&mut Day),
 ) -> kata_core::Result<Vec<PromptRef>> {
     let first = d.lib.study(&flip_query(day_of(NOW)), None, 20).unwrap();
@@ -1226,7 +1200,7 @@ fn a_deck_two_days_out() -> (Day, Vec<PromptRef>, Vec<PromptRef>) {
 /// `under`, weakest first. How many seen
 /// prompts were left out.
 fn last_day_offer(d: &Day, seen: &[PromptRef], unseen: &[PromptRef], under: f32) -> (Vec<PromptRef>, usize) {
-    let exam = day_of(NOW).day_start_ms + 2 * DAY_MS;
+    let exam = day_of(NOW).start_ms() + 2 * DAY_MS;
     let scheduler = Scheduler::new(DEFAULT_RETENTION).unwrap();
     let (mut due_now, mut weak) = (Vec::new(), Vec::new());
     let mut kept = 0;

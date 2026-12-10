@@ -130,9 +130,9 @@ fn app_info() -> AppInfo {
 async fn decks(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
-    day_start: i64,
+    day: commands::DayInput,
 ) -> Result<Vec<DeckSummary>, CommandError> {
-    after_own_writes(shared, timing, move |lib| commands::decks(lib, day_start)).await
+    after_own_writes(shared, timing, move |lib| commands::decks(lib, &day)).await
 }
 
 #[tauri::command]

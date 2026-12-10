@@ -9,6 +9,7 @@ use kata_app::state::{OpenFailure, open_library};
 use kata_core::answer::Accents;
 use kata_core::clock::ManualClock;
 use kata_core::clock::WallClock;
+use kata_core::day::Day;
 use kata_core::event::EntityRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::{Ask, BrowseQuery, CardState, Library};
@@ -37,9 +38,12 @@ fn library() -> Library {
 #[test]
 fn decks_match_the_library() {
     let lib = library();
-    assert_eq!(commands::decks(&lib, T0 - HOUR_MS).unwrap(), lib.decks(T0 - HOUR_MS).unwrap());
+    assert_eq!(
+        commands::decks(&lib, &day(T0 - HOUR_MS)).unwrap(),
+        lib.decks(&Day::utc(T0 - HOUR_MS)).unwrap()
+    );
     assert_eq!(commands::collections(&lib).unwrap(), lib.collections().unwrap());
-    let json = serde_json::to_value(commands::decks(&lib, T0).unwrap()).unwrap();
+    let json = serde_json::to_value(commands::decks(&lib, &day(T0)).unwrap()).unwrap();
     assert!(json[0]["id"].is_string(), "ids cross as strings: {json}");
     assert!(json[0]["reviewedToday"].is_number(), "names cross in camelCase: {json}");
 }
@@ -49,7 +53,7 @@ fn a_bad_id_is_an_error() {
     for text in ["", "x", "not-a-uuid", "../../etc/passwd", "00000000-0000-0000-0000-00000000000g"] {
         assert!(matches!(commands::deck_id(text), Err(CommandError::BadId { .. })), "{text}");
     }
-    let id = library().decks(0).unwrap()[0].id;
+    let id = library().decks(&Day::utc(0)).unwrap()[0].id;
     assert_eq!(commands::deck_id(&id.to_string()).unwrap(), id);
     // One id has one spelling.
     for other in [id.to_string().to_uppercase(), format!("{{{id}}}"), id.to_string().replace('-', "")] {
@@ -115,7 +119,7 @@ fn a_missing_folder_is_a_disk_error() {
 }
 
 fn deck_named(lib: &Library, name: &str) -> kata_core::store::DeckSummary {
-    lib.decks(0).unwrap().into_iter().find(|d| d.name == name).unwrap()
+    lib.decks(&Day::utc(0)).unwrap().into_iter().find(|d| d.name == name).unwrap()
 }
 
 fn all_cards() -> BrowseInput {
@@ -249,13 +253,13 @@ fn bad_ids_cursors_and_days_are_errors() {
     assert!(bad_id(
         commands::browse_at(&lib, BrowseInput { deck: Some("x".into()), ..all_cards() }, 0, 10).map(|_| ())
     ));
-    for day in [T0 - 36 * HOUR_MS - 1, T0 + 36 * HOUR_MS + 1, i64::MIN, i64::MAX] {
-        assert!(bad_input(commands::decks(&lib, day).map(|_| ())), "{day}");
+    for now in [T0 - 36 * HOUR_MS - 1, T0 + 36 * HOUR_MS + 1, i64::MIN, i64::MAX] {
+        assert!(bad_input(commands::decks(&lib, &day(now)).map(|_| ())), "{now}");
     }
-    for day in [T0 - 36 * HOUR_MS, T0 + 36 * HOUR_MS] {
-        assert!(commands::decks(&lib, day).is_ok(), "{day}");
+    for now in [T0 - 36 * HOUR_MS, T0 + 36 * HOUR_MS] {
+        assert!(commands::decks(&lib, &day(now)).is_ok(), "{now}");
     }
-    let json = serde_json::to_value(commands::decks(&lib, i64::MIN).unwrap_err()).unwrap();
+    let json = serde_json::to_value(commands::decks(&lib, &day(i64::MIN)).unwrap_err()).unwrap();
     assert_eq!(json["kind"], "badInput", "{json}");
 }
 
@@ -294,8 +298,13 @@ fn two_decks_may_share_a_name() {
     let one = commands::create_deck(&mut lib, "Same", None).unwrap();
     let two = commands::create_deck(&mut lib, "Same", None).unwrap();
     assert_ne!(one, two);
-    let same: Vec<String> =
-        lib.decks(0).unwrap().into_iter().filter(|d| d.name == "Same").map(|d| d.id.to_string()).collect();
+    let same: Vec<String> = lib
+        .decks(&Day::utc(0))
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.name == "Same")
+        .map(|d| d.id.to_string())
+        .collect();
     assert_eq!(same.len(), 2);
 }
 
@@ -323,12 +332,9 @@ fn front_of(card: kata_core::ids::CardId) -> PromptInput {
     PromptInput { card: card.to_string(), key: "front".into() }
 }
 
-fn day(day_start: i64) -> DayInput {
-    DayInput {
-        day_start,
-        next_day_start: day_start + 24 * HOUR_MS,
-        local_day: i32::try_from(day_start.div_euclid(24 * HOUR_MS)).unwrap(),
-    }
+/// The UTC day holding `now`, as the webview asks for it.
+fn day(now: i64) -> DayInput {
+    DayInput { zone: "UTC".into(), now }
 }
 
 fn flip(day_start: i64) -> StudyInput {
@@ -374,16 +380,30 @@ fn todays_view_reads_its_day_and_refuses_a_bad_one() {
     assert_eq!(json["budgetMs"], serde_json::Value::Null, "names cross in camelCase: {json}");
     assert_eq!(json["byDeck"][0][1], 4);
     assert_eq!(json["offered"][0]["key"], "front");
-    let short = DayInput { next_day_start: start + 12 * HOUR_MS, ..day(start) };
     let far = day(start - 3 * 24 * HOUR_MS);
-    let no_date = DayInput { local_day: i32::MAX, ..day(start) };
-    for bad in [short, far, no_date] {
-        assert!(matches!(commands::today(&lib, &bad), Err(CommandError::BadInput { .. })), "{bad:?}");
-    }
+    assert!(matches!(commands::today(&lib, &far), Err(CommandError::BadInput { .. })), "{far:?}");
     let parsed: DayInput =
-        serde_json::from_value(serde_json::json!({ "dayStart": 1, "nextDayStart": 2, "localDay": 3 }))
-            .unwrap();
-    assert_eq!(parsed, DayInput { day_start: 1, next_day_start: 2, local_day: 3 });
+        serde_json::from_value(serde_json::json!({ "zone": "Australia/Sydney", "now": 3 })).unwrap();
+    assert_eq!(parsed, DayInput { zone: "Australia/Sydney".into(), now: 3 });
+    let old = serde_json::json!({ "dayStart": 1, "nextDayStart": 2, "localDay": 3 });
+    assert!(serde_json::from_value::<DayInput>(old).is_err(), "a day's edges are no longer taken");
+}
+
+/// A zone the database doesn't hold is refused by name, so the app can say
+/// so; every command that takes a day refuses it alike.
+#[test]
+fn an_unknown_time_zone_is_refused_by_name() {
+    let (lib, clock, _ids) = study_library(4);
+    let unknown = DayInput { zone: "Mars/Olympus_Mons".into(), now: clock.now_ms() };
+    let refused = CommandError::UnknownZone { zone: "Mars/Olympus_Mons".into() };
+    assert_eq!(commands::today(&lib, &unknown).unwrap_err(), refused);
+    assert_eq!(commands::decks(&lib, &unknown).unwrap_err(), refused);
+    let study = StudyInput { day: unknown, ..flip(clock.now_ms()) };
+    assert_eq!(commands::study(&lib, &study, None, 10).unwrap_err(), refused);
+    let json = serde_json::to_value(&refused).unwrap();
+    assert_eq!(json, serde_json::json!({ "kind": "unknownZone", "zone": "Mars/Olympus_Mons" }));
+    let sydney = DayInput { zone: "Australia/Sydney".into(), now: clock.now_ms() };
+    assert!(commands::today(&lib, &sydney).is_ok());
 }
 
 #[test]
@@ -392,18 +412,18 @@ fn a_study_input_reads_from_the_webview() {
     let json = serde_json::json!({
         "scope": { "kind": "deck", "deck": deck },
         "mode": "multiple_choice",
-        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_426 },
+        "day": { "zone": "Australia/Sydney", "now": T0 },
         "cards": 20,
     });
     let input: StudyInput = serde_json::from_value(json).unwrap();
     assert_eq!(input.scope, ScopeInput::Deck { deck: deck.into() });
-    assert_eq!((input.mode, input.day.day_start, input.cards), (StudyMode::MultipleChoice, T0, Some(20)));
-    assert_eq!((input.day.next_day_start, input.day.local_day), (T0 + 24 * HOUR_MS, 20_426));
+    assert_eq!((input.mode, input.day.now, input.cards), (StudyMode::MultipleChoice, T0, Some(20)));
+    assert_eq!(input.day.zone, "Australia/Sydney");
     assert_eq!(input.holding, [], "holding nothing when left out");
     let json = serde_json::json!({
         "scope": { "kind": "all" },
         "mode": "flip",
-        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_426 },
+        "day": { "zone": "UTC", "now": T0 },
         "cards": null,
         "holding": [{ "card": deck, "key": "c2" }],
     });
@@ -585,7 +605,7 @@ fn a_typed_answer_is_checked_up_to_1000_characters() {
         Err(CommandError::BadInput { .. })
     ));
     // A prompt whose answer is too long to type has none to check against.
-    let deck = lib.decks(T0).unwrap()[0].id;
+    let deck = lib.decks(&Day::utc(T0)).unwrap()[0].id;
     let long = lib
         .add_card(
             deck,
@@ -647,7 +667,7 @@ fn the_workload_reads_each_setting_and_sets_one() {
 #[test]
 fn a_decks_assessments_and_nice_mark_are_set() {
     let mut lib = library();
-    let deck = commands::decks(&lib, T0).unwrap()[0].id.to_string();
+    let deck = commands::decks(&lib, &day(T0)).unwrap()[0].id.to_string();
     commands::set_deck_course(
         &mut lib,
         &deck,
@@ -655,10 +675,12 @@ fn a_decks_assessments_and_nice_mark_are_set() {
         Some(true),
     )
     .unwrap();
-    let row = commands::decks(&lib, T0).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
+    let row =
+        commands::decks(&lib, &day(T0)).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
     assert_eq!((row.assessments, row.nice), (vec!["2027-02-01".to_owned(), "2027-03-01".to_owned()], true));
     commands::set_deck_course(&mut lib, &deck, None, Some(false)).unwrap();
-    let row = commands::decks(&lib, T0).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
+    let row =
+        commands::decks(&lib, &day(T0)).unwrap().into_iter().find(|d| d.id.to_string() == deck).unwrap();
     assert_eq!((row.assessments.len(), row.nice), (2, false), "a field left out is left as it is");
     let bad = commands::set_deck_course(&mut lib, &deck, Some(vec!["2027-02-30".into()]), None);
     assert!(matches!(bad, Err(CommandError::BadInput { .. })));
@@ -669,13 +691,13 @@ fn a_decks_assessments_and_nice_mark_are_set() {
 fn a_session_can_ask_everything_due() {
     let input: StudyInput = serde_json::from_value(serde_json::json!({
         "scope": { "kind": "all" }, "mode": "flip", "cards": null, "ask": "allDue",
-        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_425 }
+        "day": { "zone": "UTC", "now": T0 }
     }))
     .unwrap();
     assert_eq!(input.ask, Ask::AllDue);
     let without: StudyInput = serde_json::from_value(serde_json::json!({
         "scope": { "kind": "all" }, "mode": "flip", "cards": null,
-        "day": { "dayStart": T0, "nextDayStart": T0 + 24 * HOUR_MS, "localDay": 20_425 }
+        "day": { "zone": "UTC", "now": T0 }
     }))
     .unwrap();
     assert_eq!(without.ask, Ask::Today, "today's offer unless asked");
@@ -692,6 +714,7 @@ fn each_error() -> Vec<CommandError> {
         CommandError::BadId { id: String::new() },
         CommandError::BadName { reason: NameProblem::Empty },
         CommandError::BadInput { message: String::new() },
+        CommandError::UnknownZone { zone: String::new() },
         CommandError::Gone,
         CommandError::TooLarge { field: commands::FieldName::Front },
         CommandError::NotAnImage,
@@ -705,11 +728,12 @@ fn each_error() -> Vec<CommandError> {
             CommandError::BadId { .. } => 1,
             CommandError::BadName { .. } => 2,
             CommandError::BadInput { .. } => 3,
-            CommandError::Gone => 4,
-            CommandError::TooLarge { .. } => 5,
-            CommandError::NotAnImage => 6,
-            CommandError::Failed { .. } => 7,
-            CommandError::AnswersWaiting { .. } => 8,
+            CommandError::UnknownZone { .. } => 4,
+            CommandError::Gone => 5,
+            CommandError::TooLarge { .. } => 6,
+            CommandError::NotAnImage => 7,
+            CommandError::Failed { .. } => 8,
+            CommandError::AnswersWaiting { .. } => 9,
         };
         seen.insert(kind);
     }

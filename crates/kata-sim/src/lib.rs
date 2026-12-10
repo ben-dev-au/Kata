@@ -10,12 +10,13 @@ use std::collections::HashMap;
 
 use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::date::LocalDate;
+use kata_core::day::Day as LocalDay;
 use kata_core::event::{CardField, DeckField};
 use kata_core::ids::{DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::{DAY_MS, PromptSchedule};
 use kata_core::settings::Setting;
-use kata_core::store::{DayInfo, Library, ORDER, Order};
+use kata_core::store::{Library, ORDER, Order};
 
 use crate::learner::Learner;
 use crate::scenario::{Course, Scenario};
@@ -110,8 +111,8 @@ pub fn run_with(scenario: &Scenario, seed: u64, order: Order) -> Outcome {
         }
         outcome.assessments.extend(run.assess(day));
         let away = scenario.away.iter().any(|&(from, to)| (from..=to).contains(&day));
-        let local_day = i32::try_from(first.days_since_1970() + i64::from(day)).expect("a date");
-        let info = DayInfo { day_start_ms: day_start, next_day_start_ms: day_start + DAY_MS, local_day };
+        // Learners study in UTC, whose days are all 24 hours.
+        let info = LocalDay::utc(day_start);
         outcome.per_day.push(if away {
             Day::default()
         } else {
@@ -188,7 +189,7 @@ impl Run {
 
     /// A day's study as the app asks it: today's offer, a page at a time,
     /// read again after each page, until it offers nothing.
-    fn study(&mut self, day: &DayInfo, order: Order, study_early: bool) -> Day {
+    fn study(&mut self, day: &LocalDay, order: Order, study_early: bool) -> Day {
         let mut result = Day::default();
         let mut spent_ms: u64 = 0;
         let mut first_read = true;

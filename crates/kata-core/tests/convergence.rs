@@ -8,6 +8,7 @@ mod common;
 
 use common::{T0, card};
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -216,7 +217,7 @@ impl Device {
     }
 
     fn decks(&self) -> Vec<DeckId> {
-        self.lib.decks(0).unwrap().into_iter().map(|d| d.id).collect()
+        self.lib.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.id).collect()
     }
 
     fn collections(&self) -> Vec<CollectionId> {

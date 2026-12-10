@@ -20,8 +20,9 @@ use super::queries::{ASKABLE, PromptView, STORED_CARD, Scope, StoredCard, parse_
 use super::search::{MAX_PAGE, from_hex, to_hex};
 use super::settings::workload_of;
 use super::state::{CardState, STATE_OF_K};
-use super::today::{self, DayInfo};
+use super::today;
 use crate::answer::{Answer, answer_key, answer_of, short_answer};
+use crate::day::Day;
 use crate::error::{CoreError, Result};
 use crate::ids::PromptRef;
 use crate::ids::{CardId, DeckId, PromptKey};
@@ -42,14 +43,14 @@ const OPTION_LOOKS: usize = 200;
 /// The most clozes of one other card looked at for options.
 const CLOZES_LOOKED_AT: usize = 8;
 
-/// What to study: where, how, from when the user's day began, and at most
+/// What to study: where, how, on which of the user's days, and at most
 /// how many cards (one for each prompt, as the pile shows them; `None` for
 /// all the mode asks).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StudyQuery {
     pub scope: Scope,
     pub mode: StudyMode,
-    pub day: DayInfo,
+    pub day: Day,
     pub cards: Option<u32>,
     /// What Flip asks; the other modes ask as they always do.
     pub ask: Ask,
@@ -381,7 +382,7 @@ impl Library {
                 text.starts_with(TODAY_TAG)
             } else {
                 let workload = workload_of(&self.conn)?;
-                workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
+                workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()).is_some()
             };
             if todays {
                 return self.study_today(query, after, limit, holding);
@@ -537,7 +538,7 @@ impl Library {
         let query = StudyQuery {
             scope: Scope::Deck(DeckId::from_uuid(deck)),
             mode,
-            day: DayInfo::utc(now),
+            day: Day::utc(now),
             cards: None,
             ask: Ask::Today,
         };
@@ -612,8 +613,9 @@ impl Session<'_> {
         let scope = scope_sql("p", self.query.scope, args);
         let mut sql = format!("{ASKABLE}{scope} AND {}", part.condition(self.start_ms, args));
         if part == Part::New && self.query.mode == StudyMode::Flip {
-            args.push(Value::Integer(self.query.day.day_start_ms));
-            let begun = begun_today(args.len());
+            args.push(Value::Integer(self.query.day.start_ms()));
+            args.push(Value::Integer(self.query.day.end_ms()));
+            let begun = begun_today(args.len() - 1, args.len());
             let scope = scope_sql("q", self.query.scope, args);
             args.push(Value::Integer(i64::from(self.new_per_day)));
             // A card begun today already took its slot, so its other new
@@ -876,16 +878,18 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
     }
 }
 
-/// SQL for the cards with a prompt whose first review (not undone) came at
-/// or after the day's start, parameter `?{day}`: the cards begun today.
-/// A card learned on another day is begun again when a new side of it is
-/// first answered, so it takes one of today's slots like any other.
-pub(super) fn begun_today(day: usize) -> String {
+/// SQL for the cards with a prompt whose first review (not undone) came in
+/// the day, from its start (parameter `?{start}`) up to its end (`?{end}`):
+/// the cards begun today. One first answered on a clock a day fast is begun
+/// on the day its answer is dated, so takes no slot today. A card learned on
+/// another day is begun again when a new side of it is first answered, so
+/// it takes one of today's slots like any other.
+pub(super) fn begun_today(start: usize, end: usize) -> String {
     format!(
         "SELECT DISTINCT t.card FROM (SELECT DISTINCT r.card AS card, r.key AS key FROM reviews r INDEXED BY reviews_by_time
-           WHERE r.at >= ?{day} AND {NOT_RETRACTED}) t
+           WHERE r.at >= ?{start} AND r.at < ?{end} AND {NOT_RETRACTED}) t
          WHERE NOT EXISTS (SELECT 1 FROM reviews r
-           WHERE r.card = t.card AND r.key = t.key AND r.at < ?{day} AND {NOT_RETRACTED})"
+           WHERE r.card = t.card AND r.key = t.key AND r.at < ?{start} AND {NOT_RETRACTED})"
     )
 }
 
@@ -987,7 +991,7 @@ mod tests {
         let query = StudyQuery {
             scope: Scope::All,
             mode: StudyMode::MultipleChoice,
-            day: DayInfo::utc(0),
+            day: Day::utc(0),
             cards: None,
             ask: Ask::Today,
         };

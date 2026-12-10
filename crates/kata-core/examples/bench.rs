@@ -10,18 +10,21 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField};
 use kata_core::ids::{CardId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
 use kata_core::settings::Setting;
-use kata_core::store::{Ask, DayInfo, Library, Scope, StudyQuery};
+use kata_core::store::{Ask, Library, Scope, StudyQuery};
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 20;
 const REVIEWED: usize = 5_000;
 const RUNS: usize = 200;
 const T0: i64 = 1_764_800_000_000;
+/// The time zone days are read in: one with clock changes.
+const ZONE: &str = "Australia/Sydney";
 const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
 
 struct Gate {
@@ -123,11 +126,8 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
             lib.review(PromptRef { card: card.id, key }, Grade::Good, StudyMode::Flip, 4_000).unwrap();
         }
     }
-    let day = DayInfo {
-        day_start_ms: day_start,
-        next_day_start_ms: day_start + DAY_MS,
-        local_day: i32::try_from(day_start / DAY_MS).unwrap(),
-    };
+    // As the app asks: the day worked out from the zone's name on each read.
+    let day = || Day::in_zone(ZONE, day_start + 9 * 3_600_000).unwrap();
     let date = |days: i64| {
         kata_core::date::LocalDate::from_days_since_1970(day_start / DAY_MS + days).unwrap().to_string()
     };
@@ -135,20 +135,20 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
     lib.set_deck(decks[2], vec![DeckField::Assessments(vec![date(3)])]).unwrap();
     lib.set_deck(decks[5], vec![DeckField::Assessments(vec![date(20)])]).unwrap();
     lib.set_deck(decks[9], vec![DeckField::Nice(true)]).unwrap();
-    let due: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.due).sum();
+    let due: u32 = lib.decks(&Day::utc(day_start)).unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "today's view");
-    gate.check("today() no limit", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
+    gate.check("today() no limit", median(|| assert_ne!(lib.today(&day()).unwrap().offered.len(), 0)), 5.0);
     lib.set_setting(Setting::DailyMinutes, "60").unwrap();
-    gate.check("today() 60 minutes", median(|| assert_ne!(lib.today(&day).unwrap().offered.len(), 0)), 5.0);
+    gate.check("today() 60 minutes", median(|| assert_ne!(lib.today(&day()).unwrap().offered.len(), 0)), 5.0);
     // A year's holiday from tomorrow: what falls due in it is listed to study
     // early, up to the list's most.
     let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date(1), date(366));
     lib.set_setting(Setting::Holidays, &holiday).unwrap();
-    let early = lib.today(&day).unwrap().early.len();
+    let early = lib.today(&day()).unwrap().early.len();
     println!("{:<34} {early} prompts to study early", "");
     gate.check(
         "today() before a year away",
-        median(|| assert_ne!(lib.today(&day).unwrap().early.len(), 0)),
+        median(|| assert_ne!(lib.today(&day()).unwrap().early.len(), 0)),
         5.0,
     );
 }
@@ -176,12 +176,14 @@ fn many_clozes(clock: &ManualClock, gate: &mut Gate) {
 /// Study pages: the first of a session with thousands due, a page deep
 /// into it, practice pages, and when the next review falls due.
 fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
-    let day = DayInfo {
-        day_start_ms: day_start,
-        next_day_start_ms: day_start + DAY_MS,
-        local_day: i32::try_from(day_start / DAY_MS).unwrap(),
+    let day = Day::in_zone(ZONE, day_start).unwrap();
+    let flip = StudyQuery {
+        scope: Scope::All,
+        mode: StudyMode::Flip,
+        day: day.clone(),
+        cards: None,
+        ask: Ask::Today,
     };
-    let flip = StudyQuery { scope: Scope::All, mode: StudyMode::Flip, day, cards: None, ask: Ask::Today };
     let first = lib.study(&flip, None, 50).unwrap();
     println!("{:<34} {} prompts in the session", "", first.total.unwrap());
     gate.check(
@@ -199,8 +201,13 @@ fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
         3.0,
     );
     for mode in [StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match] {
-        let practice =
-            StudyQuery { scope: Scope::Deck(decks[7]), mode, day, cards: Some(20), ask: Ask::Today };
+        let practice = StudyQuery {
+            scope: Scope::Deck(decks[7]),
+            mode,
+            day: day.clone(),
+            cards: Some(20),
+            ask: Ask::Today,
+        };
         gate.check(
             &format!("study({mode:?}) practice page"),
             median(|| assert_eq!(lib.study(&practice, None, 20).unwrap().prompts.len(), 20)),
@@ -257,12 +264,12 @@ fn main() -> ExitCode {
 
     // A heavy day: the last week's round of reviews all fell in it.
     let day_start = T0 + 49 * DAY_MS;
-    let today: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.reviewed_today).sum();
+    let today: u32 = lib.decks(&Day::utc(day_start)).unwrap().iter().map(|d| d.reviewed_today).sum();
     println!("{:<34} {today} reviews today", "");
-    let due: u32 = lib.decks(day_start).unwrap().iter().map(|d| d.due).sum();
+    let due: u32 = lib.decks(&Day::utc(day_start)).unwrap().iter().map(|d| d.due).sum();
     println!("{:<34} {due} prompts due", "state");
     // 7 ms (decision 81): over half is two counts that visit every card and new prompt.
-    gate.check("decks()", median(|| assert_eq!(lib.decks(day_start).unwrap().len(), DECKS)), 7.0);
+    gate.check("decks()", median(|| assert_eq!(lib.decks(&Day::utc(day_start)).unwrap().len(), DECKS)), 7.0);
     gate.check("next_prompt(All)", median(|| assert!(lib.next_prompt(Scope::All).unwrap().is_some())), 1.0);
     gate.check(
         "next_prompt(Deck)",

@@ -9,6 +9,7 @@ use std::path::Path;
 use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -494,8 +495,8 @@ fn decks_are_listed_in_the_order_their_cards_are() {
         let deck = lib.create_deck(name, None).unwrap();
         lib.add_cards(deck, vec![note(name, "", "")]).unwrap();
     }
-    let decks: Vec<DeckId> = lib.decks(0).unwrap().into_iter().map(|d| d.id).collect();
-    let names: Vec<String> = lib.decks(0).unwrap().into_iter().map(|d| d.name).collect();
+    let decks: Vec<DeckId> = lib.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.id).collect();
+    let names: Vec<String> = lib.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(names, ["apple", "Banana", "Cherry"]);
     let page = lib.browse(&BrowseQuery::default(), None, 10).unwrap();
     assert_eq!(page.rows.iter().map(|r| r.deck).collect::<Vec<_>>(), decks);
@@ -554,7 +555,7 @@ fn a_decks_due_cards_are_those_the_due_filter_lists() {
         }
     }
     clock.set(T0 + 86_400_000);
-    let summary = lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap();
+    let summary = lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap();
     assert_eq!(summary.due, 7, "prompts due");
     assert_eq!(summary.due_cards, 4, "cards due");
     let filtered = BrowseQuery { text: String::new(), state: Some(CardState::Due), deck: Some(deck) };

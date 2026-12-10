@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use common::{HOUR_MS, T0, device_at, send};
+use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -142,7 +143,7 @@ impl Story {
             "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),
             "wait" => self.clock.advance(arg.as_i64().unwrap()),
             "decks" => {
-                let rows = self.lib.decks(self.day_start()).unwrap();
+                let rows = self.lib.decks(&Day::utc(self.day_start())).unwrap();
                 for (name, expected) in arg.as_object().unwrap() {
                     let row = rows
                         .iter()
@@ -176,7 +177,7 @@ impl Story {
 
     /// Today's view says what `arg` says.
     fn today(&self, arg: &Value, at: &str) {
-        let today = self.lib.today(&common::day_from(self.day_start())).unwrap();
+        let today = self.lib.today(&Day::utc(self.day_start())).unwrap();
         let numbers = |prompts: &[PromptRef]| -> Vec<usize> {
             prompts.iter().map(|p| self.cards.iter().position(|c| *c == p.card).unwrap()).collect()
         };
@@ -218,7 +219,7 @@ impl Story {
         let mode: StudyMode = serde_json::from_value(arg["mode"].clone()).unwrap();
         let cards = arg["cards"].as_u64().map(|n| u32::try_from(n).unwrap());
         let ask: Ask = arg.get("ask").map_or(Ask::Today, |a| serde_json::from_value(a.clone()).unwrap());
-        let query = StudyQuery { scope, mode, day: common::day_from(self.day_start()), cards, ask };
+        let query = StudyQuery { scope, mode, day: Day::utc(self.day_start()), cards, ask };
         let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
         let mut page = self.lib.study(&query, None, PAGE).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");

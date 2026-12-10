@@ -779,8 +779,7 @@ fn a_read_that_offers_cards_says_kept_answers_wait_while_they_cant_be_written() 
     let dir = tempfile::tempdir().unwrap();
     let (shared, _, other) = opened_with_kept_waiting(dir.path());
     assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
-    let local_day = i32::try_from((T0 + DAY).div_euclid(DAY)).unwrap();
-    let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
+    let day = commands::DayInput { zone: "UTC".into(), now: T0 + DAY };
     // The kept answers stopped short: read now, today would offer card 0 again.
     let read = shared.after_writes(|lib| commands::today(lib, &day)).map(|_| ());
     assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false }));
@@ -1903,7 +1902,7 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     let read = std::time::Instant::now();
     let seen = shared
         .after_own_writes(|lib| {
-            commands::decks(lib, T0)?;
+            commands::decks(lib, &commands::DayInput { zone: "UTC".into(), now: T0 })?;
             Ok(grades(lib).len())
         })
         .unwrap();
@@ -1912,8 +1911,7 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     // A read that offers cards to answer waits for them all: none answered
     // last time is offered again.
     let read = std::time::Instant::now();
-    let local_day = i32::try_from((T0 + DAY).div_euclid(DAY)).unwrap();
-    let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
+    let day = commands::DayInput { zone: "UTC".into(), now: T0 + DAY };
     let offered = shared
         .after_writes(|lib| {
             commands::today(lib, &day)?;

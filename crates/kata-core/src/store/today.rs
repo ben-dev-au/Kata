@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::Library;
@@ -23,53 +23,11 @@ use super::settings::workload_of;
 use super::study::begun_today;
 use super::times::{AnswerTimes, SHORTEST_MS, answer_times_of};
 use crate::date::LocalDate;
-use crate::error::{CoreError, Result};
+use crate::day::Day;
+use crate::error::Result;
 use crate::ids::{CardId, DeckId, PromptRef};
-use crate::scheduler::{DAY_MS, Memory, Scheduler};
+use crate::scheduler::{Memory, Scheduler};
 use crate::settings::{FinalCards, Workload};
-
-/// The device's own day: when it starts and the next starts (a day with a
-/// clock change is shorter or longer, by two hours in one time zone), and
-/// its date as days since 1970-01-01.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DayInfo {
-    pub day_start_ms: i64,
-    pub next_day_start_ms: i64,
-    pub local_day: i32,
-}
-
-/// Shortest and longest day, in hours: room for a clock change of up to
-/// four hours either way.
-const DAY_HOURS: (i64, i64) = (20, 28);
-
-impl DayInfo {
-    /// The UTC day holding `ms`, for reads that need a day but don't depend
-    /// on its edges.
-    #[must_use]
-    pub fn utc(ms: i64) -> Self {
-        let day = ms.div_euclid(DAY_MS);
-        Self {
-            day_start_ms: day * DAY_MS,
-            next_day_start_ms: (day + 1) * DAY_MS,
-            local_day: i32::try_from(day).unwrap_or(0),
-        }
-    }
-
-    /// The day's date.
-    ///
-    /// # Errors
-    /// `InvalidInput` for a day not 20 to 28 hours long, or a date outside
-    /// years 1 to 9999.
-    pub fn date(&self) -> Result<LocalDate> {
-        let length = self.next_day_start_ms.saturating_sub(self.day_start_ms);
-        if !(DAY_HOURS.0 * 3_600_000..=DAY_HOURS.1 * 3_600_000).contains(&length) {
-            return Err(CoreError::InvalidInput(format!("a day can't last {length} ms")));
-        }
-        LocalDate::from_days_since_1970(i64::from(self.local_day))
-            .ok_or_else(|| CoreError::InvalidInput(format!("no date {} days from 1970", self.local_day)))
-    }
-}
 
 /// What today offers, and what Home says about it.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -171,11 +129,11 @@ pub(super) struct Offer {
 }
 
 impl Library {
-    /// What today offers on the device's day `day`.
+    /// What today offers on the user's day `day`.
     ///
     /// # Errors
-    /// `InvalidInput` for a day [`DayInfo::date`] refuses; database errors.
-    pub fn today(&self, day: &DayInfo) -> Result<Today> {
+    /// Database errors.
+    pub fn today(&self, day: &Day) -> Result<Today> {
         self.today_with(day, ORDER)
     }
 
@@ -184,7 +142,7 @@ impl Library {
     /// # Errors
     /// As [`Library::today`].
     #[doc(hidden)]
-    pub fn today_with(&self, day: &DayInfo, order: Order) -> Result<Today> {
+    pub fn today_with(&self, day: &Day, order: Order) -> Result<Today> {
         let snapshot = self.read_snapshot()?;
         Ok(offer(&snapshot, &self.scheduler, day, order, self.wall.now_ms())?.today)
     }
@@ -194,11 +152,11 @@ impl Library {
 pub(super) fn offer(
     conn: &Connection,
     scheduler: &Scheduler,
-    day: &DayInfo,
+    day: &Day,
     order: Order,
     due_by: i64,
 ) -> Result<Offer> {
-    let date = day.date()?;
+    let date = day.date();
     let workload = workload_of(conn)?;
     if let Some(end) = holiday_end(&workload, date) {
         return on_holiday(conn, day, &workload, end);
@@ -216,16 +174,17 @@ pub(super) fn offer(
 fn limited(
     conn: &Connection,
     scheduler: &Scheduler,
-    day: &DayInfo,
+    day: &Day,
     order: Order,
     due_by: i64,
     workload: &Workload,
     budget: u64,
 ) -> Result<Offer> {
-    let date = day.date()?;
+    let date = day.date();
     let times = answer_times_of(conn)?;
     let courses = Courses::read(conn, date, workload)?;
-    let cut = day.day_start_ms - i64::from(workload.current_days) * DAY_MS;
+    // Cards added since this many days' midnight are current.
+    let cut = date.add_days(-i64::from(workload.current_days)).map_or(i64::MIN, |d| day.start_of(d));
     let (used_current, used_older) =
         used_today(conn, day, |added, deck| courses.is_current(added, deck, cut))?;
     let used = used_current + used_older;
@@ -391,7 +350,7 @@ fn read_plans(
     reads: &Reads<'_>,
     plans: &[Plan],
     near: &[Uuid],
-    day: &DayInfo,
+    day: &Day,
     final_cards: FinalCards,
     current: &mut Vec<Candidate>,
 ) -> Result<HashSet<PromptRef>> {
@@ -405,7 +364,7 @@ fn read_plans(
             current.extend(reads.deck(plan.deck, NOT_NEAR)?);
         }
         if let Some(date_ms) = plan.date_ms {
-            let found = reads.at_risk(plan.deck, date_ms, day.day_start_ms, under)?;
+            let found = reads.at_risk(plan.deck, date_ms, day.start_ms(), under)?;
             extra.extend(found.iter().map(|c| c.prompt));
             current.extend(found);
         }
@@ -771,7 +730,7 @@ fn local_day(date: LocalDate) -> i32 {
 }
 
 /// A holiday's day: nothing offered, nothing waiting (decision 88).
-fn on_holiday(conn: &Connection, day: &DayInfo, workload: &Workload, end: LocalDate) -> Result<Offer> {
+fn on_holiday(conn: &Connection, day: &Day, workload: &Workload, end: LocalDate) -> Result<Offer> {
     let limited = workload.daily_minutes.is_some();
     let today = Today {
         budget_ms: limited.then_some(0),
@@ -798,7 +757,7 @@ const MOST_EARLY: u32 = 2_000;
 /// leave it in the holiday.
 fn early(
     conn: &Connection,
-    day: &DayInfo,
+    day: &Day,
     date: LocalDate,
     workload: &Workload,
     offered: &[Candidate],
@@ -811,12 +770,8 @@ fn early(
     if ahead > i64::from(workload.early_days) {
         return Ok(Vec::new());
     }
-    // Local days after today, counted in whole days from tomorrow's start: a
-    // clock change on the way moves the edges by an hour.
-    let start = day.next_day_start_ms.saturating_add((ahead - 1).saturating_mul(DAY_MS));
-    let end = day
-        .next_day_start_ms
-        .saturating_add((to.days_since_1970() - date.days_since_1970()).saturating_mul(DAY_MS));
+    // From the holiday's first midnight up to the one after its last day.
+    let (start, end) = (day.start_of(from), day.end_of(to));
     let sql = "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p INDEXED BY prompts_to_study
                WHERE p.active = 1 AND p.studyable = 1 AND p.due >= ?1 AND p.due < ?2 AND p.last_review <= ?4
                ORDER BY p.due, p.card, p.ord LIMIT ?3";
@@ -835,7 +790,7 @@ fn early(
 
 /// Phase 6's rule: everything due, most overdue first, then new prompts of
 /// up to the day's new cards, less those begun today.
-fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) -> Result<Offer> {
+fn no_limit(conn: &Connection, day: &Day, workload: &Workload, due_by: i64) -> Result<Offer> {
     // Each kind is read in due order from the covering index; merged here.
     let mut places = Vec::new();
     for nice in [0, 1] {
@@ -848,7 +803,7 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
             places.push(row??);
         }
     }
-    let begun = begun_today(1);
+    let begun = begun_today(1, 3);
     let sql = format!(
         "SELECT p.card, p.key, p.ord, p.due, p.deck FROM prompts p
          WHERE p.active = 1 AND p.studyable = 1 AND p.due IS NULL AND p.card IN (
@@ -859,8 +814,9 @@ fn no_limit(conn: &Connection, day: &DayInfo, workload: &Workload, due_by: i64) 
          ORDER BY p.card, p.ord"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let rows =
-        stmt.query_map(params![day.day_start_ms, workload.new_per_day], |r| candidate(r, 0, true, None))?;
+    let rows = stmt.query_map(params![day.start_ms(), workload.new_per_day, day.end_ms()], |r| {
+        candidate(r, 0, true, None)
+    })?;
     for row in rows {
         places.push(row??);
     }
@@ -924,14 +880,14 @@ fn recall_sort(scheduler: &Scheduler, order: Order, memory: Option<(Memory, i64)
 
 /// Today's answer time, every device's, undone ones left out: (current,
 /// older) by `current(added, deck)` of each answer's prompt.
-fn used_today(conn: &Connection, day: &DayInfo, current: impl Fn(i64, Uuid) -> bool) -> Result<(u64, u64)> {
+fn used_today(conn: &Connection, day: &Day, current: impl Fn(i64, Uuid) -> bool) -> Result<(u64, u64)> {
     let sql = format!(
         "SELECT r.duration, p.added, p.deck FROM reviews r INDEXED BY reviews_by_time
          LEFT JOIN prompts p ON p.card = r.card AND p.key = r.key
          WHERE r.at >= ?1 AND r.at < ?2 AND {NOT_RETRACTED}"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let mut rows = stmt.query(params![day.day_start_ms, day.next_day_start_ms])?;
+    let mut rows = stmt.query(params![day.start_ms(), day.end_ms()])?;
     let mut used = (0, 0);
     while let Some(r) = rows.next()? {
         let ms = u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0);
@@ -1035,13 +991,7 @@ impl Courses {
     /// Each assessed deck's day: before the last days, its unseen prompts
     /// spread evenly over the days left (those begun today counting); in
     /// the last days, every one, and the date's start for the at-risk read.
-    fn plans(
-        &self,
-        conn: &Connection,
-        day: &DayInfo,
-        date: LocalDate,
-        workload: &Workload,
-    ) -> Result<Vec<Plan>> {
+    fn plans(&self, conn: &Connection, day: &Day, date: LocalDate, workload: &Workload) -> Result<Vec<Plan>> {
         let mut plans = Vec::new();
         for &(deck, next) in &self.next {
             let days_to = next.days_since_1970() - date.days_since_1970();
@@ -1060,10 +1010,10 @@ impl Courses {
                      JOIN prompts p ON p.card = r.card AND p.key = r.key
                      WHERE r.first = 1 AND r.at >= ?1 AND r.at < ?2 AND p.deck = ?3 AND {NOT_RETRACTED}"
                 ))?
-                .query_row(params![day.day_start_ms, day.next_day_start_ms, deck], |r| r.get(0))?;
+                .query_row(params![day.start_ms(), day.end_ms(), deck], |r| r.get(0))?;
             let (unseen, begun) = (u64::try_from(unseen).unwrap_or(0), u64::try_from(begun).unwrap_or(0));
             let spread_days = (days_to - i64::from(workload.final_days)).max(0);
-            let date_ms = (spread_days == 0).then(|| day.next_day_start_ms + (days_to - 1) * DAY_MS);
+            let date_ms = (spread_days == 0).then(|| day.start_of(next));
             let new_prompts = unseen + begun;
             let (new_today, spread) = if spread_days == 0 {
                 (unseen, None)

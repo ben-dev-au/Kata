@@ -6,6 +6,7 @@ mod common;
 
 use common::{HOUR_MS, T0, UNDO_V6, UNDO_V7, device_at, exchange};
 use kata_core::CoreError;
+use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::{Ask, EditOutcome, EditStamp, Library};
@@ -154,8 +155,9 @@ fn the_decks_language_round_trips_and_syncs() {
     let (mut a, clock_a) = device_at(T0);
     let (mut b, clock_b) = device_at(T0);
     let deck = a.create_deck("Code", None).unwrap();
-    let language =
-        |lib: &Library| lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().code_language;
+    let language = |lib: &Library| {
+        lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap().code_language
+    };
     assert_eq!(language(&a), "", "none to begin with");
     a.set_deck(deck, vec![DeckField::CodeLanguage("rust".into())]).unwrap();
     assert_eq!(language(&a), "rust");
@@ -188,10 +190,10 @@ fn a_version_5_file_gains_an_empty_language() {
         .execute_batch(&format!("{UNDO_V7} {UNDO_V6} PRAGMA user_version = 5;"))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
-    let decks = lib.decks(T0).unwrap();
+    let decks = lib.decks(&Day::utc(T0)).unwrap();
     assert_eq!((decks[0].name.as_str(), decks[0].code_language.as_str()), ("Old", ""));
     lib.set_deck(deck, vec![DeckField::CodeLanguage("sql".into())]).unwrap();
-    assert_eq!(lib.decks(T0).unwrap()[0].code_language, "sql");
+    assert_eq!(lib.decks(&Day::utc(T0)).unwrap()[0].code_language, "sql");
 }
 
 /// Before version 6 a card that synced before its deck could be studied.
@@ -257,13 +259,8 @@ fn one_card_reads_as_a_session_shows_it() {
     for mode in
         [StudyMode::Flip, StudyMode::Cram, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match]
     {
-        let query = StudyQuery {
-            scope: Scope::Deck(deck),
-            mode,
-            day: common::day_from(T0),
-            cards: None,
-            ask: Ask::Today,
-        };
+        let query =
+            StudyQuery { scope: Scope::Deck(deck), mode, day: Day::utc(T0), cards: None, ask: Ask::Today };
         let page = lib.study(&query, None, 100).unwrap();
         for &card in &cards {
             let session: Vec<_> =
