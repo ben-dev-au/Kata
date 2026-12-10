@@ -574,6 +574,26 @@ fn a_discarded_edit_is_never_written() {
 }
 
 #[test]
+fn an_edit_being_kept_on_quitting_cant_be_discarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.with(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    // Quitting anyway has taken both to keep: the edit is in the kept file
+    // now, and dropping it here would only lose what is queued behind it.
+    let kept = shared.unsaved_items();
+    assert_eq!(kept.len(), 2);
+    assert!(matches!(shared.discard_edit(card, A), Err(CommandError::Failed { .. })));
+    shared.forget_unsaved(kept.len());
+    assert_eq!(shared.unsaved(), Unsaved { answers: 0, edits: 0, undos: 0 });
+    other.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
 fn discarding_a_failed_edit_lets_the_answer_behind_it_write() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, cards, other) = on_disk(dir.path());

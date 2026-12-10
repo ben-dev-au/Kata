@@ -215,6 +215,9 @@ struct Queue {
     cards: HashMap<CardId, CardRecord>,
     writer: bool,
     closed: bool,
+    /// Quitting anyway has taken the items to keep: from then they are the
+    /// kept file's, and none is dropped here.
+    keeping: bool,
     /// The writer takes nothing: only the drain on quitting writes. Set by
     /// debug builds' quit test.
     held: bool,
@@ -642,11 +645,16 @@ impl Shared {
     /// the writer goes on to what was behind it.
     ///
     /// # Errors
-    /// `BadId`; `BadInput` for an editor label that isn't one.
+    /// `BadId`; `BadInput` for an editor label that isn't one; `Failed`
+    /// once quitting anyway has taken the queue to keep, the edits kept
+    /// with it.
     pub fn discard_edit(&self, id: &str, editor: &str) -> Result<(), CommandError> {
         let card = commands::card_id(id)?;
         let editor: Editor = editor.parse()?;
         let mut queue = self.writes().lock();
+        if queue.keeping {
+            return Err(CommandError::Failed { message: "the edit is kept for the next open".into() });
+        }
         let in_flight = queue.in_flight;
         let head = queue.items.front().map(|q| q.seq);
         let mut at = 0;
@@ -791,6 +799,7 @@ impl Shared {
         while queue.in_flight {
             queue = writes.wait(queue);
         }
+        queue.keeping = true;
         queue
             .items
             .iter()
