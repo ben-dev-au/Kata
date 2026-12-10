@@ -2,7 +2,7 @@
 // The library keeps to the user's day: at midnight, and when the window
 // comes back after a night away, it reloads with the new day.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CoreError, type CountedDay, type Day, type DeckList, type StudyPage, type StudyQuery, type Today } from "../core/api";
+import { CoreError, type CountedDay, type Day, type DeckList, type NextDue, type Scope, type StudyPage, type StudyQuery, type Today } from "../core/api";
 import { FakeCore, SCREENSHOT } from "../core/fake";
 import { daysSince1970, pinDeviceZone } from "../core/pinned-zone";
 import { isZone, localDay } from "../core/zoned";
@@ -457,4 +457,34 @@ test("a_zone_the_core_knows_but_the_browser_does_not_is_still_sent_and_the_cores
   expect(library.dayRead).toEqual((await core.decks({ zone, now: Date.now() })).day);
   expect(library.date).toBe(december(7));
   expect(core.asked).toEqual([zone, zone]);
+});
+
+/** A core that refuses `zone` only when asked for the next review, as one updated meanwhile might. */
+class NextDueRefusingCore extends FakeCore {
+  readonly asked: string[] = [];
+
+  constructor(readonly refuses: string) {
+    super({ specs: [{ name: "Words", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }] });
+  }
+
+  override nextDue(scope: Scope, day: Day): Promise<NextDue | null> {
+    this.asked.push(day.zone);
+    if (day.zone === this.refuses) return Promise.reject(new CoreError({ kind: "unknownZone", zone: day.zone }));
+    return super.nextDue(scope, day);
+  }
+}
+
+test("a_next_review_read_the_core_refuses_falls_back_to_utc_and_says_so", async () => {
+  pinDeviceZone("Australia/Sydney");
+  const core = new NextDueRefusingCore("Australia/Sydney");
+  const library = new Library(core);
+  await library.load();
+  const [first] = (await core.study({ scope: { kind: "all" }, mode: "flip", day: library.now(), cards: null }, null, 1)).prompts;
+  if (!first) throw new Error("nothing to ask");
+  core.answerElsewhere(first.view.prompt, "easy", 5_000, Date.now());
+  const next = await library.nextDue({ kind: "all" });
+  expect(next?.localDay).toBe(next === null ? undefined : Math.floor(next.at / 86_400_000));
+  expect(core.asked).toEqual(["Australia/Sydney", "UTC"]);
+  expect(library.unknownZone).toBe("Australia/Sydney");
+  expect(library.now().zone).toBe("UTC");
 });

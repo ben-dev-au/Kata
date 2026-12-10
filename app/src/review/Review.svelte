@@ -90,7 +90,7 @@
       const read = ++reads;
       void session
         .settled()
-        .then(() => library.core.nextDue(scope, library.now()))
+        .then(() => library.nextDue(scope))
         .then((at) => {
           if (read === reads) {
             next = at;

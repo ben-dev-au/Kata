@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The library as the screens see it: decks and collections from the core,
 // looked up by id, read again after each change and when the day turns.
-import { unknownZone, type CollectionSummary, type CoreApi, type CountedDay, type Day, type DeckList, type DeckSummary } from "../core/api";
+import { unknownZone, type CollectionSummary, type CoreApi, type CountedDay, type Day, type DeckList, type DeckSummary, type NextDue, type Scope } from "../core/api";
 import { byId, groupedBy } from "./by-id";
 import { deviceZone } from "../core/zoned";
 import { dayNow, zoneInUse } from "./day";
@@ -86,20 +86,38 @@ export class Library {
   }
 
   /**
-   * The decks on `day`; when the core doesn't know its zone, on the same
+   * `ask` on `day`; when the core doesn't know its zone, on the same
    * instant's UTC day instead, with the zone it refused.
    */
-  async #decksOn(day: Day): Promise<DecksRead> {
+  async #inZone<T>(day: Day, ask: (day: Day) => Promise<T>): Promise<{ found: T; day: Day; refused: string | null }> {
     try {
-      return { read: await this.core.decks(day), day, refused: null };
+      return { found: await ask(day), day, refused: null };
     } catch (error) {
       const refused = unknownZone(error);
       if (refused === null) {
         throw error;
       }
       const utc = { zone: "UTC", now: day.now };
-      return { read: await this.core.decks(utc), day: utc, refused };
+      return { found: await ask(utc), day: utc, refused };
     }
+  }
+
+  async #decksOn(day: Day): Promise<DecksRead> {
+    const { found, day: read, refused } = await this.#inZone(day, (d) => this.core.decks(d));
+    return { read: found, day: read, refused };
+  }
+
+  /**
+   * When something in `scope` is next due, dated by the core in the zone in
+   * use; a zone the core refuses falls back to UTC, and the notice says so,
+   * as the deck list's read does.
+   */
+  async nextDue(scope: Scope): Promise<NextDue | null> {
+    const { found, refused } = await this.#inZone(this.now(), (d) => this.core.nextDue(scope, d));
+    if (refused !== null) {
+      this.unknownZone = refused;
+    }
+    return found;
   }
 
   async #read(read: number, asked: Day): Promise<void> {
