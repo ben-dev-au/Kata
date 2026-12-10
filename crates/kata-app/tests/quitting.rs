@@ -773,6 +773,24 @@ fn the_person_hears_kept_writes_are_still_saving_until_they_are() {
 }
 
 #[test]
+fn a_read_that_offers_cards_says_kept_answers_wait_while_they_cant_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, _, other) = opened_with_kept_waiting(dir.path());
+    assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
+    let local_day = i32::try_from((T0 + DAY).div_euclid(DAY)).unwrap();
+    let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
+    // The kept answers stopped short: read now, today would offer card 0 again.
+    let read = shared.after_writes(|lib| commands::today(lib, &day)).map(|_| ());
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3 }));
+    other.execute_batch("COMMIT").unwrap();
+    shared.retry_writes();
+    // Saved on Try again: then today is read, with them written.
+    let grades = shared.after_writes(|lib| commands::today(lib, &day).map(|_| grades(lib))).unwrap();
+    assert_eq!(grades, ["Again", "Good", "Easy"]);
+    assert_eq!(shared.unsaved(), Unsaved::default());
+}
+
+#[test]
 fn quitting_while_kept_writes_still_wait_keeps_them_first() {
     let dir = tempfile::tempdir().unwrap();
     let (shared, cards, other) = opened_with_kept_waiting(dir.path());

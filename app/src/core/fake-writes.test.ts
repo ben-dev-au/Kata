@@ -3,7 +3,7 @@
 // holds what it was given as it was given, and writes everything queued,
 // as the core's queue does (crates/kata-app/tests/writes.rs).
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { EDIT_DELAY_MS, type CardInput, type EditOutcome, type OpeningNotice, type SettledEdit } from "./api";
+import { CoreError, EDIT_DELAY_MS, type CardInput, type EditOutcome, type OpeningNotice, type SettledEdit } from "./api";
 import { FakeCore, type DeckSpec } from "./fake";
 import type { KeptWrite } from "./fake-writes";
 import { todayInfo } from "../nav/day";
@@ -148,8 +148,9 @@ test("an edit written before a later failure settles as written", async () => {
   await core.review({ card: b, key: "front" }, "good", "flip", 4_000);
   expect((await core.settleWrites()).failed).not.toBeNull();
   expect(await core.settleEdit(a, A)).toMatchObject({ edit: mine, outcome: { kind: "saved" } });
-  // The card's own edit held behind the failure still reports it.
-  await core.editCardLater(a, A, await seenOf(core, a), { front: "Again" });
+  // The card's own edit held behind the failure still reports it. Its
+  // editor is open already: no card opens while an answer can't be saved.
+  await core.editCardLater(a, A, core.stored(a)?.seen ?? "", { front: "Again" });
   await expect(core.settleEdit(a, A)).rejects.toMatchObject({ detail: { kind: "failed" } });
 });
 
@@ -431,11 +432,49 @@ test("leaving an edit unsaved leaves a failed kept write failed, as the core doe
   const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
   const failed = (await core.settleWrites()).failed;
   expect(failed).not.toBeNull();
-  await core.editCardLater(b, A, await seenOf(core, b), { front: "Left unsaved" });
+  // From an editor open already: no card opens while answers can't be saved.
+  await core.editCardLater(b, A, core.stored(b)?.seen ?? "", { front: "Left unsaved" });
   await core.discardEdit(b, A);
   core.failWrites(false);
   await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS);
   // Not tried again until asked: the failure was the kept write's.
   expect((await core.settleWrites()).failed).toBe(failed);
   expect(core.answersWritten).toEqual([]);
+});
+
+test("while a write has failed, reads that offer cards say answers wait, and answer once Try again saves them", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs, writesFail: true });
+  const [a = "", b = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  const day = todayInfo();
+  const query = { scope: { kind: "all" } as const, mode: "flip" as const, day, cards: null };
+  const waiting = new CoreError({ kind: "answersWaiting", answers: 1 });
+  await expect(core.study(query, null, 10)).rejects.toEqual(waiting);
+  await expect(core.today(day)).rejects.toEqual(waiting);
+  await expect(core.studyCard(b, "flip")).rejects.toEqual(waiting);
+  await expect(core.cardForEdit(b)).rejects.toEqual(waiting);
+  // Reads that only show the library answer all the same.
+  expect(await core.decks(day.dayStart)).toHaveLength(1);
+  core.failWrites(false);
+  await core.retryWrites();
+  const page = await core.study(query, null, 10);
+  expect(page.prompts.map((p) => p.view.prompt.card)).toEqual([b]);
+});
+
+test("while kept answers stopped short, reads that offer cards say they wait, and answer once Try again saves them", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  first.failWrites(true);
+  await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  await first.requestQuit();
+  await first.quitAnyway();
+  const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  expect((await core.settleWrites()).failed).not.toBeNull();
+  const day = todayInfo();
+  await expect(core.today(day)).rejects.toEqual(new CoreError({ kind: "answersWaiting", answers: 1 }));
+  core.failWrites(false);
+  await core.retryWrites();
+  expect((await core.today(day)).offered.map((p) => p.card)).toEqual([b]);
 });

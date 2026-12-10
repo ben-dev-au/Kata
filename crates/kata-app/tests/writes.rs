@@ -406,6 +406,43 @@ fn a_failing_write_is_reported_and_kept_for_retry() {
     assert_eq!(reviews(&shared).len(), 2);
 }
 
+#[test]
+fn a_read_that_offers_cards_says_answers_wait_while_they_cant_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 4_000).unwrap();
+    assert!(settled(&shared).failed.is_some());
+    // Read now, it would offer both cards again: it says why it can't.
+    let mut ran = false;
+    let read = shared.after_writes(|_| {
+        ran = true;
+        Ok(())
+    });
+    assert_eq!((read, ran), (Err(CommandError::AnswersWaiting { answers: 2 }), false));
+    // A read that only shows the library answers all the same.
+    assert_eq!(shared.after_own_writes(|_| Ok(())), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    // Saved on Try again: then the read answers, with both written.
+    shared.retry_writes();
+    assert_eq!(shared.after_writes(|lib| Ok(reviews_in(lib).len())), Ok(2));
+}
+
+#[test]
+fn a_read_that_offers_cards_goes_ahead_past_a_failed_edit_with_no_answer_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = on_disk(dir.path());
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
+    let _ = shared.flush_edit(card, A);
+    assert!(settled(&shared).failed.is_some());
+    assert_eq!(shared.after_writes(|_| Ok(())), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+}
+
 /// How long the drain takes over one answer the library never lets it
 /// write, the writer having tried it first or not.
 fn drain_while_held(writer_tries_first: bool) -> Duration {

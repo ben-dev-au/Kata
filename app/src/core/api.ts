@@ -412,7 +412,9 @@ export type CoreErrorDetail =
   | { kind: "tooLarge"; field: FieldName }
   /** Bytes that aren't a PNG, JPEG, GIF or WebP image. */
   | { kind: "notAnImage" }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; message: string }
+  /** A read that offers cards, refused while `answers` given can't be saved yet (a write failed): it would offer them again. Saving them first answers it. */
+  | { kind: "answersWaiting"; answers: number };
 
 export class CoreError extends Error {
   readonly detail: CoreErrorDetail;
@@ -422,6 +424,11 @@ export class CoreError extends Error {
     this.name = "CoreError";
     this.detail = detail;
   }
+}
+
+/** How many answers wait to be saved, when `error` refuses a read that offers cards until they are; otherwise `null`. */
+export function answersWaiting(error: unknown): number | null {
+  return error instanceof CoreError && error.detail.kind === "answersWaiting" ? error.detail.answers : null;
 }
 
 /** Whether `error` says the thing named was deleted, perhaps on another device. */

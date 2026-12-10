@@ -700,18 +700,26 @@ impl Shared {
     }
 
     /// Run `f` on the library once everything queued before now is written
-    /// (waiting edits at once), and the writes kept from last time, or the
-    /// queue's head has failed: for reads that offer cards to answer, so a
-    /// card answered last time is never offered again.
+    /// (waiting edits at once), and the writes kept from last time: for
+    /// reads that offer cards to answer, or open one to edit, so a card
+    /// answered is never offered again. Past a failed head with no answer
+    /// waiting, `f` runs all the same.
     ///
     /// # Errors
-    /// As [`Shared::with`].
+    /// `AnswersWaiting` while answers can't be written yet (the head
+    /// failed, or the writes kept from last time stopped), and `f` is not
+    /// run; otherwise as [`Shared::with`].
     pub fn after_writes<T>(
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        // A read goes ahead past a failed head.
-        let _ = self.catch_up(false, true);
+        if self.catch_up(false, true).is_err() {
+            let queue = self.writes().lock();
+            let answers = queue.left().answers;
+            if queue.failed.is_some() && answers > 0 {
+                return Err(CommandError::AnswersWaiting { answers });
+            }
+        }
         self.with(f)
     }
 

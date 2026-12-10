@@ -60,6 +60,10 @@ pub enum CommandError {
     NotAnImage,
     /// Anything else, in words for the log; the screen shows its own.
     Failed { message: String },
+    /// A read that offers cards, refused while `answers` given can't be
+    /// written yet (a write failed, or the writes kept from last time
+    /// stopped): it would offer them again. Saving them first answers it.
+    AnswersWaiting { answers: u32 },
 }
 
 impl CommandError {

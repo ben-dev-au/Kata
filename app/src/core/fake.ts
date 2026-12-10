@@ -1584,7 +1584,14 @@ export class FakeCore implements CoreApi {
 
   /** As the core's reads that offer cards to answer, or open one to edit: `read` once the writes queued before it are written, and those kept last time. */
   #afterWrites<T>(read: () => Promise<T>): Promise<T> {
-    return this.#writes.empty ? read() : this.#writes.caughtUp().then(read);
+    if (this.#writes.empty) {
+      return read();
+    }
+    // As the core's: never read past answers that can't be saved yet.
+    return this.#writes.caughtUp().then((failed) => {
+      const { answers } = this.#writes.unsaved();
+      return failed !== null && answers > 0 ? Promise.reject(new CoreError({ kind: "answersWaiting", answers })) : read();
+    });
   }
 
   /** As the core's reads that only show the library: `read` once this session's writes queued before it are written, not waiting for those kept last time. */
