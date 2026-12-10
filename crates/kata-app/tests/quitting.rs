@@ -102,10 +102,11 @@ fn reviews_in(lib: &Library) -> Vec<(String, String, bool)> {
     reviews.into_iter().map(|(_, review)| review).collect()
 }
 
-/// Where tests lock data folders on this machine's own disk, as the app
-/// does in its cache: each lock is named by its folder's path.
-fn local() -> PathBuf {
-    std::env::temp_dir().join("kata-test-locks")
+/// Where tests lock the data folder `dir` on this machine's own disk, as
+/// the app does in its cache and the system's temporary folder: in the
+/// folder itself, so each lock goes with it.
+fn locks(dir: &Path) -> PathBuf {
+    dir.join("test-locks")
 }
 
 /// Hold the data folder `dir` with `hold`, as a Kata opening does, once
@@ -126,7 +127,7 @@ fn once_free<T>(mut hold: impl FnMut() -> Result<T, kata_app::data_folder::NotHe
 
 /// The data folder `dir`, held as a Kata opening holds it.
 fn held(dir: &Path) -> DataFolder {
-    once_free(|| DataFolder::hold(dir, &local()))
+    once_free(|| DataFolder::hold_in(dir, &[&locks(dir)], std::fs::File::try_lock))
 }
 
 /// Replay what was kept, as opening does; what the person would be told is not looked at.
@@ -554,7 +555,7 @@ fn a_second_kata_neither_writes_nor_keeps_what_the_first_holds() {
     let (first, _) = session(dir.path(), &ManualClock::new(T0));
     // A second Kata opened beside it: the library isn't opened, nothing is replayed.
     let second = Arc::new(Shared::default());
-    let refused = second.hold_folder(dir.path(), &local()).unwrap_err();
+    let refused = second.hold_folder(dir.path(), &locks(dir.path())).unwrap_err();
     assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
     let mut lib = reopened(dir.path());
     second.replay_kept_within(&mut lib, WHOLE);
@@ -1117,7 +1118,7 @@ fn no_locks(_: &std::fs::File) -> Result<(), std::fs::TryLockError> {
 
 /// The data folder `dir` on a disk that takes no locks, as a Kata opening holds it.
 fn held_without_locks(dir: &Path) -> Result<DataFolder, kata_app::data_folder::NotHeld> {
-    DataFolder::hold_with(dir, &local(), no_locks)
+    DataFolder::hold_in(dir, &[&locks(dir)], no_locks)
 }
 
 /// The data folder `dir` where no lock of any kind can be had: its disk
@@ -1153,16 +1154,17 @@ fn a_kata_whose_folder_lock_fails_is_still_kept_out_by_one_that_holds() {
     use kata_app::data_folder::NotHeld;
     let dir = tempfile::tempdir().unwrap();
     // One holds by the folder's lock; another's lock on it fails outright.
-    let first = DataFolder::hold(dir.path(), &local()).unwrap();
+    let hold = || DataFolder::hold_in(dir.path(), &[&locks(dir.path())], std::fs::File::try_lock);
+    let first = hold().unwrap();
     assert!(matches!(held_without_locks(dir.path()), Err(NotHeld::Elsewhere)));
     drop(first);
     // And the other way about.
     let first = held_without_locks(dir.path()).unwrap();
-    assert!(matches!(DataFolder::hold(dir.path(), &local()), Err(NotHeld::Elsewhere)));
+    assert!(matches!(hold(), Err(NotHeld::Elsewhere)));
     drop(first);
     // Nothing is left behind to wait on: the next opens at once.
     let started = std::time::Instant::now();
-    drop(DataFolder::hold(dir.path(), &local()).unwrap());
+    drop(hold().unwrap());
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
@@ -1177,9 +1179,9 @@ fn a_lock_that_fails_in_passing_is_tried_again() {
             Err(std::fs::TryLockError::Error(std::io::Error::other("no locks free just now")))
         }
     };
-    let folder = DataFolder::hold_with(dir.path(), &local(), once).unwrap();
+    let folder = DataFolder::hold_in(dir.path(), &[&locks(dir.path())], once).unwrap();
     assert!(folder.is_held());
-    let refused = Shared::default().hold_folder(dir.path(), &local()).unwrap_err();
+    let refused = Shared::default().hold_folder(dir.path(), &locks(dir.path())).unwrap_err();
     assert_eq!(refused.reason, kata_app::state::OpenFailure::Locked);
 }
 
@@ -1522,13 +1524,13 @@ fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up
 fn a_folder_spelt_another_way_is_still_held_by_one_kata() {
     let dir = tempfile::tempdir().unwrap();
     let locks = tempfile::tempdir().unwrap();
-    let first = DataFolder::hold_with(dir.path(), locks.path(), no_locks).unwrap();
+    let first = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks).unwrap();
     assert!(first.is_held());
     // The same folder through the system's firmlink, as some paths reach it.
     let other = Path::new("/System/Volumes/Data")
         .join(fs::canonicalize(dir.path()).unwrap().strip_prefix("/").unwrap());
     assert!(other.exists());
-    let second = DataFolder::hold_with(&other, locks.path(), no_locks);
+    let second = DataFolder::hold_in(&other, &[locks.path()], no_locks);
     assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
 }
 
@@ -1679,6 +1681,15 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     assert!(!file(dir.path()).exists());
 }
 
+/// A file removed when this is dropped.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_cache_folder_that_takes_no_lock_falls_back_to_the_temporary_folder() {
@@ -1689,13 +1700,16 @@ fn a_cache_folder_that_takes_no_lock_falls_back_to_the_temporary_folder() {
     let blocked = dir.path().join("not-a-folder");
     fs::write(&blocked, b"").unwrap();
     let cache = blocked.join("cache");
+    // This lock alone is taken in the system's temporary folder: removed
+    // once the test is done, however it ends.
+    let folder = fs::metadata(dir.path()).unwrap();
+    let lock = std::env::temp_dir().join(format!("kata-{:x}-{:x}.lock", folder.dev(), folder.ino()));
+    let _removed = Removed(lock.clone());
     let first = DataFolder::hold_with(dir.path(), &cache, no_locks).unwrap();
     assert!(first.is_held(), "held by a lock in the temporary folder");
     let second = DataFolder::hold_with(dir.path(), &cache, no_locks);
     assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
     // Deleted there, as the system's cleaner may, it is taken again.
-    let folder = fs::metadata(dir.path()).unwrap();
-    let lock = std::env::temp_dir().join(format!("kata-{:x}-{:x}.lock", folder.dev(), folder.ino()));
     fs::remove_file(&lock).unwrap();
     assert!(first.is_held(), "taken again");
     assert!(lock.exists());
@@ -1786,4 +1800,18 @@ fn the_log_stays_while_the_files_removal_may_not_last() {
     let mut lib = reopened(dir.path());
     assert_eq!(unsaved::replay(&folder, &mut lib, &mut Vec::new()), Replayed::Written);
     assert!(dir.path().join(unsaved::PROGRESS_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn tests_lock_data_folders_in_their_own_folders_only() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = held(dir.path());
+    let names = fs::metadata(dir.path()).unwrap();
+    let name = format!("kata-{:x}-{:x}.lock", names.dev(), names.ino());
+    let shared = std::env::temp_dir();
+    assert!(!shared.join(&name).exists(), "a lock in the system's temporary folder");
+    assert!(!shared.join("kata-test-locks").join(&name).exists(), "a lock in a folder shared by tests");
+    drop(folder);
 }

@@ -1073,16 +1073,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("whole.json");
         let local = tempfile::tempdir().unwrap();
-        write_whole(&DataFolder::hold(dir.path(), local.path()).unwrap(), &path, b"first").unwrap();
+        write_whole(
+            &DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap(),
+            &path,
+            b"first",
+        )
+        .unwrap();
         // The folder is synced once the new file stands in the old one's place.
         let synced = Arc::new(Mutex::new(Vec::new()));
-        let held = DataFolder::hold(dir.path(), local.path()).unwrap().syncing_with({
-            let synced = Arc::clone(&synced);
-            move |folder| {
-                synced.lock().unwrap().push((folder.to_path_buf(), fs::read(folder.join("whole.json"))?));
-                Ok(())
-            }
-        });
+        let held =
+            DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap().syncing_with({
+                let synced = Arc::clone(&synced);
+                move |folder| {
+                    synced.lock().unwrap().push((folder.to_path_buf(), fs::read(folder.join("whole.json"))?));
+                    Ok(())
+                }
+            });
         write_whole(&held, &path, b"second").unwrap();
         assert_eq!(*synced.lock().unwrap(), [(dir.path().to_path_buf(), b"second".to_vec())]);
         assert_eq!(fs::read(&path).unwrap(), b"second");

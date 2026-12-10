@@ -404,7 +404,7 @@ mod tests {
     fn a_folder_that_cant_be_opened_fails_its_sync() {
         let dir = tempfile::tempdir().unwrap();
         let local = tempfile::tempdir().unwrap();
-        let held = DataFolder::hold(dir.path(), local.path()).unwrap();
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], File::try_lock).unwrap();
         held.sync_names().unwrap();
         fs::remove_dir_all(dir.path()).unwrap();
         assert!(held.sync_names().is_err());
