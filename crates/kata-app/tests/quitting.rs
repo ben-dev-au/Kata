@@ -1374,3 +1374,68 @@ fn a_disk_that_refuses_to_write_through_still_keeps_and_writes() {
     );
     assert_eq!(grades(&lib), ["Good"]);
 }
+
+/// The data folder `dir`, held, the folder syncs counted in `failing`
+/// (from 1) failing.
+fn held_failing_syncs(dir: &Path, failing: &'static [usize]) -> DataFolder {
+    let count = Mutex::new(0);
+    held_syncing(dir, move || {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        if failing.contains(&count) { Err(std::io::Error::other("the disk is full")) } else { Ok(()) }
+    })
+}
+
+#[test]
+fn a_file_set_aside_whose_folder_sync_failed_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(file(dir.path()), br#"{"version": 99, "batches": []}"#).unwrap();
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let mut notices = Vec::new();
+    let replayed = unsaved::replay(&held_failing_syncs(dir.path(), &[1]), &mut lib, &mut notices);
+    assert!(matches!(replayed, Replayed::SetAside(_)), "{replayed:?}");
+    let [Notice::SetAside { file: aside }] = notices.as_slice() else { panic!("{notices:?}") };
+    assert!(dir.path().join(aside).exists());
+}
+
+#[test]
+fn an_edit_kept_aside_whose_folder_sync_failed_is_told_where() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    // The first sync, of the replay's mark, goes through; the next, after
+    // the edit is kept aside, fails.
+    let mut notices = Vec::new();
+    let replayed = unsaved::replay(&held_failing_syncs(dir.path(), &[2]), &mut lib, &mut notices);
+    assert_eq!(replayed, Replayed::Written);
+    let (_, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!(why, NotAppliedWhy::ChangedElsewhere);
+    assert!(kept.contains("La France"), "{kept}");
+}
+
+#[test]
+fn writes_gathered_whose_folder_sync_failed_are_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (holding, cards, other, _) = on_disk(dir.path());
+    drop(holding);
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(reopened(dir.path())));
+    shared.use_folder(unguarded(dir.path()));
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    drop(shared);
+    // Gathered into the shared file, but the folder's syncs after fail.
+    let mut lib = reopened(dir.path());
+    assert_eq!(
+        unsaved::replay(&held_failing_syncs(dir.path(), &[1, 2]), &mut lib, &mut Vec::new()),
+        Replayed::Written
+    );
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Nothing);
+    assert_eq!(grades(&lib), ["Good"]);
+}

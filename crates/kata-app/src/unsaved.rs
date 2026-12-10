@@ -456,7 +456,7 @@ fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notic
         if !file.edits.contains(&edit) {
             file.edits.push(edit);
         }
-        write_whole(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)
+        kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)
     });
     if let Err(e) = &kept {
         eprintln!("kata: an edit kept from quitting couldn't be kept aside: {e}");
@@ -487,7 +487,7 @@ fn set_aside(held: &DataFolder, name: &str, why: &str) -> io::Result<PathBuf> {
         aside = folder.join(format!("{stem}.unreadable-{ms}-{n}.json"));
     }
     fs::rename(folder.join(name), &aside)?;
-    held.sync_names()?;
+    renamed(held);
     eprintln!("kata: {name} couldn't be read ({why}); kept as {}", aside.display());
     Ok(aside)
 }
@@ -533,10 +533,17 @@ pub fn keep(held: &DataFolder, batch: Batch, items: Vec<Kept>) -> io::Result<()>
 /// written from both.
 fn kept_in(held: &DataFolder, path: &Path, bytes: &[u8]) -> io::Result<()> {
     put_whole(held, path, bytes)?;
-    if let Err(e) = held.sync_names() {
-        eprintln!("kata: writes left on quitting are kept, but the data folder couldn't be synced: {e}");
-    }
+    renamed(held);
     Ok(())
+}
+
+/// Sync `held`'s names after a rename or removal that has landed. Its
+/// effects count from then on, and what the person is told says so: a
+/// sync that fails is logged, never taken as the change undone.
+fn renamed(held: &DataFolder) {
+    if let Err(e) = held.sync_names() {
+        eprintln!("kata: a change in the data folder stands, but the folder couldn't be synced: {e}");
+    }
 }
 
 /// How many of each kind of write wait in the file in `folder`: not a
@@ -710,11 +717,14 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     for batch in batches {
         file.add(batch);
     }
-    store(held, &file)?;
+    // In the file once it stands renamed into place: the files they came
+    // from go, or they would be gathered again and written twice.
+    kept_in(held, &path_in(held.path()), &serde_json::to_vec(&file).map_err(io::Error::other)?)?;
     for name in gathered {
         fs::remove_file(held.path().join(name))?;
     }
-    held.sync_names()
+    renamed(held);
+    Ok(())
 }
 
 /// Stop a replay for `why`. If a mark may stand in the file (`marked`),
