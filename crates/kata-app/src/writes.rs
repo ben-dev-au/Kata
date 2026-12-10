@@ -207,6 +207,9 @@ struct Queue {
     urgent: u64,
     /// The head is being written.
     in_flight: bool,
+    /// The writes kept last time are being written, ahead of the head,
+    /// which waits meanwhile and may still be changed or dropped.
+    writing_kept: bool,
     failed: Option<String>,
     gone: Vec<Ticket>,
     reviews: BTreeMap<Ticket, EventId>,
@@ -269,7 +272,7 @@ impl Queue {
     /// The head, if the writer may take it now; or how long until it may.
     fn ready(&self) -> Result<(), Option<Duration>> {
         let Some(head) = self.items.front() else { return Err(None) };
-        if self.failed.is_some() || self.in_flight || self.held {
+        if self.failed.is_some() || self.in_flight || self.writing_kept || self.held {
             return Err(None);
         }
         match &head.item {
@@ -761,7 +764,7 @@ impl Shared {
         loop {
             // Another drain (the system quitting while a held quit is
             // tried again) writes its head first: no item is written twice.
-            while queue.in_flight {
+            while queue.in_flight || queue.writing_kept {
                 queue = writes.wait(queue);
             }
             if queue.kept.is_some() {
@@ -796,7 +799,7 @@ impl Shared {
         let mut queue = writes.lock();
         queue.closed = true;
         writes.changed.notify_all();
-        while queue.in_flight {
+        while queue.in_flight || queue.writing_kept {
             queue = writes.wait(queue);
         }
         queue.keeping = true;
@@ -859,16 +862,17 @@ impl Shared {
         std::mem::take(&mut queue.kept_found)
     }
 
-    /// Write what is left of the writes kept last time, as the head of the
-    /// queue: in flight meanwhile. If a write fails as a busy disk does, the
-    /// queue's head has failed, and they wait for a retry.
+    /// Write what is left of the writes kept last time, ahead of the queue:
+    /// the queue's own head waits meanwhile, not yet in flight. If a write
+    /// fails as a busy disk does, the queue's head has failed, and they
+    /// wait for a retry.
     fn write_kept_left<'a>(&'a self, mut queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
-        queue.in_flight = true;
+        queue.writing_kept = true;
         drop(queue);
         let mut found = Vec::new();
         let stopped = self.replay_left(&mut found);
         let mut queue = self.writes().lock();
-        queue.in_flight = false;
+        queue.writing_kept = false;
         queue.kept_found.extend(found);
         match stopped {
             None => queue.kept = None,
@@ -903,7 +907,12 @@ impl Shared {
             if queue.closed {
                 return;
             }
-            if queue.kept.is_some() && queue.failed.is_none() && !queue.in_flight && !queue.held {
+            if queue.kept.is_some()
+                && queue.failed.is_none()
+                && !queue.in_flight
+                && !queue.writing_kept
+                && !queue.held
+            {
                 queue = self.write_kept_left(queue);
                 continue;
             }

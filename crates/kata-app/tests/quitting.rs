@@ -1903,3 +1903,44 @@ fn writes_left_wait_while_the_folder_is_no_longer_held_alone() {
     assert_eq!(shared.with(|lib| Ok(grades(lib))).unwrap(), Vec::<String>::new());
     assert!(file(dir.path()).exists());
 }
+
+/// A session opening on 400 answers kept in `dir`, writing what opening
+/// left in the background: the session and its cards.
+fn opened_on_many_kept(dir: &Path) -> (Arc<Shared>, Vec<String>) {
+    let (holding, cards, _other, _) = on_disk(dir);
+    drop(holding);
+    many_kept(dir, &cards[0], 400);
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(held(dir));
+    let mut lib = reopened(dir);
+    shared.replay_kept(&mut lib);
+    shared.opener().finish(Ok(lib));
+    (shared, cards)
+}
+
+#[test]
+fn an_edit_left_without_saving_while_kept_writes_are_written_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards) = opened_on_many_kept(dir.path());
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
+    shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Left unsaved")).unwrap();
+    assert!(shared.unsaved().answers > 0, "kept writes still being written");
+    shared.discard_edit(&cards[1], EDITOR).unwrap();
+    shared.kept_written();
+    let settled = shared.settle_writes(std::time::Duration::from_secs(30));
+    assert_eq!((settled.saving, settled.failed), (false, None));
+    let now = shared.after_writes(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap();
+    assert_eq!(now.front, "Spain");
+}
+
+#[test]
+fn edits_from_one_read_while_kept_writes_are_written_wait_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards) = opened_on_many_kept(dir.path());
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
+    shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("First")).unwrap();
+    shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Second")).unwrap();
+    assert!(shared.unsaved().answers > 0, "kept writes still being written");
+    assert_eq!(shared.unsaved().edits, 1);
+    shared.kept_written();
+}
