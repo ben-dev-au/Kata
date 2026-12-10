@@ -63,12 +63,13 @@ pub const NOT_APPLIED_FILE: &str = "unsaved-writes.not-applied.json";
 /// The version of the file of edits not applied.
 pub const NOT_APPLIED_VERSION: u32 = 1;
 
-/// The file's version: each session's writes as a batch, and the log of
-/// marks it names. One this Kata doesn't know is set aside, never read.
-/// The first (one list of writes, from builds before batches) is read as a
-/// single batch, begun before any other; the second, from before the log,
-/// as naming none.
-pub const UNSAVED_VERSION: u32 = 3;
+/// The file's version: each session's writes as a batch, the log of marks
+/// it names, and the files of their own it has taken in. One this Kata
+/// doesn't know is set aside, never read. The first (one list of writes,
+/// from builds before batches) is read as a single batch, begun before any
+/// other; the second and third, from before the log and the files taken
+/// in, as naming none.
+pub const UNSAVED_VERSION: u32 = 4;
 
 /// The longest opening waits for writes kept from quitting anyway: what
 /// isn't written by then is written by the queue, first, as the session
@@ -174,6 +175,11 @@ struct UnsavedFile {
     /// in when the file is read, so never set but in that store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     progress: Option<uuid::Uuid>,
+    /// Files of their own taken in that may still stand, by id: what they
+    /// hold is in the file, or was and is written, so they are never taken
+    /// in again, only removed. Each goes once its file is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gathered: Vec<uuid::Uuid>,
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -199,6 +205,7 @@ impl UnsavedFile {
             writing: None,
             set_aside: vec![],
             progress: None,
+            gathered: vec![],
             rest: serde_json::Map::new(),
         }
     }
@@ -348,7 +355,17 @@ const OWN_FILE_PREFIX: &str = "unsaved-writes.batch-";
 
 /// The file a Kata that can't hold the folder keeps `batch` in.
 fn own_file(folder: &Path, batch: Batch) -> PathBuf {
-    folder.join(format!("{OWN_FILE_PREFIX}{}.json", batch.id))
+    own_file_of(folder, batch.id)
+}
+
+/// The file of its own a Kata keeps the batch `id` in.
+fn own_file_of(folder: &Path, id: uuid::Uuid) -> PathBuf {
+    folder.join(format!("{OWN_FILE_PREFIX}{id}.json"))
+}
+
+/// The batch id a file of its own is named by.
+fn own_file_id(name: &str) -> Option<uuid::Uuid> {
+    name.strip_prefix(OWN_FILE_PREFIX)?.strip_suffix(".json")?.parse().ok()
 }
 
 /// Files of writes kept by Katas that couldn't hold the folder, by name.
@@ -357,8 +374,7 @@ fn own_files(folder: &Path) -> io::Result<Vec<String>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        let batch = name.strip_prefix(OWN_FILE_PREFIX).and_then(|rest| rest.strip_suffix(".json"));
-        if batch.is_some_and(|id| id.parse::<uuid::Uuid>().is_ok()) {
+        if own_file_id(&name).is_some() {
             found.push(name);
         }
     }
@@ -392,7 +408,7 @@ fn read_at(path: &Path) -> Read {
         .ok()
         .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
     match version {
-        Some(v) if v == u64::from(UNSAVED_VERSION) || v == 2 => {
+        Some(v) if (2..=u64::from(UNSAVED_VERSION)).contains(&v) => {
             match serde_json::from_slice::<UnsavedFile>(&bytes) {
                 Ok(mut file) => {
                     file.version = UNSAVED_VERSION;
@@ -865,6 +881,28 @@ fn replay_until(
             progress = None;
         }
     }
+    finished(held, lib, file, marked, notices)
+}
+
+/// Every write in `file` is written: remove it, or keep it while it names
+/// files of their own taken in that still stand. `marked` as in [`stopped`].
+fn finished(
+    held: &DataFolder,
+    lib: &mut Library,
+    mut file: UnsavedFile,
+    marked: bool,
+    notices: &mut Vec<Notice>,
+) -> Replayed {
+    // Files of their own taken in that still stand: the file stays, naming
+    // them, so they are never taken in again.
+    file.gathered.retain(|id| own_file_of(held.path(), *id).exists());
+    if !file.gathered.is_empty() {
+        file.writing = None;
+        return match store(held, &file) {
+            Ok(()) => Replayed::Written,
+            Err(e) => stopped(lib, marked, format!("{UNSAVED_FILE} couldn't be updated: {e}")),
+        };
+    }
     // Every item is written and marked done but the head's: a file left
     // behind is found written by its mark at the next replay, and removed
     // then.
@@ -909,10 +947,23 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
         }
     };
     let (mut gathered, mut batches) = (Vec::new(), Vec::new());
+    let mut changed = false;
     for name in names {
+        let Some(id) = own_file_id(&name) else { continue };
+        // Taken in before: only its file is left to remove.
+        if file.gathered.contains(&id) {
+            match fs::remove_file(held.path().join(&name)) {
+                Ok(()) => {
+                    file.gathered.retain(|taken| *taken != id);
+                    changed = true;
+                }
+                Err(e) => not_removed(held, name, &e, notices),
+            }
+            continue;
+        }
         match read_at(&held.path().join(&name)) {
             Read::Kept(own) => {
-                gathered.push((name, own.batches.iter().map(|batch| batch.id).collect::<Vec<_>>()));
+                gathered.push((name, id, own.batches.iter().map(|batch| batch.id).collect::<Vec<_>>()));
                 batches.extend(own.batches);
             }
             Read::Unreadable(why) => match set_aside(held, &name, &why) {
@@ -923,7 +974,11 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
             Read::Missing | Read::Unsure(_) => {}
         }
     }
+    let bytes = |file: &UnsavedFile| serde_json::to_vec(file).map_err(io::Error::other);
     if gathered.is_empty() {
+        if changed {
+            kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
+        }
         return Ok(());
     }
     // Earliest begun first: the first may become the head.
@@ -931,24 +986,35 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     for batch in batches {
         file.add(batch);
     }
-    // In the file once it stands renamed into place: the files they came
-    // from go, or they would be gathered again and written twice. One that
-    // can't go keeps its writes, left out of the file again, for later.
-    let bytes = |file: &UnsavedFile| serde_json::to_vec(file).map_err(io::Error::other);
+    // In the file once it stands renamed into place, each file they came
+    // from named as taken in: should one of those files stay, through any
+    // fault, it is never taken in again. Each then goes. One that can't go
+    // keeps its writes, left out of the file again, for later; should
+    // that store fail, the file still names it as taken in.
+    file.gathered.extend(gathered.iter().map(|(_, id, _)| *id));
     kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
     let mut kept_out = Vec::new();
-    for (name, ids) in gathered {
+    for (name, id, ids) in gathered {
         if let Err(e) = fs::remove_file(held.path().join(&name)) {
             left_as_it_was(held, name, &e, notices);
             kept_out.extend(ids);
         }
+        file.gathered.retain(|taken| *taken != id);
     }
-    if !kept_out.is_empty() {
-        file.batches.retain(|batch| !kept_out.contains(&batch.id));
-        kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
-    }
+    file.batches.retain(|batch| !kept_out.contains(&batch.id));
+    kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
     renamed(held);
     Ok(())
+}
+
+/// A file of its own taken in before, its writes in the file or written,
+/// that couldn't be removed for `why`: left for the rest of this session,
+/// and told once.
+fn not_removed(held: &DataFolder, name: String, why: &io::Error, notices: &mut Vec<Notice>) {
+    eprintln!("kata: {name}, taken in, couldn't be removed ({why})");
+    if held.leave(&name) {
+        notices.push(Notice::NotRemoved { file: name });
+    }
 }
 
 /// Leave the file `name` in `held` as it is for the rest of this session,

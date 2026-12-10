@@ -1478,15 +1478,14 @@ fn writes_gathered_whose_folder_sync_failed_are_written_once() {
     assert_eq!(grades(&lib), ["Good"]);
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up() {
-    let dir = tempfile::tempdir().unwrap();
-    let (holding, cards, other, _) = on_disk(dir.path());
+/// An answer kept by a session that couldn't hold the folder `dir`, in a
+/// file of its own there: that file.
+fn kept_in_own_file(dir: &Path) -> PathBuf {
+    let (holding, cards, other, _) = on_disk(dir);
     drop(holding);
     let shared = Arc::new(Shared::default());
-    shared.opener().finish(Ok(reopened(dir.path())));
-    shared.use_folder(unguarded(dir.path()));
+    shared.opener().finish(Ok(reopened(dir)));
+    shared.use_folder(unguarded(dir));
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
     shared.hold_writer();
     shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
@@ -1494,11 +1493,18 @@ fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up
     assert_eq!(shared.quit_anyway(), Ok(()));
     other.execute_batch("COMMIT").unwrap();
     drop(shared);
-    let own = fs::read_dir(dir.path())
+    fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("unsaved-writes.batch-"))
-        .unwrap();
+        .unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
     let freed = FreedAfter(own.clone());
     immutable(&own);
     // Left, told once, and never in the way: the session writes on.
@@ -1814,4 +1820,30 @@ fn tests_lock_data_folders_in_their_own_folders_only() {
     assert!(!shared.join(&name).exists(), "a lock in the system's temporary folder");
     assert!(!shared.join("kata-test-locks").join(&name).exists(), "a lock in a folder shared by tests");
     drop(folder);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_batch_gathered_through_a_double_fault_is_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let freed = FreedAfter(own.clone());
+    immutable(&own);
+    // Gathered into the file, but its own file can't go, and taking it
+    // back out of the file fails too: the disk's third sync errs.
+    let count = Mutex::new(0);
+    let folder = held(dir.path()).full_sync_with(move |file| {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        if *count == 3 { Err(std::io::Error::from_raw_os_error(5)) } else { file.sync_all() }
+    });
+    let mut lib = reopened(dir.path());
+    let first = unsaved::replay(&folder, &mut lib, &mut Vec::new());
+    let second = unsaved::replay(&folder, &mut lib, &mut Vec::new());
+    drop(folder);
+    // Freed, later opens find it again.
+    drop(freed);
+    let third = replay(dir.path(), &mut lib);
+    let fourth = replay(dir.path(), &mut lib);
+    assert_eq!(grades(&lib), ["Good"], "{first:?} {second:?} {third:?} {fourth:?}");
 }
