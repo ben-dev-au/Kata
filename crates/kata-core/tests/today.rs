@@ -548,6 +548,27 @@ fn catching_up_prices_forgotten_answers_at_their_own_time() {
     assert!(slow > quick, "{quick} days with Again answers at 10 s, {slow} at 40 s");
 }
 
+/// New cards are current for the days a setting gives (14 by default),
+/// then older: the estimate ages them as the offer will on each day ahead,
+/// so new cards about to age out stop taking current's share before older
+/// due work.
+#[test]
+fn catching_up_ages_new_cards_out_of_current() {
+    let estimate = |added_days_ago: i64| {
+        let mut d = Day::new();
+        let older = d.deck("Older");
+        let current = d.deck("Current");
+        d.due_cards(older, 300, 30);
+        d.new_cards(current, 200, added_days_ago);
+        d.minutes(10);
+        d.today().catching_up_days.expect("work waits")
+    };
+    let (ageing, fresh) = (estimate(13), estimate(1));
+    // Added 13 days ago, they are older from tomorrow, after older's due
+    // cards; added yesterday, they take current's half for 13 days more.
+    assert!(ageing + 3 <= fresh, "{ageing} days with cards ageing tomorrow, {fresh} with fresh ones");
+}
+
 #[test]
 fn catching_up_shares_each_day_as_the_offer_does() {
     // Only current cards (a new learner): 1,200 s due, 600 s a day, all of

@@ -428,6 +428,22 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
       const group = (near.get(p.deck) ?? (isCurrent(p) ? NOT_NEAR : OLDER)) | nice;
       return [{ due: p.due, last: p.last, reps: p.reps, group, card: p.card, ord: p.ord }];
     });
+    // Current new prompts outside the coming decks wait after today's offer, which takes the longest added first; each leaves current on the day its added day passes the cut, counted in whole days.
+    const ageing: [number[], number[]] = [[], []];
+    for (const p of prompts) {
+      if (p.due !== null || p.added < cut || coming.has(p.deck)) continue;
+      const mark = p.nice ? 1 : 0;
+      const n = Math.floor((p.added - cut) / DAY_MS) + 1;
+      const byDay = ageing[mark];
+      while (byDay.length <= n) byDay.push(0);
+      byDay[n] = (byDay[n] ?? 0) + 1;
+    }
+    for (const o of places) {
+      if (!o.at.isNew || (o.at.group & OLDER) !== 0 || coming.has(o.deck)) continue;
+      const byDay = ageing[(o.at.group & NICE) !== 0 ? 1 : 0];
+      const d = byDay.findIndex((n) => n > 0);
+      if (d >= 0) byDay[d] = (byDay[d] ?? 0) - 1;
+    }
     catchingUpDays = catchingUp({
       left,
       read,
@@ -437,6 +453,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
       dueBy,
       budget: (n) => dayBudget(workload, day.localDay + n) ?? 0,
       costs,
+      ageing,
       ownShare: workload.currentShare,
       arrive: (n, dayMs, joining) => {
         for (const a of ahead.values()) {

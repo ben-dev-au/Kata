@@ -287,6 +287,8 @@ export interface Start {
   budget: (n: number) => number;
   costs: Costs;
   ownShare: number;
+  /** Current new prompts outside the coming decks waiting after today, by mark (must-learn, nice), counted by the day ahead each leaves current on. */
+  ageing: [number[], number[]];
   /** New prompts that join on day `n` with `time`, by key (a spread's). */
   arrive: (n: number, time: number, joining: Map<number, number>) => void;
 }
@@ -429,6 +431,30 @@ export function catchingUp(start: Start): number {
       });
     }
   };
+  // Current's new prompts are taken in card order, the longest added first, so each day's taking comes off the soonest to leave current.
+  const ageing = start.ageing.map((byDay) => [...byDay]);
+  const takeAgeing = (mark: number, n: number) => {
+    const byDay = ageing[mark] ?? [];
+    for (let d = 0; d < byDay.length && n > NONE; d += 1) {
+      const k = Math.min(byDay[d] ?? 0, n);
+      byDay[d] = (byDay[d] ?? 0) - k;
+      n -= k;
+    }
+  };
+  const currentNew = (): [number, number] => [left.get(NOT_NEAR * 2 + 1)?.total ?? 0, left.get((NOT_NEAR | NICE) * 2 + 1)?.total ?? 0];
+  /** On day `n`, those leaving current move to older's new prompts. */
+  const age = (n: number) => {
+    for (const [mark, nice] of [[0, 0], [1, NICE]] as const) {
+      const leaving = ageing[mark]?.[n] ?? 0;
+      if (ageing[mark] && n < ageing[mark].length) ageing[mark][n] = 0;
+      const current = left.get((NOT_NEAR | nice) * 2 + 1);
+      const k = Math.min(leaving, current?.total ?? 0);
+      if (current && k > NONE) {
+        current.take(NOT_NEAR | nice, k, []);
+        pool((OLDER | nice) * 2 + 1).add(unseen, k);
+      }
+    }
+  };
   let days = 1;
   // The last day is the one whose offer leaves no due prompt out.
   while (dueWaits() && days < MOST_DAYS) {
@@ -438,11 +464,13 @@ export function catchingUp(start: Start): number {
     for (const [key, n] of joining) pool(key).add(unseen, n);
     for (const [group, node, n] of coming[days] ?? []) pool(group * 2).add(node, n);
     for (const [group, node, n] of falling(days)) pool(group * 2).add(node, n);
+    age(days);
     endLearnedNear();
     const isNear = inOrder().some(([key, p]) => key >> 1 < NOT_NEAR && key % 2 === 1 && p.total > NONE);
     const share = isNear ? 75 : Math.min(100, start.ownShare);
     const currentMs = Math.floor((dayMs * share) / 100);
     const answered: [number, number, number][] = [];
+    const before = currentNew();
     let used = takeInOrder(false, currentMs, answered);
     used += takeInOrder(true, dayMs - used, answered);
     used += takeInOrder(false, dayMs - used, answered);
@@ -450,6 +478,13 @@ export function catchingUp(start: Start): number {
       // A day too short for any prompt still offers one: current sorts first.
       const first = inOrder().find(([, p]) => p.total > NONE);
       if (first) first[1].take(first[0] >> 1, Math.min(1, first[1].total), answered);
+    }
+    // What the day took of current's new prompts comes off those that age, in their share of what waited.
+    const after = currentNew();
+    for (const mark of [0, 1]) {
+      const taken = (before[mark] ?? 0) - (after[mark] ?? 0);
+      const waited = before[mark] ?? 0;
+      if (taken > NONE && waited > NONE) takeAgeing(mark, taken * Math.min(1, (ageing[mark] ?? []).reduce((a, b) => a + b, 0) / waited));
     }
     answer(days, answered);
     days += 1;

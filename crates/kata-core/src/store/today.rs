@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::NOT_RETRACTED;
-use super::catching_up::{Falling, Forecast, catching_up};
+use super::catching_up::{Ageing, Falling, Forecast, catching_up};
 use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
@@ -27,7 +27,7 @@ use crate::date::LocalDate;
 use crate::day::Day;
 use crate::error::Result;
 use crate::ids::{CardId, DeckId, PromptRef};
-use crate::scheduler::{Memory, Scheduler};
+use crate::scheduler::{DAY_MS, Memory, Scheduler};
 use crate::settings::{FinalCards, Workload};
 
 /// What today offers, and what Home says about it.
@@ -270,7 +270,8 @@ fn limited(
             let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by)?;
             forecast.offered_today(&places, &extra)?;
             forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
-            Some(estimate(left, ahead, forecast, costs, workload, date)?)
+            let ageing = ageing(&counts, &courses.coming, &places);
+            Some(estimate(left, ahead, forecast, (costs, ageing), workload, date)?)
         }
         None => None,
     };
@@ -348,13 +349,13 @@ fn estimate(
     left: Waiting,
     mut ahead: Vec<Ahead>,
     mut forecast: Forecast<'_, '_>,
-    costs: Costs,
+    priced: (Costs, Ageing),
     workload: &Workload,
     date: LocalDate,
 ) -> Result<u32> {
     let budget = |n: u32| day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0);
     let left = forecast.pools(left)?;
-    catching_up(left, &mut forecast, costs, u64::from(workload.current_share), budget, |n, time, left| {
+    catching_up(left, &mut forecast, priced, u64::from(workload.current_share), budget, |n, time, left| {
         for a in &mut ahead {
             let all = a.left[0] + a.left[1];
             let mut k = if i64::from(n) < a.spread.days { a.spread.share(time).min(all) } else { all };
@@ -368,6 +369,24 @@ fn estimate(
             }
         }
     })
+}
+
+/// The new prompts outside the coming decks added since the cut that wait
+/// after today's `offered`, by the day ahead each leaves current on: one
+/// added on the cut's day leaves tomorrow, day 1. Days are counted from
+/// the cut in whole days. Today's offer takes the longest added first.
+fn ageing(counts: &Counts, coming: &HashSet<Uuid>, offered: &[Candidate]) -> Ageing {
+    let mut ageing = Ageing::default();
+    for (nice, by_day) in [false, true].into_iter().zip(&counts.recent_new_by_day) {
+        for (days, &n) in by_day.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss, reason = "counts of prompts")]
+            ageing.add(nice, days + 1, n as f64);
+        }
+    }
+    for c in offered.iter().filter(|c| c.at.new && c.at.group & OLDER == 0 && !coming.contains(&c.deck)) {
+        ageing.take(c.at.group & NICE != 0, 1.0);
+    }
+    ageing
 }
 
 /// Decision 96: each assessed deck's prompts added to `current`, read on
@@ -533,6 +552,8 @@ struct Counts {
     all: [[u64; 2]; 2],
     recent: [[u64; 2]; 2],
     decks: HashMap<Uuid, [[u64; 2]; 2]>,
+    /// The recent new prompts, by mark, by whole days since the cut.
+    recent_new_by_day: [Vec<u64>; 2],
 }
 
 impl Counts {
@@ -544,26 +565,45 @@ impl Counts {
             all: [[0; 2]; 2],
             recent: [[0; 2]; 2],
             decks: coming.iter().map(|&deck| (deck, [[0; 2]; 2])).collect(),
+            recent_new_by_day: [Vec::new(), Vec::new()],
         };
         let n = |n: i64| u64::try_from(n).unwrap_or(0);
         for new in [false, true] {
             let kind = usize::from(new);
-            let mut args = vec![Value::Integer(0), Value::Integer(cut)];
+            let mut args = vec![Value::Integer(0), Value::Integer(cut), Value::Integer(DAY_MS)];
             let outside = list(coming.iter().copied(), &mut args)
                 .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
             let due = due_clause(new, due_by, &mut args);
+            // The recent new prompts come as their whole days since the cut,
+            // for the estimate's ageing, so counting them is counting those.
+            let recent = if new { "group_concat((p.added - ?2) / ?3)" } else { "COUNT(*)" };
             let sql = format!(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE p.added >= ?2{outside})
+                "SELECT COUNT(*), {recent} FILTER (WHERE p.added >= ?2{outside})
                  FROM prompts p INDEXED BY prompts_for_today
                  WHERE p.active = 1 AND p.studyable = 1 AND p.nice = ?1 AND {due}"
             );
             for nice in [false, true] {
                 args[0] = Value::Integer(i64::from(nice));
-                let (all, recent): (i64, i64) = conn
+                let (all, recent): (i64, Value) = conn
                     .prepare_cached(&sql)?
                     .query_row(params_from_iter(&args), |r| Ok((r.get(0)?, r.get(1)?)))?;
                 counts.all[usize::from(nice)][kind] = n(all);
-                counts.recent[usize::from(nice)][kind] = n(recent);
+                counts.recent[usize::from(nice)][kind] = match recent {
+                    Value::Integer(recent) => n(recent),
+                    Value::Text(days) => {
+                        let by_day = &mut counts.recent_new_by_day[usize::from(nice)];
+                        let mut recent = 0;
+                        for day in days.split(',').filter_map(|d| d.parse::<usize>().ok()) {
+                            if by_day.len() <= day {
+                                by_day.resize(day + 1, 0);
+                            }
+                            by_day[day] += 1;
+                            recent += 1;
+                        }
+                        recent
+                    }
+                    _ => 0,
+                };
             }
             let mut args = vec![Value::Null];
             let due = due_clause(new, due_by, &mut args);

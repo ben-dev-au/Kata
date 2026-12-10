@@ -451,6 +451,74 @@ fn end_learned_near(left: &mut Pools) {
     }
 }
 
+/// New prompts outside the coming decks are current for the days a
+/// setting gives, then older, as the offer has it each day: those that wait
+/// after today, by mark (must-learn, nice), counted by the day ahead they
+/// leave current on. Current's new prompts are taken in card order, the
+/// longest added first, so each day's taking comes off the soonest to leave.
+#[derive(Default)]
+pub(super) struct Ageing {
+    by_mark: [Vec<f64>; 2],
+}
+
+impl Ageing {
+    /// `n` of `nice` new prompts leave current on day `day`.
+    pub(super) fn add(&mut self, nice: bool, day: usize, n: f64) {
+        let of_mark = &mut self.by_mark[usize::from(nice)];
+        if of_mark.len() <= day {
+            of_mark.resize(day + 1, 0.0);
+        }
+        of_mark[day] += n;
+    }
+
+    /// Takes `n` of `nice` ones from the soonest to leave.
+    pub(super) fn take(&mut self, nice: bool, mut n: f64) {
+        for left in &mut self.by_mark[usize::from(nice)] {
+            let k = left.min(n);
+            *left -= k;
+            n -= k;
+            if n <= NONE {
+                break;
+            }
+        }
+    }
+
+    fn total(&self, mark: usize) -> f64 {
+        self.by_mark[mark].iter().sum()
+    }
+
+    /// On day `day`, those leaving current move to older's new prompts.
+    fn on(&mut self, day: u32, left: &mut Pools, unseen: Node) {
+        for (mark, nice) in [(0, 0), (1, NICE)] {
+            let Some(n) = self.by_mark[mark].get_mut(day as usize).map(std::mem::take) else { continue };
+            let Some(current) = left.get_mut(&(NOT_NEAR | nice, true)) else { continue };
+            let n = n.min(current.total);
+            if n > NONE {
+                current.take(NOT_NEAR | nice, n, &mut Vec::new());
+                left.entry((OLDER | nice, true)).or_default().add(unseen, n);
+            }
+        }
+    }
+
+    /// Current's new prompts waiting, by mark, before a day's taking.
+    fn waiting(left: &Pools) -> [f64; 2] {
+        [0, NICE].map(|nice| left.get(&(NOT_NEAR | nice, true)).map_or(0.0, |p| p.total))
+    }
+
+    /// What a day took of current's new prompts, from `before`, comes off
+    /// those that age, in their share of what waited.
+    fn taken(&mut self, before: [f64; 2], left: &Pools) {
+        let after = Self::waiting(left);
+        for (mark, nice) in [(0, false), (1, true)] {
+            let taken = before[mark] - after[mark];
+            if taken > NONE && before[mark] > NONE {
+                let share = (self.total(mark) / before[mark]).min(1.0);
+                self.take(nice, taken * share);
+            }
+        }
+    }
+}
+
 /// Adds `joining` to what waits, as due prompts of their groups.
 fn join(left: &mut Pools, joining: impl Iterator<Item = (Group, Node, f64)>) {
     let mut last: Option<(Group, &mut Pool)> = None;
@@ -477,14 +545,15 @@ fn due_waits(left: &Pools) -> bool {
 /// too short for any; so new cards that come before due ones hold them
 /// back here too, each answer priced as the offer prices it. What the `forecast` brings joins what
 /// waits on its day, and each answer the estimate counts comes back in its
-/// turn. `arrive` adds new prompts that join on a day (a spread's).
+/// turn. `arrive` adds new prompts that join on a day (a spread's), and
+/// `ageing` moves current's new prompts to older on the day each ages.
 ///
 /// # Errors
 /// `Scheduler` if FSRS rejects a step.
 pub(super) fn catching_up(
     mut left: Pools,
     forecast: &mut Forecast,
-    costs: Costs,
+    (costs, mut ageing): (Costs, Ageing),
     own_share: u64,
     budget: impl Fn(u32) -> u64,
     mut arrive: impl FnMut(u32, u64, &mut BTreeMap<(Group, bool), u64>),
@@ -501,12 +570,14 @@ pub(super) fn catching_up(
             left.entry(key).or_default().add(unseen, n as f64);
         }
         forecast.on(days, &mut left)?;
+        ageing.on(days, &mut left, unseen);
         end_learned_near(&mut left);
         let near = left.iter().any(|(&(group, new), p)| group < NOT_NEAR && new && p.total > NONE);
         let share = if near { 75 } else { own_share.min(100) };
         #[allow(clippy::cast_precision_loss, reason = "milliseconds of a day")]
         let (day_ms, current_ms) = (day as f64, (day * share / 100) as f64);
         answered.clear();
+        let waiting = Ageing::waiting(&left);
         let returns = &mut forecast.returns;
         let mut used = take_in_order(&mut left, returns, false, current_ms, costs, &mut answered)?;
         used += take_in_order(&mut left, returns, true, day_ms - used, costs, &mut answered)?;
@@ -519,6 +590,7 @@ pub(super) fn catching_up(
             let n = pool.total.min(1.0);
             pool.take(group, n, &mut answered);
         }
+        ageing.taken(waiting, &left);
         answer(&mut forecast.returns, &mut forecast.coming, days, &answered)?;
         days += 1;
     }
