@@ -2,7 +2,8 @@
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
   import { tick } from "svelte";
-  import type { Ask, BrowseRow, StudyMode, Today } from "../core/api";
+  import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
+  import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
@@ -37,6 +38,8 @@
 
   /** Today's offer, read again whenever the library changes; `null` until read, or when it couldn't be. */
   let today = $state<Today | null>(null);
+  /** Answers that can't be saved yet, while today's offer waits for them. */
+  let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
 
   $effect(() => {
@@ -44,13 +47,25 @@
     const read = ++todayReads;
     library.core.today(todayInfo()).then(
       (found) => {
-        if (read === todayReads) today = found;
+        if (read === todayReads) {
+          today = found;
+          waiting = null;
+        }
       },
-      () => {
-        if (read === todayReads) today = null;
+      (error: unknown) => {
+        if (read === todayReads) {
+          today = null;
+          waiting = answersWaiting(error);
+        }
       },
     );
   });
+
+  /** Try again: save the answers waiting, then read everything again. */
+  async function saveThenRead() {
+    await library.core.retryWrites().catch(() => undefined);
+    await library.settle();
+  }
 
   /** With a daily time, this deck's part of today's offer (decision 94); `null` without one. */
   const share = $derived.by(() => {
@@ -204,7 +219,13 @@
         </p>
       {/if}
       <div class="modes">
-        {#if share !== null && share > 0}
+        {#if waiting !== null}
+          <!-- Today's offer waits for them: what's due, read now, would count them again. -->
+          <button class="mode" data-mode="review" data-answers-waiting onclick={() => void saveThenRead()}>
+            <span><b>{SAVING_FIRST}</b><span>{notSavedYet(waiting)}</span></span>
+            <span class="start">Try again</span>
+          </button>
+        {:else if share !== null && share > 0}
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
             <span><b>Review today's {n(share)}</b><span>This deck's part of your daily time.</span></span>
             <span class="start">Start</span>

@@ -189,11 +189,12 @@ describe("Pages that offer cards while answers can't be saved", () => {
     await core.review(first.view.prompt, "good", "flip", 5_000);
     const app = await mountApp(core);
     onTestFinished(() => app.close());
-    // From the deck's page: Home's bar says the answers are saved first.
+    // Typed, from the deck's page: Home's bar and the deck's Review due
+    // say the answers are saved first.
     app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
     await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
-    await vi.waitFor(() => expect(app.top().querySelector("[data-mode=review]")).not.toBeNull());
-    app.top().querySelector<HTMLElement>("[data-mode=review]")?.click();
+    await vi.waitFor(() => expect(app.top().querySelector("[data-mode=typed]:not([disabled])")).not.toBeNull());
+    app.top().querySelector<HTMLElement>("[data-mode=typed]")?.click();
     const note = await vi.waitFor(() => {
       const found = app.target.querySelector<HTMLElement>("[data-review] [data-answers-waiting]");
       if (!found) throw new Error("not said yet");
@@ -226,6 +227,27 @@ describe("Pages that offer cards while answers can't be saved", () => {
     if (!ready) throw new Error("no bar");
     app.button(ready, "Try again").click();
     await vi.waitFor(() => expect(bar()?.querySelector("[data-ready-time]")).not.toBeNull());
+    expect(core.answersWritten).toHaveLength(1);
+  });
+
+  test("a deck's page says the answers are saved first, not what's due, and reads today once Try again saves them", async () => {
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+    const review = () => app.top().querySelector<HTMLElement>("[data-mode=review]");
+    // Its title, its line, and what pressing it does, as a reader says them.
+    const words = () => [...(review()?.querySelectorAll("b, b + span, .start") ?? [])].map((el) => el.textContent.trim()).join(" ");
+    await vi.waitFor(() => expect(words()).toBe("Saving your last answers first. 1 answer isn't saved yet. Try again"));
+    core.failWrites(false);
+    review()?.click();
+    await vi.waitFor(() => expect(words()).toContain("Review due"));
     expect(core.answersWritten).toHaveLength(1);
   });
 
