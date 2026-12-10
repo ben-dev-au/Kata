@@ -2138,39 +2138,3 @@ fn a_file_that_cant_be_removed_is_told_until_the_page_has_heard() {
     // Heard: never told again.
     assert_eq!(session().opening_notices(), Ok(vec![]));
 }
-
-/// The cards today offers on the day after `T0`, read as the page reads it.
-fn offered_tomorrow(shared: &Shared) -> Vec<String> {
-    let local_day = i32::try_from((T0 + DAY).div_euclid(DAY)).unwrap();
-    let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
-    let today = shared.offer_after_writes(|lib, out| commands::today_pending(lib, &day, out)).unwrap();
-    today.offered.iter().map(|p| p.card.to_string()).collect()
-}
-
-#[test]
-fn an_answer_undone_before_it_is_written_is_offered_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let cards = three_kept(dir.path());
-    // Kept too: an answer to card 1 and its undo, neither written.
-    let card: kata_core::ids::CardId = cards[1].parse().unwrap();
-    let prompt = kata_core::ids::PromptRef { card, key: "front".parse().unwrap() };
-    let answer = Kept::Review {
-        ticket: 0,
-        prompt,
-        grade: Grade::Good,
-        mode: StudyMode::Flip,
-        duration_ms: 1_000,
-        at_ms: T0,
-    };
-    let undo = Kept::Retract { ticket: 0, review: None };
-    unsaved::keep(&held(dir.path()), Batch::began_at(T0 + 1), vec![answer, undo]).unwrap();
-    let (shared, other) = opened_with(dir.path());
-    assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
-    assert_eq!(offered_tomorrow(&shared), [cards[1].clone()], "the kept answer undone");
-    // This session's own, undone before it is written: the same.
-    let ticket = shared.review_later(&front(&cards[1]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
-    assert_eq!(offered_tomorrow(&shared), Vec::<String>::new());
-    shared.retract_later(&ticket.to_string()).unwrap();
-    assert_eq!(offered_tomorrow(&shared), [cards[1].clone()], "this session's answer undone");
-    other.execute_batch("COMMIT").unwrap();
-}

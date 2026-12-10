@@ -747,33 +747,22 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
     left
 }
 
-/// The answers kept in `folder` that no undo kept after them takes back:
-/// each, as none may be known written, so a card answered last time is
-/// never offered again before its answer is written. A ticket names an
-/// answer within its own batch.
+/// The answers kept in `folder`: each, as none may be known written, so
+/// a card answered last time is never offered again before its answer is
+/// written.
 pub(crate) fn answered_waiting(folder: &DataFolder) -> Vec<Unwritten> {
     let file = match read_at(&path_in(folder.path())) {
         Read::Kept(file) => file,
         Read::Missing | Read::Unreadable(_) | Read::Unsure(_) => return Vec::new(),
     };
-    let mut answered = Vec::new();
-    for batch in &file.batches {
-        let undone: std::collections::HashSet<u64> = batch
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Kept::Retract { ticket, .. } => Some(*ticket),
-                Kept::Review { .. } | Kept::Edit { .. } => None,
-            })
-            .collect();
-        answered.extend(batch.items.iter().filter_map(|item| match item {
-            Kept::Review { ticket, prompt, at_ms, duration_ms, .. } if !undone.contains(ticket) => {
+    file.items()
+        .filter_map(|item| match item {
+            Kept::Review { prompt, at_ms, duration_ms, .. } => {
                 Some(Unwritten { prompt: *prompt, at_ms: *at_ms, duration_ms: *duration_ms })
             }
-            Kept::Review { .. } | Kept::Retract { .. } | Kept::Edit { .. } => None,
-        }));
-    }
-    answered
+            Kept::Retract { .. } | Kept::Edit { .. } => None,
+        })
+        .collect()
 }
 
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes
