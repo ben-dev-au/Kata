@@ -102,6 +102,20 @@ fn reviews_in(lib: &Library) -> Vec<(String, String, bool)> {
     reviews.into_iter().map(|(_, review)| review).collect()
 }
 
+/// The grades answered in `lib`, in the order they were written, by
+/// each event's clock, whichever open wrote it.
+fn grades_as_written(lib: &Library) -> Vec<String> {
+    let mut events = lib.events_since(&VersionVector::default()).unwrap();
+    events.sort_by_key(|e| e.hlc);
+    events
+        .iter()
+        .filter_map(|e| match &e.op {
+            Op::Review(r) => Some(format!("{:?}", r.grade)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Where tests lock the data folder `dir` on this machine's own disk, as
 /// the app does in its cache and the system's temporary folder: in the
 /// folder itself, so each lock goes with it.
@@ -1608,9 +1622,9 @@ fn writes_kept_again_after_a_replay_stopped_are_each_written_once() {
     assert!(kept_json(dir.path()).get("progress").is_none());
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
-    let mut written = grades(&lib);
-    written.sort();
-    assert_eq!(written, ["Again", "Easy", "Good", "Hard"]);
+    // Each once, in the order kept: the first session's, then the answer
+    // kept after.
+    assert_eq!(grades_as_written(&lib), ["Again", "Good", "Easy", "Hard"]);
     assert!(!dir.path().join(unsaved::PROGRESS_FILE).exists(), "tidied once all is written");
 }
 
@@ -1821,9 +1835,9 @@ fn writes_kept_while_the_log_cant_be_read_go_beside_the_file_and_are_written_onc
     fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
-    let mut written = grades(&lib);
-    written.sort();
-    assert_eq!(written, ["Again", "Easy", "Good", "Hard"]);
+    // Each once, in the order kept: the first session's, then the answer
+    // kept after.
+    assert_eq!(grades_as_written(&lib), ["Again", "Good", "Easy", "Hard"]);
 }
 
 #[test]
