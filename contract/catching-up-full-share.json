@@ -1,5 +1,5 @@
 {
-  "about": "With current's share at the whole day, what current doesn't use goes to older cards in the estimate as in the offer: one new card (25 s) leaves room for 57 of 101 older cards today and the other 44 tomorrow.",
+  "about": "With current's share at the whole day, what current doesn't use goes to older cards in the estimate as in the offer: one new card (25 s) leaves room for 57 of 101 older cards today, and the other 44 and the 11 or so of today's that are forgotten fit tomorrow.",
   "steps": [
     {"deck": "Older"},
     {"add": {"deck": "Older", "kind": "basic", "count": 101}},

@@ -51,6 +51,7 @@ import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } fr
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
+import { INTERVAL_MS } from "./fake-catching-up";
 import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
 import { normalisedSetting, workloadOf } from "./fake-workload";
 import { counted, dayIn, isZone, type ZonedDay } from "./zoned";
@@ -158,8 +159,6 @@ const KEY = /^(front|back|c[1-9]\d*)$/;
 const DEVICE = "00000000-0000-4000-8000-00000000fa4e";
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/** How far each grade puts a prompt off, before doubling for each review it has had. */
-const INTERVAL_MS: Readonly<Record<Grade, number>> = { again: 10 * 60_000, hard: DAY_MS, good: 3 * DAY_MS, easy: 8 * DAY_MS };
 const MASTERED_MS = 21 * DAY_MS;
 const DAY_WINDOW_MS = 36 * 3_600_000;
 const MAX_SEARCH_CHARS = 200;
@@ -1405,7 +1404,7 @@ export class FakeCore implements CoreApi {
       if (card.suspended || !deck) continue;
       let ord = 0;
       for (const [key, schedule] of card.prompts) {
-        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, added: card.added, nice: Boolean(card.nice) || deck.nice });
+        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, last: schedule.last, reps: schedule.reps, added: card.added, nice: Boolean(card.nice) || deck.nice });
         ord += 1;
       }
     }

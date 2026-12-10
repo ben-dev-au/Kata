@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::NOT_RETRACTED;
+use super::catching_up::{Falling, Forecast, catching_up};
 use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
@@ -88,19 +89,16 @@ pub enum Order {
 /// point of each other; the phase gate measures them again.
 pub const ORDER: Order = Order::MostOverdue;
 
-/// Every day's estimate stops counting here, about ten years ahead.
-const MOST_DAYS: u32 = 3_660;
-
 /// A prompt's group in the day's order: a near assessment's rank (or
 /// [`NOT_NEAR`]), with [`NICE`], [`OLDER`] and [`AHEAD`] as bits above it.
-type Group = u16;
+pub(super) type Group = u16;
 
 /// Groups past this rank are current prompts outside a near assessment.
-const NOT_NEAR: Group = 63;
+pub(super) const NOT_NEAR: Group = 63;
 /// The last near deck's rank, which any further near decks share.
 const LAST_NEAR: Group = NOT_NEAR - 1;
-const NICE: Group = 64;
-const OLDER: Group = 128;
+pub(super) const NICE: Group = 64;
+pub(super) const OLDER: Group = 128;
 
 /// A prompt's place in the day's order: its group (side, then must-learn
 /// before nice-to-learn, then a near assessment's rank), due before new,
@@ -248,10 +246,17 @@ fn limited(
     } else {
         None
     };
-    let catching_up_days = waits.map(|(left, held)| {
-        let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
-        estimate(left, ahead, times, workload, date)
-    });
+    let catching_up_days = match waits {
+        Some((left, held)) => {
+            let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
+            let mut forecast =
+                Forecast::read(conn, scheduler, current.iter().chain(&behind), &extra, due_by)?;
+            forecast.offered_today(&places, &extra)?;
+            forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)))?;
+            Some(estimate(left, ahead, forecast, times, workload, date)?)
+        }
+        None => None,
+    };
     let nice_waiting = nice_cards_waiting(conn, due_by, &places)?;
     let today = Today {
         day: day.clone(),
@@ -317,19 +322,23 @@ fn after_today(
     (left, ahead)
 }
 
-/// The days until what waits is done. Each day a spread's share for it
-/// joins what waits, as new prompts of its deck taken in the day's order
-/// (must-learn, then nice); once its days are over, all it has left does.
+/// The days until what waits is done, with what the `forecast` brings on
+/// each day. Each day a spread's
+/// share for it joins what waits, as new prompts of its deck taken in the
+/// day's order (must-learn, then nice); once its days are over, all it has
+/// left does.
 fn estimate(
     left: Waiting,
     mut ahead: Vec<Ahead>,
+    mut forecast: Forecast<'_, '_>,
     times: AnswerTimes,
     workload: &Workload,
     date: LocalDate,
-) -> u32 {
-    let cost = |new: bool| u64::from(if new { times.new_ms } else { times.seen_ms }).max(1);
+) -> Result<u32> {
+    let cost = |new: bool| u64::from(if new { times.new_ms } else { times.seen_ms });
     let budget = |n: u32| day_budget(workload, date.add_days(i64::from(n))).unwrap_or(0);
-    catching_up(left, cost, u64::from(workload.current_share), budget, |n, time, left| {
+    let left = forecast.pools(left)?;
+    catching_up(left, &mut forecast, cost, u64::from(workload.current_share), budget, |n, time, left| {
         for a in &mut ahead {
             let all = a.left[0] + a.left[1];
             let mut k = if i64::from(n) < a.spread.days { a.spread.share(time).min(all) } else { all };
@@ -460,76 +469,6 @@ fn fill(
 /// What waits: how many prompts of each group in the day's order and kind
 /// (due or new).
 type Waiting = BTreeMap<(Group, bool), u64>;
-
-/// Takes whole prompts of one side (older or current) in the day's order
-/// while they fit in `room` ms, stopping at the first that doesn't, as
-/// [`fill`] does; the ms taken.
-fn take_in_order(left: &mut Waiting, older: bool, room: u64, cost: &impl Fn(bool) -> u64) -> u64 {
-    let mut used = 0;
-    for (&(_, new), n) in left.iter_mut().filter(|((group, _), n)| (group & OLDER != 0) == older && **n > 0) {
-        let each = cost(new);
-        let k = (*n).min((room - used) / each);
-        *n -= k;
-        used += k * each;
-        if *n > 0 {
-            break;
-        }
-    }
-    used
-}
-
-/// A near deck with no must-learn card left to learn is near no more: its
-/// prompts join the other current ones.
-fn end_learned_near(left: &mut Waiting) {
-    let learned: Vec<(Group, bool)> = left
-        .keys()
-        .copied()
-        .filter(|&(group, _)| {
-            let rank = group & !NICE;
-            rank < NOT_NEAR && left.get(&(rank, true)).is_none_or(|&n| n == 0)
-        })
-        .collect();
-    for (group, new) in learned {
-        let n = left.remove(&(group, new)).unwrap_or(0);
-        *left.entry((NOT_NEAR | (group & NICE), new)).or_insert(0) += n;
-    }
-}
-
-/// Days until the due work today leaves is done, today counting as the
-/// first. Each later day is shared as [`fill`] shares one, over what waits
-/// in the day's order: current up to its share (three quarters while a
-/// near deck has must-learn cards to learn), older up to the day's time,
-/// then current again, in whole prompts, and one prompt on a day with time
-/// too short for any; so new cards that come before due ones hold them
-/// back here too.
-fn catching_up(
-    mut left: Waiting,
-    cost: impl Fn(bool) -> u64,
-    own_share: u64,
-    budget: impl Fn(u32) -> u64,
-    mut arrive: impl FnMut(u32, u64, &mut Waiting),
-) -> u32 {
-    let mut days = 1;
-    while left.iter().any(|(&(_, new), &n)| !new && n > 0) && days < MOST_DAYS {
-        let day = budget(days);
-        arrive(days, day, &mut left);
-        end_learned_near(&mut left);
-        let near = left.iter().any(|(&(group, new), &n)| group < NOT_NEAR && new && n > 0);
-        let share = if near { 75 } else { own_share.min(100) };
-        let mut used = take_in_order(&mut left, false, day * share / 100, &cost);
-        used += take_in_order(&mut left, true, day - used, &cost);
-        used += take_in_order(&mut left, false, day - used, &cost);
-        // Current sorts before older, so this is the offer's one prompt.
-        if used == 0
-            && day > 0
-            && let Some(n) = left.values_mut().find(|n| **n > 0)
-        {
-            *n -= 1;
-        }
-        days += 1;
-    }
-    days
-}
 
 /// What waits, by group in the day's order and kind (due or new), but for
 /// the unseen prompts of the decks in `spread`, which have their own days:
@@ -932,7 +871,7 @@ const AT_RISK: f32 = 0.95;
 /// and never count as waiting. Its own bit, above the others, puts it after
 /// every current group; neither [`NICE`] nor [`OLDER`] is set, and its rank
 /// is [`NOT_NEAR`], so no test of a bit reads it as nice, older or near.
-const AHEAD: Group = 0x100 | NOT_NEAR;
+pub(super) const AHEAD: Group = 0x100 | NOT_NEAR;
 const _: () = assert!(AHEAD & (NICE | OLDER) == 0 && AHEAD > (NOT_NEAR | NICE));
 
 /// Decision 96's day for one assessed deck.
@@ -1222,7 +1161,7 @@ impl Reads<'_> {
 }
 
 /// Placeholders for `decks`, added to `args`; `None` for none.
-fn list(decks: impl Iterator<Item = Uuid>, args: &mut Vec<Value>) -> Option<String> {
+pub(super) fn list(decks: impl Iterator<Item = Uuid>, args: &mut Vec<Value>) -> Option<String> {
     let mut marks = Vec::new();
     for deck in decks {
         args.push(Value::Blob(deck.as_bytes().to_vec()));

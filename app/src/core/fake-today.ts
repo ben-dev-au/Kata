@@ -6,13 +6,13 @@
 // unseen), older cards the rest, must-learn first on each side, each prompt
 // costing the time recent answers took.
 import { CoreError, MAX_PAGE, type DeckPlan, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
+import { catchingUp, type Asked } from "./fake-catching-up";
 import { counted, startOfDay, type ZonedDay } from "./zoned";
 
 const DAY_MS = 86_400_000;
 const NOT_NEAR = 63;
 const NICE = 64;
 const OLDER = 128;
-const MOST_DAYS = 3_660;
 /**
  * An assessment's last days' extra prompts take a group of their own after every current one, due or new, must-learn or nice, so they have only the time the day's other current work leaves. They never count as waiting.
  * Its own bit, above the others, puts it after every current group; neither `NICE` nor `OLDER` is set, and its rank is `NOT_NEAR`, so no test of a bit reads it as nice, older or near.
@@ -37,6 +37,9 @@ export interface TodayPrompt {
   ord: number;
   deck: string;
   due: number | null;
+  /** Its last answer (ms), and how many answers it has had. */
+  last: number | null;
+  reps: number;
   /** When its card was added (ms). */
   added: number;
   nice: boolean;
@@ -364,16 +367,11 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
   const dueAll = prompts.filter(isDue).length;
   let catchingUpDays: number | null = null;
   if (dueAll > dueOffered) {
-    // Each later day shared as the offer shares one, over what waits in the
-    // day's order, as in the core: current up to its share (three quarters
-    // while a near deck has must-learn cards to learn), older up to the
-    // day's time, then current again, in whole prompts that stop at the
-    // first that doesn't fit. New cards that come before due ones hold them
-    // back here too. What waits is counted by group and kind, keyed
-    // `group * 2 + (new ? 1 : 0)` so the keys sort in the day's order.
-    // A spread's own unseen prompts aren't waiting: each day its share for
-    // that day joins what waits, must-learn then nice, and once its days are
-    // over all it has left.
+    // What waits is counted by group and kind, keyed `group * 2 + (new ? 1 :
+    // 0)` so the keys sort in the day's order, and the days counted as the
+    // core counts them (`fake-catching-up.ts`). A spread's own unseen
+    // prompts aren't waiting: each day its share for that day joins what
+    // waits, must-learn then nice, and once its days are over all it has left.
     const left = new Map<number, number>();
     const ahead = new Map<string, { days: number; share: (time: number) => number; mustKey: number; niceKey: number; must: number; nice: number }>();
     for (const o of [...current.slice(takenCurrent), ...older.slice(takenOlder), ...heldBack]) {
@@ -389,58 +387,48 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
       const key = o.at.group * 2 + (o.at.isNew ? 1 : 0);
       left.set(key, (left.get(key) ?? 0) + 1);
     }
-    const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
-    const each = (key: number) => Math.max(1, key % 2 === 1 ? times.newMs : times.seenMs);
-    const takeInOrder = (isOlder: boolean, room: number): number => {
-      let used = 0;
-      for (const [key, n] of inOrder()) {
-        if ((((key >> 1) & OLDER) !== 0) !== isOlder || n === 0) continue;
-        const k = Math.min(n, Math.floor((room - used) / each(key)));
-        left.set(key, n - k);
-        used += k * each(key);
-        if (n > k) break;
-      }
-      return used;
+    const asked = (o: Offered): Asked => {
+      const p = byPrompt.get(`${o.prompt.card}/${o.prompt.key}`);
+      return { group: o.at.group, isNew: o.at.isNew, key: `${o.prompt.card}/${o.prompt.key}`, due: p?.due ?? null, last: p?.last ?? null, reps: p?.reps ?? 0 };
     };
-    /** A near deck with no must-learn card left to learn is near no more. */
-    const endLearnedNear = () => {
-      const learned = inOrder().filter(([key]) => {
-        const rank = (key >> 1) & ~NICE;
-        return rank < NOT_NEAR && (left.get(rank * 2 + 1) ?? 0) === 0;
-      });
-      for (const [key, n] of learned) {
-        left.delete(key);
-        const to = (NOT_NEAR | ((key >> 1) & NICE)) * 2 + (key % 2);
-        left.set(to, (left.get(to) ?? 0) + n);
-      }
-    };
-    const dueWaits = () => inOrder().some(([key, n]) => key % 2 === 0 && n > 0);
-    let days = 1;
-    while (dueWaits() && days < MOST_DAYS) {
-      const dayMs = dayBudget(workload, day.localDay + days) ?? 0;
-      for (const a of ahead.values()) {
-        const k = days < a.days ? Math.min(a.share(dayMs), a.must + a.nice) : a.must + a.nice;
-        const must = Math.min(k, a.must);
-        const nice = Math.min(k - must, a.nice);
-        if (must > 0) left.set(a.mustKey, (left.get(a.mustKey) ?? 0) + must);
-        if (nice > 0) left.set(a.niceKey, (left.get(a.niceKey) ?? 0) + nice);
-        a.must -= must;
-        a.nice -= nice;
-      }
-      endLearnedNear();
-      const isNear = inOrder().some(([key, n]) => key >> 1 < NOT_NEAR && key % 2 === 1 && n > 0);
-      const dayShare = isNear ? 75 : Math.min(100, workload.currentShare);
-      let used = takeInOrder(false, Math.floor((dayMs * dayShare) / 100));
-      used += takeInOrder(true, dayMs - used);
-      used += takeInOrder(false, dayMs - used);
-      if (used === 0 && dayMs > 0) {
-        // A day too short for any prompt still offers one: current sorts first.
-        const first = inOrder().find(([, n]) => n > 0);
-        if (first) left.set(first[0], first[1] - 1);
-      }
-      days += 1;
+    // Due prompts are read up to what the time left holds, as the core reads them.
+    const limit = Math.floor(Math.max(0, budget - used) / Math.max(times.seenMs, SHORTEST_MS)) + 1;
+    const read: Asked[] = [];
+    const readOf = new Map<number, number>();
+    for (const o of [...current, ...older]) {
+      if (o.at.isNew || isExtra(o)) continue;
+      const n = readOf.get(o.at.group) ?? 0;
+      readOf.set(o.at.group, n + 1);
+      if (n < limit) read.push(asked(o));
     }
-    catchingUpDays = days;
+    const later = prompts.flatMap((p) => {
+      if (p.due === null || p.due <= dueBy) return [];
+      const nice = p.nice ? NICE : 0;
+      const group = (near.get(p.deck) ?? (isCurrent(p) ? NOT_NEAR : OLDER)) | nice;
+      return [{ due: p.due, last: p.last, reps: p.reps, group, card: p.card, ord: p.ord }];
+    });
+    catchingUpDays = catchingUp({
+      left,
+      read,
+      offered: places.filter((o) => !isExtra(o)).map(asked),
+      later,
+      day,
+      dueBy,
+      budget: (n) => dayBudget(workload, day.localDay + n) ?? 0,
+      cost: (isNew) => (isNew ? times.newMs : times.seenMs),
+      ownShare: workload.currentShare,
+      arrive: (n, dayMs, joining) => {
+        for (const a of ahead.values()) {
+          const k = n < a.days ? Math.min(a.share(dayMs), a.must + a.nice) : a.must + a.nice;
+          const must = Math.min(k, a.must);
+          const nice = Math.min(k - must, a.nice);
+          if (must > 0) joining.set(a.mustKey, (joining.get(a.mustKey) ?? 0) + must);
+          if (nice > 0) joining.set(a.niceKey, (joining.get(a.niceKey) ?? 0) + nice);
+          a.must -= must;
+          a.nice -= nice;
+        }
+      },
+    });
   }
   // Home counts cards (decision 83): a card waits while any of its nice prompts is left out.
   const offeredKeys = new Set(places.map((p) => `${p.prompt.card}/${p.prompt.key}`));
