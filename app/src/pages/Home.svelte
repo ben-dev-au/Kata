@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
-  import { isGone, type DeckSummary, type Today } from "../core/api";
+  import { answersWaiting, isGone, type DeckSummary, type Today } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
   import DeckItem from "../home/DeckItem.svelte";
@@ -27,6 +27,8 @@
 
   /** What today offers, read with the decks: on each visit, change and focus. */
   let today = $state<Today | null>(null);
+  /** Answers that can't be saved yet, while today's offer waits for them. */
+  let waiting = $state<number | null>(null);
   let todayReads = 0;
   const day = $derived(dayInfo(library.day));
 
@@ -35,14 +37,27 @@
     const read = ++todayReads;
     library.core.today(day).then(
       (found) => {
-        if (read === todayReads) today = found;
+        if (read === todayReads) {
+          today = found;
+          waiting = null;
+        }
       },
-      () => {
-        // Unknown: the bar says what the decks say, as with no daily time.
-        if (read === todayReads) today = null;
+      (error: unknown) => {
+        // Unknown: the bar says what the decks say, as with no daily time;
+        // or, while answers wait to be saved, says that instead.
+        if (read === todayReads) {
+          today = null;
+          waiting = answersWaiting(error);
+        }
       },
     );
   });
+
+  /** Try again: save the answers waiting, then read everything again. */
+  async function saveThenRead() {
+    await library.core.retryWrites().catch(() => undefined);
+    await library.settle();
+  }
 
   let making = $state<NewKind | null>(null);
   let opener: HTMLElement | null = null;
@@ -95,7 +110,7 @@
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks} {today} localDay={day.localDay}>{@render newMenu()}</ReadyBar>
+<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} localDay={day.localDay}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} />
 
 <div class="sections">
