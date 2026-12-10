@@ -1638,6 +1638,32 @@ fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
     assert!(first.is_held(), "taken back once that one lets go");
 }
 
+/// A disk whose locks fail while a Kata opens (every try), and work after.
+fn failing_while_opening() -> impl FnMut(&std::fs::File) -> Result<(), std::fs::TryLockError> + Send + 'static
+{
+    let mut tries = 0;
+    move |file| {
+        tries += 1;
+        if tries <= 3 { no_locks(file) } else { std::fs::File::try_lock(file) }
+    }
+}
+
+#[test]
+fn a_deleted_lock_is_never_taken_again_while_another_kata_holds_the_folders_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // This one's folder lock failed as it opened: it holds the local ones only.
+    let first = DataFolder::hold_in(dir.path(), &[here.path()], failing_while_opening()).unwrap();
+    // Another Kata, its local locks in other folders, holds the folder's own.
+    let second = DataFolder::hold_in(dir.path(), &[there.path()], std::fs::File::try_lock).unwrap();
+    assert!(second.is_held());
+    // A cleaner empties this one's local folder.
+    emptied(here.path());
+    assert!(!first.is_held(), "the other holds it by the folder's own lock");
+    drop(second);
+    assert!(first.is_held(), "taken back once that one lets go");
+}
+
 #[test]
 fn a_replay_that_loses_the_folder_after_its_last_write_leaves_the_file_to_its_holder() {
     let dir = tempfile::tempdir().unwrap();
