@@ -2,13 +2,13 @@
 //! Home's catching-up promise against what happens: many made-up study
 //! histories, each a break and then the learner studying every day at its
 //! daily time, answering by its own memory (so some answers are Again).
-//! The promise made the day back is compared with the days it took until
-//! nothing due was left out.
+//! The promise made the day back is compared with the days it took to
+//! answer what waited that day.
 
 use kata_core::store::ORDER;
 use kata_sim::learner::Learner;
-use kata_sim::run_by;
 use kata_sim::scenario::{Course, Scenario};
+use kata_sim::{Options, run_watched};
 
 /// Days after the break that a history runs on for; a promise not kept by
 /// then counts as taking this long.
@@ -68,13 +68,21 @@ impl History {
 }
 
 /// What one history promised the day back, and the days it took. Both
-/// count the day back as the first, and the last is the first day whose
-/// offer leaves nothing due out: its offer finishes the catching up.
+/// count the day back as the first.
+///
+/// The promise covers what waits on the day back and those cards' own
+/// returns: topics added later can't be known that day, and adding them is
+/// the learner's choice. So `took` ends on the first day whose offer, on
+/// opening, holds every prompt that was due on the day back and is still
+/// to answer: not answered since, or come back due. `took_all` ends on the
+/// first day whose offer leaves nothing due out at all, later topics' cards
+/// too; it is shown, not held to the target.
 #[derive(Clone, Copy, Debug)]
 struct Kept {
     history: History,
     promised: u32,
     took: u32,
+    took_all: u32,
 }
 
 impl Kept {
@@ -100,12 +108,15 @@ fn measure(history: History, again: Again) -> Option<Kept> {
         Again::AsCounted => learner.again_taking(0),
         Again::AsMeasured => learner,
     };
-    let outcome = run_by(&history.scenario(), learner, ORDER);
+    let options = Options { watch_from: Some(history.back()), whole_offer: false };
+    let outcome = run_watched(&history.scenario(), learner, ORDER, options);
     let back = history.back() as usize;
     let promised = outcome.per_day[back].catching_up_days?;
+    let days = |d: usize| u32::try_from(d - back + 1).unwrap_or(u32::MAX);
     let normal = (back..outcome.per_day.len()).find(|&d| outcome.per_day[d].catching_up_days.is_none());
-    let took = normal.map_or(AFTER, |d| u32::try_from(d - back + 1).unwrap_or(u32::MAX));
-    Some(Kept { history, promised, took })
+    let took_all = normal.map_or(AFTER, days);
+    let took = outcome.caught_up.map_or(AFTER, |d| days(d as usize));
+    Some(Kept { history, promised, took, took_all })
 }
 
 /// The value at `share` of the way up the sorted `values`.
@@ -141,27 +152,66 @@ fn keeps_its_promise(again: Again) {
         let runs: Vec<_> = histories.iter().map(|&h| s.spawn(move || measure(h, again))).collect();
         runs.into_iter().filter_map(|r| r.join().expect("a run")).collect()
     });
-    let mut late: Vec<i64> = kept.iter().map(|k| k.late()).collect();
-    late.sort_unstable();
-    let short = late.iter().filter(|&&d| d > 0).count();
-    let (median, p90) = (at(&late, 0.5), at(&late, 0.9));
-    #[allow(clippy::cast_precision_loss, reason = "a few dozen histories")]
-    let short_share = short as f64 / late.len() as f64;
     for k in &kept {
-        println!("{:?} promised {} took {} ({:+})", k.history, k.promised, k.took, k.late());
+        println!(
+            "{:?} promised {} took {} ({:+}), all cards {} ({:+})",
+            k.history,
+            k.promised,
+            k.took,
+            k.late(),
+            k.took_all,
+            i64::from(k.took_all) - i64::from(k.promised)
+        );
     }
-    println!(
-        "{} histories; days late: median {median:+}, p90 {p90:+}, most {:+}, least {:+}; short {short} ({:.0}%)",
-        late.len(),
-        late[late.len() - 1],
-        late[0],
-        100.0 * short_share
-    );
+    let all = Lateness::of(kept.iter().map(|k| i64::from(k.took_all) - i64::from(k.promised)).collect());
+    println!("{} histories, all cards (shown only): {all}", kept.len());
+    let waited = Lateness::of(kept.iter().map(|k| k.late()).collect());
+    println!("{} histories, what waited the day back: {waited}", kept.len());
+    let Lateness { median, p90, least, short_share, .. } = waited;
     assert!(kept.len() >= 48, "most histories have work waiting the day back: {}", kept.len());
     assert!(median.abs() <= 1, "median {median:+} days late");
     assert!(short_share <= 0.2, "{:.0}% took longer than promised", 100.0 * short_share);
     assert!(p90 <= 1, "p90 {p90:+} days late");
-    assert!(late[0] >= -7, "a history done {} days sooner than promised", -late[0]);
+    assert!(least >= -7, "a history done {} days sooner than promised", -least);
+}
+
+/// Days late over the histories (above 0 late, below 0 early).
+struct Lateness {
+    median: i64,
+    p90: i64,
+    most: i64,
+    least: i64,
+    short_share: f64,
+}
+
+impl Lateness {
+    fn of(mut late: Vec<i64>) -> Self {
+        late.sort_unstable();
+        let short = late.iter().filter(|&&d| d > 0).count();
+        #[allow(clippy::cast_precision_loss, reason = "a few dozen histories")]
+        let short_share = short as f64 / late.len() as f64;
+        Self {
+            median: at(&late, 0.5),
+            p90: at(&late, 0.9),
+            most: late[late.len() - 1],
+            least: late[0],
+            short_share,
+        }
+    }
+}
+
+impl std::fmt::Display for Lateness {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "days late: median {:+}, p90 {:+}, most {:+}, least {:+}; short {:.0}%",
+            self.median,
+            self.p90,
+            self.most,
+            self.least,
+            100.0 * self.short_share
+        )
+    }
 }
 
 /// A learner whose Again answers take no longer than any other, so the
