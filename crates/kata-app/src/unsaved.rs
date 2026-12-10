@@ -1063,11 +1063,12 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     }
     // In the file once it stands renamed into place, each file they came
     // from named as taken in: should one of those files stay, through any
-    // fault, it is never taken in again. Each then goes. One that can't go
-    // keeps its writes, left out of the file again, for later; should
-    // that store fail, the file still names it as taken in.
+    // fault, it is never taken in again. Each then goes, but only once the
+    // folder is synced: until then the file may not last, and they must.
+    // One that can't go keeps its writes, left out of the file again, for
+    // later; should that store fail, the file still names it as taken in.
     file.gathered.extend(gathered.iter().map(|(_, id, _)| *id));
-    kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
+    write_whole(held, &path_in(held.path()), &bytes(&file)?)?;
     let mut kept_out = Vec::new();
     for (name, id, ids) in gathered {
         if let Err(e) = fs::remove_file(held.path().join(&name)) {

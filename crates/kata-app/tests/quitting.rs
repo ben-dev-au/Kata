@@ -1468,12 +1468,15 @@ fn writes_gathered_whose_folder_sync_failed_are_written_once() {
     assert_eq!(shared.quit_anyway(), Ok(()));
     other.execute_batch("COMMIT").unwrap();
     drop(shared);
-    // Gathered into the shared file, but the folder's syncs after fail.
+    // Gathered into the shared file, but the folder's syncs after fail: not
+    // written until the file surely lasts, then once.
     let mut lib = reopened(dir.path());
-    assert_eq!(
+    assert!(matches!(
         unsaved::replay(&held_failing_syncs(dir.path(), &[1, 2]), &mut lib, &mut Vec::new()),
-        Replayed::Written
-    );
+        Replayed::Stopped(_)
+    ));
+    assert_eq!(grades(&lib), Vec::<String>::new());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Nothing);
     assert_eq!(grades(&lib), ["Good"]);
 }
@@ -1973,4 +1976,20 @@ fn a_read_that_shows_the_library_still_waits_for_this_sessions_own_writes() {
     // Queued behind the kept writes, so read only once they are written too.
     let seen = shared.after_own_writes(|lib| Ok(grades(lib))).unwrap();
     assert_eq!((seen.len(), seen.last().map(String::as_str)), (401, Some("Hard")));
+}
+
+#[test]
+fn a_file_of_its_own_stays_until_the_file_taking_it_in_surely_lasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let mut lib = reopened(dir.path());
+    // The folder's sync after the file takes the writes in fails: the file
+    // may not last, so the writes' own file must.
+    let _ = unsaved::replay(&held_failing_syncs(dir.path(), &[1]), &mut lib, &mut Vec::new());
+    assert!(own.exists(), "removed though what took it in may not last");
+    // Next time, written once, and the file goes.
+    let _ = replay(dir.path(), &mut lib);
+    assert!(!own.exists());
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Nothing);
+    assert_eq!(grades(&lib), ["Good"]);
 }
