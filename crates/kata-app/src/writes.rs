@@ -350,6 +350,10 @@ struct Stopped {
 pub struct Writes {
     queue: Mutex<Queue>,
     changed: Condvar,
+    /// Debug builds, for tests: run once, the next time a catch-up lets
+    /// the queue go, to come between that and what follows.
+    #[cfg(debug_assertions)]
+    caught_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Writes {
@@ -773,6 +777,13 @@ impl Shared {
         self.writes().changed.notify_all();
     }
 
+    /// Debug builds, for tests: run `f` once, the next time a catch-up has
+    /// let the queue go, before whatever waited on it goes on.
+    #[cfg(debug_assertions)]
+    pub fn once_caught_up(&self, f: impl FnOnce() + Send + 'static) {
+        *self.writes().caught_up.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
+    }
+
     /// Try the failed write at the head of the queue again, and the writes
     /// kept last time that an open without the folder to itself couldn't.
     pub fn retry_writes(&self) {
@@ -800,14 +811,19 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        let unguarded = |queue: &Queue| queue.unguarded.map_or(0, |left| left.answers);
-        if let Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) = self.catch_up(false, true) {
-            let answers = answers + unguarded(&self.writes().lock());
+        // Decided under the lock the catch-up ends with: a retry handing
+        // the kept answers to the writer can't come between the two counts.
+        let waiting = self.catch_up(false, true, |queue, caught| {
+            let unguarded = queue.unguarded.map_or(0, |left| left.answers);
+            match caught {
+                Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) => {
+                    Some((answers + unguarded, elsewhere))
+                }
+                _ => (unguarded > 0).then_some((unguarded, true)),
+            }
+        });
+        if let Some((answers, elsewhere)) = waiting {
             return Err(CommandError::AnswersWaiting { answers, elsewhere });
-        }
-        let answers = unguarded(&self.writes().lock());
-        if answers > 0 {
-            return Err(CommandError::AnswersWaiting { answers, elsewhere: true });
         }
         self.with(f)
     }
@@ -823,7 +839,7 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        let _ = self.catch_up(false, false);
+        self.catch_up(false, false, |_, _| ());
         self.with(f)
     }
 
@@ -838,23 +854,40 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.catch_up(true, true).map_err(|stopped| CommandError::Failed { message: stopped.message })?;
+        self.catch_up(true, true, |_, caught| caught)
+            .map_err(|stopped| CommandError::Failed { message: stopped.message })?;
         self.with(f)
     }
 
     /// Wait until everything queued before now is written, waiting edits
     /// at once, and if `kept`, the writes kept from last time; `retry`
-    /// tries a failed head again first.
-    ///
-    /// # Errors
-    /// [`Stopped`] if the queue stops short: its head failed, or the app
-    /// is quitting.
-    fn catch_up(&self, retry: bool, kept: bool) -> Result<(), Stopped> {
+    /// tries a failed head again first. Then `decide` from how that went,
+    /// [`Stopped`] if the queue stopped short (its head failed, or the app
+    /// is quitting), under the same lock: nothing changes the queue between
+    /// the two.
+    fn catch_up<R>(
+        &self,
+        retry: bool,
+        kept: bool,
+        decide: impl FnOnce(&Queue, Result<(), Stopped>) -> R,
+    ) -> R {
+        let (queue, caught) = self.caught_up(retry, kept);
+        let decided = decide(&queue, caught);
+        drop(queue);
+        #[cfg(debug_assertions)]
+        if let Some(f) = self.writes().caught_up.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            f();
+        }
+        decided
+    }
+
+    /// [`Shared::catch_up`]'s wait, with the lock it ends under.
+    fn caught_up(&self, retry: bool, kept: bool) -> (MutexGuard<'_, Queue>, Result<(), Stopped>) {
         let writes = self.writes();
         let mut queue = writes.lock();
         let target = queue.next_seq;
         if queue.reached(target, kept) {
-            return Ok(());
+            return (queue, Ok(()));
         }
         if retry {
             queue.failed = None;
@@ -865,7 +898,7 @@ impl Shared {
             queue = writes.wait(queue);
         }
         if queue.reached(target, kept) {
-            return Ok(());
+            return (queue, Ok(()));
         }
         // Told under the same lock that found the failure, so a retry
         // can't come between the two.
@@ -873,7 +906,7 @@ impl Shared {
         let answers_waiting = (queue.failed.is_some() && answers > 0).then_some(answers);
         let elsewhere = queue.kept.is_some() && queue.kept_elsewhere;
         let message = queue.failed.clone().unwrap_or_else(|| "the app is quitting".into());
-        Err(Stopped { message, answers_waiting, elsewhere })
+        (queue, Err(Stopped { message, answers_waiting, elsewhere }))
     }
 
     /// Write everything queued, in order, waiting edits included, until a

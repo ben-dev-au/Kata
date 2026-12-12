@@ -2181,6 +2181,26 @@ fn kept_answers_an_unguarded_open_cant_write_pause_only_reads_that_offer_cards()
 }
 
 #[test]
+fn a_try_again_between_catching_up_and_counting_kept_answers_still_pauses_study() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+    // Try again comes just as a read that offers cards has caught up: the
+    // kept answers are the writer's now, not yet written.
+    shared.hold_writer();
+    let again = Arc::clone(&shared);
+    shared.once_caught_up(move || again.retry_writes());
+    let read = shared.after_writes(|lib| Ok(grades(lib)));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+    // Still not the folder's alone: they wait as they did.
+    shared.release_writer();
+    assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+}
+
+#[test]
 fn kept_edits_alone_an_unguarded_open_cant_write_pause_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let cards = edit_kept(dir.path());
