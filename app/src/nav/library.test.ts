@@ -488,3 +488,37 @@ test("a_next_review_read_the_core_refuses_falls_back_to_utc_and_says_so", async 
   expect(library.unknownZone).toBe("Australia/Sydney");
   expect(library.now().zone).toBe("UTC");
 });
+
+/** A core that refuses one zone for the next review, and holds the UTC retry until let go. */
+class HeldRetryCore extends FakeCore {
+  hold: Promise<void> = Promise.resolve();
+
+  constructor(readonly refuses: string) {
+    super(SCREENSHOT);
+  }
+
+  override nextDue(scope: Scope, day: Day): Promise<NextDue | null> {
+    if (day.zone === this.refuses) return Promise.reject(new CoreError({ kind: "unknownZone", zone: day.zone }));
+    if (day.zone === "UTC") return this.hold.then(() => super.nextDue(scope, day));
+    return super.nextDue(scope, day);
+  }
+}
+
+test("a_next_review_retry_that_a_newer_read_overtook_leaves_the_notice_alone", async () => {
+  const core = new HeldRetryCore("Mars/Olympus_Mons");
+  const library = new Library(core);
+  await library.load();
+  let letGo!: () => void;
+  core.hold = new Promise((resolve) => (letGo = resolve));
+  pinDeviceZone("Mars/Olympus_Mons");
+  const pending = library.nextDue({ kind: "all" });
+  // Let the refusal land, so the UTC retry is the one held.
+  await Promise.resolve();
+  await Promise.resolve();
+  pinDeviceZone("Australia/Sydney");
+  await library.load();
+  expect(library.unknownZone).toBeNull();
+  letGo();
+  await pending;
+  expect(library.unknownZone).toBeNull();
+});

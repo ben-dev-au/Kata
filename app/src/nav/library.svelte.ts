@@ -110,11 +110,13 @@ export class Library {
   /**
    * When something in `scope` is next due, dated by the core in the zone in
    * use; a zone the core refuses falls back to UTC, and the notice says so,
-   * as the deck list's read does.
+   * as the deck list's read does. A read of the decks that started meanwhile
+   * has the newer word on the zone, so this one leaves the notice to it.
    */
   async nextDue(scope: Scope): Promise<NextDue | null> {
+    const reads = this.#reads;
     const { found, refused } = await this.#inZone(this.now(), (d) => this.core.nextDue(scope, d));
-    if (refused !== null) {
+    if (refused !== null && reads === this.#reads) {
       this.unknownZone = refused;
     }
     return found;
