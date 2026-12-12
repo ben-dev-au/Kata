@@ -130,6 +130,11 @@ export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   wide: { decks: 500, cards: 5_000, collections: Array.from({ length: 100 }, (_, i) => `Subject ${String(i + 1)}`) },
   /** One deck of 35,000 cards, the size of a large medical deck. */
   huge: { specs: [spec("Everything", 1, 35_000, 2_900, 9_000)] },
+  /** Edits kept from quitting anyway, each to a card deleted since: more for opening to say than the screen holds. */
+  "kept-aside": {
+    specs: [spec("Spanish verbs", null, 10, 2, 0)],
+    unsaved: Array.from({ length: 24 }, (_, i): KeptWrite => ({ batch: `kept-${String(i)}`, kind: "edit", card: id(9, i), seen: seenOf(0), edit: { front: `Gone ${String(i)}` } })),
+  },
   /** Names at the edges: the longest the app writes, one far longer from elsewhere, right to left. */
   names: {
     collections: [`${"Pathology and pharmacology of the cardiovascular system ".repeat(2).trim()}`, "עברית"],
