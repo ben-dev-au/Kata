@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CoreError, EDIT_DELAY_MS, type CardInput, type EditOutcome, type OpeningNotice, type SettledEdit } from "./api";
 import { FakeCore, type DeckSpec } from "./fake";
-import type { KeptWrite } from "./fake-writes";
+import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { todayInfo } from "../nav/day";
 
 beforeEach(() => {
@@ -624,4 +624,31 @@ test("while the quit is held only trying the quit again writes, so what quitting
   await vi.advanceTimersByTimeAsync(500);
   expect(core.kept?.map((w) => w.kind)).toEqual(["review"]);
   expect(core.answersWritten).toEqual([]);
+});
+
+test("keeping waits for a write under way, so nothing it keeps is written too", async () => {
+  // The queue on its own: a held quit's writer has stopped by the time
+  // anything is kept, so only a direct call meets a write under way.
+  const written: string[] = [];
+  const writes = new FakeWrites({
+    review: (prompt, grade) => {
+      written.push(`${prompt.card}:${grade}`);
+      return `review-${String(written.length)}`;
+    },
+    retract: () => undefined,
+    edit: () => {
+      throw new Error("no edits are queued here");
+    },
+    delay: () => 100,
+  });
+  writes.review({ card: "first", key: "front" }, "good", "flip", 1_000);
+  writes.review({ card: "second", key: "front" }, "easy", "flip", 1_000);
+  // Kept while the first is being written, slowly.
+  await vi.advanceTimersByTimeAsync(50);
+  const keeping = writes.keep();
+  await vi.advanceTimersByTimeAsync(100);
+  const kept = await keeping;
+  // The first is written and not kept; the second is kept and not written.
+  expect(written).toEqual(["first:good"]);
+  expect(kept.map((write) => (write.kind === "review" ? write.prompt.card : write.kind))).toEqual(["second"]);
 });
