@@ -873,3 +873,35 @@ fn two_drains_at_once_write_each_item_once() {
     assert_eq!((mine, theirs), (Unsaved::default(), Unsaved::default()));
     assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(200));
 }
+
+#[test]
+fn an_editor_writes_on_from_its_own_save_after_another_editors_edit_is_refused() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_front("Fran")).unwrap();
+    written(shared.flush_edit(card, A).unwrap());
+    shared.edit_card_later(card, B, &seen, edit_front("Theirs")).unwrap();
+    let (_, theirs) = written(shared.flush_edit(card, B).unwrap());
+    assert!(matches!(theirs, EditOutcomeView::ChangedElsewhere { .. }), "{theirs:?}");
+    // Nothing but A's own save changed the card: A writes on from it.
+    shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
+    let (_, outcome) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "A's own follow-on: {outcome:?}");
+}
+
+#[test]
+fn an_editors_edit_kept_after_another_editors_refusal_goes_from_its_own_save() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_front("Fran")).unwrap();
+    let (_, saved) = written(shared.flush_edit(card, A).unwrap());
+    let EditOutcomeView::Saved { seen: now } = saved else { panic!("{saved:?}") };
+    shared.edit_card_later(card, B, &seen, edit_front("Theirs")).unwrap();
+    written(shared.flush_edit(card, B).unwrap());
+    shared.hold_writer();
+    shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
+    let kept = shared.unsaved_items();
+    assert!(matches!(&kept[..], [Kept::Edit { seen: s, .. }] if *s == now), "{kept:?}");
+}

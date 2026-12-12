@@ -614,7 +614,10 @@ export class FakeWrites {
     if (value.kind === "saved") {
       record.ours = [...record.ours.slice(-63), { from, editor: item.editor, fields: fieldsOf(item.edit) }];
       record.current = value.seen;
-    } else {
+    } else if (value.kind !== "changedElsewhere" || value.card.seen !== record.current) {
+      // Refused only for this queue's own writes, as another editor's edit
+      // is, nothing else changed the card: its own writes still go on from
+      // their stamp. Anything else forgets them.
       record.ours = [];
       record.current = null;
     }

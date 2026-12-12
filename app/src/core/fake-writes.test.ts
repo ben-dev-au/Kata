@@ -230,6 +230,48 @@ test("an editor keeps its own later edits past another editor's other field", as
   expect(core.stored(card)).toMatchObject({ front: "France", back: "Paris" });
 });
 
+test("an editor writes on from its own save after another editor's edit is refused", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, A, seen, { front: "Fran" });
+  const first = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  await first;
+  await core.editCardLater(card, B, seen, { front: "Theirs" });
+  const theirs = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await theirs)?.kind).toBe("changedElsewhere");
+  // Nothing but A's own save changed the card: A writes on from it.
+  await core.editCardLater(card, A, seen, { front: "France" });
+  const later = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await later)?.kind).toBe("saved");
+  expect(core.stored(card)?.front).toBe("France");
+});
+
+test("an editor's edit kept after another editor's refusal is kept from its own save", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const seen = await seenOf(first, a);
+  await first.editCardLater(a, A, seen, { front: "Fran" });
+  const saved = first.flushEdit(a, A);
+  await vi.advanceTimersByTimeAsync(0);
+  await saved;
+  await first.editCardLater(a, B, seen, { front: "Theirs" });
+  const theirs = first.flushEdit(a, B);
+  await vi.advanceTimersByTimeAsync(0);
+  await theirs;
+  const now = await seenOf(first, a);
+  first.failWrites(true);
+  await first.editCardLater(a, A, seen, { front: "France" });
+  await first.requestQuit();
+  await first.quitAnyway();
+  // Kept from A's own save, which only A's own write changed since.
+  expect(first.kept).toMatchObject([{ kind: "edit", card: a, seen: now, editor: A }]);
+});
+
 test("two editors' edits kept from one read never overwrite each other when replayed", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
