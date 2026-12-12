@@ -1274,6 +1274,46 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
   await expect(page.locator("[data-page=home] [data-keep-going]")).toBeVisible();
 });
 
+test("with_minutes_left_the_session_carries_on_and_ends_done_for_today", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: TimeFake }).kataFake;
+    const deck = await fake.createDeck("Words", null);
+    for (let i = 0; i < 30; i += 1) fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning");
+    await fake.setSetting("daily_minutes", "5");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+  // Five minutes hold 12 new cards at 25 s each; quick answers leave time for more.
+  const first = await left(page);
+  // Each frame painted with the reading note in place of a card: a visible break.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { kataBreaks: string[] }).kataBreaks = seen;
+    const frame = () => {
+      if (document.querySelector("[data-review] [data-reading]")) seen.push("reading");
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  const done = layer(page).locator("[data-review-done]");
+  let answered = 0;
+  for (; answered < 60; answered += 1) {
+    await expect(card(page).or(done)).toBeVisible();
+    if (await done.isVisible()) break;
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  expect(answered).toBeGreaterThan(first);
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for today");
+  expect(await page.evaluate(() => (window as unknown as { kataBreaks: string[] }).kataBreaks)).toEqual([]);
+});
+
 test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async ({ page }) => {
   await review(page);
   await fake(page).failWrites(true);

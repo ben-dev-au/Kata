@@ -100,7 +100,7 @@ export class Session {
   #shownAt = 0;
   /** While the document is out of sight, when it went: the clock is paused from then. */
   #hiddenAt: number | null = null;
-  /** Whether today's time has been checked once today's offer ran out; set from the start with no daily time. */
+  /** Whether today's time has been checked since today's offer last ran out; set from the start with no daily time. */
   #checkedTime = false;
   /** The time check waited for answers that couldn't be saved: "Try again" checks it again. */
   #timeWaits = false;
@@ -205,7 +205,7 @@ export class Session {
     this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
     this.#show();
     this.#began = this.#shownAt;
-    this.#keepGoingIfTimeIsUp();
+    this.#whenTodayRunsOut();
   }
 
   /** The next `count` prompts to ask, the one on screen first: a match board's. */
@@ -575,6 +575,17 @@ export class Session {
     for (const p of prompts) this.#given.set(idOf(p.view.prompt), p.view.prompt);
   }
 
+  /**
+   * Every prompt the session holds, so today's offer leaves it out: each a page gave (answered, waiting, skipped or
+   * set aside; an answer may not have reached the core yet), and anything waiting here.
+   */
+  #holding(): PromptRef[] {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and sent at once
+    const holding = new Map(this.#given);
+    for (const p of [...this.#queue, ...this.#skipped]) holding.set(idOf(p.view.prompt), p.view.prompt);
+    return [...holding.values()];
+  }
+
   #readAhead(): void {
     const query = this.#query;
     const after = this.#next;
@@ -583,14 +594,8 @@ export class Session {
     }
     const generation = this.#generation;
     this.#readFailed = false;
-    // Every prompt the session holds, so today's next page leaves it out:
-    // each a page gave (answered, waiting, skipped or set aside; an answer
-    // may not have reached the core yet), and anything waiting here.
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and sent at once
-    const holding = new Map(this.#given);
-    for (const p of [...this.#queue, ...this.#skipped]) holding.set(idOf(p.view.prompt), p.view.prompt);
     this.#reading = this.#core
-      .study({ ...query, day: this.#day(), holding: [...holding.values()] }, after, PAGE)
+      .study({ ...query, day: this.#day(), holding: this.#holding() }, after, PAGE)
       .then((page) => {
         if (generation !== this.#generation) {
           return;
@@ -620,11 +625,12 @@ export class Session {
   }
 
   /**
-   * Today's offer has run out: once its time is used up, say so and go on
-   * with everything due (decision 94's "Keep going"). Inside the time, the
-   * offer held all that fits, so the session ends.
+   * Today's offer has run out: once every answer has reached the core, read the day again as of now. With minutes
+   * left, carry on with what today's offer gives now, leaving out what the session holds (decision 109), and check
+   * again when that runs out. With the time used up, say so and go on with everything due (decision 94's "Keep
+   * going"). With neither, nothing is due and the session ends.
    */
-  #keepGoingIfTimeIsUp(): void {
+  #whenTodayRunsOut(): void {
     const query = this.#query;
     const ranOut = this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null;
     if (!query || query.mode !== "flip" || (query.ask ?? "today") !== "today" || this.#checkedTime || !ranOut) {
@@ -641,22 +647,28 @@ export class Session {
       }
       const day = this.#day();
       const today = await this.#core.today(day);
-      if (generation !== this.#generation || today.budgetMs === null || today.minutesLeft !== 0 || today.holidayUntil !== null) {
+      if (generation !== this.#generation || today.budgetMs === null || today.holidayUntil !== null) {
         return;
       }
-      const more: StudyQuery = { ...query, day, ask: "allDue" };
-      const page = await this.#core.study(more, null, PAGE);
+      const timeLeft = today.minutesLeft !== 0;
+      const more: StudyQuery = timeLeft ? { ...query, day } : { ...query, day, ask: "allDue" };
+      const page = await this.#core.study(timeLeft ? { ...more, holding: this.#holding() } : more, null, PAGE);
       if (generation !== this.#generation || page.prompts.length === 0) {
         return;
       }
       this.#query = more;
+      this.#give(page.prompts);
+      // What today's offer gives now runs out in turn: its time is checked again then.
+      this.#checkedTime = !timeLeft;
       // A card put back by Undo while this was read stays first, and once.
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
       const kept = new Set(this.#queue.map((p) => idOf(p.view.prompt)));
       this.#queue = [...this.#queue, ...page.prompts.filter((p) => !kept.has(idOf(p.view.prompt)))];
       this.#next = page.next;
       this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
-      this.#note = `That's your ${String(Math.round(today.budgetMs / 60_000))} minutes. Keep going if you like.`;
+      if (!timeLeft) {
+        this.#note = `That's your ${String(Math.round(today.budgetMs / 60_000))} minutes. Keep going if you like.`;
+      }
       if (kept.size === 0) {
         this.#show();
       }
@@ -681,7 +693,7 @@ export class Session {
 
   /** Once the last card is answered and written, read how many are mastered now. */
   #finishIfDone(): void {
-    this.#keepGoingIfTimeIsUp();
+    this.#whenTodayRunsOut();
     const query = this.#query;
     if (!query || !this.done || this.#finishing) {
       return;

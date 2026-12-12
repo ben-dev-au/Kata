@@ -686,6 +686,69 @@ test("an offer done inside the daily time ends the session", async () => {
   expect(session.note).toBeNull();
 });
 
+test("with minutes left when its cards run out, the session reads today's offer again and carries on (decision 109)", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  const first = (await core.today(todayHere())).offered.length;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const shown: string[] = [];
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      shown.push(current(session));
+      // Quick answers: the offer priced each at 10 s or more.
+      now += 3_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(session.done).toBe(true);
+  expect(shown.length).toBeGreaterThan(first);
+  expect(new Set(shown).size).toBe(shown.length);
+  expect(session.note).toBeNull();
+  // Done for today is true: today offers nothing more.
+  const after = await core.today(todayHere());
+  expect(after.minutesLeft).toBeGreaterThan(0);
+  expect(after.offered).toEqual([]);
+});
+
+test("a card put back while today's offer is read again stays in the session, once", async () => {
+  let go: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  class HeldAgain extends FakeCore {
+    holding = false;
+
+    // A first page read with the session's holdings is the offer read again: it arrives once let go.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      const page = await super.study(q, after, limit);
+      if (this.holding && after === null && q.holding !== undefined) await held;
+      return page;
+    }
+  }
+  const core = new HeldAgain({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  core.holding = true;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = new Session(core);
+  await session.start(query());
+  let last = "";
+  for (let i = 0; i < 100 && session.current; i += 1) {
+    last = current(session);
+    now += 3_000;
+    session.answer("good");
+    await new Promise((done) => setTimeout(done, 0));
+  }
+  await new Promise((done) => setTimeout(done, 20));
+  session.undo();
+  expect(current(session)).toBe(last);
+  go();
+  await vi.waitFor(() => expect(session.left).toBeGreaterThan(1));
+  expect(current(session)).toBe(last);
+  expect(session.upcoming(PAGE + 1).filter((p) => idOf(p.view.prompt) === last)).toHaveLength(1);
+});
+
 test("with no daily time there is nothing to say", async () => {
   const session = new Session(new FakeCore({ specs: SPECS }));
   await session.start(query());
