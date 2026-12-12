@@ -1422,7 +1422,17 @@ export class FakeCore implements CoreApi {
       }
     }
     const deckOf = (card: string) => this.#cardsById.get(card)?.deck ?? this.#lastDecks.get(card) ?? null;
-    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, again: r.grade === "again", live: r.live, deck: deckOf(r.card) }));
+    const seeded = this.#seeded();
+    const answers = [...this.#reviews.values()].map((r) => ({
+      card: r.card,
+      key: r.key,
+      at: r.at,
+      durationMs: r.durationMs,
+      again: r.grade === "again",
+      live: r.live,
+      deck: deckOf(r.card),
+      seeded: seeded.has(`${r.card}/${r.key}`),
+    }));
     const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
     return { prompts, answers, assessments, begun: this.#begun(day), workload: this.#workload() };
   }
@@ -1507,25 +1517,30 @@ export class FakeCore implements CoreApi {
   }
 
   /**
-   * Cards with a prompt whose first answer not undone came on `day`.
-   * A prompt reviewed before the library was made (its very first answer
-   * here, undone or not, found a last review) was begun then, not today.
+   * Prompts reviewed before the library was made, as `card/key`: the very
+   * first answer here, undone or not, found a last review.
    */
-  #begun(day: ZonedDay): Set<string> {
-    const prompts = new Map<string, { card: string; liveAt: number; firstAt: number; seeded: boolean }>();
+  #seeded(): Set<string> {
+    const earliest = new Map<string, { at: number; seeded: boolean }>();
     for (const r of this.#reviews.values()) {
       const key = `${r.card}/${r.key}`;
-      const p = prompts.get(key) ?? { card: r.card, liveAt: Infinity, firstAt: Infinity, seeded: false };
-      if (r.at < p.firstAt) {
-        p.firstAt = r.at;
-        p.seeded = r.before.last !== null;
-      }
-      if (r.live) {
-        p.liveAt = Math.min(p.liveAt, r.at);
-      }
-      prompts.set(key, p);
+      if (r.at < (earliest.get(key)?.at ?? Infinity)) earliest.set(key, { at: r.at, seeded: r.before.last !== null });
     }
-    return new Set([...prompts.values()].filter((p) => !p.seeded && p.liveAt !== Infinity && p.liveAt >= day.start && p.liveAt < day.end).map((p) => p.card));
+    return new Set([...earliest].filter(([, p]) => p.seeded).map(([key]) => key));
+  }
+
+  /**
+   * Cards with a prompt whose first answer not undone came on `day`.
+   * A prompt reviewed before the library was made was begun then, not today.
+   */
+  #begun(day: ZonedDay): Set<string> {
+    const seeded = this.#seeded();
+    const liveAt = new Map<string, { card: string; at: number }>();
+    for (const r of this.#reviews.values()) {
+      const key = `${r.card}/${r.key}`;
+      if (r.live && !seeded.has(key) && r.at < (liveAt.get(key)?.at ?? Infinity)) liveAt.set(key, { card: r.card, at: r.at });
+    }
+    return new Set([...liveAt.values()].filter((p) => p.at >= day.start && p.at < day.end).map((p) => p.card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */

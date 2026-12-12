@@ -81,6 +81,8 @@ export interface TodayAnswer {
   live: boolean;
   /** Its prompt's deck, or `null` if its card is gone. */
   deck: string | null;
+  /** Its prompt was answered before the made-up library began, so none of its answers here is its first. */
+  seeded?: boolean;
 }
 
 export interface TodaySource {
@@ -168,7 +170,7 @@ function liveAnswers(answers: readonly TodayAnswer[]): { live: TodayAnswer[]; fi
     const key = `${a.card}/${a.key}`;
     firstAt.set(key, Math.min(firstAt.get(key) ?? Infinity, a.at));
   }
-  return { live, first: (a) => firstAt.get(`${a.card}/${a.key}`) === a.at };
+  return { live, first: (a) => !a.seeded && firstAt.get(`${a.card}/${a.key}`) === a.at };
 }
 
 /** A set measured on its own: its usual answer and mean, or the default for each with fewer than `enough`. */
