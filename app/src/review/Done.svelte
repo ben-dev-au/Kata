@@ -17,6 +17,8 @@
     practice: boolean;
     /** The session took every deck, not one. */
     everyDeck: boolean;
+    /** It stopped at Cards per session, whatever is left. */
+    atLimit: boolean;
     /** The deck's name, or "Today". */
     name: string;
     summary: SessionSummary;
@@ -28,7 +30,7 @@
     reduced: boolean;
   }
 
-  const { practice, everyDeck, name, summary, minutes, next, date, reduced }: Props = $props();
+  const { practice, everyDeck, atLimit, name, summary, minutes, next, date, reduced }: Props = $props();
 
   /** The leftover sheets, as they lie, and once knocked square. */
   const SHEETS = [
@@ -38,8 +40,8 @@
   ];
 
   const cards = (n: number) => `${n.toLocaleString("en-AU")} ${n === 1 ? "card" : "cards"}`;
-  // Done for the day only when every deck was taken and today offers nothing more, or its minutes are used.
-  const title = $derived(practice ? "Practice done" : everyDeck && !summary.moreToday ? "Done for today" : "Done for now");
+  // Stopped at Cards per session, the session is done for now: Home may offer more.
+  const title = $derived(practice ? "Practice done" : everyDeck && !atLimit ? "Done for today" : "Done for now");
   const gain = $derived(summary.nowMastered - summary.startMastered);
   // svelte-ignore state_referenced_locally
   const stamp = date === null ? "DONE" : `DONE ${stampText(calendarDate(date)).split(" ").slice(1).join(" ")}`;

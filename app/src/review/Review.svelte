@@ -519,7 +519,7 @@
       {:else if opened === "open" && current && mode !== "match"}
         {#if session.note}<p class="time-note" role="status" data-time-note>{session.note}</p>{/if}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} frozen={waiting} {onfeel} ongrade={grade} bind:card />
-      {:else if opened === "open" && !current && !session.readFailed && !session.done && !session.stopping}
+      {:else if opened === "open" && !current && !session.readFailed && !session.done}
         <p class="note muted" role="status" data-reading>Reading your next cards.</p>
       {:else if opened === "open" && !current && session.waiting !== null}
         {@render savingFirst(session.waiting, () => void readAgain())}
@@ -529,7 +529,7 @@
           <button class="btn" onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
-        <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} date={library.date} reduced={motion.reduced} />
+        <Done {practice} everyDeck={scope.kind === "all"} atLimit={session.stoppedAtLimit} name={what} summary={session.summary} {minutes} {next} date={library.date} reduced={motion.reduced} />
       {:else if opened === "open" && session.done}
         <div class="note">
           <p class="done">Nothing to study here</p>

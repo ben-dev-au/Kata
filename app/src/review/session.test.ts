@@ -2,7 +2,7 @@
 // A study session: what is asked next, and every answer written in order
 // without the screen ever waiting on the disk.
 import { afterEach, expect, test, vi } from "vitest";
-import { type Day, type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
+import { type Day, type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery, type Today } from "../core/api";
 import { FakeCore, type DeckSpec } from "../core/fake";
 import { todayHere } from "../nav/day";
 import { PAGE, practiceGrade, Session } from "./session.svelte";
@@ -148,8 +148,7 @@ test("the last card forgotten comes back last", async () => {
   session.answer("good");
   expect(current(session)).toBe(third);
   session.answer("good");
-  // At its limit, it reads what today still offers before it ends.
-  await vi.waitFor(() => expect(session.done).toBe(true));
+  expect(session.done).toBe(true);
   expect(session.summary.answered).toBe(3);
 });
 
@@ -739,7 +738,7 @@ test("carrying on with minutes left never passes the session's card limit", asyn
   expect(shown).toHaveLength(3);
   // The rest waits for Home to offer: done for now, not for the day.
   expect((await core.today(todayHere())).minutesLeft).toBeGreaterThan(0);
-  expect(session.summary.moreToday).toBe(true);
+  expect(session.stoppedAtLimit).toBe(true);
 });
 
 test("a session that reaches its card limit as the daily time runs out ends there", async () => {
@@ -755,6 +754,27 @@ test("a session that reaches its card limit as the daily time runs out ends ther
   expect(session.done).toBe(true);
   expect(shown).toHaveLength(3);
   expect(session.note).toBeNull();
+});
+
+test("a session stopped at its card limit ends at once, without reading the day again", async () => {
+  class Counted extends FakeCore {
+    todays = 0;
+
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      return super.today(day);
+    }
+  }
+  const core = new Counted({ specs: SPECS });
+  await core.setSetting("daily_minutes", "30");
+  const session = await started(core, query("flip", 3));
+  const before = core.todays;
+  for (let i = 0; i < 3; i += 1) session.answer("good");
+  // Ending never waits on storage (decision 103): the session is done as its last card is answered.
+  expect(session.done).toBe(true);
+  expect(session.stoppedAtLimit).toBe(true);
+  await session.settled();
+  expect(core.todays).toBe(before);
 });
 
 test("keep going past the daily time never passes the session's card limit", async () => {
@@ -782,8 +802,8 @@ test("keep going past the daily time never passes the session's card limit", asy
   expect(session.done).toBe(true);
   expect(shown).toHaveLength(8);
   expect(new Set(shown).size).toBe(8);
-  // The day's minutes are used: done for the day.
-  expect(session.summary.moreToday).toBe(false);
+  // Stopped by the limit as well as the time.
+  expect(session.stoppedAtLimit).toBe(true);
 });
 
 test("undo while today's offer is read again never ends the session with minutes left and prompts offered", async () => {
