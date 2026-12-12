@@ -734,3 +734,52 @@ test("today's time, checked while answers can't be saved, waits for Try again an
   await session.settled();
   expect([core.todays, session.waiting, session.done]).toEqual([read + 1, null, true]);
 });
+
+/** A fake that notes how long each answer is said to have taken. */
+class TimedAnswers extends FakeCore {
+  readonly durations: number[] = [];
+
+  override review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
+    this.durations.push(durationMs);
+    return super.review(prompt, grade, mode, durationMs);
+  }
+}
+
+/** Shows or hides the document, as switching apps or locking a phone does. */
+function setSight(state: "visible" | "hidden"): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+test("time out of sight doesn't count toward an answer", async () => {
+  const core = new TimedAnswers({ specs: SPECS });
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const stop = session.watchSight();
+  try {
+    // 2 s looking, an hour away, 3 s more: the answer took 5 s.
+    now += 2_000;
+    setSight("hidden");
+    now += 3_600_000;
+    setSight("visible");
+    now += 3_000;
+    session.answer("good");
+    // Hidden on the next card and answered from a notification's return: only the time in sight counts.
+    now += 1_000;
+    setSight("hidden");
+    now += 60_000;
+    session.answer("good");
+    // Once it stops watching, hiding pauses nothing.
+    setSight("visible");
+    stop();
+    setSight("hidden");
+    now += 7_000;
+    setSight("visible");
+    session.answer("good");
+    await vi.waitFor(() => expect(core.durations).toEqual([5_000, 1_000, 7_000]));
+  } finally {
+    stop();
+    setSight("visible");
+  }
+});

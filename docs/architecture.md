@@ -243,7 +243,7 @@ A review id is written `device:seq` (the event's writer and number), read back o
 **Review (`app/src/review`):**
 
 - **The layer** (`Review.svelte`) grows out of the button pressed and holds the session. Closing it reads the library again once the answers are written. Other decks with cards due peek in at the edges (`Peeks.svelte`).
-- **The session** (`session.svelte.ts`) reads a page ahead (the next page once five are left), with the day as it is then, so a day that turns mid-session moves the new-card count with it. A forgotten card is asked again after three others, or last.
+- **The session** (`session.svelte.ts`) reads a page ahead (the next page once five are left), with the day as it is then, so a day that turns mid-session moves the new-card count with it. A forgotten card is asked again after three others, or last. Each answer's time runs from its card being shown to its grade, paused while Kata is out of sight (`visibilitychange`), so a phone locked mid-card doesn't count.
 - **Writes** go to the core's write queue, each call sent once the one before it is queued (calls sent together may arrive in any order). "Saving" follows `settle_writes`. A failed write keeps its place and is tried again with the next answer or "Try again". An answer to a card gone since it was shown is dropped and not counted.
 - **Undo** puts the last answer back: never queued if it was still waiting to be, otherwise retracted by its ticket.
 - **Each mode's part:**

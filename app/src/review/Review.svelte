@@ -26,6 +26,8 @@
 
   const { review, motion, library, study } = useApp();
   const session = new Session(library.core, () => library.now());
+  // An answer's time leaves out time with Kata out of sight.
+  $effect(() => session.watchSight());
   const scope = review.scope;
   const mode = review.mode;
   /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */

@@ -98,6 +98,8 @@ export class Session {
   #given = new Map<string, PromptRef>();
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
   #shownAt = 0;
+  /** While the document is out of sight, when it went: the clock is paused from then. */
+  #hiddenAt: number | null = null;
   /** Whether today's time has been checked once today's offer ran out; set from the start with no daily time. */
   #checkedTime = false;
   /** The time check waited for answers that couldn't be saved: "Try again" checks it again. */
@@ -201,7 +203,7 @@ export class Session {
     this.#queue = page.prompts;
     this.#next = page.next;
     this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
-    this.#shownAt = performance.now();
+    this.#show();
     this.#began = this.#shownAt;
     this.#keepGoingIfTimeIsUp();
   }
@@ -209,6 +211,46 @@ export class Session {
   /** The next `count` prompts to ask, the one on screen first: a match board's. */
   upcoming(count: number): readonly StudyPrompt[] {
     return this.#queue.slice(0, count);
+  }
+
+  /**
+   * Pause the shown prompt's clock while the document is out of sight (another app, a locked phone): time away
+   * isn't an answer's. Call what it returns to stop.
+   */
+  watchSight(): () => void {
+    const seen = () => {
+      const now = performance.now();
+      if (document.visibilityState === "hidden") {
+        this.#hiddenAt ??= now;
+      } else if (this.#hiddenAt !== null) {
+        this.#shownAt += now - this.#hiddenAt;
+        this.#hiddenAt = null;
+      }
+    };
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      document.removeEventListener("visibilitychange", seen);
+      // The time away so far stays out; from now the clock runs.
+      if (this.#hiddenAt !== null) {
+        this.#shownAt += performance.now() - this.#hiddenAt;
+        this.#hiddenAt = null;
+      }
+    };
+  }
+
+  /** The time the prompt on screen has been in sight. */
+  #inSight(): number {
+    const now = performance.now();
+    return now - this.#shownAt - (this.#hiddenAt === null ? 0 : now - this.#hiddenAt);
+  }
+
+  /** A prompt is shown now: its clock starts, paused if out of sight. */
+  #show(): void {
+    this.#shownAt = performance.now();
+    if (this.#hiddenAt !== null) {
+      this.#hiddenAt = this.#shownAt;
+    }
   }
 
   /**
@@ -240,7 +282,7 @@ export class Session {
       prompt: shown.view.prompt,
       grade,
       mode: query.mode,
-      durationMs: Math.min(MAX_DURATION_MS, Math.max(0, Math.round(performance.now() - this.#shownAt))),
+      durationMs: Math.min(MAX_DURATION_MS, Math.max(0, Math.round(this.#inSight()))),
       first,
       rightFirst,
       again,
@@ -250,7 +292,7 @@ export class Session {
     this.#queue = rest;
     this.#last = write;
     this.#note = null;
-    this.#shownAt = performance.now();
+    this.#show();
     if (this.#saving === "failed") {
       // The next answer tries again, first things first.
       this.#ops.push({ kind: "retry" });
@@ -283,7 +325,7 @@ export class Session {
       this.#seen.delete(idOf(write.prompt));
       this.#count(-1, write.rightFirst);
     }
-    this.#shownAt = performance.now();
+    this.#show();
   }
 
   /** "Skip for now": the card on screen waits until everything else is asked, pages not yet read included. */
@@ -294,7 +336,7 @@ export class Session {
     }
     this.#queue = rest;
     this.#skipped = [...this.#skipped, shown];
-    this.#shownAt = performance.now();
+    this.#show();
     this.#readAhead();
     this.#bringBackSkipped();
   }
@@ -326,7 +368,7 @@ export class Session {
     if (this.#last && idOf(this.#last.shown.view.prompt) === id) {
       this.#last = null;
     }
-    this.#shownAt = performance.now();
+    this.#show();
     this.#readAhead();
     this.#bringBackSkipped();
     this.#finishIfDone();
@@ -616,7 +658,7 @@ export class Session {
       this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
       this.#note = `That's your ${String(Math.round(today.budgetMs / 60_000))} minutes. Keep going if you like.`;
       if (kept.size === 0) {
-        this.#shownAt = performance.now();
+        this.#show();
       }
     })()
       .catch((error: unknown) => {
