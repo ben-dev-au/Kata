@@ -5,7 +5,7 @@
      card" opens the editor in its place, and Done shows the card changed. -->
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { answersWaiting, type CountedDay, type EditableCard, type Grade, type NextDue, type StudyPrompt, type Waiting } from "../core/api";
+  import { answersWaiting, type EditableCard, type Grade, type NextDue, type StudyPrompt, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import { growFrom, shrinkInto } from "../motion/grow";
@@ -65,21 +65,25 @@
   /** When the next review is due, read once the session is done and written. */
   let next = $state<NextDue | null>(null);
   let minutes = $state(1);
-  /** The library's day as it stood when the session finished; `undefined` until it has. */
-  let dayAtFinish = $state.raw<CountedDay | null | undefined>(undefined);
+  /** When the session finished (the clock's time), so only a library read asked since can stand in for its date; `null` until it has. */
+  let finishedAt = $state<number | null>(null);
   /** The library's date at the finish, when its day still held then; `null` past a midnight or a zone change. */
   let heldAtFinish = $state<number | null>(null);
+  /** Whether the session's finish has settled: its own date read, or that read failed. */
+  let finishSettled = $state(false);
   /**
    * The date the Done stamp shows: the library's when its day held at the
    * finish, else the core's day when the session's summary was read at its
-   * end, or if that read failed, the first day the library read after the
-   * finish. Never a day the library read before a midnight that has passed.
+   * end, or only once that read has failed, the first day the library was
+   * asked for after the finish. Never a day asked for before a midnight that
+   * has passed.
    */
   const finishedOn = $derived(
     stampDate({
       held: heldAtFinish,
       session: session.finishedOn,
-      readSince: dayAtFinish !== undefined && library.dayRead !== dayAtFinish ? library.date : null,
+      settled: finishSettled,
+      readSince: finishedAt !== null && library.dayRead !== null && library.day.now >= finishedAt ? library.date : null,
     }),
   );
   let finished = false;
@@ -96,8 +100,9 @@
         finished = false;
         reads += 1;
         next = null;
-        dayAtFinish = undefined;
+        finishedAt = null;
         heldAtFinish = null;
+        finishSettled = false;
       }
       return;
     }
@@ -105,11 +110,16 @@
       return;
     }
     finished = true;
-    dayAtFinish = untrack(() => library.dayRead);
+    finishedAt = Date.now();
     heldAtFinish = untrack(() => (library.dayHolds() ? library.date : null));
     minutes = Math.max(1, Math.round((performance.now() - session.began) / 60_000));
+    const read = ++reads;
+    void session.settled().then(() => {
+      if (read === reads) {
+        finishSettled = true;
+      }
+    });
     if (!practice) {
-      const read = ++reads;
       void session
         .settled()
         .then(() => library.nextDue(scope))

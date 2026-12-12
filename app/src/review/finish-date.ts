@@ -9,15 +9,18 @@ export interface Finish {
   held: number | null;
   /** The session's own date for the finish, as the core counted it; `null` until read, or when that read failed. */
   session: number | null;
-  /** The date of the first day the library read after the finish. */
+  /** Whether the session's finish has settled: its own date read, or that read failed. */
+  settled: boolean;
+  /** The date of a day the library was asked for after the finish. */
   readSince: number | null;
 }
 
 /**
  * The library's date when its day held at the finish, which is the core's
- * date for it and known at once; otherwise the session's own; otherwise
- * the first day the library reads after the finish.
+ * date for it and known at once; otherwise the session's own; otherwise,
+ * only once the session's finish has settled without it, a day the library
+ * was asked for after the finish.
  */
 export function stampDate(finish: Finish): number | null {
-  return finish.held ?? finish.session ?? finish.readSince;
+  return finish.held ?? finish.session ?? (finish.settled ? finish.readSince : null);
 }
