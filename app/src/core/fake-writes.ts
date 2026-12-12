@@ -129,8 +129,10 @@ export class FakeWrites {
   readonly #cards = new Map<string, CardRecord>();
   readonly #listeners = new Set<() => void>();
   #running = false;
-  /** The app is quitting: nothing more is queued. */
+  /** The app is quitting: nothing more is queued, and only a drain writes, as the core's writer stops then. */
   #closed = false;
+  /** A drain is writing what is queued. */
+  #draining = false;
   /** Wakes the writer from waiting on an edit's half second. */
   #wake: (() => void) | null = null;
   /** Names a card by its front, deleted or not, for a kept edit not written. */
@@ -242,10 +244,13 @@ export class FakeWrites {
     this.#run();
   }
 
+  /** Try the failed head again. Once quitting, only a drain writes it: trying the quit again drains. */
   retry(): void {
     this.#failed = null;
     this.#changed();
-    this.#run();
+    if (!this.#closed) {
+      this.#run();
+    }
   }
 
   /**
@@ -282,8 +287,14 @@ export class FakeWrites {
     return { answers: count("review"), edits: count("edit"), undos: count("retract") };
   }
 
-  /** Take everything still queued, in order, as it would be written, to keep until the next open. */
-  keep(): KeptWrite[] {
+  /**
+   * Take everything still queued, in order, as it would be written, to keep
+   * until the next open: once no write is under way, so none can still
+   * write what is kept.
+   */
+  async keep(): Promise<KeptWrite[]> {
+    this.#closed = true;
+    await this.#until(() => !this.#inFlight);
     const kept = this.#items.map((item): KeptWrite => {
       const batch = item.kept ?? this.#batch;
       switch (item.kind) {
@@ -383,10 +394,13 @@ export class FakeWrites {
   }
 
   /** For tests, as quitting does: write everything now, waiting edits included. */
-  drain(): Promise<void> {
+  async drain(): Promise<void> {
     this.#urgent = this.#seq;
+    this.#draining = true;
     this.#changed();
-    return this.#until(() => this.#items.length === 0 || this.#failed !== null);
+    this.#run();
+    await this.#until(() => this.#items.length === 0 || this.#failed !== null);
+    this.#draining = false;
   }
 
   /** The stamp an edit goes from: a kept one's own, its batch told it; this session's, as `#stampFor` gives it. */
@@ -462,6 +476,11 @@ export class FakeWrites {
     });
   }
 
+  /** Whether the writer may write now: not once quitting, but while a drain writes. */
+  #writing(): boolean {
+    return this.#failed === null && (!this.#closed || this.#draining);
+  }
+
   #run(): void {
     if (this.#running) {
       return;
@@ -470,14 +489,14 @@ export class FakeWrites {
     void this.#write().finally(() => {
       this.#running = false;
       // Queued after the writer last looked, before it stopped.
-      if (this.#items.length > 0 && this.#failed === null) {
+      if (this.#items.length > 0 && this.#writing()) {
         this.#run();
       }
     });
   }
 
   async #write(): Promise<void> {
-    for (let head = this.#items[0]; head && this.#failed === null; head = this.#items[0]) {
+    for (let head = this.#items[0]; head && this.#writing(); head = this.#items[0]) {
       if (head.kind === "edit" && head.seq >= this.#urgent) {
         const wait = head.readyAt - Date.now();
         if (wait > 0) {
@@ -497,8 +516,14 @@ export class FakeWrites {
       if (delay > 0) {
         await sleep(delay);
       }
-      // The item may have been replaced while the write was slow to start.
-      const item = this.#items[0] ?? head;
+      // The item may have been replaced while the write was slow to start;
+      // never dropped, as nothing is kept while a write is under way.
+      const item = this.#items[0];
+      if (item === undefined) {
+        this.#inFlight = false;
+        this.#changed();
+        return;
+      }
       let error: unknown = null;
       let value: string | EditOutcome | null = null;
       try {

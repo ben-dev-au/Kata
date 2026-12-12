@@ -548,3 +548,38 @@ test("a live editor's label never reaches a kept edit waiting to be written", as
   await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS);
   expect(next.stored(a)?.front).toBe("La France");
 });
+
+test("a kept undo of an answer saved before never undoes another answer the next made-up library writes", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const saved = await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  await first.settleWrites();
+  first.failWrites(true);
+  await first.review({ card: b, key: "front" }, "easy", "flip", 1_000);
+  await first.retract(saved.ticket);
+  await first.requestQuit();
+  await first.quitAnyway();
+  // The next one writes the answer to b; the undo names a's review, which it never had.
+  const next = new FakeCore({ specs, unsaved: first.kept ?? [] });
+  expect(next.answersWritten).toEqual([`${b}/front:easy`]);
+  expect((await next.card(b))?.state).not.toBe("new");
+});
+
+test("while the quit is held only trying the quit again writes, so what quitting anyway keeps is never written too", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const core = new FakeCore({ specs });
+  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  core.failWrites(true);
+  await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
+  await core.requestQuit();
+  expect(await core.quitHeld()).toEqual({ answers: 1, edits: 0, undos: 0 });
+  core.failWrites(false);
+  core.slowWrites(100);
+  // An ordinary retry starts no write while the quit is held.
+  await core.retryWrites();
+  await core.quitAnyway();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(core.kept?.map((w) => w.kind)).toEqual(["review"]);
+  expect(core.answersWritten).toEqual([]);
+});
