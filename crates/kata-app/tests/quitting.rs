@@ -1722,6 +1722,51 @@ fn writes_gathered_whose_folder_sync_failed_are_written_once() {
     assert_eq!(grades(&lib), ["Good"]);
 }
 
+/// An answer kept in a file of its own in `dir`, then taken into the file
+/// there by an open whose folder sync failed: the file holds its batch
+/// and names the file it came from, which still stands. That file, and
+/// the library.
+fn taken_in_but_standing(dir: &Path) -> (PathBuf, Library) {
+    let own = kept_in_own_file(dir);
+    let mut lib = reopened(dir);
+    let replayed = unsaved::replay(&held_failing_syncs(dir, &[1, 2]), &mut lib, &mut Vec::new());
+    assert!(matches!(replayed, Replayed::Stopped(_)), "{replayed:?}");
+    assert!(own.exists());
+    (own, lib)
+}
+
+const ONE_ANSWER: Unsaved = Unsaved { answers: 1, edits: 0, undos: 0 };
+
+#[test]
+fn an_answer_in_the_file_and_in_its_own_file_still_standing_waits_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, lib) = taken_in_but_standing(dir.path());
+    assert_eq!(unsaved::waiting(&held(dir.path()), Some(&lib)), ONE_ANSWER);
+}
+
+#[test]
+fn a_file_taken_in_and_written_that_still_stands_waits_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let (own, mut lib) = taken_in_but_standing(dir.path());
+    // The next open writes its answer, but can't remove its file yet.
+    let replayed = unsaved::replay(&held_failing_syncs(dir.path(), &[1]), &mut lib, &mut Vec::new());
+    assert_eq!(replayed, Replayed::Written);
+    assert!(own.exists());
+    assert_eq!(grades(&lib), ["Good"]);
+    assert_eq!(unsaved::waiting(&held(dir.path()), Some(&lib)), Unsaved::default());
+}
+
+#[test]
+fn a_batch_in_the_file_waits_once_even_if_the_file_doesnt_name_where_it_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, lib) = taken_in_but_standing(dir.path());
+    // No path stores the file so; should one, the batch still waits once.
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(file(dir.path())).unwrap()).unwrap();
+    assert!(stored.as_object_mut().unwrap().remove("gathered").is_some());
+    fs::write(file(dir.path()), serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert_eq!(unsaved::waiting(&held(dir.path()), Some(&lib)), ONE_ANSWER);
+}
+
 /// An answer kept by a session that couldn't hold the folder `dir`, in a
 /// file of its own there: that file.
 fn kept_in_own_file(dir: &Path) -> PathBuf {
