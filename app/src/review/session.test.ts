@@ -708,7 +708,7 @@ test("with minutes left when its cards run out, the session reads today's offer 
   expect(new Set(shown).size).toBe(shown.length);
   expect(session.note).toBeNull();
   // Done for today is true: today offers nothing more, and no card limit stopped it.
-  expect(session.stoppedAtLimit).toBe(false);
+  expect(session.endedEarly).toBeNull();
   const after = await core.today(todayHere());
   expect(after.minutesLeft).toBeGreaterThan(0);
   expect(after.offered).toEqual([]);
@@ -739,7 +739,7 @@ test("carrying on with minutes left never passes the session's card limit", asyn
   expect(shown).toHaveLength(3);
   // The rest waits for Home to offer: done for now, not for the day.
   expect((await core.today(todayHere())).minutesLeft).toBeGreaterThan(0);
-  expect(session.stoppedAtLimit).toBe(true);
+  expect(session.endedEarly).toBe("limit");
 });
 
 test("a session that reaches its card limit as the daily time runs out ends there", async () => {
@@ -773,7 +773,7 @@ test("a session stopped at its card limit ends at once, without reading the day 
   for (let i = 0; i < 3; i += 1) session.answer("good");
   // Ending never waits on storage (decision 103): the session is done as its last card is answered.
   expect(session.done).toBe(true);
-  expect(session.stoppedAtLimit).toBe(true);
+  expect(session.endedEarly).toBe("limit");
   await session.settled();
   expect(core.todays).toBe(before);
 });
@@ -804,7 +804,7 @@ test("keep going past the daily time never passes the session's card limit", asy
   expect(shown).toHaveLength(8);
   expect(new Set(shown).size).toBe(8);
   // Stopped by the limit as well as the time.
-  expect(session.stoppedAtLimit).toBe(true);
+  expect(session.endedEarly).toBe("limit");
 });
 
 test("undo while today's offer is read again never ends the session with minutes left and prompts offered", async () => {
@@ -895,6 +895,35 @@ test("a card put back and answered again while today's offer is read again still
   const after = await core.today(todayHere());
   // Done means today offers nothing more, or its minutes are used.
   expect(after.minutesLeft === 0 || after.offered.length === 0).toBe(true);
+});
+
+test("a session whose day can't be read again when its cards run out ends done for now, not for the day", async () => {
+  class Unread extends FakeCore {
+    todays = 0;
+
+    // The session's first read of the day works; the one when its cards run out fails outright.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      if (this.todays > 1) throw new Error("the library couldn't be read");
+      return super.today(day);
+    }
+  }
+  const core = new Unread({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      // Quick answers, so minutes are left when the offer runs out.
+      now += 3_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(core.todays).toBe(2);
+  expect(session.done).toBe(true);
+  expect(session.endedEarly).toBe("unread");
 });
 
 test("a card put back while today's offer is read again stays in the session, once", async () => {

@@ -12,7 +12,7 @@ test("the done stamp shows the core's date", () => {
     const target = document.createElement("div");
     const summary = { answered: 3, rightFirstTime: 3, startMastered: 0, nowMastered: 0 };
     const date = Date.UTC(2026, 11, 7) / 86_400_000;
-    const shown = mount(Done, { target, props: { practice: false, everyDeck: true, atLimit: false, name: "Today", summary, minutes: 1, next: null, date, reduced: true } });
+    const shown = mount(Done, { target, props: { practice: false, everyDeck: true, early: false, name: "Today", summary, minutes: 1, next: null, date, reduced: true } });
     flushSync();
     expect(target.textContent).toContain("DONE 7 DEC");
     expect(target.textContent).not.toContain("6 DEC");
@@ -28,7 +28,7 @@ test("the next review's stamp shows the date the core counts it on", () => {
   const localDay = Date.UTC(2026, 11, 8) / 86_400_000;
   const target = document.createElement("div");
   const summary = { answered: 3, rightFirstTime: 3, startMastered: 0, nowMastered: 0 };
-  const shown = mount(Done, { target, props: { practice: false, everyDeck: true, atLimit: false, name: "Today", summary, minutes: 1, next: { at, localDay }, date: localDay - 1, reduced: true } });
+  const shown = mount(Done, { target, props: { practice: false, everyDeck: true, early: false, name: "Today", summary, minutes: 1, next: { at, localDay }, date: localDay - 1, reduced: true } });
   flushSync();
   expect(target.querySelector("[data-next] [data-date-stamp]")?.textContent).toBe("TUE 8 DEC");
   void unmount(shown);

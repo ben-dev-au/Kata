@@ -529,7 +529,7 @@
           <button class="btn" onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
-        <Done {practice} everyDeck={scope.kind === "all"} atLimit={session.stoppedAtLimit} name={what} summary={session.summary} {minutes} {next} date={library.date} reduced={motion.reduced} />
+        <Done {practice} everyDeck={scope.kind === "all"} early={session.endedEarly !== null} name={what} summary={session.summary} {minutes} {next} date={library.date} reduced={motion.reduced} />
       {:else if opened === "open" && session.done}
         <div class="note">
           <p class="done">Nothing to study here</p>

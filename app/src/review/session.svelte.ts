@@ -31,6 +31,9 @@ export interface SessionSummary {
 
 export type Saving = "idle" | "saving" | "failed";
 
+/** Why a session ended before the day was shown to be done: at Cards per session, or with the day unread. */
+export type EndedEarly = "limit" | "unread";
+
 /** One answer, from the screen to the disk. */
 interface Write {
   shown: StudyPrompt;
@@ -100,6 +103,8 @@ export class Session {
   #cards: number | null = null;
   /** Undos so far: a read of the day that an Undo overtook doesn't count as reading it. */
   #undos = 0;
+  /** Reading the day when the cards ran out failed, so whether it is done is unknown. */
+  #dayUnread = false;
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
   #shownAt = 0;
   /** While the document is out of sight, when it went: the clock is paused from then. */
@@ -146,9 +151,15 @@ export class Session {
     return this.#query !== null && this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null && this.#waiting === null;
   }
 
-  /** It was given as many cards as Cards per session allows, so it ends there and Home offers any rest. */
-  get stoppedAtLimit(): boolean {
-    return this.#cards !== null && this.#given.size >= this.#cards;
+  /**
+   * Why it ended before the day was shown to be done, or `null`: given as many cards as Cards per session allows
+   * (Home offers any rest), or unable to read the day when its cards ran out.
+   */
+  get endedEarly(): EndedEarly | null {
+    if (this.#cards !== null && this.#given.size >= this.#cards) {
+      return "limit";
+    }
+    return this.#dayUnread ? "unread" : null;
   }
 
   /** The next page couldn't be read; "Try again" reads it again. */
@@ -197,6 +208,7 @@ export class Session {
     this.#seen.clear();
     this.#given.clear();
     this.#cards = query.cards;
+    this.#dayUnread = false;
     this.#note = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
     const [page, decks, today] = await Promise.all([
@@ -699,13 +711,18 @@ export class Session {
       }
     })()
       .catch((error: unknown) => {
-        // A read that fails leaves the session done, as today's offer is;
+        // A read that fails leaves the session done, as today's offer is, without knowing the day is;
         // one that waits for answers is read again on "Try again".
+        if (generation !== this.#generation) {
+          return;
+        }
         const waiting = answersWaiting(error);
-        if (waiting !== null && generation === this.#generation) {
+        if (waiting !== null) {
           this.#timeWaits = true;
           this.#readFailed = true;
           this.#waiting = waiting;
+        } else {
+          this.#dayUnread = true;
         }
       })
       .finally(() => {
