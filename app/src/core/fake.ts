@@ -513,6 +513,8 @@ export class FakeCore implements CoreApi {
   readonly #heldWaiters = new Set<(left: Unsaved) => void>();
   /** Deleted cards' fronts as they last read, as the core keeps them, to name them by. */
   readonly #lastFronts = new Map<string, string>();
+  /** A deleted card's deck: the core keeps its prompts' deck for pricing their answers. */
+  readonly #lastDecks = new Map<string, string>();
   /** What opening found of the writes kept last time, not yet told. */
   #notices: OpeningNotice[] = [];
   /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
@@ -1325,6 +1327,7 @@ export class FakeCore implements CoreApi {
     }
     this.#cardsById.delete(cardId);
     this.#lastFronts.set(cardId, card.front);
+    this.#lastDecks.set(cardId, card.deck);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
   }
@@ -1344,6 +1347,7 @@ export class FakeCore implements CoreApi {
     for (const card of this.#cards.get(deckId) ?? []) {
       this.#cardsById.delete(card.id);
       this.#lastFronts.set(card.id, card.front);
+      this.#lastDecks.set(card.id, card.deck);
     }
     this.#cards.delete(deckId);
   }
@@ -1417,7 +1421,8 @@ export class FakeCore implements CoreApi {
         ord += 1;
       }
     }
-    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, again: r.grade === "again", live: r.live }));
+    const deckOf = (card: string) => this.#cardsById.get(card)?.deck ?? this.#lastDecks.get(card) ?? null;
+    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, again: r.grade === "again", live: r.live, deck: deckOf(r.card) }));
     const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
     return { prompts, answers, assessments, begun: this.#begun(day), workload: this.#workload() };
   }

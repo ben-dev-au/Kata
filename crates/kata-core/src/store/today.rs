@@ -22,7 +22,7 @@ use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
 use super::study::begun_today;
-use super::times::{Costs, SHORTEST_MS, Usual, floored_ms, may_be_distracted, times_of};
+use super::times::{Costs, DeckTimes, SHORTEST_MS, floored_ms, may_be_distracted, times_of};
 use crate::date::LocalDate;
 use crate::day::Day;
 use crate::error::Result;
@@ -40,7 +40,8 @@ pub struct Today {
     pub budget_ms: Option<u64>,
     /// Time today's answers took, every device's, undone ones left out,
     /// each 2 s at least, and a distracted one (over a minute and five
-    /// times the usual, decision 108) counted as a usual answer.
+    /// times its deck's usual, decisions 108 and 110) counted as a usual
+    /// answer in its deck.
     pub used_ms: u64,
     /// The prompts to ask, in order.
     pub offered: Vec<PromptRef>,
@@ -233,26 +234,23 @@ fn limited(
     budget: u64,
 ) -> Result<Offer> {
     let date = day.date();
-    let read_times = times_of(conn)?;
-    let times = read_times.answers;
-    let costs = Costs::of(read_times);
-    let usual = Some(read_times.usual);
+    let times = times_of(conn)?;
+    let costs = Costs::of(times.overall);
     let courses = Courses::read(conn, date, workload)?;
     // Cards added since this many days' midnight are current.
     let cut = date.add_days(-i64::from(workload.current_days)).map_or(i64::MIN, |d| day.start_of(d));
     let (used_current, used_older) =
-        used_today(conn, day, usual, |added, deck| courses.is_current(added, deck, cut))?;
+        used_today(conn, day, Some(&times), |added, deck| courses.is_current(added, deck, cut))?;
     let used = used_current + used_older;
     let left = budget.saturating_sub(used);
-    // No read needs more than the time left holds at its kind's time (and
-    // one more, for a day with time for none).
+    // No read needs more than the time left holds at its kind's time in
+    // the quickest deck (and one more, for a day with time for none).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "milliseconds of an answer")]
-    let least_due = costs.least_due() as u64;
-    let limits = (
-        left / least_due.max(u64::from(SHORTEST_MS)) + 1,
-        left / u64::from(times.new_ms.max(SHORTEST_MS)) + 1,
-    );
-    let counts = Counts::read(conn, cut, due_by, &courses.coming)?;
+    let least_due = times.all().map(|t| Costs::of(t).least_due()).fold(f64::MAX, f64::min) as u64;
+    let least_new = times.all().map(|t| t.answers.new_ms).min().unwrap_or(SHORTEST_MS);
+    let limits =
+        (left / least_due.max(u64::from(SHORTEST_MS)) + 1, left / u64::from(least_new.max(SHORTEST_MS)) + 1);
+    let counts = Counts::read(conn, (cut, due_by), &courses.coming, read == Read::CatchingUp)?;
     let reads = Reads { conn, scheduler, due_by, cut, limits, order, counts: &counts };
     // A near deck's rank is its place among all near decks, learned ones
     // too, so ranks hold still while a session answers a deck's last card.
@@ -290,6 +288,7 @@ fn limited(
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "milliseconds of an answer")]
     let cost = |c: &Candidate| {
         let forgotten = || 1.0 - f64::from(c.recall(scheduler, due_by));
+        let costs = Costs::of(times.of(c.deck));
         (if c.at.new { costs.new } else { costs.due(forgotten()) }).round() as u64
     };
     let (taken_current, taken_older) =
@@ -316,6 +315,13 @@ fn limited(
             forecast.offered_today(&places, &extra)?;
             forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
             let ageing = ageing(&counts, &courses.coming, &places);
+            let mut new_waiting = counts.current_new_by_deck();
+            for c in places.iter().filter(|c| c.at.new && c.at.group & OLDER == 0) {
+                if let Some(n) = new_waiting.get_mut(&c.deck) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+            let costs = waiting_costs(&times, (&forecast.decks, &new_waiting), costs);
             Some(estimate(left, ahead, forecast, (costs, ageing), workload, date)?)
         }
         _ => None,
@@ -332,7 +338,7 @@ fn limited(
         nice_waiting: u32::try_from(nice_waiting).unwrap_or(u32::MAX),
         holiday_until: None,
         early: Vec::new(),
-        plans: deck_plans(&plans, times.new_ms, u64::from(workload.daily_minutes.unwrap_or(0)) * 60_000),
+        plans: deck_plans(&plans, &times, u64::from(workload.daily_minutes.unwrap_or(0)) * 60_000),
     };
     Ok(Offer { today, places, early: Vec::new(), catching_up_days })
 }
@@ -479,7 +485,7 @@ fn hold_back_new(current: &mut Vec<Candidate>, plans: &[Plan]) {
 }
 
 /// What today says of each deck whose new cards are being spread, by deck.
-fn deck_plans(plans: &[Plan], new_ms: u32, full_day_ms: u64) -> Vec<DeckPlan> {
+fn deck_plans(plans: &[Plan], times: &DeckTimes, full_day_ms: u64) -> Vec<DeckPlan> {
     let mut found: Vec<DeckPlan> = plans
         .iter()
         .filter_map(|p| {
@@ -489,7 +495,10 @@ fn deck_plans(plans: &[Plan], new_ms: u32, full_day_ms: u64) -> Vec<DeckPlan> {
                 new_prompts: u32::try_from(spread.new_prompts).unwrap_or(u32::MAX),
                 until: spread.until,
                 minutes_a_day: u32::try_from(
-                    spread.share(full_day_ms).saturating_mul(u64::from(new_ms)).div_ceil(60_000),
+                    spread
+                        .share(full_day_ms)
+                        .saturating_mul(u64::from(times.of(p.deck).answers.new_ms))
+                        .div_ceil(60_000),
                 )
                 .unwrap_or(u32::MAX),
             })
@@ -599,18 +608,27 @@ struct Counts {
     decks: HashMap<Uuid, [[u64; 2]; 2]>,
     /// The recent new prompts, by mark, by whole days since the cut.
     recent_new_by_day: [Vec<u64>; 2],
+    /// The recent new prompts outside the coming decks, by deck.
+    recent_new_by_deck: BTreeMap<Uuid, u64>,
 }
 
 impl Counts {
     /// One pass over each range of the covering index, counting its recent
     /// prompts as it goes. A coming deck's prompts are counted in its own
-    /// index, its nice ones in the nice range.
-    fn read(conn: &Connection, cut: i64, due_by: i64, coming: &HashSet<Uuid>) -> Result<Self> {
+    /// index, its nice ones in the nice range. The recent new prompts'
+    /// decks are listed only `by_deck`, for the catching-up estimate.
+    fn read(
+        conn: &Connection,
+        (cut, due_by): (i64, i64),
+        coming: &HashSet<Uuid>,
+        by_deck: bool,
+    ) -> Result<Self> {
         let mut counts = Self {
             all: [[0; 2]; 2],
             recent: [[0; 2]; 2],
             decks: coming.iter().map(|&deck| (deck, [[0; 2]; 2])).collect(),
             recent_new_by_day: [Vec::new(), Vec::new()],
+            recent_new_by_deck: BTreeMap::new(),
         };
         let n = |n: i64| u64::try_from(n).unwrap_or(0);
         for new in [false, true] {
@@ -621,17 +639,26 @@ impl Counts {
             let due = due_clause(new, due_by, &mut args);
             // The recent new prompts come as their whole days since the cut,
             // for the estimate's ageing, so counting them is counting those.
+            // and their decks for pricing them in the estimate.
             let recent = if new { "group_concat((p.added - ?2) / ?3)" } else { "COUNT(*)" };
+            let decks = if new && by_deck {
+                format!("group_concat(hex(p.deck)) FILTER (WHERE p.added >= ?2{outside})")
+            } else {
+                "NULL".to_owned()
+            };
             let sql = format!(
-                "SELECT COUNT(*), {recent} FILTER (WHERE p.added >= ?2{outside})
+                "SELECT COUNT(*), {recent} FILTER (WHERE p.added >= ?2{outside}), {decks}
                  FROM prompts p INDEXED BY prompts_for_today
                  WHERE p.active = 1 AND p.studyable = 1 AND p.nice = ?1 AND {due}"
             );
             for nice in [false, true] {
                 args[0] = Value::Integer(i64::from(nice));
-                let (all, recent): (i64, Value) = conn
+                let (all, recent, decks): (i64, Value, Option<String>) = conn
                     .prepare_cached(&sql)?
-                    .query_row(params_from_iter(&args), |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    .query_row(params_from_iter(&args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                for deck in decks.iter().flat_map(|d| d.split(',')).filter_map(|d| Uuid::try_parse(d).ok()) {
+                    *counts.recent_new_by_deck.entry(deck).or_default() += 1;
+                }
                 counts.all[usize::from(nice)][kind] = n(all);
                 counts.recent[usize::from(nice)][kind] = match recent {
                     Value::Integer(recent) => n(recent),
@@ -680,6 +707,16 @@ impl Counts {
             }
         }
         Ok(counts)
+    }
+
+    /// The current new prompts, by deck: the recent ones and the coming
+    /// decks'.
+    fn current_new_by_deck(&self) -> BTreeMap<Uuid, u64> {
+        let mut found = self.recent_new_by_deck.clone();
+        for (&deck, n) in &self.decks {
+            *found.entry(deck).or_default() += n[0][1] + n[1][1];
+        }
+        found
     }
 
     /// The prompts of one mark in the coming decks `pick` takes, due and new.
@@ -931,13 +968,14 @@ fn recall_sort(order: Order, recall: f32) -> i64 {
 }
 
 /// Today's answer time, every device's, undone ones left out, each answer
-/// as [`Usual::used_ms`] counts it: (current, older) by `current(added,
-/// deck)` of each answer's prompt. The usual answers are read only if an
-/// answer is long enough to need them, unless `usual` already has them.
+/// as its deck's [`Usual::used_ms`](super::times::Usual::used_ms) counts
+/// it: (current, older) by `current(added, deck)` of each answer's prompt.
+/// The answer times are read only if an answer is long enough to need
+/// them, unless `times` already has them.
 fn used_today(
     conn: &Connection,
     day: &Day,
-    mut usual: Option<Usual>,
+    times: Option<&DeckTimes>,
     current: impl Fn(i64, Uuid) -> bool,
 ) -> Result<(u64, u64)> {
     let sql = format!(
@@ -948,26 +986,60 @@ fn used_today(
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params![day.start_ms(), day.end_ms()])?;
     let mut used = (0, 0);
+    let mut read = None;
     while let Some(r) = rows.next()? {
         let duration: i64 = r.get(0)?;
+        let added: Option<i64> = r.get(1)?;
+        let deck: Option<Uuid> = r.get(2)?;
         let ms = if may_be_distracted(duration) {
-            let usual = match usual {
-                Some(usual) => usual,
-                None => *usual.insert(times_of(conn)?.usual),
-            };
-            usual.used_ms(duration, r.get(3)?)
+            if times.is_none() && read.is_none() {
+                read = Some(times_of(conn)?);
+            }
+            let first: bool = r.get(3)?;
+            let found = times.or(read.as_ref()).map(|t| deck.map_or(t.overall, |deck| t.of(deck)).usual);
+            found.map_or_else(|| floored_ms(duration), |usual| usual.used_ms(duration, first))
         } else {
             floored_ms(duration)
         };
         let ms = u64::from(ms);
-        let added: Option<i64> = r.get(1)?;
-        let deck: Option<Uuid> = r.get(2)?;
         match (added, deck) {
             (Some(added), Some(deck)) if current(added, deck) => used.0 += ms,
             _ => used.1 += ms,
         }
     }
     Ok(used)
+}
+
+/// The costs the catching-up estimate prices what waits at, each deck
+/// counting as much as it has waiting (decision 110): due prompts at the
+/// mean of the decks of the prompts sampled through what waits, and new
+/// prompts at the mean of the decks of the current new prompts today's
+/// offer leaves out, weighted by how many each has. Current new prompts
+/// come before due ones, so they are the new prompts that hold due work
+/// back; older ones come after it.
+fn waiting_costs(
+    times: &DeckTimes,
+    (sampled, new): (&[Uuid], &BTreeMap<Uuid, u64>),
+    overall: Costs,
+) -> Costs {
+    let mut costs = overall;
+    if !sampled.is_empty() {
+        #[allow(clippy::cast_precision_loss, reason = "a few dozen samples")]
+        let n = sampled.len() as f64;
+        let (seen, again) = sampled.iter().fold((0.0, 0.0), |(seen, again), &deck| {
+            let costs = Costs::of(times.of(deck));
+            (seen + costs.seen, again + costs.again)
+        });
+        (costs.seen, costs.again) = (seen / n, again / n);
+    }
+    #[allow(clippy::cast_precision_loss, reason = "prompts in a library")]
+    let (sum, count) = new.iter().fold((0.0, 0.0), |(sum, count), (&deck, &n)| {
+        (sum + n as f64 * Costs::of(times.of(deck)).new, count + n as f64)
+    });
+    if count > 0.0 {
+        costs.new = sum / count;
+    }
+    costs
 }
 
 fn by_deck(places: &[Candidate]) -> Vec<(DeckId, u32)> {

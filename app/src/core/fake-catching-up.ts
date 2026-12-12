@@ -324,15 +324,19 @@ export interface Start {
   /** The due prompts read for today, in the day's order, and today's offer. */
   read: readonly Asked[];
   offered: readonly Asked[];
-  /** Prompts due by `dueBy`: each one's due time, last answer, answers so far, card and place. */
-  due: readonly { due: number; last: number | null; reps: number; card: string; ord: number }[];
+  /** Prompts due by `dueBy`: each one's due time, last answer, answers so far, card, place and deck. */
+  due: readonly { due: number; last: number | null; reps: number; card: string; ord: number; deck: string }[];
   /** Prompts not yet due: each one's due time, last answer, answers so far and group. */
   later: readonly { due: number; last: number | null; reps: number; group: number; card: string; ord: number }[];
   day: ZonedDay;
   dueBy: number;
   /** The time of day `n` (today 0). */
   budget: (n: number) => number;
+  /** Everyone's prices, and a deck's. */
   costs: Costs;
+  costsOf: (deck: string) => Costs;
+  /** The current new prompts today's offer leaves out, by deck. */
+  newWaiting: ReadonlyMap<string, number>;
   ownShare: number;
   /** Current new prompts outside the coming decks waiting after today, by mark (must-learn, nice), counted by the day ahead each leaves current on. */
   ageing: [number[], number[]];
@@ -391,18 +395,44 @@ function fallingDue(start: Start, returns: Returns): (n: number) => Answered {
  * of each of a few equal stretches of all that is due, most overdue first, those read for today being the most
  * overdue and standing for none but them.
  */
-function waitingParts(start: Start, returns: Returns): number[] {
+function waitingParts(start: Start, returns: Returns): { parts: number[]; decks: string[] } {
   const due = [...start.due].sort((a, b) => a.due - b.due || (a.card < b.card ? -1 : a.card > b.card ? 1 : 0) || a.ord - b.ord);
   const k = Math.min(MOST_SAMPLED, due.length);
   const sample: [Memory, number][] = [];
+  const decks: string[] = [];
   for (let j = 0; j < k; j += 1) {
     const p = due[Math.floor(((2 * j + 1) * due.length) / (2 * k))];
-    if (p && p.last !== null) sample.push([{ reps: p.reps, intervalMs: p.due - p.last }, start.dueBy - p.last]);
+    if (p && p.last !== null) {
+      sample.push([{ reps: p.reps, intervalMs: p.due - p.last }, start.dueBy - p.last]);
+      decks.push(p.deck);
+    }
   }
   const per = Math.max(1, Math.ceil(sample.length / PARTS));
   const parts: number[] = [];
   for (let i = 0; i < sample.length; i += per) parts.push(returns.like(sample.slice(i, i + per), 0));
-  return parts;
+  return { parts, decks };
+}
+
+/**
+ * What waits is priced at, as the core prices it, each deck counting as much as it has waiting: due prompts at the
+ * mean of the decks of the prompts sampled through it; new prompts at the mean of the decks of the current new
+ * prompts today's offer leaves out, weighted by how many each has, as those are the new prompts that hold due work back.
+ */
+function waitingCosts(start: Start, decks: readonly string[]): Costs {
+  const costs = { ...start.costs };
+  if (decks.length > 0) {
+    const each = decks.map(start.costsOf);
+    costs.seen = each.reduce((s, c) => s + c.seen, 0) / decks.length;
+    costs.again = each.reduce((s, c) => s + c.again, 0) / decks.length;
+  }
+  let sum = 0;
+  let count = 0;
+  for (const [deck, n] of start.newWaiting) {
+    sum += n * start.costsOf(deck).new;
+    count += n;
+  }
+  if (count > 0) costs.new = sum / count;
+  return costs;
 }
 
 /** The days until the due work waiting today is done, today counting as the first. */
@@ -431,7 +461,8 @@ export function catchingUp(start: Start): number {
       asked.push(...sample);
     }
   }
-  const parts = waitingParts(start, returns);
+  const { parts, decks } = waitingParts(start, returns);
+  const costs = waitingCosts(start, decks);
   let all: number | null = null;
   const of = (group: number): number => {
     const found = byGroup.get(group);
@@ -478,7 +509,6 @@ export function catchingUp(start: Start): number {
     else for (const part of parts) pool(key).add(part, n / parts.length, n / parts.length);
   }
   const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
-  const { costs } = start;
   // Each answer is priced as the offer prices it.
   const takeInOrder = (day: number, isOlder: boolean, room: number, answered: Answered): number => {
     let used = 0;

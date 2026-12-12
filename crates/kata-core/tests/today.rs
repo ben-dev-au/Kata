@@ -385,6 +385,56 @@ fn a_slow_answer_uses_its_full_time() {
     assert_eq!(d.today().used_ms, 3_130_000);
 }
 
+/// First answers to `prompts`, a second apart from `hours_ago` hours ago,
+/// each taking `ms`.
+fn first_answers(d: &mut Day, prompts: &[PromptRef], ms: u32, hours_ago: i64) {
+    d.clock.set(NOW - hours_ago * HOUR_MS);
+    for &p in prompts {
+        d.clock.advance(1_000);
+        d.lib.review(p, Grade::Good, StudyMode::Flip, ms).unwrap();
+    }
+    d.clock.set(NOW);
+}
+
+/// Each deck's prompts are priced by its own answers, blended with
+/// everyone's by n / (n + 5) for a deck with n of its own (decision 110).
+/// Ten first answers at 5 s in one deck and ten at 45 s in another make a
+/// new prompt's time 25 s overall, but the slow deck's own is
+/// (10 x 45 + 5 x 25) / 15 = 38.333 s: 7 of its new prompts fit in five
+/// minutes (8 would take 306.7 s), not 12.
+#[test]
+fn each_deck_prices_its_prompts_by_its_own_answers() {
+    let mut d = Day::new();
+    let quick = d.deck("Quick");
+    let slow = d.deck("Slow");
+    let quick_cards = d.new_cards(quick, 10, 3);
+    let slow_cards = d.new_cards(slow, 40, 3);
+    first_answers(&mut d, &quick_cards, 5_000, 26);
+    first_answers(&mut d, &slow_cards[..10], 45_000, 25);
+    d.minutes(5);
+    let offered = d.today().offered;
+    assert_eq!(offered.len(), 7);
+    assert!(offered.iter().all(|p| slow_cards[10..].contains(p)));
+}
+
+/// A distracted answer is judged by its deck's usual answer: 30 first
+/// answers at 5 s and 10 at 45 s make everyone's usual 5 s, but the slow
+/// deck's (11 x 45 + 5 x 5) / 16 = 32.5 s once a 150 s answer joins its 10,
+/// so that slow but real answer uses its full time, not 5 s.
+#[test]
+fn a_slow_decks_long_answer_is_judged_by_its_own_usual() {
+    let mut d = Day::new();
+    let quick = d.deck("Quick");
+    let slow = d.deck("Slow");
+    let quick_cards = d.new_cards(quick, 30, 3);
+    let slow_cards = d.new_cards(slow, 20, 3);
+    first_answers(&mut d, &quick_cards, 5_000, 26);
+    first_answers(&mut d, &slow_cards[..10], 45_000, 25);
+    d.minutes(10);
+    d.answer(slow_cards[10], 150_000);
+    assert_eq!(d.today().used_ms, 150_000);
+}
+
 #[test]
 fn a_retracted_answer_gives_its_time_back() {
     let mut d = Day::new();

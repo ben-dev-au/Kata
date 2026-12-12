@@ -739,6 +739,9 @@ pub(super) fn catching_up(
     Ok(days)
 }
 
+/// A prompt's memory, last answer and deck, as stored.
+type Stored = (Option<f32>, Option<f32>, Option<f32>, Option<i64>, Option<Uuid>);
+
 /// What the days ahead bring to what waits: the answers the estimate counts
 /// coming back, and prompts not yet due falling due.
 ///
@@ -753,6 +756,8 @@ pub(super) struct Forecast<'a, 'c> {
     all: Option<Node>,
     /// What waits after today's offer, in parts in the day's order.
     parts: Vec<Node>,
+    /// The decks of the prompts sampled through what waits, for pricing it.
+    pub(super) decks: Vec<Uuid>,
     coming: Coming,
     falling: Option<Falling<'c>>,
 }
@@ -776,6 +781,7 @@ impl<'a, 'c> Forecast<'a, 'c> {
             asked: Vec::new(),
             all: None,
             parts: Vec::new(),
+            decks: Vec::new(),
             coming: vec![Vec::new(); MOST_DAYS as usize],
             falling: None,
         };
@@ -822,7 +828,7 @@ impl<'a, 'c> Forecast<'a, 'c> {
              ORDER BY p.due, p.card, p.ord LIMIT 1 OFFSET ?5",
         )?;
         let mut memory = conn.prepare_cached(
-            "SELECT stability, difficulty, stability_fast, last_review FROM prompts WHERE card = ?1 AND key = ?2",
+            "SELECT stability, difficulty, stability_fast, last_review, deck FROM prompts WHERE card = ?1 AND key = ?2",
         )?;
         let mut after: (i64, Vec<u8>, i64) = (i64::MIN, Vec::new(), i64::MIN);
         let mut place = None;
@@ -845,15 +851,14 @@ impl<'a, 'c> Forecast<'a, 'c> {
                 )
                 .optional()?;
             let Some((due_at, card, ord, key)) = found else { break };
-            let (stability, difficulty, stability_fast, last): (
-                Option<f32>,
-                Option<f32>,
-                Option<f32>,
-                Option<i64>,
-            ) = memory.query_row(params![card, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let (stability, difficulty, stability_fast, last, deck): Stored = memory
+                .query_row(params![card, key], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?;
             if let (Some(stability), Some(difficulty), Some(stability_fast), Some(last)) =
                 (stability, difficulty, stability_fast, last)
             {
+                self.decks.extend(deck);
                 #[allow(
                     clippy::cast_precision_loss,
                     clippy::cast_possible_truncation,

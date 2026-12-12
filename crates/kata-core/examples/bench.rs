@@ -19,7 +19,7 @@ use kata_core::settings::Setting;
 use kata_core::store::{Ask, Library, Scope, StudyQuery};
 
 const CARDS: usize = 35_000;
-const DECKS: usize = 20;
+const DECKS: usize = 50;
 const REVIEWED: usize = 5_000;
 const RUNS: usize = 200;
 const T0: i64 = 1_764_800_000_000;
@@ -288,7 +288,7 @@ fn main() -> ExitCode {
         1.0,
     );
     study(&lib, &decks, day_start, &mut gate);
-    let middle = lib.cards_page(decks[3], None, 800).unwrap().last().unwrap().id;
+    let middle = lib.cards_page(decks[3], None, 300).unwrap().last().unwrap().id;
     gate.check(
         "cards_page(100)",
         median(|| assert_eq!(lib.cards_page(decks[3], Some(middle), 100).unwrap().len(), 100)),

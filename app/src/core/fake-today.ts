@@ -79,6 +79,8 @@ export interface TodayAnswer {
   again: boolean;
   /** Not undone. */
   live: boolean;
+  /** Its prompt's deck, or `null` if its card is gone. */
+  deck: string | null;
 }
 
 export interface TodaySource {
@@ -130,6 +132,15 @@ function weekdayOf(localDay: number): number {
 
 type Rule = { last: number; enough: number; default: number };
 
+/** A set of answers' mean time and its usual answer, which judges them distracted, and whether enough answers measured it. */
+type AnswerSet = { mean: number; usual: number; measured: boolean };
+
+/** The least and most weight everyone's answers in a set carry beside a deck's own, counted as answers, as the core holds it (decision 110). */
+const DECK_PRIOR = [5, 500] as const;
+
+/** Decks with at least this many answers in a set tell how much decks differ; with fewer than two, every deck takes everyone's. */
+const DECK_ENOUGH = 5;
+
 /** The usual answer among the newest `last` of `times`, newest first: the middle one (the lower of two), or the default with fewer than `enough`. */
 function usual(times: number[], rule: Rule): number {
   const recent = times.slice(0, rule.last).map(flooredMs);
@@ -160,46 +171,167 @@ function liveAnswers(answers: readonly TodayAnswer[]): { live: TodayAnswer[]; fi
   return { live, first: (a) => firstAt.get(`${a.card}/${a.key}`) === a.at };
 }
 
-/** What an answer counts in the day's time used: its own time, 2 s at least, or the usual answer of its kind (seen, or first) if distracted. */
-function usedCounter(answers: readonly TodayAnswer[]): (a: TodayAnswer) => number {
-  const { first } = liveAnswers(answers);
-  const judge = answerTimes(answers).usual;
-  return (a) => {
-    const ms = flooredMs(a.durationMs);
-    const usual = first(a) ? judge.newMs : judge.seenMs;
-    return distracted(ms, usual) ? usual : ms;
-  };
+/** A set measured on its own: its usual answer and mean, or the default for each with fewer than `enough`. */
+function setOf(times: number[], rule: Rule): AnswerSet {
+  const n = Math.min(times.length, rule.last);
+  return { mean: estimate(times, rule), usual: usual(times, rule), measured: n > 0 && n >= rule.enough };
 }
 
-/** Seen and new prompts' times: means of recent answers not undone. */
-export function answerTimes(answers: readonly TodayAnswer[]): {
+/**
+ * A deck's share of a set, `all` being everyone's, as the core blends it: its usual answer the middle one of its
+ * own and `prior` at everyone's usual, its mean that of its answers but distracted ones, weighted n / (n + prior).
+ * Until everyone's set is measured, its default stands for every deck too.
+ */
+function blended(times: number[], all: AnswerSet, prior: number): AnswerSet {
+  const own = times.map(flooredMs);
+  const n = own.length;
+  if (n === 0 || !all.measured) return all;
+  const judge = middleWith([...own].sort((a, b) => a - b), all.usual, prior);
+  const kept = own.filter((t) => !distracted(t, judge));
+  if (kept.length === 0) return { mean: all.mean, usual: judge, measured: true };
+  const sum = kept.reduce((s, t) => s + t, 0);
+  return { mean: Math.floor((Math.floor((n * sum) / kept.length) + prior * all.mean) / (n + prior)), usual: judge, measured: true };
+}
+
+/** The middle answer (the lower of two) of `own`, sorted, with `k` more at `at` among them. */
+function middleWith(own: readonly number[], at: number, k: number): number {
+  const middle = Math.floor((own.length + k - 1) / 2);
+  const below = own.filter((t) => t < at).length;
+  const upto = own.filter((t) => t <= at).length;
+  if (middle < below) return own[middle] ?? at;
+  if (middle < upto + k) return at;
+  return own[middle - k] ?? at;
+}
+
+/**
+ * The weight everyone's answers in a set carry beside each deck's own, as the core measures it (credibility
+ * weighting): how much a deck's answers vary about its own mean (pooled over decks with two answers or more, those
+ * distracted by the deck's middle answer left out), over how much decks really differ (the variance of their means
+ * less the part their own spread gives alone), held to 5 to 500. `null` with fewer than two decks of five answers.
+ */
+function deckPrior(decks: readonly number[][]): number | null {
+  const [least, most] = DECK_PRIOR;
+  const means: number[] = [];
+  let inverseCounts = 0;
+  let squares = 0;
+  let freedom = 0;
+  let enough = 0;
+  for (const raw of decks) {
+    const times = raw.map(flooredMs);
+    if (times.length === 0) continue;
+    const middle = [...times].sort((a, b) => a - b)[Math.floor((times.length - 1) / 2)] ?? 0;
+    const kept = times.filter((t) => !distracted(t, middle));
+    if (kept.length < 2) continue;
+    if (kept.length >= DECK_ENOUGH) enough += 1;
+    const count = kept.length;
+    const mean = kept.reduce((s, t) => s + t, 0) / count;
+    squares += kept.reduce((s, t) => s + (t - mean) * (t - mean), 0);
+    freedom += count - 1;
+    inverseCounts += 1 / count;
+    means.push(mean);
+  }
+  if (enough < 2) return null;
+  const within = squares / freedom;
+  const grand = means.reduce((s, m) => s + m, 0) / means.length;
+  const between = means.reduce((s, m) => s + (m - grand) * (m - grand), 0) / (means.length - 1) - (within * inverseCounts) / means.length;
+  if (between <= 0) return most;
+  return Math.min(most, Math.max(least, Math.round(within / between)));
+}
+
+/** Seen and new prompts' times, the remembered and Again answers' and the usual answers that judge distracted ones. */
+export interface AnswerTimes {
   seenMs: number;
   newMs: number;
   rememberedMs: number;
   againMs: number;
   usual: { seenMs: number; newMs: number };
-} {
+}
+
+/** Answer times overall and each deck's: its own recent answers blended with everyone's. */
+export interface DeckTimes {
+  overall: AnswerTimes;
+  /** A deck's times: everyone's for a deck with no recent answers. */
+  of: (deck: string | null) => AnswerTimes;
+  /** Everyone's times and every deck's. */
+  all: AnswerTimes[];
+}
+
+/** The seen, remembered, Again and new sets of `seen` answers and `fresh` first answers' times. */
+function setsOf(seen: readonly TodayAnswer[], fresh: number[]): AnswerSet[] {
+  const seenSet = setOf(seen.map((a) => a.durationMs), SEEN);
+  // A remembered prompt's time leaves Again answers out: the seen mean holds them, so pricing the remembered share at it would count their extra time twice.
+  const remembered = setOf(seen.filter((a) => !a.again).map((a) => a.durationMs), { ...SEEN, default: seenSet.mean });
+  // The Again answers' mean, for the share of each due prompt's answers expected forgotten.
+  const again = setOf(seen.filter((a) => a.again).map((a) => a.durationMs), {
+    last: SEEN.last,
+    enough: AGAIN_ENOUGH,
+    default: Math.min(GUESSED_AGAIN_MOST_MS, Math.floor((remembered.mean * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1])),
+  });
+  return [seenSet, remembered, again, setOf(fresh, NEW)];
+}
+
+function timesOf(sets: AnswerSet[]): AnswerTimes {
+  const [seen, remembered, again, fresh] = sets.map((s) => s ?? { mean: 0, usual: 0, measured: false }) as [AnswerSet, AnswerSet, AnswerSet, AnswerSet];
+  return { seenMs: seen.mean, newMs: fresh.mean, rememberedMs: remembered.mean, againMs: again.mean, usual: { seenMs: seen.usual, newMs: fresh.usual } };
+}
+
+/** Answer times from recent answers not undone, overall and each deck's, as the core reads them in one pass. */
+export function deckTimes(answers: readonly TodayAnswer[]): DeckTimes {
   const { live, first } = liveAnswers(answers);
   // Each set judges its own answers distracted: the seen, remembered, Again and new sets.
   const seen = live.filter((a) => !first(a)).slice(0, SEEN.last);
-  const fresh = live.filter(first).map((a) => a.durationMs);
-  const seenMs = estimate(seen.map((a) => a.durationMs), SEEN);
-  // A remembered prompt's time leaves Again answers out: the seen mean holds them, so pricing the remembered share at it would count their extra time twice.
-  const rememberedMs = estimate(
-    seen.filter((a) => !a.again).map((a) => a.durationMs),
-    { ...SEEN, default: seenMs },
-  );
-  return {
-    seenMs,
-    newMs: estimate(fresh, NEW),
-    rememberedMs,
-    // The Again answers' mean, for the share of each due prompt's answers expected forgotten.
-    againMs: estimate(
-      seen.filter((a) => a.again).map((a) => a.durationMs),
-      { last: SEEN.last, enough: AGAIN_ENOUGH, default: Math.min(GUESSED_AGAIN_MOST_MS, Math.floor((rememberedMs * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1])) },
-    ),
-    usual: { seenMs: usual(seen.map((a) => a.durationMs), SEEN), newMs: usual(fresh, NEW) },
+  const fresh = live.filter(first).slice(0, NEW.last);
+  const all = setsOf(seen, fresh.map((a) => a.durationMs));
+  // Each deck's seen, remembered, Again and new answers, decks in the core's order.
+  const mine = new Map<string, [number[], number[], number[], number[]]>();
+  const of = (deck: string) => {
+    const found = mine.get(deck) ?? [[], [], [], []];
+    mine.set(deck, found);
+    return found;
   };
+  for (const a of seen) {
+    if (a.deck === null) continue;
+    const sets = of(a.deck);
+    sets[0].push(a.durationMs);
+    sets[a.again ? 2 : 1].push(a.durationMs);
+  }
+  for (const a of fresh) if (a.deck !== null) of(a.deck)[3].push(a.durationMs);
+  const ordered = [...mine].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const priors = [0, 1, 2, 3].map((i) => deckPrior(ordered.map(([, sets]) => sets[i] ?? [])));
+  const overall = timesOf(all);
+  const decks = new Map(
+    ordered.map(([deck, own]) => {
+      const sets = own.map((times, i) => {
+        const everyone = all[i] ?? { mean: 0, usual: 0, measured: false };
+        const prior = priors[i] ?? null;
+        return prior === null ? everyone : blended(times, everyone, prior);
+      });
+      return [deck, timesOf(sets)];
+    }),
+  );
+  return { overall, of: (deck) => (deck === null ? undefined : decks.get(deck)) ?? overall, all: [overall, ...decks.values()] };
+}
+
+/** Seen and new prompts' times: means of recent answers not undone. */
+export function answerTimes(answers: readonly TodayAnswer[]): AnswerTimes {
+  return deckTimes(answers).overall;
+}
+
+/** What an answer counts in the day's time used: its own time, 2 s at least, or its deck's usual answer of its kind (seen, or first) if distracted. */
+function usedCounter(answers: readonly TodayAnswer[]): (a: TodayAnswer) => number {
+  const { first } = liveAnswers(answers);
+  const times = deckTimes(answers);
+  return (a) => {
+    const ms = flooredMs(a.durationMs);
+    const judge = times.of(a.deck).usual;
+    const usual = first(a) ? judge.newMs : judge.seenMs;
+    return distracted(ms, usual) ? usual : ms;
+  };
+}
+
+/** A set of times as prices: never under 1 ms. */
+function costsOf(times: AnswerTimes): Costs {
+  return { seen: Math.max(1, times.rememberedMs), again: Math.max(1, times.againMs), new: Math.max(1, times.newMs) };
 }
 
 /** `YYYY-MM-DD` as a local day. */
@@ -304,7 +436,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
     };
   }
   const budget = dayBudget(workload, day.localDay) ?? 0;
-  const times = answerTimes(source.answers);
+  const times = deckTimes(source.answers);
   const today = dateOf(day.localDay);
   const lastNear = dateOf(day.localDay + workload.nearDays);
   const coming = new Set<string>();
@@ -379,7 +511,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       while (last >= 0 && (dayTimes[last] ?? 0) === 0) last -= 1;
       const fullDay = share((workload.dailyMinutes ?? 0) * 60_000);
       if (unseen > 0 && last >= 0) spreads.set(deck, { days: spreadDays, share });
-      if (unseen > 0 && last >= 0) plans.push({ deck, newPrompts: unseen + begun, until: dateOf(day.localDay + last), minutesADay: Math.ceil((fullDay * times.newMs) / 60_000) });
+      if (unseen > 0 && last >= 0) plans.push({ deck, newPrompts: unseen + begun, until: dateOf(day.localDay + last), minutesADay: Math.ceil((fullDay * times.of(deck).newMs) / 60_000) });
       continue;
     }
     newToday.set(deck, unseen);
@@ -416,9 +548,10 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
     return false;
   });
   older.sort((a, b) => compare(a.at, b.at));
-  const costs: Costs = { seen: Math.max(1, times.rememberedMs), again: Math.max(1, times.againMs), new: Math.max(1, times.newMs) };
-  // A due prompt is priced by its chance of recall now, as the estimate prices it.
+  const costs = costsOf(times.overall);
+  // Each prompt is priced by its deck's times, a due one by its chance of recall now, as the estimate prices it.
   const cost = (o: Offered) => {
+    const costs = costsOf(times.of(o.deck));
     if (o.at.isNew) return costs.new;
     const p = byPrompt.get(`${o.prompt.card}/${o.prompt.key}`);
     return Math.round(dueCost(costs, 1 - (p ? recallAt(p, dueBy) : 1)));
@@ -482,8 +615,9 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       const p = byPrompt.get(`${o.prompt.card}/${o.prompt.key}`);
       return { group: o.at.group, isNew: o.at.isNew, key: `${o.prompt.card}/${o.prompt.key}`, due: p?.due ?? null, last: p?.last ?? null, reps: p?.reps ?? 0 };
     };
-    // Due prompts are read up to what the time left holds, as the core reads them.
-    const limit = Math.floor(Math.max(0, budget - used) / Math.max(Math.min(costs.seen, costs.again), SHORTEST_MS)) + 1;
+    // Due prompts are read up to what the time left holds in the quickest deck, as the core reads them.
+    const leastDue = Math.min(...times.all.map((t) => Math.min(costsOf(t).seen, costsOf(t).again)));
+    const limit = Math.floor(Math.max(0, budget - used) / Math.max(leastDue, SHORTEST_MS)) + 1;
     const read: Asked[] = [];
     const readOf = new Map<number, number>();
     for (const o of [...current, ...older]) {
@@ -514,16 +648,25 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       const d = byDay.findIndex((n) => n > 0);
       if (d >= 0) byDay[d] = (byDay[d] ?? 0) - 1;
     }
+    // The current new prompts today's offer leaves out, by deck, for pricing what waits.
+    const newWaiting = new Map<string, number>();
+    for (const p of prompts) if (p.due === null && isCurrent(p)) newWaiting.set(p.deck, (newWaiting.get(p.deck) ?? 0) + 1);
+    for (const o of places) {
+      const n = newWaiting.get(o.deck);
+      if (o.at.isNew && (o.at.group & OLDER) === 0 && n !== undefined) newWaiting.set(o.deck, Math.max(0, n - 1));
+    }
     catchingUpDays = catchingUp({
       left,
       read,
       offered: places.filter((o) => !isExtra(o)).map(asked),
-      due: prompts.flatMap((p) => (p.due !== null && isDue(p) ? [{ due: p.due, last: p.last, reps: p.reps, card: p.card, ord: p.ord }] : [])),
+      due: prompts.flatMap((p) => (p.due !== null && isDue(p) ? [{ due: p.due, last: p.last, reps: p.reps, card: p.card, ord: p.ord, deck: p.deck }] : [])),
       later,
       day,
       dueBy,
       budget: (n) => dayBudget(workload, day.localDay + n) ?? 0,
       costs,
+      costsOf: (deck) => costsOf(times.of(deck)),
+      newWaiting,
       ageing,
       ownShare: workload.currentShare,
       arrive: (n, dayMs, joining) => {
