@@ -755,6 +755,40 @@ test("keep going past the daily time never passes the session's card limit", asy
   expect(session.note).toBeNull();
 });
 
+test("undo while today's offer is read again never ends the session with minutes left and prompts offered", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four minutes and two seconds of the day's five.
+  const elsewhere = (await core.study({ ...query(), ask: "allDue" }, null, 5)).prompts;
+  elsewhere.forEach((p, i) => core.answerElsewhere(p.view.prompt, "good", i < 4 ? 60_000 : 2_000, Date.now()));
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const press = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const first = session.left;
+  let answered = 0;
+  let undone = false;
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      await press();
+      now += 4_000;
+      session.answer("good");
+      answered += 1;
+      // The last card of the first carry-on: put back at once, as today's offer is read again.
+      if (!undone && answered === first + 2) {
+        undone = true;
+        session.undo();
+      }
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(undone).toBe(true);
+  expect(session.done).toBe(true);
+  const after = await core.today(todayHere());
+  // Done means today offers nothing more, or its minutes are used.
+  expect(after.minutesLeft === 0 || after.offered.length === 0).toBe(true);
+});
+
 test("a card put back while today's offer is read again stays in the session, once", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));

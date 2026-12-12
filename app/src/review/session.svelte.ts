@@ -663,7 +663,12 @@ export class Session {
       const timeLeft = today.minutesLeft !== 0;
       const more: StudyQuery = { ...query, day, cards: room, ...(timeLeft ? {} : { ask: "allDue" as const }) };
       const page = await this.#core.study(timeLeft ? { ...more, holding: this.#holding() } : more, null, PAGE);
-      if (generation !== this.#generation || page.prompts.length === 0) {
+      if (generation !== this.#generation) {
+        return;
+      }
+      if (page.prompts.length === 0) {
+        // Empty because Undo put back a card the offer still holds: once that is answered, the day is read again.
+        this.#checkedTime = this.#queue.length === 0 && this.#skipped.length === 0;
         return;
       }
       this.#query = more;
