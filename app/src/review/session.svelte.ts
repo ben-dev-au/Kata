@@ -671,6 +671,8 @@ export class Session {
     this.#waiting = null;
     const generation = this.#generation;
     const undos = this.#undos;
+    // The day was read and its minutes are used: done for the day, whatever reading on past them does.
+    let timeUsed = false;
     this.#reading = (async () => {
       // The core counts the time of answers in its queue: hand it the last ones first.
       while (this.#pumped) {
@@ -682,6 +684,7 @@ export class Session {
         return;
       }
       const timeLeft = today.minutesLeft !== 0;
+      timeUsed = !timeLeft;
       const more: StudyQuery = { ...query, day, cards: room, ...(timeLeft ? {} : { ask: "allDue" as const }) };
       const page = await this.#core.study(timeLeft ? { ...more, holding: this.#holding() } : more, null, PAGE);
       if (generation !== this.#generation) {
@@ -721,7 +724,7 @@ export class Session {
           this.#timeWaits = true;
           this.#readFailed = true;
           this.#waiting = waiting;
-        } else {
+        } else if (!timeUsed) {
           this.#dayUnread = true;
         }
       })

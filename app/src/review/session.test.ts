@@ -926,6 +926,32 @@ test("a session whose day can't be read again when its cards run out ends done f
   expect(session.endedEarly).toBe("unread");
 });
 
+test("a session whose minutes are used is done for the day, even if what's due past them can't be read", async () => {
+  class NoMore extends FakeCore {
+    // Everything due past the day's time fails to be read.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (q.ask === "allDue") throw new Error("the library couldn't be read");
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new NoMore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      // Slow answers: the offer's cards use the day's minutes.
+      now += 60_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(session.done).toBe(true);
+  expect((await core.today(todayHere())).minutesLeft).toBe(0);
+  expect(session.endedEarly).toBeNull();
+});
+
 test("a card put back while today's offer is read again stays in the session, once", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));
