@@ -238,7 +238,7 @@ describe("Pages that offer cards while answers can't be saved", () => {
     const again = app.button(note, "Try again");
     again.click();
     flushSync();
-    expect(again.disabled).toBe(true);
+    expect(again.getAttribute("aria-disabled")).toBe("true");
     again.click();
     await vi.waitFor(() => expect(app.target.querySelector("[data-review] [data-card-state]")).not.toBeNull());
     expect(retries).toBe(1);
@@ -383,7 +383,7 @@ describe("Pages that offer cards while answers can't be saved", () => {
     again.click();
     flushSync();
     // Pressed again while it saves, it saves and reads once.
-    expect(again.disabled).toBe(true);
+    expect(again.getAttribute("aria-disabled")).toBe("true");
     again.click();
     await vi.waitFor(() => expect(app.top().querySelector("[data-editor]")).not.toBeNull());
     expect(core.answersWritten).toHaveLength(1);

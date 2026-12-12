@@ -967,3 +967,25 @@ test("leaving_waits_for_an_image_still_being_kept", async ({ page }) => {
   await expect(top(page)).toHaveAttribute("data-page", "card");
   await expect.poll(async () => (await stored(page, id))?.back, { timeout: 5000 }).toMatch(/^See:!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
 });
+
+test("try_again_while_answers_still_cant_be_saved_keeps_focus_on_it", async ({ page }) => {
+  const { ids } = await library(page, [["Capital of Peru?", "Lima"]]);
+  const id = ids[0] ?? "";
+  await page.evaluate(async (card) => {
+    const fake = (window as unknown as { kataFake: { failWrites(f: boolean): void; review(p: { card: string; key: string }, g: string, m: string, ms: number): Promise<unknown> } }).kataFake;
+    fake.failWrites(true);
+    await fake.review({ card, key: "front" }, "good", "flip", 1_000);
+  }, id);
+  await editCard(page, id);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(300);
+  });
+  const again = top(page).getByRole("button", { name: "Try again" });
+  await again.focus();
+  await page.keyboard.press("Enter");
+  // Failed again, a few frames later: focus stays on Try again, never falls to the page.
+  await expect(again).toHaveAttribute("aria-disabled", "true");
+  await expect(again).toBeEnabled();
+  await expect(top(page)).toContainText("1 answer isn't saved yet.");
+  await expect(again).toBeFocused();
+});

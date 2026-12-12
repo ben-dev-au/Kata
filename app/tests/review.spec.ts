@@ -1300,3 +1300,23 @@ test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async (
   await expect(note).toHaveCount(0);
   expect(await fake(page).answers()).toBe(1);
 });
+
+test("try_again_before_review_begins_that_fails_again_keeps_focus_on_it", async ({ page }) => {
+  await review(page);
+  await fake(page).failWrites(true);
+  await goodByMouse(page);
+  await page.keyboard.press("Escape");
+  await layer(page).locator("[data-unsaved]").getByRole("button", { name: "Close anyway" }).click();
+  await expect(layer(page)).toHaveCount(0);
+  await top(page).locator("[data-mode=typed]").click();
+  const note = layer(page).locator("[data-answers-waiting]");
+  await expect(note).toBeVisible();
+  await fake(page).slowWrites(300);
+  const again = note.getByRole("button", { name: "Try again" });
+  await again.focus();
+  await page.keyboard.press("Enter");
+  // Failed again, a few frames later: the note comes back with focus on
+  // its Try again, never on the page.
+  await expect(note).toHaveCount(0);
+  await expect(again).toBeFocused();
+});

@@ -59,7 +59,11 @@
   let opened = $state<"opening" | "open" | "failed" | "waiting">("opening");
   /** Answers that can't be saved yet, while the session waits for them to begin. */
   let waitingAnswers = $state<Waiting>({ answers: 0, elsewhere: false });
-  /** A Try again is under way: pressed again, it would save and read twice over. */
+  /**
+   * A Try again is under way: pressed again, it would save and read twice
+   * over. Said with `aria-disabled`, never `disabled`, which would drop the
+   * focus on it.
+   */
   let retrying = $state(false);
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
@@ -448,7 +452,7 @@
   <div class="note" role="alert" data-answers-waiting>
     <p class="done">{SAVING_FIRST}</p>
     <p class="muted">{notSavedYet(waiting)}</p>
-    <button class="btn" disabled={retrying} onclick={onretry}>Try again</button>
+    <button class="btn" aria-disabled={retrying || undefined} onclick={onretry}>Try again</button>
   </div>
 {/snippet}
 
@@ -543,7 +547,7 @@
       {:else if opened === "open" && !current && session.readFailed}
         <div class="note" role="alert" data-read-failed>
           <p class="done">Your next cards couldn't be read.</p>
-          <button class="btn" disabled={retrying} onclick={readAgain}>Try again</button>
+          <button class="btn" aria-disabled={retrying || undefined} onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
         <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} reduced={motion.reduced} />

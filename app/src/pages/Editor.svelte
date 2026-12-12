@@ -20,7 +20,11 @@
   let failed = $state(false);
   /** Answers that can't be saved yet, while opening the card waits for them. */
   let waiting = $state.raw<Waiting | null>(null);
-  /** A Try again is under way: pressed again, it would save and read twice over. */
+  /**
+   * A Try again is under way: pressed again, it would save and read twice
+   * over. Said with `aria-disabled`, never `disabled`, which would drop the
+   * focus on it.
+   */
   let retrying = $state(false);
   /** Reads started: only the latest one's answer is shown. */
   let reads = 0;
@@ -108,7 +112,7 @@
   <PageHead title="Edit card" sub="Kata couldn't read this card. Go back and try again." back />
 {:else if waiting !== null}
   <PageHead title="Edit card" sub="{SAVING_FIRST} {notSavedYet(waiting)}" back />
-  <button class="retry" data-answers-waiting disabled={retrying} onclick={() => void saveThenRead(id)}>Try again</button>
+  <button class="retry" data-answers-waiting aria-disabled={retrying || undefined} onclick={() => void saveThenRead(id)}>Try again</button>
 {:else if card === null}
   <PageHead title="Card not found" sub="It may have been deleted on another device." back />
 {:else if card}
