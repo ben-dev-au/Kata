@@ -19,7 +19,8 @@ type Entry =
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
   /** `review` once the answer undone is known written, as one kept from quitting may be. */
   | { kind: "retract"; ticket: string; review?: string }
-  | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number };
+  /** `by`, for an edit kept from quitting, names the editor that made it, if its session named one. */
+  | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number; by?: string };
 
 /**
  * `kept` marks a write kept from quitting last time, naming the session
@@ -38,7 +39,8 @@ type Item = Entry & { seq: number; kept?: string };
 export type KeptWrite = { batch: string } & (
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
   | { kind: "retract"; ticket: string; review: string | null }
-  | { kind: "edit"; card: string; seen: string; edit: CardEdit }
+  /** `editor` names who made it: without one, as a core's file from before editors were kept, it is taken as its own editor's. */
+  | { kind: "edit"; card: string; seen: string; edit: CardEdit; editor?: string }
 );
 
 /** Where an edit kept from quitting is kept aside when another change stood against it. */
@@ -62,15 +64,38 @@ function notApplied(value: string | EditOutcome | null, error: unknown): NotAppl
   return value.kind === "changedElsewhere" ? "changedElsewhere" : value.kind === "gone" ? "cardDeleted" : null;
 }
 
-/** The label edits kept from quitting are written under: their editors are gone. */
-const KEPT_EDITOR = "kept";
+/**
+ * The label edits kept from quitting are written under: their editors are
+ * gone. No editor's own label can name it, so no live editor's lookup
+ * finds them.
+ */
+const KEPT_EDITOR = "#kept";
+
+/** One of this queue's own writes of a card: the stamp it replaced, the editor that made it, and which fields it set. */
+interface OwnWrite {
+  from: string;
+  editor: string;
+  fields: string[];
+}
 
 interface CardRecord {
   /** Each editor's last edit written and what came of it, the editor heard from last at the end. */
   settled: Map<string, SettledEdit>;
-  /** Stamps this queue's own writes replaced, and the stamp the last gave. */
-  ours: string[];
+  /** This queue's own writes of the card, oldest first, and the stamp the last gave. */
+  ours: OwnWrite[];
   current: string | null;
+}
+
+/** Which fields an edit sets. */
+function fieldsOf(edit: CardEdit): string[] {
+  return Object.entries(edit)
+    .filter(([, value]) => value !== undefined)
+    .map(([name]) => name);
+}
+
+/** Whether `edit` sets any of the fields `changed` names. */
+function overlaps(edit: CardEdit, changed: readonly string[]): boolean {
+  return fieldsOf(edit).some((field) => changed.includes(field));
 }
 
 const SETTLE_PATIENCE_MS = 5_000;
@@ -266,8 +291,11 @@ export class FakeWrites {
           return { batch, kind: "review", ticket: item.ticket, prompt: item.prompt, grade: item.grade, mode: item.mode, durationMs: item.durationMs, at: item.at };
         case "retract":
           return { batch, kind: "retract", ticket: item.ticket, review: item.review ?? this.#reviews.get(item.ticket) ?? null };
-        case "edit":
-          return { batch, kind: "edit", card: item.card, seen: this.#seenFor(item), edit: item.edit };
+        case "edit": {
+          const editor = item.kept === undefined ? item.editor : item.by;
+          const write = { batch, kind: "edit" as const, card: item.card, seen: this.#seenFor(item), edit: item.edit };
+          return editor === undefined ? write : { ...write, editor };
+        }
       }
     });
     this.#items = [];
@@ -309,7 +337,8 @@ export class FakeWrites {
       if (write.kind === "edit") {
         const number = this.#edits;
         this.#edits += 1;
-        return { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq, kept };
+        const item: Item = { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq, kept };
+        return write.editor === undefined ? item : { ...item, by: write.editor };
       }
       if (write.kind === "retract") {
         const ticket = ticketFor(kept, write.ticket);
@@ -362,13 +391,23 @@ export class FakeWrites {
 
   /** The stamp an edit goes from: a kept one's own, its batch told it; this session's, as `#stampFor` gives it. */
   #seenFor(item: Item & { kind: "edit" }): string {
-    return item.kept !== undefined ? item.seen : this.#stampFor(item.card, item.seen);
+    return item.kept !== undefined ? item.seen : this.#stampFor(item.card, item.editor, item.seen, item.edit);
   }
 
-  /** Sent before the page heard of this queue's own write: an edit goes from that write. */
-  #stampFor(card: string, seen: string): string {
+  /**
+   * Sent before the page heard of this queue's own write, an edit goes from
+   * the card's newest stamp: when every own write since `seen` was the same
+   * editor's, or set none of its fields. Otherwise another editor changed
+   * what it sets since it read the card, and it meets that change.
+   */
+  #stampFor(card: string, editor: string, seen: string, edit: CardEdit): string {
     const record = this.#cards.get(card);
-    return record?.ours.includes(seen) && record.current !== null ? record.current : seen;
+    if (!record || record.current === null) {
+      return seen;
+    }
+    const at = record.ours.map((write) => write.from).lastIndexOf(seen);
+    const since = at < 0 ? null : record.ours.slice(at);
+    return since?.every((write) => write.editor === editor || !overlaps(edit, write.fields)) ? record.current : seen;
   }
 
   #open(): void {
@@ -513,16 +552,22 @@ export class FakeWrites {
     if (item.kept !== undefined) {
       // A kept edit tells only the edits its own session kept, as the core's
       // replay does: this session's records are its own.
+      // A later edit from the same read goes on from it if it is the same
+      // editor's or sets none of its fields; one of no editor known is its own.
       if (error === null && typeof value === "object" && value?.kind === "saved") {
         const from = item.seen;
+        const changed = fieldsOf(item.edit);
         for (const later of queued) {
-          if (later.kind === "edit" && later.kept === item.kept && later.card === item.card && later.seen === from) {
+          const same = item.by !== undefined && later.kind === "edit" && later.by === item.by;
+          if (later.kind === "edit" && later.kept === item.kept && later.card === item.card && later.seen === from && (same || !overlaps(later.edit, changed))) {
             later.seen = value.seen;
           }
         }
       }
       return;
     }
+    // The stamp it was written from, found before this write is recorded.
+    const from = this.#stampFor(item.card, item.editor, item.seen, item.edit);
     const record: CardRecord = this.#cards.get(item.card) ?? { settled: new Map(), ours: [], current: null };
     this.#cards.set(item.card, record);
     const remember = (settled: SettledEdit) => {
@@ -542,8 +587,7 @@ export class FakeWrites {
     }
     remember({ edit: item.number, outcome: value });
     if (value.kind === "saved") {
-      const from = record.ours.includes(item.seen) && record.current !== null ? record.current : item.seen;
-      record.ours = [...record.ours.slice(-63), from];
+      record.ours = [...record.ours.slice(-63), { from, editor: item.editor, fields: fieldsOf(item.edit) }];
       record.current = value.seen;
     } else {
       record.ours = [];

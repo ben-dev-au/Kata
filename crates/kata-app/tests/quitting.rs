@@ -410,7 +410,8 @@ fn quitting_anyway_with_nowhere_to_keep_them_stays_held() {
 #[test]
 fn a_kept_item_reads_back_as_written() {
     let card: kata_core::ids::CardId = "0193a1b2-0000-7000-8000-000000000001".parse().unwrap();
-    let item = Kept::Edit { card, seen: "00".repeat(4), fields: vec![] };
+    let item =
+        Kept::Edit { card, seen: "00".repeat(4), fields: vec![], editor: Some(EDITOR.parse().unwrap()) };
     let text = serde_json::to_string(&item).unwrap();
     assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), item);
 }
@@ -929,6 +930,69 @@ fn a_kept_edit_after_one_marked_written_still_meets_a_change_made_since() {
     // The second edit is checked against what the first left, so the change stands.
     let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
     assert_eq!((card.front.as_str(), card.back.as_str()), ("La France", "Elsewhere"));
+    assert!(
+        matches!(notices.as_slice(), [Notice::EditNotApplied { why: NotAppliedWhy::ChangedElsewhere, .. }]),
+        "{notices:?}"
+    );
+}
+
+/// Kept on quitting anyway: two editors' edits of card 0's front from one
+/// read, "Mine" then "Theirs", with an edit of its back by the first after
+/// an answer.
+fn two_editors_kept(dir: &Path) -> Vec<String> {
+    let (shared, cards, other, _) = on_disk(dir);
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.edit_card_later(&cards[0], EDITOR, &seen, edit_front("Mine")).unwrap();
+    shared.edit_card_later(&cards[0], "editor-b", &seen, edit_front("Theirs")).unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    let back = CardEdit { front: None, back: Some("Lutèce".into()), ..edit_front("") };
+    shared.edit_card_later(&cards[0], EDITOR, &seen, back).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    cards
+}
+
+#[test]
+fn two_editors_edits_kept_from_one_read_never_overwrite_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = two_editors_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    // The first editor's front stands, and its own later edit goes on from
+    // it; the second's, of the same field from the same read, is told of.
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str()), ("Mine", "Lutèce"));
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!((front, why), ("Mine", NotAppliedWhy::ChangedElsewhere));
+    assert!(kept.contains("Theirs"), "{kept}");
+}
+
+#[test]
+fn edits_kept_by_an_older_kata_without_editors_never_overwrite_one_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = two_editors_kept(dir.path());
+    // As an older Kata kept them: no editor named, in the file's version before.
+    let path = file(dir.path());
+    let mut older: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    older["version"] = 4.into();
+    for batch in older["batches"].as_array_mut().unwrap() {
+        for item in batch["items"].as_array_mut().unwrap() {
+            assert!(item.as_object_mut().unwrap().remove("editor").is_some() || item["kind"] != "edit");
+        }
+    }
+    fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    // Each edit is taken as its own editor's: the second front meets the
+    // first as a change made since, never overwrites it. The back, a field
+    // no earlier edit set, still goes on.
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str()), ("Mine", "Lutèce"));
     assert!(
         matches!(notices.as_slice(), [Notice::EditNotApplied { why: NotAppliedWhy::ChangedElsewhere, .. }]),
         "{notices:?}"

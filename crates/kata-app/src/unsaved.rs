@@ -51,7 +51,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::{CommandError, EditOutcomeView};
 use crate::data_folder::DataFolder;
-use crate::writes::{Done, Unsaved, lasting, message, write_kept};
+use crate::writes::{Done, Editor, Unsaved, kinds, lasting, message, overlaps, write_kept};
 
 /// The file's name in the app's data folder.
 pub const UNSAVED_FILE: &str = "unsaved-writes.json";
@@ -64,12 +64,13 @@ pub const NOT_APPLIED_FILE: &str = "unsaved-writes.not-applied.json";
 pub const NOT_APPLIED_VERSION: u32 = 1;
 
 /// The file's version: each session's writes as a batch, the log of marks
-/// it names, and the files of their own it has taken in. One this Kata
-/// doesn't know is set aside, never read. The first (one list of writes,
-/// from builds before batches) is read as a single batch, begun before any
-/// other; the second and third, from before the log and the files taken
-/// in, as naming none.
-pub const UNSAVED_VERSION: u32 = 4;
+/// it names, the files of their own it has taken in, and each edit's
+/// editor. One this Kata doesn't know is set aside, never read. The first
+/// (one list of writes, from builds before batches) is read as a single
+/// batch, begun before any other; the second and third, from before the
+/// log and the files taken in, as naming none; the fourth, from before
+/// edits named their editor, as edits of no editor known.
+pub const UNSAVED_VERSION: u32 = 5;
 
 /// The longest opening waits for writes kept from quitting anyway: what
 /// isn't written by then is written by the queue, first, as the session
@@ -126,8 +127,16 @@ pub enum Kept {
     /// Undoing the answer `ticket` named: `review` once that answer is
     /// written, `None` while it is still to be written (or never was).
     Retract { ticket: u64, review: Option<EventId> },
-    /// A card edit from the read that gave `seen`.
-    Edit { card: CardId, seen: String, fields: Vec<CardField> },
+    /// A card edit from the read that gave `seen`, by `editor`: `None` in a
+    /// file from before edits named their editor, each such edit taken as
+    /// its own editor's.
+    Edit {
+        card: CardId,
+        seen: String,
+        fields: Vec<CardField>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        editor: Option<Editor>,
+    },
 }
 
 /// How far a writer had reached when the file's head began to be written.
@@ -1234,11 +1243,14 @@ fn settle_mark(lib: &mut Library, file: &mut UnsavedFile) -> Result<(), CommandE
 
 /// What a written item tells those after it in its `batch`, as the queue
 /// that kept them would: an undo learns its answer's review, and a later
-/// edit from the same read goes from the new stamp. Another session's
-/// writes are never told: a ticket names an answer only in its own
-/// session, and an edit read in another session meets this one as a
-/// change made since. `batch` begins with the written item itself, never
-/// told. `true` if any after it was.
+/// edit from the same read goes from the new stamp, if it is the same
+/// editor's or sets none of the fields the written edit set. Another
+/// editor's edit of a field this one set meets it as a change made since
+/// (decision 101), as does any edit of no editor known, from an older
+/// file. Another session's writes are never told: a ticket names an
+/// answer only in its own session, and an edit read in another session
+/// meets this one as a change made since. `batch` begins with the written
+/// item itself, never told. `true` if any after it was.
 fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) -> bool {
     let Some(items) = batch else { return false };
     let mut told = false;
@@ -1253,11 +1265,14 @@ fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) -> bo
                 }
             }
         }
-        (Kept::Edit { card, seen, .. }, Done::Edit(EditOutcomeView::Saved { seen: now })) => {
+        (Kept::Edit { card, seen, fields, editor }, Done::Edit(EditOutcomeView::Saved { seen: now })) => {
+            let changed = kinds(fields);
+            let same = |e: &Option<Editor>| editor.is_some() && e == editor;
             for item in items.iter_mut().skip(1) {
-                if let Kept::Edit { card: c, seen: s, .. } = item
+                if let Kept::Edit { card: c, seen: s, fields: f, editor: e } = item
                     && c == card
                     && s == seen
+                    && (same(e) || !overlaps(f, &changed))
                 {
                     s.clone_from(now);
                     told = true;

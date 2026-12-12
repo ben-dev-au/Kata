@@ -195,6 +195,57 @@ test("two editors on one card each keep their own fields", async () => {
   expect(core.stored(card)).toMatchObject({ front: "Theirs", back: "Mine" });
 });
 
+test("two editors changing one field from one read never lose either", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, A, seen, { front: "Mine" });
+  await core.editCardLater(card, B, seen, { front: "Theirs" });
+  const mine = core.flushEdit(card, A);
+  const theirs = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await mine)?.kind).toBe("saved");
+  // B read the card before A's save, and changes the same field: B hears of A's change, which stands.
+  expect(outcomeOf(await theirs)).toMatchObject({ kind: "changedElsewhere", card: { front: "Mine" } });
+  expect(core.stored(card)?.front).toBe("Mine");
+});
+
+test("an editor keeps its own later edits past another editor's other field", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, A, seen, { front: "Fran" });
+  const first = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  await first;
+  await core.editCardLater(card, B, seen, { back: "Paris" });
+  const other = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  await other;
+  // A hadn't heard of its own save, and goes on typing in the same field.
+  await core.editCardLater(card, A, seen, { front: "France" });
+  const later = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await later)?.kind).toBe("saved");
+  expect(core.stored(card)).toMatchObject({ front: "France", back: "Paris" });
+});
+
+test("two editors' edits kept from one read never overwrite each other when replayed", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const seen = await seenOf(first, a);
+  first.failWrites(true);
+  await first.editCardLater(a, A, seen, { front: "Mine" });
+  await first.editCardLater(a, B, seen, { front: "Theirs" });
+  await first.requestQuit();
+  await first.quitAnyway();
+  // A's edit is written first; B's, from the same read and the same field, meets it as a change made since.
+  const next = new FakeCore({ specs, unsaved: first.kept ?? [] });
+  expect(next.stored(a)?.front).toBe("Mine");
+  expect(await next.openingNotices()).toEqual([{ kind: "editNotApplied", front: "Mine", why: "changedElsewhere", keptIn: "unsaved-writes.not-applied.json" }]);
+});
+
 test("each editor settles only its own edits", async () => {
   const { core, cards } = await withCards(1);
   const card = cards[0] ?? "";
@@ -477,4 +528,23 @@ test("while kept answers stopped short, reads that offer cards say they wait, an
   core.failWrites(false);
   await core.retryWrites();
   expect((await core.today(day)).offered.map((p) => p.card)).toEqual([b]);
+});
+
+test("a live editor's label never reaches a kept edit waiting to be written", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const seen = await seenOf(first, a);
+  first.failWrites(true);
+  await first.editCardLater(a, A, seen, { front: "La France" });
+  await first.requestQuit();
+  await first.quitAnyway();
+  const next = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
+  expect((await next.settleWrites()).failed).not.toBeNull();
+  // An editor that happens to be labelled "kept" leaves without saving: the kept edit is not its own.
+  await next.discardEdit(a, "kept");
+  next.failWrites(false);
+  await next.retryWrites();
+  await vi.advanceTimersByTimeAsync(EDIT_DELAY_MS);
+  expect(next.stored(a)?.front).toBe("La France");
 });

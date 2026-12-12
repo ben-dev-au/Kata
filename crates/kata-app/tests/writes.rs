@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, EditOutcomeView, PromptInput};
 use kata_app::state::{Shared, open_library};
+use kata_app::unsaved::Kept;
 use kata_app::writes::{EDIT_DELAY_MS, Settled, SettledEdit, Unsaved, WriteState};
 use kata_core::clock::ManualClock;
 use kata_core::event::{EntityRef, Op};
@@ -721,6 +722,54 @@ fn two_editors_on_one_card_each_keep_their_own_fields() {
     assert!(matches!(mine, EditOutcomeView::Saved { .. }), "{mine:?}");
     assert!(matches!(theirs, EditOutcomeView::Saved { .. }), "{theirs:?}");
     assert_eq!(sides(&shared, card), ("Theirs".into(), "Mine".into()));
+}
+
+#[test]
+fn two_editors_changing_one_field_from_one_read_never_lose_either() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    shared.edit_card_later(card, B, &seen, edit_front("Theirs")).unwrap();
+    let (_, mine) = written(shared.flush_edit(card, A).unwrap());
+    let (_, theirs) = written(shared.flush_edit(card, B).unwrap());
+    assert!(matches!(mine, EditOutcomeView::Saved { .. }), "{mine:?}");
+    // B read the card before A's save, and changes the same field: B hears
+    // of A's change, which stands.
+    let EditOutcomeView::ChangedElsewhere { card: now } = theirs else { panic!("{theirs:?}") };
+    assert_eq!(now.front, "Mine");
+    assert_eq!(sides(&shared, card).0, "Mine");
+}
+
+#[test]
+fn an_editor_keeps_its_own_later_edits_past_another_editors_other_field() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_front("Fran")).unwrap();
+    written(shared.flush_edit(card, A).unwrap());
+    shared.edit_card_later(card, B, &seen, edit_back("Paris")).unwrap();
+    written(shared.flush_edit(card, B).unwrap());
+    // A hadn't heard of its own save, and goes on typing in the same field.
+    shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
+    let (_, outcome) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
+    assert_eq!(sides(&shared, card), ("France".into(), "Paris".into()));
+}
+
+#[test]
+fn an_edit_kept_on_quitting_goes_from_its_own_read_past_another_editors_change() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    written(shared.flush_edit(card, A).unwrap());
+    shared.hold_writer();
+    shared.edit_card_later(card, B, &seen, edit_front("Theirs")).unwrap();
+    let kept = shared.unsaved_items();
+    // Kept from B's own read: replayed, it meets A's change as one made
+    // since, never overwrites it.
+    assert!(matches!(&kept[..], [Kept::Edit { seen: s, .. }] if *s == seen), "{kept:?}");
 }
 
 #[test]
