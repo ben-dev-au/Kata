@@ -320,3 +320,15 @@ fn a_nearly_full_day_still_ends_the_promise() {
     println!("promised {} took {}", kept.promised, kept.took);
     assert!(kept.late().abs() <= 7, "promised {} for {} days", kept.promised, kept.took);
 }
+
+/// A history whose most overdue prompts are the most forgotten: when a few
+/// of them stood for all that waited, the estimate counted too many coming
+/// back and promised 15 days for a catch-up done in 9.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn the_most_overdue_prompts_do_not_stand_for_all_that_waits() {
+    let history = History { weeks_before: 5, per_topic: 60, minutes: 10, away: 28, seed: 807 };
+    let kept = measure(history, Again::AsCounted).expect("work waits the day back");
+    println!("promised {} took {}", kept.promised, kept.took);
+    assert!(kept.late().abs() <= 3, "promised {} for {} days", kept.promised, kept.took);
+}

@@ -9,15 +9,18 @@
 //! counts here may be part prompts.
 //!
 //! The scheduler is asked about a few of each group's due prompts read for
-//! today, spread through them, and their average stands for the group. What
-//! comes back is grouped by its day and by the memory it comes back with,
-//! the memories rounded so like ones share their working out.
+//! today, spread through them, and their average stands for today's offer.
+//! What waits after it is answered most overdue first, and the most overdue
+//! are the most forgotten, so it is asked about a few spread through all
+//! that is due, in parts in that order. What comes back is grouped by its
+//! day and by the memory it comes back with, the memories rounded so like
+//! ones share their working out.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use uuid::Uuid;
 
 use super::times::Costs;
@@ -39,6 +42,11 @@ const SAMPLE: usize = 8;
 /// The most due prompts the scheduler is asked about in all: the groups
 /// past them take what all those asked about lead to.
 const MOST_SAMPLED: usize = 4 * SAMPLE;
+
+/// The parts, in the day's order, that what waits after today's offer is
+/// answered as. Each part's prompts are answered as those asked about from
+/// it are: the first part's most overdue, and most forgotten.
+const PARTS: usize = 4;
 
 /// The most times one estimate asks the scheduler what an answer leads to:
 /// enough for every memory a few months of catching up meets, and a bound
@@ -743,6 +751,8 @@ pub(super) struct Forecast<'a, 'c> {
     by_group: HashMap<Group, Node>,
     asked: Vec<(Memory, f32)>,
     all: Option<Node>,
+    /// What waits after today's offer, in parts in the day's order.
+    parts: Vec<Node>,
     coming: Coming,
     falling: Option<Falling<'c>>,
 }
@@ -765,6 +775,7 @@ impl<'a, 'c> Forecast<'a, 'c> {
             by_group: HashMap::new(),
             asked: Vec::new(),
             all: None,
+            parts: Vec::new(),
             coming: vec![Vec::new(); MOST_DAYS as usize],
             falling: None,
         };
@@ -792,6 +803,73 @@ impl<'a, 'c> Forecast<'a, 'c> {
             }
         }
         likes
+    }
+
+    /// Asks about prompts spread evenly through the `due` prompts due by
+    /// `due_by`, most overdue first, for what waits after today's offer:
+    /// those read for today are the most overdue, and stand for none but
+    /// them. Each is found by stepping on through the index from the last,
+    /// reading no more than the prompts' places in it.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub(super) fn waiting(&mut self, conn: &Connection, due_by: i64, due: u64) -> Result<()> {
+        let k = u64::try_from(MOST_SAMPLED).unwrap_or(u64::MAX).min(due);
+        let mut step = conn.prepare_cached(
+            "SELECT p.due, p.card, p.ord, p.key FROM prompts p INDEXED BY prompts_to_study
+             WHERE p.active = 1 AND p.studyable = 1 AND (p.due, p.card, p.ord) > (?1, ?2, ?3)
+               AND p.due <= ?4
+             ORDER BY p.due, p.card, p.ord LIMIT 1 OFFSET ?5",
+        )?;
+        let mut memory = conn.prepare_cached(
+            "SELECT stability, difficulty, stability_fast, last_review FROM prompts WHERE card = ?1 AND key = ?2",
+        )?;
+        let mut after: (i64, Vec<u8>, i64) = (i64::MIN, Vec::new(), i64::MIN);
+        let mut place = None;
+        let mut sample = Vec::with_capacity(MOST_SAMPLED);
+        for j in 0..k {
+            // The middle of each of `k` equal stretches of the order.
+            let at = (2 * j + 1) * due / (2 * k);
+            let skip = place.map_or(at, |p: u64| at.saturating_sub(p + 1));
+            let found = step
+                .query_row(
+                    params![after.0, after.1, after.2, due_by, i64::try_from(skip).unwrap_or(i64::MAX)],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Vec<u8>>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((due_at, card, ord, key)) = found else { break };
+            let (stability, difficulty, stability_fast, last): (
+                Option<f32>,
+                Option<f32>,
+                Option<f32>,
+                Option<i64>,
+            ) = memory.query_row(params![card, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            if let (Some(stability), Some(difficulty), Some(stability_fast), Some(last)) =
+                (stability, difficulty, stability_fast, last)
+            {
+                #[allow(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "days need no more"
+                )]
+                let elapsed = ((due_by - last).max(0) as f64 / DAY_MS as f64) as f32;
+                sample.push((Memory { stability, difficulty, stability_fast }, elapsed));
+            }
+            after = (due_at, card, ord);
+            place = Some(at);
+        }
+        for part in sample.chunks(sample.len().div_ceil(PARTS).max(1)) {
+            let node = self.returns.like(part, 0);
+            self.parts.push(node);
+        }
+        Ok(())
     }
 
     /// What answering one of `group`'s due prompts leads to.
@@ -844,19 +922,27 @@ impl<'a, 'c> Forecast<'a, 'c> {
         Ok(())
     }
 
-    /// What waits as [`Pools`]: due prompts as their group's, new ones as
-    /// never answered.
+    /// What waits as [`Pools`]: due prompts in equal parts of
+    /// [`Forecast::waiting`]'s, in order (or as their group's, without
+    /// them), new ones as never answered.
     pub(super) fn pools(&mut self, left: BTreeMap<(Group, bool), u64>) -> Pools {
         let unseen = self.returns.unseen();
         let mut pools = Pools::new();
         for ((group, new), n) in left {
             #[allow(clippy::cast_precision_loss, reason = "counts of prompts")]
-            let (node, n) = if new {
-                (unseen, Count::other(n as f64))
+            let n = n as f64;
+            let pool = pools.entry((group, new)).or_default();
+            if new {
+                pool.add(unseen, Count::other(n));
+            } else if self.parts.is_empty() {
+                pool.add(self.of(group), Count::waited(n));
             } else {
-                (self.of(group), Count::waited(n as f64))
-            };
-            pools.entry((group, new)).or_default().add(node, n);
+                #[allow(clippy::cast_precision_loss, reason = "a few parts")]
+                let each = n / self.parts.len() as f64;
+                for &part in &self.parts {
+                    pool.add(part, Count::waited(each));
+                }
+            }
         }
         pools
     }

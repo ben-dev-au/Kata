@@ -143,13 +143,13 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
     let days = lib.catching_up(&day()).unwrap().expect("due work waits");
     println!("{:<34} {days} days to catch up", "");
     // Read on its own after today's counts (decision 107): it reads the
-    // offer again and then follows more than a year of days. It measured
-    // 5.2 ms here; 6 ms leaves room for run-to-run noise and still catches
-    // a slower estimate.
+    // offer again, asks about prompts spread through all that is due, and
+    // follows the days ahead. It measured 5.6 to 6.0 ms here; 7 ms leaves
+    // room for run-to-run noise and still catches a slower estimate.
     gate.check(
         "catching_up() 60 minutes",
         median(|| assert!(lib.catching_up(&day()).unwrap().is_some())),
-        6.0,
+        7.0,
     );
     // A year's holiday from tomorrow: what falls due in it is listed to study
     // early, up to the list's most.

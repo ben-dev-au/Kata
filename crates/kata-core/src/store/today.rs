@@ -310,6 +310,7 @@ fn limited(
             let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
             let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by);
             forecast.offered_today(&places, &extra)?;
+            forecast.waiting(conn, due_by, due_all)?;
             forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
             let ageing = ageing(&counts, &courses.coming, &places);
             Some(estimate(left, ahead, forecast, (costs, ageing), workload, date)?)

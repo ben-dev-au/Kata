@@ -35,6 +35,8 @@ export const MOST_DAYS = 366;
 const SAMPLE = 8;
 /** The most due prompts asked about in all; later groups take all those asked about together. */
 const MOST_SAMPLED = 4 * SAMPLE;
+/** The parts, in the day's order, that what waits after today's offer is answered as: each part's prompts as those asked about from it are, the first part's most overdue. */
+const PARTS = 4;
 /** The most times one estimate works out what an answer leads to. */
 const MOST_STEPS = 400;
 /** Under half a prompt waiting counts as none. */
@@ -322,6 +324,8 @@ export interface Start {
   /** The due prompts read for today, in the day's order, and today's offer. */
   read: readonly Asked[];
   offered: readonly Asked[];
+  /** Prompts due by `dueBy`: each one's due time, last answer, answers so far, card and place. */
+  due: readonly { due: number; last: number | null; reps: number; card: string; ord: number }[];
   /** Prompts not yet due: each one's due time, last answer, answers so far and group. */
   later: readonly { due: number; last: number | null; reps: number; group: number; card: string; ord: number }[];
   day: ZonedDay;
@@ -382,6 +386,25 @@ function fallingDue(start: Start, returns: Returns): (n: number) => Answered {
   };
 }
 
+/**
+ * What waits after today's offer, in parts in the day's order, as the core asks about it: the prompt at the middle
+ * of each of a few equal stretches of all that is due, most overdue first, those read for today being the most
+ * overdue and standing for none but them.
+ */
+function waitingParts(start: Start, returns: Returns): number[] {
+  const due = [...start.due].sort((a, b) => a.due - b.due || (a.card < b.card ? -1 : a.card > b.card ? 1 : 0) || a.ord - b.ord);
+  const k = Math.min(MOST_SAMPLED, due.length);
+  const sample: [Memory, number][] = [];
+  for (let j = 0; j < k; j += 1) {
+    const p = due[Math.floor(((2 * j + 1) * due.length) / (2 * k))];
+    if (p && p.last !== null) sample.push([{ reps: p.reps, intervalMs: p.due - p.last }, start.dueBy - p.last]);
+  }
+  const per = Math.max(1, Math.ceil(sample.length / PARTS));
+  const parts: number[] = [];
+  for (let i = 0; i < sample.length; i += per) parts.push(returns.like(sample.slice(i, i + per), 0));
+  return parts;
+}
+
 /** The days until the due work waiting today is done, today counting as the first. */
 export function catchingUp(start: Start): number {
   const returns = new Returns();
@@ -408,6 +431,7 @@ export function catchingUp(start: Start): number {
       asked.push(...sample);
     }
   }
+  const parts = waitingParts(start, returns);
   let all: number | null = null;
   const of = (group: number): number => {
     const found = byGroup.get(group);
@@ -447,9 +471,11 @@ export function catchingUp(start: Start): number {
     }
     return found;
   };
+  // Due prompts wait in equal parts of those asked about through all that is due, in order.
   for (const [key, n] of start.left) {
     if (key % 2 === 1) pool(key).add(unseen, n, 0);
-    else pool(key).add(of(key >> 1), n, n);
+    else if (parts.length === 0) pool(key).add(of(key >> 1), n, n);
+    else for (const part of parts) pool(key).add(part, n / parts.length, n / parts.length);
   }
   const inOrder = () => [...left.entries()].sort((a, b) => a[0] - b[0]);
   const { costs } = start;

@@ -1,5 +1,5 @@
 {
-  "about": "Catching up prices the answers it expects forgotten at the person's own Again time, as the offer does (decision 102): 60 Good answers at 10 s and 25 Again answers at 40 s, so a remembered answer takes 10 s and an Again answer 40 s. The 140 cards answered once 11 days ago each take 10 s, and 40 s for the one in seven or so expected forgotten, so 10 minutes holds 42 today, and those and the 25 forgotten are today and four more; with Again answers at 10 s, 10 minutes would hold 60, and today and three more.",
+  "about": "Catching up prices the answers it expects forgotten at the person's own Again time, as the offer does (decision 102): 60 Good answers at 10 s and 25 Again answers at 40 s, so a remembered answer takes 10 s and an Again answer 40 s. The 140 cards answered once 11 days ago each take 10 s, and 40 s for the one in seven or so expected forgotten, so 10 minutes holds 42 today, and the rest are today and three more; were the estimate to price the forgotten share at 10 s, today and two more. The 25 cards answered Again are suspended, so their answers count but they aren't due on the day asked: the made-up library's schedule has no relearning steps, so the two runners can't agree on when lapsed prompts come back.",
   "steps": [
     {"deck": "Older"},
     {"add": {"deck": "Older", "kind": "basic", "count": 225}},
@@ -314,8 +314,33 @@
     {"answer": {"card": 82, "key": "front", "grade": "again", "durationMs": 40000}},
     {"answer": {"card": 83, "key": "front", "grade": "again", "durationMs": 40000}},
     {"answer": {"card": 84, "key": "front", "grade": "again", "durationMs": 40000}},
+    {"suspend": 60},
+    {"suspend": 61},
+    {"suspend": 62},
+    {"suspend": 63},
+    {"suspend": 64},
+    {"suspend": 65},
+    {"suspend": 66},
+    {"suspend": 67},
+    {"suspend": 68},
+    {"suspend": 69},
+    {"suspend": 70},
+    {"suspend": 71},
+    {"suspend": 72},
+    {"suspend": 73},
+    {"suspend": 74},
+    {"suspend": 75},
+    {"suspend": 76},
+    {"suspend": 77},
+    {"suspend": 78},
+    {"suspend": 79},
+    {"suspend": 80},
+    {"suspend": 81},
+    {"suspend": 82},
+    {"suspend": 83},
+    {"suspend": 84},
     {"wait": 86400000},
     {"setting": {"name": "daily_minutes", "value": 10}},
-    {"today": {"offered": [85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126], "catchingUpDays": 5}}
+    {"today": {"offered": [85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126], "catchingUpDays": 4}}
   ]
 }

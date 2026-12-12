@@ -139,7 +139,7 @@ A Flip session's `ask` chooses what it asks: `today` (the offer, with a daily ti
 
 ## Performance
 
-`cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed. Building the cards leaves them to render in idle batches, as an import does; the bench then times that catch-up and its slowest batch (not budgeted). With over 10,000 due and a 60-minute day, `today()` takes about 3.8 ms (budget 5 ms) and `catching_up()` about 5.2 ms (budget 6 ms); `decks()` about 5.1 ms (budget 7 ms).
+`cargo run --release -p kata-core --example bench` builds 35,000 made-up cards and times the main paths against the budgets in the roadmap. It exits 1 if any budget is missed. Building the cards leaves them to render in idle batches, as an import does; the bench then times that catch-up and its slowest batch (not budgeted). With over 10,000 due and a 60-minute day, `today()` takes about 3.8 ms (budget 5 ms) and `catching_up()` about 5.6 ms (budget 7 ms); `decks()` about 5.1 ms (budget 7 ms).
 
 ## Sync
 

@@ -464,6 +464,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       dueBy,
       budget: (n) => dayBudget(workload, day.localDay + n) ?? 0,
       costs,
+      due: prompts.flatMap((p) => (p.due !== null && isDue(p) ? [{ due: p.due, last: p.last, reps: p.reps, card: p.card, ord: p.ord }] : [])),
       ageing,
       ownShare: workload.currentShare,
       arrive: (n, dayMs, joining) => {
