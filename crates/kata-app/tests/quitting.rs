@@ -1728,6 +1728,49 @@ fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
     assert!(matches!(third, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{third:?}");
 }
 
+/// Run `f` while the folder `locks` can't be used: a file stands at its
+/// path, so no lock in it can be made. The folder is made again after.
+fn with_locks_unusable<T>(locks: &Path, f: impl FnOnce() -> T) -> T {
+    fs::remove_dir_all(locks).unwrap();
+    fs::write(locks, b"").unwrap();
+    let out = f();
+    fs::remove_file(locks).unwrap();
+    fs::create_dir(locks).unwrap();
+    out
+}
+
+#[test]
+fn a_lock_that_cant_be_taken_back_is_tried_again_later() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let locks = locks.path().join("locks");
+    fs::create_dir(&locks).unwrap();
+    let first = held_looking_at_once(dir.path(), &locks, no_locks);
+    emptied(&locks);
+    let second = DataFolder::hold_in(dir.path(), &[&locks], no_locks).unwrap();
+    assert!(!first.is_held(), "another Kata holds it now");
+    drop(second);
+    // The other lets go, but taking it back fails once, as a disk fault does.
+    assert!(!with_locks_unusable(&locks, || first.is_held()));
+    assert!(first.is_held(), "taken back once the fault clears");
+}
+
+#[test]
+fn a_deleted_lock_that_cant_be_made_again_is_tried_again_later() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let locks = locks.path().join("locks");
+    fs::create_dir(&locks).unwrap();
+    let first = held_looking_at_once(dir.path(), &locks, no_locks);
+    // A cleaner deletes it, and making it again fails once, as a disk fault does.
+    assert!(!with_locks_unusable(&locks, || first.is_held()));
+    assert!(first.is_held(), "made again once the fault clears");
+    let second = DataFolder::hold_in(dir.path(), &[&locks], no_locks);
+    assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
+}
+
 #[test]
 fn a_lock_lost_is_never_taken_back_while_another_kata_holds_the_folders_own() {
     let _no_spawning = no_spawning();

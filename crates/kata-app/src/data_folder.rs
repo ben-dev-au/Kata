@@ -21,7 +21,8 @@
 //! again; if another Kata took it first, this one stands down, as if
 //! unguarded, until that Kata lets go: then the next check takes it back,
 //! looking at most once a second, the folder's own lock asked as it was
-//! when held.
+//! when held. A local lock that can't be made or taken for a disk fault,
+//! while opening or after, is tried again as often, until it is.
 //!
 //! On macOS `$TMPDIR` is a folder of each user's own, as the cache folder
 //! is: two Katas of one user share both, and so are kept apart by them.
@@ -37,7 +38,8 @@
 //!
 //! Where neither lock can be had, the library still opens unguarded: writes
 //! left on quitting are kept in a file of this session's own, and nothing
-//! kept is written until a Kata holds the folder.
+//! kept is written until a Kata holds the folder. The local locks are tried
+//! again, at most once a second, so this one may come to hold it.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -70,10 +72,13 @@ struct Guard {
     /// Where the local locks were, once let go to another Kata: taken back
     /// once that one lets go of them.
     let_go: Mutex<LetGo>,
+    /// Local locks that couldn't be made or taken (a disk fault), where
+    /// another Kata held none: tried again, so a fault that clears never
+    /// leaves the folder unheld for good.
+    untaken: Mutex<LetGo>,
 }
 
-/// The local locks let go to another Kata, and when this one last looked
-/// to take them back.
+/// Local locks not held now, and when this one last looked to take them.
 #[derive(Debug, Default)]
 struct LetGo {
     paths: Vec<PathBuf>,
@@ -185,10 +190,13 @@ impl DataFolder {
             .write(true)
             .open(path.join(LOCK_FILE))
             .map_err(NotHeld::Disk)?;
+        let folder = locked(file, &mut lock, LOCK_PAUSE).map_err(|()| NotHeld::Elsewhere)?;
+        let (local, untaken) = local_locks(path, locals).map_err(|()| NotHeld::Elsewhere)?;
         let mut guard = Guard {
-            folder: locked(file, &mut lock, LOCK_PAUSE).map_err(|()| NotHeld::Elsewhere)?,
-            local: Mutex::new(local_locks(path, locals).map_err(|()| NotHeld::Elsewhere)?),
+            folder,
+            local: Mutex::new(local),
             let_go: Mutex::new(LetGo::default()),
+            untaken: Mutex::new(LetGo { paths: untaken, looked: Some(Instant::now()) }),
         };
         if guard.folder.is_none() && guard.local.get_mut().unwrap_or_else(PoisonError::into_inner).is_empty()
         {
@@ -216,11 +224,14 @@ impl DataFolder {
     /// locked. One deleted (a cleaner emptying its folder) is taken again,
     /// unless another Kata took it first: then this one lets them all go,
     /// and takes them back once that one has let go of every one, looking
-    /// at most once each [`RETAKE_EVERY`]. Asked under the guard's locks,
-    /// so a lock failing in passing is tried again at once, never paused.
+    /// at most once each [`RETAKE_EVERY`]. One that can't be made or taken
+    /// for a disk fault is tried again as often, until it is. Asked under
+    /// the guard's locks, so a lock failing in passing is tried again at
+    /// once, never paused.
     fn local_held(&self) -> bool {
         let mut local = self.guard.local.lock().unwrap_or_else(PoisonError::into_inner);
         let mut let_go = self.guard.let_go.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut untaken = self.guard.untaken.lock().unwrap_or_else(PoisonError::into_inner);
         if !let_go.paths.is_empty() {
             if let_go.looked.is_some_and(|at| at.elapsed() < self.retake_every) {
                 return false;
@@ -234,10 +245,36 @@ impl DataFolder {
                 return false;
             };
             eprintln!("kata: the other Kata let go of the data folder; this one holds it again");
-            *local = again.into_iter().flatten().collect();
+            for (path, again) in std::mem::take(&mut let_go.paths).into_iter().zip(again) {
+                match again {
+                    Some(held) => local.push(held),
+                    None => untaken.paths.push(path),
+                }
+            }
             *let_go = LetGo::default();
         }
-        let paths: Vec<PathBuf> = local.iter().map(|held| held.path.clone()).collect();
+        if !untaken.paths.is_empty() && untaken.looked.is_none_or(|at| at.elapsed() >= self.retake_every) {
+            untaken.looked = Some(Instant::now());
+            if self.folder_lock_free() {
+                for path in std::mem::take(&mut untaken.paths) {
+                    match take_local(&path, Duration::ZERO) {
+                        Ok(Some(held)) => local.push(held),
+                        Ok(None) => untaken.paths.push(path),
+                        Err(()) => {
+                            eprintln!(
+                                "kata: another Kata holds the data folder's lock on this machine; this one stands down"
+                            );
+                            let mut paths: Vec<PathBuf> = local.drain(..).map(|held| held.path).collect();
+                            paths.push(path);
+                            paths.append(&mut untaken.paths);
+                            *let_go = LetGo { paths, looked: Some(Instant::now()) };
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        let mut paths: Vec<PathBuf> = local.iter().map(|held| held.path.clone()).collect();
         let mut kept = Vec::with_capacity(local.len());
         for held in local.drain(..) {
             if held.still_there() {
@@ -247,14 +284,22 @@ impl DataFolder {
             eprintln!("kata: the data folder's lock on this machine was deleted; taking it again");
             let again =
                 if self.folder_lock_free() { take_local(&held.path, Duration::ZERO) } else { Err(()) };
-            let Ok(again) = again else {
-                eprintln!(
-                    "kata: another Kata took the data folder's lock on this machine; this one stands down"
-                );
-                *let_go = LetGo { paths, looked: Some(Instant::now()) };
-                return false;
-            };
-            kept.extend(again);
+            match again {
+                Ok(Some(again)) => kept.push(again),
+                // Not made for a disk fault: tried again later.
+                Ok(None) => {
+                    untaken.paths.push(held.path);
+                    untaken.looked = Some(Instant::now());
+                }
+                Err(()) => {
+                    eprintln!(
+                        "kata: another Kata took the data folder's lock on this machine; this one stands down"
+                    );
+                    paths.append(&mut untaken.paths);
+                    *let_go = LetGo { paths, looked: Some(Instant::now()) };
+                    return false;
+                }
+            }
         }
         *local = kept;
         !local.is_empty()
@@ -378,28 +423,33 @@ fn locked(
 }
 
 /// The locks for the data folder at `path` in each of `locals`, on this
-/// machine's own disk: none where none can be made or taken. A folder
-/// named twice (the temporary folder standing in for the cache) is
-/// locked once: a second lock on one file would find it taken.
-fn local_locks(path: &Path, locals: &[&Path]) -> Result<Vec<LocalLock>, ()> {
+/// machine's own disk, and where those that couldn't be made or taken
+/// would be, to try again later. A folder named twice (the temporary
+/// folder standing in for the cache) is locked once: a second lock on one
+/// file would find it taken.
+fn local_locks(path: &Path, locals: &[&Path]) -> Result<(Vec<LocalLock>, Vec<PathBuf>), ()> {
     let name = match lock_name(path) {
         Ok(name) => name,
         Err(e) => {
             eprintln!("kata: the data folder's lock on this machine couldn't be named: {e}");
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
     };
-    let mut taken: Vec<LocalLock> = Vec::new();
+    let (mut taken, mut untaken): (Vec<LocalLock>, Vec<PathBuf>) = (Vec::new(), Vec::new());
     let mut seen = Vec::new();
     for local in locals {
         let folder = fs::canonicalize(local).unwrap_or_else(|_| local.to_path_buf());
         if seen.contains(&folder) {
             continue;
         }
-        taken.extend(take_local(&folder.join(&name), LOCK_PAUSE)?);
+        let path = folder.join(&name);
+        match take_local(&path, LOCK_PAUSE)? {
+            Some(held) => taken.push(held),
+            None => untaken.push(path),
+        }
         seen.push(folder);
     }
-    Ok(taken)
+    Ok((taken, untaken))
 }
 
 /// Lock the file at `path`, making it and its folder if need be, tried
