@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The made-up core's answer times, on the same cases as the core's
-// `the_remembered_share_is_priced_without_again_answers` and
-// `again_answers_too_few_to_trust_scale_the_seen_time_as_fsrs_does`.
+// `the_remembered_share_is_priced_without_again_answers`,
+// `again_answers_too_few_to_trust_scale_the_seen_time_as_fsrs_does` and
+// `the_mean_of_recent_answers`.
 import { expect, test } from "vitest";
 import { answerTimes, type TodayAnswer } from "./fake-today";
 
@@ -21,4 +22,11 @@ test("the remembered share is priced without Again answers", () => {
 test("too few Again answers scale the remembered time, no longer than any answer counts", () => {
   expect(answerTimes(answers(50, 10_000, false, 0)).againMs).toBe(15_654);
   expect(answerTimes(answers(50, 50_000, false, 0)).againMs).toBe(60_000);
+});
+
+test("answers are priced by the mean of recent ones, rounded down", () => {
+  const times = answerTimes([...answers(50, 4_000, false, 0), ...answers(10, 34_000, false, 50)]);
+  // The first answers (25 s each) are the new prompts' times; the second answers average 9 s.
+  expect([times.seenMs, times.newMs]).toEqual([9_000, 25_000]);
+  expect(answerTimes([...answers(50, 4_000, false, 0), ...answers(10, 34_000, false, 50), ...answers(1, 4_001, false, 60)]).seenMs).toBe(8_918);
 });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! How long answers take: a seen prompt's time is the median of the last
-//! 500 answers to seen prompts, a new prompt's the median of the last 100
+//! How long answers take: a seen prompt's time is the mean of the last
+//! 500 answers to seen prompts, a new prompt's the mean of the last 100
 //! first answers, each answer clamped to 2 to 60 s, with defaults until
 //! there are enough.
 
@@ -62,15 +62,19 @@ impl Answers {
 }
 
 #[test]
-fn the_median_of_recent_answers() {
+fn the_mean_of_recent_answers() {
     let mut a = Answers::new();
-    // 51 seen answers, 3 s to 53 s: the middle one is 28 s.
-    a.seen((3..=53).map(|s| s * 1_000));
-    // 21 first answers, 10 s to 30 s: the middle one is 20 s. The setup's
-    // first answer (25 s) is the 22nd: an even count takes the mean of the
-    // middle two.
-    a.first((10..=30).map(|s| s * 1_000));
-    assert_eq!(a.times(), AnswerTimes { seen_ms: 28_000, new_ms: 20_500 });
+    // 50 seen answers at 4 s and 10 at 34 s: the mean is 9 s (the median
+    // would be 4 s).
+    a.seen(std::iter::repeat_n(4_000, 50));
+    a.seen(std::iter::repeat_n(34_000, 10));
+    // 19 first answers at 5 s, and the setup's first answer at 25 s: the
+    // mean is 6 s.
+    a.first(std::iter::repeat_n(5_000, 19));
+    assert_eq!(a.times(), AnswerTimes { seen_ms: 9_000, new_ms: 6_000 });
+    // A mean that falls between whole milliseconds is rounded down.
+    a.seen([4_001]);
+    assert_eq!(a.times().seen_ms, 8_918);
 }
 
 #[test]
@@ -84,11 +88,12 @@ fn only_the_most_recent_count() {
 }
 
 #[test]
-fn a_stray_hour_long_answer_does_not_move_it() {
+fn a_stray_hour_long_answer_counts_as_a_minute() {
     let mut a = Answers::new();
     a.seen(std::iter::repeat_n(5_000, 50));
     a.seen([3_600_000]);
-    assert_eq!(a.times().seen_ms, 5_000);
+    // (50 x 5 s + 60 s) / 51, rounded down.
+    assert_eq!(a.times().seen_ms, 6_078);
     // Each answer counts as 2 to 60 s, so all quick answers give 2 s.
     let mut b = Answers::new();
     b.seen(std::iter::repeat_n(300, 50));
@@ -107,7 +112,8 @@ fn defaults_until_there_are_enough() {
     assert_eq!(a.times(), DEFAULTS, "49 seen answers, 19 first answers");
     a.seen([4_000]);
     a.first([6_000]);
-    assert_eq!(a.times(), AnswerTimes { seen_ms: 4_000, new_ms: 6_000 }, "50 and 20");
+    // The setup's 25 s first answer and 19 at 6 s: a mean of 6.95 s.
+    assert_eq!(a.times(), AnswerTimes { seen_ms: 4_000, new_ms: 6_950 }, "50 and 20");
 }
 
 #[test]
@@ -129,10 +135,12 @@ fn a_retracted_first_answer_hands_on() {
     let prompt = PromptRef { card: id, key: PromptKey::Front };
     let first = a.answer(prompt, 50_000);
     let second = a.answer(prompt, 6_000);
-    // 21 first answers (with the setup's 25 s) and the 50 s one makes the
-    // median 6 s either way; undo it and the 6 s answer is that prompt's first.
+    // 21 first answers: the setup's 25 s, 19 at 6 s and the 50 s one; undo
+    // it and the 6 s answer is that prompt's first, so the mean falls from
+    // 9 s to 6.9 s.
+    assert_eq!(a.times().new_ms, 9_000);
     a.lib.retract(first).unwrap();
-    assert_eq!(a.times().new_ms, 6_000);
+    assert_eq!(a.times().new_ms, 6_904);
     let firsts = |lib: &Library| {
         let snapshot = lib.snapshot().unwrap();
         let reviews = snapshot.tables.into_iter().find(|t| t.name == "reviews").unwrap();
@@ -140,7 +148,7 @@ fn a_retracted_first_answer_hands_on() {
         reviews.rows.iter().filter(|r| r[at] == kata_core::store::Cell::Integer(1)).count()
     };
     assert_eq!(firsts(&a.lib), cards.len() + 2, "one first answer a prompt");
-    // The median and the count hold either way; the flag itself has moved.
+    // The count holds either way; the flag itself has moved.
     let flagged = |lib: &Library| {
         let snapshot = lib.snapshot().unwrap();
         let reviews = snapshot.tables.into_iter().find(|t| t.name == "reviews").unwrap();

@@ -39,17 +39,17 @@ const AGAIN_OVER_GOOD: (u32, u32) = (1938, 1238);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Times {
     pub(super) answers: AnswerTimes,
-    /// The median answer among the seen prompts' answers but Again ones:
-    /// what a remembered prompt takes. The seen median holds Again answers
+    /// The mean answer among the seen prompts' answers but Again ones:
+    /// what a remembered prompt takes. The seen mean holds Again answers
     /// too, so pricing the remembered share at it would count their extra
     /// time twice.
     pub(super) remembered_ms: u32,
-    /// The median Again answer among the seen prompts' answers.
+    /// The mean Again answer among the seen prompts' answers.
     pub(super) again_ms: u32,
 }
 
 impl Library {
-    /// The median of recent answers' times, all devices', leaving out any
+    /// The mean of recent answers' times, all devices', leaving out any
     /// undone: answers to prompts seen before, and prompts' first answers.
     ///
     /// # Errors
@@ -117,14 +117,14 @@ fn times_from(seen: Vec<(u32, i64)>, new: Vec<(u32, i64)>) -> Times {
     let again_grade = i64::from(Grade::Again.rating());
     let (again, remembered): (Vec<_>, Vec<_>) =
         seen.iter().copied().partition(|&(_, grade)| grade == again_grade);
-    let durations = |times: Vec<(u32, i64)>| times.into_iter().map(|(d, _)| d).collect();
-    let seen_ms = estimate(durations(seen), SEEN.1, SEEN.2);
-    let new_ms = estimate(durations(new), NEW.1, NEW.2);
-    let remembered_ms = estimate(durations(remembered), SEEN.1, seen_ms);
+    let durations = |times: Vec<(u32, i64)>| -> Vec<u32> { times.into_iter().map(|(d, _)| d).collect() };
+    let seen_ms = estimate(&durations(seen), SEEN.1, SEEN.2);
+    let new_ms = estimate(&durations(new), NEW.1, NEW.2);
+    let remembered_ms = estimate(&durations(remembered), SEEN.1, seen_ms);
     Times {
         answers: AnswerTimes { seen_ms, new_ms },
         remembered_ms,
-        again_ms: estimate(durations(again), AGAIN_ENOUGH, again_from(remembered_ms)),
+        again_ms: estimate(&durations(again), AGAIN_ENOUGH, again_from(remembered_ms)),
     }
 }
 
@@ -148,15 +148,16 @@ fn recent_times(conn: &Connection, select: &str, limit: u32) -> Result<Vec<(u32,
     .collect()
 }
 
-/// The median of `times`, or `default` with fewer than `enough`. An even
-/// count takes the mean of the middle two, rounded down.
-fn estimate(mut times: Vec<u32>, enough: usize, default: u32) -> u32 {
-    if times.len() < enough {
+/// The mean of `times`, rounded down, or `default` with fewer than
+/// `enough`. Each time is already clamped, so a stray one moves it little,
+/// and the mean counts the time slow answers really take.
+fn estimate(times: &[u32], enough: usize, default: u32) -> u32 {
+    if times.is_empty() || times.len() < enough {
         return default;
     }
-    times.sort_unstable();
-    let mid = times.len() / 2;
-    if times.len() % 2 == 1 { times[mid] } else { u32::midpoint(times[mid - 1], times[mid]) }
+    let sum: u64 = times.iter().map(|&t| u64::from(t)).sum();
+    let count = u64::try_from(times.len()).unwrap_or(u64::MAX);
+    u32::try_from(sum / count).unwrap_or(LONGEST_MS)
 }
 
 #[cfg(test)]
@@ -168,12 +169,12 @@ mod tests {
         assert_eq!(again_from(10_000), 15_654);
         // 50 s would scale to 78 s: an answer counts as 60 s at most.
         assert_eq!(again_from(50_000), LONGEST_MS);
-        assert_eq!(estimate(vec![40_000; AGAIN_ENOUGH - 1], AGAIN_ENOUGH, again_from(10_000)), 15_654);
-        assert_eq!(estimate(vec![40_000; AGAIN_ENOUGH], AGAIN_ENOUGH, again_from(10_000)), 40_000);
+        assert_eq!(estimate(&[40_000; AGAIN_ENOUGH - 1], AGAIN_ENOUGH, again_from(10_000)), 15_654);
+        assert_eq!(estimate(&[40_000; AGAIN_ENOUGH], AGAIN_ENOUGH, again_from(10_000)), 40_000);
     }
 
     /// Half the seen answers remembered at 8 s, half Again at 30 s: the
-    /// seen median is the middle two's mean, 19 s, but a remembered prompt
+    /// seen mean is 19 s, but a remembered prompt
     /// takes 8 s, so a prompt with a 90% chance of recall is priced at
     /// 0.9 × 8 + 0.1 × 30 = 10.2 s, not 19 + 0.1 × 11 = 20.1 s.
     #[test]

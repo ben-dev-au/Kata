@@ -111,16 +111,14 @@ function weekdayOf(localDay: number): number {
   return ((((localDay + 3) % 7) + 7) % 7) + 1;
 }
 
-/** The median of the newest `last` of `times`, newest first, or `fallback` with fewer than `enough`. */
+/** The mean of the newest `last` of `times`, newest first, each clamped and the mean rounded down, or `fallback` with fewer than `enough`. */
 function estimate(times: number[], rule: { last: number; enough: number; default: number }): number {
   const recent = times.slice(0, rule.last).map((t) => Math.min(LONGEST_MS, Math.max(SHORTEST_MS, t)));
-  if (recent.length < rule.enough) return rule.default;
-  recent.sort((a, b) => a - b);
-  const mid = Math.floor(recent.length / 2);
-  return recent.length % 2 === 1 ? (recent[mid] ?? 0) : Math.floor(((recent[mid - 1] ?? 0) + (recent[mid] ?? 0)) / 2);
+  if (recent.length === 0 || recent.length < rule.enough) return rule.default;
+  return Math.floor(recent.reduce((sum, t) => sum + t, 0) / recent.length);
 }
 
-/** Seen and new prompts' times: medians of recent answers not undone. */
+/** Seen and new prompts' times: means of recent answers not undone. */
 export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; newMs: number; rememberedMs: number; againMs: number } {
   const live = answers.filter((a) => a.live).sort((a, b) => b.at - a.at);
   const firstAt = new Map<string, number>();
@@ -131,7 +129,7 @@ export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; 
   const first = (a: TodayAnswer) => firstAt.get(`${a.card}/${a.key}`) === a.at;
   const seen = live.filter((a) => !first(a)).slice(0, SEEN.last);
   const seenMs = estimate(seen.map((a) => a.durationMs), SEEN);
-  // A remembered prompt's time leaves Again answers out: the seen median holds them, so pricing the remembered share at it would count their extra time twice.
+  // A remembered prompt's time leaves Again answers out: the seen mean holds them, so pricing the remembered share at it would count their extra time twice.
   const rememberedMs = estimate(
     seen.filter((a) => !a.again).map((a) => a.durationMs),
     { ...SEEN, default: seenMs },
@@ -140,7 +138,7 @@ export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; 
     seenMs,
     newMs: estimate(live.filter(first).map((a) => a.durationMs), NEW),
     rememberedMs,
-    // The Again answers' median, for the share of each due prompt's answers expected forgotten.
+    // The Again answers' mean, for the share of each due prompt's answers expected forgotten.
     againMs: estimate(
       seen.filter((a) => a.again).map((a) => a.durationMs),
       { last: SEEN.last, enough: AGAIN_ENOUGH, default: Math.min(LONGEST_MS, Math.floor((rememberedMs * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1])) },

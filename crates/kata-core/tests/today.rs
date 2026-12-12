@@ -547,15 +547,14 @@ fn catching_up_counts_cards_falling_due_on_the_way() {
 }
 
 /// The part of each answer the estimate expects to be forgotten costs
-/// what the person's own Again answers take, not the median of all their
-/// answers (decision 102): an Again answer usually takes longer, reading
-/// the answer.
+/// what the person's own Again answers take (decision 102): an Again answer
+/// usually takes longer, reading the answer. A remembered answer costs the
+/// Good answers' time, 10 s either way.
 #[test]
 fn catching_up_prices_forgotten_answers_at_their_own_time() {
     let estimate = |again_ms: u32| {
         let mut d = Day::new();
-        // A log of 60 Good answers at 10 s and 25 Again answers: the
-        // median of all of them is 10 s however long the Again ones take.
+        // A log of 60 Good answers at 10 s and 25 Again answers.
         let log = d.deck("Log");
         let past = d.due_cards(log, 85, 200);
         d.clock.set(NOW - 100 * DAY_MS);
@@ -571,7 +570,9 @@ fn catching_up_prices_forgotten_answers_at_their_own_time() {
         (seen, d.today().catching_up_days.expect("work waits"))
     };
     let ((quick_seen, quick), (slow_seen, slow)) = (estimate(10_000), estimate(40_000));
-    assert_eq!((quick_seen, slow_seen), (10_000, 10_000));
+    // The mean of all seen answers holds the Again ones: (60 x 10 s +
+    // 25 x 40 s) / 85.
+    assert_eq!((quick_seen, slow_seen), (10_000, 18_823));
     assert!(slow > quick, "{quick} days with Again answers at 10 s, {slow} at 40 s");
 }
 

@@ -1,5 +1,5 @@
 {
-  "about": "Catching up prices the answers it expects forgotten at the person's own Again time, as the offer does (decision 102): 60 Good answers at 10 s and 25 Again answers at 40 s, so the median of every seen answer is 10 s but an Again answer's is 40 s. The 140 cards answered once 11 days ago each take 10 s, and 40 s for the one in seven or so expected forgotten, so 10 minutes holds 42 today, and those and the 25 forgotten are today and four more; with Again answers at 10 s, 10 minutes would hold 60, and today and three more.",
+  "about": "Catching up prices the answers it expects forgotten at the person's own Again time, as the offer does (decision 102): 60 Good answers at 10 s and 25 Again answers at 40 s, so a remembered answer takes 10 s and an Again answer 40 s. The 140 cards answered once 11 days ago each take 10 s, and 40 s for the one in seven or so expected forgotten, so 10 minutes holds 42 today, and those and the 25 forgotten are today and four more; with Again answers at 10 s, 10 minutes would hold 60, and today and three more.",
   "steps": [
     {"deck": "Older"},
     {"add": {"deck": "Older", "kind": "basic", "count": 225}},
