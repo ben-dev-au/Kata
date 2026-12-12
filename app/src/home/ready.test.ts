@@ -89,14 +89,14 @@ test("a holiday says the day it ends, by name within the week", () => {
 });
 
 test("catching up says the days and the daily time", () => {
-  expect(catchingUpLine(day({ catchingUpDays: 4 }))).toBe("Catching up: about 4 days at 15 minutes");
-  expect(catchingUpLine(day({ catchingUpDays: 1, budgetMs: 300_000 }))).toBe("Catching up: about 1 day at 5 minutes");
+  expect(catchingUpLine(day({ catchingUpDays: 4 }))).toBe("Catching up on what's waiting: about 4 days at 15 minutes");
+  expect(catchingUpLine(day({ catchingUpDays: 1, budgetMs: 300_000 }))).toBe("Catching up on what's waiting: about 1 day at 5 minutes");
   expect(catchingUpLine(day())).toBeNull();
 });
 
 test("catching up past a year says more than a year", () => {
-  expect(catchingUpLine(day({ catchingUpDays: 365 }))).toBe("Catching up: about 365 days at 15 minutes");
-  expect(catchingUpLine(day({ catchingUpDays: 366 }))).toBe("Catching up: more than a year at 15 minutes");
+  expect(catchingUpLine(day({ catchingUpDays: 365 }))).toBe("Catching up on what's waiting: about 365 days at 15 minutes");
+  expect(catchingUpLine(day({ catchingUpDays: 366 }))).toBe("Catching up on what's waiting: more than a year at 15 minutes");
 });
 
 test("nice-to-learn cards waiting are counted plainly", () => {

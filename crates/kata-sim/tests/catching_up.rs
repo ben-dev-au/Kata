@@ -59,9 +59,13 @@ impl History {
             easy_days: vec![],
             holidays: vec![],
             study_early: true,
-            // Topics keep arriving through the break and after it.
+            // Topics keep arriving through the break, and none from the day
+            // back on: Home promises to catch up on what is waiting then
+            // (decision 106), so the histories measure that promise without
+            // cards added after the return. Each history used to add a topic
+            // a week to its end.
             course: Some(Course {
-                weeks: days.div_ceil(7),
+                weeks: self.back() / 7,
                 per_topic: self.per_topic,
                 must_share: 1.0,
                 assess_after: None,
@@ -74,12 +78,12 @@ impl History {
 /// count the day back as the first.
 ///
 /// The promise covers what waits on the day back and those cards' own
-/// returns: topics added later can't be known that day, and adding them is
-/// the learner's choice. So `took` ends on the first day whose offer, on
-/// opening, holds every prompt that was due on the day back and is still
-/// to answer: not answered since, or come back due. `took_all` ends on the
-/// first day whose offer leaves nothing due out at all, later topics' cards
-/// too; it is shown, not held to the target.
+/// returns (decision 106): no topic is added from that day on. So `took`
+/// ends on the first day whose offer, on opening, holds every prompt that
+/// was due on the day back and is still to answer: not answered since, or
+/// come back due. `took_all` ends on the first day whose offer leaves
+/// nothing due out at all, the cards new on the day back too; it is shown,
+/// not held to the target.
 #[derive(Clone, Copy, Debug)]
 struct Kept {
     history: History,

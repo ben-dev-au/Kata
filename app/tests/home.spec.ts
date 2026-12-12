@@ -369,7 +369,7 @@ test("with_a_daily_time_the_ready_bar_says_about_how_long_and_what_waits", async
   await expect(home(page).locator("[data-ready] .more")).toHaveText(/^About \d+ min, from/);
   await elsewhere(page, { dailyMinutes: 5, niceFirst: true });
   await expect(home(page).locator("[data-ready-time]")).toHaveText(/^About [1-5] minutes?, from \d+ decks?$/);
-  await expect(home(page).locator("[data-catching-up-line]")).toHaveText(/^Catching up: about \d+ days? at 5 minutes$/);
+  await expect(home(page).locator("[data-catching-up-line]")).toHaveText(/^Catching up on what's waiting: about \d+ days? at 5 minutes$/);
   await expect(home(page).locator("[data-nice-waiting]")).toHaveText(/^\d+ nice-to-learn cards? (is|are) waiting$/);
 });
 
