@@ -983,9 +983,11 @@ test("try_again_while_answers_still_cant_be_saved_keeps_focus_on_it", async ({ p
   const again = top(page).getByRole("button", { name: "Try again" });
   await again.focus();
   await page.keyboard.press("Enter");
-  // Failed again, a few frames later: focus stays on Try again, never falls to the page.
+  // While it saves it says so, still able to hold focus.
   await expect(again).toHaveAttribute("aria-disabled", "true");
   await expect(again).toBeEnabled();
+  // Failed again, frames later: focus stays on Try again, never falls to the page.
+  await expect(again).not.toHaveAttribute("aria-disabled");
   await expect(top(page)).toContainText("1 answer isn't saved yet.");
   await expect(again).toBeFocused();
 });
