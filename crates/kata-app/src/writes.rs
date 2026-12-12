@@ -750,6 +750,14 @@ impl Shared {
         self.writes().lock().held = true;
     }
 
+    /// Debug builds, for tests: the writer takes items again after
+    /// [`Shared::hold_writer`].
+    #[cfg(debug_assertions)]
+    pub fn release_writer(&self) {
+        self.writes().lock().held = false;
+        self.writes().changed.notify_all();
+    }
+
     /// Try the failed write at the head of the queue again.
     pub fn retry_writes(&self) {
         let mut queue = self.writes().lock();

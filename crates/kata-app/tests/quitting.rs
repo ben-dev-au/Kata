@@ -354,7 +354,7 @@ fn quitting_anyway_adds_to_a_file_not_yet_replayed() {
 fn a_file_that_cant_be_read_is_set_aside_never_deleted() {
     for (name, bytes) in [
         ("damaged", b"{\"version\": 1, \"items\": [ not json".to_vec()),
-        ("newer", b"{\"version\": 2, \"items\": [], \"somethingNew\": true}".to_vec()),
+        ("newer", b"{\"version\": 99, \"batches\": [], \"somethingNew\": true}".to_vec()),
         ("unknown", b"[1, 2, 3]".to_vec()),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -1449,12 +1449,18 @@ fn what_this_kata_doesnt_know_in_the_kept_file_is_kept() {
     kept["batches"][0]["somethingNew"] = serde_json::json!(1);
     fs::write(file(dir.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
     // Rewritten as the replay goes, then stopped, they stand as they were.
-    let _ = std::panic::catch_unwind(|| {
+    let rewritten = AtomicBool::new(false);
+    let crashed = std::panic::catch_unwind(|| {
         let mut lib = reopened(dir.path());
         unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+            if step == Step::Marked(0) {
+                rewritten.store(true, Ordering::SeqCst);
+            }
             assert_ne!(step, Step::Written(0), "the crash");
         });
     });
+    assert!(crashed.is_err(), "the replay reached the crash");
+    assert!(rewritten.load(Ordering::SeqCst), "the file was rewritten before it");
     let now = kept_json(dir.path());
     assert_eq!(
         (&now["alsoNew"], &now["batches"][0]["somethingNew"]),
@@ -2160,6 +2166,9 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     let kept = many_kept(dir.path(), &cards[0], 400);
     let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
     shared.use_folder(held(dir.path()));
+    // What opening leaves waits until the read below has run, however
+    // slow this thread is to reach it.
+    shared.hold_writer();
     let mut lib = reopened(dir.path());
     let opening = std::time::Instant::now();
     shared.replay_kept(&mut lib);
@@ -2171,7 +2180,6 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
     // What the person waits for next: Home's read of the decks, which
     // shows what is written so far, long before they are all written.
-    std::thread::sleep(std::time::Duration::from_millis(50));
     let read = std::time::Instant::now();
     let seen = shared
         .after_own_writes(|lib| {
@@ -2181,6 +2189,7 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
         .unwrap();
     let read_waited = read.elapsed();
     assert!(seen < 400, "the deck list waited {read_waited:?}, for every write");
+    shared.release_writer();
     // A read that offers cards to answer waits for them all: none answered
     // last time is offered again.
     let read = std::time::Instant::now();
@@ -2268,32 +2277,40 @@ fn each_way_a_disk_refuses_to_write_through_falls_back_to_a_plain_sync() {
     }
 }
 
-#[cfg(unix)]
+/// Make the log of marks in `dir` unreadable, whoever reads it: moved
+/// aside, a folder stands at its path. Undone by [`log_readable_again`].
+fn log_unreadable(dir: &Path) {
+    let log = dir.join(unsaved::PROGRESS_FILE);
+    fs::rename(&log, dir.join("progress-aside")).unwrap();
+    fs::create_dir(&log).unwrap();
+}
+
+fn log_readable_again(dir: &Path) {
+    let log = dir.join(unsaved::PROGRESS_FILE);
+    fs::remove_dir(&log).unwrap();
+    fs::rename(dir.join("progress-aside"), &log).unwrap();
+}
+
 #[test]
 fn a_log_of_marks_that_cant_be_read_stops_the_replay_rather_than_write_twice() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept_written_to(dir.path(), 1);
-    let log = dir.path().join(unsaved::PROGRESS_FILE);
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    log_unreadable(dir.path());
     let mut lib = reopened(dir.path());
     let stopped = replay(dir.path(), &mut lib);
     assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
     // Readable again, it is written from where the log says, each once.
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    log_readable_again(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     let of: Vec<String> = reviews_in(&lib).into_iter().filter(|r| r.0 == cards[0]).map(|r| r.1).collect();
     assert_eq!(of, ["Again", "Good", "Easy"]);
 }
 
-#[cfg(unix)]
 #[test]
 fn writes_kept_while_the_log_cant_be_read_go_beside_the_file_and_are_written_once() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept_written_to(dir.path(), 1);
-    let log = dir.path().join(unsaved::PROGRESS_FILE);
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    log_unreadable(dir.path());
     let card: kata_core::ids::CardId = cards[1].parse().unwrap();
     let prompt = kata_core::ids::PromptRef { card, key: "front".parse().unwrap() };
     let answer = Kept::Review {
@@ -2306,7 +2323,7 @@ fn writes_kept_while_the_log_cant_be_read_go_beside_the_file_and_are_written_onc
     };
     unsaved::keep(&held(dir.path()), Batch::began_at(T0 + DAY), vec![answer]).unwrap();
     assert!(kept_json(dir.path()).get("progress").is_some(), "the file, and so its log, left as they were");
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    log_readable_again(dir.path());
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     // Each once, in the order kept: the first session's, then the answer
@@ -2416,13 +2433,17 @@ fn writes_left_wait_while_the_folder_is_no_longer_held_alone() {
 }
 
 /// A session opening on 400 answers kept in `dir`, writing what opening
-/// left in the background: the session and its cards.
-fn opened_on_many_kept(dir: &Path) -> (Arc<Shared>, Vec<String>) {
+/// left in the background, unless `hold` holds that back until released:
+/// the session and its cards.
+fn opened_on_many_kept(dir: &Path, hold: bool) -> (Arc<Shared>, Vec<String>) {
     let (holding, cards, _other, _) = on_disk(dir);
     drop(holding);
     many_kept(dir, &cards[0], 400);
     let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
     shared.use_folder(held(dir));
+    if hold {
+        shared.hold_writer();
+    }
     let mut lib = reopened(dir);
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
@@ -2432,11 +2453,12 @@ fn opened_on_many_kept(dir: &Path) -> (Arc<Shared>, Vec<String>) {
 #[test]
 fn an_edit_left_without_saving_while_kept_writes_are_written_is_never_written() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, cards) = opened_on_many_kept(dir.path());
+    let (shared, cards) = opened_on_many_kept(dir.path(), true);
     let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
     shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Left unsaved")).unwrap();
     assert!(shared.unsaved().answers > 0, "kept writes still being written");
     shared.discard_edit(&cards[1], EDITOR).unwrap();
+    shared.release_writer();
     shared.kept_written();
     let settled = shared.settle_writes(std::time::Duration::from_secs(30));
     assert_eq!((settled.saving, settled.failed), (false, None));
@@ -2447,19 +2469,20 @@ fn an_edit_left_without_saving_while_kept_writes_are_written_is_never_written() 
 #[test]
 fn edits_from_one_read_while_kept_writes_are_written_wait_as_one() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, cards) = opened_on_many_kept(dir.path());
+    let (shared, cards) = opened_on_many_kept(dir.path(), true);
     let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
     shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("First")).unwrap();
     shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Second")).unwrap();
     assert!(shared.unsaved().answers > 0, "kept writes still being written");
     assert_eq!(shared.unsaved().edits, 1);
+    shared.release_writer();
     shared.kept_written();
 }
 
 #[test]
 fn a_read_that_shows_the_library_still_waits_for_this_sessions_own_writes() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, cards) = opened_on_many_kept(dir.path());
+    let (shared, cards) = opened_on_many_kept(dir.path(), false);
     shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
     // Queued behind the kept writes, so read only once they are written too.
     let seen = shared.after_own_writes(|lib| Ok(grades(lib))).unwrap();

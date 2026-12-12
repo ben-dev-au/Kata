@@ -811,10 +811,14 @@ fn discarding_drops_only_that_editors_edits() {
     let (shared, _, cards) = shared_with(1);
     let card = &cards[0];
     let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    // Nothing is written until B has left, however slow this thread is.
+    let (release, holder) = hold(&shared);
     shared.edit_card_later(card, A, &seen, edit_back("Kept")).unwrap();
     shared.edit_card_later(card, B, &seen, edit_front("Dropped")).unwrap();
     // B leaves without saving: A's edit, from the same read, is still written.
     shared.discard_edit(card, B).unwrap();
+    drop(release);
+    holder.join().unwrap();
     let (_, outcome) = written(shared.flush_edit(card, A).unwrap());
     assert!(matches!(outcome, EditOutcomeView::Saved { .. }), "{outcome:?}");
     assert_eq!(sides(&shared, card), ("Country 0".into(), "Kept".into()));
