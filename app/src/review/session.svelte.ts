@@ -724,6 +724,9 @@ export class Session {
           this.#timeWaits = true;
           this.#readFailed = true;
           this.#waiting = waiting;
+        } else if (this.#undos !== undos) {
+          // Undo put back a card while the day was read: it is read again once that card is answered.
+          this.#checkedTime = false;
         } else if (!timeUsed) {
           this.#dayUnread = true;
         }

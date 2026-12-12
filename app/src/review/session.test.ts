@@ -1006,6 +1006,51 @@ test("a day left unread by one session, or by a read it left behind, isn't taken
   expect(session.endedEarly).toBeNull();
 });
 
+test("a day read that fails after an Undo raced it is read again once the card put back is answered", async () => {
+  let entered: () => void = () => undefined;
+  let fail: () => void = () => undefined;
+  class FailsOnce extends FakeCore {
+    todays = 0;
+
+    // The session's first read of the day works; the second, when its cards run out, fails once let go; the rest work.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      if (this.todays === 2) {
+        entered();
+        await new Promise<void>((resolve) => (fail = resolve));
+        throw new Error("the library couldn't be read");
+      }
+      return super.today(day);
+    }
+  }
+  const core = new FailsOnce({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const asked = new Promise<void>((resolve) => (entered = resolve));
+  // Quick answers, so minutes are left when the offer runs out.
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await asked;
+  // The last card is put back while the day is read, and the read then fails.
+  session.undo();
+  fail();
+  await vi.waitFor(() => expect(session.current).not.toBeNull());
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      now += 3_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(core.todays).toBeGreaterThanOrEqual(3);
+  expect(session.done).toBe(true);
+  expect(session.endedEarly).toBeNull();
+});
+
 test("a card put back while today's offer is read again stays in the session, once", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));
