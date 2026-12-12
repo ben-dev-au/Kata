@@ -952,6 +952,60 @@ test("a session whose minutes are used is done for the day, even if what's due p
   expect(session.endedEarly).toBeNull();
 });
 
+test("a day left unread by one session, or by a read it left behind, isn't taken as unread by the next", async () => {
+  let entered: () => void = () => undefined;
+  let fail: () => void = () => undefined;
+  class Planned extends FakeCore {
+    /** What each next read of the day does: work, fail at once, or fail once let go; past the plan, they work. */
+    plan: ("ok" | "fail" | "held")[] = [];
+
+    override async today(day: Day): Promise<Today> {
+      const next = this.plan.shift();
+      if (next === "fail") throw new Error("the library couldn't be read");
+      if (next === "held") {
+        entered();
+        await new Promise<void>((resolve) => (fail = resolve));
+        throw new Error("the library couldn't be read");
+      }
+      return super.today(day);
+    }
+  }
+  const core = new Planned({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = new Session(core);
+  const answerAllTimed = async () => {
+    for (let i = 0; i < 200 && !session.done; i += 1) {
+      if (session.current) {
+        now += 3_000;
+        session.answer("good");
+      }
+      await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+    }
+  };
+  // The first session's read of the day when its cards run out fails.
+  core.plan = ["ok", "fail"];
+  await session.start(query("flip"));
+  await answerAllTimed();
+  expect(session.endedEarly).toBe("unread");
+  // The second's is still failing when the session is started again.
+  const asked = new Promise<void>((resolve) => (entered = resolve));
+  core.plan = ["ok", "held"];
+  await session.start(query("flip"));
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await asked;
+  await session.start(query("flip"));
+  fail();
+  // The third runs out with its day read.
+  await answerAllTimed();
+  expect(session.done).toBe(true);
+  expect(session.endedEarly).toBeNull();
+});
+
 test("a card put back while today's offer is read again stays in the session, once", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));

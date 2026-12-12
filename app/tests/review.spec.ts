@@ -1343,6 +1343,35 @@ test("carrying_on_with_minutes_left_stops_at_cards_per_session", async ({ page }
   await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for now");
 });
 
+test("a_day_that_cant_be_read_again_ends_done_for_now", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: TimeFake }).kataFake;
+    const deck = await fake.createDeck("Words", null);
+    for (let i = 0; i < 30; i += 1) fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning");
+    await fake.setSetting("daily_minutes", "5");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  // Once the session has begun, the day can't be read again: whether it is done is unknown.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { today: () => Promise<never> } }).kataFake;
+    fake.today = () => Promise.reject(new Error("the library couldn't be read"));
+  });
+  const done = layer(page).locator("[data-review-done]");
+  for (let answered = 0; answered < 40; answered += 1) {
+    await expect(card(page).or(done)).toBeVisible();
+    if (await done.isVisible()) break;
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for now");
+});
+
 test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async ({ page }) => {
   await review(page);
   await fake(page).failWrites(true);
