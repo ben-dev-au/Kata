@@ -944,6 +944,17 @@ impl Shared {
         self.wake(queue);
     }
 
+    /// Opening found writes kept last time, but couldn't hold the data
+    /// folder to write them: `left` of them wait in their file, stopped as
+    /// if another Kata held it, until a retry finds the folder held.
+    pub(crate) fn kept_elsewhere(self: &Arc<Self>, left: Unsaved) {
+        let mut queue = self.writes().lock();
+        queue.kept = Some(left);
+        queue.kept_elsewhere = true;
+        queue.failed = Some("this Kata can't hold the data folder alone".into());
+        self.wake(queue);
+    }
+
     /// Once the writes kept last time that opening couldn't write are all
     /// written (or kept again on quitting): what writing them found, each
     /// told once.

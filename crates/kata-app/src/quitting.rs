@@ -150,7 +150,12 @@ impl Shared {
                 self.kept_waiting(unsaved::waiting(&folder, Some(lib)));
             }
             Replayed::NotRemoved(why) => eprintln!("kata: writes kept from quitting are written: {why}"),
-            Replayed::Unguarded if unsaved::any_kept(&folder) => found.push(Notice::KeptWaiting),
+            // Waiting as if another Kata held the folder: reads that offer
+            // cards wait for them, and Try again looks for the folder again.
+            Replayed::Unguarded if unsaved::any_kept(&folder) => {
+                found.push(Notice::KeptWaiting);
+                self.kept_elsewhere(unsaved::waiting(&folder, Some(lib)));
+            }
             Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Unguarded => {}
         }
         self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).extend(found);

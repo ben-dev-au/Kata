@@ -37,7 +37,7 @@
 //! A file that can't be read, or that a newer Kata wrote, is never deleted:
 //! it is set aside under another name beside it, and the log says where.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -294,7 +294,9 @@ pub enum Notice {
     StillSaving,
     /// Writes kept from quitting wait in the data folder, but this Kata
     /// can't hold the folder alone (no lock of any kind could be had): they
-    /// are written when a Kata next holds it.
+    /// are written when a Kata next holds it. Meanwhile reads that offer
+    /// cards say their answers wait, and Try again looks for the folder
+    /// again.
     KeptWaiting,
     /// Every write kept in `file` is written, but the file couldn't be
     /// removed: it is settled again at the next open, writing nothing twice.
@@ -727,33 +729,58 @@ fn renamed(held: &DataFolder) {
     }
 }
 
-/// How many of each kind of write wait in the file in `folder`: not a
-/// head its mark shows written in `lib`. Without the library, every item.
+/// How many of each kind of write wait in `folder`: in the file, not a
+/// head its mark shows written in `lib` (without the library, every item),
+/// and in files of their own not yet taken in, a batch the file holds
+/// already counted once. A file of its own this session leaves as it was
+/// is not counted: nothing in it is written this session.
 #[must_use]
 pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
     let file = match read(folder.path()) {
-        Read::Kept(file) => file,
+        Read::Kept(file) => Some(file),
         // Each counted, as none is known written.
         Read::Unsure(_) => match read_at(&path_in(folder.path())) {
-            Read::Kept(file) => file,
-            _ => return Unsaved::default(),
+            Read::Kept(file) => Some(file),
+            _ => None,
         },
-        Read::Missing | Read::Unreadable(_) => return Unsaved::default(),
+        Read::Missing | Read::Unreadable(_) => None,
     };
-    let head_written = file
-        .writing
-        .zip(lib)
-        .is_some_and(|(mark, lib)| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
     let mut left = Unsaved::default();
-    for item in file.items().skip(usize::from(head_written)) {
-        let count = match item {
-            Kept::Review { .. } => &mut left.answers,
-            Kept::Retract { .. } => &mut left.undos,
-            Kept::Edit { .. } => &mut left.edits,
-        };
-        *count = count.saturating_add(1);
+    let mut counted = HashSet::new();
+    let mut gathered = HashSet::new();
+    if let Some(file) = &file {
+        let head_written = file
+            .writing
+            .zip(lib)
+            .is_some_and(|(mark, lib)| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
+        for item in file.items().skip(usize::from(head_written)) {
+            count(&mut left, item);
+        }
+        counted.extend(file.batches.iter().map(|batch| batch.id));
+        gathered.extend(file.gathered.iter().copied());
+    }
+    for name in own_files(folder.path()).unwrap_or_default() {
+        let Some(id) = own_file_id(&name) else { continue };
+        if gathered.contains(&id) || folder.leaves(&name) {
+            continue;
+        }
+        if let Read::Kept(own) = read_at(&folder.path().join(&name)) {
+            for batch in own.batches.iter().filter(|batch| counted.insert(batch.id)) {
+                batch.items.iter().for_each(|item| count(&mut left, item));
+            }
+        }
     }
     left
+}
+
+/// Count `item` in `left`, by its kind.
+fn count(left: &mut Unsaved, item: &Kept) {
+    let count = match item {
+        Kept::Review { .. } => &mut left.answers,
+        Kept::Retract { .. } => &mut left.undos,
+        Kept::Edit { .. } => &mut left.edits,
+    };
+    *count = count.saturating_add(1);
 }
 
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes

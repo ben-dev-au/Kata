@@ -1898,6 +1898,65 @@ fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go()
 }
 
 #[test]
+fn kept_answers_an_unguarded_open_cant_write_pause_study_until_try_again_writes_them() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // No lock of any kind can be had while it opens: the disk takes none,
+    // and this machine's lock folder can't be used just then.
+    let locks = locks(dir.path());
+    fs::create_dir_all(&locks).unwrap();
+    let shared = with_locks_unusable(&locks, || {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+        shared.use_folder(held_looking_at_once(dir.path(), &locks, no_locks));
+        let mut lib = reopened(dir.path());
+        shared.replay_kept_within(&mut lib, WHOLE);
+        shared.opener().finish(Ok(lib));
+        assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+        // Study would offer card 0 again: reads that offer cards say the
+        // answers wait; reads that only show the library answer all the same.
+        let read = shared.after_writes(|_| Ok(()));
+        assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+        assert_eq!(shared.after_own_writes(|lib| Ok(grades(lib))), Ok(vec![]));
+        shared
+    });
+    // Try again takes the folder, now it can, and writes them.
+    shared.retry_writes();
+    assert_eq!(shared.after_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn answers_still_in_a_session_file_pause_study_when_taking_them_in_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    // Kept by a session that couldn't hold the folder: in a file of its own.
+    let cards = {
+        let (shared, cards, other, _) = on_disk(dir.path());
+        shared.use_folder(unguarded(dir.path()));
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        shared.hold_writer();
+        shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+        assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+        assert_eq!(shared.quit_anyway(), Ok(()));
+        other.execute_batch("COMMIT").unwrap();
+        cards
+    };
+    assert!(!file(dir.path()).exists());
+    // The next Kata holds the folder, but can't take the file in: the disk
+    // won't make the main file lasting.
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(held(dir.path()).full_sync_with(|_| Err(std::io::Error::other("the disk failed"))));
+    let mut lib = reopened(dir.path());
+    shared.replay_kept_within(&mut lib, WHOLE);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 1, elsewhere: false }));
+    assert_eq!(shared.unsaved(), Unsaved { answers: 1, edits: 0, undos: 0 });
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(0));
+    drop(cards);
+}
+
+#[test]
 fn a_mark_cut_short_in_the_log_marks_nothing() {
     let dir = tempfile::tempdir().unwrap();
     three_kept_written_to(dir.path(), 1);
