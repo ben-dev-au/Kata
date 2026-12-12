@@ -442,7 +442,9 @@ export function catchingUp(start: Start): number {
   const groups = new Map<number, Asked[]>();
   for (const a of start.read) {
     if (a.isNew || a.group === AHEAD) continue;
-    groups.set(a.group, [...(groups.get(a.group) ?? []), a]);
+    const found = groups.get(a.group);
+    if (found) found.push(a);
+    else groups.set(a.group, [a]);
   }
   const byGroup = new Map<number, number>();
   const asked: [Memory, number][] = [];
