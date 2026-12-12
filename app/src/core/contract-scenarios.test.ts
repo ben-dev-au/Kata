@@ -171,13 +171,15 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const limit = typeof arg["cards"] === "number" ? arg["cards"] : null;
         const query: StudyQuery = { scope, mode, day: day(), cards: limit, ask: (arg["ask"] as Ask | undefined) ?? "today" };
         const asks = Number(arg["asks"]);
-        let page = await core.study(query, null, PAGE);
+        // Prompts the session already holds (front sides, by card number): no page asks them.
+        const held = Array.isArray(arg["holding"]) ? (arg["holding"] as unknown[]).map((n) => ({ card: cardId(n), key: "front" })) : [];
+        let page = await core.study(held.length > 0 ? { ...query, holding: held } : query, null, PAGE);
         expect(page.total, `${at}: the first page's count`).toBe(asks);
         let seen = page.prompts.length;
         const asked = page.prompts.map((p) => p.view.prompt.card);
         const counted = mode === "flip" || mode === "cram" || limit !== null;
         // Nothing is answered, so the session holds every prompt read.
-        const holding = page.prompts.map((p) => p.view.prompt);
+        const holding = [...held, ...page.prompts.map((p) => p.view.prompt)];
         for (let pages = 0; page.next !== null && pages < 1_000; pages += 1) {
           page = await core.study({ ...query, holding }, page.next, PAGE);
           holding.push(...page.prompts.map((p) => p.view.prompt));
@@ -187,7 +189,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         }
         expect(page.next, `${at}: the pages end`).toBeNull();
         expect(seen, `${at}: prompts asked`).toBe(asks);
-        const known = new Set(["deck", "mode", "cards", "ask", "asks", "cardsAsked"]);
+        const known = new Set(["deck", "mode", "cards", "ask", "asks", "cardsAsked", "holding"]);
         for (const key of Object.keys(arg)) {
           if (!known.has(key)) throw new Error(`${at}: no study key ${key}`);
         }

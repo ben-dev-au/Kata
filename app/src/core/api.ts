@@ -139,7 +139,7 @@ export interface StudyQuery {
   cards: number | null;
   /** What Flip asks; today's offer when left out. */
   ask?: Ask;
-  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): a later page of today's offer leaves them out, and is refused with fewer than it gave. */
+  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): every page leaves them out, and counts without them; a later page of today's offer is refused with fewer than it gave. */
   holding?: PromptRef[];
 }
 

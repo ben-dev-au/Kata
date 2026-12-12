@@ -349,9 +349,9 @@ impl Library {
 
     /// As [`Library::study`], for a session that holds `holding`: every
     /// prompt it has been given, whether waiting, skipped, set aside or
-    /// answered (an answer may not have reached the library yet). A later
-    /// page of today's offer leaves them out, as it leaves out what has been
-    /// answered since the session began; the other pages don't need them.
+    /// answered (an answer may not have reached the library yet). Every page
+    /// leaves them out, and its count with them, so a prompt put back by Undo
+    /// while a page is read is asked once, from where it waits.
     ///
     /// # Errors
     /// As [`Library::study`]; `InvalidInput` for a later page of today's
@@ -406,11 +406,15 @@ impl Library {
         // page, and on later ones when a card limit bounds the walk. The
         // others count in SQL, from the page's place on.
         let counting = !session.counts_in_sql() && (cursor.is_none() || query.cards.is_some());
+        let held: HashSet<PromptRef> = holding.iter().copied().collect();
         let mut found: Vec<(Row, Asked)> = Vec::new();
         let mut more = false;
         let mut eligible: u32 = 0;
         if need > 0 {
             session.walk(cursor.map(|c| c.at), |row| {
+                if held.contains(&PromptRef { card: CardId::from_uuid(row.at.card), key: row.key }) {
+                    return Ok(true);
+                }
                 let Some(asked) = session.ask(&row)? else { return Ok(true) };
                 eligible += 1;
                 if found.len() < need as usize {
@@ -427,7 +431,8 @@ impl Library {
         let total = if counting {
             Some(eligible.min(room))
         } else if session.counts_in_sql() {
-            Some(session.count(cursor.map(|c| c.at))?.min(room))
+            let from = cursor.map(|c| c.at);
+            Some(session.count(from)?.saturating_sub(session.count_held(from, &held)?).min(room))
         } else {
             None
         };
@@ -653,6 +658,38 @@ impl Session<'_> {
             let n: u32 =
                 self.snapshot.prepare_cached(&sql)?.query_row(params_from_iter(args), |r| r.get(0))?;
             total += n;
+        }
+        Ok(total)
+    }
+
+    /// How many of `held` the session would ask after `from`: one keyed
+    /// read each, as a session holds few.
+    fn count_held(&self, from: Option<Place>, held: &HashSet<PromptRef>) -> Result<u32> {
+        if held.is_empty() {
+            return Ok(0);
+        }
+        let mut total = 0;
+        for &part in Part::of(self.query.mode) {
+            let after = match from {
+                Some(at) if at.part > part => continue,
+                Some(at) if at.part == part => Some(at),
+                _ => None,
+            };
+            let mut args = Vec::new();
+            let mut sql =
+                format!("SELECT COUNT(*) FROM prompts p WHERE {}", self.conditions(part, &mut args));
+            if let Some(at) = after {
+                sql.push_str(&past(part, at, &mut args));
+            }
+            let _ = write!(sql, " AND p.card = ?{} AND p.key = ?{}", args.len() + 1, args.len() + 2);
+            let mut stmt = self.snapshot.prepare_cached(&sql)?;
+            for prompt in held {
+                let mut these = args.clone();
+                these.push(Value::Blob(prompt.card.as_uuid().as_bytes().to_vec()));
+                these.push(Value::Text(prompt.key.to_string()));
+                let n: u32 = stmt.query_row(params_from_iter(these), |r| r.get(0))?;
+                total += n;
+            }
         }
         Ok(total)
     }

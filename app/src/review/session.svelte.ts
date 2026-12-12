@@ -701,7 +701,7 @@ export class Session {
       const timeLeft = today.minutesLeft !== 0;
       timeUsed = !timeLeft;
       const more: StudyQuery = { ...query, day, cards: room, ...(timeLeft ? {} : { ask: "allDue" as const }) };
-      const page = await this.#core.study(timeLeft ? { ...more, holding: this.#holding() } : more, null, PAGE);
+      const page = await this.#core.study({ ...more, holding: this.#holding() }, null, PAGE);
       if (generation !== this.#generation) {
         return;
       }

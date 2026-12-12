@@ -137,9 +137,9 @@ pub struct StudyInput {
     /// What Flip asks: today's offer unless told otherwise.
     #[serde(default)]
     pub ask: Ask,
-    /// Every prompt the session has been given, answered or not; a later
-    /// page of today's offer leaves them out, and is refused with fewer than
-    /// it gave.
+    /// Every prompt the session has been given, answered or not; every page
+    /// leaves them out, and counts without them, and a later page of today's
+    /// offer is refused with fewer than it gave.
     #[serde(default)]
     pub holding: Vec<PromptInput>,
 }

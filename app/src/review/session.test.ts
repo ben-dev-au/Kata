@@ -666,9 +666,9 @@ test("a card put back while more than a page of what's due is read is counted on
   expect(current(session)).toBe(last);
   go();
   await vi.waitFor(() => expect(session.note).not.toBeNull());
-  // The page held it too: it is asked once, and counted once in what's left.
+  // The page leaves it out, as the session holds it: it is asked once, and counted once in what's left.
   expect(total).toBeGreaterThan(PAGE);
-  expect(session.left).toBe(total);
+  expect(session.left).toBe((total ?? 0) + 1);
   expect(current(session)).toBe(last);
   expect(session.upcoming(PAGE * 2).filter((p) => idOf(p.view.prompt) === last)).toHaveLength(1);
 });
@@ -1111,6 +1111,49 @@ test("a day read once more that still finds nothing offered with minutes left en
   // Read when the cards ran out, then once more: never again.
   expect(core.todays).toBe(3);
   expect(session.endedEarly).toBeNull();
+});
+
+test("a card put back as Keep going is read doesn't take the session's last slot", async () => {
+  let go: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  class HeldBefore extends FakeCore {
+    holding = false;
+
+    // Everything due is read only once let go, so an Undo meanwhile comes first.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (this.holding && q.ask === "allDue") await held;
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new HeldBefore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four of the day's five minutes.
+  await usedElsewhere(core, 4);
+  core.holding = true;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  // Today's offer holds 5 in the minute left, and "Keep going" has room for one more card.
+  const session = await started(core, query("flip", 6));
+  const shown = new Set<string>();
+  while (session.current) {
+    shown.add(current(session));
+    now += 40_000;
+    session.answer("good");
+  }
+  // The day's time is used, and Keep going is being read: put the last card back, then let the read go.
+  await new Promise((done) => setTimeout(done, 20));
+  session.undo();
+  go();
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      shown.add(current(session));
+      now += 40_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(shown.size).toBe(6);
+  expect(session.endedEarly).toBe("limit");
 });
 
 test("a card put back while today's offer is read again stays in the session, once", async () => {
