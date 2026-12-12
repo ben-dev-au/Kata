@@ -315,7 +315,8 @@ pub enum Notice {
     SetAside { file: String },
     /// A kept edit wasn't written, for `why`. `front` names the card as it
     /// reads now, or last read; `kept_in` is the file in Kata's data folder
-    /// the edit is kept in, if it could be written.
+    /// the edit is kept in. An edit that can't be kept there stays in the
+    /// file of kept writes, and is told once it is.
     EditNotApplied { front: String, why: NotAppliedWhy, kept_in: Option<String> },
 }
 
@@ -628,24 +629,21 @@ fn not_applied_file(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<
 
 /// Keep an edit that wasn't written, for `why`, beside the others, and say
 /// so in `notices`. Kept once, however often a replay meets it.
-fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notice>) {
+///
+/// # Errors
+/// The disk's, when it can't be kept aside: nothing is told, and the edit
+/// must stay where it is kept now, or the person's text is lost.
+fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notice>) -> io::Result<()> {
     let path = held.path().join(NOT_APPLIED_FILE);
     let (front, why) = (named(&edit.card_reads_now), edit.why);
-    let kept = not_applied_file(held, notices).and_then(|mut file| {
-        let edit = serde_json::to_value(edit).map_err(io::Error::other)?;
-        if !file.edits.contains(&edit) {
-            file.edits.push(edit);
-        }
-        kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)
-    });
-    if let Err(e) = &kept {
-        eprintln!("kata: an edit kept from quitting couldn't be kept aside: {e}");
+    let mut file = not_applied_file(held, notices)?;
+    let edit = serde_json::to_value(edit).map_err(io::Error::other)?;
+    if !file.edits.contains(&edit) {
+        file.edits.push(edit);
     }
-    notices.push(Notice::EditNotApplied {
-        front,
-        why,
-        kept_in: kept.ok().map(|()| NOT_APPLIED_FILE.to_owned()),
-    });
+    kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)?;
+    notices.push(Notice::EditNotApplied { front, why, kept_in: Some(NOT_APPLIED_FILE.to_owned()) });
+    Ok(())
 }
 
 /// A file in the data folder as the person is told of it: by its name
@@ -994,7 +992,14 @@ impl Replaying {
                 (Some((why, front)), Kept::Edit { card, fields, .. }) => {
                     let edit =
                         NotApplied { card: *card, why, card_reads_now: front, your_edit: fields.clone() };
-                    keep_not_applied(held, edit, notices);
+                    // Not kept aside: it stays the head, its mark standing
+                    // for nothing written, and is met again when tried again.
+                    if let Err(e) = keep_not_applied(held, edit, notices) {
+                        let why = format!(
+                            "an edit kept from quitting couldn't be kept aside in {NOT_APPLIED_FILE}: {e}"
+                        );
+                        return Some(stopped(lib, self.marked, why));
+                    }
                 }
                 // An answer for a card deleted since, or an undo of an answer
                 // never stored, is dropped as the queue drops it while open.

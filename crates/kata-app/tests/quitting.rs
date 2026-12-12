@@ -1606,6 +1606,33 @@ fn an_edit_kept_aside_whose_folder_sync_failed_is_told_where() {
 }
 
 #[test]
+fn a_kept_edit_whose_copy_cant_be_kept_aside_waits_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    // The file of edits not applied can't be written: a folder stands
+    // where it is written before it is renamed into place.
+    let mut beside = dir.path().join(unsaved::NOT_APPLIED_FILE).into_os_string();
+    beside.push(".new");
+    fs::create_dir(&beside).unwrap();
+    let mut notices = Vec::new();
+    let replayed = unsaved::replay(&held(dir.path()), &mut lib, &mut notices);
+    assert!(matches!(replayed, Replayed::Stopped(_)), "{replayed:?}");
+    assert_eq!(notices, vec![]);
+    assert!(fs::read_to_string(file(dir.path())).unwrap().contains("La France"), "still kept");
+    // Once it can be written, the edit is kept aside and told of.
+    fs::remove_dir(&beside).unwrap();
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!((front, why), ("Francia", NotAppliedWhy::ChangedElsewhere));
+    assert!(kept.contains("La France"), "{kept}");
+    assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "Francia");
+}
+
+#[test]
 fn writes_gathered_whose_folder_sync_failed_are_written_once() {
     let dir = tempfile::tempdir().unwrap();
     let (holding, cards, other, _) = on_disk(dir.path());
