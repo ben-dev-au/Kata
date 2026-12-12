@@ -707,7 +707,8 @@ test("with minutes left when its cards run out, the session reads today's offer 
   expect(shown.length).toBeGreaterThan(first);
   expect(new Set(shown).size).toBe(shown.length);
   expect(session.note).toBeNull();
-  // Done for today is true: today offers nothing more.
+  // Done for today is true: today offers nothing more, and no card limit stopped it.
+  expect(session.stoppedAtLimit).toBe(false);
   const after = await core.today(todayHere());
   expect(after.minutesLeft).toBeGreaterThan(0);
   expect(after.offered).toEqual([]);
