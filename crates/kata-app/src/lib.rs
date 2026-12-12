@@ -234,6 +234,16 @@ async fn today(
     after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
 }
 
+/// Catching up on the user's day, once queued writes have landed.
+#[tauri::command]
+async fn catching_up(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<Option<u32>, CommandError> {
+    after_writes(shared, timing, move |lib| commands::catching_up(lib, &day)).await
+}
+
 /// The workload settings, once this session's queued writes have landed.
 #[tauri::command]
 async fn workload(
@@ -473,6 +483,7 @@ pub fn run() {
             move_deck,
             study,
             today,
+            catching_up,
             workload,
             set_setting,
             set_deck_course,

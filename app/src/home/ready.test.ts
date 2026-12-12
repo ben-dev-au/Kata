@@ -2,7 +2,7 @@
 import { expect, test } from "vitest";
 import type { DeckSummary } from "../core/api";
 import type { Today } from "../core/api";
-import { allSuspended, catchingUpLine, deckLine, holidayLine, niceLine, readyAll, readyIn, reviewDueLine, todayMinutes, todayReady } from "./ready";
+import { allSuspended, catchingUpLine, catchingUpRoom, deckLine, holidayLine, niceLine, readyAll, readyIn, reviewDueLine, todayMinutes, todayReady } from "./ready";
 
 const deck = (dueCards: number, newCards: number, newLeft: number, more: Partial<DeckSummary> = {}): DeckSummary => ({
   id: "d",
@@ -73,7 +73,7 @@ const day = (more: Partial<Today> = {}): Today => ({
   offered: [],
   byDeck: [],
   minutesLeft: 15,
-  catchingUpDays: null,
+  dueLeftOut: false,
   niceWaiting: 0,
   holidayUntil: null,
   early: [],
@@ -89,14 +89,18 @@ test("a holiday says the day it ends, by name within the week", () => {
 });
 
 test("catching up says the days and the daily time", () => {
-  expect(catchingUpLine(day({ catchingUpDays: 4 }))).toBe("Catching up on what's waiting: about 4 days at 15 minutes");
-  expect(catchingUpLine(day({ catchingUpDays: 1, budgetMs: 300_000 }))).toBe("Catching up on what's waiting: about 1 day at 5 minutes");
-  expect(catchingUpLine(day())).toBeNull();
+  expect(catchingUpLine(4, day())).toBe("Catching up on what's waiting: about 4 days at 15 minutes");
+  expect(catchingUpLine(1, day({ budgetMs: 300_000 }))).toBe("Catching up on what's waiting: about 1 day at 5 minutes");
+});
+
+test("the room kept for the catching-up line fits the longest it can be", () => {
+  const longest = catchingUpRoom(day());
+  for (const days of [1, 9, 99, 365, 366]) expect(catchingUpLine(days, day()).length).toBeLessThanOrEqual(longest.length);
 });
 
 test("catching up past a year says more than a year", () => {
-  expect(catchingUpLine(day({ catchingUpDays: 365 }))).toBe("Catching up on what's waiting: about 365 days at 15 minutes");
-  expect(catchingUpLine(day({ catchingUpDays: 366 }))).toBe("Catching up on what's waiting: more than a year at 15 minutes");
+  expect(catchingUpLine(365, day())).toBe("Catching up on what's waiting: about 365 days at 15 minutes");
+  expect(catchingUpLine(366, day())).toBe("Catching up on what's waiting: more than a year at 15 minutes");
 });
 
 test("nice-to-learn cards waiting are counted plainly", () => {

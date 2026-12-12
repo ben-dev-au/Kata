@@ -208,22 +208,26 @@ function offered(p: TodayPrompt, group: number): Offered {
   return { at: { group, isNew, sort: isNew ? 0 : (p.due ?? 0), card: p.card, ord: p.ord }, prompt: { card: p.card, key: p.key }, deck: p.deck };
 }
 
-/** What the day offers, with each prompt's place, for prompts due by `dueBy`. */
-export function offer(source: TodaySource, day: ZonedDay, dueBy: number): { today: Today; places: Offered[]; early: Offered[] } {
+/** What a read of the day works out, as the core's `Read` (decision 107): the offer and Home's counts, or the catching-up estimate, read on its own after them. */
+export type Read = "offer" | "catchingUp";
+
+/** What the day offers, with each prompt's place, for prompts due by `dueBy`; with `catchingUp`, the estimate instead of the early list. */
+export function offer(source: TodaySource, day: ZonedDay, dueBy: number, read: Read = "offer"): { today: Today; places: Offered[]; early: Offered[]; catchingUpDays: number | null } {
   const end = holidayEnd(source.workload, day.localDay);
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;
     const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + a.durationMs, 0);
-    const today: Today = { day: counted(day), budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, catchingUpDays: null, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
-    return { today, places: [], early: [] };
+    const today: Today = { day: counted(day), budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, dueLeftOut: false, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
+    return { today, places: [], early: [], catchingUpDays: null };
   }
-  const found = offerOn(source, day, dueBy);
+  const found = offerOn(source, day, dueBy, read);
+  if (read === "catchingUp") return { ...found, early: [] };
   const listed = early(source, day, found.places, dueBy);
   found.today.early = listed.map((o) => o.prompt);
   return { ...found, early: listed };
 }
 
-function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: Today; places: Offered[] } {
+function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read): { today: Today; places: Offered[]; catchingUpDays: number | null } {
   const { workload } = source;
   const prompts = source.prompts;
   const isDue = (p: TodayPrompt) => p.due !== null && p.due <= dueBy;
@@ -236,8 +240,9 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
     const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
     const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + a.durationMs, 0);
     return {
-      today: { day: counted(day), budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, catchingUpDays: null, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
+      today: { day: counted(day), budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, dueLeftOut: false, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
+      catchingUpDays: null,
     };
   }
   const budget = dayBudget(workload, day.localDay) ?? 0;
@@ -392,7 +397,8 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
   const dueOffered = places.filter((p) => !p.at.isNew && !isExtra(p)).length;
   const dueAll = prompts.filter(isDue).length;
   let catchingUpDays: number | null = null;
-  if (dueAll > dueOffered) {
+  const dueLeftOut = dueAll > dueOffered;
+  if (dueLeftOut && read === "catchingUp") {
     // What waits is counted by group and kind, keyed `group * 2 + (new ? 1 :
     // 0)` so the keys sort in the day's order, and the days counted as the
     // core counts them (`fake-catching-up.ts`). A spread's own unseen
@@ -485,13 +491,14 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number): { today: To
       offered: places.map((p) => p.prompt),
       byDeck: byDeck(places),
       minutesLeft: Math.ceil(left / 60_000),
-      catchingUpDays,
+      dueLeftOut,
       niceWaiting,
       holidayUntil: null,
       early: [],
       plans: plans.sort((a, b) => compareText(a.deck, b.deck)),
     },
     places,
+    catchingUpDays,
   };
 }
 

@@ -197,8 +197,8 @@ export interface Today {
   byDeck: [string, number][];
   /** Whole minutes left, rounded up; `null` with no daily time. */
   minutesLeft: number | null;
-  /** When due prompts are left out: the days, today first, their work takes. */
-  catchingUpDays: number | null;
+  /** Whether due prompts are left out: then `catchingUp` says the days their work takes, and Home keeps a line for it. */
+  dueLeftOut: boolean;
   /** Nice-to-learn cards with a prompt, due or new, that today leaves out. */
   niceWaiting: number;
   /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
@@ -512,6 +512,11 @@ export interface CoreApi {
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
   /** What today offers on the user's day, once queued writes have landed. */
   today(day: Day): Promise<Today>;
+  /**
+   * The days, today first, the due work waiting today takes at each day's time, or `null` when nothing due is left
+   * out, with no daily time, or on a holiday. Read on its own after `today`, which it takes longer than (decision 107).
+   */
+  catchingUp(day: Day): Promise<number | null>;
   /** The workload settings, once queued writes have landed. */
   workload(): Promise<Workload>;
   /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */

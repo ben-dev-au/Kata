@@ -103,6 +103,10 @@ export class TauriCore implements CoreApi {
     return call("today", { day });
   }
 
+  catchingUp(day: Day): Promise<number | null> {
+    return call("catching_up", { day });
+  }
+
   workload(): Promise<Workload> {
     return call("workload", {});
   }

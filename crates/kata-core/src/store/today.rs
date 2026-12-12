@@ -46,9 +46,9 @@ pub struct Today {
     pub by_deck: Vec<(DeckId, u32)>,
     /// Whole minutes left, rounded up; `None` with no daily time.
     pub minutes_left: Option<u32>,
-    /// When due prompts are left out: the days, today first, their work
-    /// takes at each day's time. `None` when nothing due is left out.
-    pub catching_up_days: Option<u32>,
+    /// Whether due prompts are left out: then [`Library::catching_up`]
+    /// says the days their work takes, and Home keeps a line for it.
+    pub due_left_out: bool,
     /// Nice-to-learn cards with a prompt due or new that today leaves out.
     pub nice_waiting: u32,
     /// On a holiday, its last local day (holidays that overlap or follow on
@@ -136,6 +136,18 @@ pub(super) struct Offer {
     pub places: Vec<Candidate>,
     /// `today.early`, each with its place in that list.
     pub early: Vec<Candidate>,
+    /// Read with [`Read::CatchingUp`] while due prompts are left out: the
+    /// days, today first, their work takes at each day's time.
+    pub catching_up_days: Option<u32>,
+}
+
+/// What a read of the day works out (decision 107): the offer and Home's
+/// counts, or the catching-up estimate, which takes longer and so is read
+/// on its own after them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Read {
+    Offer,
+    CatchingUp,
 }
 
 impl Library {
@@ -154,17 +166,43 @@ impl Library {
     #[doc(hidden)]
     pub fn today_with(&self, day: &Day, order: Order) -> Result<Today> {
         let snapshot = self.read_snapshot()?;
-        Ok(offer(&snapshot, &self.scheduler, day, order, self.wall.now_ms())?.today)
+        Ok(offer(&snapshot, &self.scheduler, day, order, self.wall.now_ms(), Read::Offer)?.today)
+    }
+
+    /// Catching up on the user's day `day`: the days, today first, the due
+    /// work waiting today takes at each day's time. `None` when nothing due
+    /// is left out ([`Today::due_left_out`]), with no daily time, or on a
+    /// holiday. Read apart from [`Library::today`], which it takes longer
+    /// than, so Home's counts never wait for it.
+    ///
+    /// # Errors
+    /// Database errors; `Scheduler` if FSRS rejects a step.
+    pub fn catching_up(&self, day: &Day) -> Result<Option<u32>> {
+        self.catching_up_with(day, ORDER)
+    }
+
+    /// [`Library::catching_up`] with older prompts in `order`, for the
+    /// simulator.
+    ///
+    /// # Errors
+    /// As [`Library::catching_up`].
+    #[doc(hidden)]
+    pub fn catching_up_with(&self, day: &Day, order: Order) -> Result<Option<u32>> {
+        let snapshot = self.read_snapshot()?;
+        Ok(offer(&snapshot, &self.scheduler, day, order, self.wall.now_ms(), Read::CatchingUp)?
+            .catching_up_days)
     }
 }
 
-/// The day's offer through `conn`, with prompts due by `due_by`.
+/// The day's offer through `conn`, with prompts due by `due_by`, and with
+/// [`Read::CatchingUp`] the catching-up estimate instead of the early list.
 pub(super) fn offer(
     conn: &Connection,
     scheduler: &Scheduler,
     day: &Day,
     order: Order,
     due_by: i64,
+    read: Read,
 ) -> Result<Offer> {
     let date = day.date();
     let workload = workload_of(conn)?;
@@ -173,10 +211,12 @@ pub(super) fn offer(
     }
     let mut offer = match day_budget(&workload, Some(date)) {
         None => no_limit(conn, day, &workload, due_by)?,
-        Some(budget) => limited(conn, scheduler, day, order, due_by, &workload, budget)?,
+        Some(budget) => limited(conn, scheduler, day, (order, read), due_by, &workload, budget)?,
     };
-    offer.early = early(conn, day, date, &workload, &offer.places, due_by)?;
-    offer.today.early = offer.early.iter().map(|c| c.prompt).collect();
+    if read == Read::Offer {
+        offer.early = early(conn, day, date, &workload, &offer.places, due_by)?;
+        offer.today.early = offer.early.iter().map(|c| c.prompt).collect();
+    }
     Ok(offer)
 }
 
@@ -185,7 +225,7 @@ fn limited(
     conn: &Connection,
     scheduler: &Scheduler,
     day: &Day,
-    order: Order,
+    (order, read): (Order, Read),
     due_by: i64,
     workload: &Workload,
     budget: u64,
@@ -264,8 +304,9 @@ fn limited(
     } else {
         None
     };
+    let due_left_out = waits.is_some();
     let catching_up_days = match waits {
-        Some((left, held)) => {
+        Some((left, held)) if read == Read::CatchingUp => {
             let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
             let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by);
             forecast.offered_today(&places, &extra)?;
@@ -273,7 +314,7 @@ fn limited(
             let ageing = ageing(&counts, &courses.coming, &places);
             Some(estimate(left, ahead, forecast, (costs, ageing), workload, date)?)
         }
-        None => None,
+        _ => None,
     };
     let nice_waiting = nice_cards_waiting(conn, due_by, &places)?;
     let today = Today {
@@ -283,13 +324,13 @@ fn limited(
         offered: places.iter().map(|c| c.prompt).collect(),
         by_deck: by_deck(&places),
         minutes_left: Some(u32::try_from(left.div_ceil(60_000)).unwrap_or(u32::MAX)),
-        catching_up_days,
+        due_left_out,
         nice_waiting: u32::try_from(nice_waiting).unwrap_or(u32::MAX),
         holiday_until: None,
         early: Vec::new(),
         plans: deck_plans(&plans, times.new_ms, u64::from(workload.daily_minutes.unwrap_or(0)) * 60_000),
     };
-    Ok(Offer { today, places, early: Vec::new() })
+    Ok(Offer { today, places, early: Vec::new(), catching_up_days })
 }
 
 /// A spread's unseen prompts still to learn after today, must-learn and
@@ -737,13 +778,13 @@ fn on_holiday(conn: &Connection, day: &Day, workload: &Workload, end: LocalDate)
         offered: Vec::new(),
         by_deck: Vec::new(),
         minutes_left: limited.then_some(0),
-        catching_up_days: None,
+        due_left_out: false,
         nice_waiting: 0,
         holiday_until: Some(local_day(end)),
         early: Vec::new(),
         plans: Vec::new(),
     };
-    Ok(Offer { today, places: Vec::new(), early: Vec::new() })
+    Ok(Offer { today, places: Vec::new(), early: Vec::new(), catching_up_days: None })
 }
 
 /// The most prompts listed to study early: more than any days before a
@@ -828,13 +869,13 @@ fn no_limit(conn: &Connection, day: &Day, workload: &Workload, due_by: i64) -> R
         offered: places.iter().map(|c| c.prompt).collect(),
         by_deck: by_deck(&places),
         minutes_left: None,
-        catching_up_days: None,
+        due_left_out: false,
         nice_waiting: 0,
         holiday_until: None,
         early: Vec::new(),
         plans: Vec::new(),
     };
-    Ok(Offer { today, places, early: Vec::new() })
+    Ok(Offer { today, places, early: Vec::new(), catching_up_days: None })
 }
 
 /// A candidate from a row of card, key, ord, due, deck (and memory and

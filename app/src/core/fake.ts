@@ -815,6 +815,15 @@ export class FakeCore implements CoreApi {
     );
   }
 
+  catchingUp(asked: Day): Promise<number | null> {
+    return this.#afterWrites(() =>
+      this.#answer(() => {
+        const day = checkDay(asked);
+        return offer(this.#todaySource(day), day, Date.now(), "catchingUp").catchingUpDays;
+      }),
+    );
+  }
+
   review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
     return queued(() => {
       checkedPrompt(prompt);

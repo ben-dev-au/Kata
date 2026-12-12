@@ -140,6 +140,17 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
     gate.check("today() no limit", median(|| assert_ne!(lib.today(&day()).unwrap().offered.len(), 0)), 5.0);
     lib.set_setting(Setting::DailyMinutes, "60").unwrap();
     gate.check("today() 60 minutes", median(|| assert_ne!(lib.today(&day()).unwrap().offered.len(), 0)), 5.0);
+    let days = lib.catching_up(&day()).unwrap().expect("due work waits");
+    println!("{:<34} {days} days to catch up", "");
+    // Read on its own after today's counts (decision 107): it reads the
+    // offer again and then follows more than a year of days. It measured
+    // 5.2 ms here; 6 ms leaves room for run-to-run noise and still catches
+    // a slower estimate.
+    gate.check(
+        "catching_up() 60 minutes",
+        median(|| assert!(lib.catching_up(&day()).unwrap().is_some())),
+        6.0,
+    );
     // A year's holiday from tomorrow: what falls due in it is listed to study
     // early, up to the list's most.
     let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date(1), date(366));

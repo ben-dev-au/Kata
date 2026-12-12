@@ -77,14 +77,15 @@ function dailyMinutes(today: Today): number {
 /** The core counts catching up a year ahead at most: this many days means not within the year. */
 const PAST_A_YEAR = 366;
 
-/** "Catching up on what's waiting: about 4 days at 15 minutes" ("more than a year" past one), or `null` when nothing due waits. The promise covers what waits today and its returns, not cards added later. */
-export function catchingUpLine(today: Today): string | null {
-  const days = today.catchingUpDays;
-  if (days === null) {
-    return null;
-  }
+/** "Catching up on what's waiting: about 4 days at 15 minutes" ("more than a year" past one) for the days `catchingUp` read, at `today`'s daily time. The promise covers what waits today and its returns, not cards added later. */
+export function catchingUpLine(days: number, today: Today): string {
   const time = days >= PAST_A_YEAR ? "more than a year" : `about ${n(days)} ${days === 1 ? "day" : "days"}`;
   return `Catching up on what's waiting: ${time} at ${String(dailyMinutes(today))} minutes`;
+}
+
+/** The longest line `catchingUpLine` gives at `today`'s daily time: Home keeps room for it while the estimate is read. */
+export function catchingUpRoom(today: Today): string {
+  return catchingUpLine(PAST_A_YEAR, today);
 }
 
 /** "12 nice-to-learn cards are waiting", or `null` when none are. */

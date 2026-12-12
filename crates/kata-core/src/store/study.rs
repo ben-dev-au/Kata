@@ -473,7 +473,8 @@ impl Library {
         let cursor = after.map(TodayCursor::decode).transpose()?;
         let snapshot = self.read_snapshot()?;
         let start_ms = cursor.map_or_else(|| self.wall.now_ms(), |c| c.start_ms);
-        let offer = today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms)?;
+        let offer =
+            today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms, today::Read::Offer)?;
         let given = cursor.map_or(0, |c| c.given);
         if holding.len() < given as usize {
             return Err(CoreError::InvalidInput(

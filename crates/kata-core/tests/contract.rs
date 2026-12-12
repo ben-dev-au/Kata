@@ -208,6 +208,12 @@ impl Story {
                     plan["deck"] = serde_json::to_value(self.deck(&name)).unwrap();
                 }
                 assert_eq!(today["plans"], expected, "{at}: plans");
+            } else if field == "catchingUpDays" {
+                // Read on its own after the counts (decision 107); the
+                // counts say whether it has days to say.
+                let days = self.lib.catching_up(&self.day()).unwrap();
+                assert_eq!(&serde_json::to_value(days).unwrap(), value, "{at}: {field}");
+                assert_eq!(today["dueLeftOut"], days.is_some(), "{at}: dueLeftOut");
             } else if field != "offered" && field != "early" {
                 assert_eq!(&today[field], value, "{at}: {field}");
             }

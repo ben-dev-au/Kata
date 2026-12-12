@@ -89,7 +89,12 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const offered = today.offered.map((p) => cards.indexOf(p.card));
         expect(offered, `${at}: offered`).toEqual(arg["offered"]);
         if ("budgetMs" in arg) expect(today.budgetMs, `${at}: budget`).toBe(arg["budgetMs"]);
-        if ("catchingUpDays" in arg) expect(today.catchingUpDays, `${at}: catching up`).toBe(arg["catchingUpDays"]);
+        if ("catchingUpDays" in arg) {
+          // Read on its own after the counts (decision 107); the counts say whether it has days to say.
+          const days = await core.catchingUp(day());
+          expect(days, `${at}: catching up`).toBe(arg["catchingUpDays"]);
+          expect(today.dueLeftOut, `${at}: due left out`).toBe(days !== null);
+        }
         if ("niceWaiting" in arg) expect(today.niceWaiting, `${at}: nice waiting`).toBe(arg["niceWaiting"]);
         if ("holidayUntil" in arg) expect(today.holidayUntil, `${at}: holiday until`).toBe(arg["holidayUntil"]);
         if ("early" in arg) expect(today.early.map((p) => cards.indexOf(p.card)), `${at}: early`).toEqual(arg["early"]);

@@ -243,7 +243,12 @@ impl Run {
             let today = self.lib.today_with(day, order).expect("today's view");
             if first_read {
                 result.offered = u32::try_from(today.offered.len()).unwrap_or(u32::MAX);
-                result.catching_up_days = today.catching_up_days;
+                // As Home reads it: on its own, after the counts.
+                result.catching_up_days = if today.due_left_out {
+                    self.lib.catching_up_with(day, order).expect("catching up")
+                } else {
+                    None
+                };
                 first_read = false;
                 self.watch_offer(n, &today.offered);
                 if self.options.whole_offer {

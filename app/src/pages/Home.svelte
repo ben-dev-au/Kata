@@ -27,6 +27,8 @@
 
   /** What today offers, read with the decks: on each visit, change and focus. */
   let today = $state<Today | null>(null);
+  /** The catching-up estimate, read after today's counts (decision 107): it takes longer. */
+  let catchingUp = $state<number | null>(null);
   /** Answers that can't be saved yet, while today's offer waits for them. */
   let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
@@ -38,7 +40,11 @@
       (found) => {
         if (read === todayReads) {
           today = found;
+          catchingUp = null;
           waiting = null;
+          if (found.dueLeftOut) {
+            readCatchingUp(read);
+          }
         }
       },
       (error: unknown) => {
@@ -46,11 +52,24 @@
         // or, while answers wait to be saved, says that instead.
         if (read === todayReads) {
           today = null;
+          catchingUp = null;
           waiting = answersWaiting(error);
         }
       },
     );
   });
+
+  /** The catching-up estimate for today's read `read`, dropped once a later read has begun; unknown, the line stays empty. */
+  function readCatchingUp(read: number) {
+    library.core.catchingUp(library.day).then(
+      (days) => {
+        if (read === todayReads) {
+          catchingUp = days;
+        }
+      },
+      () => undefined,
+    );
+  }
 
   /** Try again: save the answers waiting, then read everything again. */
   async function saveThenRead() {
@@ -110,7 +129,7 @@
 </header>
 
 <ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead}>{@render newMenu()}</ReadyBar>
-<CatchingUp {today} />
+<CatchingUp {today} days={catchingUp} />
 
 <div class="sections">
   {#each groups as group (group.key)}
