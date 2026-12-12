@@ -17,6 +17,8 @@ before the clock, wherever the clock is.
 | `{"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 25000}}` | Answer one prompt in Flip; the answer took `durationMs` (10,000 unless given). |
 | `{"answerElsewhere": {"card": 0, "grade": "good", "durationMs": 50000, "at": 0}}` | Answer a card's front on another device, `at` ms from now (0 unless given), and sync both ways. |
 | `{"edit": {"card": 0, "kind": "cloze", "front": "..."}}` | Edit a card from a fresh read, as the editor saves: any of `kind`, `front` and `back`. The save must go through. |
+| `{"read": {"card": 0, "as": "mine"}}` | Read a card to edit, as an editor page does, and keep its stamp as `mine`. |
+| `{"editFrom": {"card": 0, "read": "mine", "back": "...", "outcome": "saved", "as": "mine"}}` | Edit a card from the read kept as `read`, setting any of `kind`, `front` and `back`. What came of it is `outcome`: `saved`, `changedElsewhere` or `gone`. A saved edit's new stamp is kept as `as`, if given. |
 | `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
 | `{"deckField": {"deck": "A", "assessments": ["2027-03-01"], "nice": true}}` | Set deck A's assessment dates (`YYYY-MM-DD`, kept sorted and once) or its nice-to-learn mark, or both. |
 | `{"nice": {"card": 0, "value": true}}` | Mark a card nice to learn, or not. |

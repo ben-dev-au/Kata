@@ -259,7 +259,7 @@ test("a_change_elsewhere_asks_which_to_keep", async ({ page }) => {
   const id = ids[0] ?? "";
   await editCard(page, id);
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type(" (mine)");
   const asked = top(page).locator("[data-changed-elsewhere]");
@@ -272,12 +272,12 @@ test("a_change_elsewhere_asks_which_to_keep", async ({ page }) => {
   await expect(field(page, "back")).toHaveText("Paris, said elsewhere");
   // Again, keeping mine this time.
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said again"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type("?");
   await asked.getByRole("button", { name: "Keep mine" }).click();
   await expect(asked).toHaveCount(0);
-  await expect.poll(async () => await stored(page, id)).toMatchObject({ front: "France?", back: "Paris, said elsewhere" });
+  await expect.poll(async () => await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere?" });
 });
 
 test("pasting_an_image_makes_a_media_file", async ({ page }) => {
@@ -714,7 +714,7 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   const id = ids[0] ?? "";
   await editCard(page, id);
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type(" (mine)");
   await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
@@ -723,7 +723,7 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   const held = top(page).locator("[data-leave-held]");
   await expect(held).toContainText("isn't saved");
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
-  await expect(field(page, "front")).toHaveText("France (mine)");
+  await expect(field(page, "back")).toHaveText("Paris (mine)");
   await held.getByRole("button", { name: "Leave without saving" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
   expect(await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere" });
@@ -735,7 +735,7 @@ test("a_deck_from_the_sidebar_waits_while_an_edit_is_held", async ({ page }) => 
   const id = ids[0] ?? "";
   await editCard(page, id);
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type(" (mine)");
   await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();

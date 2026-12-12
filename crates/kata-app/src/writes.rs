@@ -549,12 +549,11 @@ fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) ->
                     record.ours.pop_front();
                 }
                 record.current = Some(now.clone());
-            } else if let Ok(EditOutcomeView::ChangedElsewhere { card: now }) = &outcome
-                && record.current.as_ref() == Some(&now.seen)
-            {
-                // Refused only for this queue's own writes, as another
-                // editor's edit is (decision 101): nothing else changed the
-                // card, so its own writes still go on from their stamp.
+            } else if let Ok(EditOutcomeView::ChangedElsewhere { .. }) = &outcome {
+                // Refusing it wrote nothing, so the queue's own writes still
+                // go on from their stamps. Those move on only for the fields
+                // each wrote, so a change made elsewhere since, to any
+                // field, is still met (decision 101).
             } else {
                 record.ours.clear();
                 record.current = None;

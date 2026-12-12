@@ -1084,14 +1084,14 @@ test("done_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) => {
   const editor = layer(page).locator("[data-review-editor]");
   await expect(editor).toBeVisible();
   await page.evaluate((id) => (window as unknown as { kataFake: { editBack(id: string, back: string): void } }).kataFake.editBack(id, "Canberra, said elsewhere"), id);
-  await editor.locator("[data-field=front] .cm-content").click();
+  await editor.locator("[data-field=back] .cm-content").click();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type(" (mine)");
   await expect(editor.locator("[data-changed-elsewhere]")).toBeVisible();
   await editor.getByRole("button", { name: "Done" }).click();
   const held = editor.locator("[data-leave-held]");
   await expect(held).toContainText("isn't saved");
-  await expect(editor.locator("[data-field=front] .cm-content")).toHaveText("Capital of Australia? (mine)");
+  await expect(editor.locator("[data-field=back] .cm-content")).toHaveText("Canberra (mine)");
   await held.getByRole("button", { name: "Leave without saving" }).click();
   await expect(editor).toHaveCount(0);
   await expect(card(page)).toBeVisible();

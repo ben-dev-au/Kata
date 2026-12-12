@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reading a card to edit it, and saving an edit only if nothing changed the
-//! card since it was read: another window, or another device through sync,
-//! may have changed it meanwhile, and an edit must never overwrite that
-//! unseen.
+//! Reading a card to edit it, and saving an edit only if none of the fields
+//! it sets changed since it was read: another window, or another device
+//! through sync, may have changed the card meanwhile, and an edit must never
+//! overwrite that unseen. A change to another field stands beside it.
 
 use std::num::NonZeroU16;
 
@@ -28,7 +28,7 @@ const EDITED: &str = "('deck', 'kind', 'front', 'back', 'extra', 'choices', 'nic
 const EDITED_ORDER: [&str; 7] = ["deck", "kind", "front", "back", "extra", "choices", "nice"];
 
 /// What an edit started from: the clock of each field the editor writes.
-/// Any of them differing later means the card changed unseen, even by a
+/// One of them differing later means that field changed unseen, even by a
 /// change older than the read (sync can bring one late, and it may win its
 /// field), which the newest clock alone would miss.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -56,8 +56,9 @@ pub enum EditOutcome {
     /// Saved (or there was nothing to change). The next save starts from
     /// `seen`.
     Saved { seen: EditStamp },
-    /// The card changed since it was read; nothing was written. This is
-    /// the card now, to show beside the edit.
+    /// A field the edit sets changed since it was read (or the kind, for
+    /// its text); nothing was written. This is the card now, to show
+    /// beside the edit.
     ChangedElsewhere(EditableCard),
     /// The card was deleted since it was read; nothing was written.
     Gone,
@@ -251,8 +252,14 @@ impl Library {
         Ok(EditStamp(clocks))
     }
 
-    /// Save `fields` to card `id` if none of its edited fields changed
-    /// since the read that gave `seen`.
+    /// Save `fields` to card `id` if none of the fields it sets changed
+    /// since the read that gave `seen`, field by field: a change made
+    /// meanwhile to another field stands beside this one (decision 101).
+    /// A change of kind meets any change of the card's text, and the
+    /// reverse, as the kind says how the text reads. The stamp saving
+    /// gives is the read's, moved on only for the fields saved: a change
+    /// made meanwhile to another field, never seen, is still met by a
+    /// later edit of that field from it.
     /// `edit_card` stays for importers, which have no read to start from.
     ///
     /// # Errors
@@ -264,18 +271,49 @@ impl Library {
         seen: &EditStamp,
         fields: Vec<CardField>,
     ) -> Result<EditOutcome> {
+        let set: Vec<usize> = fields.iter().filter_map(|field| edited_at(field.name())).collect();
         // The check, the write and the new stamp in one write transaction:
         // a change another program commits can't land between them.
         self.in_write(|lib| {
             let Some(now) = lib.editable(id)? else {
                 return Ok(EditOutcome::Gone);
             };
-            if now.seen != *seen {
+            if met(&set).any(|at| now.seen.0.get(at) != seen.0.get(at)) {
                 return Ok(EditOutcome::ChangedElsewhere(now));
             }
             lib.edit_card(id, fields)?;
-            let seen = lib.edit_stamp(id)?;
-            Ok(EditOutcome::Saved { seen })
+            let after = lib.edit_stamp(id)?;
+            let mut left = seen.0.clone();
+            for &at in &set {
+                if let (Some(clock), Some(new)) = (left.get_mut(at), after.0.get(at)) {
+                    *clock = *new;
+                }
+            }
+            Ok(EditOutcome::Saved { seen: EditStamp(left) })
         })
     }
 }
+
+/// Where the edited field `name` is in a stamp, if it is one.
+fn edited_at(name: &str) -> Option<usize> {
+    EDITED_ORDER.iter().position(|f| *f == name)
+}
+
+/// The fields whose change since a read stops an edit setting the fields
+/// at `set`: those, and, as the kind says how the text reads, the kind for
+/// any text and the text for the kind.
+fn met(set: &[usize]) -> impl Iterator<Item = usize> + '_ {
+    let kind = edited_at("kind");
+    let text: Vec<usize> = TEXT.iter().filter_map(|name| edited_at(name)).collect();
+    let sets_text = set.iter().any(|at| text.contains(at));
+    let sets_kind = set.iter().any(|at| Some(*at) == kind);
+    let also: Vec<usize> = match (sets_kind, sets_text) {
+        (true, _) => text,
+        (false, true) => kind.into_iter().collect(),
+        (false, false) => vec![],
+    };
+    set.iter().copied().chain(also)
+}
+
+/// The fields of a card's text, which its kind says how to read.
+const TEXT: [&str; 4] = ["front", "back", "extra", "choices"];

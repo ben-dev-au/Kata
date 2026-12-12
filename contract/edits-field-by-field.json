@@ -1,0 +1,16 @@
+{
+  "about": "An edit is saved beside a change made to another field since its read, and refused over a change to a field it sets: the kind counts as part of the text, as it says how the text reads.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 1 } },
+    { "read": { "card": 0, "as": "mine" } },
+    { "edit": { "card": 0, "front": "Q0, said elsewhere" } },
+    { "editFrom": { "card": 0, "read": "mine", "back": "a0, mine", "outcome": "saved", "as": "mine" } },
+    { "editFrom": { "card": 0, "read": "mine", "front": "Q0, mine", "outcome": "changedElsewhere" } },
+    { "editFrom": { "card": 0, "read": "mine", "back": "a0, mine again", "outcome": "saved" } },
+    { "read": { "card": 0, "as": "fresh" } },
+    { "edit": { "card": 0, "kind": "reversed" } },
+    { "editFrom": { "card": 0, "read": "fresh", "back": "a0, too late", "outcome": "changedElsewhere" } },
+    { "decks": { "Words": { "newCards": 1, "new": 2 } } }
+  ]
+}

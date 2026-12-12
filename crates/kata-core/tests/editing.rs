@@ -61,20 +61,43 @@ fn an_edit_from_an_older_read_is_not_saved() {
     let id = add(&mut lib);
     let mine = lib.card_for_edit(id).unwrap().unwrap();
     clock.advance(1_000);
-    // Another window changes the front meanwhile.
+    // Another window changes the front meanwhile; this one changes it too.
     lib.edit_card(id, vec![CardField::Front("What does the `?` operator do?".into())]).unwrap();
-    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Back("Mine".into())]).unwrap();
+    let outcome = lib
+        .edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into()), CardField::Back("Mine".into())])
+        .unwrap();
     let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
     assert_eq!(newer.front, "What does the `?` operator do?");
     assert_eq!(newer.back, "Returns early on an error", "nothing of mine was written");
     assert_eq!(lib.card_for_edit(id).unwrap().unwrap(), newer);
     // Keeping mine: saved from the newer read.
-    let outcome = lib.edit_card_if(id, &newer.seen, vec![CardField::Back("Mine".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &newer.seen, vec![CardField::Front("Mine".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
     // Suspending isn't editing the card's text: it doesn't count.
     let now = lib.card_for_edit(id).unwrap().unwrap();
     lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
     let outcome = lib.edit_card_if(id, &now.seen, vec![CardField::Extra("More".into())]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+}
+
+#[test]
+fn an_edit_of_one_field_is_saved_over_a_change_to_another_and_still_meets_that_change() {
+    let (mut lib, clock) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    clock.advance(1_000);
+    // Another window changes the front meanwhile; this one changes the back.
+    lib.edit_card(id, vec![CardField::Front("Theirs".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Back("Mine".into())]).unwrap();
+    let EditOutcome::Saved { seen } = outcome else { panic!("{outcome:?}") };
+    let now = lib.card_for_edit(id).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Theirs", "Mine"), "both kept");
+    // This window never saw their front: changing it from here meets it.
+    let outcome = lib.edit_card_if(id, &seen, vec![CardField::Front("Mine too".into())]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("saved over it: {outcome:?}") };
+    assert_eq!(newer.front, "Theirs");
+    // Its own field goes on from the stamp its save gave.
+    let outcome = lib.edit_card_if(id, &seen, vec![CardField::Back("Mine again".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
 }
 

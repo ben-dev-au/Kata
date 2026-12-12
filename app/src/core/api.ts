@@ -384,7 +384,7 @@ export interface CardPreview {
 /** What saving an edit did. Nothing is written unless it is `saved`. */
 export type EditOutcome =
   | { kind: "saved"; seen: string }
-  /** Changed since it was read (here or on another device): the card now. */
+  /** A field it sets changed since it was read (here or on another device), or the kind, for its text: the card now. */
   | { kind: "changedElsewhere"; card: EditableCard }
   /** Deleted since it was read. */
   | { kind: "gone" };
@@ -515,7 +515,7 @@ export interface CoreApi {
   addCards(deck: string, cards: CardInput[]): Promise<string[]>;
   /** The card as the editor shows it, or `null` when it is missing or deleted. */
   cardForEdit(id: string): Promise<EditableCard | null>;
-  /** Save `edit` if nothing changed the card since the read that gave `seen`. */
+  /** Save `edit` if none of the fields it sets changed since the read that gave `seen` (the kind counts for the text); a change to another field stands beside it. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
   /**
    * Queue `edit` from the editor labelled `editor`, written `EDIT_DELAY_MS`

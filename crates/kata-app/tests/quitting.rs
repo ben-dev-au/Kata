@@ -485,6 +485,22 @@ fn a_kept_edit_meeting_a_change_made_elsewhere_is_told_and_kept_aside() {
 }
 
 #[test]
+fn a_kept_edit_of_one_field_is_written_over_a_later_sessions_change_to_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards =
+        edit_kept_as(dir.path(), |_| CardEdit { front: None, back: Some("Paris".into()), ..edit_front("") });
+    // The next session changes the front before the kept edit is written.
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(notices, vec![], "nothing set aside");
+    let now = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Francia", "Paris"));
+}
+
+#[test]
 fn a_kept_edit_of_a_card_deleted_elsewhere_is_told_by_its_last_front_and_kept_aside() {
     let dir = tempfile::tempdir().unwrap();
     let cards = edit_kept(dir.path());

@@ -35,11 +35,22 @@ test("the scenarios are found", () => {
   expect(scenarios.length).toBeGreaterThanOrEqual(5);
 });
 
+/** The fields a step sets, as an edit: any of `kind`, `front` and `back`. */
+function editOf(arg: Record<string, unknown>): CardEdit {
+  const edit: CardEdit = {};
+  for (const field of ["kind", "front", "back"] as const) {
+    if (field in arg) Object.assign(edit, { [field]: arg[field] });
+  }
+  return edit;
+}
+
 test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
   const core = new FakeCore({ specs: [] });
   const decks = new Map<string, string>();
   const cards: string[] = [];
   const answers: string[] = [];
+  /** The editor's reads kept by name, each a stamp to save from. */
+  const reads = new Map<string, string>();
   const dayStart = () => Date.now() - HOUR_MS;
   const day = () => ({ dayStart: dayStart(), nextDayStart: dayStart() + 24 * HOUR_MS, localDay: Math.floor(dayStart() / (24 * HOUR_MS)) });
   const deckId = (deck: unknown) => {
@@ -109,13 +120,21 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
       }
       case "edit": {
         const id = cardId(arg["card"]);
-        const edit: CardEdit = {};
-        for (const field of ["kind", "front", "back"] as const) {
-          if (field in arg) Object.assign(edit, { [field]: arg[field] });
-        }
         const seen = (await core.cardForEdit(id))?.seen ?? "";
-        const saved = await core.editCard(id, seen, edit);
+        const saved = await core.editCard(id, seen, editOf(arg));
         if (saved.kind !== "saved") throw new Error(`${at}: not saved`);
+        break;
+      }
+      case "read": {
+        reads.set(String(arg["as"]), (await core.cardForEdit(cardId(arg["card"])))?.seen ?? "");
+        break;
+      }
+      case "editFrom": {
+        const seen = reads.get(String(arg["read"]));
+        if (seen === undefined) throw new Error(`${at}: no read ${String(arg["read"])}`);
+        const outcome = await core.editCard(cardId(arg["card"]), seen, editOf(arg));
+        expect(outcome.kind, at).toBe(arg["outcome"]);
+        if (outcome.kind === "saved" && "as" in arg) reads.set(String(arg["as"]), outcome.seen);
         break;
       }
       case "suspend": {

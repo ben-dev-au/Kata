@@ -45,7 +45,7 @@ import {
 } from "./api";
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
-import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
+import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
@@ -133,7 +133,7 @@ export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   /** Edits kept from quitting anyway, each to a card deleted since: more for opening to say than the screen holds. */
   "kept-aside": {
     specs: [spec("Spanish verbs", null, 10, 2, 0)],
-    unsaved: Array.from({ length: 24 }, (_, i): KeptWrite => ({ batch: `kept-${String(i)}`, kind: "edit", card: id(9, i), seen: seenOf(0), edit: { front: `Gone ${String(i)}` } })),
+    unsaved: Array.from({ length: 24 }, (_, i): KeptWrite => ({ batch: `kept-${String(i)}`, kind: "edit", card: id(9, i), seen: seenOf(UNCHANGED), edit: { front: `Gone ${String(i)}` } })),
   },
   /** Names at the edges: the longest the app writes, one far longer from elsewhere, right to left. */
   names: {
@@ -192,8 +192,8 @@ interface FakeCard {
   extra: string;
   /** A multiple-choice card's own wrong options. */
   choices: string[];
-  /** The change that last set its deck, kind or text: edits read before it aren't saved. */
-  changed: number;
+  /** The change that last set each field a stamp covers: an edit read before it isn't saved over it. */
+  changed: Changes;
   /** How far along once reviewed; a card with no prompt reviewed is new whatever this says. */
   progress: Progress;
   /** Each prompt the card asks, in card order. */
@@ -314,7 +314,7 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     back,
     extra,
     choices: [],
-    changed: 0,
+    changed: UNCHANGED,
     progress,
     prompts: schedules(kind, front, progress, due, n, born),
     folded: fold(`${front}\n${back}\n${extra}`),
@@ -423,6 +423,11 @@ function sortedDates(list: readonly string[]): string[] {
   const bad = list.find((d) => !isDate(d));
   if (bad !== undefined) throw badInput(`${JSON.stringify(bad)} is not a date written YYYY-MM-DD`);
   return [...new Set(list)].sort();
+}
+
+/** `changed` with each of `fields` set to change number `n`. */
+function changedNow(changed: Changes, fields: readonly string[], n: number): Changes {
+  return STAMPED.map((field, at) => (fields.includes(field) ? n : (changed[at] ?? 0)));
 }
 
 function editable(card: FakeCard): EditableCard {
@@ -1036,7 +1041,7 @@ export class FakeCore implements CoreApi {
           back: input.back,
           extra: input.extra,
           choices: [...input.choices],
-          changed: this.#changes,
+          changed: STAMPED.map(() => this.#changes),
           progress: "new",
           prompts: schedules(input.kind, input.front, "new", false, 0, Date.now()),
           folded: fold(`${input.front}\n${input.back}\n${input.extra}`),
@@ -1093,7 +1098,7 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  /** Write a checked edit if nothing changed the card since `seen`. */
+  /** Write a checked edit if none of the fields it sets changed since `seen`, field by field, as the core's: its stamp then moves on only for those. */
   #editNow(cardId: string, seen: string, edit: CardEdit): EditOutcome {
     this.#usable();
     const read = parsedSeen(seen);
@@ -1103,14 +1108,15 @@ export class FakeCore implements CoreApi {
     if (!card) {
       return { kind: "gone" };
     }
-    if (card.changed > read) {
+    const fields = STAMPED.filter((field) => edit[field] !== undefined);
+    if (metBy(fields).some((at) => card.changed[at] !== read[at])) {
       return { kind: "changedElsewhere", card: editable(card) };
     }
     if (deck !== undefined) {
       this.#liveDeck(deck, true);
     }
     this.#set(card, deck === undefined ? edit : { ...edit, deck });
-    return { kind: "saved", seen: seenOf(card.changed) };
+    return { kind: "saved", seen: seenOf(STAMPED.map((field, at) => (fields.includes(field) ? card.changed[at] : read[at]) ?? 0)) };
   }
 
   addMedia(bytes: Uint8Array): Promise<string> {
@@ -1193,7 +1199,7 @@ export class FakeCore implements CoreApi {
       back,
       extra: "",
       choices: [],
-      changed: 0,
+      changed: UNCHANGED,
       progress: "new",
       prompts: schedules(kind, front, "new", false, 0, Date.now()),
       folded: fold(`${front}\n${back}`),
@@ -1269,7 +1275,7 @@ export class FakeCore implements CoreApi {
     // The mark is one of the fields an edit's stamp covers.
     if (Boolean(card.nice) !== value) {
       this.#changes += 1;
-      card.changed = this.#changes;
+      card.changed = changedNow(card.changed, ["nice"], this.#changes);
     }
     card.nice = value;
   }
@@ -1397,7 +1403,11 @@ export class FakeCore implements CoreApi {
       prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
     this.#changes += 1;
-    Object.assign(card, next, { choices: [...next.choices], prompts, changed: this.#changes, folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    const differ = STAMPED.filter((field) => {
+      if (field === "choices") return next.choices.length !== card.choices.length || next.choices.some((c, i) => c !== card.choices[i]);
+      return field === "nice" ? next.nice !== Boolean(card.nice) : next[field] !== card[field];
+    });
+    Object.assign(card, next, { choices: [...next.choices], prompts, changed: changedNow(card.changed, differ, this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
     card.progress = progressNow(card);
   }
 

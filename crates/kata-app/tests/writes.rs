@@ -360,6 +360,43 @@ fn a_change_made_elsewhere_is_still_found() {
 }
 
 #[test]
+fn a_change_made_elsewhere_to_another_field_lets_the_edit_through() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.after_writes(|lib| commands::edit_card(lib, card, &seen, edit_back("Elsewhere"))).unwrap();
+    shared.edit_card_later(card, A, &seen, edit_front("Mine")).unwrap();
+    let (_, settled) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(settled, EditOutcomeView::Saved { .. }), "{settled:?}");
+    assert_eq!(sides(&shared, card), ("Mine".into(), "Elsewhere".into()));
+    // The editor never saw that back: changing it meets the change.
+    shared.edit_card_later(card, A, &seen, edit_back("Mine too")).unwrap();
+    let (_, settled) = written(shared.flush_edit(card, A).unwrap());
+    let EditOutcomeView::ChangedElsewhere { card: theirs } = settled else { panic!("{settled:?}") };
+    assert_eq!(theirs.back, "Elsewhere");
+}
+
+#[test]
+fn an_editor_goes_on_from_its_own_save_past_a_change_elsewhere_and_another_editors_refusal() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    // The back changes elsewhere; A saves its front over it.
+    shared.after_writes(|lib| commands::edit_card(lib, card, &seen, edit_back("Elsewhere"))).unwrap();
+    shared.edit_card_later(card, A, &seen, edit_front("Fran")).unwrap();
+    written(shared.flush_edit(card, A).unwrap());
+    // B, from the same read, changes the front too: it hears of A's change.
+    shared.edit_card_later(card, B, &seen, edit_front("Theirs")).unwrap();
+    let (_, theirs) = written(shared.flush_edit(card, B).unwrap());
+    assert!(matches!(theirs, EditOutcomeView::ChangedElsewhere { .. }), "{theirs:?}");
+    // A hadn't heard of its own save, and goes on typing: still its own.
+    shared.edit_card_later(card, A, &seen, edit_front("France")).unwrap();
+    let (_, mine) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(mine, EditOutcomeView::Saved { .. }), "{mine:?}");
+    assert_eq!(sides(&shared, card), ("France".into(), "Elsewhere".into()));
+}
+
+#[test]
 fn a_fault_that_always_fails_does_not_block_the_queue() {
     let (shared, _, cards) = shared_with(2);
     let card = &cards[0];

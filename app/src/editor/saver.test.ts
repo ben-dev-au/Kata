@@ -104,10 +104,24 @@ test("a_change_elsewhere_is_never_overwritten_and_mine_can_be_kept", async () =>
   expect(saver.theirs).toBeNull();
 });
 
-test("theirs_can_be_used_and_saving_goes_on_from_it", async () => {
+test("a_change_elsewhere_to_another_field_is_saved_beside_mine", async () => {
   const { core, card, saver } = await opened();
   core.editBack(card.id, "Theirs");
   saver.change(typed(card, { front: "Mine" }), card.deck);
+  await saver.flush();
+  expect(saver.state).toBe("saved");
+  expect(core.stored(card.id)).toMatchObject({ front: "Mine", back: "Theirs" });
+  // Never seen here, their back is still met by an edit of it.
+  saver.change(typed(card, { front: "Mine", back: "Mine too" }), card.deck);
+  await saver.flush();
+  expect(saver.state).toBe("changedElsewhere");
+  expect(core.stored(card.id)?.back).toBe("Theirs");
+});
+
+test("theirs_can_be_used_and_saving_goes_on_from_it", async () => {
+  const { core, card, saver } = await opened();
+  core.editBack(card.id, "Theirs");
+  saver.change(typed(card, { back: "Mine" }), card.deck);
   await saver.flush();
   const theirs = saver.useTheirs();
   expect(theirs).toMatchObject({ front: "France", back: "Theirs" });

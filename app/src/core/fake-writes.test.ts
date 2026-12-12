@@ -408,6 +408,65 @@ test("a kept edit from a later session meets its own conflict check, as the core
   expect(again.stored(a)?.front).toBe("La France");
 });
 
+test("a change made elsewhere to another field lets an edit through, and is still met in its own field", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  core.editBack(card, "Elsewhere");
+  // Saved directly, then through the queue, each from the read before it.
+  const direct = await core.editCard(card, seen, { extra: "Mine" });
+  expect(direct.kind).toBe("saved");
+  await core.editCardLater(card, A, seen, { front: "Mine" });
+  expect(outcomeOf(await core.flushEdit(card, A))?.kind).toBe("saved");
+  expect(core.stored(card)).toMatchObject({ front: "Mine", back: "Elsewhere", extra: "Mine" });
+  // Neither save saw that back: changing it from either stamp meets it.
+  await core.editCardLater(card, A, seen, { back: "Mine too" });
+  expect(outcomeOf(await core.flushEdit(card, A))?.kind).toBe("changedElsewhere");
+  if (direct.kind !== "saved") throw new Error("not saved");
+  expect((await core.editCard(card, direct.seen, { back: "Mine too" })).kind).toBe("changedElsewhere");
+  expect(core.stored(card)?.back).toBe("Elsewhere");
+});
+
+test("an editor goes on from its own save past a change elsewhere and another editor's refusal", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  core.editBack(card, "Elsewhere");
+  await core.editCardLater(card, A, seen, { front: "Fran" });
+  await core.flushEdit(card, A);
+  await core.editCardLater(card, B, seen, { front: "Theirs" });
+  expect(outcomeOf(await core.flushEdit(card, B))?.kind).toBe("changedElsewhere");
+  // A hadn't heard of its own save, and goes on typing: still its own.
+  await core.editCardLater(card, A, seen, { front: "France" });
+  expect(outcomeOf(await core.flushEdit(card, A))?.kind).toBe("saved");
+  expect(core.stored(card)).toMatchObject({ front: "France", back: "Elsewhere" });
+});
+
+test("a kept edit of one field is written over a later session's change to another", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  first.failWrites(true);
+  await first.editCardLater(a, A, await seenOf(first, a), { back: "Paris" });
+  await first.requestQuit();
+  await first.quitAnyway();
+  const next = new FakeCore({ specs, unsaved: first.kept ?? [], changedElsewhere: { [a]: "Francia" } });
+  expect(await next.openingNotices()).toEqual([]);
+  expect(next.stored(a)).toMatchObject({ front: "Francia", back: "Paris" });
+});
+
+test("a change of kind meets an edit of the text, and the text a change of kind", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  expect((await core.editCard(card, seen, { kind: "reversed" })).kind).toBe("saved");
+  expect((await core.editCard(card, seen, { back: "Mine" })).kind).toBe("changedElsewhere");
+  const now = await seenOf(core, card);
+  expect((await core.editCard(card, now, { front: "Mine" })).kind).toBe("saved");
+  expect((await core.editCard(card, now, { kind: "basic" })).kind).toBe("changedElsewhere");
+  expect(core.stored(card)).toMatchObject({ kind: "reversed", front: "Mine" });
+});
+
 test("a kept file that can't be read is told as set aside, naming the file", async () => {
   const core = new FakeCore({ decks: 1, cards: 1, unsaved: "unreadable" });
   const [told] = await core.openingNotices();
