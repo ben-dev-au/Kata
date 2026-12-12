@@ -258,11 +258,24 @@ export interface DeckTimes {
   all: AnswerTimes[];
 }
 
+/**
+ * A remembered answer's time from the seen mean, with `remembered` and `again` answers among the seen ones: the
+ * mean is r R + (1 - r) R 19.38 / 12.38, Again answers taking FSRS's time beside a Good's, solved for R.
+ */
+function rememberedFrom(seenMs: number, remembered: number, again: number): number {
+  const [againOver, good] = AGAIN_OVER_GOOD;
+  const weighed = remembered * good + again * againOver;
+  return weighed > 0 ? Math.floor((seenMs * (remembered + again) * good) / weighed) : seenMs;
+}
+
 /** The seen, remembered, Again and new sets of `seen` answers and `fresh` first answers' times. */
 function setsOf(seen: readonly TodayAnswer[], fresh: number[]): AnswerSet[] {
   const seenSet = setOf(seen.map((a) => a.durationMs), SEEN);
   // A remembered prompt's time leaves Again answers out: the seen mean holds them, so pricing the remembered share at it would count their extra time twice.
-  const remembered = setOf(seen.filter((a) => !a.again).map((a) => a.durationMs), { ...SEEN, default: seenSet.mean });
+  // Until enough are remembered, the seen mean with the Again share taken out stands for them, once it is measured.
+  const kept = seen.filter((a) => !a.again).map((a) => a.durationMs);
+  const fallback = seenSet.measured ? rememberedFrom(seenSet.mean, kept.length, seen.length - kept.length) : seenSet.mean;
+  const remembered = setOf(kept, { ...SEEN, default: fallback });
   // The Again answers' mean, for the share of each due prompt's answers expected forgotten.
   const again = setOf(seen.filter((a) => a.again).map((a) => a.durationMs), {
     last: SEEN.last,

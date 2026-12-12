@@ -19,6 +19,16 @@ test("the remembered share is priced without Again answers", () => {
   expect([times.seenMs, times.rememberedMs, times.againMs]).toEqual([19_000, 8_000, 30_000]);
 });
 
+test("too few remembered answers among enough seen ones take the Again share out of the seen mean, as the core's do", () => {
+  // 49 at 8 s and 20 Again at 40 s: a seen mean of 17,275 ms, of which a remembered answer takes
+  // 17,275 x 69 x 1238 / (49 x 1238 + 20 x 1938) as FSRS's Again answers take 19.38 s to a Good's 12.38 s.
+  const times = answerTimes([...answers(49, 8_000, false, 0), ...answers(20, 40_000, true, 49)]);
+  expect([times.seenMs, times.rememberedMs]).toEqual([17_275, 14_842]);
+  expect(answerTimes([...answers(50, 8_000, false, 0), ...answers(20, 40_000, true, 50)]).rememberedMs).toBe(8_000);
+  // Fewer than 50 seen answers keep the default.
+  expect(answerTimes([...answers(20, 8_000, false, 0), ...answers(20, 40_000, true, 20)]).rememberedMs).toBe(10_000);
+});
+
 test("too few Again answers scale the remembered time, a minute at most", () => {
   expect(answerTimes(answers(50, 10_000, false, 0)).againMs).toBe(15_654);
   expect(answerTimes(answers(50, 50_000, false, 0)).againMs).toBe(60_000);

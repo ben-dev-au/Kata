@@ -346,7 +346,11 @@ fn sets_from(seen: &[(u32, i64)], new: &[(u32, i64)]) -> [Set; 4] {
     let (remembered, again) = split(seen);
     let durations = |times: &[(u32, i64)]| -> Vec<u32> { times.iter().map(|&(d, _)| d).collect() };
     let seen = Set::of(&durations(seen), SEEN.1, SEEN.2);
-    let remembered = Set::of(&remembered, SEEN.1, seen.mean);
+    // Until enough are remembered, the seen mean with the Again share taken
+    // out stands for them, once it is measured.
+    let fallback =
+        if seen.measured { remembered_from(seen.mean, remembered.len(), again.len()) } else { seen.mean };
+    let remembered = Set::of(&remembered, SEEN.1, fallback);
     let again = Set::of(&again, AGAIN_ENOUGH, again_from(remembered.mean));
     [seen, remembered, again, Set::of(&durations(new), NEW.1, NEW.2)]
 }
@@ -404,6 +408,20 @@ fn deck_times_from(seen: &[Row], new: &[Row]) -> DeckTimes {
     DeckTimes { overall: times_of_sets(all), decks }
 }
 
+/// A remembered answer's time from the seen mean, with `remembered` and
+/// `again` answers among the seen ones: the mean is r R + (1 - r) R x
+/// 19.38 / 12.38, Again answers taking the FSRS simulator's time beside a
+/// Good's, solved for R.
+fn remembered_from(seen_ms: u32, remembered: usize, again: usize) -> u32 {
+    let (again_over, good) = AGAIN_OVER_GOOD;
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    let weighed = count(remembered) * u64::from(good) + count(again) * u64::from(again_over);
+    if weighed == 0 {
+        return seen_ms;
+    }
+    u32::try_from(u64::from(seen_ms) * (count(remembered) + count(again)) * u64::from(good) / weighed)
+        .unwrap_or(u32::MAX)
+}
 /// An Again answer's time from a remembered prompt's, as the FSRS defaults
 /// scale it, a minute at most.
 fn again_from(remembered_ms: u32) -> u32 {
@@ -558,5 +576,26 @@ mod tests {
         assert_eq!((times.answers.seen_ms, times.remembered_ms, times.again_ms), (19_000, 8_000, 30_000));
         let costs = Costs::of(times);
         assert!((costs.due(0.1) - 10_200.0).abs() < 1e-6, "{}", costs.due(0.1));
+    }
+
+    /// Too few remembered answers to measure, among enough seen ones: 49
+    /// at 8 s and 20 Again at 40 s, a seen mean of 17,275 ms. The
+    /// remembered time is taken out of it as if Again answers took the
+    /// FSRS simulator's 19.38 s to a Good's 12.38 s: 17,275 x 69 x 1238 /
+    /// (49 x 1238 + 20 x 1938) = 14,842 ms. The Again answers' own 40 s,
+    /// priced on the forgotten share, can't move it. With 50 remembered,
+    /// they are measured: 8 s.
+    #[test]
+    fn too_few_remembered_answers_take_the_again_share_out_of_the_seen_mean() {
+        let again = i64::from(Grade::Again.rating());
+        let good = i64::from(Grade::Good.rating());
+        let seen = [vec![(8_000, good); 49], vec![(40_000, again); 20]].concat();
+        let times = times_from(&seen, &[]);
+        assert_eq!((times.answers.seen_ms, times.remembered_ms), (17_275, 14_842));
+        let seen = [vec![(8_000, good); 50], vec![(40_000, again); 20]].concat();
+        assert_eq!(times_from(&seen, &[]).remembered_ms, 8_000);
+        // Fewer than 50 seen answers keep the default.
+        let seen = [vec![(8_000, good); 20], vec![(40_000, again); 20]].concat();
+        assert_eq!(times_from(&seen, &[]).remembered_ms, SEEN.2);
     }
 }
