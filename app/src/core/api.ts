@@ -417,10 +417,10 @@ export type CoreErrorDetail =
    * A read that offers cards, refused while `answers` given can't be saved
    * yet (a write failed): it would offer them again. Saving them first
    * answers it. `elsewhere` when those kept from last time wait because
-   * another copy of Kata holds the library; `unlocked` when they wait
-   * because Kata couldn't lock its data folder.
+   * another copy of Kata holds the library; `unlocked`, how many of them
+   * wait because Kata couldn't lock its data folder.
    */
-  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: boolean };
+  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: number };
 
 export class CoreError extends Error {
   readonly detail: CoreErrorDetail;
@@ -436,7 +436,8 @@ export class CoreError extends Error {
 export interface Waiting {
   answers: number;
   elsewhere: boolean;
-  unlocked: boolean;
+  /** How many of `answers` wait because Kata couldn't lock its data folder. */
+  unlocked: number;
 }
 
 /** The answers that wait to be saved, when `error` refuses a read that offers cards until they are; otherwise `null`. */

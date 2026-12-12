@@ -260,7 +260,7 @@ struct Queue {
     /// and none of the writer's. Only reads that offer cards wait, while
     /// answers are among them; this session's own writes go on. Try again
     /// hands them to the writer.
-    unguarded: Option<Waiting>,
+    unguarded: Option<Unguarded>,
     /// They are with the writer again: if the folder still isn't held
     /// alone, they wait as they did, and nothing fails.
     retrying_unguarded: bool,
@@ -318,6 +318,15 @@ impl Queue {
             _ => Ok(()),
         }
     }
+}
+
+/// Writes kept last time that wait as this Kata doesn't hold the data
+/// folder alone, and whether that is because another Kata holds it, or
+/// because no lock on it can be had here.
+#[derive(Debug)]
+struct Unguarded {
+    waiting: Waiting,
+    elsewhere: bool,
 }
 
 /// Why waiting for the queue stopped short.
@@ -768,8 +777,8 @@ impl Shared {
     pub fn retry_writes(&self) {
         let mut queue = self.writes().lock();
         queue.failed = None;
-        if let Some(waiting) = queue.unguarded.take() {
-            queue.kept = Some(waiting.left);
+        if let Some(unguarded) = queue.unguarded.take() {
+            queue.kept = Some(unguarded.waiting.left);
             queue.retrying_unguarded = true;
         }
         drop(queue);
@@ -822,18 +831,22 @@ impl Shared {
         // Decided under the lock the catch-up ends with: a retry handing
         // the kept answers to the writer can't come between the two counts.
         let waiting = self.catch_up(false, true, |queue, caught| {
-            let unguarded = queue
+            let (kept, stood_down) = queue
                 .unguarded
                 .as_ref()
-                .filter(|waiting| editing.is_none_or(|card| waiting.answered.contains(&card)))
-                .map_or(0, |waiting| waiting.left.answers);
-            let unlocked = unguarded > 0;
-            match caught {
-                Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) => {
-                    Some((answers + unguarded, elsewhere, unlocked))
-                }
-                _ => unlocked.then_some((unguarded, false, true)),
-            }
+                .filter(|u| editing.is_none_or(|card| u.waiting.answered.contains(&card)))
+                .map_or((0, false), |u| (u.waiting.left.answers, u.elsewhere));
+            // Those that can't be written yet for a fault, or as the writes
+            // kept last time stopped: each told by its own reason.
+            let (stuck, elsewhere) = match caught {
+                Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) => (answers, elsewhere),
+                _ => (0, false),
+            };
+            // Only the kept answers wait for want of a lock, and none do
+            // when this Kata stood down for another, which has the folder.
+            let unlocked = if stood_down { 0 } else { kept };
+            let answers = stuck + kept;
+            (answers > 0).then_some((answers, elsewhere || (stood_down && kept > 0), unlocked))
         });
         if let Some((answers, elsewhere, unlocked)) = waiting {
             return Err(CommandError::AnswersWaiting { answers, elsewhere, unlocked });
@@ -1036,9 +1049,9 @@ impl Shared {
     /// retry finds the folder held. Reads that offer cards wait for their
     /// answers meanwhile; nothing else does. The writer starts now, so a
     /// retry has one to hand them to.
-    pub(crate) fn kept_unguarded(self: &Arc<Self>, waiting: Waiting) {
+    pub(crate) fn kept_unguarded(self: &Arc<Self>, waiting: Waiting, elsewhere: bool) {
         let mut queue = self.writes().lock();
-        queue.unguarded = Some(waiting);
+        queue.unguarded = Some(Unguarded { waiting, elsewhere });
         self.wake(queue);
     }
 
@@ -1104,7 +1117,7 @@ impl Shared {
             // Still not the folder's alone: they wait as they did.
             Some(stopped) if unguarded && stopped.elsewhere => {
                 queue.kept = None;
-                queue.unguarded = Some(stopped.left);
+                queue.unguarded = Some(Unguarded { waiting: stopped.left, elsewhere: stopped.stood_down });
             }
             Some(stopped) => {
                 queue.kept = Some(stopped.left.left);

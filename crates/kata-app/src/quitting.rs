@@ -76,13 +76,15 @@ impl Quitting {
 pub(crate) struct KeptStopped {
     pub(crate) left: Waiting,
     pub(crate) why: String,
-    /// Another Kata holds the data folder.
+    /// The data folder isn't this Kata's alone...
     pub(crate) elsewhere: bool,
+    /// ...as it stood down for another Kata, which holds it now.
+    pub(crate) stood_down: bool,
 }
 
 impl KeptStopped {
     fn by(left: Waiting, why: String) -> Self {
-        Self { left, why, elsewhere: false }
+        Self { left, why, elsewhere: false, stood_down: false }
     }
 }
 
@@ -154,7 +156,7 @@ impl Shared {
             // looks for the folder again; this session's own writes go on.
             Replayed::Unguarded if unsaved::any_kept(&folder) => {
                 found.push(Notice::KeptWaiting);
-                self.kept_unguarded(unsaved::waiting_on(&folder, Some(lib)));
+                self.kept_unguarded(unsaved::waiting_on(&folder, Some(lib)), folder.stood_down());
             }
             Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Unguarded => {}
         }
@@ -194,6 +196,7 @@ impl Shared {
             // holds it alone, and this session's writes wait behind them.
             Replayed::Unguarded => Some(KeptStopped {
                 elsewhere: true,
+                stood_down: folder.stood_down(),
                 ..KeptStopped::by(waiting(), "the data folder is no longer this Kata's alone".into())
             }),
             // Written: a file that couldn't be removed holds nothing up.

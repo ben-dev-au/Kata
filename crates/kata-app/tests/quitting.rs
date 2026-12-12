@@ -821,7 +821,7 @@ fn a_read_that_offers_cards_says_kept_answers_wait_while_they_cant_be_written() 
     let day = commands::DayInput { day_start: T0 + DAY, next_day_start: T0 + 2 * DAY, local_day };
     // The kept answers stopped short: read now, today would offer card 0 again.
     let read = shared.after_writes(|lib| commands::today(lib, &day)).map(|_| ());
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: false }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 0 }));
     other.execute_batch("COMMIT").unwrap();
     shared.retry_writes();
     // Saved on Try again: then today is read, with them written.
@@ -2200,7 +2200,7 @@ fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go()
     shared.retry_writes();
     assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
     let read = shared.after_writes(|_| Ok(()));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true, unlocked: false }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true, unlocked: 0 }));
     // Once that one lets go, Try again takes the folder back and writes them.
     drop(second);
     shared.retry_writes();
@@ -2226,7 +2226,7 @@ fn kept_answers_an_unguarded_open_cant_write_pause_study_until_try_again_writes_
         // Study would offer card 0 again: reads that offer cards say the
         // answers wait; reads that only show the library answer all the same.
         let read = shared.after_writes(|_| Ok(()));
-        assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true }));
+        assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
         assert_eq!(shared.after_own_writes(|lib| Ok(grades(lib))), Ok(vec![]));
         shared
     });
@@ -2271,13 +2271,13 @@ fn kept_answers_an_unguarded_open_cant_write_pause_only_reads_that_offer_cards()
     assert_eq!(shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().front, "Espagne");
     // Only reads that offer cards wait, for the kept answers alone.
     let read = shared.after_writes(|_| Ok(()));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
     // Try again while the folder still isn't held alone: they wait as they
     // did, and nothing has failed.
     shared.retry_writes();
     assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
     let read = shared.after_writes(|_| Ok(()));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
     shared.review_later(&front(&cards[1]), Grade::Easy, StudyMode::Flip, 2_000).unwrap();
     assert_eq!(grades_of(&shared, &cards[1]), ["Good", "Easy"]);
 }
@@ -2294,12 +2294,12 @@ fn a_try_again_between_catching_up_and_counting_kept_answers_still_pauses_study(
     let again = Arc::clone(&shared);
     shared.once_caught_up(move || again.retry_writes());
     let read = shared.after_writes(|lib| Ok(grades(lib)));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
     // Still not the folder's alone: they wait as they did.
     shared.release_writer();
     assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
     let read = shared.after_writes(|_| Ok(()));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
 }
 
 #[test]
@@ -2317,7 +2317,7 @@ fn kept_answers_an_unguarded_open_cant_write_never_stop_another_card_being_opene
     assert_eq!(open(&shared).unwrap().unwrap().front, "Espagne");
     // Reads that offer cards still wait for the kept answers.
     let read = shared.after_writes(|_| Ok(()));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
 }
 
 #[test]
@@ -2340,7 +2340,7 @@ fn a_card_with_kept_answers_waiting_opens_to_edit_once_they_are_written() {
         // waits for them, as study does.
         assert_eq!(
             open(&shared),
-            Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true })
+            Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 })
         );
         shared
     });
@@ -2356,6 +2356,53 @@ fn a_card_with_kept_answers_waiting_opens_to_edit_once_they_are_written() {
     shared.edit_card_later(&cards[0], EDITOR, &card.seen, cloze).unwrap();
     assert!(matches!(shared.flush_edit(&cards[0], EDITOR), Ok(Some(_))));
     assert_eq!(shared.after_own_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn only_the_kept_answers_are_said_to_wait_for_the_lock_beside_this_sessions_own_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+    // This session's own answer fails to write, as a busy disk does.
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Easy, StudyMode::Flip, 2_000).unwrap();
+    assert!(shared.settle_writes(Duration::from_secs(60)).failed.is_some());
+    // Four wait: the three kept for want of a lock, and this session's own.
+    let read = shared.after_writes(|_| Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 4, elsewhere: false, unlocked: 3 }));
+}
+
+#[test]
+fn kept_answers_waiting_after_standing_down_for_another_kata_say_another_copy_has_it_open() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let locks = locks(dir.path());
+    fs::create_dir_all(&locks).unwrap();
+    // Opened with no lock to be had: the kept answers wait unguarded.
+    let shared = with_locks_unusable(&locks, || {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+        shared.use_folder(held_looking_at_once(dir.path(), &locks, no_locks));
+        let mut lib = reopened(dir.path());
+        shared.replay_kept_within(&mut lib, WHOLE);
+        shared.opener().finish(Ok(lib));
+        assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+        shared
+    });
+    // Another Kata takes the lock first; Try again finds it, and this one stands down.
+    let second = DataFolder::hold_in(dir.path(), &[&locks], no_locks).unwrap();
+    shared.retry_writes();
+    assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true, unlocked: 0 }));
+    // Once it lets go, Try again takes the folder and writes them.
+    drop(second);
+    shared.retry_writes();
+    assert_eq!(shared.after_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+    assert_eq!(grades_of(&shared, &cards[0]), ["Again", "Good", "Easy"]);
 }
 
 #[test]
@@ -2402,7 +2449,7 @@ fn answers_still_in_a_session_file_pause_study_when_taking_them_in_fails() {
     shared.opener().finish(Ok(lib));
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
     let read = shared.after_writes(|_| Ok(()));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 1, elsewhere: false, unlocked: false }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 1, elsewhere: false, unlocked: 0 }));
     assert_eq!(shared.unsaved(), Unsaved { answers: 1, edits: 0, undos: 0 });
     assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(0));
     drop(cards);

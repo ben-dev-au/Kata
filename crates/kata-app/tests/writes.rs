@@ -460,7 +460,7 @@ fn a_read_that_offers_cards_says_answers_wait_while_they_cant_be_written() {
     });
     assert_eq!(
         (read, ran),
-        (Err(CommandError::AnswersWaiting { answers: 2, elsewhere: false, unlocked: false }), false)
+        (Err(CommandError::AnswersWaiting { answers: 2, elsewhere: false, unlocked: 0 }), false)
     );
     // A read that only shows the library answers all the same.
     assert_eq!(shared.after_own_writes(|_| Ok(())), Ok(()));

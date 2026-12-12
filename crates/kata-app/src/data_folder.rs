@@ -220,6 +220,14 @@ impl DataFolder {
         self.guard.folder.is_some() || self.local_held()
     }
 
+    /// Whether this Kata let go of its locks here because another Kata
+    /// took one, and waits for that one to let go: another copy has the
+    /// folder, rather than no lock being had at all.
+    #[must_use]
+    pub fn stood_down(&self) -> bool {
+        !self.guard.let_go.lock().unwrap_or_else(PoisonError::into_inner).paths.is_empty()
+    }
+
     /// Whether a lock on this machine is held, its file still the one
     /// locked. One deleted (a cleaner emptying its folder) is taken again,
     /// unless another Kata took it first: then this one lets them all go,

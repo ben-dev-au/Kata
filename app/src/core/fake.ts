@@ -1612,7 +1612,7 @@ export class FakeCore implements CoreApi {
     // As the core's: never read past answers that can't be saved yet.
     return this.#writes.caughtUp().then((failed) => {
       const { answers } = this.#writes.unsaved();
-      return failed !== null && answers > 0 ? Promise.reject(new CoreError({ kind: "answersWaiting", answers, elsewhere: false, unlocked: false })) : read();
+      return failed !== null && answers > 0 ? Promise.reject(new CoreError({ kind: "answersWaiting", answers, elsewhere: false, unlocked: 0 })) : read();
     });
   }
 
