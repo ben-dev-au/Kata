@@ -408,6 +408,27 @@ fn quitting_anyway_with_nowhere_to_keep_them_stays_held() {
 }
 
 #[test]
+fn an_edit_that_couldnt_be_kept_can_still_be_left_without_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    // The file of kept writes can't be written: a folder stands where it
+    // is written before it is renamed into place.
+    let mut beside = file(dir.path()).into_os_string();
+    beside.push(".new");
+    fs::create_dir(&beside).unwrap();
+    assert!(matches!(shared.quit_anyway(), Err(CommandError::Failed { .. })));
+    // Nothing was kept: the editor may still leave without saving, and
+    // its edit is never written.
+    assert_eq!(shared.discard_edit(&cards[0], EDITOR), Ok(()));
+    assert_eq!(shared.unsaved(), Unsaved { edits: 0, ..LEFT });
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(shared.retry_quit(), QuitStep::Go);
+    let front = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().front;
+    assert_eq!(front, "France");
+}
+
+#[test]
 fn a_kept_item_reads_back_as_written() {
     let card: kata_core::ids::CardId = "0193a1b2-0000-7000-8000-000000000001".parse().unwrap();
     let item =

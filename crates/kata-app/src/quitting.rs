@@ -337,8 +337,11 @@ impl Shared {
         let folder = self.quitting.folder().ok_or("there is no data folder to keep them in")?;
         let kept = self.unsaved_items();
         let count = kept.len();
-        unsaved::keep(&folder, self.quitting.batch, kept)
-            .map_err(|e| format!("{count} writes couldn't be kept: {e}"))?;
+        if let Err(e) = unsaved::keep(&folder, self.quitting.batch, kept) {
+            // Nothing was kept: they are the queue's again.
+            self.not_kept();
+            return Err(format!("{count} writes couldn't be kept: {e}"));
+        }
         self.forget_unsaved(count);
         Ok(())
     }

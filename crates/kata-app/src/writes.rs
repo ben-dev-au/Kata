@@ -919,6 +919,13 @@ impl Shared {
             .collect()
     }
 
+    /// Keeping what [`Shared::unsaved_items`] took failed before its file
+    /// stood in place: nothing was kept, and its items are the queue's
+    /// again, an edit among them free to be dropped.
+    pub fn not_kept(&self) {
+        self.writes().lock().keeping = false;
+    }
+
     /// Drop the first `count` items queued, kept elsewhere now, after the
     /// writes kept last time, which stay in their file.
     pub fn forget_unsaved(&self, count: usize) {
