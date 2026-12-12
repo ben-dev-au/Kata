@@ -999,6 +999,40 @@ fn edits_kept_by_an_older_kata_without_editors_never_overwrite_one_field() {
     );
 }
 
+#[test]
+fn a_run_of_refused_answers_starts_no_write_past_the_opening_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = on_disk(dir.path()).1;
+    let card: kata_core::ids::CardId = cards[0].parse().unwrap();
+    let answer = |ticket: u64| Kept::Review {
+        ticket,
+        prompt: kata_core::ids::PromptRef { card, key: "front".parse().unwrap() },
+        grade: Grade::Good,
+        mode: StudyMode::Flip,
+        duration_ms: 1_000,
+        at_ms: T0 + i64::try_from(ticket).unwrap(),
+    };
+    unsaved::keep(&held(dir.path()), Batch::new(), (0..40).map(answer).collect()).unwrap();
+    // Card 0 is deleted elsewhere: each answer is refused when written.
+    let mut lib = reopened(dir.path());
+    lib.delete(EntityRef::Card(card)).unwrap();
+    // A disk slow to make a file lasting: the first write and its mark
+    // take longer than the 30 ms left once the room for one write is kept.
+    let slow = held(dir.path()).full_sync_with(|_| {
+        thread::sleep(Duration::from_millis(35));
+        Ok(())
+    });
+    let mut notices = Vec::new();
+    let replayed = unsaved::replay_at_open(&slow, &mut lib, &mut notices, Duration::from_millis(80));
+    assert_eq!(replayed, Replayed::Paused);
+    // Stopped after the first: the rest wait, and the refused one is not
+    // tried again.
+    assert_eq!(unsaved::waiting(&slow, Some(&lib)), Unsaved { answers: 39, edits: 0, undos: 0 });
+    drop(slow);
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(reviews_in(&lib), vec![]);
+}
+
 /// Kept: three answers to card 0, and a replay that stopped, as Kata
 /// stopping does, just after writing the `n`th, before the file said so.
 fn three_kept_written_to(dir: &Path, n: usize) -> Vec<String> {

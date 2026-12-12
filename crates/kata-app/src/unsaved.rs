@@ -29,7 +29,11 @@
 //! never kept again.
 //!
 //! Only the Kata holding the data folder ([`DataFolder`]) reads or writes
-//! the file, so two copies of Kata never write the same item. A Kata that
+//! the file, so two copies of Kata never write the same item. One race is
+//! left open: where only a lock on this machine guards the folder (its
+//! disk takes no locks) and a cleaner deletes that lock during a write,
+//! another Kata can take the folder and write the same item before this
+//! one's write lands, as the folder is not asked again within a write. A Kata that
 //! can't hold it keeps its writes in a file of its own beside it, named by
 //! its batch, so no two clash; the next Kata to hold the folder adds them
 //! to the file and writes them.
@@ -72,9 +76,10 @@ pub const NOT_APPLIED_VERSION: u32 = 1;
 /// edits named their editor, as edits of no editor known.
 pub const UNSAVED_VERSION: u32 = 5;
 
-/// The longest opening waits for writes kept from quitting anyway: what
-/// isn't written by then is written by the queue, first, as the session
-/// goes on.
+/// How long opening goes on writing what was kept from quitting anyway: it
+/// starts no write after the budget, though one under way then finishes.
+/// What isn't written by then is written by the queue, first, as the
+/// session goes on.
 pub const OPENING_BUDGET: Duration = Duration::from_millis(200);
 
 /// Of the budget, what is kept for the write under way when it runs out:
@@ -348,7 +353,8 @@ pub enum Replayed {
     Unguarded,
     /// Its time ran out between writes: what is left is in the file and
     /// its log, as a crash there would leave them, its last mark showing
-    /// its write made, for the queue to write next.
+    /// its write made (or, after a write that made nothing, in the file
+    /// stored as it stands), for the queue to write next.
     Paused,
 }
 
@@ -800,9 +806,10 @@ pub enum Step {
     Written(usize),
 }
 
-/// As [`replay`], for opening: writing nothing more once `budget`
-/// ([`OPENING_BUDGET`]) has run, so opening never waits longer, whatever
-/// the count. What is left then waits in the file ([`Replayed::Paused`]).
+/// As [`replay`], for opening: it starts no write after `budget`
+/// ([`OPENING_BUDGET`]), whatever the count, though a write under way then
+/// finishes (a busy library can hold one up to SQLite's own timeout). What
+/// is left then waits in the file ([`Replayed::Paused`]).
 pub fn replay_at_open(
     held: &DataFolder,
     lib: &mut Library,
@@ -837,12 +844,9 @@ fn replay_until(
         Err(ended) => return ended,
     };
     loop {
-        // Out of time, it stops with nothing more to store: the file and
-        // its log stand as a crash here would leave them, and this session
-        // writes on under a new writer, as after a crash.
-        if until.is_some_and(|until| Instant::now() >= until) && replaying.may_pause(lib) {
-            leave_mark(lib, replaying.marked);
-            return Replayed::Paused;
+        // Out of time, it starts no more writes.
+        if until.is_some_and(|until| Instant::now() >= until) && replaying.file.head().is_some() {
+            return replaying.pause(held, lib);
         }
         if let Some(ended) = replaying.write_next(held, lib, notices, &mut step) {
             return ended;
@@ -906,14 +910,26 @@ pub(crate) fn begin_replay(
 }
 
 impl Replaying {
-    /// Whether the replay may stop here, writes left: only once the last
-    /// mark shows its write made. A write that made nothing (an answer
-    /// dropped) would be tried again, so the next is written first.
-    fn may_pause(&self, lib: &Library) -> bool {
-        self.file.head().is_some()
-            && self
-                .last
-                .is_none_or(|mark| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq))
+    /// Stop here, writes left. If the last mark shows its write made, the
+    /// file and its log stand as a crash here would leave them, and this
+    /// session writes on under a new writer, as after a crash. If that
+    /// write made nothing (an answer refused, an edit not applied), its
+    /// mark would read as not written, and the item be tried again: the
+    /// file is stored as it now stands instead, naming no log. Should that
+    /// store fail, the mark stands, and the item is tried once more, to be
+    /// refused or not applied again.
+    fn pause(&mut self, held: &DataFolder, lib: &mut Library) -> Replayed {
+        let made =
+            self.last.is_none_or(|mark| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
+        if !made && held.is_held() {
+            self.file.writing = None;
+            match store(held, &self.file) {
+                Ok(()) => return Replayed::Paused,
+                Err(e) => eprintln!("kata: {UNSAVED_FILE} couldn't be updated as replay paused: {e}"),
+            }
+        }
+        leave_mark(lib, self.marked);
+        Replayed::Paused
     }
 
     /// Write the next item, marked first: `None` while more are left, or

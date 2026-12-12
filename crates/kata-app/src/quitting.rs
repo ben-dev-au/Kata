@@ -122,7 +122,7 @@ impl Shared {
 
     /// Write what was kept from quitting anyway into `lib`, before it is
     /// shared, and hold what the person should hear of for the page. Only
-    /// once the data folder is held, and for no longer than
+    /// once the data folder is held, starting no write after
     /// [`unsaved::OPENING_BUDGET`]. What isn't written by then, or can't be
     /// yet (a busy or full disk), is written by the queue before anything
     /// this session queues, and the person hears it is still being saved.
