@@ -192,6 +192,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 - **Checked when queued:** a bad id, key or stamp, or a field past 256 KB, is refused at once.
 - **When written:** a fault that will always fail (the card is gone, the deck it moves to was deleted) drops the item and says so (`gone` for an answer, the edit's own error for an edit). A disk or busy fault stops the queue at that item until `retry_writes`, so nothing is written out of order.
 - **Reads see writes:** every other command first waits until everything queued before it is written, waiting edits at once.
+- **Kept from last time:** writes kept on quitting anyway are written at the next open, before anything queued. An open that can't hold the data folder alone writes none of them. Until Try again finds the folder held, reads that offer cards wait while kept answers are among them, and everything else goes on, this session's own answers and edits included. Kept edits or undos alone, or a kept file that can't be read, hold nothing up.
 - **Quitting:** on `RunEvent::Exit` the queue is tried once, waiting edits included; what fails is logged, and the app goes. `scripts/quit-test.sh` quits the built debug app with three answers and an edit queued and checks all four were written.
 
 **Commands:**

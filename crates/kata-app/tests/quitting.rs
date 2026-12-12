@@ -2037,6 +2037,72 @@ fn kept_answers_an_unguarded_open_cant_write_pause_study_until_try_again_writes_
     assert_eq!(shared.after_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
 }
 
+/// Opened on `dir`'s kept writes without holding its folder alone: told
+/// they wait, and this session's own answer to card 1 queued since.
+fn opened_unguarded_answering(dir: &Path, cards: &[String]) -> Arc<Shared> {
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(unguarded(dir));
+    let mut lib = reopened(dir);
+    shared.replay_kept_within(&mut lib, WHOLE);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    shared
+}
+
+/// The grades of card `card`'s answers written so far.
+fn grades_of(shared: &Shared, card: &str) -> Vec<String> {
+    let card = card.to_owned();
+    shared
+        .after_own_writes(move |lib| {
+            Ok(reviews_in(lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect())
+        })
+        .unwrap()
+}
+
+#[test]
+fn kept_answers_an_unguarded_open_cant_write_pause_only_reads_that_offer_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    // This session's own writes go on: its answer, and an edit.
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
+    shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Espagne")).unwrap();
+    assert!(matches!(shared.flush_edit(&cards[1], EDITOR), Ok(Some(_))));
+    assert_eq!(shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().front, "Espagne");
+    // Only reads that offer cards wait, for the kept answers alone.
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+    // Try again while the folder still isn't held alone: they wait as they
+    // did, and nothing has failed.
+    shared.retry_writes();
+    assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+    shared.review_later(&front(&cards[1]), Grade::Easy, StudyMode::Flip, 2_000).unwrap();
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good", "Easy"]);
+}
+
+#[test]
+fn kept_edits_alone_an_unguarded_open_cant_write_pause_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(shared.after_writes(|_| Ok(())), Ok(()));
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+}
+
+#[test]
+fn an_unreadable_kept_file_an_unguarded_open_finds_pauses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    fs::write(file(dir.path()), b"{\"version\": 1, \"items\": [ not json").unwrap();
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(shared.after_writes(|_| Ok(())), Ok(()));
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+}
+
 #[test]
 fn answers_still_in_a_session_file_pause_study_when_taking_them_in_fails() {
     let dir = tempfile::tempdir().unwrap();

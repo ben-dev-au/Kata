@@ -269,6 +269,15 @@ struct Queue {
     kept_found: Vec<Notice>,
     /// They last stopped because another Kata holds the data folder.
     kept_elsewhere: bool,
+    /// Writes kept from quitting last time that opening couldn't write, as
+    /// this Kata couldn't hold the data folder alone: still in their file,
+    /// and none of the writer's. Only reads that offer cards wait, while
+    /// answers are among them; this session's own writes go on. Try again
+    /// hands them to the writer.
+    unguarded: Option<Unsaved>,
+    /// They are with the writer again: if the folder still isn't held
+    /// alone, they wait as they did, and nothing fails.
+    retrying_unguarded: bool,
 }
 
 impl CardRecord {
@@ -764,10 +773,15 @@ impl Shared {
         self.writes().changed.notify_all();
     }
 
-    /// Try the failed write at the head of the queue again.
+    /// Try the failed write at the head of the queue again, and the writes
+    /// kept last time that an open without the folder to itself couldn't.
     pub fn retry_writes(&self) {
         let mut queue = self.writes().lock();
         queue.failed = None;
+        if let Some(left) = queue.unguarded.take() {
+            queue.kept = Some(left);
+            queue.retrying_unguarded = true;
+        }
         drop(queue);
         self.writes().changed.notify_all();
     }
@@ -786,8 +800,14 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        let unguarded = |queue: &Queue| queue.unguarded.map_or(0, |left| left.answers);
         if let Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) = self.catch_up(false, true) {
+            let answers = answers + unguarded(&self.writes().lock());
             return Err(CommandError::AnswersWaiting { answers, elsewhere });
+        }
+        let answers = unguarded(&self.writes().lock());
+        if answers > 0 {
+            return Err(CommandError::AnswersWaiting { answers, elsewhere: true });
         }
         self.with(f)
     }
@@ -966,13 +986,13 @@ impl Shared {
     }
 
     /// Opening found writes kept last time, but couldn't hold the data
-    /// folder to write them: `left` of them wait in their file, stopped as
-    /// if another Kata held it, until a retry finds the folder held.
-    pub(crate) fn kept_elsewhere(self: &Arc<Self>, left: Unsaved) {
+    /// folder to write them: `left` of them wait in their file until a
+    /// retry finds the folder held. Reads that offer cards wait for their
+    /// answers meanwhile; nothing else does. The writer starts now, so a
+    /// retry has one to hand them to.
+    pub(crate) fn kept_unguarded(self: &Arc<Self>, left: Unsaved) {
         let mut queue = self.writes().lock();
-        queue.kept = Some(left);
-        queue.kept_elsewhere = true;
-        queue.failed = Some("this Kata can't hold the data folder alone".into());
+        queue.unguarded = Some(left);
         self.wake(queue);
     }
 
@@ -1032,8 +1052,14 @@ impl Shared {
         queue.writing_kept = false;
         queue.kept_found.extend(found);
         queue.kept_elsewhere = stopped.as_ref().is_some_and(|stopped| stopped.elsewhere);
+        let unguarded = std::mem::take(&mut queue.retrying_unguarded);
         match stopped {
             None => queue.kept = None,
+            // Still not the folder's alone: they wait as they did.
+            Some(stopped) if unguarded && stopped.elsewhere => {
+                queue.kept = None;
+                queue.unguarded = Some(stopped.left);
+            }
             Some(stopped) => {
                 queue.kept = Some(stopped.left);
                 queue.failed = Some(stopped.why);
