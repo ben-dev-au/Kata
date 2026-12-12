@@ -5,16 +5,16 @@
   import Floating from "./Floating.svelte";
   import type { Library } from "./library.svelte";
 
-  const { library, wide }: { library: Library; wide: boolean } = $props();
+  const { library }: { library: Library } = $props();
   /** The zone whose notice was put away: a different one is said again. */
   let putAway = $state<string | null>(null);
 </script>
 
 <!-- Always there, so what is added to it is read out. -->
 <div role="status">
-  {#if library.unknownZone !== null && library.unknownZone !== putAway}
+  {#if library.unknownZone !== null && library.unknownZone !== putAway && !library.unread}
     {@const zone = library.unknownZone}
-    <Floating {wide} data-zone-notice>
+    <Floating data-zone-notice>
       <p>{unknownZoneWords(zone)}</p>
       {#snippet action()}<button onclick={() => (putAway = zone)}>OK</button>{/snippet}
     </Floating>

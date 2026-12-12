@@ -389,3 +389,39 @@ test("before_a_holiday_cards_can_be_studied_early", async ({ page }) => {
   await early.getByRole("button", { name: "Study early" }).click();
   await expect(page.locator("[data-review] [data-review-card]")).toBeVisible();
 });
+
+test("the_zone_notice_and_the_opening_notice_stack_so_neither_hides_the_other", async ({ page }) => {
+  await page.addInitScript(() => {
+    // A device that can't tell its zone, and a library whose opening set kept writes aside.
+    const resolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+    Intl.DateTimeFormat.prototype.resolvedOptions = function (this: Intl.DateTimeFormat) {
+      return { ...resolved.call(this), timeZone: "Etc/Unknown" };
+    };
+    const define = Object.defineProperty;
+    Object.defineProperty = function <T>(target: T, key: PropertyKey, attributes: PropertyDescriptor & ThisType<unknown>): T {
+      if (key === "kataFake") {
+        (attributes.value as { openingNotices: () => Promise<unknown[]> }).openingNotices = () =>
+          Promise.resolve([{ kind: "setAside", file: "unsaved-writes.unreadable-1.json" }]);
+      }
+      return define(target, key, attributes);
+    } as typeof Object.defineProperty;
+  });
+  await page.goto("/");
+  const zone = page.locator("[data-zone-notice]");
+  const opening = page.locator("[data-opening-notice]");
+  await expect(zone).toContainText("can't tell");
+  await expect(opening).toContainText("set them aside");
+  // Each one's button is the thing under its own centre, so neither covers the other.
+  for (const notice of [zone, opening]) {
+    const button = notice.getByRole("button", { name: "OK" });
+    await expect(button).toBeVisible();
+    const onTop = await button.evaluate((b) => {
+      const r = b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    expect(onTop).toBe(true);
+  }
+  const [a, b] = [await zone.boundingBox(), await opening.boundingBox()];
+  if (a === null || b === null) throw new Error("no box");
+  expect(a.y + a.height <= b.y || b.y + b.height <= a.y).toBe(true);
+});

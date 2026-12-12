@@ -5,7 +5,7 @@
   import type { Library } from "./library.svelte";
   import { OpeningNotices, told } from "./opening.svelte";
 
-  const { library, wide }: { library: Library; wide: boolean } = $props();
+  const { library }: { library: Library } = $props();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
   // What is shown was read without the kept writes still being saved: read again once they are.
@@ -19,7 +19,7 @@
 <!-- Always there, so what is added to it is read out. -->
 <div role="status">
   {#if notices.shown.length > 0 && !library.unread}
-    <Floating {wide} data-opening-notice>
+    <Floating data-opening-notice>
       {#each notices.shown as notice, i (i)}
         {@const said = told(notice)}
         <!-- The spaces around the file are said in the words: one at a block's start would be dropped. -->

@@ -24,7 +24,7 @@ test("an unknown zone is said once it is read, and OK puts it away until another
   pinDeviceZone("Mars/Olympus_Mons");
   const library = new Library(new FakeCore(SCREENSHOT));
   const target = document.createElement("div");
-  const shown = mount(ZoneNotice, { target, props: { library, wide: true } });
+  const shown = mount(ZoneNotice, { target, props: { library } });
   expect(target.querySelector("[data-zone-notice]")).toBeNull();
   await library.load();
   flushSync();
@@ -36,5 +36,26 @@ test("an unknown zone is said once it is read, and OK puts it away until another
   await library.load();
   flushSync();
   expect(target.querySelector("[data-zone-notice]")?.textContent).toContain("can't tell");
+  void unmount(shown);
+});
+
+test("the notice waits while the library couldn't be read, so the line saying so shows alone", async () => {
+  pinDeviceZone("Mars/Olympus_Mons");
+  const core = new FakeCore(SCREENSHOT);
+  const library = new Library(core);
+  const target = document.createElement("div");
+  const shown = mount(ZoneNotice, { target, props: { library } });
+  await library.load();
+  flushSync();
+  expect(target.querySelector("[data-zone-notice]")).not.toBeNull();
+  const decks = vi.spyOn(core, "decks").mockRejectedValue(new Error("unreadable"));
+  await library.load().catch(() => undefined);
+  flushSync();
+  expect(library.unread).toBe(true);
+  expect(target.querySelector("[data-zone-notice]")).toBeNull();
+  decks.mockRestore();
+  await library.load();
+  flushSync();
+  expect(target.querySelector("[data-zone-notice]")?.textContent).toContain("Mars/Olympus_Mons");
   void unmount(shown);
 });

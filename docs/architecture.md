@@ -111,7 +111,7 @@ Holiday and assessment dates are calendar dates, read in the zone the device is 
 
 The core says back the day it counted (its date, start and end) with the deck list and today's view, and the app takes every date and midnight from that: Home's date and ready bar, the Done stamps (next review included: `next_due` takes the day and says the date it falls on), and when to read again. The browser only names the zone, since its copy of the database can differ from the core's (Cuba's clocks from November 2026, say).
 
-A zone the database doesn't hold (or `Etc/Unknown`, which a device gives when it can't tell) is refused as `unknownZone`, naming it. The app then counts days in UTC and says so in a notice until the zone is one the core knows: a known, visible fallback rather than a day silently a few hours out. The made-up library works days out the same way from the browser's own copy of the database (`core/zoned.ts`), and the contract scenarios pin zones on clock-change days so the two agree.
+A zone the database doesn't hold (or `Etc/Unknown`, which a device gives when it can't tell) is refused as `unknownZone`, naming it. The app then counts days in UTC and says so in a notice until the zone is one the core knows: a known, visible fallback rather than a day silently a few hours out. The library's notices share one column at the page's foot, so none covers another; this one, like what opening found, waits while the library couldn't be read, so the line saying so shows alone. The made-up library works days out the same way from the browser's own copy of the database (`core/zoned.ts`), and the contract scenarios pin zones on clock-change days so the two agree.
 
 ## Study
 

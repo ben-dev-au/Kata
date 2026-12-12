@@ -177,9 +177,12 @@
         {/if}
       </section>
     {/each}
-    {#if library.unread}<LibraryUnread {library} {wide} />{/if}
-    <OpeningNotice {library} {wide} />
-    <ZoneNotice {library} {wide} />
+    <!-- One column at the page's foot, so a notice never covers another. -->
+    <div class="notices">
+      {#if library.unread}<LibraryUnread {library} />{/if}
+      <OpeningNotice {library} />
+      <ZoneNotice {library} />
+    </div>
   </main>
   {#if !wide}<Tabs />{/if}
 </div>
@@ -231,6 +234,23 @@
 
   .wide .page {
     padding: 2.125rem 2.75rem 2.75rem;
+  }
+
+  /* Floating above the page's foot; the column takes no clicks, only the notices in it. */
+  .notices {
+    position: absolute;
+    inset-inline: 1rem;
+    /* On the phone the tabs below already keep clear of the screen's edge. */
+    bottom: 1rem;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    pointer-events: none;
+  }
+
+  .wide .notices {
+    bottom: calc(env(safe-area-inset-bottom) + 1rem);
   }
 
   /* Room at each page's end for the line saying the library couldn't be read. */
