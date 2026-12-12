@@ -12,7 +12,7 @@ use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::date::LocalDate;
 use kata_core::day::Day as LocalDay;
 use kata_core::event::{CardField, DeckField};
-use kata_core::ids::{DeckId, PromptKey, PromptRef};
+use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::{DAY_MS, PromptSchedule};
 use kata_core::settings::Setting;
@@ -74,13 +74,17 @@ pub struct Outcome {
 }
 
 /// How a run is watched and studied, past its scenario.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Options {
     /// The day whose waiting prompts [`Outcome::caught_up`] follows.
     pub watch_from: Option<u32>,
     /// The learner answers the whole of each day's first offer and stops,
     /// so a day's minutes are the time its offer took.
     pub whole_offer: bool,
+    /// How many times as long the learner takes over each topic's answers,
+    /// topic by topic in turn (the first topic the first, and round again),
+    /// or `None` for the same over every topic.
+    pub topic_speed: Option<&'static [f64]>,
 }
 
 /// What waited on the watched day, and which of it has been answered since.
@@ -105,6 +109,8 @@ struct Run {
     /// library's only device, so its answers are every change.
     known: HashMap<PromptRef, PromptSchedule>,
     topics: Vec<Topic>,
+    /// Each course card's topic.
+    topic_of: HashMap<CardId, u32>,
     watch: Option<Watch>,
     options: Options,
 }
@@ -151,7 +157,16 @@ pub fn run_watched(scenario: &Scenario, learner: Learner, order: Order, options:
     let lib = Library::open_in_memory(Box::new(clock.clone())).expect("an in-memory library opens");
     let watch =
         options.watch_from.map(|from| Watch { from, waited: None, answered: HashSet::new(), done: None });
-    let mut run = Run { lib, clock, learner, known: HashMap::new(), topics: Vec::new(), watch, options };
+    let mut run = Run {
+        lib,
+        clock,
+        learner,
+        known: HashMap::new(),
+        topics: Vec::new(),
+        topic_of: HashMap::new(),
+        watch,
+        options,
+    };
     run.settings(scenario, first);
     let mut outcome = Outcome { per_day: Vec::new(), assessments: Vec::new(), caught_up: None };
     for day in 0..scenario.days {
@@ -206,6 +221,7 @@ impl Run {
             })
             .collect();
         let ids = self.lib.add_cards(deck, cards).expect("the topic's cards");
+        self.topic_of.extend(ids.iter().map(|&id| (id, topic)));
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -261,8 +277,7 @@ impl Run {
                     for prompt in today.offered {
                         let new = !self.known.contains_key(&prompt);
                         let asked = self.asked(prompt);
-                        #[allow(clippy::cast_precision_loss, reason = "minutes in a day")]
-                        let expected = self.learner.expected_ms(asked) / 60_000.0;
+                        let expected = self.learner.expected_ms(asked) * self.speed(prompt) / 60_000.0;
                         result.expected_minutes += expected;
                         result.asked.push(asked);
                         spent_ms += u64::from(self.answer(prompt));
@@ -322,6 +337,15 @@ impl Run {
         }
     }
 
+    /// How many times as long the learner takes over `prompt`'s topic.
+    fn speed(&self, prompt: PromptRef) -> f64 {
+        self.options
+            .topic_speed
+            .zip(self.topic_of.get(&prompt.card))
+            .and_then(|(speeds, &topic)| speeds.get(topic as usize % speeds.len().max(1)).copied())
+            .unwrap_or(1.0)
+    }
+
     /// `prompt` as it is asked now.
     fn asked(&self, prompt: PromptRef) -> Asked {
         let schedule = self.known.get(&prompt);
@@ -341,6 +365,9 @@ impl Run {
         let new = schedule.is_none_or(|s| s.memory.is_none());
         let again = !self.learner.remembers(prompt, schedule, now);
         let ms = self.learner.time_ms(new, again);
+        let speed = self.speed(prompt);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "an answer's ms")]
+        let ms = (f64::from(ms) * speed).round() as u32;
         self.clock.advance(i64::from(ms));
         let grade = if again { Grade::Again } else { Grade::Good };
         let done = self.lib.review(prompt, grade, StudyMode::Flip, ms).expect("an answer");

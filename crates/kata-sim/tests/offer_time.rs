@@ -9,8 +9,9 @@ use kata_sim::scenario::{Course, Scenario};
 use kata_sim::{Options, run_watched};
 
 /// The `n`th history: a course of weekly topics, studied every day but for
-/// a break, at its daily time.
-fn history(n: u32) -> Scenario {
+/// a break, at its daily time, each topic assessed 13 days on if
+/// `assessed`.
+fn history(n: u32, assessed: bool) -> Scenario {
     let from = 28 + 7 * (n % 4);
     Scenario {
         days: from + 60,
@@ -23,9 +24,22 @@ fn history(n: u32) -> Scenario {
             weeks: (from + 60) / 7,
             per_topic: [30, 50][(n / 16) as usize],
             must_share: 1.0,
-            assess_after: None,
+            assess_after: assessed.then_some(13),
         }),
     }
+}
+
+/// Quick topics and slow ones in turn: about 8 s and 30 s a seen answer,
+/// the learner's own times scaled by 0.8 and 3.
+const SPEEDS: &[f64] = &[0.8, 3.0];
+
+/// How a history is answered: by whom, over how many topics, at what
+/// speeds.
+#[derive(Clone, Copy)]
+struct Way {
+    own: bool,
+    assessed: bool,
+    speeds: Option<&'static [f64]>,
 }
 
 /// One full day: how much longer than the day's time its offer took, and
@@ -42,10 +56,10 @@ struct Full {
 /// Times each full day's answers are drawn again.
 const REDRAWS: u64 = 200;
 
-fn full_days(n: u32, own: bool) -> Vec<Full> {
-    let scenario = history(n);
+fn full_days(n: u32, Way { own, assessed, speeds }: Way) -> Vec<Full> {
+    let scenario = history(n, assessed);
     let budget = f64::from(scenario.daily_minutes.unwrap_or(0));
-    let options = Options { watch_from: None, whole_offer: true };
+    let options = Options { watch_from: None, whole_offer: true, topic_speed: speeds };
     let seed = u64::from(n) + 1;
     let learner = if own { Learner::own(seed) } else { Learner::new(seed) };
     let outcome = run_watched(&scenario, learner, ORDER, options);
@@ -91,8 +105,12 @@ fn spread(mut values: Vec<f64>) -> (Vec<f64>, f64, f64, f64) {
 }
 
 fn days(own: bool) -> Vec<Full> {
+    days_by(Way { own, assessed: false, speeds: None })
+}
+
+fn days_by(way: Way) -> Vec<Full> {
     std::thread::scope(|s| {
-        let runs: Vec<_> = (0..32).map(|n| s.spawn(move || full_days(n, own))).collect();
+        let runs: Vec<_> = (0..32).map(|n| s.spawn(move || full_days(n, way))).collect();
         runs.into_iter().flat_map(|r| r.join().expect("a run")).collect()
     })
 }
@@ -151,4 +169,43 @@ fn a_days_offer_fits_its_time_for_a_learner_of_their_own() {
     );
     assert!(median.abs() <= 0.03, "the median day's offer was expected to run {:+.1}% over", 100.0 * median);
     assert!(p90 <= 0.05, "one day in ten was expected to run {:.1}% over or more", 100.0 * p90);
+}
+
+/// A full day's expected time over its daily time, nine in ten days, for
+/// a learner whose decks differ in speed, quick topics and slow ones in
+/// turn (decision 110).
+fn expected_p90(assessed: bool) -> f64 {
+    let full = days_by(Way { own: false, assessed, speeds: Some(SPEEDS) });
+    let (expected, median, p90, most) = spread(full.iter().map(|d| d.expected).collect());
+    println!(
+        "{} full days, decks of different speeds{}: expected over the daily time: median {:+.1}%, p90 {:+.1}%, most {:+.1}%",
+        expected.len(),
+        if assessed { ", assessed" } else { "" },
+        100.0 * median,
+        100.0 * p90,
+        100.0 * most
+    );
+    p90
+}
+
+/// Each deck's prompts are priced by its own answer times, blended with
+/// everyone's by credibility (decision 110), so a slow deck's offer isn't
+/// priced at the quick decks' times. A new deck's first prompts still lean
+/// on everyone's, which is most of what is left: measured, nine in ten
+/// full days are expected to run at most 14.5% over. The limit is that
+/// plus about 3 points. With one set of times for every deck, 40.3%.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn a_days_offer_fits_its_time_with_decks_of_different_speeds() {
+    let p90 = expected_p90(false);
+    assert!(p90 <= 0.18, "one day in ten was expected to run {:.1}% over or more", 100.0 * p90);
+}
+
+/// The same with each topic assessed 13 days on: measured 12.4%, limited
+/// to that plus about 3 points. With one set of times, 38.6%.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
+fn a_days_offer_fits_its_time_with_assessed_decks_of_different_speeds() {
+    let p90 = expected_p90(true);
+    assert!(p90 <= 0.15, "one day in ten was expected to run {:.1}% over or more", 100.0 * p90);
 }
