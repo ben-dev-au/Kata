@@ -238,14 +238,15 @@ test("a_create_saved_but_not_yet_shown_is_never_made_twice_and_says_the_library_
   await expect(dialog).toBeHidden();
   const unread = page.locator("[data-library-unread]");
   await expect(unread.getByRole("alert")).toHaveText("Kata couldn't read your library.");
-  // The line covers none of the page, scrolled to its end.
-  const end = await page.locator("[data-top]").evaluate((section) => {
-    section.scrollTop = section.scrollHeight;
-    const last = [...section.querySelectorAll("*")].reduce((low, e) => Math.max(low, e.getBoundingClientRect().bottom), 0);
-    return last;
-  });
+  // The line covers none of the page, scrolled to its end, once the page has made room for it as measured.
+  const end = () =>
+    page.locator("[data-top]").evaluate((section) => {
+      section.scrollTop = section.scrollHeight;
+      const last = [...section.querySelectorAll("*")].reduce((low, e) => Math.max(low, e.getBoundingClientRect().bottom), 0);
+      return last;
+    });
   const box = await unread.boundingBox();
-  expect(end).toBeLessThanOrEqual(box?.y ?? 0);
+  await expect.poll(end).toBeLessThanOrEqual(box?.y ?? 0);
   // Tried again and failed again: said again, as a new alert.
   await unread.getByRole("alert").evaluate((alert) => alert.setAttribute("data-seen", ""));
   await unread.getByRole("button", { name: "Try again" }).click();
@@ -390,12 +391,16 @@ test("before_a_holiday_cards_can_be_studied_early", async ({ page }) => {
   await expect(page.locator("[data-review] [data-review-card]")).toBeVisible();
 });
 
-test("the_zone_notice_and_the_opening_notice_stack_so_neither_hides_the_other", async ({ page }) => {
+/**
+ * A device that can't tell its zone (until a test names one in `kataZone`),
+ * and a library whose opening set kept writes aside: two notices at once.
+ */
+async function twoNotices(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    // A device that can't tell its zone, and a library whose opening set kept writes aside.
     const resolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const w = window as unknown as { kataZone?: string };
     Intl.DateTimeFormat.prototype.resolvedOptions = function (this: Intl.DateTimeFormat) {
-      return { ...resolved.call(this), timeZone: "Etc/Unknown" };
+      return { ...resolved.call(this), timeZone: w.kataZone ?? "Etc/Unknown" };
     };
     const define = Object.defineProperty;
     Object.defineProperty = function <T>(target: T, key: PropertyKey, attributes: PropertyDescriptor & ThisType<unknown>): T {
@@ -406,6 +411,10 @@ test("the_zone_notice_and_the_opening_notice_stack_so_neither_hides_the_other", 
       return define(target, key, attributes);
     } as typeof Object.defineProperty;
   });
+}
+
+test("the_zone_notice_and_the_opening_notice_stack_so_neither_hides_the_other", async ({ page }) => {
+  await twoNotices(page);
   await page.goto("/");
   const zone = page.locator("[data-zone-notice]");
   const opening = page.locator("[data-opening-notice]");
@@ -424,4 +433,58 @@ test("the_zone_notice_and_the_opening_notice_stack_so_neither_hides_the_other", 
   const [a, b] = [await zone.boundingBox(), await opening.boundingBox()];
   if (a === null || b === null) throw new Error("no box");
   expect(a.y + a.height <= b.y || b.y + b.height <= a.y).toBe(true);
+});
+
+/** How far the lowest words or controls on the top page, scrolled to its end, reach below the top of the notices: clear at 0 or less. */
+async function underNotices(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const top = document.querySelector<HTMLElement>("[data-page][data-top]");
+    if (!top) throw new Error("no page");
+    top.scrollTop = top.scrollHeight;
+    // Long lists draw the rows near the screen once scrolled.
+    await new Promise((r) => setTimeout(r, 300));
+    const notices = [...document.querySelectorAll("[data-zone-notice], [data-opening-notice]")].map((n) => n.getBoundingClientRect().top);
+    const lowest = [...top.querySelectorAll("button, a, input, li, p, h2")]
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => r.bottom);
+    return Math.max(...lowest) - Math.min(...notices);
+  });
+}
+
+test("a_long_page_scrolls_its_end_clear_of_both_notices", async ({ page }) => {
+  await twoNotices(page);
+  await page.goto("/");
+  await expect(page.locator("[data-zone-notice]")).toBeVisible();
+  await expect(page.locator("[data-opening-notice]")).toBeVisible();
+  expect(await underNotices(page)).toBeLessThanOrEqual(0);
+  // A deck's page, its card rows at the end.
+  await home(page).locator("[data-deck]").first().click();
+  await expect(page.locator("[data-page=deck][data-top]")).toBeVisible();
+  await expect(page.locator("[data-page=deck][data-top] [data-card-list] [data-card]").first()).toBeVisible();
+  expect(await underNotices(page)).toBeLessThanOrEqual(0);
+});
+
+test("the_zone_notice_put_away_stays_away_for_that_zone_until_the_zone_changes", async ({ page }) => {
+  await twoNotices(page);
+  await page.goto("/");
+  const notice = page.locator("[data-zone-notice]");
+  await notice.getByRole("button", { name: "OK" }).click();
+  await expect(notice).toHaveCount(0);
+  // The next launch, still in the same zone: put away still.
+  await page.reload();
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await expect(page.locator("[data-opening-notice]")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  // A zone the core knows, then back: the notice is said again.
+  await page.evaluate(() => {
+    (window as unknown as { kataZone: string }).kataZone = "Australia/Sydney";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("kata.zone-notice-put-away"))).toBeNull();
+  await page.evaluate(() => {
+    (window as unknown as { kataZone: string }).kataZone = "Etc/Unknown";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(notice).toBeVisible();
 });

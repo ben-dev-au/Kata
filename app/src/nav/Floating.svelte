@@ -13,7 +13,7 @@
   const { children, action, ...rest }: Props = $props();
 </script>
 
-<div class="floating" {...rest}>
+<div class="floating" data-floating {...rest}>
   <div class="words">{@render children()}</div>
   <div class="action">{@render action()}</div>
 </div>

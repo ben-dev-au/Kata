@@ -11,6 +11,7 @@ import ZoneNotice from "./ZoneNotice.svelte";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 test("the notice names the zone and says days run from midnight UTC", () => {
@@ -58,4 +59,32 @@ test("the notice waits while the library couldn't be read, so the line saying so
   flushSync();
   expect(target.querySelector("[data-zone-notice]")?.textContent).toContain("Mars/Olympus_Mons");
   void unmount(shown);
+});
+
+test("a notice put away stays away at the next launch in the same zone, and is said again once the zone has changed", async () => {
+  pinDeviceZone("Mars/Olympus_Mons");
+  const core = new FakeCore(SCREENSHOT);
+  const launch = async () => {
+    const library = new Library(core);
+    const target = document.createElement("div");
+    const shown = mount(ZoneNotice, { target, props: { library } });
+    await library.load();
+    flushSync();
+    return { library, target, shown };
+  };
+  const first = await launch();
+  first.target.querySelector("button")?.click();
+  flushSync();
+  void unmount(first.shown);
+  const second = await launch();
+  expect(second.target.querySelector("[data-zone-notice]")).toBeNull();
+  // A zone the core knows, then back.
+  pinDeviceZone("Australia/Sydney");
+  await second.library.load();
+  flushSync();
+  pinDeviceZone("Mars/Olympus_Mons");
+  await second.library.load();
+  flushSync();
+  expect(second.target.querySelector("[data-zone-notice]")?.textContent).toContain("Mars/Olympus_Mons");
+  void unmount(second.shown);
 });
