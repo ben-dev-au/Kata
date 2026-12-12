@@ -642,10 +642,10 @@ impl Counts {
             let outside = list(coming.iter().copied(), &mut args)
                 .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
             let due = due_clause(new, due_by, &mut args);
-            // The recent new prompts come as their whole days since the cut,
-            // for the estimate's ageing, so counting them is counting those.
-            // and their decks for pricing them in the estimate.
-            let recent = if new { "group_concat((p.added - ?2) / ?3)" } else { "COUNT(*)" };
+            // For the estimate, the recent new prompts come as their whole
+            // days since the cut, for its ageing, so counting them is counting
+            // those; and their decks, for pricing them. The offer only counts.
+            let recent = if new && by_deck { "group_concat((p.added - ?2) / ?3)" } else { "COUNT(*)" };
             let decks = if new && by_deck {
                 format!("group_concat(hex(p.deck)) FILTER (WHERE p.added >= ?2{outside})")
             } else {
