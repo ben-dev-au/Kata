@@ -27,6 +27,8 @@ export interface SessionSummary {
   /** Mastered cards in the session's decks when it began, and once it ended. */
   startMastered: number;
   nowMastered: number;
+  /** It stopped at its card limit while today still offers prompts and minutes: done for now, not for the day. */
+  moreToday: boolean;
 }
 
 export type Saving = "idle" | "saving" | "failed";
@@ -98,7 +100,10 @@ export class Session {
   #given = new Map<string, PromptRef>();
   /** The most cards the whole session asks, as chosen when it began; `null` for no limit. */
   #cards: number | null = null;
-  #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
+  /** Today was read once the session stopped at its card limit; Undo asks for it again. */
+  #limitRead = false;
+  #stopping = $state(false);
+  #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0, moreToday: false });
   #shownAt = 0;
   /** While the document is out of sight, when it went: the clock is paused from then. */
   #hiddenAt: number | null = null;
@@ -142,6 +147,11 @@ export class Session {
 
   get done(): boolean {
     return this.#query !== null && this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null && this.#waiting === null;
+  }
+
+  /** It has stopped at its card limit and is reading what today still offers, to say how it ended: no cards are coming. */
+  get stopping(): boolean {
+    return this.#stopping;
   }
 
   /** The next page couldn't be read; "Try again" reads it again. */
@@ -190,6 +200,8 @@ export class Session {
     this.#seen.clear();
     this.#given.clear();
     this.#cards = query.cards;
+    this.#limitRead = false;
+    this.#stopping = false;
     this.#note = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
     const [page, decks, today] = await Promise.all([
@@ -200,7 +212,7 @@ export class Session {
     // Only today's offer, with a daily time, can run out before the time does.
     this.#checkedTime = today?.budgetMs === null || today?.budgetMs === undefined || today.holidayUntil !== null;
     const before = mastered(decks.decks, query.scope);
-    this.#summary = { answered: 0, rightFirstTime: 0, startMastered: before, nowMastered: before };
+    this.#summary = { answered: 0, rightFirstTime: 0, startMastered: before, nowMastered: before, moreToday: false };
     this.#query = query;
     this.#give(page.prompts);
     this.#queue = page.prompts;
@@ -315,6 +327,7 @@ export class Session {
     }
     this.#last = null;
     write.undone = true;
+    this.#limitRead = false;
     if (write.ticket !== null) {
       this.#ops.push({ kind: "retract", write });
       this.#pump();
@@ -638,12 +651,16 @@ export class Session {
   #whenTodayRunsOut(): void {
     const query = this.#query;
     const ranOut = this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null;
-    if (!query || query.mode !== "flip" || (query.ask ?? "today") !== "today" || this.#checkedTime || !ranOut) {
+    if (!query || query.mode !== "flip" || (query.ask ?? "today") !== "today" || !ranOut) {
       return;
     }
     // A fresh read counts its limit from nothing, so it is given only what is left of the session's.
     const room = this.#cards === null ? null : this.#cards - this.#given.size;
     if (room !== null && room <= 0) {
+      this.#readAtLimit();
+      return;
+    }
+    if (this.#checkedTime) {
       return;
     }
     this.#checkedTime = true;
@@ -700,6 +717,35 @@ export class Session {
       })
       .finally(() => {
         if (generation === this.#generation) {
+          this.#reading = null;
+          this.#finishIfDone();
+        }
+      });
+  }
+
+  /** Stopped at its card limit: read whether today still offers more, so the session's end doesn't say the day is done. */
+  #readAtLimit(): void {
+    if (this.#limitRead) {
+      return;
+    }
+    this.#limitRead = true;
+    this.#stopping = true;
+    const generation = this.#generation;
+    this.#reading = (async () => {
+      // The core counts the session's own answers: hand it the last ones first.
+      while (this.#pumped) {
+        await this.#pumped;
+      }
+      const today = await this.#core.today(this.#day());
+      if (generation === this.#generation) {
+        this.#summary.moreToday = today.offered.length > 0 && today.minutesLeft !== 0;
+      }
+    })()
+      // Unread, the end says what it always did.
+      .catch(() => undefined)
+      .finally(() => {
+        if (generation === this.#generation) {
+          this.#stopping = false;
           this.#reading = null;
           this.#finishIfDone();
         }

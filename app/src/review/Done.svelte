@@ -38,7 +38,8 @@
   ];
 
   const cards = (n: number) => `${n.toLocaleString("en-AU")} ${n === 1 ? "card" : "cards"}`;
-  const title = $derived(practice ? "Practice done" : everyDeck ? "Done for today" : "Done for now");
+  // Done for the day only when every deck was taken and today offers nothing more, or its minutes are used.
+  const title = $derived(practice ? "Practice done" : everyDeck && !summary.moreToday ? "Done for today" : "Done for now");
   const gain = $derived(summary.nowMastered - summary.startMastered);
   // svelte-ignore state_referenced_locally
   const stamp = date === null ? "DONE" : `DONE ${stampText(calendarDate(date)).split(" ").slice(1).join(" ")}`;

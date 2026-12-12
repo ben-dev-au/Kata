@@ -1339,6 +1339,8 @@ test("carrying_on_with_minutes_left_stops_at_cards_per_session", async ({ page }
     await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
   }
   expect(answered).toBe(20);
+  // Stopped at the limit with minutes left and cards still offered: not done for the day.
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for now");
 });
 
 test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async ({ page }) => {

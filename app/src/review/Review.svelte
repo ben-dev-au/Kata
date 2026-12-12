@@ -519,7 +519,7 @@
       {:else if opened === "open" && current && mode !== "match"}
         {#if session.note}<p class="time-note" role="status" data-time-note>{session.note}</p>{/if}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} frozen={waiting} {onfeel} ongrade={grade} bind:card />
-      {:else if opened === "open" && !current && !session.readFailed && !session.done}
+      {:else if opened === "open" && !current && !session.readFailed && !session.done && !session.stopping}
         <p class="note muted" role="status" data-reading>Reading your next cards.</p>
       {:else if opened === "open" && !current && session.waiting !== null}
         {@render savingFirst(session.waiting, () => void readAgain())}

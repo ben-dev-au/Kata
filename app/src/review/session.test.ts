@@ -148,7 +148,8 @@ test("the last card forgotten comes back last", async () => {
   session.answer("good");
   expect(current(session)).toBe(third);
   session.answer("good");
-  expect(session.done).toBe(true);
+  // At its limit, it reads what today still offers before it ends.
+  await vi.waitFor(() => expect(session.done).toBe(true));
   expect(session.summary.answered).toBe(3);
 });
 
@@ -736,8 +737,9 @@ test("carrying on with minutes left never passes the session's card limit", asyn
   const shown = await answerTimed(session, 3_000, clock);
   expect(session.done).toBe(true);
   expect(shown).toHaveLength(3);
-  // The rest waits for Home to offer.
+  // The rest waits for Home to offer: done for now, not for the day.
   expect((await core.today(todayHere())).minutesLeft).toBeGreaterThan(0);
+  expect(session.summary.moreToday).toBe(true);
 });
 
 test("a session that reaches its card limit as the daily time runs out ends there", async () => {
@@ -780,6 +782,8 @@ test("keep going past the daily time never passes the session's card limit", asy
   expect(session.done).toBe(true);
   expect(shown).toHaveLength(8);
   expect(new Set(shown).size).toBe(8);
+  // The day's minutes are used: done for the day.
+  expect(session.summary.moreToday).toBe(false);
 });
 
 test("undo while today's offer is read again never ends the session with minutes left and prompts offered", async () => {
