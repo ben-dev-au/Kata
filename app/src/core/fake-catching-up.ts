@@ -436,6 +436,17 @@ function waitingCosts(start: Start, decks: readonly string[]): Costs {
   return costs;
 }
 
+/** The day within a step (1 its first) by which its days' `times` reach `part` (0 to 1) of their sum. */
+function withinStep(times: readonly number[], part: number): number {
+  const target = part * times.reduce((a, b) => a + b, 0);
+  let sum = 0;
+  for (const [i, t] of times.entries()) {
+    sum += t;
+    if (t > 0 && sum >= target) return i + 1;
+  }
+  return Math.max(1, times.length);
+}
+
 /** The days until the due work waiting today is done, today counting as the first. */
 export function catchingUp(start: Start): number {
   const returns = new Returns();
@@ -608,9 +619,9 @@ export function catchingUp(start: Start): number {
     const was = still;
     still = waitedLeft();
     if (still < HALF && step > 1) {
-      // Done within the week: on the day its share of the week's taking of what waited is.
+      // Done within the week: on the day the week's time reaches its share of the week's taking of what waited.
       const part = Math.min(1, Math.max(0, (was - HALF) / Math.max(was - still, NONE)));
-      return days + Math.max(1, Math.ceil(part * step));
+      return days + withinStep(dayTimes, part);
     }
     days += step;
   }

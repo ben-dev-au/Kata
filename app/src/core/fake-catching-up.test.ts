@@ -43,3 +43,8 @@ test("a week too short for any prompt takes one on each day with time", () => {
   const days = catchingUp(start(35, (n) => (n >= 33 && n <= 36 ? 0 : 60_000), 600_000));
   expect(days).toBeGreaterThan(39);
 });
+
+test("work done within a week ends on the day its share of the week's time is reached", () => {
+  // One prompt, nothing but a holiday until day 38's ten minutes: answered on day 38, the 39th, today counting.
+  expect(catchingUp(start(1, (n) => (n < 38 ? 0 : 600_000), 10_000))).toBe(39);
+});

@@ -495,6 +495,22 @@ type Answered = Vec<(Group, Node, Count)>;
 /// day counted.
 type Coming = Vec<Answered>;
 
+/// The day within a step (1 its first) by which its days' `times` reach
+/// `share` (0 to 1) of their sum.
+fn within_step(times: &[u64], share: f64) -> u32 {
+    #[allow(clippy::cast_precision_loss, reason = "milliseconds of a week")]
+    let target = share * times.iter().sum::<u64>() as f64;
+    let mut sum = 0;
+    for (i, &t) in times.iter().enumerate() {
+        sum += t;
+        #[allow(clippy::cast_precision_loss, reason = "milliseconds of a week")]
+        if t > 0 && sum as f64 >= target {
+            return u32::try_from(i + 1).unwrap_or(u32::MAX);
+        }
+    }
+    u32::try_from(times.len().max(1)).unwrap_or(u32::MAX)
+}
+
 /// Schedules what `answered` over the `step` days from `day` leads to:
 /// what comes back within them comes back on the day after them.
 ///
@@ -733,12 +749,10 @@ pub(super) fn catching_up(
         answer(&mut forecast.returns, &mut forecast.coming, (days, step), &answered)?;
         let before = std::mem::replace(&mut still, waited(&left));
         if still < HALF && step > 1 {
-            // Done within the step: on the day its share of the step's
-            // taking of what waited is.
+            // Done within the step: on the day the step's time reaches its
+            // share of the step's taking of what waited.
             let share = ((before - HALF) / (before - still).max(NONE)).clamp(0.0, 1.0);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a day within a week")]
-            let within = (share * f64::from(step)).ceil().max(1.0) as u32;
-            return Ok(days + within);
+            return Ok(days + within_step(&day_times, share));
         }
         days += step;
     }
@@ -1162,5 +1176,20 @@ mod tests {
         let days =
             catching_up(left, &mut forecast, (costs, Ageing::default()), 50, budget, |_, _, _| {}).unwrap();
         assert!(days > 39, "{days}");
+    }
+
+    /// Work done within a week ends on the day its share of the week's
+    /// time is reached: one prompt, nothing but a holiday until day 38's
+    /// ten minutes, is answered on day 38, the 39th, today counting.
+    #[test]
+    fn work_done_within_a_week_ends_on_the_day_its_time_is_reached() {
+        let scheduler = Scheduler::new(0.9).unwrap();
+        let mut forecast = Forecast::read(&scheduler, std::iter::empty(), &HashSet::new(), 0);
+        let left = forecast.pools(BTreeMap::from([((NOT_NEAR, false), 1)]));
+        let costs = Costs { seen: 10_000.0, again: 10_000.0, new: 25_000.0 };
+        let budget = |n: u32| if n < 38 { 0 } else { 600_000 };
+        let days =
+            catching_up(left, &mut forecast, (costs, Ageing::default()), 50, budget, |_, _, _| {}).unwrap();
+        assert_eq!(days, 39);
     }
 }
