@@ -22,7 +22,7 @@ use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
 use super::study::begun_today;
-use super::times::{Costs, SHORTEST_MS, counted_ms, times_of};
+use super::times::{Costs, SHORTEST_MS, Usual, floored_ms, may_be_distracted, times_of};
 use crate::date::LocalDate;
 use crate::day::Day;
 use crate::error::Result;
@@ -39,7 +39,8 @@ pub struct Today {
     /// The day's time; `None` with no daily time set.
     pub budget_ms: Option<u64>,
     /// Time today's answers took, every device's, undone ones left out,
-    /// each counted as 2 s to 60 s, as answers are priced.
+    /// each 2 s at least, and a distracted one (over a minute and five
+    /// times the usual, decision 108) counted as a usual answer.
     pub used_ms: u64,
     /// The prompts to ask, in order.
     pub offered: Vec<PromptRef>,
@@ -235,11 +236,12 @@ fn limited(
     let read_times = times_of(conn)?;
     let times = read_times.answers;
     let costs = Costs::of(read_times);
+    let usual = Some(read_times.usual);
     let courses = Courses::read(conn, date, workload)?;
     // Cards added since this many days' midnight are current.
     let cut = date.add_days(-i64::from(workload.current_days)).map_or(i64::MIN, |d| day.start_of(d));
     let (used_current, used_older) =
-        used_today(conn, day, |added, deck| courses.is_current(added, deck, cut))?;
+        used_today(conn, day, usual, |added, deck| courses.is_current(added, deck, cut))?;
     let used = used_current + used_older;
     let left = budget.saturating_sub(used);
     // No read needs more than the time left holds at its kind's time (and
@@ -776,7 +778,7 @@ fn on_holiday(conn: &Connection, day: &Day, workload: &Workload, end: LocalDate)
     let today = Today {
         day: day.clone(),
         budget_ms: limited.then_some(0),
-        used_ms: used_today(conn, day, |_, _| false)?.1,
+        used_ms: used_today(conn, day, None, |_, _| false)?.1,
         offered: Vec::new(),
         by_deck: Vec::new(),
         minutes_left: limited.then_some(0),
@@ -863,7 +865,7 @@ fn no_limit(conn: &Connection, day: &Day, workload: &Workload, due_by: i64) -> R
         places.push(row??);
     }
     places.sort_by_key(|c| c.at);
-    let used = used_today(conn, day, |_, _| false)?.1;
+    let used = used_today(conn, day, None, |_, _| false)?.1;
     let today = Today {
         day: day.clone(),
         budget_ms: None,
@@ -929,11 +931,17 @@ fn recall_sort(order: Order, recall: f32) -> i64 {
 }
 
 /// Today's answer time, every device's, undone ones left out, each answer
-/// counted as pricing counts it: (current, older) by `current(added, deck)`
-/// of each answer's prompt.
-fn used_today(conn: &Connection, day: &Day, current: impl Fn(i64, Uuid) -> bool) -> Result<(u64, u64)> {
+/// as [`Usual::used_ms`] counts it: (current, older) by `current(added,
+/// deck)` of each answer's prompt. The usual answers are read only if an
+/// answer is long enough to need them, unless `usual` already has them.
+fn used_today(
+    conn: &Connection,
+    day: &Day,
+    mut usual: Option<Usual>,
+    current: impl Fn(i64, Uuid) -> bool,
+) -> Result<(u64, u64)> {
     let sql = format!(
-        "SELECT r.duration, p.added, p.deck FROM reviews r INDEXED BY reviews_by_time
+        "SELECT r.duration, p.added, p.deck, r.first FROM reviews r INDEXED BY reviews_by_time
          LEFT JOIN prompts p ON p.card = r.card AND p.key = r.key
          WHERE r.at >= ?1 AND r.at < ?2 AND {NOT_RETRACTED}"
     );
@@ -941,7 +949,17 @@ fn used_today(conn: &Connection, day: &Day, current: impl Fn(i64, Uuid) -> bool)
     let mut rows = stmt.query(params![day.start_ms(), day.end_ms()])?;
     let mut used = (0, 0);
     while let Some(r) = rows.next()? {
-        let ms = u64::from(counted_ms(r.get(0)?));
+        let duration: i64 = r.get(0)?;
+        let ms = if may_be_distracted(duration) {
+            let usual = match usual {
+                Some(usual) => usual,
+                None => *usual.insert(times_of(conn)?.usual),
+            };
+            usual.used_ms(duration, r.get(3)?)
+        } else {
+            floored_ms(duration)
+        };
+        let ms = u64::from(ms);
         let added: Option<i64> = r.get(1)?;
         let deck: Option<Uuid> = r.get(2)?;
         match (added, deck) {

@@ -317,13 +317,12 @@ fn time_used_on_another_device_counts() {
     send(&a.lib, &mut b);
     for &p in &due[..3] {
         b_clock.advance(1_000);
-        b.review(p, Grade::Good, StudyMode::Flip, 100_000).unwrap();
+        b.review(p, Grade::Good, StudyMode::Flip, 40_000).unwrap();
     }
     send(&b, &mut a.lib);
     let today = a.today();
-    // Each 100 s answer counts as 60 s, the most one answer counts.
-    assert_eq!(today.used_ms, 180_000);
-    assert_eq!(today.offered, due[3..3 + a.fit(&due[3..], 420_000)]);
+    assert_eq!(today.used_ms, 120_000);
+    assert_eq!(today.offered, due[3..3 + a.fit(&due[3..], 480_000)]);
 }
 
 /// The offer's prices worked out by hand (decision 102), not by the
@@ -353,10 +352,12 @@ fn the_offer_prices_as_worked_out_by_hand() {
     }
 }
 
-/// Each answer uses the day's time as answer times are priced, 2 s to 60 s:
-/// a card left open for an hour uses a minute, not the whole day.
+/// A distracted answer, over a minute and five times the usual (decision
+/// 108), uses the usual answer's time: a card left open for an hour, with
+/// too few seen answers to judge by, uses the 10 s default, not the day.
+/// An answer counts as 2 s at least.
 #[test]
-fn a_card_left_open_uses_a_minute() {
+fn a_card_left_open_counts_as_a_usual_answer() {
     let mut d = Day::new();
     let deck = d.deck("Older");
     let due = d.due_cards(deck, 100, 30);
@@ -364,8 +365,24 @@ fn a_card_left_open_uses_a_minute() {
     d.answer(due[0], 3_600_000);
     d.answer(due[1], 300);
     let today = d.today();
-    assert_eq!(today.used_ms, 62_000);
-    assert_eq!(today.minutes_left, Some(9));
+    assert_eq!(today.used_ms, 12_000);
+    assert_eq!(today.minutes_left, Some(10));
+}
+
+/// Slow but real answers use their full time: among 50 one-minute
+/// answers, 70 s is not distracted, and a 10 minute one is, using a minute.
+#[test]
+fn a_slow_answer_uses_its_full_time() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 100, 30);
+    for &p in &due[..50] {
+        d.answer(p, 60_000);
+    }
+    d.answer(due[50], 70_000);
+    assert_eq!(d.today().used_ms, 3_070_000);
+    d.answer(due[51], 600_000);
+    assert_eq!(d.today().used_ms, 3_130_000);
 }
 
 #[test]
@@ -523,7 +540,8 @@ fn an_answer_a_day_ahead_is_not_counted_today() {
     b.review(due[0], Grade::Good, StudyMode::Flip, 100_000).unwrap();
     send(&b, &mut a.lib);
     assert_eq!(a.today().used_ms, 0, "answered on a clock a day fast: tomorrow's");
-    assert_eq!(a.lib.today(&day_of(NOW + DAY_MS)).unwrap().used_ms, 60_000, "100 s counted as 60 s");
+    // 100 s is over a minute and five times the 10 s usual: distracted.
+    assert_eq!(a.lib.today(&day_of(NOW + DAY_MS)).unwrap().used_ms, 10_000, "counted as the usual 10 s");
 }
 
 #[test]

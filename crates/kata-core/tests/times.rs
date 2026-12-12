@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! How long answers take: a seen prompt's time is the mean of the last
 //! 500 answers to seen prompts, a new prompt's the mean of the last 100
-//! first answers, each answer clamped to 2 to 60 s, with defaults until
-//! there are enough.
+//! first answers, each answer 2 s at least and distracted ones left out
+//! (decision 108), with defaults until there are enough.
 
 mod common;
 
@@ -87,20 +87,32 @@ fn only_the_most_recent_count() {
     assert_eq!(a.times(), AnswerTimes { seen_ms: 5_000, new_ms: 8_000 });
 }
 
+/// An answer over a minute and over five times the usual one is distracted
+/// (decision 108) and left out of the mean.
 #[test]
-fn a_stray_hour_long_answer_counts_as_a_minute() {
+fn a_stray_hour_long_answer_is_left_out() {
     let mut a = Answers::new();
     a.seen(std::iter::repeat_n(5_000, 50));
     a.seen([3_600_000]);
-    // (50 x 5 s + 60 s) / 51, rounded down.
-    assert_eq!(a.times().seen_ms, 6_078);
-    // Each answer counts as 2 to 60 s, so all quick answers give 2 s.
+    assert_eq!(a.times().seen_ms, 5_000);
+    // Each answer counts as 2 s at least, so all quick answers give 2 s.
     let mut b = Answers::new();
     b.seen(std::iter::repeat_n(300, 50));
     assert_eq!(b.times().seen_ms, 2_000);
+    // Where an hour is the usual answer, none is distracted.
     let mut c = Answers::new();
     c.seen(std::iter::repeat_n(3_600_000, 50));
-    assert_eq!(c.times().seen_ms, 60_000);
+    assert_eq!(c.times().seen_ms, 3_600_000);
+}
+
+/// A slow answer among slow ones is a real one: 49 at a minute and one at
+/// 70 s average 60.2 s.
+#[test]
+fn a_slow_answer_among_slow_ones_counts_in_full() {
+    let mut a = Answers::new();
+    a.seen(std::iter::repeat_n(60_000, 49));
+    a.seen([70_000]);
+    assert_eq!(a.times().seen_ms, 60_200);
 }
 
 #[test]

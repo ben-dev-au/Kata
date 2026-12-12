@@ -17,15 +17,52 @@ pub struct AnswerTimes {
     pub new_ms: u32,
 }
 
-/// Each answer counts as at least 2 s and at most 60 s, so a stray long
-/// one (the app left open) or a slip can't move the estimate far.
+/// Each answer counts as 2 s at least, so a slip can't pull the estimate
+/// down far.
 pub(super) const SHORTEST_MS: u32 = 2_000;
-const LONGEST_MS: u32 = 60_000;
+/// An answer is distracted (decision 108) when it is over a minute and over
+/// five times the usual answer: the app left open, not a slow answer. It is
+/// left out of the mean, and counts as a usual answer in the day's time
+/// used. Slow but real answers, such as long proofs, count in full.
+const DISTRACTED_OVER_MS: u32 = 60_000;
+const DISTRACTED_OVER_USUAL: u64 = 5;
+/// A guessed Again time is a minute at most: with too few of the person's
+/// own Again answers to go on, a scaled guess shouldn't price an answer
+/// past where the distracted rule starts.
+const GUESSED_AGAIN_MOST_MS: u32 = 60_000;
 
-/// An answer's time as it counts, in pricing and in the day's time used:
-/// 2 s to 60 s, so a card left open uses a minute.
-pub(super) fn counted_ms(duration_ms: i64) -> u32 {
-    u32::try_from(duration_ms.clamp(SHORTEST_MS.into(), LONGEST_MS.into())).unwrap_or(LONGEST_MS)
+/// An answer's time, 2 s at least.
+pub(super) fn floored_ms(duration_ms: i64) -> u32 {
+    u32::try_from(duration_ms.max(SHORTEST_MS.into())).unwrap_or(u32::MAX)
+}
+
+/// Whether an answer is long enough that it may be distracted, whatever
+/// the usual answer: only then is the usual answer needed to count it.
+pub(super) fn may_be_distracted(duration_ms: i64) -> bool {
+    duration_ms > i64::from(DISTRACTED_OVER_MS)
+}
+
+/// Whether an answer of `ms` is distracted, beside a usual answer of `usual`.
+fn distracted(ms: u32, usual: u32) -> bool {
+    ms > DISTRACTED_OVER_MS && u64::from(ms) > DISTRACTED_OVER_USUAL * u64::from(usual)
+}
+
+/// The usual answers that judge the day's answers: seen prompts' by the
+/// seen set, first answers by the new set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Usual {
+    pub(super) seen_ms: u32,
+    pub(super) new_ms: u32,
+}
+
+impl Usual {
+    /// An answer's time in the day's time used: its own, 2 s at least, or
+    /// the usual answer of its kind if it is distracted.
+    pub(super) fn used_ms(self, duration_ms: i64, first: bool) -> u32 {
+        let usual = if first { self.new_ms } else { self.seen_ms };
+        let ms = floored_ms(duration_ms);
+        if distracted(ms, usual) { usual } else { ms }
+    }
 }
 /// Seen prompts: the last 500 answers, once there are 50; 10 s until then.
 const SEEN: (u32, usize, u32) = (500, 50, 10_000);
@@ -52,6 +89,8 @@ pub(super) struct Times {
     pub(super) remembered_ms: u32,
     /// The mean Again answer among the seen prompts' answers.
     pub(super) again_ms: u32,
+    /// The usual answers, for the day's time used.
+    pub(super) usual: Usual,
 }
 
 impl Library {
@@ -118,28 +157,32 @@ pub(super) fn times_of(conn: &Connection) -> Result<Times> {
 }
 
 /// [`Times`] from the seen prompts' and the new prompts' recent durations
-/// and grades.
+/// and grades. Each set judges its own answers distracted: the seen set
+/// for the seen mean, the remembered answers for theirs, the Again answers
+/// for theirs and the new set for the first answers' mean.
 fn times_from(seen: Vec<(u32, i64)>, new: Vec<(u32, i64)>) -> Times {
     let again_grade = i64::from(Grade::Again.rating());
     let (again, remembered): (Vec<_>, Vec<_>) =
         seen.iter().copied().partition(|&(_, grade)| grade == again_grade);
     let durations = |times: Vec<(u32, i64)>| -> Vec<u32> { times.into_iter().map(|(d, _)| d).collect() };
-    let seen_ms = estimate(&durations(seen), SEEN.1, SEEN.2);
-    let new_ms = estimate(&durations(new), NEW.1, NEW.2);
+    let (seen, new) = (durations(seen), durations(new));
+    let seen_ms = estimate(&seen, SEEN.1, SEEN.2);
+    let new_ms = estimate(&new, NEW.1, NEW.2);
     let remembered_ms = estimate(&durations(remembered), SEEN.1, seen_ms);
     Times {
         answers: AnswerTimes { seen_ms, new_ms },
         remembered_ms,
         again_ms: estimate(&durations(again), AGAIN_ENOUGH, again_from(remembered_ms)),
+        usual: Usual { seen_ms: usual(&seen, SEEN.1, SEEN.2), new_ms: usual(&new, NEW.1, NEW.2) },
     }
 }
 
 /// An Again answer's time from a remembered prompt's, as the FSRS defaults
-/// scale it, no longer than any answer counts.
+/// scale it, a minute at most.
 fn again_from(remembered_ms: u32) -> u32 {
     let (again, good) = AGAIN_OVER_GOOD;
     u32::try_from(u64::from(remembered_ms) * u64::from(again) / u64::from(good))
-        .map_or(LONGEST_MS, |ms| ms.min(LONGEST_MS))
+        .map_or(GUESSED_AGAIN_MOST_MS, |ms| ms.min(GUESSED_AGAIN_MOST_MS))
 }
 
 /// The newest `limit` durations and grades `select` gives, newest first.
@@ -149,21 +192,39 @@ fn recent_times(conn: &Connection, select: &str, limit: u32) -> Result<Vec<(u32,
     let rows = stmt.query_map([limit], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
     rows.map(|row| {
         let (d, grade) = row?;
-        Ok((counted_ms(d), grade))
+        Ok((floored_ms(d), grade))
     })
     .collect()
 }
 
-/// The mean of `times`, rounded down, or `default` with fewer than
-/// `enough`. Each time is already clamped, so a stray one moves it little,
-/// and the mean counts the time slow answers really take.
+/// The usual answer among `times`: the middle one (the lower of the two
+/// for an even count), or `default` with fewer than `enough`, so a stray
+/// long answer is judged by the default until there are enough to judge by.
+fn usual(times: &[u32], enough: usize, default: u32) -> u32 {
+    if times.is_empty() || times.len() < enough {
+        return default;
+    }
+    let mut sorted = times.to_vec();
+    let middle = (sorted.len() - 1) / 2;
+    *sorted.select_nth_unstable(middle).1
+}
+
+/// The mean of `times` but distracted ones, rounded down, or `default`
+/// with fewer than `enough`. Distracted answers still count toward
+/// `enough`: they show the person has answered that often, and leaving
+/// them out would let one stray answer send pricing back to the default.
+/// The mean counts the time slow answers really take.
 fn estimate(times: &[u32], enough: usize, default: u32) -> u32 {
     if times.is_empty() || times.len() < enough {
         return default;
     }
-    let sum: u64 = times.iter().map(|&t| u64::from(t)).sum();
-    let count = u64::try_from(times.len()).unwrap_or(u64::MAX);
-    u32::try_from(sum / count).unwrap_or(LONGEST_MS)
+    let usual = usual(times, enough, default);
+    let (sum, count) = times
+        .iter()
+        .filter(|&&t| !distracted(t, usual))
+        .fold((0_u64, 0_u64), |(sum, count), &t| (sum + u64::from(t), count + 1));
+    // The usual answer itself is never distracted, so count is at least 1.
+    u32::try_from(sum / count.max(1)).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -173,10 +234,20 @@ mod tests {
     #[test]
     fn again_answers_too_few_to_trust_scale_the_seen_time_as_fsrs_does() {
         assert_eq!(again_from(10_000), 15_654);
-        // 50 s would scale to 78 s: an answer counts as 60 s at most.
-        assert_eq!(again_from(50_000), LONGEST_MS);
+        // 50 s would scale to 78 s: a guessed Again time is a minute at most.
+        assert_eq!(again_from(50_000), GUESSED_AGAIN_MOST_MS);
         assert_eq!(estimate(&[40_000; AGAIN_ENOUGH - 1], AGAIN_ENOUGH, again_from(10_000)), 15_654);
         assert_eq!(estimate(&[40_000; AGAIN_ENOUGH], AGAIN_ENOUGH, again_from(10_000)), 40_000);
+    }
+
+    /// A distracted answer is left out of the mean but counts toward the
+    /// answers there are: 49 at 12 s and one at 10 minutes price at 12 s,
+    /// not the 10 s default for fewer than 50.
+    #[test]
+    fn a_distracted_answer_still_counts_toward_enough() {
+        let good = i64::from(Grade::Good.rating());
+        let seen = [vec![(12_000, good); 49], vec![(600_000, good)]].concat();
+        assert_eq!(times_from(seen, Vec::new()).answers.seen_ms, 12_000);
     }
 
     /// Half the seen answers remembered at 8 s, half Again at 30 s: the

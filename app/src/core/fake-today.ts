@@ -18,13 +18,25 @@ const OLDER = 128;
  * Its own bit, above the others, puts it after every current group; neither `NICE` nor `OLDER` is set, and its rank is `NOT_NEAR`, so no test of a bit reads it as nice, older or near.
  */
 const AHEAD = 0x100 | NOT_NEAR;
-/** Each answer counts as 2 to 60 s. */
+/** Each answer counts as 2 s at least. */
 const SHORTEST_MS = 2_000;
-const LONGEST_MS = 60_000;
+/**
+ * An answer is distracted (decision 108) when it is over a minute and over five times the usual answer: left out of
+ * the mean, and counted as a usual answer in the day's time used. Slow but real answers count in full.
+ */
+const DISTRACTED_OVER_MS = 60_000;
+const DISTRACTED_OVER_USUAL = 5;
+/** A guessed Again time is a minute at most: a scaled guess shouldn't price an answer past where the distracted rule starts. */
+const GUESSED_AGAIN_MOST_MS = 60_000;
 
-/** An answer's time as it counts, in pricing and in the day's time used: 2 s to 60 s, so a card left open uses a minute. */
-function countedMs(durationMs: number): number {
-  return Math.min(LONGEST_MS, Math.max(SHORTEST_MS, durationMs));
+/** An answer's time, 2 s at least. */
+function flooredMs(durationMs: number): number {
+  return Math.max(SHORTEST_MS, durationMs);
+}
+
+/** Whether an answer of `ms` is distracted, beside a usual answer of `usual`. */
+function distracted(ms: number, usual: number): boolean {
+  return ms > DISTRACTED_OVER_MS && ms > DISTRACTED_OVER_USUAL * usual;
 }
 /** Seen prompts: the last 500 answers, once there are 50; 10 s until then. */
 const SEEN = { last: 500, enough: 50, default: 10_000 };
@@ -35,7 +47,7 @@ const AGAIN_ENOUGH = 20;
 /**
  * Until then, an Again answer takes the remembered answers' time scaled by how much longer Again answers to
  * reviews take than Good ones in the FSRS simulator's default costs (fsrs-rs 7.0.0): 19.38 s against 12.38 s,
- * no longer than any answer counts.
+ * a minute at most.
  */
 const AGAIN_OVER_GOOD = [1938, 1238] as const;
 
@@ -116,23 +128,61 @@ function weekdayOf(localDay: number): number {
   return ((((localDay + 3) % 7) + 7) % 7) + 1;
 }
 
-/** The mean of the newest `last` of `times`, newest first, each clamped and the mean rounded down, or `fallback` with fewer than `enough`. */
-function estimate(times: number[], rule: { last: number; enough: number; default: number }): number {
-  const recent = times.slice(0, rule.last).map(countedMs);
+type Rule = { last: number; enough: number; default: number };
+
+/** The usual answer among the newest `last` of `times`, newest first: the middle one (the lower of two), or the default with fewer than `enough`. */
+function usual(times: number[], rule: Rule): number {
+  const recent = times.slice(0, rule.last).map(flooredMs);
   if (recent.length === 0 || recent.length < rule.enough) return rule.default;
-  return Math.floor(recent.reduce((sum, t) => sum + t, 0) / recent.length);
+  return recent.sort((a, b) => a - b)[Math.floor((recent.length - 1) / 2)] ?? rule.default;
 }
 
-/** Seen and new prompts' times: means of recent answers not undone. */
-export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; newMs: number; rememberedMs: number; againMs: number } {
+/**
+ * The mean of the newest `last` of `times` but distracted ones, rounded down, or the default with fewer than `enough`.
+ * Distracted answers still count toward `enough`, so one stray answer can't send pricing back to the default.
+ */
+function estimate(times: number[], rule: Rule): number {
+  const recent = times.slice(0, rule.last).map(flooredMs);
+  if (recent.length === 0 || recent.length < rule.enough) return rule.default;
+  const judge = usual(times, rule);
+  const kept = recent.filter((t) => !distracted(t, judge));
+  return Math.floor(kept.reduce((sum, t) => sum + t, 0) / Math.max(1, kept.length));
+}
+
+/** Live answers, newest first, and whether an answer is its prompt's first. */
+function liveAnswers(answers: readonly TodayAnswer[]): { live: TodayAnswer[]; first: (a: TodayAnswer) => boolean } {
   const live = answers.filter((a) => a.live).sort((a, b) => b.at - a.at);
   const firstAt = new Map<string, number>();
   for (const a of live) {
     const key = `${a.card}/${a.key}`;
     firstAt.set(key, Math.min(firstAt.get(key) ?? Infinity, a.at));
   }
-  const first = (a: TodayAnswer) => firstAt.get(`${a.card}/${a.key}`) === a.at;
+  return { live, first: (a) => firstAt.get(`${a.card}/${a.key}`) === a.at };
+}
+
+/** What an answer counts in the day's time used: its own time, 2 s at least, or the usual answer of its kind (seen, or first) if distracted. */
+function usedCounter(answers: readonly TodayAnswer[]): (a: TodayAnswer) => number {
+  const { first } = liveAnswers(answers);
+  const judge = answerTimes(answers).usual;
+  return (a) => {
+    const ms = flooredMs(a.durationMs);
+    const usual = first(a) ? judge.newMs : judge.seenMs;
+    return distracted(ms, usual) ? usual : ms;
+  };
+}
+
+/** Seen and new prompts' times: means of recent answers not undone. */
+export function answerTimes(answers: readonly TodayAnswer[]): {
+  seenMs: number;
+  newMs: number;
+  rememberedMs: number;
+  againMs: number;
+  usual: { seenMs: number; newMs: number };
+} {
+  const { live, first } = liveAnswers(answers);
+  // Each set judges its own answers distracted: the seen, remembered, Again and new sets.
   const seen = live.filter((a) => !first(a)).slice(0, SEEN.last);
+  const fresh = live.filter(first).map((a) => a.durationMs);
   const seenMs = estimate(seen.map((a) => a.durationMs), SEEN);
   // A remembered prompt's time leaves Again answers out: the seen mean holds them, so pricing the remembered share at it would count their extra time twice.
   const rememberedMs = estimate(
@@ -141,13 +191,14 @@ export function answerTimes(answers: readonly TodayAnswer[]): { seenMs: number; 
   );
   return {
     seenMs,
-    newMs: estimate(live.filter(first).map((a) => a.durationMs), NEW),
+    newMs: estimate(fresh, NEW),
     rememberedMs,
     // The Again answers' mean, for the share of each due prompt's answers expected forgotten.
     againMs: estimate(
       seen.filter((a) => a.again).map((a) => a.durationMs),
-      { last: SEEN.last, enough: AGAIN_ENOUGH, default: Math.min(LONGEST_MS, Math.floor((rememberedMs * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1])) },
+      { last: SEEN.last, enough: AGAIN_ENOUGH, default: Math.min(GUESSED_AGAIN_MOST_MS, Math.floor((rememberedMs * AGAIN_OVER_GOOD[0]) / AGAIN_OVER_GOOD[1])) },
     ),
+    usual: { seenMs: usual(seen.map((a) => a.durationMs), SEEN), newMs: usual(fresh, NEW) },
   };
 }
 
@@ -221,7 +272,8 @@ export function offer(source: TodaySource, day: ZonedDay, dueBy: number, read: R
   const end = holidayEnd(source.workload, day.localDay);
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;
-    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countedMs(a.durationMs), 0);
+    const countUsed = usedCounter(source.answers);
+    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countUsed(a), 0);
     const today: Today = { day: counted(day), budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, dueLeftOut: false, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
     return { today, places: [], early: [], catchingUpDays: null };
   }
@@ -243,7 +295,8 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
     const allowed = new Set([...source.begun, ...others]);
     const fresh = prompts.filter((p) => p.due === null && allowed.has(p.card)).map((p) => offered(p, 0));
     const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
-    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countedMs(a.durationMs), 0);
+    const countUsed = usedCounter(source.answers);
+    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countUsed(a), 0);
     return {
       today: { day: counted(day), budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, dueLeftOut: false, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
@@ -267,13 +320,14 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
   const cut = startOfDay(day.zone, day.localDay - workload.currentDays);
   const byPrompt = new Map(prompts.map((p) => [`${p.card}/${p.key}`, p]));
   const isCurrent = (p: TodayPrompt) => p.added >= cut || coming.has(p.deck);
+  const countUsed = usedCounter(source.answers);
   let usedCurrent = 0;
   let usedOlder = 0;
   for (const a of source.answers) {
     if (!a.live || a.at < day.start || a.at >= day.end) continue;
     const p = byPrompt.get(`${a.card}/${a.key}`);
-    if (p && isCurrent(p)) usedCurrent += countedMs(a.durationMs);
-    else usedOlder += countedMs(a.durationMs);
+    if (p && isCurrent(p)) usedCurrent += countUsed(a);
+    else usedOlder += countUsed(a);
   }
   const used = usedCurrent + usedOlder;
   const asked = prompts.filter((p) => isDue(p) || p.due === null);

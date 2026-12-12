@@ -1,11 +1,13 @@
 {
-  "about": "A card left open counts as a minute of the day's time, as answer times are priced: an hour on one card leaves 4 of the day's 5 minutes, 9 new cards at 25 s each.",
+  "about": "A card left open counts as a usual answer of its kind (decision 108): an hour on a first answer, with too few first answers to judge by, counts as the 25 s default, leaving 4 min 35 s of the day's 5 minutes, 11 new cards at 25 s each. A slow first answer, 70 s, isn't five times the usual and counts in full, leaving 3 min 25 s: 8 more cards.",
   "steps": [
     {"deck": "Words"},
     {"add": {"deck": "Words", "kind": "basic", "count": 20}},
     {"wait": 1728000000},
     {"setting": {"name": "daily_minutes", "value": 5}},
     {"answer": {"card": 0, "key": "front", "grade": "good", "durationMs": 3600000}},
-    {"today": {"offered": [1, 2, 3, 4, 5, 6, 7, 8, 9]}}
+    {"today": {"offered": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}},
+    {"answer": {"card": 1, "key": "front", "grade": "good", "durationMs": 70000}},
+    {"today": {"offered": [2, 3, 4, 5, 6, 7, 8, 9]}}
   ]
 }
