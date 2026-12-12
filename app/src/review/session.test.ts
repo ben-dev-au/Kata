@@ -713,6 +713,48 @@ test("with minutes left when its cards run out, the session reads today's offer 
   expect(after.offered).toEqual([]);
 });
 
+/** Answers what the session asks, each taking `ms`, until it is done; what was shown, in order. */
+async function answerTimed(session: Session, ms: number, clock: { now: number }): Promise<string[]> {
+  const shown: string[] = [];
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      shown.push(current(session));
+      clock.now += ms;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  return shown;
+}
+
+test("carrying on with minutes left never passes the session's card limit", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "30");
+  const clock = { now: 0 };
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+  const session = await started(core, query("flip", 3));
+  const shown = await answerTimed(session, 3_000, clock);
+  expect(session.done).toBe(true);
+  expect(shown).toHaveLength(3);
+  // The rest waits for Home to offer.
+  expect((await core.today(todayHere())).minutesLeft).toBeGreaterThan(0);
+});
+
+test("keep going past the daily time never passes the session's card limit", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four of the day's five minutes.
+  await usedElsewhere(core, 4);
+  const clock = { now: 0 };
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+  const session = await started(core, query("flip", 3));
+  // Each answer takes 40 seconds, so three use the minute left.
+  const shown = await answerTimed(session, 40_000, clock);
+  expect(session.done).toBe(true);
+  expect(shown).toHaveLength(3);
+  expect(session.note).toBeNull();
+});
+
 test("a card put back while today's offer is read again stays in the session, once", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));

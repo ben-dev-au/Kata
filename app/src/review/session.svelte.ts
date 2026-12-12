@@ -96,6 +96,8 @@ export class Session {
   /** Each prompt a page gave this session, by id: today's later pages leave them out. Bookkeeping only. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
   #given = new Map<string, PromptRef>();
+  /** The most cards the whole session asks, as chosen when it began; `null` for no limit. */
+  #cards: number | null = null;
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
   #shownAt = 0;
   /** While the document is out of sight, when it went: the clock is paused from then. */
@@ -187,6 +189,7 @@ export class Session {
     this.#last = null;
     this.#seen.clear();
     this.#given.clear();
+    this.#cards = query.cards;
     this.#note = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
     const [page, decks, today] = await Promise.all([
@@ -628,12 +631,19 @@ export class Session {
    * Today's offer has run out: once every answer has reached the core, read the day again as of now. With minutes
    * left, carry on with what today's offer gives now, leaving out what the session holds (decision 109), and check
    * again when that runs out. With the time used up, say so and go on with everything due (decision 94's "Keep
-   * going"). With neither, nothing is due and the session ends.
+   * going"). With neither, nothing is due and the session ends. Either read asks only for the room the session's card
+   * limit has left, so the session never asks more than it was started with: once it is reached, the session ends
+   * and Home offers the rest.
    */
   #whenTodayRunsOut(): void {
     const query = this.#query;
     const ranOut = this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null;
     if (!query || query.mode !== "flip" || (query.ask ?? "today") !== "today" || this.#checkedTime || !ranOut) {
+      return;
+    }
+    // A fresh read counts its limit from nothing, so it is given only what is left of the session's.
+    const room = this.#cards === null ? null : this.#cards - this.#given.size;
+    if (room !== null && room <= 0) {
       return;
     }
     this.#checkedTime = true;
@@ -651,7 +661,7 @@ export class Session {
         return;
       }
       const timeLeft = today.minutesLeft !== 0;
-      const more: StudyQuery = timeLeft ? { ...query, day } : { ...query, day, ask: "allDue" };
+      const more: StudyQuery = { ...query, day, cards: room, ...(timeLeft ? {} : { ask: "allDue" as const }) };
       const page = await this.#core.study(timeLeft ? { ...more, holding: this.#holding() } : more, null, PAGE);
       if (generation !== this.#generation || page.prompts.length === 0) {
         return;
