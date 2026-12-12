@@ -1085,6 +1085,9 @@ impl<'c> Falling<'c> {
             let (n, nice): (i64, bool) = (r.get(0)?, r.get(1)?);
             let bit = if nice { NICE } else { 0 };
             let (all, mut current) = (count(r.get(2)?), count(r.get(3)?));
+            // Near decks are coming, so `current` counts their prompts: older
+            // is what is left before they are taken out of it.
+            let older = all.saturating_sub(current);
             let mut found = Vec::with_capacity(ranks.len() + 2);
             for (i, &rank) in ranks.iter().enumerate() {
                 let k = count(r.get(4 + i)?);
@@ -1092,7 +1095,7 @@ impl<'c> Falling<'c> {
                 found.push((rank | bit, k));
             }
             found.push((NOT_NEAR | bit, current));
-            found.push((OLDER | bit, all.saturating_sub(current)));
+            found.push((OLDER | bit, older));
             // A week's count is spread evenly over its days.
             let first = u32::try_from(n).unwrap_or(MOST_DAYS);
             let end = (first + if first < WEEKLY_FROM { 1 } else { 7 }).min(to);
