@@ -570,10 +570,10 @@ export function catchingUp(start: Start): number {
   while (still >= HALF && days < MOST_DAYS) {
     // A week at a time from WEEKLY_FROM on, as one day with the week's time.
     const step = days < WEEKLY_FROM ? 1 : Math.min(7, MOST_DAYS - days);
-    let time = 0;
+    const dayTimes: number[] = [];
     for (let n = days; n < days + step; n += 1) {
       const dayMs = start.budget(n);
-      time += dayMs;
+      dayTimes.push(dayMs);
       const joining = new Map<number, number>();
       start.arrive(n, dayMs, joining);
       for (const [key, k] of joining) pool(key).add(unseen, k, 0);
@@ -581,6 +581,8 @@ export function catchingUp(start: Start): number {
       for (const [group, node, k, waited] of falling(n)) pool(group * 2).add(node, k, waited);
       age(n);
     }
+    const time = dayTimes.reduce((a, b) => a + b, 0);
+    const withTime = dayTimes.filter((t) => t > 0).length;
     endLearnedNear();
     const isNear = inOrder().some(([key, p]) => key >> 1 < NOT_NEAR && key % 2 === 1 && p.total > NONE);
     const share = isNear ? 75 : Math.min(100, start.ownShare);
@@ -591,9 +593,9 @@ export function catchingUp(start: Start): number {
     used += takeInOrder(days, true, time - used, answered);
     used += takeInOrder(days, false, time - used, answered);
     if (used <= 0 && time > 0) {
-      // A day too short for any prompt still offers one: current sorts first.
+      // A day too short for any prompt still offers one, on each day with time: current sorts first.
       const first = inOrder().find(([, p]) => p.total > NONE);
-      if (first) first[1].take(first[0] >> 1, Math.min(step, first[1].total), answered);
+      if (first) first[1].take(first[0] >> 1, Math.min(withTime, first[1].total), answered);
     }
     // What the day took of current's new prompts comes off those that age, in their share of what waited.
     const after = currentNew();

@@ -693,10 +693,10 @@ pub(super) fn catching_up(
         // A week at a time from `WEEKLY_FROM` on: which of its days a
         // prompt is answered on matters little that far ahead.
         let step = if days < WEEKLY_FROM { 1 } else { 7.min(MOST_DAYS - days) };
-        let mut time = 0;
+        let mut day_times = Vec::with_capacity(step as usize);
         for n in days..days + step {
             let day = budget(n);
-            time += day;
+            day_times.push(day);
             let mut joining = BTreeMap::new();
             arrive(n, day, &mut joining);
             for (key, k) in joining {
@@ -706,6 +706,8 @@ pub(super) fn catching_up(
             forecast.on(n, &mut left)?;
             ageing.on(n, &mut left, unseen);
         }
+        let time: u64 = day_times.iter().sum();
+        let with_time = day_times.iter().filter(|&&t| t > 0).count();
         end_learned_near(&mut left);
         let near = left.iter().any(|(&(group, new), p)| group < NOT_NEAR && new && p.waiting() > NONE);
         let share = if near { 75 } else { own_share.min(100) };
@@ -717,12 +719,14 @@ pub(super) fn catching_up(
         let mut used = take_in_order(&mut left, (returns, days), false, current_ms, costs, &mut answered)?;
         used += take_in_order(&mut left, (returns, days), true, step_ms - used, costs, &mut answered)?;
         used += take_in_order(&mut left, (returns, days), false, step_ms - used, costs, &mut answered)?;
-        // Current sorts before older, so this is the offer's one prompt a day.
+        // Current sorts before older, so this is the offer's one prompt on
+        // each day with time.
         if used <= 0.0
             && time > 0
             && let Some((&(group, _), pool)) = left.iter_mut().find(|(_, p)| p.waiting() > NONE)
         {
-            let n = pool.waiting().min(f64::from(step));
+            #[allow(clippy::cast_precision_loss, reason = "days of a week")]
+            let n = pool.waiting().min(with_time as f64);
             pool.take(group, n, &mut answered);
         }
         ageing.taken(waiting, &left);
@@ -1141,5 +1145,22 @@ mod tests {
         end_learned_near(&mut left);
         assert!(!left.contains_key(&(NICE, false)));
         assert_eq!(left.get(&(NOT_NEAR | NICE, false)).map(Pool::waiting), Some(2.0));
+    }
+
+    /// Prompts each dearer than a week's time are taken one on each day
+    /// with time, as the offer offers one: a week with four days of
+    /// holiday takes three, not seven. 35 prompts are 31 by day 31, three
+    /// in the week from day 32 and the last in the week after: past 39
+    /// days, today counting.
+    #[test]
+    fn a_week_too_short_for_any_prompt_takes_one_on_each_day_with_time() {
+        let scheduler = Scheduler::new(0.9).unwrap();
+        let mut forecast = Forecast::read(&scheduler, std::iter::empty(), &HashSet::new(), 0);
+        let left = forecast.pools(BTreeMap::from([((NOT_NEAR, false), 35)]));
+        let costs = Costs { seen: 600_000.0, again: 600_000.0, new: 25_000.0 };
+        let budget = |n: u32| if (33..=36).contains(&n) { 0 } else { 60_000 };
+        let days =
+            catching_up(left, &mut forecast, (costs, Ageing::default()), 50, budget, |_, _, _| {}).unwrap();
+        assert!(days > 39, "{days}");
     }
 }

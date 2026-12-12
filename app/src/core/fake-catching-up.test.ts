@@ -36,3 +36,10 @@ test("a part prompt that fits is taken whole", () => {
   const due = Array.from({ length: 30 }, (_, i) => ({ due: NOW - DAY_MS, last: NOW - 4 * DAY_MS, reps: 1, card: `c${String(i).padStart(2, "0")}`, ord: 0, deck: "d" }));
   expect(catchingUp(start(30, () => 305_000, 10_000, due))).toBe(catchingUp(start(30, () => 300_000, 10_000, due)));
 });
+
+test("a week too short for any prompt takes one on each day with time", () => {
+  // Each prompt is dearer than a week's time: one a day with time, as the offer offers one. 35 are 31 by day 31,
+  // three in the week from day 32 (four of its days are a holiday), and the last in the week after: past 39 days, today counting.
+  const days = catchingUp(start(35, (n) => (n >= 33 && n <= 36 ? 0 : 60_000), 600_000));
+  expect(days).toBeGreaterThan(39);
+});
