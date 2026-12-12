@@ -97,6 +97,7 @@ export class Session {
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
   #given = new Map<string, PromptRef>();
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
+  #finishedOn = $state<number | null>(null);
   #shownAt = 0;
   /** Whether today's time has been checked once today's offer ran out; set from the start with no daily time. */
   #checkedTime = false;
@@ -162,6 +163,15 @@ export class Session {
     return this.#summary;
   }
 
+  /**
+   * The date the session finished on (days since 1970), as the core counted
+   * it when the summary was read at the end; `null` until then, or when that
+   * read failed.
+   */
+  get finishedOn(): number | null {
+    return this.#finishedOn;
+  }
+
   /** Said once, over the next card, when the session goes on past the daily time. */
   get note(): string | null {
     return this.#note;
@@ -186,6 +196,7 @@ export class Session {
     this.#seen.clear();
     this.#given.clear();
     this.#note = null;
+    this.#finishedOn = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
     const [page, decks, today] = await Promise.all([
       this.#core.study(query, null, PAGE),
@@ -645,12 +656,15 @@ export class Session {
       return;
     }
     const generation = this.#generation;
+    // Finishing again, after an undo, finishes on the day it is then.
+    this.#finishedOn = null;
     this.#finishing = (async () => {
       await this.#pumped;
       await this.#watching;
       const read = await this.#core.decks(this.#day()).catch(() => null);
       if (read && generation === this.#generation) {
         this.#summary.nowMastered = mastered(read.decks, query.scope);
+        this.#finishedOn = read.day.localDay;
       }
     })().finally(() => {
       this.#finishing = null;

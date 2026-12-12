@@ -736,3 +736,18 @@ test("today's time, checked while answers can't be saved, waits for Try again an
   await session.settled();
   expect([core.todays, session.waiting, session.done]).toEqual([read + 1, null, true]);
 });
+
+test("a session that finishes past midnight keeps the day the core counted at its finish", async () => {
+  // Begun just before midnight in Sydney; its last answer comes just after.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T23:55:00+11:00") });
+  let day: Day = { zone: "Australia/Sydney", now: Date.now() };
+  const session = new Session(new FakeCore({ specs: [{ name: "Capitals", collection: null, cards: 2, due: 2, mastered: 0, reviewedToday: 0 }] }), () => day);
+  await session.start({ ...query(), day });
+  expect(session.finishedOn).toBeNull();
+  vi.setSystemTime(Date.parse("2026-12-13T00:05:00+11:00"));
+  day = { zone: "Australia/Sydney", now: Date.now() };
+  await answerAll(session, "good");
+  await session.settled();
+  expect(session.done).toBe(true);
+  expect(session.finishedOn).toBe(Date.UTC(2026, 11, 13) / 86_400_000);
+});

@@ -23,7 +23,7 @@
     minutes: number;
     /** When the next review is due, with the date the core counts it on, once known. */
     next: NextDue | null;
-    /** Today's date as the core counts it (days since 1970), or `null` before the library is read. */
+    /** The date the session finished on, as the core counted it (days since 1970), or `null` until it is read. */
     date: number | null;
     reduced: boolean;
   }
@@ -40,8 +40,15 @@
   const cards = (n: number) => `${n.toLocaleString("en-AU")} ${n === 1 ? "card" : "cards"}`;
   const title = $derived(practice ? "Practice done" : everyDeck ? "Done for today" : "Done for now");
   const gain = $derived(summary.nowMastered - summary.startMastered);
+  /** The first date given, kept: a midnight passing while the card shows leaves the stamp as it was. */
   // svelte-ignore state_referenced_locally
-  const stamp = date === null ? "DONE" : `DONE ${stampText(calendarDate(date)).split(" ").slice(1).join(" ")}`;
+  let finishedOn = $state(date);
+  $effect.pre(() => {
+    if (finishedOn === null && date !== null) {
+      finishedOn = date;
+    }
+  });
+  const stamp = $derived(finishedOn === null ? "DONE" : `DONE ${stampText(calendarDate(finishedOn)).split(" ").slice(1).join(" ")}`);
 
   let sheets: HTMLElement[] = $state([]);
   let stampEl: HTMLElement | undefined = $state();

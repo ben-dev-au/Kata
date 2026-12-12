@@ -4,8 +4,8 @@
      written behind. Escape shrinks it back into the button. "Edit this
      card" opens the editor in its place, and Done shows the card changed. -->
 <script lang="ts">
-  import { onMount, tick } from "svelte";
-  import { answersWaiting, type EditableCard, type Grade, type NextDue, type StudyPrompt, type Waiting } from "../core/api";
+  import { onMount, tick, untrack } from "svelte";
+  import { answersWaiting, type CountedDay, type EditableCard, type Grade, type NextDue, type StudyPrompt, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import { growFrom, shrinkInto } from "../motion/grow";
@@ -64,6 +64,15 @@
   /** When the next review is due, read once the session is done and written. */
   let next = $state<NextDue | null>(null);
   let minutes = $state(1);
+  /** The library's day as it stood when the session finished; `undefined` until it has. */
+  let dayAtFinish = $state.raw<CountedDay | null | undefined>(undefined);
+  /**
+   * The date the Done stamp shows: the core's day when the session's summary
+   * was read at its end, or if that read failed, the first day the library
+   * read after the finish. Never the library's day as it stood, which can
+   * lag a midnight.
+   */
+  const finishedOn = $derived(session.finishedOn ?? (dayAtFinish !== undefined && library.dayRead !== dayAtFinish ? library.date : null));
   let finished = false;
   /** Bumped each time the done card is read, so a late read for an earlier one is dropped. */
   let reads = 0;
@@ -78,6 +87,7 @@
         finished = false;
         reads += 1;
         next = null;
+        dayAtFinish = undefined;
       }
       return;
     }
@@ -85,6 +95,7 @@
       return;
     }
     finished = true;
+    dayAtFinish = untrack(() => library.dayRead);
     minutes = Math.max(1, Math.round((performance.now() - session.began) / 60_000));
     if (!practice) {
       const read = ++reads;
@@ -527,7 +538,7 @@
           <button class="btn" onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
-        <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} date={library.date} reduced={motion.reduced} />
+        <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} date={finishedOn} reduced={motion.reduced} />
       {:else if opened === "open" && session.done}
         <div class="note">
           <p class="done">Nothing to study here</p>
