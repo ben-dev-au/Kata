@@ -668,8 +668,21 @@ fn keep_with_others(
 /// other file has: where it is. A copy kept before of the same edit (the
 /// same card and what it set), by a replay stopped before the file said
 /// so, is where it is kept: one copy an edit, however often replay stops.
+/// That copy is brought up to date with why the edit wasn't applied and
+/// how the card reads now, as last found.
 fn keep_alone(held: &DataFolder, edit: serde_json::Value) -> io::Result<PathBuf> {
-    if let Some(kept) = kept_alone_before(held.path(), &edit) {
+    if let Some((kept, mut file, at)) = kept_alone_before(held.path(), &edit) {
+        if file.edits[at] != edit {
+            file.edits[at] = edit;
+            let brought = serde_json::to_vec_pretty(&file)
+                .map_err(io::Error::other)
+                .and_then(|bytes| kept_in(held, &kept, &bytes));
+            // The copy as it stands still holds the edit: it is kept there
+            // all the same, its reason as found before.
+            if let Err(e) = brought {
+                eprintln!("kata: an edit kept alone couldn't be brought up to date: {e}");
+            }
+        }
         return Ok(kept);
     }
     let file =
@@ -679,21 +692,21 @@ fn keep_alone(held: &DataFolder, edit: serde_json::Value) -> io::Result<PathBuf>
     Ok(path)
 }
 
-/// A file of its own in `folder` that already keeps `edit`, if one does.
-/// One that can't be listed or read is passed over: a new copy is kept.
-fn kept_alone_before(folder: &Path, edit: &serde_json::Value) -> Option<PathBuf> {
+/// A file of its own in `folder` that already keeps `edit`, if one does:
+/// where it is, what it holds, and which of its edits it is. One that
+/// can't be listed or read is passed over: a new copy is kept.
+fn kept_alone_before(folder: &Path, edit: &serde_json::Value) -> Option<(PathBuf, NotAppliedFile, usize)> {
     let stem = NOT_APPLIED_FILE.strip_suffix(".json").unwrap_or(NOT_APPLIED_FILE);
     let prefix = format!("{stem}.edit-");
     let same =
         |kept: &serde_json::Value| ["card", "yourEdit"].iter().all(|key| kept.get(key) == edit.get(key));
-    fs::read_dir(folder).ok()?.filter_map(Result::ok).map(|entry| entry.path()).find(|path| {
-        let named = name_of(path);
-        named.starts_with(&prefix)
-            && path.extension().is_some_and(|ext| ext == "json")
-            && fs::read(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<NotAppliedFile>(&bytes).ok())
-                .is_some_and(|file| file.edits.iter().any(same))
+    fs::read_dir(folder).ok()?.filter_map(Result::ok).map(|entry| entry.path()).find_map(|path| {
+        if !name_of(&path).starts_with(&prefix) || path.extension().is_none_or(|ext| ext != "json") {
+            return None;
+        }
+        let file = serde_json::from_slice::<NotAppliedFile>(&fs::read(&path).ok()?).ok()?;
+        let at = file.edits.iter().position(same)?;
+        Some((path, file, at))
     })
 }
 
@@ -1475,5 +1488,17 @@ mod tests {
         let other = keep_alone(&held, edit("two")).unwrap();
         assert_ne!(other, first, "another edit, a copy of its own");
         assert_eq!(keep_alone(&held, edit("two")).unwrap(), other);
+    }
+
+    #[test]
+    fn an_edit_kept_alone_again_tells_why_and_how_the_card_reads_as_last_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap();
+        let edit = |why: &str, now: &str| serde_json::json!({"card": "made-up", "why": why, "cardReadsNow": now, "yourEdit": ["one"]});
+        let first = keep_alone(&held, edit("changedElsewhere", "Before")).unwrap();
+        assert_eq!(keep_alone(&held, edit("cardDeleted", "After")).unwrap(), first, "one copy");
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
+        assert_eq!(kept["edits"], serde_json::json!([edit("cardDeleted", "After")]));
     }
 }
