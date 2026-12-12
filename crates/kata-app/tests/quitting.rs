@@ -1008,6 +1008,55 @@ fn two_editors_edits_kept_from_one_read_never_overwrite_each_other() {
     assert!(kept.contains("Theirs"), "{kept}");
 }
 
+/// Kept on quitting anyway: `edits` of card 0, each an editor's from one
+/// read, in order, an answer between each so none replaces another.
+fn kept_from_one_read(dir: &Path, edits: Vec<(&str, CardEdit)>) -> Vec<String> {
+    let (shared, cards, other, _) = on_disk(dir);
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    for (editor, edit) in edits {
+        shared.edit_card_later(&cards[0], editor, &seen, edit).unwrap();
+        shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    }
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    cards
+}
+
+#[test]
+fn a_kept_edit_never_goes_on_from_another_editors_change_of_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let reversed = CardEdit { kind: Some(CardKind::Reversed), front: None, ..edit_front("") };
+    let cards = kept_from_one_read(dir.path(), vec![(EDITOR, reversed), ("editor-b", edit_front("B front"))]);
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.kind, card.front.as_str()), (CardKind::Reversed, "France"));
+    let (_, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!(why, NotAppliedWhy::ChangedElsewhere);
+    assert!(kept.contains("B front"), "{kept}");
+}
+
+#[test]
+fn a_kept_edit_going_on_from_its_own_save_still_meets_another_editors_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let back = CardEdit { front: None, back: Some("B back".into()), ..edit_front("") };
+    let edits =
+        vec![(EDITOR, edit_front("A front")), ("editor-b", back), ("editor-b", edit_front("B front"))];
+    let cards = kept_from_one_read(dir.path(), edits);
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str()), ("A front", "B back"));
+    let (_, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!(why, NotAppliedWhy::ChangedElsewhere);
+    assert!(kept.contains("B front"), "{kept}");
+}
+
 #[test]
 fn edits_kept_by_an_older_kata_without_editors_never_overwrite_one_field() {
     let dir = tempfile::tempdir().unwrap();

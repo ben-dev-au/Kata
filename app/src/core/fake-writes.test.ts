@@ -230,6 +230,57 @@ test("an editor keeps its own later edits past another editor's other field", as
   expect(core.stored(card)).toMatchObject({ front: "France", back: "Paris" });
 });
 
+test("an editor's own save never hands it another editor's change", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, A, seen, { front: "A front" });
+  const first = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  await first;
+  await core.editCardLater(card, B, seen, { back: "B back" });
+  const other = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  const saved = outcomeOf(await other);
+  if (saved?.kind !== "saved") throw new Error(`not saved: ${String(saved?.kind)}`);
+  // B heard of its own save, never of A's: its front edit meets A's.
+  await core.editCardLater(card, B, saved.seen, { front: "B front" });
+  const later = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await later)?.kind).toBe("changedElsewhere");
+  expect(core.stored(card)).toMatchObject({ front: "A front", back: "B back" });
+});
+
+test("another editor's change of kind meets an edit of the text", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, A, seen, { kind: "reversed" });
+  const first = core.flushEdit(card, A);
+  await vi.advanceTimersByTimeAsync(0);
+  await first;
+  await core.editCardLater(card, B, seen, { front: "B front" });
+  const later = core.flushEdit(card, B);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomeOf(await later)).toMatchObject({ kind: "changedElsewhere", card: { kind: "reversed", front: "Country 0" } });
+});
+
+test("a kept edit never goes on from another editor's change of kind when replayed", async () => {
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const first = new FakeCore({ specs });
+  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const seen = await seenOf(first, a);
+  first.failWrites(true);
+  await first.editCardLater(a, A, seen, { kind: "reversed" });
+  await first.editCardLater(a, B, seen, { front: "B front" });
+  await first.requestQuit();
+  await first.quitAnyway();
+  const next = new FakeCore({ specs, unsaved: first.kept ?? [] });
+  expect(next.stored(a)?.kind).toBe("reversed");
+  expect(next.stored(a)?.front).not.toBe("B front");
+  expect(await next.openingNotices()).toMatchObject([{ kind: "editNotApplied", why: "changedElsewhere" }]);
+});
+
 test("an editor writes on from its own save after another editor's edit is refused", async () => {
   const { core, cards } = await withCards(1);
   const card = cards[0] ?? "";

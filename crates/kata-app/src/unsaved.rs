@@ -55,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::{CommandError, EditOutcomeView};
 use crate::data_folder::DataFolder;
-use crate::writes::{Done, Editor, Unsaved, kinds, lasting, message, overlaps, write_kept};
+use crate::writes::{Done, Editor, Unsaved, lasting, message, write_kept};
 
 /// The file's name in the app's data folder.
 pub const UNSAVED_FILE: &str = "unsaved-writes.json";
@@ -1365,12 +1365,13 @@ fn settle_mark(lib: &mut Library, file: &mut UnsavedFile) -> Result<(), CommandE
 }
 
 /// What a written item tells those after it in its `batch`, as the queue
-/// that kept them would: an undo learns its answer's review, and a later
-/// edit from the same read goes from the new stamp, if it is the same
-/// editor's or sets none of the fields the written edit set. Another
-/// editor's edit of a field this one set meets it as a change made since
-/// (decision 101), as does any edit of no editor known, from an older
-/// file. Another session's writes are never told: a ticket names an
+/// that kept them would: an undo learns its answer's review, and the same
+/// editor's later edit from the same read goes from the new stamp. That
+/// stamp moved on only for the fields the editor wrote. Another editor's
+/// edit, or one of no editor known from an older file, goes from its own
+/// read: one of another field is written all the same, and one of a field
+/// or the kind this one changed meets it as a change made since (decision
+/// 101). Another session's writes are never told: a ticket names an
 /// answer only in its own session, and an edit read in another session
 /// meets this one as a change made since. `batch` begins with the written
 /// item itself, never told. `true` if any after it was.
@@ -1388,14 +1389,15 @@ fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) -> bo
                 }
             }
         }
-        (Kept::Edit { card, seen, fields, editor }, Done::Edit(EditOutcomeView::Saved { seen: now })) => {
-            let changed = kinds(fields);
-            let same = |e: &Option<Editor>| editor.is_some() && e == editor;
+        (
+            Kept::Edit { card, seen, editor: Some(editor), .. },
+            Done::Edit(EditOutcomeView::Saved { seen: now }),
+        ) => {
             for item in items.iter_mut().skip(1) {
-                if let Kept::Edit { card: c, seen: s, fields: f, editor: e } = item
+                if let Kept::Edit { card: c, seen: s, editor: Some(e), .. } = item
                     && c == card
                     && s == seen
-                    && (same(e) || !overlaps(f, &changed))
+                    && e == editor
                 {
                     s.clone_from(now);
                     told = true;

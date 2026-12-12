@@ -71,31 +71,18 @@ function notApplied(value: string | EditOutcome | null, error: unknown): NotAppl
  */
 const KEPT_EDITOR = "#kept";
 
-/** One of this queue's own writes of a card: the stamp it replaced, the editor that made it, and which fields it set. */
+/** One of this queue's own writes of a card: the stamp it replaced, the stamp it gave, and the editor that made it. */
 interface OwnWrite {
   from: string;
+  to: string;
   editor: string;
-  fields: string[];
 }
 
 interface CardRecord {
   /** Each editor's last edit written and what came of it, the editor heard from last at the end. */
   settled: Map<string, SettledEdit>;
-  /** This queue's own writes of the card, oldest first, and the stamp the last gave. */
+  /** This queue's own writes of the card, oldest first. */
   ours: OwnWrite[];
-  current: string | null;
-}
-
-/** Which fields an edit sets. */
-function fieldsOf(edit: CardEdit): string[] {
-  return Object.entries(edit)
-    .filter(([, value]) => value !== undefined)
-    .map(([name]) => name);
-}
-
-/** Whether `edit` sets any of the fields `changed` names. */
-function overlaps(edit: CardEdit, changed: readonly string[]): boolean {
-  return fieldsOf(edit).some((field) => changed.includes(field));
 }
 
 const SETTLE_PATIENCE_MS = 5_000;
@@ -405,23 +392,19 @@ export class FakeWrites {
 
   /** The stamp an edit goes from: a kept one's own, its batch told it; this session's, as `#stampFor` gives it. */
   #seenFor(item: Item & { kind: "edit" }): string {
-    return item.kept !== undefined ? item.seen : this.#stampFor(item.card, item.editor, item.seen, item.edit);
+    return item.kept !== undefined ? item.seen : this.#stampFor(item.card, item.editor, item.seen);
   }
 
   /**
-   * Sent before the page heard of this queue's own write, an edit goes from
-   * the card's newest stamp: when every own write since `seen` was the same
-   * editor's, or set none of its fields. Otherwise another editor changed
-   * what it sets since it read the card, and it meets that change.
+   * Sent before its page heard of a write of the same editor's, an edit goes
+   * from the stamp the editor's last write gave, which moved on only for the
+   * fields it wrote. Any other edit goes from `seen`, so another editor's
+   * change since, to a field it sets or to the kind, is met.
    */
-  #stampFor(card: string, editor: string, seen: string, edit: CardEdit): string {
-    const record = this.#cards.get(card);
-    if (!record || record.current === null) {
-      return seen;
-    }
-    const at = record.ours.map((write) => write.from).lastIndexOf(seen);
-    const since = at < 0 ? null : record.ours.slice(at);
-    return since?.every((write) => write.editor === editor || !overlaps(edit, write.fields)) ? record.current : seen;
+  #stampFor(card: string, editor: string, seen: string): string {
+    const mine = (this.#cards.get(card)?.ours ?? []).filter((write) => write.editor === editor);
+    const last = mine.at(-1);
+    return last !== undefined && mine.some((write) => write.from === seen) ? last.to : seen;
   }
 
   #open(): void {
@@ -577,14 +560,12 @@ export class FakeWrites {
     if (item.kept !== undefined) {
       // A kept edit tells only the edits its own session kept, as the core's
       // replay does: this session's records are its own.
-      // A later edit from the same read goes on from it if it is the same
-      // editor's or sets none of its fields; one of no editor known is its own.
-      if (error === null && typeof value === "object" && value?.kind === "saved") {
+      // The same editor's later edit from the same read goes on from it;
+      // any other, or one of no editor known, goes from its own read.
+      if (error === null && typeof value === "object" && value?.kind === "saved" && item.by !== undefined) {
         const from = item.seen;
-        const changed = fieldsOf(item.edit);
         for (const later of queued) {
-          const same = item.by !== undefined && later.kind === "edit" && later.by === item.by;
-          if (later.kind === "edit" && later.kept === item.kept && later.card === item.card && later.seen === from && (same || !overlaps(later.edit, changed))) {
+          if (later.kind === "edit" && later.kept === item.kept && later.card === item.card && later.seen === from && later.by === item.by) {
             later.seen = value.seen;
           }
         }
@@ -592,8 +573,8 @@ export class FakeWrites {
       return;
     }
     // The stamp it was written from, found before this write is recorded.
-    const from = this.#stampFor(item.card, item.editor, item.seen, item.edit);
-    const record: CardRecord = this.#cards.get(item.card) ?? { settled: new Map(), ours: [], current: null };
+    const from = this.#stampFor(item.card, item.editor, item.seen);
+    const record: CardRecord = this.#cards.get(item.card) ?? { settled: new Map(), ours: [] };
     this.#cards.set(item.card, record);
     const remember = (settled: SettledEdit) => {
       record.settled.delete(item.editor);
@@ -607,19 +588,16 @@ export class FakeWrites {
       const refused = error instanceof CoreError ? error.detail : { kind: "failed" as const, message: messageOf(error) };
       remember({ edit: item.number, refused });
       record.ours = [];
-      record.current = null;
       return;
     }
     remember({ edit: item.number, outcome: value });
     if (value.kind === "saved") {
-      record.ours = [...record.ours.slice(-63), { from, editor: item.editor, fields: fieldsOf(item.edit) }];
-      record.current = value.seen;
+      record.ours = [...record.ours.slice(-63), { from, to: value.seen, editor: item.editor }];
     } else if (value.kind !== "changedElsewhere") {
-      // Refusing it wrote nothing, so the queue's own writes still go on
-      // from their stamps, as the core's: those move on only for the fields
-      // each wrote, so a change made elsewhere since is still met.
       record.ours = [];
-      record.current = null;
     }
+    // A refusal as changed elsewhere wrote nothing, so the queue's own writes
+    // still go on from their stamps, as the core's: those move on only for
+    // the fields each wrote, so a change made elsewhere since is still met.
   }
 }

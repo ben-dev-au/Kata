@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::mem::{self, Discriminant};
 use std::str::FromStr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -206,30 +205,17 @@ struct CardRecord {
     /// Each editor's last edit written: its number and what came of it,
     /// the editor heard from last at the back.
     settled: VecDeque<(Editor, SettledEdit)>,
-    /// This queue's own writes of the card, oldest first...
+    /// This queue's own writes of the card, oldest first.
     ours: VecDeque<OwnWrite>,
-    /// ...and the stamp the last of them gave.
-    current: Option<String>,
 }
 
 /// One of this queue's own writes of a card: the stamp it replaced, the
-/// editor that made it, and which fields it set.
+/// stamp it gave, and the editor that made it.
 #[derive(Debug)]
 struct OwnWrite {
     from: String,
+    to: String,
     editor: Editor,
-    fields: Vec<Discriminant<CardField>>,
-}
-
-/// Which fields `fields` sets, by kind.
-pub(crate) fn kinds(fields: &[CardField]) -> Vec<Discriminant<CardField>> {
-    fields.iter().map(mem::discriminant).collect()
-}
-
-/// Whether an edit setting `fields` would overwrite a change that set
-/// `changed`: any field both set.
-pub(crate) fn overlaps(fields: &[CardField], changed: &[Discriminant<CardField>]) -> bool {
-    fields.iter().any(|field| changed.contains(&mem::discriminant(field)))
 }
 
 #[derive(Debug, Default)]
@@ -432,24 +418,20 @@ pub(crate) enum Done {
     Edit(EditOutcomeView),
 }
 
-/// The stamp an edit of `card` by `editor`, setting `fields`, sent with
-/// `seen` goes from. One this queue's own write replaced is sent before the
-/// page heard of that write, so it goes from the card's newest stamp, not
-/// as a change made elsewhere: when every own write since `seen` was the
-/// same editor's, or set none of `fields`. Otherwise another editor
-/// changed what this edit sets since it read the card, and the edit goes
-/// from `seen`, to meet that change as one made elsewhere (decision 101).
-fn stamp_for(queue: &Queue, card: CardId, editor: &Editor, seen: &str, fields: &[CardField]) -> String {
-    queue
-        .cards
-        .get(&card)
-        .filter(|r| {
-            r.ours.iter().rposition(|w| w.from == seen).is_some_and(|at| {
-                r.ours.iter().skip(at).all(|w| w.editor == *editor || !overlaps(fields, &w.fields))
-            })
-        })
-        .and_then(|r| r.current.clone())
-        .unwrap_or_else(|| seen.to_owned())
+/// The stamp an edit of `card` by `editor`, sent with `seen`, goes from.
+/// One a write of the same editor's replaced was sent before its page heard
+/// of that write, so it goes from the stamp the editor's last write gave,
+/// not as a change made elsewhere. That stamp moved on only for the fields
+/// the editor wrote. Any other edit goes from `seen`, so another editor's
+/// change since, to any field it sets or to the kind, is met as one made
+/// elsewhere (decision 101).
+fn stamp_for(queue: &Queue, card: CardId, editor: &Editor, seen: &str) -> String {
+    let Some(record) = queue.cards.get(&card) else { return seen.to_owned() };
+    let mine = || record.ours.iter().filter(|w| w.editor == *editor);
+    match mine().next_back() {
+        Some(last) if mine().any(|w| w.from == seen) => last.to.clone(),
+        _ => seen.to_owned(),
+    }
 }
 
 /// Write one item kept from quitting through the queue's own write path.
@@ -486,7 +468,7 @@ impl Job {
             Item::Retract { ticket } => Self::Retract(queue.reviews.get(ticket).copied()),
             Item::Edit { card, editor, seen, fields, .. } => Self::Edit {
                 card: *card,
-                seen: stamp_for(queue, *card, editor, seen, fields),
+                seen: stamp_for(queue, *card, editor, seen),
                 fields: fields.clone(),
             },
         }
@@ -534,21 +516,20 @@ fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) ->
             }
         }
         (Item::Review { ticket, .. }, Err(_)) => queue.gone.push(*ticket),
-        (Item::Edit { card, editor, number, seen, fields, .. }, result) => {
+        (Item::Edit { card, editor, number, seen, .. }, result) => {
             // The stamp it was written from, as `Job::of` found it: nothing
             // else is written in between.
-            let from = stamp_for(queue, *card, editor, seen, fields);
+            let from = stamp_for(queue, *card, editor, seen);
             let record = queue.cards.entry(*card).or_default();
             let outcome = result.and_then(|done| match done {
                 Done::Edit(outcome) => Ok(outcome),
                 _ => Err(CommandError::Failed { message: "an edit wrote something else".into() }),
             });
             if let Ok(EditOutcomeView::Saved { seen: now }) = &outcome {
-                record.ours.push_back(OwnWrite { from, editor: editor.clone(), fields: kinds(fields) });
+                record.ours.push_back(OwnWrite { from, to: now.clone(), editor: editor.clone() });
                 if record.ours.len() > STAMPS_KEPT {
                     record.ours.pop_front();
                 }
-                record.current = Some(now.clone());
             } else if let Ok(EditOutcomeView::ChangedElsewhere { .. }) = &outcome {
                 // Refusing it wrote nothing, so the queue's own writes still
                 // go on from their stamps. Those move on only for the fields
@@ -556,7 +537,6 @@ fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) ->
                 // field, is still met (decision 101).
             } else {
                 record.ours.clear();
-                record.current = None;
             }
             let result = match outcome {
                 Ok(outcome) => Settled::Outcome(outcome),
@@ -1003,7 +983,7 @@ impl Shared {
                 }
                 Item::Edit { card, editor, seen, fields, .. } => Kept::Edit {
                     card: *card,
-                    seen: stamp_for(&queue, *card, editor, seen, fields),
+                    seen: stamp_for(&queue, *card, editor, seen),
                     fields: fields.clone(),
                     editor: Some(editor.clone()),
                 },

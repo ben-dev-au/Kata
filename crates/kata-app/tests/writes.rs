@@ -798,6 +798,37 @@ fn an_editor_keeps_its_own_later_edits_past_another_editors_other_field() {
 }
 
 #[test]
+fn an_editors_own_save_never_hands_it_another_editors_change() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_front("A front")).unwrap();
+    written(shared.flush_edit(card, A).unwrap());
+    shared.edit_card_later(card, B, &seen, edit_back("B back")).unwrap();
+    let (_, saved) = written(shared.flush_edit(card, B).unwrap());
+    let EditOutcomeView::Saved { seen: now } = saved else { panic!("{saved:?}") };
+    // B heard of its own save, never of A's: its front edit meets A's.
+    shared.edit_card_later(card, B, &now, edit_front("B front")).unwrap();
+    let (_, outcome) = written(shared.flush_edit(card, B).unwrap());
+    assert!(matches!(outcome, EditOutcomeView::ChangedElsewhere { .. }), "{outcome:?}");
+    assert_eq!(sides(&shared, card), ("A front".into(), "B back".into()));
+}
+
+#[test]
+fn another_editors_change_of_kind_meets_an_edit_of_the_text() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let reversed = CardEdit { kind: Some(CardKind::Reversed), front: None, ..edit_front("") };
+    shared.edit_card_later(card, A, &seen, reversed).unwrap();
+    written(shared.flush_edit(card, A).unwrap());
+    shared.edit_card_later(card, B, &seen, edit_front("B front")).unwrap();
+    let (_, outcome) = written(shared.flush_edit(card, B).unwrap());
+    let EditOutcomeView::ChangedElsewhere { card: now } = outcome else { panic!("{outcome:?}") };
+    assert_eq!((now.kind, now.front.as_str()), (CardKind::Reversed, "Country 0"));
+}
+
+#[test]
 fn an_edit_kept_on_quitting_goes_from_its_own_read_past_another_editors_change() {
     let (shared, _, cards) = shared_with(1);
     let card = &cards[0];
