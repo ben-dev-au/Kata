@@ -27,7 +27,7 @@ use crate::date::LocalDate;
 use crate::day::Day;
 use crate::error::Result;
 use crate::ids::{CardId, DeckId, PromptRef};
-use crate::scheduler::{DAY_MS, Memory, Scheduler};
+use crate::scheduler::{Memory, Scheduler};
 use crate::settings::{FinalCards, Workload};
 
 /// What today offers, and what Home says about it.
@@ -250,7 +250,8 @@ fn limited(
     let least_new = times.all().map(|t| t.answers.new_ms).min().unwrap_or(SHORTEST_MS);
     let limits =
         (left / least_due.max(u64::from(SHORTEST_MS)) + 1, left / u64::from(least_new.max(SHORTEST_MS)) + 1);
-    let counts = Counts::read(conn, (cut, due_by), &courses.coming, read == Read::CatchingUp)?;
+    let midnights = (read == Read::CatchingUp).then(|| midnights(day, workload));
+    let counts = Counts::read(conn, (cut, due_by), &courses.coming, midnights.as_deref())?;
     let reads = Reads { conn, scheduler, due_by, cut, limits, order, counts: &counts };
     // A near deck's rank is its place among all near decks, learned ones
     // too, so ranks hold still while a session answers a deck's last card.
@@ -420,6 +421,16 @@ fn estimate(
             }
         }
     })
+}
+
+/// The local midnights from the cut's day to tomorrow's, to age recent
+/// prompts by local days, as the offer does, whatever the clocks do.
+fn midnights(day: &Day, workload: &Workload) -> Vec<i64> {
+    let date = day.date();
+    (0..=i64::from(workload.current_days) + 1)
+        .filter_map(|k| date.add_days(k - i64::from(workload.current_days)))
+        .map(|d| day.start_of(d))
+        .collect()
 }
 
 /// The new prompts outside the coming decks added since the cut that wait
@@ -611,7 +622,7 @@ struct Counts {
     all: [[u64; 2]; 2],
     recent: [[u64; 2]; 2],
     decks: HashMap<Uuid, [[u64; 2]; 2]>,
-    /// The recent new prompts, by mark, by whole days since the cut.
+    /// The recent new prompts, by mark, by local days since the cut's.
     recent_new_by_day: [Vec<u64>; 2],
     /// The recent new prompts outside the coming decks, by deck.
     recent_new_by_deck: BTreeMap<Uuid, u64>,
@@ -620,14 +631,17 @@ struct Counts {
 impl Counts {
     /// One pass over each range of the covering index, counting its recent
     /// prompts as it goes. A coming deck's prompts are counted in its own
-    /// index, its nice ones in the nice range. The recent new prompts'
-    /// decks are listed only `by_deck`, for the catching-up estimate.
+    /// index, its nice ones in the nice range. For the catching-up estimate,
+    /// with `midnights` (each local day's start from the cut's day on), the
+    /// recent new prompts are also counted by deck and by the day they were
+    /// added on.
     fn read(
         conn: &Connection,
         (cut, due_by): (i64, i64),
         coming: &HashSet<Uuid>,
-        by_deck: bool,
+        midnights: Option<&[i64]>,
     ) -> Result<Self> {
+        let by_deck = midnights.is_some();
         let mut counts = Self {
             all: [[0; 2]; 2],
             recent: [[0; 2]; 2],
@@ -638,14 +652,14 @@ impl Counts {
         let n = |n: i64| u64::try_from(n).unwrap_or(0);
         for new in [false, true] {
             let kind = usize::from(new);
-            let mut args = vec![Value::Integer(0), Value::Integer(cut), Value::Integer(DAY_MS)];
+            let mut args = vec![Value::Integer(0), Value::Integer(cut)];
             let outside = list(coming.iter().copied(), &mut args)
                 .map_or_else(String::new, |l| format!(" AND p.deck NOT IN ({l})"));
             let due = due_clause(new, due_by, &mut args);
-            // For the estimate, the recent new prompts come as their whole
-            // days since the cut, for its ageing, so counting them is counting
-            // those; and their decks, for pricing them. The offer only counts.
-            let recent = if new && by_deck { "group_concat((p.added - ?2) / ?3)" } else { "COUNT(*)" };
+            // For the estimate, the recent new prompts come as the times they
+            // were added, for its ageing, so counting them is counting those;
+            // and their decks, for pricing them.
+            let recent = if new && by_deck { "group_concat(p.added)" } else { "COUNT(*)" };
             let decks = if new && by_deck {
                 format!("group_concat(hex(p.deck)) FILTER (WHERE p.added >= ?2{outside})")
             } else {
@@ -667,10 +681,13 @@ impl Counts {
                 counts.all[usize::from(nice)][kind] = n(all);
                 counts.recent[usize::from(nice)][kind] = match recent {
                     Value::Integer(recent) => n(recent),
-                    Value::Text(days) => {
+                    Value::Text(added) => {
                         let by_day = &mut counts.recent_new_by_day[usize::from(nice)];
+                        let starts = midnights.unwrap_or_default();
                         let mut recent = 0;
-                        for day in days.split(',').filter_map(|d| d.parse::<usize>().ok()) {
+                        for added in added.split(',').filter_map(|a| a.parse::<i64>().ok()) {
+                            // Its local day since the cut's: the last midnight at or before it.
+                            let day = starts.partition_point(|&start| start <= added).saturating_sub(1);
                             if by_day.len() <= day {
                                 by_day.resize(day + 1, 0);
                             }

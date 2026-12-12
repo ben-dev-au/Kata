@@ -7,7 +7,7 @@
 // costing the time recent answers took.
 import { CoreError, MAX_PAGE, type DeckPlan, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
 import { catchingUp, dueCost, recallAt, type Asked, type Costs } from "./fake-catching-up";
-import { counted, startOfDay, type ZonedDay } from "./zoned";
+import { counted, localDay, startOfDay, type ZonedDay } from "./zoned";
 
 const DAY_MS = 86_400_000;
 const NOT_NEAR = 63;
@@ -647,12 +647,13 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       const group = (near.get(p.deck) ?? (isCurrent(p) ? NOT_NEAR : OLDER)) | nice;
       return [{ due: p.due, last: p.last, reps: p.reps, group, card: p.card, ord: p.ord }];
     });
-    // Current new prompts outside the coming decks wait after today's offer, which takes the longest added first; each leaves current on the day its added day passes the cut, counted in whole days.
+    // Current new prompts outside the coming decks wait after today's offer, which takes the longest added first; each leaves current on the day its added day passes the cut, counted in the zone's days, which a clock change makes 23 or 25 hours.
     const ageing: [number[], number[]] = [[], []];
+    const cutDay = day.localDay - workload.currentDays;
     for (const p of prompts) {
       if (p.due !== null || p.added < cut || coming.has(p.deck)) continue;
       const mark = p.nice ? 1 : 0;
-      const n = Math.floor((p.added - cut) / DAY_MS) + 1;
+      const n = localDay(day.zone, p.added) - cutDay + 1;
       const byDay = ageing[mark];
       while (byDay.length <= n) byDay.push(0);
       byDay[n] = (byDay[n] ?? 0) + 1;
