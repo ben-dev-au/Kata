@@ -260,9 +260,34 @@ describe("Pages that offer cards while answers can't be saved", () => {
     core.failWrites(false);
     const ready = bar();
     if (!ready) throw new Error("no bar");
-    app.button(ready, "Try again").click();
+    const again = app.button(ready, "Try again");
+    again.focus();
+    again.click();
     await vi.waitFor(() => expect(bar()?.querySelector("[data-ready-time]")).not.toBeNull());
     expect(core.answersWritten).toHaveLength(1);
+    // Focus goes to what the bar now offers, not lost with the button.
+    await vi.waitFor(() => expect(document.activeElement).toBe(bar()?.querySelector("[data-review-open]")));
+  });
+
+  test("Home's Try again, once saved, puts focus on the page's title when the bar offers nothing to press", async () => {
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 1, due: 1, mastered: 0, reviewedToday: 0 }] });
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    const bar = () => app.target.querySelector<HTMLElement>("[data-page=home] [data-ready]");
+    await vi.waitFor(() => expect(bar()?.querySelector("[data-answers-waiting]")).not.toBeNull());
+    core.failWrites(false);
+    const ready = bar();
+    if (!ready) throw new Error("no bar");
+    const again = app.button(ready, "Try again");
+    again.focus();
+    again.click();
+    await vi.waitFor(() => expect(bar()?.textContent).toContain("Nothing due"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(app.top().querySelector("h1")));
   });
 
   test("a deck's page says the answers are saved first, not what's due, and reads today once Try again saves them", async () => {
@@ -328,7 +353,14 @@ describe("Pages that offer cards while answers can't be saved", () => {
   });
 
   test("the editor says the answers are saved first, and opens the card once Try again saves them", async () => {
-    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    let retries = 0;
+    class Counting extends FakeCore {
+      override retryWrites(): Promise<void> {
+        retries += 1;
+        return super.retryWrites();
+      }
+    }
+    const core = new Counting({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
     const app = await mountApp(core);
     onTestFinished(() => app.close());
     app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
@@ -346,9 +378,18 @@ describe("Pages that offer cards while answers can't be saved", () => {
     await vi.waitFor(() => expect(app.top().textContent).toContain("Saving your last answers first. 1 answer isn't saved yet."));
     expect(app.top().querySelector("[data-editor]")).toBeNull();
     core.failWrites(false);
-    app.button(app.top(), "Try again").click();
+    const again = app.button(app.top(), "Try again");
+    again.focus();
+    again.click();
+    flushSync();
+    // Pressed again while it saves, it saves and reads once.
+    expect(again.disabled).toBe(true);
+    again.click();
     await vi.waitFor(() => expect(app.top().querySelector("[data-editor]")).not.toBeNull());
     expect(core.answersWritten).toHaveLength(1);
+    expect(retries).toBe(1);
+    // Focus goes to the page's title, not lost with the button.
+    await vi.waitFor(() => expect(document.activeElement).toBe(app.top().querySelector("h1")));
   });
 });
 
