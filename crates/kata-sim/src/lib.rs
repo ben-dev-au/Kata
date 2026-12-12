@@ -18,7 +18,7 @@ use kata_core::scheduler::{DAY_MS, PromptSchedule};
 use kata_core::settings::Setting;
 use kata_core::store::{Library, ORDER, Order};
 
-use crate::learner::Learner;
+use crate::learner::{Asked, Learner};
 use crate::scenario::{Course, Scenario};
 
 /// Day 0, a Monday. Days run midnight to midnight, UTC.
@@ -46,6 +46,12 @@ pub struct Day {
     pub early_answered: u32,
     /// What the day said catching up would take, if anything.
     pub catching_up_days: Option<u32>,
+    /// With [`Options::whole_offer`], the minutes the offer's answers were
+    /// expected to take: each at the learner's mean time, recall in
+    /// expectation.
+    pub expected_minutes: f64,
+    /// With [`Options::whole_offer`], each answer as it was asked.
+    pub asked: Vec<Asked>,
 }
 
 /// One topic's assessment: the mean predicted recall of its must-learn
@@ -254,6 +260,11 @@ impl Run {
                 if self.options.whole_offer {
                     for prompt in today.offered {
                         let new = !self.known.contains_key(&prompt);
+                        let asked = self.asked(prompt);
+                        #[allow(clippy::cast_precision_loss, reason = "minutes in a day")]
+                        let expected = self.learner.expected_ms(asked) / 60_000.0;
+                        result.expected_minutes += expected;
+                        result.asked.push(asked);
                         spent_ms += u64::from(self.answer(prompt));
                         result.answered += 1;
                         result.new_answered += u32::from(new);
@@ -309,6 +320,13 @@ impl Run {
         if open.into_iter().all(|p| offered.contains(p)) {
             watch.done = Some(n);
         }
+    }
+
+    /// `prompt` as it is asked now.
+    fn asked(&self, prompt: PromptRef) -> Asked {
+        let schedule = self.known.get(&prompt);
+        let new = schedule.is_none_or(|s| s.memory.is_none());
+        Asked { new, recall: self.learner.recall(prompt, schedule, self.clock.now_ms()) }
     }
 
     /// The learner answers one prompt; gives the time it took.

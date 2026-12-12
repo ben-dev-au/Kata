@@ -45,6 +45,16 @@ const NEW_SPREAD: f64 = 0.2;
 const AGAIN_OVER_GOOD: f64 = 1938.0 / 1238.0;
 const AGAIN_SPREAD: f64 = 0.2;
 
+/// One answer as it was asked: what its time depends on, for working out
+/// its expected time or drawing it again.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Asked {
+    /// Never answered before, so remembered (learned from its answer).
+    pub new: bool,
+    /// The chance it was remembered.
+    pub recall: f64,
+}
+
 /// A learner of their own, drawn once from their seed.
 #[derive(Clone, Copy, Debug)]
 pub struct Person {
@@ -172,6 +182,40 @@ impl Learner {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "an answer's ms, clamped")]
         let ms = ms.clamp(1_000.0, 600_000.0) as u32;
         ms
+    }
+
+    /// An answer's mean time: a lognormal's mean is its median times
+    /// e^(deviation^2 / 2). The clamp to 1 s to 10 minutes is left out; it
+    /// cuts tails over four deviations from these medians, so it moves the
+    /// mean by far under 1%.
+    #[must_use]
+    pub fn mean_ms(&self, new: bool, again: bool) -> f64 {
+        let Some(person) = self.person else {
+            return f64::from((if new { NEW_MS } else { SEEN_MS }) + if again { self.again_ms } else { 0 });
+        };
+        let median = if new {
+            person.new_ms
+        } else if again {
+            person.seen_ms * person.again_over_good
+        } else {
+            person.seen_ms
+        };
+        median * (ANSWER_SPREAD * ANSWER_SPREAD / 2.0).exp()
+    }
+
+    /// An answer's expected time: its mean time, with recall in expectation.
+    #[must_use]
+    pub fn expected_ms(&self, asked: Asked) -> f64 {
+        if asked.new {
+            return self.mean_ms(true, false);
+        }
+        asked.recall * self.mean_ms(false, false) + (1.0 - asked.recall) * self.mean_ms(false, true)
+    }
+
+    /// The answer's time drawn again, with whether it is remembered.
+    pub fn redraw_ms(&mut self, asked: Asked) -> u32 {
+        let again = !asked.new && self.next() >= asked.recall;
+        self.time_ms(asked.new, again)
     }
 
     /// A standard normal draw.
