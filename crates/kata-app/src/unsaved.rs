@@ -628,22 +628,50 @@ fn not_applied_file(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<
 }
 
 /// Keep an edit that wasn't written, for `why`, beside the others, and say
-/// so in `notices`. Kept once, however often a replay meets it.
+/// so in `notices`. Kept once in that file, however often a replay meets
+/// it. If that file can't be written, the edit is kept alone in a file
+/// named for it, so one path the disk refuses for good never holds up
+/// the writes behind it.
 ///
 /// # Errors
-/// The disk's, when it can't be kept aside: nothing is told, and the edit
+/// The disk's, when no copy can be kept: nothing is told, and the edit
 /// must stay where it is kept now, or the person's text is lost.
 fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notice>) -> io::Result<()> {
-    let path = held.path().join(NOT_APPLIED_FILE);
     let (front, why) = (named(&edit.card_reads_now), edit.why);
-    let mut file = not_applied_file(held, notices)?;
     let edit = serde_json::to_value(edit).map_err(io::Error::other)?;
-    if !file.edits.contains(&edit) {
-        file.edits.push(edit);
-    }
-    kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)?;
-    notices.push(Notice::EditNotApplied { front, why, kept_in: Some(NOT_APPLIED_FILE.to_owned()) });
+    let kept = match keep_with_others(held, &edit, notices) {
+        Ok(()) => NOT_APPLIED_FILE.to_owned(),
+        Err(e) => {
+            eprintln!("kata: {NOT_APPLIED_FILE} couldn't be added to ({e}); the edit is kept beside it");
+            name_of(&keep_alone(held, edit)?)
+        }
+    };
+    notices.push(Notice::EditNotApplied { front, why, kept_in: Some(kept) });
     Ok(())
+}
+
+/// Add `edit` to the file of edits not applied, once.
+fn keep_with_others(
+    held: &DataFolder,
+    edit: &serde_json::Value,
+    notices: &mut Vec<Notice>,
+) -> io::Result<()> {
+    let mut file = not_applied_file(held, notices)?;
+    if !file.edits.contains(edit) {
+        file.edits.push(edit.clone());
+    }
+    let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+    kept_in(held, &held.path().join(NOT_APPLIED_FILE), &bytes)
+}
+
+/// Keep `edit` in a file of edits not applied of its own, under a name no
+/// other file has: where it is.
+fn keep_alone(held: &DataFolder, edit: serde_json::Value) -> io::Result<PathBuf> {
+    let file =
+        NotAppliedFile { version: NOT_APPLIED_VERSION, edits: vec![edit], rest: serde_json::Map::new() };
+    let path = free_name(held.path(), NOT_APPLIED_FILE, "edit")?;
+    kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)?;
+    Ok(path)
 }
 
 /// A file in the data folder as the person is told of it: by its name
@@ -652,18 +680,25 @@ fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
+/// A name in `folder` beside the file `name`, marked `what` and the time,
+/// that no file has yet.
+fn free_name(folder: &Path, name: &str, what: &str) -> io::Result<PathBuf> {
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut free = folder.join(format!("{stem}.{what}-{ms}.json"));
+    let mut n = 1;
+    while free.try_exists()? {
+        n += 1;
+        free = folder.join(format!("{stem}.{what}-{ms}-{n}.json"));
+    }
+    Ok(free)
+}
+
 /// Move the unreadable file `name` in `held` out of the way, kept beside
 /// under a name of its own, never over another.
 fn set_aside(held: &DataFolder, name: &str, why: &str) -> io::Result<PathBuf> {
     let folder = held.path();
-    let stem = name.strip_suffix(".json").unwrap_or(name);
-    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let mut aside = folder.join(format!("{stem}.unreadable-{ms}.json"));
-    let mut n = 1;
-    while aside.try_exists()? {
-        n += 1;
-        aside = folder.join(format!("{stem}.unreadable-{ms}-{n}.json"));
-    }
+    let aside = free_name(folder, name, "unreadable")?;
     fs::rename(folder.join(name), &aside)?;
     renamed(held);
     eprintln!("kata: {name} couldn't be read ({why}); kept as {}", aside.display());
@@ -995,9 +1030,7 @@ impl Replaying {
                     // Not kept aside: it stays the head, its mark standing
                     // for nothing written, and is met again when tried again.
                     if let Err(e) = keep_not_applied(held, edit, notices) {
-                        let why = format!(
-                            "an edit kept from quitting couldn't be kept aside in {NOT_APPLIED_FILE}: {e}"
-                        );
+                        let why = format!("an edit kept from quitting couldn't be kept aside: {e}");
                         return Some(stopped(lib, self.marked, why));
                     }
                 }
