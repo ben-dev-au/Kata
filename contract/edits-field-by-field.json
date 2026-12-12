@@ -11,6 +11,9 @@
     { "read": { "card": 0, "as": "fresh" } },
     { "edit": { "card": 0, "kind": "reversed" } },
     { "editFrom": { "card": 0, "read": "fresh", "back": "a0, too late", "outcome": "changedElsewhere" } },
+    { "read": { "card": 0, "as": "again" } },
+    { "edit": { "card": 0, "front": "Q0, said elsewhere again" } },
+    { "editFrom": { "card": 0, "read": "again", "kind": "basic", "outcome": "changedElsewhere" } },
     { "decks": { "Words": { "newCards": 1, "new": 2 } } }
   ]
 }

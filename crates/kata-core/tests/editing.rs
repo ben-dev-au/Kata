@@ -131,6 +131,46 @@ fn a_change_from_another_device_counts_too() {
 }
 
 #[test]
+fn a_synced_change_to_another_field_lets_an_edit_through_and_one_to_its_own_field_does_not() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0 + HOUR_MS);
+    let id = add(&mut a);
+    exchange(&mut a, &mut b);
+    let mine = a.card_for_edit(id).unwrap().unwrap();
+    b.edit_card(id, vec![CardField::Back("The other device's".into())]).unwrap();
+    exchange(&mut a, &mut b);
+    let outcome = a.edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into())]).unwrap();
+    let EditOutcome::Saved { seen } = outcome else { panic!("refused: {outcome:?}") };
+    let now = a.card_for_edit(id).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Mine", "The other device's"));
+    exchange(&mut a, &mut b);
+    b.edit_card(id, vec![CardField::Front("The other device's too".into())]).unwrap();
+    exchange(&mut a, &mut b);
+    let outcome = a.edit_card_if(id, &seen, vec![CardField::Front("Mine again".into())]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("saved over it: {outcome:?}") };
+    assert_eq!(newer.front, "The other device's too");
+}
+
+#[test]
+fn a_change_of_kind_meets_an_edit_of_the_text_and_the_text_a_change_of_kind() {
+    let (mut lib, clock) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    clock.advance(1_000);
+    // The front changes elsewhere: a change of kind from the older read
+    // would read it differently, so it is refused.
+    lib.edit_card(id, vec![CardField::Front("Theirs".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Kind(CardKind::Reversed)]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("saved over it: {outcome:?}") };
+    assert_eq!(newer.kind, CardKind::Basic);
+    // The deck and the nice mark stand apart from the text and the kind.
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    lib.edit_card(id, vec![CardField::Nice(true)]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Kind(CardKind::Reversed)]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+}
+
+#[test]
 fn a_deleted_card_is_gone() {
     let (mut lib, _) = device_at(T0);
     let id = add(&mut lib);
