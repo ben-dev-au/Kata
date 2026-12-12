@@ -2341,15 +2341,28 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     assert!(waited < unsaved::OPENING_BUDGET * 4, "opening waited {waited:?}");
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
     // What the person waits for next: Home's read of the decks, which
-    // shows what is written so far, long before they are all written.
-    let read = std::time::Instant::now();
-    let seen = shared
-        .after_own_writes(|lib| {
+    // shows what is written so far, long before they are all written. Read
+    // on a thread of its own, so a read that waits for the held writer
+    // fails the test, its writer let go, rather than hanging it.
+    let (sent, read_back) = std::sync::mpsc::channel();
+    let reading = Arc::clone(&shared);
+    let reader = thread::spawn(move || {
+        let read = Instant::now();
+        let seen = reading.after_own_writes(|lib| {
             commands::decks(lib, T0)?;
             Ok(grades(lib).len())
-        })
-        .unwrap();
-    let read_waited = read.elapsed();
+        });
+        let _ = sent.send((seen, read.elapsed()));
+    });
+    let (seen, read_waited) = match read_back.recv_timeout(Duration::from_secs(30)) {
+        Ok(read) => read,
+        Err(e) => {
+            shared.release_writer();
+            panic!("the deck list's read didn't end within 30 s, waiting for the writes kept: {e}");
+        }
+    };
+    reader.join().unwrap();
+    let seen = seen.unwrap();
     assert!(seen < 400, "the deck list waited {read_waited:?}, for every write");
     shared.release_writer();
     // A read that offers cards to answer waits for them all: none answered
