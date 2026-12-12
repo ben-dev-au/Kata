@@ -3,7 +3,7 @@
 <script lang="ts">
   import Floating from "./Floating.svelte";
   import type { Library } from "./library.svelte";
-  import { focusIfLost, pageTitle } from "./lost-focus";
+  import { focusIfLost, pageTitle } from "./stray-focus";
 
   const { library, wide }: { library: Library; wide: boolean } = $props();
   /** Tries that failed, so each failure is said again as a new alert. */

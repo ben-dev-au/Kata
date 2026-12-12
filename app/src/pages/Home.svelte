@@ -11,7 +11,7 @@
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
   import { dayInfo } from "../nav/day";
-  import { focusIfLost, pageTitle } from "../nav/lost-focus";
+  import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
   interface Group {
     readonly key: string;

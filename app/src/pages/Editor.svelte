@@ -8,7 +8,7 @@
   import CardEditor from "../editor/CardEditor.svelte";
   import ManyCards from "../editor/ManyCards.svelte";
   import { useApp } from "../nav/context";
-  import { focusIfLost, pageTitle } from "../nav/lost-focus";
+  import { focusIfLost, pageTitle } from "../nav/stray-focus";
   import type { Params } from "../nav/router.svelte";
   import PageHead from "./PageHead.svelte";
 
