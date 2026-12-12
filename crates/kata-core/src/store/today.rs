@@ -575,12 +575,17 @@ fn waiting(counts: &Counts, (near, ranks): (&[Uuid], &[Group]), spread: &[Uuid])
             let older = counts.all[mark][kind].saturating_sub(current);
             let mut by_near: Vec<u64> = near.iter().map(of).collect();
             if new {
+                // A spread's new prompts join what waits day by day, so
+                // they wait neither as current nor as near: `current` holds
+                // every coming deck's, a near one's too.
                 for (j, deck) in spread.iter().enumerate() {
                     let n = of(deck);
-                    match near.iter().position(|d| d == deck).and_then(|i| by_near.get_mut(i)) {
-                        Some(of_near) => *of_near = of_near.saturating_sub(n),
-                        None => current = current.saturating_sub(n),
+                    if let Some(of_near) =
+                        near.iter().position(|d| d == deck).and_then(|i| by_near.get_mut(i))
+                    {
+                        *of_near = of_near.saturating_sub(n);
                     }
+                    current = current.saturating_sub(n);
                     if let Some(of_deck) = held.get_mut(j) {
                         of_deck[mark] += n;
                     }
