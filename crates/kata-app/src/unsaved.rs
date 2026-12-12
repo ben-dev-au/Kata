@@ -665,13 +665,36 @@ fn keep_with_others(
 }
 
 /// Keep `edit` in a file of edits not applied of its own, under a name no
-/// other file has: where it is.
+/// other file has: where it is. A copy kept before of the same edit (the
+/// same card and what it set), by a replay stopped before the file said
+/// so, is where it is kept: one copy an edit, however often replay stops.
 fn keep_alone(held: &DataFolder, edit: serde_json::Value) -> io::Result<PathBuf> {
+    if let Some(kept) = kept_alone_before(held.path(), &edit) {
+        return Ok(kept);
+    }
     let file =
         NotAppliedFile { version: NOT_APPLIED_VERSION, edits: vec![edit], rest: serde_json::Map::new() };
     let path = free_name(held.path(), NOT_APPLIED_FILE, "edit")?;
     kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)?;
     Ok(path)
+}
+
+/// A file of its own in `folder` that already keeps `edit`, if one does.
+/// One that can't be listed or read is passed over: a new copy is kept.
+fn kept_alone_before(folder: &Path, edit: &serde_json::Value) -> Option<PathBuf> {
+    let stem = NOT_APPLIED_FILE.strip_suffix(".json").unwrap_or(NOT_APPLIED_FILE);
+    let prefix = format!("{stem}.edit-");
+    let same =
+        |kept: &serde_json::Value| ["card", "yourEdit"].iter().all(|key| kept.get(key) == edit.get(key));
+    fs::read_dir(folder).ok()?.filter_map(Result::ok).map(|entry| entry.path()).find(|path| {
+        let named = name_of(path);
+        named.starts_with(&prefix)
+            && path.extension().is_some_and(|ext| ext == "json")
+            && fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<NotAppliedFile>(&bytes).ok())
+                .is_some_and(|file| file.edits.iter().any(same))
+    })
 }
 
 /// A file in the data folder as the person is told of it: by its name
@@ -1414,5 +1437,18 @@ mod tests {
         write_whole(&held, &path, b"second").unwrap();
         assert_eq!(*synced.lock().unwrap(), [(dir.path().to_path_buf(), b"second".to_vec())]);
         assert_eq!(fs::read(&path).unwrap(), b"second");
+    }
+
+    #[test]
+    fn an_edit_kept_alone_again_reuses_its_copy_and_another_edit_gets_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap();
+        let edit = |front: &str| serde_json::json!({"card": "made-up", "why": "changedElsewhere", "yourEdit": [front]});
+        let first = keep_alone(&held, edit("one")).unwrap();
+        assert_eq!(keep_alone(&held, edit("one")).unwrap(), first, "the same edit, one copy");
+        let other = keep_alone(&held, edit("two")).unwrap();
+        assert_ne!(other, first, "another edit, a copy of its own");
+        assert_eq!(keep_alone(&held, edit("two")).unwrap(), other);
     }
 }

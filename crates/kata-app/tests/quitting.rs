@@ -1662,6 +1662,43 @@ fn a_kept_edit_whose_usual_copy_cant_be_written_is_kept_aside_under_a_name_of_it
     assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut Vec::new()), Replayed::Nothing);
 }
 
+#[test]
+fn a_kept_edit_kept_under_a_name_of_its_own_is_kept_once_however_often_replay_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    drop(lib);
+    let mut beside = dir.path().join(unsaved::NOT_APPLIED_FILE).into_os_string();
+    beside.push(".new");
+    fs::create_dir(&beside).unwrap();
+    // Kata stops just after the edit is kept aside, twice, before the file
+    // says so: each replay meets the same edit again.
+    for _ in 0..2 {
+        let crashed = std::panic::catch_unwind(|| {
+            let mut lib = reopened(dir.path());
+            unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+                assert_ne!(step, Step::Written(0), "the crash");
+            });
+        });
+        assert!(crashed.is_err());
+    }
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let [Notice::EditNotApplied { kept_in: Some(kept_in), .. }] = notices.as_slice() else {
+        panic!("{notices:?}")
+    };
+    let stem = unsaved::NOT_APPLIED_FILE.strip_suffix(".json").unwrap();
+    let copies: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(&format!("{stem}.edit-")))
+        .collect();
+    assert_eq!(copies, std::slice::from_ref(kept_in), "one copy of the one edit");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_kept_edit_no_copy_of_which_can_be_written_waits_in_the_file() {
