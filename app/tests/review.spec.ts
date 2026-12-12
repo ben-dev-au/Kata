@@ -414,6 +414,31 @@ test("a_session_finished_past_midnight_stamps_the_new_day_once_known_and_never_c
   expect(await stamps()).toEqual(["DONE 8 DEC"]);
 });
 
+test("a_session_finished_after_a_flight_across_the_date_line_stamps_the_sessions_own_date", async ({ page }) => {
+  await page.addInitScript(() => {
+    // The device's zone, which the test moves as a flight would.
+    const resolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const w = window as unknown as { kataZone: string };
+    w.kataZone = "Pacific/Kiritimati";
+    Intl.DateTimeFormat.prototype.resolvedOptions = function (this: Intl.DateTimeFormat) {
+      return { ...resolved.call(this), timeZone: w.kataZone };
+    };
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  // 15:30 on 7 December at Kiritimati is 14:30 on 6 December at Pago Pago.
+  await page.clock.install({ time: new Date(Date.UTC(2026, 11, 7, 1, 30)) });
+  await tenFromOneDue(page);
+  const stamps = await noteStamps(page);
+  // Landed before the library reads again: its date is still Kiritimati's.
+  await finishWith(page, () =>
+    page.evaluate(() => {
+      (window as unknown as { kataZone: string }).kataZone = "Pacific/Pago_Pago";
+    }),
+  );
+  await expect(layer(page).locator("[data-next]")).toBeVisible();
+  expect(await stamps()).toEqual(["DONE 6 DEC"]);
+});
+
 test("a_day_turning_mid_session_keeps_the_session", async ({ page }) => {
   await page.clock.install({ time: new Date(2026, 11, 7, 23, 59, 0) });
   const first = await review(page, "/?library=stacks", "Five due");
