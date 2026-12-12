@@ -549,9 +549,6 @@ fn take_in_order(
 /// A near deck with no must-learn card left to learn is near no more: its
 /// prompts join the other current ones.
 fn end_learned_near(left: &mut Pools) {
-    if left.first_key_value().is_none_or(|(&(group, _), _)| group & !NICE >= NOT_NEAR) {
-        return;
-    }
     let learned: Vec<(Group, bool)> = left
         .keys()
         .copied()
@@ -1132,5 +1129,17 @@ mod tests {
         let (used, all) = pool.take_within(NOT_NEAR, 75_000.0, |_| Ok(10_000.0), &mut answered).unwrap();
         assert_eq!((used, all), (75_000.0, true));
         assert!(pool.waiting() <= NONE);
+    }
+
+    /// A near deck with no must-learn card left to learn is near no more,
+    /// its nice prompts too, though they sort after the current group.
+    #[test]
+    fn a_learned_near_decks_nice_prompts_join_the_current_ones() {
+        let mut left = Pools::new();
+        left.entry((NOT_NEAR, false)).or_default().add(Node(0), Count::waited(1.0));
+        left.entry((NICE, false)).or_default().add(Node(1), Count::other(2.0));
+        end_learned_near(&mut left);
+        assert!(!left.contains_key(&(NICE, false)));
+        assert_eq!(left.get(&(NOT_NEAR | NICE, false)).map(Pool::waiting), Some(2.0));
     }
 }
