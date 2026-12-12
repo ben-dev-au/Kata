@@ -740,7 +740,7 @@ test("carrying on with minutes left never passes the session's card limit", asyn
   expect((await core.today(todayHere())).minutesLeft).toBeGreaterThan(0);
 });
 
-test("keep going past the daily time never passes the session's card limit", async () => {
+test("a session that reaches its card limit as the daily time runs out ends there", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
   // Another device used four of the day's five minutes.
@@ -748,11 +748,38 @@ test("keep going past the daily time never passes the session's card limit", asy
   const clock = { now: 0 };
   vi.spyOn(performance, "now").mockImplementation(() => clock.now);
   const session = await started(core, query("flip", 3));
-  // Each answer takes 40 seconds, so three use the minute left.
+  // The first page fills the limit, so the time is never read.
   const shown = await answerTimed(session, 40_000, clock);
   expect(session.done).toBe(true);
   expect(shown).toHaveLength(3);
   expect(session.note).toBeNull();
+});
+
+test("keep going past the daily time never passes the session's card limit", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four of the day's five minutes.
+  await usedElsewhere(core, 4);
+  const clock = { now: 0 };
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+  const session = await started(core, query("flip", 8));
+  // Today's offer holds 5 in the minute left; at 40 s each they use it, and "Keep going" asks only the 3 the limit leaves.
+  expect(session.left).toBe(5);
+  const notes = new Set<string>();
+  const shown: string[] = [];
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.note) notes.add(session.note);
+    if (session.current) {
+      shown.push(current(session));
+      clock.now += 40_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(notes).toEqual(new Set(["That's your 5 minutes. Keep going if you like."]));
+  expect(session.done).toBe(true);
+  expect(shown).toHaveLength(8);
+  expect(new Set(shown).size).toBe(8);
 });
 
 test("undo while today's offer is read again never ends the session with minutes left and prompts offered", async () => {
