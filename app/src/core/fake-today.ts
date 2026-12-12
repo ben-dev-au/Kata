@@ -6,7 +6,7 @@
 // unseen), older cards the rest, must-learn first on each side, each prompt
 // costing the time recent answers took.
 import { CoreError, MAX_PAGE, type DeckPlan, type PromptRef, type StudyPage, type StudyPrompt, type StudyQuery, type Today, type Workload } from "./api";
-import { catchingUp, dueCost, recallAt, type Asked, type Costs } from "./fake-catching-up";
+import { catchingUp, dueCost, MOST_DAYS, recallAt, type Asked, type Costs, type NearEnd } from "./fake-catching-up";
 import { counted, localDay, startOfDay, type ZonedDay } from "./zoned";
 
 const DAY_MS = 86_400_000;
@@ -641,11 +641,57 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       readOf.set(o.at.group, n + 1);
       if (n < limit) read.push(asked(o));
     }
+    // Each near deck is near until the first day none of its dates is within the near days; from then the offer
+    // gives its prompts the current group while another date is coming, else current or older by when they were added.
+    const nearUntil = new Map<string, { day: number; coming: boolean }>();
+    for (const deck of near.keys()) {
+      const dates = source.assessments.get(deck) ?? [];
+      let n = 1;
+      while (n < MOST_DAYS && dates.some((d) => d >= dateOf(day.localDay + n) && d <= dateOf(day.localDay + n + workload.nearDays))) n += 1;
+      nearUntil.set(deck, { day: n, coming: dates.some((d) => d >= dateOf(day.localDay + n)) });
+    }
+    const afterNear = (p: TodayPrompt) => {
+      const until = nearUntil.get(p.deck);
+      if (!until) return undefined;
+      return { day: until.day, group: (until.coming || p.added >= cut ? NOT_NEAR : OLDER) | (p.nice ? NICE : 0) };
+    };
+    // By near rank (decks past the last share it): the latest end, and by key the prompts that could be asked and
+    // those of them that stay current then.
+    const byRank = new Map<number, { day: number; coming: boolean; counts: Map<number, [number, number]> }>();
+    for (const [deck, until] of nearUntil) {
+      const rank = near.get(deck) ?? NOT_NEAR;
+      const found = byRank.get(rank) ?? { day: 0, coming: true, counts: new Map<number, [number, number]>() };
+      found.day = Math.max(found.day, until.day);
+      found.coming &&= until.coming;
+      for (const p of prompts) {
+        if (p.deck !== deck || !(isDue(p) || p.due === null)) continue;
+        const key = (rank | (p.nice ? NICE : 0)) * 2 + (p.due === null ? 1 : 0);
+        const [all, stay] = found.counts.get(key) ?? [0, 0];
+        found.counts.set(key, [all + 1, stay + (until.coming || p.added >= cut ? 1 : 0)]);
+      }
+      byRank.set(rank, found);
+    }
+    const nearEnds = new Map<number, NearEnd>();
+    for (const [rank, { day: endDay, coming: allComing, counts }] of byRank) {
+      // A key with none of the rank's prompts (what comes back to a deck with no due prompts) takes the rank's share.
+      let [rankAll, rankStay] = [0, 0];
+      for (const [all, stay] of counts.values()) [rankAll, rankStay] = [rankAll + all, rankStay + stay];
+      const current = new Map<number, number>();
+      for (const nice of [0, NICE]) {
+        for (const isNew of [0, 1]) {
+          const key = (rank | nice) * 2 + isNew;
+          const [all, stay] = counts.get(key) ?? [rankAll, rankStay];
+          current.set(key, all > 0 ? stay / all : allComing ? 1 : 0);
+        }
+      }
+      nearEnds.set(rank, { day: endDay, current });
+    }
     const later = prompts.flatMap((p) => {
       if (p.due === null || p.due <= dueBy) return [];
       const nice = p.nice ? NICE : 0;
       const group = (near.get(p.deck) ?? (isCurrent(p) ? NOT_NEAR : OLDER)) | nice;
-      return [{ due: p.due, last: p.last, reps: p.reps, group, card: p.card, ord: p.ord }];
+      const after = afterNear(p);
+      return [{ due: p.due, last: p.last, reps: p.reps, group, card: p.card, ord: p.ord, ...(after ? { after } : {}) }];
     });
     // Current new prompts outside the coming decks wait after today's offer, which takes the longest added first; each leaves current on the day its added day passes the cut, counted in the zone's days, which a clock change makes 23 or 25 hours.
     const ageing: [number[], number[]] = [[], []];
@@ -685,6 +731,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       newWaiting,
       ageing,
       ownShare: workload.currentShare,
+      nearEnds,
       arrive: (n, dayMs, joining) => {
         for (const a of ahead.values()) {
           const k = n < a.days ? Math.min(a.share(dayMs), a.must + a.nice) : a.must + a.nice;

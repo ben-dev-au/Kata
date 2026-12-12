@@ -28,6 +28,7 @@ function start(n: number, budget: (day: number) => number, ms: number, due: Star
     ownShare: 50,
     ageing: [[], []],
     arrive: () => undefined,
+    nearEnds: new Map(),
   };
 }
 

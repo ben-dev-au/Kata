@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::NOT_RETRACTED;
-use super::catching_up::{Ageing, Falling, Forecast, catching_up};
+use super::catching_up::{Ageing, Falling, Forecast, MOST_DAYS, NearDates, NearEnd, catching_up};
 use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
@@ -314,14 +314,12 @@ fn limited(
             let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by);
             forecast.waiting(conn, due_by, due_all)?;
             forecast.offered_today(&places, &extra)?;
-            forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
+            let (ends, by_rank) =
+                near_ends(conn, (cut, due_by), (&courses, workload), &counts, (&near, &ranks))?;
+            forecast.near_ends(by_rank);
+            forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks, &ends)));
             let ageing = ageing(&counts, &courses.coming, &places);
-            let mut new_waiting = counts.current_new_by_deck();
-            for c in places.iter().filter(|c| c.at.new && c.at.group & OLDER == 0) {
-                if let Some(n) = new_waiting.get_mut(&c.deck) {
-                    *n = n.saturating_sub(1);
-                }
-            }
+            let new_waiting = counts.current_new_left_out(&places);
             let costs = waiting_costs(&times, (&forecast.decks, &new_waiting), costs);
             Some(estimate(left, ahead, forecast, (costs, ageing), workload, date)?)
         }
@@ -431,6 +429,101 @@ fn midnights(day: &Day, workload: &Workload) -> Vec<i64> {
         .filter_map(|k| date.add_days(k - i64::from(workload.current_days)))
         .map(|d| day.start_of(d))
         .collect()
+}
+
+/// When each near deck's dates stop keeping it near, as the offer reads
+/// them on each day ahead: the first day with none within the near days.
+fn near_dates(courses: &Courses, workload: &Workload, near: &[Uuid]) -> Vec<NearDates> {
+    let on = |n: u32| courses.date.add_days(i64::from(n));
+    near.iter()
+        .map(|deck| {
+            let dates = courses.dates.get(deck).map_or(&[][..], Vec::as_slice);
+            let within = |n: u32| {
+                on(n)
+                    .zip(on(n + workload.near_days))
+                    .is_some_and(|(from, to)| dates.iter().any(|d| *d >= from && *d <= to))
+            };
+            let mut n = 1;
+            while n < MOST_DAYS && within(n) {
+                n += 1;
+            }
+            NearDates { day: n, coming: on(n).is_some_and(|from| dates.iter().any(|d| *d >= from)) }
+        })
+        .collect()
+}
+
+/// When each near deck's dates end, and each near rank's end by its decks'
+/// dates (decks past the last rank share it): the latest of their days,
+/// and by mark and kind the share of their prompts the offer then keeps
+/// current. A mark and kind with none takes the rank's share, as what
+/// comes back to it may be of any.
+fn near_ends(
+    conn: &Connection,
+    (cut, due_by): (i64, i64),
+    (courses, workload): (&Courses, &Workload),
+    counts: &Counts,
+    (near, ranks): (&[Uuid], &[Group]),
+) -> Result<(Vec<NearDates>, BTreeMap<Group, NearEnd>)> {
+    let ends = near_dates(courses, workload, near);
+    // By rank: the day, whether every deck's dates go on, and by mark and
+    // kind its prompts and those that stay current.
+    let mut by_rank: BTreeMap<Group, RankEnd> = BTreeMap::new();
+    for ((&deck, &rank), end) in near.iter().zip(ranks).zip(&ends) {
+        let all = counts.decks.get(&deck).copied().unwrap_or_default();
+        let stay = if end.coming { all } else { recent_of_deck(conn, deck, (cut, due_by))? };
+        let found = by_rank.entry(rank).or_insert(RankEnd { day: 0, coming: true, counts: [[(0, 0); 2]; 2] });
+        found.day = found.day.max(end.day);
+        found.coming &= end.coming;
+        for mark in 0..2 {
+            for kind in 0..2 {
+                found.counts[mark][kind].0 += all[mark][kind];
+                found.counts[mark][kind].1 += stay[mark][kind];
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    for (rank, RankEnd { day, coming, counts: of_rank }) in by_rank {
+        let (rank_all, rank_stay) =
+            of_rank.iter().flatten().fold((0, 0), |(a, s), &(all, stay)| (a + all, s + stay));
+        let mut current = HashMap::new();
+        for (mark, nice) in [(0, 0), (1, NICE)] {
+            for (kind, new) in [(0, false), (1, true)] {
+                let (all, stay) =
+                    if of_rank[mark][kind].0 > 0 { of_rank[mark][kind] } else { (rank_all, rank_stay) };
+                #[allow(clippy::cast_precision_loss, reason = "counts of prompts")]
+                let share = if all > 0 { stay as f64 / all as f64 } else { f64::from(u8::from(coming)) };
+                current.insert((rank | nice, new), share);
+            }
+        }
+        found.insert(rank, NearEnd { day, current });
+    }
+    Ok((ends, found))
+}
+
+/// A near rank's decks together, for [`near_ends`].
+struct RankEnd {
+    day: u32,
+    coming: bool,
+    /// By mark and kind, their prompts and those that stay current.
+    counts: [[(u64, u64); 2]; 2],
+}
+
+/// A deck's prompts today's view could ask that were added since the cut,
+/// by mark and kind.
+fn recent_of_deck(conn: &Connection, deck: Uuid, (cut, due_by): (i64, i64)) -> Result<[[u64; 2]; 2]> {
+    let mut found = [[0; 2]; 2];
+    let mut stmt = conn.prepare_cached(
+        "SELECT p.nice, p.due IS NULL, COUNT(*) FROM prompts p
+         WHERE p.active = 1 AND p.studyable = 1 AND p.deck = ?1 AND (p.due IS NULL OR p.due <= ?2)
+           AND p.added >= ?3
+         GROUP BY 1, 2",
+    )?;
+    let mut rows = stmt.query(params![deck, due_by, cut])?;
+    while let Some(r) = rows.next()? {
+        let (nice, new, n): (bool, bool, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        found[usize::from(nice)][usize::from(new)] = u64::try_from(n).unwrap_or(0);
+    }
+    Ok(found)
 }
 
 /// The new prompts outside the coming decks added since the cut that wait
@@ -737,6 +830,17 @@ impl Counts {
         let mut found = self.recent_new_by_deck.clone();
         for (&deck, n) in &self.decks {
             *found.entry(deck).or_default() += n[0][1] + n[1][1];
+        }
+        found
+    }
+
+    /// The current new prompts `offered` leaves out, by deck.
+    fn current_new_left_out(&self, offered: &[Candidate]) -> BTreeMap<Uuid, u64> {
+        let mut found = self.current_new_by_deck();
+        for c in offered.iter().filter(|c| c.at.new && c.at.group & OLDER == 0) {
+            if let Some(n) = found.get_mut(&c.deck) {
+                *n = n.saturating_sub(1);
+            }
         }
         found
     }
@@ -1079,6 +1183,10 @@ struct Courses {
     near: Vec<Uuid>,
     /// Each deck with an assessment today or later, and its next date.
     next: Vec<(Uuid, LocalDate)>,
+    /// Each such deck's dates today or later, soonest first.
+    dates: HashMap<Uuid, Vec<LocalDate>>,
+    /// Today.
+    date: LocalDate,
 }
 
 /// In an assessment's last days, a seen prompt whose predicted recall on the
@@ -1137,18 +1245,31 @@ impl Courses {
         let mut coming = HashSet::new();
         let mut near = Vec::new();
         let mut next_dates = Vec::new();
+        let mut all_dates = HashMap::new();
         for row in rows {
             let (deck, dates) = row?;
             // Kept sorted, so the first today or later is the next.
-            let Some(next) = list_from_json(&dates)?.into_iter().find(|d| *d >= today) else { continue };
+            let ahead: Vec<String> = list_from_json(&dates)?.into_iter().filter(|d| *d >= today).collect();
+            let Some(next) = ahead.first().cloned() else { continue };
             coming.insert(deck);
             next_dates.push((deck, next.parse()?));
+            let mut parsed = Vec::with_capacity(ahead.len());
+            for d in &ahead {
+                parsed.push(d.parse::<LocalDate>()?);
+            }
+            all_dates.insert(deck, parsed);
             if last_near.as_ref().is_none_or(|last| next <= *last) {
                 near.push((next, deck));
             }
         }
         near.sort();
-        Ok(Self { coming, near: near.into_iter().map(|(_, deck)| deck).collect(), next: next_dates })
+        Ok(Self {
+            coming,
+            near: near.into_iter().map(|(_, deck)| deck).collect(),
+            next: next_dates,
+            dates: all_dates,
+            date,
+        })
     }
 
     /// Each assessed deck's day: before the last days, its unseen prompts

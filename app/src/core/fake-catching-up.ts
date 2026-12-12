@@ -328,7 +328,7 @@ export interface Start {
   /** Prompts due by `dueBy`: each one's due time, last answer, answers so far, card, place and deck. */
   due: readonly { due: number; last: number | null; reps: number; card: string; ord: number; deck: string }[];
   /** Prompts not yet due: each one's due time, last answer, answers so far and group. */
-  later: readonly { due: number; last: number | null; reps: number; group: number; card: string; ord: number }[];
+  later: readonly { due: number; last: number | null; reps: number; group: number; card: string; ord: number; after?: { day: number; group: number } }[];
   day: ZonedDay;
   dueBy: number;
   /** The time of day `n` (today 0). */
@@ -343,6 +343,15 @@ export interface Start {
   ageing: [number[], number[]];
   /** New prompts that join on day `n` with `time`, by key (a spread's). */
   arrive: (n: number, time: number, joining: Map<number, number>) => void;
+  /** Each near rank's end: the day its deck has no date within the near days, and by key the share of what then stays current (the rest is older). */
+  nearEnds: ReadonlyMap<number, NearEnd>;
+}
+
+/** When a near deck stops being near by its dates, as the offer reads it on that day. */
+export interface NearEnd {
+  day: number;
+  /** By key (`group * 2 + (new ? 1 : 0)`), the share of the rank's prompts that stay current: all while another date is coming, else those added since the cut. */
+  current: ReadonlyMap<number, number>;
 }
 
 /**
@@ -370,7 +379,9 @@ function fallingDue(start: Start, returns: Returns): (n: number) => Answered {
       const end = Math.min(to, n + (n < WEEKLY_FROM ? 1 : 7));
       const counts = new Map<number, number>();
       for (const p of later) {
-        if ((bounds[n] ?? 0) <= p.due && p.due < (bounds[end] ?? -Infinity)) counts.set(p.group, (counts.get(p.group) ?? 0) + 1);
+        // A near deck's prompts falling due once its dates no longer keep it near take the group the offer then gives them.
+        const group = p.after && n >= p.after.day ? p.after.group : p.group;
+        if ((bounds[n] ?? 0) <= p.due && p.due < (bounds[end] ?? -Infinity)) counts.set(group, (counts.get(group) ?? 0) + 1);
       }
       for (let d = n; d < end; d += 1) {
         const of = byDay.get(d) ?? [];
@@ -575,6 +586,23 @@ export function catchingUp(start: Start): number {
       }
     }
   };
+  /** A near rank whose dates no longer keep its deck near: its prompts, and what comes back to it, take the groups the offer then gives them. */
+  const endNearDates = (to: number) => {
+    for (const [rank, end] of start.nearEnds) {
+      if (end.day >= to) continue;
+      for (const [key, p] of inOrder()) {
+        if (((key >> 1) & ~NICE) !== rank) continue;
+        left.delete(key);
+        const nice = (key >> 1) & NICE;
+        const share = Math.min(1, Math.max(0, end.current.get(key) ?? 0));
+        p.by.forEach((n, node) => {
+          const waited = p.waitedBy[node] ?? 0;
+          pool((NOT_NEAR | nice) * 2 + (key % 2)).add(node, n * share, waited * share);
+          pool((OLDER | nice) * 2 + (key % 2)).add(node, n * (1 - share), waited * (1 - share));
+        });
+      }
+    }
+  };
   let days = 1;
   let still = waitedLeft();
   // The last day is the one whose offer leaves none of the work waiting today out.
@@ -594,6 +622,7 @@ export function catchingUp(start: Start): number {
     }
     const time = dayTimes.reduce((a, b) => a + b, 0);
     const withTime = dayTimes.filter((t) => t > 0).length;
+    endNearDates(days + step);
     endLearnedNear();
     const isNear = inOrder().some(([key, p]) => key >> 1 < NOT_NEAR && key % 2 === 1 && p.total > NONE);
     const share = isNear ? 75 : Math.min(100, start.ownShare);

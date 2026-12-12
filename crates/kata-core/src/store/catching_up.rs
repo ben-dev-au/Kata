@@ -562,6 +562,41 @@ fn take_in_order(
     Ok(used)
 }
 
+/// When a near deck's dates stop keeping it near, as the offer reads them on
+/// each day ahead: the first day with none within the near days, and
+/// whether another date is still coming then.
+#[derive(Clone, Copy)]
+pub(super) struct NearDates {
+    pub(super) day: u32,
+    pub(super) coming: bool,
+}
+
+/// A near rank's end by its decks' dates: the day, and by key the share of
+/// its prompts the offer then keeps current (all while another date is
+/// coming, else those added since the cut); the rest are older.
+pub(super) struct NearEnd {
+    pub(super) day: u32,
+    pub(super) current: HashMap<(Group, bool), f64>,
+}
+
+/// Near ranks whose dates have ended before day `to`: their prompts, and
+/// what comes back to them, take the groups the offer then gives them.
+fn end_near_dates(left: &mut Pools, ends: &BTreeMap<Group, NearEnd>, to: u32) {
+    for (&rank, end) in ends.iter().filter(|(_, end)| end.day < to) {
+        let keys: Vec<(Group, bool)> =
+            left.keys().copied().filter(|&(group, _)| group & !NICE == rank).collect();
+        for (group, new) in keys {
+            let pool = left.remove(&(group, new)).unwrap_or_default();
+            let nice = group & NICE;
+            let share = end.current.get(&(group, new)).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            for (node, n) in pool.each() {
+                left.entry((NOT_NEAR | nice, new)).or_default().add(node, n.times(share));
+                left.entry((OLDER | nice, new)).or_default().add(node, n.times(1.0 - share));
+            }
+        }
+    }
+}
+
 /// A near deck with no must-learn card left to learn is near no more: its
 /// prompts join the other current ones.
 fn end_learned_near(left: &mut Pools) {
@@ -724,6 +759,7 @@ pub(super) fn catching_up(
         }
         let time: u64 = day_times.iter().sum();
         let with_time = day_times.iter().filter(|&&t| t > 0).count();
+        end_near_dates(&mut left, &forecast.near_ends, days + step);
         end_learned_near(&mut left);
         let near = left.iter().any(|(&(group, new), p)| group < NOT_NEAR && new && p.waiting() > NONE);
         let share = if near { 75 } else { own_share.min(100) };
@@ -780,6 +816,8 @@ pub(super) struct Forecast<'a, 'c> {
     pub(super) decks: Vec<Uuid>,
     coming: Coming,
     falling: Option<Falling<'c>>,
+    /// Each near rank's end by its dates.
+    near_ends: BTreeMap<Group, NearEnd>,
 }
 
 impl<'a, 'c> Forecast<'a, 'c> {
@@ -804,6 +842,7 @@ impl<'a, 'c> Forecast<'a, 'c> {
             decks: Vec::new(),
             coming: vec![Vec::new(); MOST_DAYS as usize],
             falling: None,
+            near_ends: BTreeMap::new(),
         };
         for (group, prompts) in groups {
             let room = MOST_SAMPLED.saturating_sub(likes.asked.len()).min(SAMPLE);
@@ -937,6 +976,11 @@ impl<'a, 'c> Forecast<'a, 'c> {
         self.falling = Some(falling);
     }
 
+    /// Each near rank's end by its dates.
+    pub(super) fn near_ends(&mut self, ends: BTreeMap<Group, NearEnd>) {
+        self.near_ends = ends;
+    }
+
     /// What joins what waits on day `n`: what comes back, and what falls due.
     fn on(&mut self, n: u32, left: &mut Pools) -> Result<()> {
         let back = self.coming.get_mut(n as usize).map_or_default(std::mem::take);
@@ -984,8 +1028,8 @@ pub(super) struct Falling<'c> {
     /// Added since this is current, as are the prompts of `coming` decks.
     cut: i64,
     coming: &'c HashSet<Uuid>,
-    /// The near decks and their ranks.
-    near: (&'c [Uuid], &'c [Group]),
+    /// The near decks, their ranks, and when their dates end.
+    near: (&'c [Uuid], &'c [Group], &'c [NearDates]),
     /// The first day not read yet.
     read_to: u32,
     by_day: Vec<Answered>,
@@ -1005,7 +1049,7 @@ impl<'c> Falling<'c> {
         (day, due_by): (&'c Day, i64),
         cut: i64,
         coming: &'c HashSet<Uuid>,
-        near: (&'c [Uuid], &'c [Group]),
+        near: (&'c [Uuid], &'c [Group], &'c [NearDates]),
     ) -> Self {
         Self {
             conn,
@@ -1076,11 +1120,15 @@ impl<'c> Falling<'c> {
         let cut = args.len();
         let coming = list(self.coming.iter().copied(), &mut args)
             .map_or_else(String::new, |l| format!(" OR p.deck IN ({l})"));
-        let (near, ranks) = self.near;
+        let (near, ranks, ends) = self.near;
         let mut of_near = String::new();
         for &deck in near {
             args.push(Value::Blob(deck.as_bytes().to_vec()));
-            let _ = write!(of_near, ", COUNT(*) FILTER (WHERE p.deck = ?{})", args.len());
+            let n = args.len();
+            let _ = write!(
+                of_near,
+                ", COUNT(*) FILTER (WHERE p.deck = ?{n}), COUNT(*) FILTER (WHERE p.deck = ?{n} AND p.added >= ?{cut})"
+            );
         }
         let sql = format!(
             "WITH days(n, lo, hi) AS (VALUES {})
@@ -1107,17 +1155,29 @@ impl<'c> Falling<'c> {
             let (all, mut current) = (count(r.get(2)?), count(r.get(3)?));
             // Near decks are coming, so `current` counts their prompts: older
             // is what is left before they are taken out of it.
-            let older = all.saturating_sub(current);
+            let mut older = all.saturating_sub(current);
+            let first = u32::try_from(n).unwrap_or(MOST_DAYS);
             let mut found = Vec::with_capacity(ranks.len() + 2);
             for (i, &rank) in ranks.iter().enumerate() {
-                let k = count(r.get(4 + i)?);
-                current = current.saturating_sub(k);
-                found.push((rank | bit, k));
+                let k = count(r.get(4 + 2 * i)?);
+                match ends.get(i).filter(|end| first >= end.day) {
+                    None => {
+                        current = current.saturating_sub(k);
+                        found.push((rank | bit, k));
+                    }
+                    // Its dates no longer keep it near: current while another
+                    // is coming, else as any other deck's prompts.
+                    Some(end) if end.coming => {}
+                    Some(_) => {
+                        let past = k.saturating_sub(count(r.get(5 + 2 * i)?));
+                        current = current.saturating_sub(past);
+                        older += past;
+                    }
+                }
             }
             found.push((NOT_NEAR | bit, current));
             found.push((OLDER | bit, older));
             // A week's count is spread evenly over its days.
-            let first = u32::try_from(n).unwrap_or(MOST_DAYS);
             let end = (first + if first < WEEKLY_FROM { 1 } else { 7 }).min(to);
             #[allow(clippy::cast_precision_loss, reason = "counts of prompts and days")]
             for day in first..end {
