@@ -4,7 +4,9 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { type Day, type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
 import { FakeCore, type DeckSpec } from "../core/fake";
+import { pinDeviceZone } from "../core/pinned-zone";
 import { todayHere } from "../nav/day";
+import { Library } from "../nav/library.svelte";
 import { PAGE, practiceGrade, Session } from "./session.svelte";
 
 /** A page is read once this many are left. */
@@ -371,7 +373,7 @@ test("later pages follow the new day", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-04-04T12:00:00+11:00") });
   const first: Day = { zone: "Australia/Sydney", now: Date.now() };
   let day = first;
-  const session = new Session(new DayCore({ specs: SPECS }), () => day);
+  const session = new Session(new DayCore({ specs: SPECS }), (ask) => ask(day));
   await session.start({ ...query(), day });
   day = { zone: "Australia/Sydney", now: Date.parse("2026-04-05T00:30:00+10:00") };
   await answerAll(session, "good", PAGE - AHEAD_AT);
@@ -741,7 +743,7 @@ test("a session that finishes past midnight keeps the day the core counted at it
   // Begun just before midnight in Sydney; its last answer comes just after.
   vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T23:55:00+11:00") });
   let day: Day = { zone: "Australia/Sydney", now: Date.now() };
-  const session = new Session(new FakeCore({ specs: [{ name: "Capitals", collection: null, cards: 2, due: 2, mastered: 0, reviewedToday: 0 }] }), () => day);
+  const session = new Session(new FakeCore({ specs: [{ name: "Capitals", collection: null, cards: 2, due: 2, mastered: 0, reviewedToday: 0 }] }), (ask) => ask(day));
   await session.start({ ...query(), day });
   expect(session.finishedOn).toBeNull();
   vi.setSystemTime(Date.parse("2026-12-13T00:05:00+11:00"));
@@ -750,4 +752,66 @@ test("a session that finishes past midnight keeps the day the core counted at it
   await session.settled();
   expect(session.done).toBe(true);
   expect(session.finishedOn).toBe(Date.UTC(2026, 11, 13) / 86_400_000);
+});
+
+/** Answer what is shown with Good until the session is done or its next page can't be read. */
+async function answerThrough(session: Session): Promise<void> {
+  while (!session.done && !session.readFailed) {
+    if (session.current) {
+      session.answer("good");
+      continue;
+    }
+    await vi.waitFor(() => {
+      expect(session.current !== null || session.done || session.readFailed).toBe(true);
+    });
+  }
+}
+
+/** A session read through `library`, as Review reads it. */
+function readThrough(core: FakeCore, library: Library): Session {
+  return new Session(core, (ask) => library.askToday(ask));
+}
+
+test("a session whose device moves to a zone the core refuses reads its later pages and its finish in UTC", async () => {
+  pinDeviceZone("Australia/Sydney");
+  // More due than a page holds, so a later page is read after the move.
+  const core = new FakeCore({ specs: [{ name: "Spanish", collection: null, cards: 30, due: 30, mastered: 0, reviewedToday: 0 }] });
+  const library = new Library(core);
+  await library.load();
+  const session = readThrough(core, library);
+  await library.askToday((day) => session.start({ ...query(), day }));
+  // A flight lands before the library reads again.
+  pinDeviceZone("Mars/Olympus_Mons");
+  await answerThrough(session);
+  await session.settled();
+  expect(session.readFailed).toBe(false);
+  expect(session.done).toBe(true);
+  // The finish was read, so mastered counts as it now is.
+  expect(session.finishedOn).not.toBeNull();
+  expect(library.unknownZone).toBe("Mars/Olympus_Mons");
+});
+
+test("a session whose device moves to a zone the core refuses still says when its time is up", async () => {
+  pinDeviceZone("Australia/Sydney");
+  const core = new HeldAnswers({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
+  if (!first) throw new Error("no deck");
+  // Another device used four of the day's five minutes.
+  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  const library = new Library(core);
+  await library.load();
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = readThrough(core, library);
+  await library.askToday((day) => session.start({ ...query(), day }));
+  pinDeviceZone("Mars/Olympus_Mons");
+  // Each answer takes 40 seconds, so the offer's answers use the minute left.
+  while (session.current) {
+    now += 40_000;
+    session.answer("good");
+  }
+  setTimeout(() => core.letGo(), 20);
+  await vi.waitFor(() => expect(session.note).toBe("That's your 5 minutes. Keep going if you like."));
+  expect(session.current).not.toBeNull();
 });

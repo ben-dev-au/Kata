@@ -54,14 +54,24 @@ type Op = { kind: "review"; write: Write } | { kind: "retract"; write: Write } |
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
 
+/**
+ * Asks the core with today's day: `ask` is given today, and when the core
+ * refuses the zone, once more on the day the library then falls back to.
+ * The library's `askToday`, shared by every read a session makes.
+ */
+export type OnToday = <T>(ask: (day: Day) => Promise<T>) => Promise<T>;
+
+/** Today in the device's zone, asked once: for a session with no library behind it. */
+const here: OnToday = (ask) => ask(todayHere());
+
 function mastered(decks: readonly DeckSummary[], scope: Scope): number {
   return decks.filter((d) => scope.kind === "all" || d.id === scope.deck).reduce((sum, d) => sum + d.mastered, 0);
 }
 
 export class Session {
   readonly #core: CoreApi;
-  /** The user's day now. */
-  readonly #day: () => Day;
+  /** Asks the core on the user's day now, with the library's fallback for a zone it refuses. */
+  readonly #onToday: OnToday;
   #began = 0;
   #query: StudyQuery | null = null;
   /** What will be asked, the card on screen first. */
@@ -105,10 +115,14 @@ export class Session {
   #timeWaits = false;
   #note = $state<string | null>(null);
 
-  /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
-  constructor(core: CoreApi, day: () => Day = todayHere) {
+  /**
+   * `onToday` asks on today as the clock says now: later pages follow a day
+   * that turns mid-session, and a zone the core refuses mid-session (a
+   * flight, say) falls back as the library does.
+   */
+  constructor(core: CoreApi, onToday: OnToday = here) {
     this.#core = core;
-    this.#day = day;
+    this.#onToday = onToday;
   }
 
   /** When the session began (`performance.now()`), for how long it took. */
@@ -558,8 +572,7 @@ export class Session {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and sent at once
     const holding = new Map(this.#given);
     for (const p of [...this.#queue, ...this.#skipped]) holding.set(idOf(p.view.prompt), p.view.prompt);
-    this.#reading = this.#core
-      .study({ ...query, day: this.#day(), holding: [...holding.values()] }, after, PAGE)
+    this.#reading = this.#onToday((day) => this.#core.study({ ...query, day, holding: [...holding.values()] }, after, PAGE))
       .then((page) => {
         if (generation !== this.#generation) {
           return;
@@ -608,8 +621,7 @@ export class Session {
       while (this.#pumped) {
         await this.#pumped;
       }
-      const day = this.#day();
-      const today = await this.#core.today(day);
+      const { day, today } = await this.#onToday(async (day) => ({ day, today: await this.#core.today(day) }));
       if (generation !== this.#generation || today.budgetMs === null || today.minutesLeft !== 0 || today.holidayUntil !== null) {
         return;
       }
@@ -661,7 +673,7 @@ export class Session {
     this.#finishing = (async () => {
       await this.#pumped;
       await this.#watching;
-      const read = await this.#core.decks(this.#day()).catch(() => null);
+      const read = await this.#onToday((day) => this.#core.decks(day)).catch(() => null);
       if (read && generation === this.#generation) {
         this.#summary.nowMastered = mastered(read.decks, query.scope);
         this.#finishedOn = read.day.localDay;

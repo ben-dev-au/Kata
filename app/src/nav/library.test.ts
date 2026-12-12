@@ -530,7 +530,7 @@ test("a_session_begun_in_a_zone_the_core_refuses_falls_back_to_utc_through_the_l
   await library.load();
   // The device moves before the library's next read has noticed.
   pinDeviceZone("Mars/Olympus_Mons");
-  const session = new Session(core, () => library.now());
+  const session = new Session(core, (ask) => library.askToday(ask));
   // Asked straight, the core refuses the zone.
   const refused = await session.start({ scope: { kind: "all" }, mode: "flip", day: library.now(), cards: null }).then(
     () => null,

@@ -26,7 +26,7 @@
   import TypedActs from "./TypedActs.svelte";
 
   const { review, motion, library, study } = useApp();
-  const session = new Session(library.core, () => library.now());
+  const session = new Session(library.core, (ask) => library.askToday(ask));
   const scope = review.scope;
   const mode = review.mode;
   /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */
