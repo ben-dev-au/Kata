@@ -840,15 +840,16 @@ impl Shared {
         // the kept answers to the writer can't come between the two counts.
         let waiting = self.catch_up(false, true, |queue, caught| {
             let unguarded = queue.unguarded.filter(|_| unguarded).map_or(0, |left| left.answers);
+            let unlocked = unguarded > 0;
             match caught {
                 Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) => {
-                    Some((answers + unguarded, elsewhere))
+                    Some((answers + unguarded, elsewhere, unlocked))
                 }
-                _ => (unguarded > 0).then_some((unguarded, true)),
+                _ => unlocked.then_some((unguarded, false, true)),
             }
         });
-        if let Some((answers, elsewhere)) = waiting {
-            return Err(CommandError::AnswersWaiting { answers, elsewhere });
+        if let Some((answers, elsewhere, unlocked)) = waiting {
+            return Err(CommandError::AnswersWaiting { answers, elsewhere, unlocked });
         }
         self.with(f)
     }

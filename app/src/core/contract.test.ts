@@ -495,11 +495,11 @@ test("every error kind the core can send reaches the screens as itself", async (
 
 test("a read refused while answers wait reaches the screens with how many", async () => {
   mockIPC(() => {
-    throw { kind: "answersWaiting", answers: 2, elsewhere: true };
+    throw { kind: "answersWaiting", answers: 2, elsewhere: true, unlocked: false };
   });
   const error: unknown = await new TauriCore().cardForEdit("x").catch((e: unknown) => e);
-  expect(error).toEqual(new CoreError({ kind: "answersWaiting", answers: 2, elsewhere: true }));
-  expect(answersWaiting(error)).toEqual({ answers: 2, elsewhere: true });
+  expect(error).toEqual(new CoreError({ kind: "answersWaiting", answers: 2, elsewhere: true, unlocked: false }));
+  expect(answersWaiting(error)).toEqual({ answers: 2, elsewhere: true, unlocked: false });
 });
 
 test("an error the core didn't shape is still a CoreError", async () => {

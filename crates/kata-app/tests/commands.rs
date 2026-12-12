@@ -696,7 +696,7 @@ fn each_error() -> Vec<CommandError> {
         CommandError::TooLarge { field: commands::FieldName::Front },
         CommandError::NotAnImage,
         CommandError::Failed { message: String::new() },
-        CommandError::AnswersWaiting { answers: 1, elsewhere: false },
+        CommandError::AnswersWaiting { answers: 1, elsewhere: false, unlocked: false },
     ];
     let mut seen = std::collections::HashSet::new();
     for error in &all {

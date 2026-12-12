@@ -754,7 +754,7 @@ test("today's time, checked while answers can't be saved, waits for Try again an
     session.answer("good");
   }
   await vi.waitFor(() => {
-    expect(session.waiting).toEqual({ answers: 3, elsewhere: false });
+    expect(session.waiting).toEqual({ answers: 3, elsewhere: false, unlocked: false });
   });
   const read = core.todays;
   await new Promise((done) => setTimeout(done, 200));

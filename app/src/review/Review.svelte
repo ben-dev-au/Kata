@@ -58,7 +58,7 @@
   let editProblem = $state("");
   let opened = $state<"opening" | "open" | "failed" | "waiting">("opening");
   /** Answers that can't be saved yet, while the session waits for them to begin. */
-  let waitingAnswers = $state<Waiting>({ answers: 0, elsewhere: false });
+  let waitingAnswers = $state<Waiting>({ answers: 0, elsewhere: false, unlocked: false });
   /**
    * A Try again is under way: pressed again, it would save and read twice
    * over. Said with `aria-disabled`, never `disabled`, which would drop the

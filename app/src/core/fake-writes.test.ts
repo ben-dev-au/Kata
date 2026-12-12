@@ -542,7 +542,7 @@ test("while a write has failed, reads that offer cards say answers wait, and ans
   await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
   const day = todayInfo();
   const query = { scope: { kind: "all" } as const, mode: "flip" as const, day, cards: null };
-  const waiting = new CoreError({ kind: "answersWaiting", answers: 1, elsewhere: false });
+  const waiting = new CoreError({ kind: "answersWaiting", answers: 1, elsewhere: false, unlocked: false });
   await expect(core.study(query, null, 10)).rejects.toEqual(waiting);
   await expect(core.today(day)).rejects.toEqual(waiting);
   await expect(core.studyCard(b, "flip")).rejects.toEqual(waiting);
@@ -566,7 +566,7 @@ test("while kept answers stopped short, reads that offer cards say they wait, an
   const core = new FakeCore({ specs, unsaved: first.kept ?? [], writesFail: true });
   expect((await core.settleWrites()).failed).not.toBeNull();
   const day = todayInfo();
-  await expect(core.today(day)).rejects.toEqual(new CoreError({ kind: "answersWaiting", answers: 1, elsewhere: false }));
+  await expect(core.today(day)).rejects.toEqual(new CoreError({ kind: "answersWaiting", answers: 1, elsewhere: false, unlocked: false }));
   core.failWrites(false);
   await core.retryWrites();
   expect((await core.today(day)).offered.map((p) => p.card)).toEqual([b]);
