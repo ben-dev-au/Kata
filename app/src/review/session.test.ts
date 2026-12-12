@@ -1051,6 +1051,68 @@ test("a day read that fails after an Undo raced it is read again once the card p
   expect(session.endedEarly).toBeNull();
 });
 
+test("minutes used elsewhere between the day's read and its page are found by reading the day once more", async () => {
+  class UsedBetween extends FakeCore {
+    todays = 0;
+
+    // The second read of the day, when the session's cards run out, still has minutes left; another device's answers
+    // then use them before the page is read.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      const found = await super.today(day);
+      if (this.todays === 2) await usedElsewhere(this, 5);
+      return found;
+    }
+  }
+  const core = new UsedBetween({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  // Quick answers, so minutes are left when the offer runs out.
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  expect(core.todays).toBe(3);
+  expect(session.note).toBe("That's your 5 minutes. Keep going if you like.");
+  expect(session.current).not.toBeNull();
+});
+
+test("a day read once more that still finds nothing offered with minutes left ends the session", async () => {
+  class EmptyPages extends FakeCore {
+    todays = 0;
+    empty = false;
+
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      return super.today(day);
+    }
+
+    // Once the offer has run out, every first page of today's offer comes back empty.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (this.empty && after === null && q.holding !== undefined) return { prompts: [], next: null, total: 0 };
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new EmptyPages({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  core.empty = true;
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await vi.waitFor(() => expect(session.done).toBe(true));
+  await session.settled();
+  // Read when the cards ran out, then once more: never again.
+  expect(core.todays).toBe(3);
+  expect(session.endedEarly).toBeNull();
+});
+
 test("a card put back while today's offer is read again stays in the session, once", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));

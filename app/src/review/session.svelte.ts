@@ -3,7 +3,7 @@
 // answer handed to the core's write queue, one after another, so grading
 // never waits on the disk.
 import { todayHere } from "../nav/day";
-import { answersWaiting, type Waiting, type CoreApi, type Day, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { answersWaiting, type Waiting, type CoreApi, type Day, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery, type Today } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -61,6 +61,18 @@ function mastered(decks: readonly DeckSummary[], scope: Scope): number {
   return decks.filter((d) => scope.kind === "all" || d.id === scope.deck).reduce((sum, d) => sum + d.mastered, 0);
 }
 
+/**
+ * Whether `today` offered anything in `scope` beyond what the session holds. A deck's offered prompts are counted
+ * by deck only, and what the session holds is answered by then, so the offer leaves it out.
+ */
+function offeredThen(today: Today, scope: Scope, holding: readonly PromptRef[]): boolean {
+  if (scope.kind === "deck") {
+    return today.byDeck.some(([deck, n]) => deck === scope.deck && n > 0);
+  }
+  const held = new Set(holding.map(idOf));
+  return today.offered.some((p) => !held.has(idOf(p)));
+}
+
 export class Session {
   readonly #core: CoreApi;
   /** The user's day now. */
@@ -113,6 +125,8 @@ export class Session {
   #checkedTime = false;
   /** The time check waited for answers that couldn't be saved: "Try again" checks it again. */
   #timeWaits = false;
+  /** Today's time was checked once more after its offer came back empty with minutes left; it isn't again. */
+  #checkedAgain = false;
   #note = $state<string | null>(null);
 
   /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
@@ -209,6 +223,7 @@ export class Session {
     this.#given.clear();
     this.#cards = query.cards;
     this.#dayUnread = false;
+    this.#checkedAgain = false;
     this.#note = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
     const [page, decks, today] = await Promise.all([
@@ -691,11 +706,19 @@ export class Session {
         return;
       }
       if (page.prompts.length === 0) {
-        // Empty because Undo put back a card the offer still holds: the day is read again once it is answered, even
-        // if it already has been.
-        this.#checkedTime = this.#undos === undos;
+        if (this.#undos !== undos) {
+          // Empty because Undo put back a card the offer still holds: the day is read again once it is answered,
+          // even if it already has been.
+          this.#checkedTime = false;
+        } else if (timeLeft && offeredThen(today, query.scope, this.#holding()) && !this.#checkedAgain) {
+          // The day's read offered more, but its page nothing: answers from another device may have used the minutes
+          // between the two reads. The day is read once more, to say so and keep going if they did.
+          this.#checkedAgain = true;
+          this.#checkedTime = false;
+        }
         return;
       }
+      this.#checkedAgain = false;
       this.#query = more;
       this.#give(page.prompts);
       // What today's offer gives now runs out in turn: its time is checked again then.
