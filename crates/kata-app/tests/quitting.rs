@@ -1770,6 +1770,22 @@ fn a_file_taken_in_stays_named_until_its_removal_surely_lasts() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn answers_in_a_sessions_own_file_left_as_it_was_are_counted_as_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let _freed = FreedAfter(own.clone());
+    immutable(&own);
+    let folder = held(dir.path());
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut notices), Replayed::Written);
+    assert!(matches!(notices.as_slice(), [Notice::LeftAsItWas { .. }]), "{notices:?}");
+    // Its answer isn't written: its card must not be offered again.
+    assert_eq!(unsaved::waiting(&folder, Some(&lib)), Unsaved { answers: 1, edits: 0, undos: 0 });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up() {
     let dir = tempfile::tempdir().unwrap();
     let own = kept_in_own_file(dir.path());

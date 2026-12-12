@@ -772,7 +772,8 @@ fn renamed(held: &DataFolder) {
 /// head its mark shows written in `lib` (without the library, every item),
 /// and in files of their own not yet taken in, a batch the file holds
 /// already counted once. A file of its own this session leaves as it was
-/// is not counted: nothing in it is written this session.
+/// is counted too: nothing in it is written yet, so its cards must not be
+/// offered again.
 #[must_use]
 pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
     let file = match read(folder.path()) {
@@ -800,7 +801,7 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
     }
     for name in own_files(folder.path()).unwrap_or_default() {
         let Some(id) = own_file_id(&name) else { continue };
-        if gathered.contains(&id) || folder.leaves(&name) {
+        if gathered.contains(&id) {
             continue;
         }
         if let Read::Kept(own) = read_at(&folder.path().join(&name)) {
