@@ -56,8 +56,12 @@ export class Library {
   /** Told after each read, to wait for the end of the day it read. */
   #onRead: (() => void) | null = null;
 
-  /** Whether the day last read still holds: the core's day hasn't ended (or begun), and the device is in the same zone. */
-  #dayHolds(): boolean {
+  /**
+   * Whether the day last read still holds: the core's day hasn't ended (or
+   * begun), and the device is in the same zone. While it does, `date` is the
+   * core's date for now.
+   */
+  dayHolds(): boolean {
     const day = this.dayRead;
     const now = Date.now();
     return day !== null && deviceZone() === this.#zoneRead && day.startMs <= now && now < day.endMs;
@@ -201,7 +205,7 @@ export class Library {
       void this.settle();
     };
     const check = () => {
-      if (!this.#dayHolds()) {
+      if (!this.dayHolds()) {
         read();
       }
     };

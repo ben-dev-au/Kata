@@ -16,6 +16,7 @@
   import type { Feel } from "./drag";
   import ChoiceActs from "./ChoiceActs.svelte";
   import Done from "./Done.svelte";
+  import { stampDate } from "./finish-date";
   import FlipActs from "./FlipActs.svelte";
   import MatchBoard from "./MatchBoard.svelte";
   import { flyAway } from "./fly";
@@ -66,13 +67,21 @@
   let minutes = $state(1);
   /** The library's day as it stood when the session finished; `undefined` until it has. */
   let dayAtFinish = $state.raw<CountedDay | null | undefined>(undefined);
+  /** The library's date at the finish, when its day still held then; `null` past a midnight or a zone change. */
+  let heldAtFinish = $state<number | null>(null);
   /**
-   * The date the Done stamp shows: the core's day when the session's summary
-   * was read at its end, or if that read failed, the first day the library
-   * read after the finish. Never the library's day as it stood, which can
-   * lag a midnight.
+   * The date the Done stamp shows: the library's when its day held at the
+   * finish, else the core's day when the session's summary was read at its
+   * end, or if that read failed, the first day the library read after the
+   * finish. Never a day the library read before a midnight that has passed.
    */
-  const finishedOn = $derived(session.finishedOn ?? (dayAtFinish !== undefined && library.dayRead !== dayAtFinish ? library.date : null));
+  const finishedOn = $derived(
+    stampDate({
+      held: heldAtFinish,
+      session: session.finishedOn,
+      readSince: dayAtFinish !== undefined && library.dayRead !== dayAtFinish ? library.date : null,
+    }),
+  );
   let finished = false;
   /** Bumped each time the done card is read, so a late read for an earlier one is dropped. */
   let reads = 0;
@@ -88,6 +97,7 @@
         reads += 1;
         next = null;
         dayAtFinish = undefined;
+        heldAtFinish = null;
       }
       return;
     }
@@ -96,6 +106,7 @@
     }
     finished = true;
     dayAtFinish = untrack(() => library.dayRead);
+    heldAtFinish = untrack(() => (library.dayHolds() ? library.date : null));
     minutes = Math.max(1, Math.round((performance.now() - session.began) / 60_000));
     if (!practice) {
       const read = ++reads;

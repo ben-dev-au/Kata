@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The date the Done stamp shows, chosen from what is known of the finish.
+// The stamp waits, unseen, until one is known, so its text never changes
+// once it shows.
+
+/** What is known of the day a session finished on, each as days since 1970, or `null` while unknown. */
+export interface Finish {
+  /** The library's date at the finish, when its day still held then (no midnight or zone change since it was read). */
+  held: number | null;
+  /** The session's own date for the finish, as the core counted it; `null` until read, or when that read failed. */
+  session: number | null;
+  /** The date of the first day the library read after the finish. */
+  readSince: number | null;
+}
+
+/**
+ * The library's date when its day held at the finish, which is the core's
+ * date for it and known at once; otherwise the session's own; otherwise
+ * the first day the library reads after the finish.
+ */
+export function stampDate(finish: Finish): number | null {
+  return finish.held ?? finish.session ?? finish.readSince;
+}

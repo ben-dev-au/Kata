@@ -363,6 +363,57 @@ test("reduce_motion_the_stamp_is_simply_there", async ({ page }) => {
   await expect(done.locator("[data-row=mastered] [data-count]")).toHaveText("5");
 });
 
+/** From now on, note each text the Done stamp shows while it can be seen, once per change. */
+async function noteStamps(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { kataStamps: string[] }).kataStamps = seen;
+    const look = () => {
+      const stamp = document.querySelector<HTMLElement>("[data-done-stamp]");
+      if (stamp && getComputedStyle(stamp).visibility !== "hidden" && seen.at(-1) !== stamp.textContent) {
+        seen.push(stamp.textContent ?? "");
+      }
+    };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { kataStamps: string[] }).kataStamps);
+}
+
+/** Answer every card left with Good, calling `beforeLast` before the last one. */
+async function finishWith(page: Page, beforeLast: () => Promise<void>): Promise<void> {
+  for (let i = 0; i < 60 && (await card(page).count()) > 0; i += 1) {
+    const now = await shown(page);
+    if ((await left(page)) === 1) {
+      await beforeLast();
+    }
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  await expect(layer(page).locator("[data-review-done]")).toBeVisible();
+}
+
+test("the_done_stamp_shows_its_date_from_the_start_and_never_changes", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await tenFromOneDue(page);
+  const stamps = await noteStamps(page);
+  await finish(page, "2");
+  // The next review is read once the session's own finish has been read.
+  await expect(layer(page).locator("[data-next]")).toBeVisible();
+  expect(await stamps()).toEqual([expect.stringMatching(/^DONE \d{1,2} [A-Z]{3}$/)]);
+});
+
+test("a_session_finished_past_midnight_stamps_the_new_day_once_known_and_never_changes", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  // The library reads 7 December; the end of its day is minutes off, so it hasn't read again by the finish.
+  await page.clock.install({ time: new Date(2026, 11, 7, 23, 57, 0) });
+  await tenFromOneDue(page);
+  const stamps = await noteStamps(page);
+  await finishWith(page, () => page.clock.setSystemTime(new Date(2026, 11, 8, 0, 0, 30)));
+  await expect(layer(page).locator("[data-next]")).toBeVisible();
+  expect(await stamps()).toEqual(["DONE 8 DEC"]);
+});
+
 test("a_day_turning_mid_session_keeps_the_session", async ({ page }) => {
   await page.clock.install({ time: new Date(2026, 11, 7, 23, 59, 0) });
   const first = await review(page, "/?library=stacks", "Five due");

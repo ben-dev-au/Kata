@@ -41,11 +41,14 @@ test("the done stamp takes the first date it is given and keeps it", () => {
   const props = $state({ practice: false, everyDeck: true, name: "Today", summary, minutes: 1, next: null, date: null as number | null, reduced: true });
   const shown = mount(Done, { target, props });
   flushSync();
-  expect(target.querySelector("[data-done-stamp]")?.textContent).toBe("DONE");
+  const stamp = () => target.querySelector<HTMLElement>("[data-done-stamp]");
+  // Unseen until its date is known, so its words never change once shown.
+  expect(stamp()?.style.visibility).toBe("hidden");
   // The day the session finished, once read.
   props.date = Date.UTC(2026, 11, 13) / 86_400_000;
   flushSync();
-  expect(target.querySelector("[data-done-stamp]")?.textContent).toBe("DONE 13 DEC");
+  expect(stamp()?.style.visibility).toBe("");
+  expect(stamp()?.textContent).toBe("DONE 13 DEC");
   // A midnight passing while the card shows leaves it.
   props.date = Date.UTC(2026, 11, 14) / 86_400_000;
   flushSync();
