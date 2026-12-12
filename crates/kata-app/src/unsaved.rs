@@ -791,14 +791,37 @@ fn renamed(held: &DataFolder) {
     }
 }
 
-/// How many of each kind of write wait in `folder`: in the file, not a
-/// head its mark shows written in `lib` (without the library, every item),
-/// and in files of their own not yet taken in, a batch the file holds
-/// already counted once. A file of its own this session leaves as it was
-/// is counted too: nothing in it is written yet, so its cards must not be
-/// offered again.
+/// How many of each kind of write wait in `folder`, as [`waiting_on`]
+/// finds them.
 #[must_use]
 pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
+    waiting_on(folder, lib).left
+}
+
+/// The writes kept that still wait: how many of each kind, and the cards
+/// their answers are to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub left: Unsaved,
+    pub answered: HashSet<CardId>,
+}
+
+impl Waiting {
+    fn add(&mut self, item: &Kept) {
+        count(&mut self.left, item);
+        if let Kept::Review { prompt, .. } = item {
+            self.answered.insert(prompt.card);
+        }
+    }
+}
+
+/// The writes that wait in `folder`: in the file, not a head its mark
+/// shows written in `lib` (without the library, every item), and in files
+/// of their own not yet taken in, a batch the file holds already counted
+/// once. A file of its own this session leaves as it was is counted too:
+/// nothing in it is written yet, so its cards must not be offered again.
+#[must_use]
+pub fn waiting_on(folder: &DataFolder, lib: Option<&Library>) -> Waiting {
     let file = match read(folder.path()) {
         Read::Kept(file) => Some(file),
         // Each counted, as none is known written.
@@ -808,7 +831,7 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
         },
         Read::Missing | Read::Unreadable(_) => None,
     };
-    let mut left = Unsaved::default();
+    let mut left = Waiting::default();
     let mut counted = HashSet::new();
     let mut gathered = HashSet::new();
     if let Some(file) = &file {
@@ -817,7 +840,7 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
             .zip(lib)
             .is_some_and(|(mark, lib)| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
         for item in file.items().skip(usize::from(head_written)) {
-            count(&mut left, item);
+            left.add(item);
         }
         counted.extend(file.batches.iter().map(|batch| batch.id));
         gathered.extend(file.gathered.iter().copied());
@@ -829,7 +852,7 @@ pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
         }
         if let Read::Kept(own) = read_at(&folder.path().join(&name)) {
             for batch in own.batches.iter().filter(|batch| counted.insert(batch.id)) {
-                batch.items.iter().for_each(|item| count(&mut left, item));
+                batch.items.iter().for_each(|item| left.add(item));
             }
         }
     }

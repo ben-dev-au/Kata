@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::commands::{self, CardEdit, CommandError, EditOutcomeView, PromptInput};
 use crate::state::Shared;
-use crate::unsaved::{Kept, Notice};
+use crate::unsaved::{Kept, Notice, Waiting};
 
 /// How long an edit waits after its last change before it is written.
 pub const EDIT_DELAY_MS: u64 = 500;
@@ -260,7 +260,7 @@ struct Queue {
     /// and none of the writer's. Only reads that offer cards wait, while
     /// answers are among them; this session's own writes go on. Try again
     /// hands them to the writer.
-    unguarded: Option<Unsaved>,
+    unguarded: Option<Waiting>,
     /// They are with the writer again: if the folder still isn't held
     /// alone, they wait as they did, and nothing fails.
     retrying_unguarded: bool,
@@ -768,8 +768,8 @@ impl Shared {
     pub fn retry_writes(&self) {
         let mut queue = self.writes().lock();
         queue.failed = None;
-        if let Some(left) = queue.unguarded.take() {
-            queue.kept = Some(left);
+        if let Some(waiting) = queue.unguarded.take() {
+            queue.kept = Some(waiting.left);
             queue.retrying_unguarded = true;
         }
         drop(queue);
@@ -790,35 +790,43 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.after_writes_then(true, f)
+        self.after_writes_then(None, f)
     }
 
-    /// As [`Shared::after_writes`], for opening a card to edit, which
+    /// As [`Shared::after_writes`], for opening card `id` to edit, which
     /// offers nothing to answer: the answers an open without the folder to
-    /// itself couldn't write hold it up no more than they do this session's
-    /// own writes. Answers that can't be written as the head failed, or as
-    /// the writes kept from last time stopped, still do.
+    /// itself couldn't write hold it up only when one of them is to that
+    /// card, as an edit written before them could change what they answer.
+    /// Answers that can't be written as the head failed, or as the writes
+    /// kept from last time stopped, still do.
     ///
     /// # Errors
-    /// As [`Shared::after_writes`].
+    /// `BadId`; otherwise as [`Shared::after_writes`].
     pub fn reading_to_edit<T>(
         &self,
+        id: &str,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.after_writes_then(false, f)
+        let card = commands::card_id(id)?;
+        self.after_writes_then(Some(card), f)
     }
 
-    /// [`Shared::after_writes`], the answers kept unguarded counted if
-    /// `unguarded`.
+    /// [`Shared::after_writes`] for a read that offers cards (`None`),
+    /// which every answer kept unguarded holds up; or for opening `card` to
+    /// edit, which only those to it do.
     fn after_writes_then<T>(
         &self,
-        unguarded: bool,
+        editing: Option<CardId>,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
         // Decided under the lock the catch-up ends with: a retry handing
         // the kept answers to the writer can't come between the two counts.
         let waiting = self.catch_up(false, true, |queue, caught| {
-            let unguarded = queue.unguarded.filter(|_| unguarded).map_or(0, |left| left.answers);
+            let unguarded = queue
+                .unguarded
+                .as_ref()
+                .filter(|waiting| editing.is_none_or(|card| waiting.answered.contains(&card)))
+                .map_or(0, |waiting| waiting.left.answers);
             let unlocked = unguarded > 0;
             match caught {
                 Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) => {
@@ -1028,9 +1036,9 @@ impl Shared {
     /// retry finds the folder held. Reads that offer cards wait for their
     /// answers meanwhile; nothing else does. The writer starts now, so a
     /// retry has one to hand them to.
-    pub(crate) fn kept_unguarded(self: &Arc<Self>, left: Unsaved) {
+    pub(crate) fn kept_unguarded(self: &Arc<Self>, waiting: Waiting) {
         let mut queue = self.writes().lock();
-        queue.unguarded = Some(left);
+        queue.unguarded = Some(waiting);
         self.wake(queue);
     }
 
@@ -1099,7 +1107,7 @@ impl Shared {
                 queue.unguarded = Some(stopped.left);
             }
             Some(stopped) => {
-                queue.kept = Some(stopped.left);
+                queue.kept = Some(stopped.left.left);
                 queue.failed = Some(stopped.why);
             }
         }

@@ -2303,19 +2303,59 @@ fn a_try_again_between_catching_up_and_counting_kept_answers_still_pauses_study(
 }
 
 #[test]
-fn kept_answers_an_unguarded_open_cant_write_never_stop_a_card_being_opened_to_edit() {
+fn kept_answers_an_unguarded_open_cant_write_never_stop_another_card_being_opened_to_edit() {
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept(dir.path());
     let shared = opened_unguarded_answering(dir.path(), &cards);
-    let card = shared.reading_to_edit(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap();
-    assert_eq!(card.front, "France");
+    // The kept answers are all card 0's: card 1 opens.
+    let open =
+        |shared: &Shared| shared.reading_to_edit(&cards[1], |lib| commands::card_for_edit(lib, &cards[1]));
+    let card = open(&shared).unwrap().unwrap();
+    assert_eq!(card.front, "Spain");
     // The editor's own edit, queued, is written before the card is read again.
-    shared.edit_card_later(&cards[0], EDITOR, &card.seen, edit_front("La France")).unwrap();
-    let card = shared.reading_to_edit(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap();
-    assert_eq!(card.front, "La France");
+    shared.edit_card_later(&cards[1], EDITOR, &card.seen, edit_front("Espagne")).unwrap();
+    assert_eq!(open(&shared).unwrap().unwrap().front, "Espagne");
     // Reads that offer cards still wait for the kept answers.
     let read = shared.after_writes(|_| Ok(()));
     assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true }));
+}
+
+#[test]
+fn a_card_with_kept_answers_waiting_opens_to_edit_once_they_are_written() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let open =
+        |shared: &Shared| shared.reading_to_edit(&cards[0], |lib| commands::card_for_edit(lib, &cards[0]));
+    let locks = locks(dir.path());
+    fs::create_dir_all(&locks).unwrap();
+    let shared = with_locks_unusable(&locks, || {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+        shared.use_folder(held_looking_at_once(dir.path(), &locks, no_locks));
+        let mut lib = reopened(dir.path());
+        shared.replay_kept_within(&mut lib, WHOLE);
+        shared.opener().finish(Ok(lib));
+        assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+        // An edit could change what the kept answers answer, so the card
+        // waits for them, as study does.
+        assert_eq!(
+            open(&shared),
+            Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: true })
+        );
+        shared
+    });
+    // Try again takes the folder and writes them: then the card opens, and
+    // an edit of it lands after the answers given before it.
+    shared.retry_writes();
+    let card = open(&shared).unwrap().unwrap();
+    let cloze = CardEdit {
+        kind: Some(CardKind::Cloze),
+        front: Some("{{c1::France}} is a country".into()),
+        ..edit_front("")
+    };
+    shared.edit_card_later(&cards[0], EDITOR, &card.seen, cloze).unwrap();
+    assert!(matches!(shared.flush_edit(&cards[0], EDITOR), Ok(Some(_))));
+    assert_eq!(shared.after_own_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
 }
 
 #[test]

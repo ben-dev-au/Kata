@@ -31,7 +31,7 @@ pub async fn card_for_edit(
     timing: tauri::State<'_, Timing>,
     id: String,
 ) -> Result<Option<EditableCardView>, CommandError> {
-    reading_to_edit(shared, timing, move |lib| commands::card_for_edit(lib, &id)).await
+    reading_to_edit(shared, timing, id.clone(), move |lib| commands::card_for_edit(lib, &id)).await
 }
 
 #[tauri::command]

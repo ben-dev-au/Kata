@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use crate::commands::CommandError;
 use crate::data_folder::{DataFolder, NotHeld};
 use crate::state::{OpenFailed, OpenFailure, Shared};
-use crate::unsaved::{self, Batch, Notice, Replayed};
+use crate::unsaved::{self, Batch, Notice, Replayed, Waiting};
 use crate::writes::{Unsaved, message};
 
 /// What asking to quit came to.
@@ -74,14 +74,14 @@ impl Quitting {
 
 /// Why writing the writes kept last time stopped short, and what is left.
 pub(crate) struct KeptStopped {
-    pub(crate) left: Unsaved,
+    pub(crate) left: Waiting,
     pub(crate) why: String,
     /// Another Kata holds the data folder.
     pub(crate) elsewhere: bool,
 }
 
 impl KeptStopped {
-    fn by(left: Unsaved, why: String) -> Self {
+    fn by(left: Waiting, why: String) -> Self {
         Self { left, why, elsewhere: false }
     }
 }
@@ -154,7 +154,7 @@ impl Shared {
             // looks for the folder again; this session's own writes go on.
             Replayed::Unguarded if unsaved::any_kept(&folder) => {
                 found.push(Notice::KeptWaiting);
-                self.kept_unguarded(unsaved::waiting(&folder, Some(lib)));
+                self.kept_unguarded(unsaved::waiting_on(&folder, Some(lib)));
             }
             Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Unguarded => {}
         }
@@ -172,14 +172,14 @@ impl Shared {
         let mut replaying = match self.with(|lib| Ok(unsaved::begin_replay(&folder, lib, found))) {
             Ok(Ok(replaying)) => replaying,
             Ok(Err(ended)) => return self.replay_ended(&folder, ended),
-            Err(e) => return Some(KeptStopped::by(unsaved::waiting(&folder, None), message(&e))),
+            Err(e) => return Some(KeptStopped::by(unsaved::waiting_on(&folder, None), message(&e))),
         };
         loop {
             self.make_way();
             match self.with(|lib| Ok(replaying.write_next(&folder, lib, found, &mut |_| ()))) {
                 Ok(None) => {}
                 Ok(Some(ended)) => return self.replay_ended(&folder, ended),
-                Err(e) => return Some(KeptStopped::by(unsaved::waiting(&folder, None), message(&e))),
+                Err(e) => return Some(KeptStopped::by(unsaved::waiting_on(&folder, None), message(&e))),
             }
         }
     }
@@ -187,7 +187,7 @@ impl Shared {
     /// What is left once a replay in `folder` has `ended`, as
     /// [`Shared::replay_left`] tells it.
     fn replay_ended(&self, folder: &DataFolder, ended: Replayed) -> Option<KeptStopped> {
-        let waiting = || self.with(|lib| Ok(unsaved::waiting(folder, Some(lib)))).unwrap_or_default();
+        let waiting = || self.with(|lib| Ok(unsaved::waiting_on(folder, Some(lib)))).unwrap_or_default();
         match ended {
             Replayed::Stopped(why) => Some(KeptStopped::by(waiting(), why)),
             // Another Kata holds the folder now: they wait for one that
