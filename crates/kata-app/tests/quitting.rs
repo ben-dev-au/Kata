@@ -2238,6 +2238,22 @@ fn a_try_again_between_catching_up_and_counting_kept_answers_still_pauses_study(
 }
 
 #[test]
+fn kept_answers_an_unguarded_open_cant_write_never_stop_a_card_being_opened_to_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    let card = shared.reading_to_edit(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap();
+    assert_eq!(card.front, "France");
+    // The editor's own edit, queued, is written before the card is read again.
+    shared.edit_card_later(&cards[0], EDITOR, &card.seen, edit_front("La France")).unwrap();
+    let card = shared.reading_to_edit(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap();
+    assert_eq!(card.front, "La France");
+    // Reads that offer cards still wait for the kept answers.
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+}
+
+#[test]
 fn kept_edits_alone_an_unguarded_open_cant_write_pause_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let cards = edit_kept(dir.path());

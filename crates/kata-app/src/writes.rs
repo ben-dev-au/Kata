@@ -799,8 +799,8 @@ impl Shared {
 
     /// Run `f` on the library once everything queued before now is written
     /// (waiting edits at once), and the writes kept from last time: for
-    /// reads that offer cards to answer, or open one to edit, so a card
-    /// answered is never offered again. Past a failed head with no answer
+    /// reads that offer cards to answer, so a card answered is never
+    /// offered again. Past a failed head with no answer
     /// waiting, `f` runs all the same.
     ///
     /// # Errors
@@ -811,10 +811,35 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        self.after_writes_then(true, f)
+    }
+
+    /// As [`Shared::after_writes`], for opening a card to edit, which
+    /// offers nothing to answer: the answers an open without the folder to
+    /// itself couldn't write hold it up no more than they do this session's
+    /// own writes. Answers that can't be written as the head failed, or as
+    /// the writes kept from last time stopped, still do.
+    ///
+    /// # Errors
+    /// As [`Shared::after_writes`].
+    pub fn reading_to_edit<T>(
+        &self,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.after_writes_then(false, f)
+    }
+
+    /// [`Shared::after_writes`], the answers kept unguarded counted if
+    /// `unguarded`.
+    fn after_writes_then<T>(
+        &self,
+        unguarded: bool,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         // Decided under the lock the catch-up ends with: a retry handing
         // the kept answers to the writer can't come between the two counts.
         let waiting = self.catch_up(false, true, |queue, caught| {
-            let unguarded = queue.unguarded.map_or(0, |left| left.answers);
+            let unguarded = queue.unguarded.filter(|_| unguarded).map_or(0, |left| left.answers);
             match caught {
                 Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) => {
                     Some((answers + unguarded, elsewhere))
