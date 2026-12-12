@@ -1242,8 +1242,8 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
     const deck = await fake.createDeck("Words", null);
     const ids = Array.from({ length: 20 }, (_, i) => fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning"));
     await fake.setSetting("daily_minutes", "5");
-    // Four of the five minutes went on another device: a minute is left.
-    fake.answerElsewhere({ card: ids[0] ?? "", key: "front" }, "good", 240_000, Date.now());
+    // Four of the five minutes went on another device, a minute an answer: a minute is left.
+    for (const card of ids.slice(0, 4)) fake.answerElsewhere({ card, key: "front" }, "good", 60_000, Date.now());
     window.dispatchEvent(new Event("focus"));
     return ids;
   });
