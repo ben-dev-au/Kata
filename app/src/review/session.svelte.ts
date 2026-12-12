@@ -102,6 +102,8 @@ export class Session {
   #cards: number | null = null;
   /** Today was read once the session stopped at its card limit; Undo asks for it again. */
   #limitRead = false;
+  /** Undos so far: a read of the day that an Undo overtook doesn't count as reading it. */
+  #undos = 0;
   #stopping = $state(false);
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0, moreToday: false });
   #shownAt = 0;
@@ -327,6 +329,7 @@ export class Session {
     }
     this.#last = null;
     write.undone = true;
+    this.#undos += 1;
     this.#limitRead = false;
     if (write.ticket !== null) {
       this.#ops.push({ kind: "retract", write });
@@ -667,6 +670,7 @@ export class Session {
     this.#readFailed = false;
     this.#waiting = null;
     const generation = this.#generation;
+    const undos = this.#undos;
     this.#reading = (async () => {
       // The core counts the time of answers in its queue: hand it the last ones first.
       while (this.#pumped) {
@@ -684,8 +688,9 @@ export class Session {
         return;
       }
       if (page.prompts.length === 0) {
-        // Empty because Undo put back a card the offer still holds: once that is answered, the day is read again.
-        this.#checkedTime = this.#queue.length === 0 && this.#skipped.length === 0;
+        // Empty because Undo put back a card the offer still holds: the day is read again once it is answered, even
+        // if it already has been.
+        this.#checkedTime = this.#undos === undos;
         return;
       }
       this.#query = more;

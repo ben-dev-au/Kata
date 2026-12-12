@@ -820,6 +820,62 @@ test("undo while today's offer is read again never ends the session with minutes
   expect(after.minutesLeft === 0 || after.offered.length === 0).toBe(true);
 });
 
+test("a card put back and answered again while today's offer is read again still leaves the day read again", async () => {
+  let entered: () => void = () => undefined;
+  let go: () => void = () => undefined;
+  class Held extends FakeCore {
+    holding = false;
+
+    // A first page read with the session's holdings is the offer read again: it says when it is asked, and arrives once let go.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      const page = await super.study(q, after, limit);
+      if (this.holding && after === null && q.holding !== undefined) {
+        this.holding = false;
+        entered();
+        await new Promise<void>((resolve) => (go = resolve));
+      }
+      return page;
+    }
+  }
+  const core = new Held({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four minutes and two seconds of the day's five.
+  const elsewhere = (await core.study({ ...query(), ask: "allDue" }, null, 5)).prompts;
+  elsewhere.forEach((p, i) => core.answerElsewhere(p.view.prompt, "good", i < 4 ? 60_000 : 2_000, Date.now()));
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const first = session.left;
+  let answered = 0;
+  let raced = false;
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      now += 4_000;
+      if (!raced && answered === first + 1) {
+        // The last card of the first carry-on: put back at once, and answered again while the offer is read.
+        raced = true;
+        core.holding = true;
+        const asked = new Promise<void>((resolve) => (entered = resolve));
+        session.answer("good");
+        session.undo();
+        await asked;
+        now += 4_000;
+        session.answer("good");
+        go();
+      } else {
+        session.answer("good");
+      }
+      answered += 1;
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(raced).toBe(true);
+  expect(session.done).toBe(true);
+  const after = await core.today(todayHere());
+  // Done means today offers nothing more, or its minutes are used.
+  expect(after.minutesLeft === 0 || after.offered.length === 0).toBe(true);
+});
+
 test("a card put back while today's offer is read again stays in the session, once", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));
