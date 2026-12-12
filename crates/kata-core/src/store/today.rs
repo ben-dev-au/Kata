@@ -22,7 +22,7 @@ use super::codec::list_from_json;
 use super::queries::parse_key;
 use super::settings::workload_of;
 use super::study::begun_today;
-use super::times::{Costs, SHORTEST_MS, times_of};
+use super::times::{Costs, SHORTEST_MS, counted_ms, times_of};
 use crate::date::LocalDate;
 use crate::day::Day;
 use crate::error::Result;
@@ -38,7 +38,8 @@ pub struct Today {
     pub day: Day,
     /// The day's time; `None` with no daily time set.
     pub budget_ms: Option<u64>,
-    /// Time today's answers took, every device's, undone ones left out.
+    /// Time today's answers took, every device's, undone ones left out,
+    /// each counted as 2 s to 60 s, as answers are priced.
     pub used_ms: u64,
     /// The prompts to ask, in order.
     pub offered: Vec<PromptRef>,
@@ -309,8 +310,8 @@ fn limited(
         Some((left, held)) if read == Read::CatchingUp => {
             let (left, ahead) = after_today(left, &held, &places, &extra, &spreads, (&near, &ranks));
             let mut forecast = Forecast::read(scheduler, current.iter().chain(&behind), &extra, due_by);
-            forecast.offered_today(&places, &extra)?;
             forecast.waiting(conn, due_by, due_all)?;
+            forecast.offered_today(&places, &extra)?;
             forecast.falling(Falling::new(conn, (day, due_by), cut, &courses.coming, (&near, &ranks)));
             let ageing = ageing(&counts, &courses.coming, &places);
             Some(estimate(left, ahead, forecast, (costs, ageing), workload, date)?)
@@ -927,8 +928,9 @@ fn recall_sort(order: Order, recall: f32) -> i64 {
     if order == Order::LeastAtRisk { -scaled } else { scaled }
 }
 
-/// Today's answer time, every device's, undone ones left out: (current,
-/// older) by `current(added, deck)` of each answer's prompt.
+/// Today's answer time, every device's, undone ones left out, each answer
+/// counted as pricing counts it: (current, older) by `current(added, deck)`
+/// of each answer's prompt.
 fn used_today(conn: &Connection, day: &Day, current: impl Fn(i64, Uuid) -> bool) -> Result<(u64, u64)> {
     let sql = format!(
         "SELECT r.duration, p.added, p.deck FROM reviews r INDEXED BY reviews_by_time
@@ -939,7 +941,7 @@ fn used_today(conn: &Connection, day: &Day, current: impl Fn(i64, Uuid) -> bool)
     let mut rows = stmt.query(params![day.start_ms(), day.end_ms()])?;
     let mut used = (0, 0);
     while let Some(r) = rows.next()? {
-        let ms = u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0);
+        let ms = u64::from(counted_ms(r.get(0)?));
         let added: Option<i64> = r.get(1)?;
         let deck: Option<Uuid> = r.get(2)?;
         match (added, deck) {

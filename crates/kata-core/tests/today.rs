@@ -321,8 +321,9 @@ fn time_used_on_another_device_counts() {
     }
     send(&b, &mut a.lib);
     let today = a.today();
-    assert_eq!(today.used_ms, 300_000);
-    assert_eq!(today.offered, due[3..3 + a.fit(&due[3..], 300_000)]);
+    // Each 100 s answer counts as 60 s, the most one answer counts.
+    assert_eq!(today.used_ms, 180_000);
+    assert_eq!(today.offered, due[3..3 + a.fit(&due[3..], 420_000)]);
 }
 
 /// The offer's prices worked out by hand (decision 102), not by the
@@ -352,6 +353,21 @@ fn the_offer_prices_as_worked_out_by_hand() {
     }
 }
 
+/// Each answer uses the day's time as answer times are priced, 2 s to 60 s:
+/// a card left open for an hour uses a minute, not the whole day.
+#[test]
+fn a_card_left_open_uses_a_minute() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    let due = d.due_cards(deck, 100, 30);
+    d.minutes(10);
+    d.answer(due[0], 3_600_000);
+    d.answer(due[1], 300);
+    let today = d.today();
+    assert_eq!(today.used_ms, 62_000);
+    assert_eq!(today.minutes_left, Some(9));
+}
+
 #[test]
 fn a_retracted_answer_gives_its_time_back() {
     let mut d = Day::new();
@@ -372,9 +388,12 @@ fn five_minutes_with_slow_cards_still_offers_one() {
     let deck = d.deck("Older");
     let due = d.due_cards(deck, 10, 30);
     d.minutes(5);
-    d.answer(due[0], 295_000);
-    assert_eq!(d.today().offered, due[1..2], "5 s left, a prompt takes 10 s: one all the same");
-    d.answer(due[1], 5_000);
+    // Five answers at 59 s each: no one answer counts past 60 s.
+    for &p in &due[..5] {
+        d.answer(p, 59_000);
+    }
+    assert_eq!(d.today().offered, due[5..6], "5 s left, a prompt takes 10 s: one all the same");
+    d.answer(due[5], 5_000);
     assert_eq!(d.today().offered, Vec::<PromptRef>::new(), "no time left");
 }
 
@@ -504,7 +523,7 @@ fn an_answer_a_day_ahead_is_not_counted_today() {
     b.review(due[0], Grade::Good, StudyMode::Flip, 100_000).unwrap();
     send(&b, &mut a.lib);
     assert_eq!(a.today().used_ms, 0, "answered on a clock a day fast: tomorrow's");
-    assert_eq!(a.lib.today(&day_of(NOW + DAY_MS)).unwrap().used_ms, 100_000);
+    assert_eq!(a.lib.today(&day_of(NOW + DAY_MS)).unwrap().used_ms, 60_000, "100 s counted as 60 s");
 }
 
 #[test]

@@ -189,7 +189,7 @@ export interface Today {
   day: CountedDay;
   /** The day's time (ms), or `null` with no daily time set. */
   budgetMs: number | null;
-  /** Time today's answers took, every device's, undone ones left out. */
+  /** Time today's answers took, every device's, undone ones left out, each counted as 2 s to 60 s, as answers are priced. */
   usedMs: number;
   /** The prompts to ask, in order. */
   offered: PromptRef[];

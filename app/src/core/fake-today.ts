@@ -21,6 +21,11 @@ const AHEAD = 0x100 | NOT_NEAR;
 /** Each answer counts as 2 to 60 s. */
 const SHORTEST_MS = 2_000;
 const LONGEST_MS = 60_000;
+
+/** An answer's time as it counts, in pricing and in the day's time used: 2 s to 60 s, so a card left open uses a minute. */
+function countedMs(durationMs: number): number {
+  return Math.min(LONGEST_MS, Math.max(SHORTEST_MS, durationMs));
+}
 /** Seen prompts: the last 500 answers, once there are 50; 10 s until then. */
 const SEEN = { last: 500, enough: 50, default: 10_000 };
 /** New prompts: the last 100 first answers, once there are 20; 25 s until then. */
@@ -113,7 +118,7 @@ function weekdayOf(localDay: number): number {
 
 /** The mean of the newest `last` of `times`, newest first, each clamped and the mean rounded down, or `fallback` with fewer than `enough`. */
 function estimate(times: number[], rule: { last: number; enough: number; default: number }): number {
-  const recent = times.slice(0, rule.last).map((t) => Math.min(LONGEST_MS, Math.max(SHORTEST_MS, t)));
+  const recent = times.slice(0, rule.last).map(countedMs);
   if (recent.length === 0 || recent.length < rule.enough) return rule.default;
   return Math.floor(recent.reduce((sum, t) => sum + t, 0) / recent.length);
 }
@@ -216,7 +221,7 @@ export function offer(source: TodaySource, day: ZonedDay, dueBy: number, read: R
   const end = holidayEnd(source.workload, day.localDay);
   if (end !== null) {
     const limited = source.workload.dailyMinutes !== null;
-    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + a.durationMs, 0);
+    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countedMs(a.durationMs), 0);
     const today: Today = { day: counted(day), budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, dueLeftOut: false, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
     return { today, places: [], early: [], catchingUpDays: null };
   }
@@ -238,7 +243,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
     const allowed = new Set([...source.begun, ...others]);
     const fresh = prompts.filter((p) => p.due === null && allowed.has(p.card)).map((p) => offered(p, 0));
     const places = [...due, ...fresh].sort((a, b) => compare(a.at, b.at));
-    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + a.durationMs, 0);
+    const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countedMs(a.durationMs), 0);
     return {
       today: { day: counted(day), budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, dueLeftOut: false, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
@@ -267,8 +272,8 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
   for (const a of source.answers) {
     if (!a.live || a.at < day.start || a.at >= day.end) continue;
     const p = byPrompt.get(`${a.card}/${a.key}`);
-    if (p && isCurrent(p)) usedCurrent += a.durationMs;
-    else usedOlder += a.durationMs;
+    if (p && isCurrent(p)) usedCurrent += countedMs(a.durationMs);
+    else usedOlder += countedMs(a.durationMs);
   }
   const used = usedCurrent + usedOlder;
   const asked = prompts.filter((p) => isDue(p) || p.due === null);
@@ -459,12 +464,12 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       left,
       read,
       offered: places.filter((o) => !isExtra(o)).map(asked),
+      due: prompts.flatMap((p) => (p.due !== null && isDue(p) ? [{ due: p.due, last: p.last, reps: p.reps, card: p.card, ord: p.ord }] : [])),
       later,
       day,
       dueBy,
       budget: (n) => dayBudget(workload, day.localDay + n) ?? 0,
       costs,
-      due: prompts.flatMap((p) => (p.due !== null && isDue(p) ? [{ due: p.due, last: p.last, reps: p.reps, card: p.card, ord: p.ord }] : [])),
       ageing,
       ownShare: workload.currentShare,
       arrive: (n, dayMs, joining) => {

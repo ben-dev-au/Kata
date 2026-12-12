@@ -536,14 +536,18 @@ test("a skipped card changes where it waits", async () => {
   expect(session.current?.view.front).toBe("One, changed");
 });
 
+/** Another device uses `minutes` of the day: one answer a minute, the most one answer counts. */
+async function usedElsewhere(core: FakeCore, minutes: number): Promise<void> {
+  const prompts = (await core.study({ ...query(), ask: "allDue" }, null, minutes)).prompts;
+  if (prompts.length < minutes) throw new Error("too few due");
+  for (const p of prompts) core.answerElsewhere(p.view.prompt, "good", 60_000, Date.now());
+}
+
 test("past the daily time the session says so once and keeps asking what's due", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
-  const [deck] = (await core.decks(today())).decks;
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!deck || !first) throw new Error("no deck");
   // Another device used the day's five minutes.
-  core.answerElsewhere(first.view.prompt, "good", 5 * 60_000, Date.now());
+  await usedElsewhere(core, 5);
   const session = new Session(core);
   await session.start(query());
   await vi.waitFor(() => expect(session.current).not.toBeNull());
@@ -571,10 +575,8 @@ class HeldAnswers extends FakeCore {
 test("the daily time is read once the session's last answers are queued", async () => {
   const core = new HeldAnswers({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!first) throw new Error("no deck");
   // Another device used four of the day's five minutes.
-  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  await usedElsewhere(core, 4);
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   const session = new Session(core);
@@ -605,9 +607,7 @@ test("a card put back while the rest of what's due is read stays in the session"
   }
   const core = new HeldMore({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!first) throw new Error("no deck");
-  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  await usedElsewhere(core, 4);
   core.holding = true;
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -646,9 +646,7 @@ test("a card put back while more than a page of what's due is read is counted on
   }
   const core = new HeldMore({ specs: [{ name: "Spanish", collection: null, cards: 60, due: 45, mastered: 5, reviewedToday: 0 }] });
   await core.setSetting("daily_minutes", "5");
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!first) throw new Error("no deck");
-  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  await usedElsewhere(core, 4);
   core.holding = true;
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);

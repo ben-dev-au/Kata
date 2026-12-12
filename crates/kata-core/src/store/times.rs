@@ -21,6 +21,12 @@ pub struct AnswerTimes {
 /// one (the app left open) or a slip can't move the estimate far.
 pub(super) const SHORTEST_MS: u32 = 2_000;
 const LONGEST_MS: u32 = 60_000;
+
+/// An answer's time as it counts, in pricing and in the day's time used:
+/// 2 s to 60 s, so a card left open uses a minute.
+pub(super) fn counted_ms(duration_ms: i64) -> u32 {
+    u32::try_from(duration_ms.clamp(SHORTEST_MS.into(), LONGEST_MS.into())).unwrap_or(LONGEST_MS)
+}
 /// Seen prompts: the last 500 answers, once there are 50; 10 s until then.
 const SEEN: (u32, usize, u32) = (500, 50, 10_000);
 /// New prompts: the last 100 first answers, once there are 20; 25 s until then.
@@ -143,7 +149,7 @@ fn recent_times(conn: &Connection, select: &str, limit: u32) -> Result<Vec<(u32,
     let rows = stmt.query_map([limit], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
     rows.map(|row| {
         let (d, grade) = row?;
-        Ok((u32::try_from(d.clamp(SHORTEST_MS.into(), LONGEST_MS.into())).unwrap_or(LONGEST_MS), grade))
+        Ok((counted_ms(d), grade))
     })
     .collect()
 }
