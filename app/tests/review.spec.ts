@@ -1300,3 +1300,25 @@ test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async (
   await expect(note).toHaveCount(0);
   expect(await fake(page).answers()).toBe(1);
 });
+
+test("review_begun_just_after_the_device_moves_to_a_zone_kata_doesnt_know_counts_in_utc_and_begins", async ({ page }) => {
+  await page.addInitScript(() => {
+    // The device's zone, which the test moves as a flight would.
+    const resolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const w = window as unknown as { kataZone: string | null };
+    w.kataZone = null;
+    Intl.DateTimeFormat.prototype.resolvedOptions = function (this: Intl.DateTimeFormat) {
+      const options = resolved.call(this);
+      return w.kataZone === null ? options : { ...options, timeZone: w.kataZone };
+    };
+  });
+  await page.goto("/");
+  await expect(page.locator("[data-review-open]")).toBeVisible();
+  // Moved before the library's next read notices.
+  await page.evaluate(() => {
+    (window as unknown as { kataZone: string }).kataZone = "Etc/Unknown";
+  });
+  await page.locator("[data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  await expect(layer(page).getByText("Your cards couldn't be read.")).toHaveCount(0);
+});

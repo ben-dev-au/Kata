@@ -86,6 +86,23 @@ export class Library {
   }
 
   /**
+   * `ask` on today. When the core refuses the zone (the device moved before
+   * the library read again), read the library, which then counts days in UTC
+   * and says so, and ask once more on its day. The core still judges the zone.
+   */
+  async askToday<T>(ask: (day: Day) => Promise<T>): Promise<T> {
+    try {
+      return await ask(this.now());
+    } catch (error) {
+      if (unknownZone(error) === null) {
+        throw error;
+      }
+      await this.load();
+      return ask(this.now());
+    }
+  }
+
+  /**
    * `ask` on `day`; when the core doesn't know its zone, on the same
    * instant's UTC day instead, with the zone it refused.
    */

@@ -144,7 +144,7 @@
   async function begin() {
     opened = "opening";
     try {
-      await session.start({ scope, mode, day: library.now(), cards: study.cards[mode], ask: review.ask });
+      await library.askToday((day) => session.start({ scope, mode, day, cards: study.cards[mode], ask: review.ask }));
       opened = "open";
       await tick();
       focusAct();

@@ -6,6 +6,7 @@ import { CoreError, type CountedDay, type Day, type DeckList, type NextDue, type
 import { FakeCore, SCREENSHOT } from "../core/fake";
 import { daysSince1970, pinDeviceZone } from "../core/pinned-zone";
 import { isZone, localDay } from "../core/zoned";
+import { Session } from "../review/session.svelte";
 import { Library } from "./library.svelte";
 
 beforeEach(() => {
@@ -521,4 +522,43 @@ test("a_next_review_retry_that_a_newer_read_overtook_leaves_the_notice_alone", a
   letGo();
   await pending;
   expect(library.unknownZone).toBeNull();
+});
+
+test("a_session_begun_in_a_zone_the_core_refuses_falls_back_to_utc_through_the_library_and_begins", async () => {
+  const core = new FakeCore({ specs: [{ name: "Capitals", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+  const library = new Library(core);
+  await library.load();
+  // The device moves before the library's next read has noticed.
+  pinDeviceZone("Mars/Olympus_Mons");
+  const session = new Session(core, () => library.now());
+  // Asked straight, the core refuses the zone.
+  const refused = await session.start({ scope: { kind: "all" }, mode: "flip", day: library.now(), cards: null }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(refused instanceof CoreError ? refused.detail.kind : refused).toBe("unknownZone");
+  await library.askToday((day) => session.start({ scope: { kind: "all" }, mode: "flip", day, cards: null }));
+  expect(session.current).not.toBeNull();
+  expect(library.unknownZone).toBe("Mars/Olympus_Mons");
+  expect(library.now().zone).toBe("UTC");
+});
+
+test("asking_today_retries_once_and_only_for_a_refused_zone", async () => {
+  const library = new Library(new FakeCore(SCREENSHOT));
+  await library.load();
+  const asked: string[] = [];
+  const refusing = (day: Day) => {
+    asked.push(day.zone);
+    return Promise.reject(new CoreError({ kind: "unknownZone", zone: day.zone }));
+  };
+  pinDeviceZone("Mars/Olympus_Mons");
+  await expect(library.askToday(refusing)).rejects.toBeInstanceOf(CoreError);
+  expect(asked).toEqual(["Mars/Olympus_Mons", "UTC"]);
+  asked.length = 0;
+  const failing = (day: Day) => {
+    asked.push(day.zone);
+    return Promise.reject(new Error("unreadable"));
+  };
+  await expect(library.askToday(failing)).rejects.toThrow("unreadable");
+  expect(asked).toEqual(["UTC"]);
 });
