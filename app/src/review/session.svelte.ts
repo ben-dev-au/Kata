@@ -3,7 +3,7 @@
 // answer handed to the core's write queue, one after another, so grading
 // never waits on the disk.
 import { todayInfo } from "../nav/day";
-import { answersWaiting, type Waiting, type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery } from "../core/api";
+import { answersWaiting, type Waiting, type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyPage, type StudyQuery, type Today } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -172,7 +172,7 @@ export class Session {
    * (a library that can't be read, a bad query), leaving nothing to ask.
    */
   async start(query: StudyQuery): Promise<void> {
-    this.#generation += 1;
+    const generation = ++this.#generation;
     this.#query = null;
     this.#queue = [];
     this.#skipped = [];
@@ -187,11 +187,25 @@ export class Session {
     this.#given.clear();
     this.#note = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
-    const [page, decks, today] = await Promise.all([
-      this.#core.study(query, null, PAGE),
-      this.#core.decks(query.day.dayStart),
-      offered ? this.#core.today(query.day) : null,
-    ]);
+    let read: [StudyPage, DeckSummary[], Today | null];
+    try {
+      read = await Promise.all([
+        this.#core.study(query, null, PAGE),
+        this.#core.decks(query.day.dayStart),
+        offered ? this.#core.today(query.day) : null,
+      ]);
+    } catch (error) {
+      // Begun again meanwhile: why this one failed is its own no longer.
+      if (generation !== this.#generation) {
+        return;
+      }
+      throw error;
+    }
+    // Begun again meanwhile: that start's session stands.
+    if (generation !== this.#generation) {
+      return;
+    }
+    const [page, decks, today] = read;
     // Only today's offer, with a daily time, can run out before the time does.
     this.#checkedTime = today?.budgetMs === null || today?.budgetMs === undefined || today.holidayUntil !== null;
     const before = mastered(decks, query.scope);
