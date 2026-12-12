@@ -289,7 +289,8 @@ class Pool {
       const n = this.by[this.first] ?? 0;
       if (n > NONE) {
         const each = Math.max(1, price(this.first));
-        const k = Math.min(n, Math.max(0, Math.floor((room - used) / each)));
+        // A part prompt that fits is taken whole.
+        const k = n * each <= room - used ? n : Math.min(n, Math.max(0, Math.floor((room - used) / each)));
         this.#takeFirst(group, k, answered);
         used += k * each;
         if (n - k > NONE) return [used, false];

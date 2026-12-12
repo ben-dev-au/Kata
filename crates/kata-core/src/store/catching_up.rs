@@ -445,7 +445,12 @@ impl Pool {
             if n.all > NONE {
                 let node = Node(u32::try_from(self.first).unwrap_or(u32::MAX));
                 let each = price(node)?.max(1.0);
-                let k = n.part(n.all.min(((room - used) / each).floor().max(0.0)));
+                // A part prompt that fits is taken whole.
+                let k = if n.all * each <= room - used {
+                    n
+                } else {
+                    n.part(n.all.min(((room - used) / each).floor().max(0.0)))
+                };
                 if k.all > 0.0 {
                     answered.push((group, node, k));
                 }
@@ -1110,5 +1115,22 @@ impl<'c> Falling<'c> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part prompt that fits is taken whole: 7.5 prompts at 10 s fit in
+    /// 75 s, where taking whole prompts only would leave half of one.
+    #[test]
+    fn a_part_prompt_that_fits_is_taken_whole() {
+        let mut pool = Pool::default();
+        pool.add(Node(0), Count::waited(7.5));
+        let mut answered = Vec::new();
+        let (used, all) = pool.take_within(NOT_NEAR, 75_000.0, |_| Ok(10_000.0), &mut answered).unwrap();
+        assert_eq!((used, all), (75_000.0, true));
+        assert!(pool.waiting() <= NONE);
     }
 }
