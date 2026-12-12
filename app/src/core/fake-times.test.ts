@@ -62,9 +62,12 @@ test("a deck's times blend its own answers with everyone's, as the core's do", (
 });
 
 test("one stray answer can't set its own deck's usual", () => {
-  const times = deckTimes([...inDeck("a", 20, 25_000, 0), ...inDeck("b", 1, 3_600_000, 100)]);
+  // Two established decks of different speeds, so b's one hour-long answer is blended with everyone's: everyone's
+  // usual is 25 s (the middle of 41) and their mean 20 s (the hour left out). Beside five of everyone's at 25 s,
+  // b's usual is 25 s, its answer distracted, so it takes everyone's mean.
+  const times = deckTimes([...inDeck("a", 20, 25_000, 0), ...inDeck("c", 20, 15_000, 200), ...inDeck("b", 1, 3_600_000, 100)]);
   expect(times.of("b").usual.newMs).toBe(25_000);
-  expect(times.of("b").newMs).toBe(25_000);
+  expect(times.of("b").newMs).toBe(20_000);
 });
 
 /** `n` first answers in `deck`, made-up cards from `from`, `ms` taking turns. */
