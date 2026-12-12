@@ -1162,17 +1162,35 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     // later; should that store fail, the file still names it as taken in.
     file.gathered.extend(gathered.iter().map(|(_, id, _)| *id));
     write_whole(held, &path_in(held.path()), &bytes(&file)?)?;
-    let mut kept_out = Vec::new();
+    let (mut kept_out, mut removed) = (Vec::new(), Vec::new());
     for (name, id, ids) in gathered {
-        if let Err(e) = fs::remove_file(held.path().join(&name)) {
-            left_as_it_was(held, name, &e, notices);
-            kept_out.extend(ids);
+        match fs::remove_file(held.path().join(&name)) {
+            Ok(()) => removed.push(id),
+            Err(e) => {
+                left_as_it_was(held, name, &e, notices);
+                kept_out.extend(ids);
+                file.gathered.retain(|taken| *taken != id);
+            }
         }
-        file.gathered.retain(|taken| *taken != id);
+    }
+    // A removal lasts once the folder is synced. Until then the file still
+    // names it as taken in: a removal lost in a crash brings back a file
+    // that would otherwise be taken in twice. Named, it is removed again
+    // later, and the file stops naming it once it is gone.
+    let lasts = removed.is_empty()
+        || held
+            .sync_names()
+            .inspect_err(|e| {
+                eprintln!("kata: files taken in are removed, but the data folder couldn't be synced: {e}");
+            })
+            .is_ok();
+    if lasts {
+        file.gathered.retain(|taken| !removed.contains(taken));
     }
     file.batches.retain(|batch| !kept_out.contains(&batch.id));
-    kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
-    renamed(held);
+    if lasts || !kept_out.is_empty() {
+        kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
+    }
     Ok(())
 }
 

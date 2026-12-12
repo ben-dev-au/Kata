@@ -1682,6 +1682,30 @@ fn kept_in_own_file(dir: &Path) -> PathBuf {
         .unwrap()
 }
 
+#[test]
+fn a_file_taken_in_stays_named_until_its_removal_surely_lasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let name = own.file_name().unwrap().to_string_lossy().into_owned();
+    let id = name.trim_start_matches("unsaved-writes.batch-").trim_end_matches(".json").to_owned();
+    // Taken in, and its file removed, but the folder's sync after fails:
+    // should the removal not last, the file must still name it as taken in.
+    let named = Mutex::new(None);
+    let mut lib = reopened(dir.path());
+    let replayed =
+        unsaved::replay_with(&held_failing_syncs(dir.path(), &[2]), &mut lib, &mut Vec::new(), |step| {
+            if step == Step::Marked(0) {
+                let stored: serde_json::Value =
+                    serde_json::from_slice(&fs::read(file(dir.path())).unwrap()).unwrap();
+                *named.lock().unwrap() = Some(stored["gathered"].clone());
+            }
+        });
+    assert!(!own.exists());
+    assert_eq!(named.into_inner().unwrap(), Some(serde_json::json!([id])));
+    assert_eq!(replayed, Replayed::Written);
+    assert_eq!(grades(&lib), ["Good"]);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_sessions_own_file_that_cant_be_moved_is_left_for_later_and_holds_nothing_up() {
