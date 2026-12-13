@@ -56,8 +56,12 @@ export class Library {
   /** Told after each read, to wait for the end of the day it read. */
   #onRead: (() => void) | null = null;
 
-  /** Whether the day last read still holds: the core's day hasn't ended (or begun), and the device is in the same zone. */
-  #dayHolds(): boolean {
+  /**
+   * Whether the day last read still holds: the core's day hasn't ended (or
+   * begun), and the device is in the same zone. While it does, `date` is the
+   * core's date for now.
+   */
+  dayHolds(): boolean {
     const day = this.dayRead;
     const now = Date.now();
     return day !== null && deviceZone() === this.#zoneRead && day.startMs <= now && now < day.endMs;
@@ -86,6 +90,23 @@ export class Library {
   }
 
   /**
+   * `ask` on today. When the core refuses the zone (the device moved before
+   * the library read again), read the library, which then counts days in UTC
+   * and says so, and ask once more on its day. The core still judges the zone.
+   */
+  async askToday<T>(ask: (day: Day) => Promise<T>): Promise<T> {
+    try {
+      return await ask(this.now());
+    } catch (error) {
+      if (unknownZone(error) === null) {
+        throw error;
+      }
+      await this.load();
+      return ask(this.now());
+    }
+  }
+
+  /**
    * `ask` on `day`; when the core doesn't know its zone, on the same
    * instant's UTC day instead, with the zone it refused.
    */
@@ -110,13 +131,15 @@ export class Library {
   /**
    * When something in `scope` is next due, dated by the core in the zone in
    * use; a zone the core refuses falls back to UTC, and the notice says so,
-   * as the deck list's read does. The library is then read again on the
+   * as the deck list's read does, and the library is then read again on the
    * UTC day, so its date and counts agree with the stamp; a failed read
-   * leaves `unread` set, as any read does.
+   * leaves `unread` set, as any read does. A read of the decks that started
+   * meanwhile has the newer word on the zone, so this one leaves both to it.
    */
   async nextDue(scope: Scope): Promise<NextDue | null> {
+    const reads = this.#reads;
     const { found, refused } = await this.#inZone(this.now(), (d) => this.core.nextDue(scope, d));
-    if (refused !== null) {
+    if (refused !== null && reads === this.#reads) {
       this.unknownZone = refused;
       await this.#readInUtc(refused).catch(() => undefined);
     }
@@ -198,7 +221,7 @@ export class Library {
       void this.settle();
     };
     const check = () => {
-      if (!this.#dayHolds()) {
+      if (!this.dayHolds()) {
         read();
       }
     };

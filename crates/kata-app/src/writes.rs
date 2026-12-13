@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::commands::{self, CardEdit, CommandError, EditOutcomeView, PromptInput};
 use crate::state::Shared;
-use crate::unsaved::{Kept, Notice};
+use crate::unsaved::{Kept, Notice, Waiting};
 
 /// How long an edit waits after its last change before it is written.
 pub const EDIT_DELAY_MS: u64 = 500;
@@ -37,8 +37,8 @@ pub const EDIT_DELAY_MS: u64 = 500;
 /// can reach (it undoes the last answer only).
 const TICKETS_KEPT: usize = 10_000;
 
-/// Stamps a card's own writes replaced, remembered so an edit sent with an
-/// older one isn't taken for a change made elsewhere.
+/// A card's own writes remembered, so an edit sent with a stamp one of them
+/// replaced isn't taken for a change made elsewhere.
 const STAMPS_KEPT: usize = 64;
 
 /// Editors of one card whose last result is remembered: far more than can
@@ -63,6 +63,19 @@ impl FromStr for Ticket {
         digits.then(|| text.parse().ok()).flatten().map(Ticket).ok_or_else(|| CommandError::BadInput {
             message: format!("not a ticket: {:?}", text.chars().take(24).collect::<String>()),
         })
+    }
+}
+
+impl Serialize for Editor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Editor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(|_| serde::de::Error::custom("not an editor label"))
     }
 }
 
@@ -192,10 +205,17 @@ struct CardRecord {
     /// Each editor's last edit written: its number and what came of it,
     /// the editor heard from last at the back.
     settled: VecDeque<(Editor, SettledEdit)>,
-    /// Stamps this queue's own writes replaced, oldest first...
-    ours: VecDeque<String>,
-    /// ...and the stamp the last of them gave.
-    current: Option<String>,
+    /// This queue's own writes of the card, oldest first.
+    ours: VecDeque<OwnWrite>,
+}
+
+/// One of this queue's own writes of a card: the stamp it replaced, the
+/// stamp it gave, and the editor that made it.
+#[derive(Debug)]
+struct OwnWrite {
+    from: String,
+    to: String,
+    editor: Editor,
 }
 
 #[derive(Debug, Default)]
@@ -235,6 +255,15 @@ struct Queue {
     kept_found: Vec<Notice>,
     /// They last stopped because another Kata holds the data folder.
     kept_elsewhere: bool,
+    /// Writes kept from quitting last time that opening couldn't write, as
+    /// this Kata couldn't hold the data folder alone: still in their file,
+    /// and none of the writer's. Only reads that offer cards wait, while
+    /// answers are among them; this session's own writes go on. Try again
+    /// hands them to the writer.
+    unguarded: Option<Unguarded>,
+    /// They are with the writer again: if the folder still isn't held
+    /// alone, they wait as they did, and nothing fails.
+    retrying_unguarded: bool,
 }
 
 impl CardRecord {
@@ -291,6 +320,15 @@ impl Queue {
     }
 }
 
+/// Writes kept last time that wait as this Kata doesn't hold the data
+/// folder alone, and whether that is because another Kata holds it, or
+/// because no lock on it can be had here.
+#[derive(Debug)]
+struct Unguarded {
+    waiting: Waiting,
+    elsewhere: bool,
+}
+
 /// Why waiting for the queue stopped short.
 struct Stopped {
     /// The head's fault, or that the app is quitting.
@@ -307,6 +345,10 @@ struct Stopped {
 pub struct Writes {
     queue: Mutex<Queue>,
     changed: Condvar,
+    /// Debug builds, for tests: run once, the next time a catch-up lets
+    /// the queue go, to come between that and what follows.
+    #[cfg(debug_assertions)]
+    caught_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Writes {
@@ -385,16 +427,20 @@ pub(crate) enum Done {
     Edit(EditOutcomeView),
 }
 
-/// The stamp an edit of `card` sent with `seen` goes from: one this queue's
-/// own write replaced is sent before the page heard of that write, so it
-/// goes from that write, not as a change made elsewhere.
-fn stamp_for(queue: &Queue, card: CardId, seen: &str) -> String {
-    queue
-        .cards
-        .get(&card)
-        .filter(|r| r.ours.iter().any(|s| s == seen))
-        .and_then(|r| r.current.clone())
-        .unwrap_or_else(|| seen.to_owned())
+/// The stamp an edit of `card` by `editor`, sent with `seen`, goes from.
+/// One a write of the same editor's replaced was sent before its page heard
+/// of that write, so it goes from the stamp the editor's last write gave,
+/// not as a change made elsewhere. That stamp moved on only for the fields
+/// the editor wrote. Any other edit goes from `seen`, so another editor's
+/// change since, to any field it sets or to the kind, is met as one made
+/// elsewhere (decision 101).
+fn stamp_for(queue: &Queue, card: CardId, editor: &Editor, seen: &str) -> String {
+    let Some(record) = queue.cards.get(&card) else { return seen.to_owned() };
+    let mine = || record.ours.iter().filter(|w| w.editor == *editor);
+    match mine().next_back() {
+        Some(last) if mine().any(|w| w.from == seen) => last.to.clone(),
+        _ => seen.to_owned(),
+    }
 }
 
 /// Write one item kept from quitting through the queue's own write path.
@@ -411,7 +457,7 @@ pub(crate) fn write_kept(lib: &mut Library, item: &Kept) -> Result<Done, Command
             at_ms: *at_ms,
         },
         Kept::Retract { review, .. } => Job::Retract(*review),
-        Kept::Edit { card, seen, fields } => {
+        Kept::Edit { card, seen, fields, .. } => {
             Job::Edit { card: *card, seen: seen.clone(), fields: fields.clone() }
         }
     };
@@ -429,9 +475,11 @@ impl Job {
                 at_ms: *at_ms,
             },
             Item::Retract { ticket } => Self::Retract(queue.reviews.get(ticket).copied()),
-            Item::Edit { card, seen, fields, .. } => {
-                Self::Edit { card: *card, seen: stamp_for(queue, *card, seen), fields: fields.clone() }
-            }
+            Item::Edit { card, editor, seen, fields, .. } => Self::Edit {
+                card: *card,
+                seen: stamp_for(queue, *card, editor, seen),
+                fields: fields.clone(),
+            },
         }
     }
 
@@ -478,22 +526,25 @@ fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) ->
         }
         (Item::Review { ticket, .. }, Err(_)) => queue.gone.push(*ticket),
         (Item::Edit { card, editor, number, seen, .. }, result) => {
+            // The stamp it was written from, as `Job::of` found it: nothing
+            // else is written in between.
+            let from = stamp_for(queue, *card, editor, seen);
             let record = queue.cards.entry(*card).or_default();
             let outcome = result.and_then(|done| match done {
                 Done::Edit(outcome) => Ok(outcome),
                 _ => Err(CommandError::Failed { message: "an edit wrote something else".into() }),
             });
             if let Ok(EditOutcomeView::Saved { seen: now }) = &outcome {
-                let from = if record.ours.contains(seen) { record.current.clone() } else { None };
-                record.ours.push_back(from.unwrap_or_else(|| seen.clone()));
+                record.ours.push_back(OwnWrite { from, to: now.clone(), editor: editor.clone() });
                 if record.ours.len() > STAMPS_KEPT {
                     record.ours.pop_front();
                 }
-                record.current = Some(now.clone());
-            } else {
-                record.ours.clear();
-                record.current = None;
             }
+            // Any other outcome wrote nothing, so the queue's own writes still
+            // go on from their stamps, a card deleted since included, as an
+            // edit synced in can bring it back. Those move on only for the
+            // fields each wrote, so a change made elsewhere since, to any
+            // field, is still met (decision 101).
             let result = match outcome {
                 Ok(outcome) => Settled::Outcome(outcome),
                 Err(e) => Settled::Refused(e),
@@ -704,18 +755,38 @@ impl Shared {
         self.writes().lock().held = true;
     }
 
-    /// Try the failed write at the head of the queue again.
+    /// Debug builds, for tests: the writer takes items again after
+    /// [`Shared::hold_writer`].
+    #[cfg(debug_assertions)]
+    pub fn release_writer(&self) {
+        self.writes().lock().held = false;
+        self.writes().changed.notify_all();
+    }
+
+    /// Debug builds, for tests: run `f` once, the next time a catch-up has
+    /// let the queue go, before whatever waited on it goes on.
+    #[cfg(debug_assertions)]
+    pub fn once_caught_up(&self, f: impl FnOnce() + Send + 'static) {
+        *self.writes().caught_up.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
+    }
+
+    /// Try the failed write at the head of the queue again, and the writes
+    /// kept last time that an open without the folder to itself couldn't.
     pub fn retry_writes(&self) {
         let mut queue = self.writes().lock();
         queue.failed = None;
+        if let Some(unguarded) = queue.unguarded.take() {
+            queue.kept = Some(unguarded.waiting.left);
+            queue.retrying_unguarded = true;
+        }
         drop(queue);
         self.writes().changed.notify_all();
     }
 
     /// Run `f` on the library once everything queued before now is written
     /// (waiting edits at once), and the writes kept from last time: for
-    /// reads that offer cards to answer, or open one to edit, so a card
-    /// answered is never offered again. Past a failed head with no answer
+    /// reads that offer cards to answer, so a card answered is never
+    /// offered again. Past a failed head with no answer
     /// waiting, `f` runs all the same.
     ///
     /// # Errors
@@ -726,8 +797,57 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        if let Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) = self.catch_up(false, true) {
-            return Err(CommandError::AnswersWaiting { answers, elsewhere });
+        self.after_writes_then(None, f)
+    }
+
+    /// As [`Shared::after_writes`], for opening card `id` to edit, which
+    /// offers nothing to answer: the answers an open without the folder to
+    /// itself couldn't write hold it up only when one of them is to that
+    /// card, as an edit written before them could change what they answer.
+    /// Answers that can't be written as the head failed, or as the writes
+    /// kept from last time stopped, still do.
+    ///
+    /// # Errors
+    /// `BadId`; otherwise as [`Shared::after_writes`].
+    pub fn reading_to_edit<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let card = commands::card_id(id)?;
+        self.after_writes_then(Some(card), f)
+    }
+
+    /// [`Shared::after_writes`] for a read that offers cards (`None`),
+    /// which every answer kept unguarded holds up; or for opening `card` to
+    /// edit, which only those to it do.
+    fn after_writes_then<T>(
+        &self,
+        editing: Option<CardId>,
+        f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        // Decided under the lock the catch-up ends with: a retry handing
+        // the kept answers to the writer can't come between the two counts.
+        let waiting = self.catch_up(false, true, |queue, caught| {
+            let (kept, stood_down) = queue
+                .unguarded
+                .as_ref()
+                .filter(|u| editing.is_none_or(|card| u.waiting.answered.contains(&card)))
+                .map_or((0, false), |u| (u.waiting.left.answers, u.elsewhere));
+            // Those that can't be written yet for a fault, or as the writes
+            // kept last time stopped: each told by its own reason.
+            let (stuck, elsewhere) = match caught {
+                Err(Stopped { answers_waiting: Some(answers), elsewhere, .. }) => (answers, elsewhere),
+                _ => (0, false),
+            };
+            // Only the kept answers wait for want of a lock, and none do
+            // when this Kata stood down for another, which has the folder.
+            let unlocked = if stood_down { 0 } else { kept };
+            let answers = stuck + kept;
+            (answers > 0).then_some((answers, elsewhere || (stood_down && kept > 0), unlocked))
+        });
+        if let Some((answers, elsewhere, unlocked)) = waiting {
+            return Err(CommandError::AnswersWaiting { answers, elsewhere, unlocked });
         }
         self.with(f)
     }
@@ -743,7 +863,7 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        let _ = self.catch_up(false, false);
+        self.catch_up(false, false, |_, _| ());
         self.with(f)
     }
 
@@ -758,23 +878,40 @@ impl Shared {
         &self,
         f: impl FnOnce(&mut Library) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.catch_up(true, true).map_err(|stopped| CommandError::Failed { message: stopped.message })?;
+        self.catch_up(true, true, |_, caught| caught)
+            .map_err(|stopped| CommandError::Failed { message: stopped.message })?;
         self.with(f)
     }
 
     /// Wait until everything queued before now is written, waiting edits
     /// at once, and if `kept`, the writes kept from last time; `retry`
-    /// tries a failed head again first.
-    ///
-    /// # Errors
-    /// [`Stopped`] if the queue stops short: its head failed, or the app
-    /// is quitting.
-    fn catch_up(&self, retry: bool, kept: bool) -> Result<(), Stopped> {
+    /// tries a failed head again first. Then `decide` from how that went,
+    /// [`Stopped`] if the queue stopped short (its head failed, or the app
+    /// is quitting), under the same lock: nothing changes the queue between
+    /// the two.
+    fn catch_up<R>(
+        &self,
+        retry: bool,
+        kept: bool,
+        decide: impl FnOnce(&Queue, Result<(), Stopped>) -> R,
+    ) -> R {
+        let (queue, caught) = self.caught_up(retry, kept);
+        let decided = decide(&queue, caught);
+        drop(queue);
+        #[cfg(debug_assertions)]
+        if let Some(f) = self.writes().caught_up.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            f();
+        }
+        decided
+    }
+
+    /// [`Shared::catch_up`]'s wait, with the lock it ends under.
+    fn caught_up(&self, retry: bool, kept: bool) -> (MutexGuard<'_, Queue>, Result<(), Stopped>) {
         let writes = self.writes();
         let mut queue = writes.lock();
         let target = queue.next_seq;
         if queue.reached(target, kept) {
-            return Ok(());
+            return (queue, Ok(()));
         }
         if retry {
             queue.failed = None;
@@ -785,7 +922,7 @@ impl Shared {
             queue = writes.wait(queue);
         }
         if queue.reached(target, kept) {
-            return Ok(());
+            return (queue, Ok(()));
         }
         // Told under the same lock that found the failure, so a retry
         // can't come between the two.
@@ -793,7 +930,7 @@ impl Shared {
         let answers_waiting = (queue.failed.is_some() && answers > 0).then_some(answers);
         let elsewhere = queue.kept.is_some() && queue.kept_elsewhere;
         let message = queue.failed.clone().unwrap_or_else(|| "the app is quitting".into());
-        Err(Stopped { message, answers_waiting, elsewhere })
+        (queue, Err(Stopped { message, answers_waiting, elsewhere }))
     }
 
     /// Write everything queued, in order, waiting edits included, until a
@@ -863,11 +1000,21 @@ impl Shared {
                 Item::Retract { ticket } => {
                     Kept::Retract { ticket: ticket.0, review: queue.reviews.get(ticket).copied() }
                 }
-                Item::Edit { card, seen, fields, .. } => {
-                    Kept::Edit { card: *card, seen: stamp_for(&queue, *card, seen), fields: fields.clone() }
-                }
+                Item::Edit { card, editor, seen, fields, .. } => Kept::Edit {
+                    card: *card,
+                    seen: stamp_for(&queue, *card, editor, seen),
+                    fields: fields.clone(),
+                    editor: Some(editor.clone()),
+                },
             })
             .collect()
+    }
+
+    /// Keeping what [`Shared::unsaved_items`] took failed before its file
+    /// stood in place: nothing was kept, and its items are the queue's
+    /// again, an edit among them free to be dropped.
+    pub fn not_kept(&self) {
+        self.writes().lock().keeping = false;
     }
 
     /// Drop the first `count` items queued, kept elsewhere now, after the
@@ -892,6 +1039,17 @@ impl Shared {
     pub(crate) fn kept_waiting(self: &Arc<Self>, left: Unsaved) {
         let mut queue = self.writes().lock();
         queue.kept = Some(left);
+        self.wake(queue);
+    }
+
+    /// Opening found writes kept last time, but couldn't hold the data
+    /// folder to write them: `left` of them wait in their file until a
+    /// retry finds the folder held. Reads that offer cards wait for their
+    /// answers meanwhile; nothing else does. The writer starts now, so a
+    /// retry has one to hand them to.
+    pub(crate) fn kept_unguarded(self: &Arc<Self>, waiting: Waiting, elsewhere: bool) {
+        let mut queue = self.writes().lock();
+        queue.unguarded = Some(Unguarded { waiting, elsewhere });
         self.wake(queue);
     }
 
@@ -951,10 +1109,16 @@ impl Shared {
         queue.writing_kept = false;
         queue.kept_found.extend(found);
         queue.kept_elsewhere = stopped.as_ref().is_some_and(|stopped| stopped.elsewhere);
+        let unguarded = std::mem::take(&mut queue.retrying_unguarded);
         match stopped {
             None => queue.kept = None,
+            // Still not the folder's alone: they wait as they did.
+            Some(stopped) if unguarded && stopped.elsewhere => {
+                queue.kept = None;
+                queue.unguarded = Some(Unguarded { waiting: stopped.left, elsewhere: stopped.stood_down });
+            }
             Some(stopped) => {
-                queue.kept = Some(stopped.left);
+                queue.kept = Some(stopped.left.left);
                 queue.failed = Some(stopped.why);
             }
         }

@@ -2,11 +2,13 @@
 <!-- The card editor as a page: new cards for a deck (`deck`), one at a time
      or many in a table, or one card to change (`id`). -->
 <script lang="ts">
+  import { tick } from "svelte";
   import { answersWaiting, type EditableCard, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import ManyCards from "../editor/ManyCards.svelte";
   import { useApp } from "../nav/context";
+  import { focusIfLost, pageTitle } from "../nav/stray-focus";
   import type { Params } from "../nav/router.svelte";
   import PageHead from "./PageHead.svelte";
 
@@ -18,6 +20,14 @@
   let failed = $state(false);
   /** Answers that can't be saved yet, while opening the card waits for them. */
   let waiting = $state.raw<Waiting | null>(null);
+  /**
+   * A Try again is under way: pressed again, it would save and read twice
+   * over. Said with `aria-disabled`, never `disabled`, which would drop the
+   * focus on it.
+   */
+  let retrying = $state(false);
+  /** Reads started: only the latest one's answer is shown. */
+  let reads = 0;
   let many = $state(false);
   /** Many cards, once opened, stays open beneath One card, so switching keeps what's written in both. */
   let manyOpened = $state(false);
@@ -32,16 +42,22 @@
     return opened;
   });
 
-  /** Read the card, once: the editor keeps it from then on. */
-  function read(cardId: string) {
-    library.core.cardForEdit(cardId).then(
+  /** Read the card, once: the editor keeps it from then on. Settles either way. */
+  function read(cardId: string): Promise<void> {
+    const current = ++reads;
+    return library.core.cardForEdit(cardId).then(
       (found) => {
-        waiting = null;
-        card = found;
+        if (current === reads) {
+          waiting = null;
+          failed = false;
+          card = found;
+        }
       },
       (error: unknown) => {
-        waiting = answersWaiting(error);
-        failed = waiting === null;
+        if (current === reads) {
+          waiting = answersWaiting(error);
+          failed = waiting === null;
+        }
       },
     );
   }
@@ -54,8 +70,21 @@
 
   /** Try again: save the answers waiting, then read the card. */
   async function saveThenRead(cardId: string) {
-    await library.core.retryWrites().catch(() => undefined);
-    read(cardId);
+    if (retrying) {
+      return;
+    }
+    retrying = true;
+    try {
+      await library.core.retryWrites().catch(() => undefined);
+      await read(cardId);
+    } finally {
+      retrying = false;
+    }
+    await tick();
+    if (waiting === null) {
+      // Try again is gone with the answers it saved: on to the page.
+      focusIfLost(pageTitle());
+    }
   }
 </script>
 
@@ -83,7 +112,7 @@
   <PageHead title="Edit card" sub="Kata couldn't read this card. Go back and try again." back />
 {:else if waiting !== null}
   <PageHead title="Edit card" sub="{SAVING_FIRST} {notSavedYet(waiting)}" back />
-  <button class="retry" data-answers-waiting onclick={() => void saveThenRead(id)}>Try again</button>
+  <button class="retry" data-answers-waiting aria-disabled={retrying || undefined} onclick={() => void saveThenRead(id)}>Try again</button>
 {:else if card === null}
   <PageHead title="Card not found" sub="It may have been deleted on another device." back />
 {:else if card}

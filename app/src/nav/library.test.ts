@@ -6,6 +6,7 @@ import { CoreError, type CountedDay, type Day, type DeckList, type NextDue, type
 import { FakeCore, SCREENSHOT } from "../core/fake";
 import { daysSince1970, pinDeviceZone } from "../core/pinned-zone";
 import { isZone, localDay } from "../core/zoned";
+import { Session } from "../review/session.svelte";
 import { Library } from "./library.svelte";
 
 beforeEach(() => {
@@ -492,4 +493,77 @@ test("a_next_review_read_the_core_refuses_falls_back_to_utc_and_says_so", async 
   // The library is read again on the UTC day, so Home's date and counts agree with the stamp.
   expect(library.day.zone).toBe("UTC");
   expect(library.date).toBe(Math.floor(library.day.now / 86_400_000));
+});
+
+/** A core that refuses one zone for the next review, and holds the UTC retry until let go. */
+class HeldRetryCore extends FakeCore {
+  hold: Promise<void> = Promise.resolve();
+
+  constructor(readonly refuses: string) {
+    super(SCREENSHOT);
+  }
+
+  override nextDue(scope: Scope, day: Day): Promise<NextDue | null> {
+    if (day.zone === this.refuses) return Promise.reject(new CoreError({ kind: "unknownZone", zone: day.zone }));
+    if (day.zone === "UTC") return this.hold.then(() => super.nextDue(scope, day));
+    return super.nextDue(scope, day);
+  }
+}
+
+test("a_next_review_retry_that_a_newer_read_overtook_leaves_the_notice_alone", async () => {
+  const core = new HeldRetryCore("Mars/Olympus_Mons");
+  const library = new Library(core);
+  await library.load();
+  let letGo!: () => void;
+  core.hold = new Promise((resolve) => (letGo = resolve));
+  pinDeviceZone("Mars/Olympus_Mons");
+  const pending = library.nextDue({ kind: "all" });
+  // Let the refusal land, so the UTC retry is the one held.
+  await Promise.resolve();
+  await Promise.resolve();
+  pinDeviceZone("Australia/Sydney");
+  await library.load();
+  expect(library.unknownZone).toBeNull();
+  letGo();
+  await pending;
+  expect(library.unknownZone).toBeNull();
+});
+
+test("a_session_begun_in_a_zone_the_core_refuses_falls_back_to_utc_through_the_library_and_begins", async () => {
+  const core = new FakeCore({ specs: [{ name: "Capitals", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+  const library = new Library(core);
+  await library.load();
+  // The device moves before the library's next read has noticed.
+  pinDeviceZone("Mars/Olympus_Mons");
+  const session = new Session(core, (ask) => library.askToday(ask));
+  // Asked straight, the core refuses the zone.
+  const refused = await session.start({ scope: { kind: "all" }, mode: "flip", day: library.now(), cards: null }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(refused instanceof CoreError ? refused.detail.kind : refused).toBe("unknownZone");
+  await library.askToday((day) => session.start({ scope: { kind: "all" }, mode: "flip", day, cards: null }));
+  expect(session.current).not.toBeNull();
+  expect(library.unknownZone).toBe("Mars/Olympus_Mons");
+  expect(library.now().zone).toBe("UTC");
+});
+
+test("asking_today_retries_once_and_only_for_a_refused_zone", async () => {
+  const library = new Library(new FakeCore(SCREENSHOT));
+  await library.load();
+  const asked: string[] = [];
+  const refusing = (day: Day) => {
+    asked.push(day.zone);
+    return Promise.reject(new CoreError({ kind: "unknownZone", zone: day.zone }));
+  };
+  pinDeviceZone("Mars/Olympus_Mons");
+  await expect(library.askToday(refusing)).rejects.toBeInstanceOf(CoreError);
+  expect(asked).toEqual(["Mars/Olympus_Mons", "UTC"]);
+  asked.length = 0;
+  const failing = (day: Day) => {
+    asked.push(day.zone);
+    return Promise.reject(new Error("unreadable"));
+  };
+  await expect(library.askToday(failing)).rejects.toThrow("unreadable");
+  expect(asked).toEqual(["UTC"]);
 });

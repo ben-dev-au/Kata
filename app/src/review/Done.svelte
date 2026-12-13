@@ -25,13 +25,15 @@
     minutes: number;
     /** When the next review is due, with the date the core counts it on, once known. */
     next: NextDue | null;
-    /** Today's date as the core counts it (days since 1970), or `null` before the library is read. */
+    /** The date the session finished on, as the core counted it (days since 1970), or `null` until it is known: the stamp waits, unseen. */
     date: number | null;
     reduced: boolean;
   }
 
   const { practice, everyDeck, early, name, summary, minutes, next, date, reduced }: Props = $props();
 
+  /** How long after the card shows the stamp lands, once the sheets are squared. */
+  const STAMP_DELAY = 620;
   /** The leftover sheets, as they lie, and once knocked square. */
   const SHEETS = [
     { lie: "translate(-9px, 14px) rotate(-4deg)", square: "translate(0, 9px)" },
@@ -43,8 +45,23 @@
   // Done for today only once the day is shown to be done; ended early, it is done for now: Home may offer more.
   const title = $derived(practice ? "Practice done" : everyDeck && !early ? "Done for today" : "Done for now");
   const gain = $derived(summary.nowMastered - summary.startMastered);
+  /**
+   * The first date given, kept: a midnight passing while the card shows
+   * leaves the stamp as it was. Until there is one the stamp is unseen, so
+   * its words never change once shown.
+   */
   // svelte-ignore state_referenced_locally
-  const stamp = date === null ? "DONE" : `DONE ${stampText(calendarDate(date)).split(" ").slice(1).join(" ")}`;
+  let finishedOn = $state(date);
+  $effect.pre(() => {
+    if (finishedOn === null && date !== null) {
+      finishedOn = date;
+    }
+  });
+  const stamp = $derived(finishedOn === null ? "DONE" : `DONE ${stampText(calendarDate(finishedOn)).split(" ").slice(1).join(" ")}`);
+  /** When the card showed, so a stamp whose date comes late still lands after the sheets are squared. */
+  const shownAt = performance.now();
+  /** The stamp lands once, when its date is first known. */
+  let landed = false;
 
   let sheets: HTMLElement[] = $state([]);
   let stampEl: HTMLElement | undefined = $state();
@@ -82,13 +99,24 @@
       const { lie, square } = SHEETS[i] ?? { lie: "none", square: "none" };
       sheet.animate([{ transform: lie }, { transform: square }], { duration: 220, delay: 300 + i * 30, easing: "cubic-bezier(.3,1.3,.5,1)", fill: "backwards" });
     });
-    stampEl?.animate(
+  });
+
+  // The stamp lands once its date is known: on time when it is known at once, at once when it comes later.
+  $effect(() => {
+    if (!stampEl || finishedOn === null || landed) {
+      return;
+    }
+    landed = true;
+    if (reduced) {
+      return;
+    }
+    stampEl.animate(
       [
         { opacity: 0, transform: "rotate(-16deg) scale(1.7)" },
         { opacity: 1, transform: "rotate(-7deg) scale(.94)", offset: 0.72 },
         { opacity: 1, transform: "rotate(-7deg) scale(1)" },
       ],
-      { duration: 240, delay: 620, easing: "cubic-bezier(.5,0,.8,.6)", fill: "backwards" },
+      { duration: 240, delay: Math.max(0, STAMP_DELAY - (performance.now() - shownAt)), easing: "cubic-bezier(.5,0,.8,.6)", fill: "backwards" },
     );
   });
 
@@ -125,7 +153,7 @@
           >
         </p>
         <p class="row" data-row="time"><span>Time</span><b>{minutes} min</b></p>
-        <span class="stamp" data-done-stamp bind:this={stampEl}>{stamp}</span>
+        <span class="stamp" data-done-stamp style:visibility={finishedOn === null ? "hidden" : null} bind:this={stampEl}>{stamp}</span>
       {/if}
     </div>
   </div>

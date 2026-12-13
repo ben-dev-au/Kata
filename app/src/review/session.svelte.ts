@@ -57,6 +57,16 @@ type Op = { kind: "review"; write: Write } | { kind: "retract"; write: Write } |
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
 
+/**
+ * Asks the core with today's day: `ask` is given today, and when the core
+ * refuses the zone, once more on the day the library then falls back to.
+ * The library's `askToday`, shared by every read a session makes.
+ */
+export type OnToday = <T>(ask: (day: Day) => Promise<T>) => Promise<T>;
+
+/** Today in the device's zone, asked once: for a session with no library behind it. */
+const here: OnToday = (ask) => ask(todayHere());
+
 function mastered(decks: readonly DeckSummary[], scope: Scope): number {
   return decks.filter((d) => scope.kind === "all" || d.id === scope.deck).reduce((sum, d) => sum + d.mastered, 0);
 }
@@ -75,8 +85,8 @@ function offeredThen(today: Today, scope: Scope, holding: readonly PromptRef[]):
 
 export class Session {
   readonly #core: CoreApi;
-  /** The user's day now. */
-  readonly #day: () => Day;
+  /** Asks the core on the user's day now, with the library's fallback for a zone it refuses. */
+  readonly #onToday: OnToday;
   #began = 0;
   #query: StudyQuery | null = null;
   /** What will be asked, the card on screen first. */
@@ -118,6 +128,7 @@ export class Session {
   /** Reading the day when the cards ran out failed, so whether it is done is unknown. */
   #dayUnread = false;
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
+  #finishedOn = $state<number | null>(null);
   #shownAt = 0;
   /** While the document is out of sight, when it went: the clock is paused from then. */
   #hiddenAt: number | null = null;
@@ -129,10 +140,14 @@ export class Session {
   #checkedAgain = false;
   #note = $state<string | null>(null);
 
-  /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
-  constructor(core: CoreApi, day: () => Day = todayHere) {
+  /**
+   * `onToday` asks on today as the clock says now: later pages follow a day
+   * that turns mid-session, and a zone the core refuses mid-session (a
+   * flight, say) falls back as the library does.
+   */
+  constructor(core: CoreApi, onToday: OnToday = here) {
     this.#core = core;
-    this.#day = day;
+    this.#onToday = onToday;
   }
 
   /** When the session began (`performance.now()`), for how long it took. */
@@ -198,6 +213,15 @@ export class Session {
     return this.#summary;
   }
 
+  /**
+   * The date the session finished on (days since 1970), as the core counted
+   * it when the summary was read at the end; `null` until then, or when that
+   * read failed.
+   */
+  get finishedOn(): number | null {
+    return this.#finishedOn;
+  }
+
   /** Said once, over the next card, when the session goes on past the daily time. */
   get note(): string | null {
     return this.#note;
@@ -208,7 +232,7 @@ export class Session {
    * (a library that can't be read, a bad query), leaving nothing to ask.
    */
   async start(query: StudyQuery): Promise<void> {
-    this.#generation += 1;
+    const generation = ++this.#generation;
     this.#query = null;
     this.#queue = [];
     this.#skipped = [];
@@ -225,12 +249,24 @@ export class Session {
     this.#dayUnread = false;
     this.#checkedAgain = false;
     this.#note = null;
+    this.#finishedOn = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
-    const [page, decks, today] = await Promise.all([
+    const read = await Promise.all([
       this.#core.study(query, null, PAGE),
       this.#core.decks(query.day),
       offered ? this.#core.today(query.day) : null,
-    ]);
+    ]).catch((error: unknown) => {
+      // Begun again meanwhile: why this one failed is its own no longer.
+      if (generation !== this.#generation) {
+        return null;
+      }
+      throw error;
+    });
+    // Begun again meanwhile: that start's session stands.
+    if (read === null || generation !== this.#generation) {
+      return;
+    }
+    const [page, decks, today] = read;
     // Only today's offer, with a daily time, can run out before the time does.
     this.#checkedTime = today?.budgetMs === null || today?.budgetMs === undefined || today.holidayUntil !== null;
     const before = mastered(decks.decks, query.scope);
@@ -632,8 +668,7 @@ export class Session {
     }
     const generation = this.#generation;
     this.#readFailed = false;
-    this.#reading = this.#core
-      .study({ ...query, day: this.#day(), holding: this.#holding() }, after, PAGE)
+    this.#reading = this.#onToday((day) => this.#core.study({ ...query, day, holding: this.#holding() }, after, PAGE))
       .then((page) => {
         if (generation !== this.#generation) {
           return;
@@ -693,8 +728,7 @@ export class Session {
       while (this.#pumped) {
         await this.#pumped;
       }
-      const day = this.#day();
-      const today = await this.#core.today(day);
+      const { day, today } = await this.#onToday(async (day) => ({ day, today: await this.#core.today(day) }));
       if (generation !== this.#generation || today.budgetMs === null || today.holidayUntil !== null) {
         return;
       }
@@ -770,12 +804,15 @@ export class Session {
       return;
     }
     const generation = this.#generation;
+    // Finishing again, after an undo, finishes on the day it is then.
+    this.#finishedOn = null;
     this.#finishing = (async () => {
       await this.#pumped;
       await this.#watching;
-      const read = await this.#core.decks(this.#day()).catch(() => null);
+      const read = await this.#onToday((day) => this.#core.decks(day)).catch(() => null);
       if (read && generation === this.#generation) {
         this.#summary.nowMastered = mastered(read.decks, query.scope);
+        this.#finishedOn = read.day.localDay;
       }
     })().finally(() => {
       this.#finishing = null;

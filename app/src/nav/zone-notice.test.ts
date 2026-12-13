@@ -11,6 +11,7 @@ import ZoneNotice from "./ZoneNotice.svelte";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 test("the notice names the zone and says days run from midnight UTC", () => {
@@ -24,7 +25,7 @@ test("an unknown zone is said once it is read, and OK puts it away until another
   pinDeviceZone("Mars/Olympus_Mons");
   const library = new Library(new FakeCore(SCREENSHOT));
   const target = document.createElement("div");
-  const shown = mount(ZoneNotice, { target, props: { library, wide: true } });
+  const shown = mount(ZoneNotice, { target, props: { library } });
   expect(target.querySelector("[data-zone-notice]")).toBeNull();
   await library.load();
   flushSync();
@@ -37,4 +38,53 @@ test("an unknown zone is said once it is read, and OK puts it away until another
   flushSync();
   expect(target.querySelector("[data-zone-notice]")?.textContent).toContain("can't tell");
   void unmount(shown);
+});
+
+test("the notice waits while the library couldn't be read, so the line saying so shows alone", async () => {
+  pinDeviceZone("Mars/Olympus_Mons");
+  const core = new FakeCore(SCREENSHOT);
+  const library = new Library(core);
+  const target = document.createElement("div");
+  const shown = mount(ZoneNotice, { target, props: { library } });
+  await library.load();
+  flushSync();
+  expect(target.querySelector("[data-zone-notice]")).not.toBeNull();
+  const decks = vi.spyOn(core, "decks").mockRejectedValue(new Error("unreadable"));
+  await library.load().catch(() => undefined);
+  flushSync();
+  expect(library.unread).toBe(true);
+  expect(target.querySelector("[data-zone-notice]")).toBeNull();
+  decks.mockRestore();
+  await library.load();
+  flushSync();
+  expect(target.querySelector("[data-zone-notice]")?.textContent).toContain("Mars/Olympus_Mons");
+  void unmount(shown);
+});
+
+test("a notice put away stays away at the next launch in the same zone, and is said again once the zone has changed", async () => {
+  pinDeviceZone("Mars/Olympus_Mons");
+  const core = new FakeCore(SCREENSHOT);
+  const launch = async () => {
+    const library = new Library(core);
+    const target = document.createElement("div");
+    const shown = mount(ZoneNotice, { target, props: { library } });
+    await library.load();
+    flushSync();
+    return { library, target, shown };
+  };
+  const first = await launch();
+  first.target.querySelector("button")?.click();
+  flushSync();
+  void unmount(first.shown);
+  const second = await launch();
+  expect(second.target.querySelector("[data-zone-notice]")).toBeNull();
+  // A zone the core knows, then back.
+  pinDeviceZone("Australia/Sydney");
+  await second.library.load();
+  flushSync();
+  pinDeviceZone("Mars/Olympus_Mons");
+  await second.library.load();
+  flushSync();
+  expect(second.target.querySelector("[data-zone-notice]")?.textContent).toContain("Mars/Olympus_Mons");
+  void unmount(second.shown);
 });

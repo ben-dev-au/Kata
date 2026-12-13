@@ -5,31 +5,27 @@
   import type { HTMLAttributes } from "svelte/elements";
 
   interface Props extends HTMLAttributes<HTMLDivElement> {
-    wide: boolean;
     children: Snippet;
     /** The button, styled as the notice's own. */
     action: Snippet;
   }
 
-  const { wide, children, action, ...rest }: Props = $props();
+  const { children, action, ...rest }: Props = $props();
 </script>
 
-<div class="floating" class:wide {...rest}>
+<div class="floating" data-floating {...rest}>
   <div class="words">{@render children()}</div>
   <div class="action">{@render action()}</div>
 </div>
 
 <style>
+  /* Placed by the shell's column of notices, above the page's foot. */
   .floating {
-    position: absolute;
-    inset-inline: 1rem;
-    /* On the phone the tabs below already keep clear of the screen's edge. */
-    bottom: 1rem;
-    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
+    width: 100%;
     max-width: 30rem;
     margin-inline: auto;
     padding: 0.5rem 0.5rem 0.5rem 1rem;
@@ -37,10 +33,7 @@
     background: var(--surface);
     box-shadow: var(--shadow-raised);
     font-size: 0.9375rem;
-  }
-
-  .wide {
-    bottom: calc(env(safe-area-inset-bottom) + 1rem);
+    pointer-events: auto;
   }
 
   .words {

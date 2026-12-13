@@ -414,7 +414,7 @@ export interface CardPreview {
 /** What saving an edit did. Nothing is written unless it is `saved`. */
 export type EditOutcome =
   | { kind: "saved"; seen: string }
-  /** Changed since it was read (here or on another device): the card now. */
+  /** A field it sets changed since it was read (here or on another device), or the kind, for its text: the card now. */
   | { kind: "changedElsewhere"; card: EditableCard }
   /** Deleted since it was read. */
   | { kind: "gone" };
@@ -449,9 +449,10 @@ export type CoreErrorDetail =
    * A read that offers cards, refused while `answers` given can't be saved
    * yet (a write failed): it would offer them again. Saving them first
    * answers it. `elsewhere` when those kept from last time wait because
-   * another copy of Kata holds the library.
+   * another copy of Kata holds the library; `unlocked`, how many of them
+   * wait because Kata couldn't lock its data folder.
    */
-  | { kind: "answersWaiting"; answers: number; elsewhere: boolean };
+  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: number };
 
 export class CoreError extends Error {
   readonly detail: CoreErrorDetail;
@@ -463,15 +464,17 @@ export class CoreError extends Error {
   }
 }
 
-/** Answers that wait to be saved, and whether another copy of Kata holds the library meanwhile. */
+/** Answers that wait to be saved, and whether another copy of Kata holds the library meanwhile, or Kata couldn't lock its data folder. */
 export interface Waiting {
   answers: number;
   elsewhere: boolean;
+  /** How many of `answers` wait because Kata couldn't lock its data folder. */
+  unlocked: number;
 }
 
 /** The answers that wait to be saved, when `error` refuses a read that offers cards until they are; otherwise `null`. */
 export function answersWaiting(error: unknown): Waiting | null {
-  return error instanceof CoreError && error.detail.kind === "answersWaiting" ? { answers: error.detail.answers, elsewhere: error.detail.elsewhere } : null;
+  return error instanceof CoreError && error.detail.kind === "answersWaiting" ? { answers: error.detail.answers, elsewhere: error.detail.elsewhere, unlocked: error.detail.unlocked } : null;
 }
 
 /** The time zone `error` says the core doesn't know, or `null` for any other error. */
@@ -555,7 +558,7 @@ export interface CoreApi {
   addCards(deck: string, cards: CardInput[]): Promise<string[]>;
   /** The card as the editor shows it, or `null` when it is missing or deleted. */
   cardForEdit(id: string): Promise<EditableCard | null>;
-  /** Save `edit` if nothing changed the card since the read that gave `seen`. */
+  /** Save `edit` if none of the fields it sets changed since the read that gave `seen` (the kind counts for the text); a change to another field stands beside it. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
   /**
    * Queue `edit` from the editor labelled `editor`, written `EDIT_DELAY_MS`

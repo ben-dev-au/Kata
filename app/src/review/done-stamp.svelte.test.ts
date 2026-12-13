@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The Done stamp carries the core's date for today, not one worked out
-// from the device's clock: the two can differ around midnight.
+// The Done stamp carries the core's date for the day the session finished,
+// not one worked out from the device's clock: the two can differ around
+// midnight. Once given, it stays while the card shows.
 import { flushSync, mount, unmount } from "svelte";
 import { expect, test, vi } from "vitest";
 import Done from "./Done.svelte";
@@ -31,5 +32,26 @@ test("the next review's stamp shows the date the core counts it on", () => {
   const shown = mount(Done, { target, props: { practice: false, everyDeck: true, early: false, name: "Today", summary, minutes: 1, next: { at, localDay }, date: localDay - 1, reduced: true } });
   flushSync();
   expect(target.querySelector("[data-next] [data-date-stamp]")?.textContent).toBe("TUE 8 DEC");
+  void unmount(shown);
+});
+
+test("the done stamp takes the first date it is given and keeps it", () => {
+  const target = document.createElement("div");
+  const summary = { answered: 3, rightFirstTime: 3, startMastered: 0, nowMastered: 0 };
+  const props = $state({ practice: false, everyDeck: true, early: false, name: "Today", summary, minutes: 1, next: null, date: null as number | null, reduced: true });
+  const shown = mount(Done, { target, props });
+  flushSync();
+  const stamp = () => target.querySelector<HTMLElement>("[data-done-stamp]");
+  // Unseen until its date is known, so its words never change once shown.
+  expect(stamp()?.style.visibility).toBe("hidden");
+  // The day the session finished, once read.
+  props.date = Date.UTC(2026, 11, 13) / 86_400_000;
+  flushSync();
+  expect(stamp()?.style.visibility).toBe("");
+  expect(stamp()?.textContent).toBe("DONE 13 DEC");
+  // A midnight passing while the card shows leaves it.
+  props.date = Date.UTC(2026, 11, 14) / 86_400_000;
+  flushSync();
+  expect(target.querySelector("[data-done-stamp]")?.textContent).toBe("DONE 13 DEC");
   void unmount(shown);
 });

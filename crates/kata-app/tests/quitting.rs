@@ -354,7 +354,7 @@ fn quitting_anyway_adds_to_a_file_not_yet_replayed() {
 fn a_file_that_cant_be_read_is_set_aside_never_deleted() {
     for (name, bytes) in [
         ("damaged", b"{\"version\": 1, \"items\": [ not json".to_vec()),
-        ("newer", b"{\"version\": 2, \"items\": [], \"somethingNew\": true}".to_vec()),
+        ("newer", b"{\"version\": 99, \"batches\": [], \"somethingNew\": true}".to_vec()),
         ("unknown", b"[1, 2, 3]".to_vec()),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -408,9 +408,31 @@ fn quitting_anyway_with_nowhere_to_keep_them_stays_held() {
 }
 
 #[test]
+fn an_edit_that_couldnt_be_kept_can_still_be_left_without_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, cards, other) = held_quit(dir.path());
+    assert_eq!(shared.ask_to_quit(), QuitStep::Held(LEFT));
+    // The file of kept writes can't be written: a folder stands where it
+    // is written before it is renamed into place.
+    let mut beside = file(dir.path()).into_os_string();
+    beside.push(".new");
+    fs::create_dir(&beside).unwrap();
+    assert!(matches!(shared.quit_anyway(), Err(CommandError::Failed { .. })));
+    // Nothing was kept: the editor may still leave without saving, and
+    // its edit is never written.
+    assert_eq!(shared.discard_edit(&cards[0], EDITOR), Ok(()));
+    assert_eq!(shared.unsaved(), Unsaved { edits: 0, ..LEFT });
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(shared.retry_quit(), QuitStep::Go);
+    let front = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().front;
+    assert_eq!(front, "France");
+}
+
+#[test]
 fn a_kept_item_reads_back_as_written() {
     let card: kata_core::ids::CardId = "0193a1b2-0000-7000-8000-000000000001".parse().unwrap();
-    let item = Kept::Edit { card, seen: "00".repeat(4), fields: vec![] };
+    let item =
+        Kept::Edit { card, seen: "00".repeat(4), fields: vec![], editor: Some(EDITOR.parse().unwrap()) };
     let text = serde_json::to_string(&item).unwrap();
     assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), item);
 }
@@ -460,6 +482,22 @@ fn a_kept_edit_meeting_a_change_made_elsewhere_is_told_and_kept_aside() {
     let (front, why, kept) = one_not_applied(dir.path(), &notices);
     assert_eq!((front, why), ("Francia", NotAppliedWhy::ChangedElsewhere));
     assert!(kept.contains("La France") && kept.contains(&cards[0]), "{kept}");
+}
+
+#[test]
+fn a_kept_edit_of_one_field_is_written_over_a_later_sessions_change_to_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards =
+        edit_kept_as(dir.path(), |_| CardEdit { front: None, back: Some("Paris".into()), ..edit_front("") });
+    // The next session changes the front before the kept edit is written.
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(notices, vec![], "nothing set aside");
+    let now = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Francia", "Paris"));
 }
 
 #[test]
@@ -782,7 +820,7 @@ fn a_read_that_offers_cards_says_kept_answers_wait_while_they_cant_be_written() 
     let day = commands::DayInput { zone: "UTC".into(), now: T0 + DAY };
     // The kept answers stopped short: read now, today would offer card 0 again.
     let read = shared.after_writes(|lib| commands::today(lib, &day)).map(|_| ());
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 0 }));
     other.execute_batch("COMMIT").unwrap();
     shared.retry_writes();
     // Saved on Try again: then today is read, with them written.
@@ -932,6 +970,152 @@ fn a_kept_edit_after_one_marked_written_still_meets_a_change_made_since() {
         matches!(notices.as_slice(), [Notice::EditNotApplied { why: NotAppliedWhy::ChangedElsewhere, .. }]),
         "{notices:?}"
     );
+}
+
+/// Kept on quitting anyway: two editors' edits of card 0's front from one
+/// read, "Mine" then "Theirs", with an edit of its back by the first after
+/// an answer.
+fn two_editors_kept(dir: &Path) -> Vec<String> {
+    let (shared, cards, other, _) = on_disk(dir);
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    shared.edit_card_later(&cards[0], EDITOR, &seen, edit_front("Mine")).unwrap();
+    shared.edit_card_later(&cards[0], "editor-b", &seen, edit_front("Theirs")).unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    let back = CardEdit { front: None, back: Some("Lutèce".into()), ..edit_front("") };
+    shared.edit_card_later(&cards[0], EDITOR, &seen, back).unwrap();
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    cards
+}
+
+#[test]
+fn two_editors_edits_kept_from_one_read_never_overwrite_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = two_editors_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    // The first editor's front stands, and its own later edit goes on from
+    // it; the second's, of the same field from the same read, is told of.
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str()), ("Mine", "Lutèce"));
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!((front, why), ("Mine", NotAppliedWhy::ChangedElsewhere));
+    assert!(kept.contains("Theirs"), "{kept}");
+}
+
+/// Kept on quitting anyway: `edits` of card 0, each an editor's from one
+/// read, in order, an answer between each so none replaces another.
+fn kept_from_one_read(dir: &Path, edits: Vec<(&str, CardEdit)>) -> Vec<String> {
+    let (shared, cards, other, _) = on_disk(dir);
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[0])).unwrap().unwrap().seen;
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.hold_writer();
+    for (editor, edit) in edits {
+        shared.edit_card_later(&cards[0], editor, &seen, edit).unwrap();
+        shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    }
+    assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+    assert_eq!(shared.quit_anyway(), Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    cards
+}
+
+#[test]
+fn a_kept_edit_never_goes_on_from_another_editors_change_of_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let reversed = CardEdit { kind: Some(CardKind::Reversed), front: None, ..edit_front("") };
+    let cards = kept_from_one_read(dir.path(), vec![(EDITOR, reversed), ("editor-b", edit_front("B front"))]);
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.kind, card.front.as_str()), (CardKind::Reversed, "France"));
+    let (_, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!(why, NotAppliedWhy::ChangedElsewhere);
+    assert!(kept.contains("B front"), "{kept}");
+}
+
+#[test]
+fn a_kept_edit_going_on_from_its_own_save_still_meets_another_editors_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let back = CardEdit { front: None, back: Some("B back".into()), ..edit_front("") };
+    let edits =
+        vec![(EDITOR, edit_front("A front")), ("editor-b", back), ("editor-b", edit_front("B front"))];
+    let cards = kept_from_one_read(dir.path(), edits);
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str()), ("A front", "B back"));
+    let (_, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!(why, NotAppliedWhy::ChangedElsewhere);
+    assert!(kept.contains("B front"), "{kept}");
+}
+
+#[test]
+fn edits_kept_by_an_older_kata_without_editors_never_overwrite_one_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = two_editors_kept(dir.path());
+    // As an older Kata kept them: no editor named, in the file's version before.
+    let path = file(dir.path());
+    let mut older: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    older["version"] = 4.into();
+    for batch in older["batches"].as_array_mut().unwrap() {
+        for item in batch["items"].as_array_mut().unwrap() {
+            assert!(item.as_object_mut().unwrap().remove("editor").is_some() || item["kind"] != "edit");
+        }
+    }
+    fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    // Each edit is taken as its own editor's: the second front meets the
+    // first as a change made since, never overwrites it. The back, a field
+    // no earlier edit set, still goes on.
+    let card = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str()), ("Mine", "Lutèce"));
+    assert!(
+        matches!(notices.as_slice(), [Notice::EditNotApplied { why: NotAppliedWhy::ChangedElsewhere, .. }]),
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn a_run_of_refused_answers_starts_no_write_past_the_opening_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = on_disk(dir.path()).1;
+    let card: kata_core::ids::CardId = cards[0].parse().unwrap();
+    let answer = |ticket: u64| Kept::Review {
+        ticket,
+        prompt: kata_core::ids::PromptRef { card, key: "front".parse().unwrap() },
+        grade: Grade::Good,
+        mode: StudyMode::Flip,
+        duration_ms: 1_000,
+        at_ms: T0 + i64::try_from(ticket).unwrap(),
+    };
+    unsaved::keep(&held(dir.path()), Batch::new(), (0..40).map(answer).collect()).unwrap();
+    // Card 0 is deleted elsewhere: each answer is refused when written.
+    let mut lib = reopened(dir.path());
+    lib.delete(EntityRef::Card(card)).unwrap();
+    // A disk slow to make a file lasting: the first write and its mark
+    // take longer than the 30 ms left once the room for one write is kept.
+    let slow = held(dir.path()).full_sync_with(|_| {
+        thread::sleep(Duration::from_millis(35));
+        Ok(())
+    });
+    let mut notices = Vec::new();
+    let replayed = unsaved::replay_at_open(&slow, &mut lib, &mut notices, Duration::from_millis(80));
+    assert_eq!(replayed, Replayed::Paused);
+    // Stopped after the first: the rest wait, and the refused one is not
+    // tried again.
+    assert_eq!(unsaved::waiting(&slow, Some(&lib)), Unsaved { answers: 39, edits: 0, undos: 0 });
+    drop(slow);
+    assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
+    assert_eq!(reviews_in(&lib), vec![]);
 }
 
 /// Kept: three answers to card 0, and a replay that stopped, as Kata
@@ -1329,12 +1513,18 @@ fn what_this_kata_doesnt_know_in_the_kept_file_is_kept() {
     kept["batches"][0]["somethingNew"] = serde_json::json!(1);
     fs::write(file(dir.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
     // Rewritten as the replay goes, then stopped, they stand as they were.
-    let _ = std::panic::catch_unwind(|| {
+    let rewritten = AtomicBool::new(false);
+    let crashed = std::panic::catch_unwind(|| {
         let mut lib = reopened(dir.path());
         unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+            if step == Step::Marked(0) {
+                rewritten.store(true, Ordering::SeqCst);
+            }
             assert_ne!(step, Step::Written(0), "the crash");
         });
     });
+    assert!(crashed.is_err(), "the replay reached the crash");
+    assert!(rewritten.load(Ordering::SeqCst), "the file was rewritten before it");
     let now = kept_json(dir.path());
     assert_eq!(
         (&now["alsoNew"], &now["batches"][0]["somethingNew"]),
@@ -1507,6 +1697,105 @@ fn an_edit_kept_aside_whose_folder_sync_failed_is_told_where() {
 }
 
 #[test]
+fn a_kept_edit_whose_usual_copy_cant_be_written_is_kept_aside_under_a_name_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    // The file of edits not applied can't be written, for good: a folder
+    // stands where it is written before it is renamed into place.
+    let mut beside = dir.path().join(unsaved::NOT_APPLIED_FILE).into_os_string();
+    beside.push(".new");
+    fs::create_dir(&beside).unwrap();
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    // Kept aside all the same, beside it, and told where.
+    let [Notice::EditNotApplied { front, why, kept_in: Some(kept_in) }] = notices.as_slice() else {
+        panic!("{notices:?}")
+    };
+    assert_eq!((front.as_str(), *why), ("Francia", NotAppliedWhy::ChangedElsewhere));
+    let stem = unsaved::NOT_APPLIED_FILE.strip_suffix(".json").unwrap();
+    assert!(
+        kept_in.starts_with(&format!("{stem}.edit-"))
+            && Path::new(kept_in).extension() == Some("json".as_ref())
+    );
+    let kept = fs::read_to_string(dir.path().join(kept_in)).unwrap();
+    assert!(kept.contains("La France") && kept.contains(&cards[0]), "{kept}");
+    assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "Francia");
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut Vec::new()), Replayed::Nothing);
+}
+
+#[test]
+fn a_kept_edit_kept_under_a_name_of_its_own_is_kept_once_however_often_replay_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    drop(lib);
+    let mut beside = dir.path().join(unsaved::NOT_APPLIED_FILE).into_os_string();
+    beside.push(".new");
+    fs::create_dir(&beside).unwrap();
+    // Kata stops just after the edit is kept aside, twice, before the file
+    // says so: each replay meets the same edit again.
+    for _ in 0..2 {
+        let crashed = std::panic::catch_unwind(|| {
+            let mut lib = reopened(dir.path());
+            unsaved::replay_with(&held(dir.path()), &mut lib, &mut Vec::new(), |step| {
+                assert_ne!(step, Step::Written(0), "the crash");
+            });
+        });
+        assert!(crashed.is_err());
+    }
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let [Notice::EditNotApplied { kept_in: Some(kept_in), .. }] = notices.as_slice() else {
+        panic!("{notices:?}")
+    };
+    let stem = unsaved::NOT_APPLIED_FILE.strip_suffix(".json").unwrap();
+    let copies: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(&format!("{stem}.edit-")))
+        .collect();
+    assert_eq!(copies, std::slice::from_ref(kept_in), "one copy of the one edit");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_kept_edit_no_copy_of_which_can_be_written_waits_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut lib = reopened(dir.path());
+    let seen = commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().seen;
+    commands::edit_card(&mut lib, &cards[0], &seen, edit_front("Francia")).unwrap();
+    // Once it is marked, nothing new can be made in the data folder.
+    let freed = FreedAfter(dir.path().to_owned());
+    let mut notices = Vec::new();
+    let replayed = unsaved::replay_with(&held(dir.path()), &mut lib, &mut notices, |step| {
+        if step == Step::Marked(0) {
+            immutable(dir.path());
+        }
+    });
+    assert!(
+        matches!(&replayed, Replayed::Stopped(why) if why.contains("couldn't be kept aside")),
+        "{replayed:?}"
+    );
+    assert_eq!(notices, vec![]);
+    assert!(fs::read_to_string(file(dir.path())).unwrap().contains("La France"), "still kept");
+    // Once it can be written, the edit is kept aside and told of.
+    drop(freed);
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    let (front, why, kept) = one_not_applied(dir.path(), &notices);
+    assert_eq!((front, why), ("Francia", NotAppliedWhy::ChangedElsewhere));
+    assert!(kept.contains("La France"), "{kept}");
+    assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "Francia");
+}
+
+#[test]
 fn writes_gathered_whose_folder_sync_failed_are_written_once() {
     let dir = tempfile::tempdir().unwrap();
     let (holding, cards, other, _) = on_disk(dir.path());
@@ -1534,6 +1823,51 @@ fn writes_gathered_whose_folder_sync_failed_are_written_once() {
     assert_eq!(grades(&lib), ["Good"]);
 }
 
+/// An answer kept in a file of its own in `dir`, then taken into the file
+/// there by an open whose folder sync failed: the file holds its batch
+/// and names the file it came from, which still stands. That file, and
+/// the library.
+fn taken_in_but_standing(dir: &Path) -> (PathBuf, Library) {
+    let own = kept_in_own_file(dir);
+    let mut lib = reopened(dir);
+    let replayed = unsaved::replay(&held_failing_syncs(dir, &[1, 2]), &mut lib, &mut Vec::new());
+    assert!(matches!(replayed, Replayed::Stopped(_)), "{replayed:?}");
+    assert!(own.exists());
+    (own, lib)
+}
+
+const ONE_ANSWER: Unsaved = Unsaved { answers: 1, edits: 0, undos: 0 };
+
+#[test]
+fn an_answer_in_the_file_and_in_its_own_file_still_standing_waits_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, lib) = taken_in_but_standing(dir.path());
+    assert_eq!(unsaved::waiting(&held(dir.path()), Some(&lib)), ONE_ANSWER);
+}
+
+#[test]
+fn a_file_taken_in_and_written_that_still_stands_waits_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let (own, mut lib) = taken_in_but_standing(dir.path());
+    // The next open writes its answer, but can't remove its file yet.
+    let replayed = unsaved::replay(&held_failing_syncs(dir.path(), &[1]), &mut lib, &mut Vec::new());
+    assert_eq!(replayed, Replayed::Written);
+    assert!(own.exists());
+    assert_eq!(grades(&lib), ["Good"]);
+    assert_eq!(unsaved::waiting(&held(dir.path()), Some(&lib)), Unsaved::default());
+}
+
+#[test]
+fn a_batch_in_the_file_waits_once_even_if_the_file_doesnt_name_where_it_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, lib) = taken_in_but_standing(dir.path());
+    // No path stores the file so; should one, the batch still waits once.
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(file(dir.path())).unwrap()).unwrap();
+    assert!(stored.as_object_mut().unwrap().remove("gathered").is_some());
+    fs::write(file(dir.path()), serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert_eq!(unsaved::waiting(&held(dir.path()), Some(&lib)), ONE_ANSWER);
+}
+
 /// An answer kept by a session that couldn't hold the folder `dir`, in a
 /// file of its own there: that file.
 fn kept_in_own_file(dir: &Path) -> PathBuf {
@@ -1554,6 +1888,46 @@ fn kept_in_own_file(dir: &Path) -> PathBuf {
         .map(|e| e.unwrap().path())
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("unsaved-writes.batch-"))
         .unwrap()
+}
+
+#[test]
+fn a_file_taken_in_stays_named_until_its_removal_surely_lasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let name = own.file_name().unwrap().to_string_lossy().into_owned();
+    let id = name.trim_start_matches("unsaved-writes.batch-").trim_end_matches(".json").to_owned();
+    // Taken in, and its file removed, but the folder's sync after fails:
+    // should the removal not last, the file must still name it as taken in.
+    let named = Mutex::new(None);
+    let mut lib = reopened(dir.path());
+    let replayed =
+        unsaved::replay_with(&held_failing_syncs(dir.path(), &[2]), &mut lib, &mut Vec::new(), |step| {
+            if step == Step::Marked(0) {
+                let stored: serde_json::Value =
+                    serde_json::from_slice(&fs::read(file(dir.path())).unwrap()).unwrap();
+                *named.lock().unwrap() = Some(stored["gathered"].clone());
+            }
+        });
+    assert!(!own.exists());
+    assert_eq!(named.into_inner().unwrap(), Some(serde_json::json!([id])));
+    assert_eq!(replayed, Replayed::Written);
+    assert_eq!(grades(&lib), ["Good"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn answers_in_a_sessions_own_file_left_as_it_was_are_counted_as_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = kept_in_own_file(dir.path());
+    let _freed = FreedAfter(own.clone());
+    immutable(&own);
+    let folder = held(dir.path());
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&folder, &mut lib, &mut notices), Replayed::Written);
+    assert!(matches!(notices.as_slice(), [Notice::LeftAsItWas { .. }]), "{notices:?}");
+    // Its answer isn't written: its card must not be offered again.
+    assert_eq!(unsaved::waiting(&folder, Some(&lib)), Unsaved { answers: 1, edits: 0, undos: 0 });
 }
 
 #[cfg(target_os = "macos")]
@@ -1661,6 +2035,49 @@ fn a_lock_lost_to_another_kata_is_taken_back_once_that_one_lets_go() {
     assert!(first.is_held(), "taken back");
     let third = DataFolder::hold_in(dir.path(), &[locks.path()], no_locks);
     assert!(matches!(third, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{third:?}");
+}
+
+/// Run `f` while the folder `locks` can't be used: a file stands at its
+/// path, so no lock in it can be made. The folder is made again after.
+fn with_locks_unusable<T>(locks: &Path, f: impl FnOnce() -> T) -> T {
+    fs::remove_dir_all(locks).unwrap();
+    fs::write(locks, b"").unwrap();
+    let out = f();
+    fs::remove_file(locks).unwrap();
+    fs::create_dir(locks).unwrap();
+    out
+}
+
+#[test]
+fn a_lock_that_cant_be_taken_back_is_tried_again_later() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let locks = locks.path().join("locks");
+    fs::create_dir(&locks).unwrap();
+    let first = held_looking_at_once(dir.path(), &locks, no_locks);
+    emptied(&locks);
+    let second = DataFolder::hold_in(dir.path(), &[&locks], no_locks).unwrap();
+    assert!(!first.is_held(), "another Kata holds it now");
+    drop(second);
+    // The other lets go, but taking it back fails once, as a disk fault does.
+    assert!(!with_locks_unusable(&locks, || first.is_held()));
+    assert!(first.is_held(), "taken back once the fault clears");
+}
+
+#[test]
+fn a_deleted_lock_that_cant_be_made_again_is_tried_again_later() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let locks = locks.path().join("locks");
+    fs::create_dir(&locks).unwrap();
+    let first = held_looking_at_once(dir.path(), &locks, no_locks);
+    // A cleaner deletes it, and making it again fails once, as a disk fault does.
+    assert!(!with_locks_unusable(&locks, || first.is_held()));
+    assert!(first.is_held(), "made again once the fault clears");
+    let second = DataFolder::hold_in(dir.path(), &[&locks], no_locks);
+    assert!(matches!(second, Err(kata_app::data_folder::NotHeld::Elsewhere)), "{second:?}");
 }
 
 #[test]
@@ -1782,11 +2199,259 @@ fn kept_answers_stopped_by_another_kata_say_so_and_are_written_once_it_lets_go()
     shared.retry_writes();
     assert!(shared.settle_writes(std::time::Duration::from_secs(60)).failed.is_some());
     let read = shared.after_writes(|_| Ok(()));
-    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true }));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true, unlocked: 0 }));
     // Once that one lets go, Try again takes the folder back and writes them.
     drop(second);
     shared.retry_writes();
     assert_eq!(shared.after_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn kept_answers_an_unguarded_open_cant_write_pause_study_until_try_again_writes_them() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    three_kept(dir.path());
+    // No lock of any kind can be had while it opens: the disk takes none,
+    // and this machine's lock folder can't be used just then.
+    let locks = locks(dir.path());
+    fs::create_dir_all(&locks).unwrap();
+    let shared = with_locks_unusable(&locks, || {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+        shared.use_folder(held_looking_at_once(dir.path(), &locks, no_locks));
+        let mut lib = reopened(dir.path());
+        shared.replay_kept_within(&mut lib, WHOLE);
+        shared.opener().finish(Ok(lib));
+        assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+        // Study would offer card 0 again: reads that offer cards say the
+        // answers wait; reads that only show the library answer all the same.
+        let read = shared.after_writes(|_| Ok(()));
+        assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
+        assert_eq!(shared.after_own_writes(|lib| Ok(grades(lib))), Ok(vec![]));
+        shared
+    });
+    // Try again takes the folder, now it can, and writes them.
+    shared.retry_writes();
+    assert_eq!(shared.after_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+}
+
+/// Opened on `dir`'s kept writes without holding its folder alone: told
+/// they wait, and this session's own answer to card 1 queued since.
+fn opened_unguarded_answering(dir: &Path, cards: &[String]) -> Arc<Shared> {
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(unguarded(dir));
+    let mut lib = reopened(dir);
+    shared.replay_kept_within(&mut lib, WHOLE);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+    shared.review_later(&front(&cards[1]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    shared
+}
+
+/// The grades of card `card`'s answers written so far.
+fn grades_of(shared: &Shared, card: &str) -> Vec<String> {
+    let card = card.to_owned();
+    shared
+        .after_own_writes(move |lib| {
+            Ok(reviews_in(lib).into_iter().filter(|r| r.0 == card).map(|r| r.1).collect())
+        })
+        .unwrap()
+}
+
+#[test]
+fn kept_answers_an_unguarded_open_cant_write_pause_only_reads_that_offer_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    // This session's own writes go on: its answer, and an edit.
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+    let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
+    shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Espagne")).unwrap();
+    assert!(matches!(shared.flush_edit(&cards[1], EDITOR), Ok(Some(_))));
+    assert_eq!(shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().front, "Espagne");
+    // Only reads that offer cards wait, for the kept answers alone.
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
+    // Try again while the folder still isn't held alone: they wait as they
+    // did, and nothing has failed.
+    shared.retry_writes();
+    assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
+    shared.review_later(&front(&cards[1]), Grade::Easy, StudyMode::Flip, 2_000).unwrap();
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good", "Easy"]);
+}
+
+#[test]
+fn a_try_again_between_catching_up_and_counting_kept_answers_still_pauses_study() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+    // Try again comes just as a read that offers cards has caught up: the
+    // kept answers are the writer's now, not yet written.
+    shared.hold_writer();
+    let again = Arc::clone(&shared);
+    shared.once_caught_up(move || again.retry_writes());
+    let read = shared.after_writes(|lib| Ok(grades(lib)));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
+    // Still not the folder's alone: they wait as they did.
+    shared.release_writer();
+    assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
+}
+
+#[test]
+fn kept_answers_an_unguarded_open_cant_write_never_stop_another_card_being_opened_to_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    // The kept answers are all card 0's: card 1 opens.
+    let open =
+        |shared: &Shared| shared.reading_to_edit(&cards[1], |lib| commands::card_for_edit(lib, &cards[1]));
+    let card = open(&shared).unwrap().unwrap();
+    assert_eq!(card.front, "Spain");
+    // The editor's own edit, queued, is written before the card is read again.
+    shared.edit_card_later(&cards[1], EDITOR, &card.seen, edit_front("Espagne")).unwrap();
+    assert_eq!(open(&shared).unwrap().unwrap().front, "Espagne");
+    // Reads that offer cards still wait for the kept answers.
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 }));
+}
+
+#[test]
+fn a_card_with_kept_answers_waiting_opens_to_edit_once_they_are_written() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let open =
+        |shared: &Shared| shared.reading_to_edit(&cards[0], |lib| commands::card_for_edit(lib, &cards[0]));
+    let locks = locks(dir.path());
+    fs::create_dir_all(&locks).unwrap();
+    let shared = with_locks_unusable(&locks, || {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+        shared.use_folder(held_looking_at_once(dir.path(), &locks, no_locks));
+        let mut lib = reopened(dir.path());
+        shared.replay_kept_within(&mut lib, WHOLE);
+        shared.opener().finish(Ok(lib));
+        assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+        // An edit could change what the kept answers answer, so the card
+        // waits for them, as study does.
+        assert_eq!(
+            open(&shared),
+            Err(CommandError::AnswersWaiting { answers: 3, elsewhere: false, unlocked: 3 })
+        );
+        shared
+    });
+    // Try again takes the folder and writes them: then the card opens, and
+    // an edit of it lands after the answers given before it.
+    shared.retry_writes();
+    let card = open(&shared).unwrap().unwrap();
+    let cloze = CardEdit {
+        kind: Some(CardKind::Cloze),
+        front: Some("{{c1::France}} is a country".into()),
+        ..edit_front("")
+    };
+    shared.edit_card_later(&cards[0], EDITOR, &card.seen, cloze).unwrap();
+    assert!(matches!(shared.flush_edit(&cards[0], EDITOR), Ok(Some(_))));
+    assert_eq!(shared.after_own_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn only_the_kept_answers_are_said_to_wait_for_the_lock_beside_this_sessions_own_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+    // This session's own answer fails to write, as a busy disk does.
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    shared.review_later(&front(&cards[1]), Grade::Easy, StudyMode::Flip, 2_000).unwrap();
+    assert!(shared.settle_writes(Duration::from_secs(60)).failed.is_some());
+    // Four wait: the three kept for want of a lock, and this session's own.
+    let read = shared.after_writes(|_| Ok(()));
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 4, elsewhere: false, unlocked: 3 }));
+}
+
+#[test]
+fn kept_answers_waiting_after_standing_down_for_another_kata_say_another_copy_has_it_open() {
+    let _no_spawning = no_spawning();
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    let locks = locks(dir.path());
+    fs::create_dir_all(&locks).unwrap();
+    // Opened with no lock to be had: the kept answers wait unguarded.
+    let shared = with_locks_unusable(&locks, || {
+        let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+        shared.use_folder(held_looking_at_once(dir.path(), &locks, no_locks));
+        let mut lib = reopened(dir.path());
+        shared.replay_kept_within(&mut lib, WHOLE);
+        shared.opener().finish(Ok(lib));
+        assert_eq!(shared.opening_notices(), Ok(vec![Notice::KeptWaiting]));
+        shared
+    });
+    // Another Kata takes the lock first; Try again finds it, and this one stands down.
+    let second = DataFolder::hold_in(dir.path(), &[&locks], no_locks).unwrap();
+    shared.retry_writes();
+    assert_eq!(shared.settle_writes(Duration::from_secs(60)).failed, None);
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 3, elsewhere: true, unlocked: 0 }));
+    // Once it lets go, Try again takes the folder and writes them.
+    drop(second);
+    shared.retry_writes();
+    assert_eq!(shared.after_writes(|lib| Ok(grades(lib))).unwrap(), ["Again", "Good", "Easy"]);
+    assert_eq!(grades_of(&shared, &cards[0]), ["Again", "Good", "Easy"]);
+}
+
+#[test]
+fn kept_edits_alone_an_unguarded_open_cant_write_pause_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(shared.after_writes(|_| Ok(())), Ok(()));
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+}
+
+#[test]
+fn an_unreadable_kept_file_an_unguarded_open_finds_pauses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards = three_kept(dir.path());
+    fs::write(file(dir.path()), b"{\"version\": 1, \"items\": [ not json").unwrap();
+    let shared = opened_unguarded_answering(dir.path(), &cards);
+    assert_eq!(shared.after_writes(|_| Ok(())), Ok(()));
+    assert_eq!(grades_of(&shared, &cards[1]), ["Good"]);
+}
+
+#[test]
+fn answers_still_in_a_session_file_pause_study_when_taking_them_in_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    // Kept by a session that couldn't hold the folder: in a file of its own.
+    let cards = {
+        let (shared, cards, other, _) = on_disk(dir.path());
+        shared.use_folder(unguarded(dir.path()));
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        shared.hold_writer();
+        shared.review_later(&front(&cards[0]), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+        assert!(matches!(shared.ask_to_quit(), QuitStep::Held(_)));
+        assert_eq!(shared.quit_anyway(), Ok(()));
+        other.execute_batch("COMMIT").unwrap();
+        cards
+    };
+    assert!(!file(dir.path()).exists());
+    // The next Kata holds the folder, but can't take the file in: the disk
+    // won't make the main file lasting.
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
+    shared.use_folder(held(dir.path()).full_sync_with(|_| Err(std::io::Error::other("the disk failed"))));
+    let mut lib = reopened(dir.path());
+    shared.replay_kept_within(&mut lib, WHOLE);
+    shared.opener().finish(Ok(lib));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
+    let read = shared.after_writes(|_| Ok(()));
+    assert_eq!(read, Err(CommandError::AnswersWaiting { answers: 1, elsewhere: false, unlocked: 0 }));
+    assert_eq!(shared.unsaved(), Unsaved { answers: 1, edits: 0, undos: 0 });
+    assert_eq!(shared.with(|lib| Ok(reviews_in(lib).len())), Ok(0));
+    drop(cards);
 }
 
 #[test]
@@ -1887,6 +2552,9 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     let kept = many_kept(dir.path(), &cards[0], 400);
     let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
     shared.use_folder(held(dir.path()));
+    // What opening leaves waits until the read below has run, however
+    // slow this thread is to reach it.
+    shared.hold_writer();
     let mut lib = reopened(dir.path());
     let opening = std::time::Instant::now();
     shared.replay_kept(&mut lib);
@@ -1897,17 +2565,30 @@ fn opening_with_many_kept_writes_waits_no_longer_than_its_budget() {
     assert!(waited < unsaved::OPENING_BUDGET * 4, "opening waited {waited:?}");
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::StillSaving]));
     // What the person waits for next: Home's read of the decks, which
-    // shows what is written so far, long before they are all written.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    let read = std::time::Instant::now();
-    let seen = shared
-        .after_own_writes(|lib| {
+    // shows what is written so far, long before they are all written. Read
+    // on a thread of its own, so a read that waits for the held writer
+    // fails the test, its writer let go, rather than hanging it.
+    let (sent, read_back) = std::sync::mpsc::channel();
+    let reading = Arc::clone(&shared);
+    let reader = thread::spawn(move || {
+        let read = Instant::now();
+        let seen = reading.after_own_writes(|lib| {
             commands::decks(lib, &commands::DayInput { zone: "UTC".into(), now: T0 })?;
             Ok(grades(lib).len())
-        })
-        .unwrap();
-    let read_waited = read.elapsed();
+        });
+        let _ = sent.send((seen, read.elapsed()));
+    });
+    let (seen, read_waited) = match read_back.recv_timeout(Duration::from_secs(30)) {
+        Ok(read) => read,
+        Err(e) => {
+            shared.release_writer();
+            panic!("the deck list's read didn't end within 30 s, waiting for the writes kept: {e}");
+        }
+    };
+    reader.join().unwrap();
+    let seen = seen.unwrap();
     assert!(seen < 400, "the deck list waited {read_waited:?}, for every write");
+    shared.release_writer();
     // A read that offers cards to answer waits for them all: none answered
     // last time is offered again.
     let read = std::time::Instant::now();
@@ -1994,32 +2675,40 @@ fn each_way_a_disk_refuses_to_write_through_falls_back_to_a_plain_sync() {
     }
 }
 
-#[cfg(unix)]
+/// Make the log of marks in `dir` unreadable, whoever reads it: moved
+/// aside, a folder stands at its path. Undone by [`log_readable_again`].
+fn log_unreadable(dir: &Path) {
+    let log = dir.join(unsaved::PROGRESS_FILE);
+    fs::rename(&log, dir.join("progress-aside")).unwrap();
+    fs::create_dir(&log).unwrap();
+}
+
+fn log_readable_again(dir: &Path) {
+    let log = dir.join(unsaved::PROGRESS_FILE);
+    fs::remove_dir(&log).unwrap();
+    fs::rename(dir.join("progress-aside"), &log).unwrap();
+}
+
 #[test]
 fn a_log_of_marks_that_cant_be_read_stops_the_replay_rather_than_write_twice() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept_written_to(dir.path(), 1);
-    let log = dir.path().join(unsaved::PROGRESS_FILE);
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    log_unreadable(dir.path());
     let mut lib = reopened(dir.path());
     let stopped = replay(dir.path(), &mut lib);
     assert!(matches!(stopped, Replayed::Stopped(_)), "{stopped:?}");
     // Readable again, it is written from where the log says, each once.
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    log_readable_again(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     let of: Vec<String> = reviews_in(&lib).into_iter().filter(|r| r.0 == cards[0]).map(|r| r.1).collect();
     assert_eq!(of, ["Again", "Good", "Easy"]);
 }
 
-#[cfg(unix)]
 #[test]
 fn writes_kept_while_the_log_cant_be_read_go_beside_the_file_and_are_written_once() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let cards = three_kept_written_to(dir.path(), 1);
-    let log = dir.path().join(unsaved::PROGRESS_FILE);
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    log_unreadable(dir.path());
     let card: kata_core::ids::CardId = cards[1].parse().unwrap();
     let prompt = kata_core::ids::PromptRef { card, key: "front".parse().unwrap() };
     let answer = Kept::Review {
@@ -2032,7 +2721,7 @@ fn writes_kept_while_the_log_cant_be_read_go_beside_the_file_and_are_written_onc
     };
     unsaved::keep(&held(dir.path()), Batch::began_at(T0 + DAY), vec![answer]).unwrap();
     assert!(kept_json(dir.path()).get("progress").is_some(), "the file, and so its log, left as they were");
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    log_readable_again(dir.path());
     let mut lib = reopened(dir.path());
     assert_eq!(replay(dir.path(), &mut lib), Replayed::Written);
     // Each once, in the order kept: the first session's, then the answer
@@ -2142,13 +2831,17 @@ fn writes_left_wait_while_the_folder_is_no_longer_held_alone() {
 }
 
 /// A session opening on 400 answers kept in `dir`, writing what opening
-/// left in the background: the session and its cards.
-fn opened_on_many_kept(dir: &Path) -> (Arc<Shared>, Vec<String>) {
+/// left in the background, unless `hold` holds that back until released:
+/// the session and its cards.
+fn opened_on_many_kept(dir: &Path, hold: bool) -> (Arc<Shared>, Vec<String>) {
     let (holding, cards, _other, _) = on_disk(dir);
     drop(holding);
     many_kept(dir, &cards[0], 400);
     let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0 + DAY))));
     shared.use_folder(held(dir));
+    if hold {
+        shared.hold_writer();
+    }
     let mut lib = reopened(dir);
     shared.replay_kept(&mut lib);
     shared.opener().finish(Ok(lib));
@@ -2158,11 +2851,12 @@ fn opened_on_many_kept(dir: &Path) -> (Arc<Shared>, Vec<String>) {
 #[test]
 fn an_edit_left_without_saving_while_kept_writes_are_written_is_never_written() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, cards) = opened_on_many_kept(dir.path());
+    let (shared, cards) = opened_on_many_kept(dir.path(), true);
     let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
     shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Left unsaved")).unwrap();
     assert!(shared.unsaved().answers > 0, "kept writes still being written");
     shared.discard_edit(&cards[1], EDITOR).unwrap();
+    shared.release_writer();
     shared.kept_written();
     let settled = shared.settle_writes(std::time::Duration::from_secs(30));
     assert_eq!((settled.saving, settled.failed), (false, None));
@@ -2173,19 +2867,20 @@ fn an_edit_left_without_saving_while_kept_writes_are_written_is_never_written() 
 #[test]
 fn edits_from_one_read_while_kept_writes_are_written_wait_as_one() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, cards) = opened_on_many_kept(dir.path());
+    let (shared, cards) = opened_on_many_kept(dir.path(), true);
     let seen = shared.with(|lib| commands::card_for_edit(lib, &cards[1])).unwrap().unwrap().seen;
     shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("First")).unwrap();
     shared.edit_card_later(&cards[1], EDITOR, &seen, edit_front("Second")).unwrap();
     assert!(shared.unsaved().answers > 0, "kept writes still being written");
     assert_eq!(shared.unsaved().edits, 1);
+    shared.release_writer();
     shared.kept_written();
 }
 
 #[test]
 fn a_read_that_shows_the_library_still_waits_for_this_sessions_own_writes() {
     let dir = tempfile::tempdir().unwrap();
-    let (shared, cards) = opened_on_many_kept(dir.path());
+    let (shared, cards) = opened_on_many_kept(dir.path(), false);
     shared.review_later(&front(&cards[0]), Grade::Hard, StudyMode::Flip, 1_000).unwrap();
     // Queued behind the kept writes, so read only once they are written too.
     let seen = shared.after_own_writes(|lib| Ok(grades(lib))).unwrap();

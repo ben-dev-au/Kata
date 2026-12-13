@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
+  import { tick } from "svelte";
   import { answersWaiting, isGone, type DeckSummary, type Today, type Waiting } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
@@ -10,6 +11,7 @@
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
   import { calendarDate } from "../nav/day";
+  import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
   interface Group {
     readonly key: string;
@@ -32,11 +34,13 @@
   /** Answers that can't be saved yet, while today's offer waits for them. */
   let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
+  /** The latest read of today's offer, settled either way. */
+  let todayRead: Promise<void> = Promise.resolve();
 
   $effect(() => {
     void library.changes;
     const read = ++todayReads;
-    library.core.today(library.day).then(
+    todayRead = library.core.today(library.day).then(
       (found) => {
         if (read === todayReads) {
           today = found;
@@ -75,6 +79,15 @@
   async function saveThenRead() {
     await library.core.retryWrites().catch(() => undefined);
     await library.settle();
+    // The read the settling started, then the bar it draws.
+    await tick();
+    await todayRead;
+    await tick();
+    if (waiting === null) {
+      // Try again is gone with the answers it saved: on to what the bar
+      // offers now, or the page's title when it offers nothing to press.
+      focusIfLost(document.querySelector<HTMLElement>("[data-top] [data-ready] button") ?? pageTitle());
+    }
   }
 
   let making = $state<NewKind | null>(null);

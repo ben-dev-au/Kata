@@ -184,12 +184,20 @@ fn the_deck_list_counts_what_review_due_asks() {
     lib.add_cards(other, basic(5)).unwrap();
     lib.review(front(due), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 90 * 24 * HOUR_MS);
-    let day = T0 + 89 * 24 * HOUR_MS;
+    // The UTC day the reviews below are written on: T0 falls late in its UTC day.
+    let day = T0 + 90 * 24 * HOUR_MS;
     // Begun today and missed, so due again within the day, with a side still new.
     let begun = lib.add_cards(deck, vec![qa(CardKind::Reversed, "Begun", "B")]).unwrap()[0];
     lib.review(front(begun), Grade::Again, StudyMode::Flip, 1_000).unwrap();
     lib.review(front(passed), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 90 * 24 * HOUR_MS + HOUR_MS);
+    // Begun today with a side still new: missed, so due, in one deck; passed,
+    // so begun and not due, in the other. The comparisons below then cover
+    // begun cards, not only due and new ones.
+    for (d, due_and_begun) in [(deck, (1, 0)), (other, (1, 1))] {
+        let listed = lib.decks(&Day::utc(day)).unwrap().into_iter().find(|l| l.id == d).unwrap();
+        assert_eq!((listed.due_cards, listed.started_cards), due_and_begun, "deck {d:?}");
+    }
     for (scope, d) in [(Scope::Deck(deck), deck), (Scope::Deck(other), other)] {
         let asked = walk(&lib, &StudyQuery { day: Day::utc(day), ..query(scope, StudyMode::Flip) }, 9);
         assert_eq!(ready_in(&lib, day, d), distinct_cards(&asked).len(), "deck {d:?}");
