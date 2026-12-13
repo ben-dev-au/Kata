@@ -16,7 +16,7 @@
   import type { Feel } from "./drag";
   import ChoiceActs from "./ChoiceActs.svelte";
   import Done from "./Done.svelte";
-  import { stampDate } from "./finish-date";
+  import { readSince, stampDate } from "./finish-date";
   import FlipActs from "./FlipActs.svelte";
   import MatchBoard from "./MatchBoard.svelte";
   import { flyAway } from "./fly";
@@ -83,7 +83,7 @@
       held: heldAtFinish,
       session: session.finishedOn,
       settled: finishSettled,
-      readSince: finishedAt !== null && library.dayRead !== null && library.day.now >= finishedAt ? library.date : null,
+      readSince: readSince(finishedAt, library.day.now, library.date),
     }),
   );
   let finished = false;

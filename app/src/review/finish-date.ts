@@ -24,3 +24,8 @@ export interface Finish {
 export function stampDate(finish: Finish): number | null {
   return finish.held ?? finish.session ?? (finish.settled ? finish.readSince : null);
 }
+
+/** `date`, the library's, when its day was asked for at `askedAt`, at or after `finishedAt`; otherwise `null`. */
+export function readSince(finishedAt: number | null, askedAt: number, date: number | null): number | null {
+  return finishedAt !== null && askedAt >= finishedAt ? date : null;
+}
