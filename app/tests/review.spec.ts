@@ -370,8 +370,10 @@ async function noteStamps(page: Page): Promise<() => Promise<string[]>> {
     (window as unknown as { kataStamps: string[] }).kataStamps = seen;
     const look = () => {
       const stamp = document.querySelector<HTMLElement>("[data-done-stamp]");
-      if (stamp && getComputedStyle(stamp).visibility !== "hidden" && seen.at(-1) !== stamp.textContent) {
-        seen.push(stamp.textContent ?? "");
+      // A stamp kept hidden until its date is known is noted once as "hidden".
+      const now = !stamp ? null : getComputedStyle(stamp).visibility === "hidden" ? "hidden" : (stamp.textContent ?? "");
+      if (now !== null && seen.at(-1) !== now) {
+        seen.push(now);
       }
     };
     new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -411,7 +413,7 @@ test("a_session_finished_past_midnight_stamps_the_new_day_once_known_and_never_c
   const stamps = await noteStamps(page);
   await finishWith(page, () => page.clock.setSystemTime(new Date(2026, 11, 8, 0, 0, 30)));
   await expect(layer(page).locator("[data-next]")).toBeVisible();
-  expect(await stamps()).toEqual(["DONE 8 DEC"]);
+  expect(await stamps()).toEqual(["hidden", "DONE 8 DEC"]);
 });
 
 test("a_session_finished_after_a_flight_across_the_date_line_stamps_the_sessions_own_date", async ({ page }) => {
@@ -436,7 +438,7 @@ test("a_session_finished_after_a_flight_across_the_date_line_stamps_the_sessions
     }),
   );
   await expect(layer(page).locator("[data-next]")).toBeVisible();
-  expect(await stamps()).toEqual(["DONE 6 DEC"]);
+  expect(await stamps()).toEqual(["hidden", "DONE 6 DEC"]);
 });
 
 test("a_day_turning_mid_session_keeps_the_session", async ({ page }) => {
