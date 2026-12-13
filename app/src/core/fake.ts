@@ -49,6 +49,7 @@ import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
+import { placeDecks, type Place } from "./fake-tree";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { INTERVAL_MS } from "./fake-catching-up";
@@ -232,6 +233,11 @@ interface FakeDeck {
   /** Assessment dates, `YYYY-MM-DD`, sorted and each once. */
   assessments: string[];
   nice: boolean;
+  /** The deck it sits inside, as written (decision 112). */
+  parent: string | null;
+  archived: boolean;
+  /** When its parent was last set, so a loop is cut at the deck moved last. */
+  parentSet: number;
 }
 
 /** A stable made-up id for `n` in `space`, spelled as the core spells ids. */
@@ -482,6 +488,8 @@ function checkedCardAndEditor(cardId: string, editor: string): string {
 export class FakeCore implements CoreApi {
   readonly #decks: FakeDeck[] = [];
   readonly #collections: CollectionSummary[];
+  /** Collections archived (decision 118). */
+  readonly #archivedCollections = new Set<string>();
   /** Each deck's cards in list order (by id). */
   readonly #cards = new Map<string, FakeCard[]>();
   readonly #cardsById = new Map<string, FakeCard>();
@@ -577,6 +585,9 @@ export class FakeCore implements CoreApi {
         codeLanguage: "",
         assessments: [],
         nice: false,
+        parent: null,
+        archived: false,
+        parentSet: 0,
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < total; k += 1, n += 1) {
@@ -603,6 +614,9 @@ export class FakeCore implements CoreApi {
         codeLanguage: "",
         assessments: [],
         nice: false,
+        parent: null,
+        archived: false,
+        parentSet: 0,
       };
       const list: FakeCard[] = [];
       for (let k = 0; k < s.cards; k += 1, n += 1) {
@@ -634,7 +648,8 @@ export class FakeCore implements CoreApi {
       // The slots go to the library's oldest cards that need one, as Review all
       // takes them; one that is due counts as due, not new.
       const taken = new Map<string, number>();
-      for (const card of this.#slotted([...this.#cardsById.values()].filter((c) => !c.suspended), begun, slots)) {
+      const hidden = this.#hidden();
+      for (const card of this.#slotted([...this.#cardsById.values()].filter((c) => !c.suspended && !hidden.has(c.deck)), begun, slots)) {
         taken.set(card.deck, (taken.get(card.deck) ?? 0) + 1);
       }
       return { day: counted(day), decks: this.#decks.map((d) => this.#summary(d, { day, begun, slots, taken })) };
@@ -749,7 +764,7 @@ export class FakeCore implements CoreApi {
       const checked = checkedName(name);
       const into = collection === null ? null : this.#liveCollection(collection, true);
       this.#made += 1;
-      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "", assessments: [], nice: false };
+      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "", assessments: [], nice: false, parent: null, archived: false, parentSet: 0 };
       this.#decks.push(deck);
       this.#cards.set(deck.id, []);
       this.#sortDecks();
@@ -1164,7 +1179,7 @@ export class FakeCore implements CoreApi {
   #studyCardRead(cardId: string, mode: StudyMode): Promise<StudyPrompt[]> {
     return this.#answer(() => {
       const card = this.#cardsById.get(parsedId(cardId));
-      if (!card || card.suspended) {
+      if (!card || card.suspended || this.#hidden().has(card.deck)) {
         return [];
       }
       const deckCards = (this.#cards.get(card.deck) ?? []).filter((c) => !c.suspended);
@@ -1433,10 +1448,11 @@ export class FakeCore implements CoreApi {
   /** What today's view reads: every prompt that can be studied, every answer. */
   #todaySource(day: ZonedDay): TodaySource {
     const decks = new Map(this.#decks.map((d) => [d.id, d]));
+    const hidden = this.#hidden();
     const prompts: TodaySource["prompts"][number][] = [];
     for (const card of this.#cardsById.values()) {
       const deck = decks.get(card.deck);
-      if (card.suspended || !deck) continue;
+      if (card.suspended || !deck || hidden.has(deck.id)) continue;
       let ord = 0;
       for (const [key, schedule] of card.prompts) {
         prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, last: schedule.last, reps: schedule.reps, added: card.added, nice: Boolean(card.nice) || deck.nice });
@@ -1532,10 +1548,21 @@ export class FakeCore implements CoreApi {
     };
   }
 
-  /** Live cards in `scope` that aren't suspended: the ones studied. */
+  /** Live cards in `scope` that can be studied: not suspended, in no hidden deck. */
   #inScope(scope: Scope): FakeCard[] {
     const cards = scope.kind === "all" ? this.#cardsById.values() : (this.#cards.get(parsedId(scope.deck)) ?? []);
-    return [...cards].filter((c) => !c.suspended);
+    const hidden = this.#hidden();
+    return [...cards].filter((c) => !c.suspended && !hidden.has(c.deck));
+  }
+
+  /** Where each deck sits (decisions 115, 116 and 118), as the core works it out. */
+  #places(): Map<string, Place> {
+    return placeDecks(this.#decks, this.#archivedCollections);
+  }
+
+  /** Decks that are archived, under an archived deck, or in an archived collection. */
+  #hidden(): Set<string> {
+    return new Set([...this.#places()].filter(([, p]) => p.hidden).map(([deck]) => deck));
   }
 
   /**

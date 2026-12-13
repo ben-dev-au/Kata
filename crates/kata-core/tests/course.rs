@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, card, device_at, exchange};
+use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, card, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField};
@@ -406,7 +406,7 @@ fn a_version_6_file_gains_course_data() {
     };
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V7} PRAGMA user_version = 6;"))
+        .execute_batch(&format!("{UNDO_V8} {UNDO_V7} PRAGMA user_version = 6;"))
         .unwrap();
     let mut lib =
         Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0 + 2 * HOUR_MS))).unwrap();
@@ -428,7 +428,7 @@ fn the_undo_steps_chain() {
     drop(Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap());
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"))
+        .execute_batch(&format!("{UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"))
         .unwrap();
     drop(Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap());
 }

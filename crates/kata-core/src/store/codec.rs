@@ -116,9 +116,10 @@ pub(crate) fn deck_field_value(field: &DeckField) -> Result<Value> {
     Ok(match field {
         DeckField::Name(name) | DeckField::CodeLanguage(name) => Value::Text(name.clone()),
         DeckField::Collection(Some(c)) => Value::Blob(c.as_uuid().as_bytes().to_vec()),
-        DeckField::Collection(None) => Value::Null,
         DeckField::Assessments(dates) => json_list(&crate::date::sorted_valid_dates(dates))?,
-        DeckField::Nice(on) => Value::Integer(i64::from(*on)),
+        DeckField::Nice(on) | DeckField::Archived(on) => Value::Integer(i64::from(*on)),
+        DeckField::Parent(Some(d)) => Value::Blob(d.as_uuid().as_bytes().to_vec()),
+        DeckField::Collection(None) | DeckField::Parent(None) => Value::Null,
     })
 }
 
@@ -134,6 +135,7 @@ pub(crate) fn ignored_deck_field(field: &DeckField) -> bool {
 pub(crate) fn collection_field_value(field: &CollectionField) -> Value {
     match field {
         CollectionField::Name(name) => Value::Text(name.clone()),
+        CollectionField::Archived(on) => Value::Integer(i64::from(*on)),
     }
 }
 

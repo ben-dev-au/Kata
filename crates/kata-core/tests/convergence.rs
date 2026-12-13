@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use kata_core::clock::{Hlc, MAX_DRIFT_MS, WallClock};
-use kata_core::event::{CardField, DeckField, EntityRef, Event, Op};
+use kata_core::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op};
 use kata_core::ids::{CardId, CollectionId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::Setting;
@@ -104,6 +104,19 @@ enum Local {
         deck: usize,
         on: bool,
     },
+    /// Puts a deck inside another, or at the top when `parent` is `None`.
+    Nest {
+        deck: usize,
+        parent: Option<usize>,
+    },
+    ArchiveDeck {
+        deck: usize,
+        on: bool,
+    },
+    ArchiveCollection {
+        collection: usize,
+        on: bool,
+    },
     MarkNice {
         card: usize,
         on: bool,
@@ -167,6 +180,9 @@ fn local() -> impl Strategy<Value = Local> {
         1 => i().prop_map(|collection| Local::DeleteCollection { collection }),
         1 => (i(), 0..DATES.len()).prop_map(|(deck, dates)| Local::Assess { deck, dates }),
         1 => (i(), any::<bool>()).prop_map(|(deck, on)| Local::MarkDeckNice { deck, on }),
+        2 => (i(), prop::option::of(i())).prop_map(|(deck, parent)| Local::Nest { deck, parent }),
+        1 => (i(), any::<bool>()).prop_map(|(deck, on)| Local::ArchiveDeck { deck, on }),
+        1 => (i(), any::<bool>()).prop_map(|(collection, on)| Local::ArchiveCollection { collection, on }),
         1 => (i(), any::<bool>()).prop_map(|(card, on)| Local::MarkNice { card, on }),
         2 => (0..SETTINGS.len()).prop_map(|setting| Local::Set { setting }),
     ]
@@ -243,6 +259,36 @@ impl Device {
 
     fn all_events(&self) -> Vec<Event> {
         self.lib.events_since(&VersionVector::default()).unwrap()
+    }
+
+    /// Puts decks inside decks and archives, as [`Device::act`] does the rest.
+    fn organise(&mut self, op: &Local) {
+        let pick = |n: usize, len: usize| (len > 0).then(|| n % len);
+        match *op {
+            Local::Nest { deck, parent } => {
+                let decks = self.decks();
+                let target = match parent {
+                    None => Some(None),
+                    Some(p) => pick(p, decks.len()).map(|j| Some(decks[j])),
+                };
+                if let (Some(i), Some(target)) = (pick(deck, decks.len()), target) {
+                    self.lib.set_deck(decks[i], vec![DeckField::Parent(target)]).unwrap();
+                }
+            }
+            Local::ArchiveDeck { deck, on } => {
+                let decks = self.decks();
+                if let Some(i) = pick(deck, decks.len()) {
+                    self.lib.set_deck(decks[i], vec![DeckField::Archived(on)]).unwrap();
+                }
+            }
+            Local::ArchiveCollection { collection, on } => {
+                let collections = self.collections();
+                if let Some(i) = pick(collection, collections.len()) {
+                    self.lib.set_collection(collections[i], vec![CollectionField::Archived(on)]).unwrap();
+                }
+            }
+            _ => unreachable!("not an organising action"),
+        }
     }
 
     /// Does one local action. An index picks among what this device can see
@@ -336,6 +382,9 @@ impl Device {
                 if let Some(i) = pick(deck, decks.len()) {
                     self.lib.set_deck(decks[i], vec![DeckField::Nice(on)]).unwrap();
                 }
+            }
+            Local::Nest { .. } | Local::ArchiveDeck { .. } | Local::ArchiveCollection { .. } => {
+                self.organise(op);
             }
             Local::MarkNice { card, on } => self.edit(card, CardField::Nice(on)),
             Local::Set { setting } => {

@@ -14,9 +14,10 @@ use super::codec::{
     card_field_value, collection_field_value, deck_field_value, grade_from_rating, hlc_from_key, hlc_key,
     ignored_deck_field, kind_from_text, mode_text, prompt_ord,
 };
+use super::tree;
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
-use crate::event::{DeckField, EntityRef, Event, Op, Review};
+use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review};
 use crate::ids::{CardId, DeviceId, EventId, PromptKey};
 use crate::prompts::prompt_keys;
 use crate::scheduler::{PromptSchedule, ReviewEntry, Scheduler};
@@ -79,43 +80,25 @@ pub(crate) fn entity_clock(conn: &Connection, table: Table, id: Uuid) -> Result<
 pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Event) -> Result<()> {
     let hlc = hlc_key(&event.hlc);
     match &event.op {
-        Op::SetCollection { id, fields } => {
-            let id = id.as_uuid();
-            touch(conn, Table::Collections, id, &hlc)?;
-            for field in fields {
-                set_field(conn, Table::Collections, id, field.name(), &collection_field_value(field), &hlc)?;
-            }
-            refresh_live(conn, Table::Collections, id)
-        }
-        Op::SetDeck { id, fields } => {
-            let id = id.as_uuid();
-            // An ignored field claims no clock, so it never stops a later
-            // change. A change of nothing but ignored fields is no change at
-            // all, so it never brings back a deck deleted before it.
-            let kept: Vec<&DeckField> = fields.iter().filter(|f| !ignored_deck_field(f)).collect();
-            if kept.is_empty() && !fields.is_empty() {
-                return Ok(());
-            }
-            let arrived = !has_row(conn, Table::Decks, id)?;
-            touch(conn, Table::Decks, id, &hlc)?;
-            for field in kept {
-                set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field)?, &hlc)?;
-            }
-            if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
-                copy_deck_mark(conn, id)?;
-            }
-            refresh_live(conn, Table::Decks, id)?;
-            if arrived { deck_arrived(conn, id) } else { Ok(()) }
-        }
+        Op::SetCollection { id, fields } => set_collection(conn, id.as_uuid(), fields, &hlc),
+        Op::SetDeck { id, fields } => set_deck(conn, id.as_uuid(), fields, &hlc),
         Op::SetCard { id, fields } => {
             let id = id.as_uuid();
+            // A card leaving a deleted deck can let it go, which moves what
+            // is inside it.
+            let old_deck = if fields.iter().any(|f| matches!(f, CardField::Deck(_))) {
+                card_deck(conn, id)?
+            } else {
+                None
+            };
             touch(conn, Table::Cards, id, &hlc)?;
             for field in fields {
                 set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
             mark_added(conn, id, event.hlc.wall_ms)?;
             refresh_live(conn, Table::Cards, id)?;
-            refresh_card_prompts(conn, id)
+            refresh_card_prompts(conn, id)?;
+            tree::settle_card_deck(conn, id, old_deck)
         }
         Op::Delete { target } => {
             let (table, id) = Table::of(*target);
@@ -125,7 +108,14 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             if arrived {
                 deck_arrived(conn, id)?;
             }
-            if let Table::Cards = table { copy_card_to_prompts(conn, id) } else { Ok(()) }
+            match table {
+                Table::Cards => {
+                    copy_card_to_prompts(conn, id)?;
+                    tree::settle_card_deck(conn, id, None)
+                }
+                Table::Decks => tree::settle(conn, &[id]),
+                Table::Collections => tree::settle_collection(conn, id),
+            }
         }
         Op::Review(review) => {
             let card = review.prompt.card.as_uuid();
@@ -133,7 +123,8 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             touch(conn, Table::Cards, card, &hlc)?;
             refresh_live(conn, Table::Cards, card)?;
             refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
-            copy_card_to_prompts(conn, card)
+            copy_card_to_prompts(conn, card)?;
+            tree::settle_card_deck(conn, card, None)
         }
         Op::Setting { name, value } => {
             if claim(conn, SETTING_ENTITY, name, &hlc)? {
@@ -165,6 +156,58 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
     }
 }
 
+/// A collection's change. Archiving it, or it coming or going, moves where
+/// its decks sit.
+fn set_collection(conn: &Connection, id: Uuid, fields: &[CollectionField], hlc: &[u8]) -> Result<()> {
+    let was_live = live(conn, Table::Collections, id)?;
+    touch(conn, Table::Collections, id, hlc)?;
+    for field in fields {
+        set_field(conn, Table::Collections, id, field.name(), &collection_field_value(field), hlc)?;
+    }
+    refresh_live(conn, Table::Collections, id)?;
+    if fields.iter().any(|f| matches!(f, CollectionField::Archived(_)))
+        || was_live != live(conn, Table::Collections, id)?
+    {
+        tree::settle_collection(conn, id)?;
+    }
+    Ok(())
+}
+
+/// A deck's change.
+fn set_deck(conn: &Connection, id: Uuid, fields: &[DeckField], hlc: &[u8]) -> Result<()> {
+    // An ignored field claims no clock, so it never stops a later
+    // change. A change of nothing but ignored fields is no change at
+    // all, so it never brings back a deck deleted before it.
+    let kept: Vec<&DeckField> = fields.iter().filter(|f| !ignored_deck_field(f)).collect();
+    if kept.is_empty() && !fields.is_empty() {
+        return Ok(());
+    }
+    let arrived = !has_row(conn, Table::Decks, id)?;
+    let was_live = live(conn, Table::Decks, id)?;
+    touch(conn, Table::Decks, id, hlc)?;
+    for field in kept {
+        set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field)?, hlc)?;
+    }
+    if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
+        copy_deck_mark(conn, id)?;
+    }
+    refresh_live(conn, Table::Decks, id)?;
+    // Where it sits, and so everything inside it, follows its name,
+    // parent, collection, archived flag and whether it is live.
+    if arrived
+        || was_live != live(conn, Table::Decks, id)?
+        || fields.iter().any(|f| {
+            matches!(
+                f,
+                DeckField::Name(_) | DeckField::Parent(_) | DeckField::Collection(_) | DeckField::Archived(_)
+            )
+        })
+    {
+        tree::settle(conn, &[id])?;
+    }
+    if arrived { deck_arrived(conn, id) } else { Ok(()) }
+}
+
 /// Makes sure the row exists and raises its latest-activity clock.
 fn touch(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
     let sql = format!(
@@ -175,6 +218,21 @@ fn touch(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
     );
     conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
     Ok(())
+}
+
+/// Whether the entity is live now (its own state; a deck's cards aside).
+fn live(conn: &Connection, table: Table, id: Uuid) -> Result<bool> {
+    let sql = format!("SELECT live FROM {} WHERE id = ?1", table.name());
+    Ok(conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0)).optional()?.unwrap_or(false))
+}
+
+/// The deck a card is in now, if any.
+fn card_deck(conn: &Connection, card: Uuid) -> Result<Option<Uuid>> {
+    Ok(conn
+        .prepare_cached("SELECT deck FROM cards WHERE id = ?1")?
+        .query_row(params![card], |r| r.get(0))
+        .optional()?
+        .flatten())
 }
 
 /// Whether the entity has a row yet. Rows are never removed, so once there
@@ -322,7 +380,7 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
 fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     let (deck, studyable, nice, added): (Option<Uuid>, bool, bool, i64) = conn
         .prepare_cached(
-            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck),
+            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck AND d.hidden = 0),
                     k.nice OR COALESCE((SELECT d.nice FROM decks d WHERE d.id = k.deck), 0), k.added
              FROM cards k WHERE k.id = ?1",
         )?

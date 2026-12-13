@@ -71,6 +71,9 @@ pub enum Op {
 #[serde(tag = "field", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CollectionField {
     Name(String),
+    /// Archived: its decks leave Home, Review and today's offer, their
+    /// schedules carrying on (decision 118).
+    Archived(bool),
 }
 
 /// A field of a deck. Each field is its own last-write-wins value.
@@ -87,6 +90,13 @@ pub enum DeckField {
     Assessments(Vec<String>),
     /// Every card in the deck is nice to learn, not must-learn.
     Nice(bool),
+    /// The deck it sits inside, or none for the top of its collection. Kept
+    /// as written; where the deck really sits is worked out from it
+    /// (decisions 115 and 116).
+    Parent(Option<DeckId>),
+    /// Archived: it and everything inside it leave Home, Review and today's
+    /// offer, their schedules carrying on (decision 118).
+    Archived(bool),
 }
 
 /// A field of a card. Each field is its own last-write-wins value.
@@ -133,6 +143,7 @@ impl CollectionField {
     pub fn bytes(&self) -> usize {
         match self {
             Self::Name(s) => s.len(),
+            Self::Archived(_) => 0,
         }
     }
 
@@ -141,6 +152,7 @@ impl CollectionField {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Name(_) => "name",
+            Self::Archived(_) => "archived",
         }
     }
 }
@@ -152,7 +164,7 @@ impl DeckField {
         match self {
             Self::Name(s) | Self::CodeLanguage(s) => s.len(),
             Self::Assessments(items) => list_bytes(items),
-            Self::Collection(_) | Self::Nice(_) => 0,
+            Self::Collection(_) | Self::Nice(_) | Self::Parent(_) | Self::Archived(_) => 0,
         }
     }
 
@@ -162,6 +174,8 @@ impl DeckField {
         match self {
             Self::Name(_) => "name",
             Self::Collection(_) => "collection",
+            Self::Parent(_) => "parent",
+            Self::Archived(_) => "archived",
             Self::CodeLanguage(_) => "code_language",
             Self::Assessments(_) => "assessments",
             Self::Nice(_) => "nice",

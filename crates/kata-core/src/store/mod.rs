@@ -23,6 +23,7 @@ mod study;
 mod sync_counts;
 mod times;
 mod today;
+mod tree;
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
@@ -280,6 +281,9 @@ impl Library {
         for field in &fields {
             if let DeckField::Collection(Some(c)) = field {
                 self.require_live(Table::Collections, c.as_uuid(), "collection")?;
+            }
+            if let DeckField::Parent(Some(d)) = field {
+                self.require_live(Table::Decks, d.as_uuid(), "deck")?;
             }
         }
         self.commit(vec![Op::SetDeck { id, fields }]).map(drop)

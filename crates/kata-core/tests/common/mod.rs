@@ -9,6 +9,17 @@ use kata_core::store::{ApplyReport, Library};
 pub const T0: i64 = 1_764_800_000_000;
 pub const HOUR_MS: i64 = 3_600_000;
 
+/// SQL that takes away what schema version 8 added, so a test can make the
+/// file an older build left. Run it before setting the older version.
+pub const UNDO_V8: &str = "DROP INDEX decks_by_parent;
+    ALTER TABLE decks DROP COLUMN parent;
+    ALTER TABLE decks DROP COLUMN archived;
+    ALTER TABLE decks DROP COLUMN tree_parent;
+    ALTER TABLE decks DROP COLUMN tree_collection;
+    ALTER TABLE decks DROP COLUMN path_key;
+    ALTER TABLE decks DROP COLUMN hidden;
+    ALTER TABLE collections DROP COLUMN archived;";
+
 /// SQL that takes away what schema version 5 added, so a test can make the
 /// file an older build left. Run it before `UNDO_V4` and setting the version.
 pub const UNDO_V5: &str = "DROP TABLE retracted;";
