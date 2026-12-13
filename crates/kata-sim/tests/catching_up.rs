@@ -286,12 +286,18 @@ fn the_promise_after_a_break_is_kept_for_a_learner_of_their_own() {
 /// speed, quick topics and slow ones in turn (decision 110), held to
 /// `most`. What waits is priced by the decks it waits in, but a topic that
 /// arrived during the break has no answers of its own yet, so its new
-/// prompts are priced at everyone's time until it does. No estimate can
-/// know that topic's speed, so these aren't held to the single-speed
-/// target: each limit is the share measured with each deck priced by its
-/// own times plus about 2 points. The sums are seeded, so a change that
-/// moves a share more than that is worth a look. With one set of times
-/// for every deck, 30 to 31% ran short in each.
+/// prompts are priced at everyone's time, and what they bring back at the
+/// times of the decks that wait, until it does. Everyone's time is the
+/// fair start: pricing such a topic as slow, its new prompts and what
+/// they bring back (the slowest deck's times, or halfway there), cut the short share
+/// to 7 to 29%, but told those whose new topic was quick it would take
+/// up to three weeks longer than it did. Once the topic has answers, the
+/// next day's promise prices it by them. No estimate can know that
+/// topic's speed, so these aren't held to the single-speed target: each
+/// limit is the share measured with each deck priced by its own times
+/// plus about 2 points. The sums are seeded, so a change that moves a
+/// share more than that is worth a look. Many short promises come from a
+/// slow topic that arrived during the break.
 fn runs_short_rarely_with_decks_of_different_speeds(again: Again, most: f64) {
     let kept = measure_all(again, HISTORIES, Some(SPEEDS));
     let waited = Lateness::of(kept.iter().map(|k| k.late()).collect());
@@ -301,29 +307,29 @@ fn runs_short_rarely_with_decks_of_different_speeds(again: Again, most: f64) {
     assert!(short <= most, "{:.1}% of promises ran short", 100.0 * short);
 }
 
-/// Measured 17.4%.
+/// Measured 31.1%.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_promise_after_a_break_is_kept_with_decks_of_different_speeds() {
-    runs_short_rarely_with_decks_of_different_speeds(Again::AsCounted, 0.20);
+    runs_short_rarely_with_decks_of_different_speeds(Again::AsCounted, 0.33);
 }
 
-/// Measured 19.2%.
+/// Measured 29.9%.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_promise_after_a_break_is_kept_with_decks_of_different_speeds_reading_forgotten_answers() {
-    runs_short_rarely_with_decks_of_different_speeds(Again::AsMeasured, 0.22);
+    runs_short_rarely_with_decks_of_different_speeds(Again::AsMeasured, 0.32);
 }
 
-/// Measured 26.4%. This learner's first answers in a slow topic often run
+/// Measured 41.9%. This learner's first answers in a slow topic often run
 /// past a minute, and count in full in the day's time, judged by their
 /// deck's usual answer. Judged by everyone's, many counted as distracted:
-/// 15.3% ran short then, only because the learner studied past its daily
-/// time.
+/// before the break's last topic was in the course, 15.3% ran short then,
+/// fewer only because the learner studied past its daily time.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_promise_after_a_break_is_kept_with_decks_of_different_speeds_for_a_learner_of_their_own() {
-    runs_short_rarely_with_decks_of_different_speeds(Again::Own, 0.28);
+    runs_short_rarely_with_decks_of_different_speeds(Again::Own, 0.44);
 }
 
 /// A few histories, quick enough for a debug run: each promise made is a
