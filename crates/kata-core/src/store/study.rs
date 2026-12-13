@@ -20,8 +20,9 @@ use super::queries::{ASKABLE, PromptView, STORED_CARD, Scope, StoredCard, parse_
 use super::search::{MAX_PAGE, from_hex, to_hex};
 use super::settings::workload_of;
 use super::state::{CardState, STATE_OF_K};
-use super::today::{self, DayInfo};
+use super::today;
 use crate::answer::{Answer, answer_key, answer_of, short_answer};
+use crate::day::Day;
 use crate::error::{CoreError, Result};
 use crate::ids::PromptRef;
 use crate::ids::{CardId, DeckId, PromptKey};
@@ -42,14 +43,14 @@ const OPTION_LOOKS: usize = 200;
 /// The most clozes of one other card looked at for options.
 const CLOZES_LOOKED_AT: usize = 8;
 
-/// What to study: where, how, from when the user's day began, and at most
+/// What to study: where, how, on which of the user's days, and at most
 /// how many cards (one for each prompt, as the pile shows them; `None` for
 /// all the mode asks).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StudyQuery {
     pub scope: Scope,
     pub mode: StudyMode,
-    pub day: DayInfo,
+    pub day: Day,
     pub cards: Option<u32>,
     /// What Flip asks; the other modes ask as they always do.
     pub ask: Ask,
@@ -348,9 +349,9 @@ impl Library {
 
     /// As [`Library::study`], for a session that holds `holding`: every
     /// prompt it has been given, whether waiting, skipped, set aside or
-    /// answered (an answer may not have reached the library yet). A later
-    /// page of today's offer leaves them out, as it leaves out what has been
-    /// answered since the session began; the other pages don't need them.
+    /// answered (an answer may not have reached the library yet). Every page
+    /// leaves them out, and its count with them, so a prompt put back by Undo
+    /// while a page is read is asked once, from where it waits.
     ///
     /// # Errors
     /// As [`Library::study`]; `InvalidInput` for a later page of today's
@@ -381,7 +382,7 @@ impl Library {
                 text.starts_with(TODAY_TAG)
             } else {
                 let workload = workload_of(&self.conn)?;
-                workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()?).is_some()
+                workload.daily_minutes.is_some() || today::holiday_end(&workload, query.day.date()).is_some()
             };
             if todays {
                 return self.study_today(query, after, limit, holding);
@@ -405,11 +406,15 @@ impl Library {
         // page, and on later ones when a card limit bounds the walk. The
         // others count in SQL, from the page's place on.
         let counting = !session.counts_in_sql() && (cursor.is_none() || query.cards.is_some());
+        let held: HashSet<PromptRef> = holding.iter().copied().collect();
         let mut found: Vec<(Row, Asked)> = Vec::new();
         let mut more = false;
         let mut eligible: u32 = 0;
         if need > 0 {
             session.walk(cursor.map(|c| c.at), |row| {
+                if held.contains(&PromptRef { card: CardId::from_uuid(row.at.card), key: row.key }) {
+                    return Ok(true);
+                }
                 let Some(asked) = session.ask(&row)? else { return Ok(true) };
                 eligible += 1;
                 if found.len() < need as usize {
@@ -426,7 +431,8 @@ impl Library {
         let total = if counting {
             Some(eligible.min(room))
         } else if session.counts_in_sql() {
-            Some(session.count(cursor.map(|c| c.at))?.min(room))
+            let from = cursor.map(|c| c.at);
+            Some(session.count(from)?.saturating_sub(session.count_held(from, &held)?).min(room))
         } else {
             None
         };
@@ -472,7 +478,8 @@ impl Library {
         let cursor = after.map(TodayCursor::decode).transpose()?;
         let snapshot = self.read_snapshot()?;
         let start_ms = cursor.map_or_else(|| self.wall.now_ms(), |c| c.start_ms);
-        let offer = today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms)?;
+        let offer =
+            today::offer(&snapshot, &self.scheduler, &query.day, today::ORDER, start_ms, today::Read::Offer)?;
         let given = cursor.map_or(0, |c| c.given);
         if holding.len() < given as usize {
             return Err(CoreError::InvalidInput(
@@ -537,7 +544,7 @@ impl Library {
         let query = StudyQuery {
             scope: Scope::Deck(DeckId::from_uuid(deck)),
             mode,
-            day: DayInfo::utc(now),
+            day: Day::utc(now),
             cards: None,
             ask: Ask::Today,
         };
@@ -612,8 +619,9 @@ impl Session<'_> {
         let scope = scope_sql("p", self.query.scope, args);
         let mut sql = format!("{ASKABLE}{scope} AND {}", part.condition(self.start_ms, args));
         if part == Part::New && self.query.mode == StudyMode::Flip {
-            args.push(Value::Integer(self.query.day.day_start_ms));
-            let begun = begun_today(args.len());
+            args.push(Value::Integer(self.query.day.start_ms()));
+            args.push(Value::Integer(self.query.day.end_ms()));
+            let begun = begun_today(args.len() - 1, args.len());
             let scope = scope_sql("q", self.query.scope, args);
             args.push(Value::Integer(i64::from(self.new_per_day)));
             // A card begun today already took its slot, so its other new
@@ -650,6 +658,38 @@ impl Session<'_> {
             let n: u32 =
                 self.snapshot.prepare_cached(&sql)?.query_row(params_from_iter(args), |r| r.get(0))?;
             total += n;
+        }
+        Ok(total)
+    }
+
+    /// How many of `held` the session would ask after `from`: one keyed
+    /// read each, as a session holds few.
+    fn count_held(&self, from: Option<Place>, held: &HashSet<PromptRef>) -> Result<u32> {
+        if held.is_empty() {
+            return Ok(0);
+        }
+        let mut total = 0;
+        for &part in Part::of(self.query.mode) {
+            let after = match from {
+                Some(at) if at.part > part => continue,
+                Some(at) if at.part == part => Some(at),
+                _ => None,
+            };
+            let mut args = Vec::new();
+            let mut sql =
+                format!("SELECT COUNT(*) FROM prompts p WHERE {}", self.conditions(part, &mut args));
+            if let Some(at) = after {
+                sql.push_str(&past(part, at, &mut args));
+            }
+            let _ = write!(sql, " AND p.card = ?{} AND p.key = ?{}", args.len() + 1, args.len() + 2);
+            let mut stmt = self.snapshot.prepare_cached(&sql)?;
+            for prompt in held {
+                let mut these = args.clone();
+                these.push(Value::Blob(prompt.card.as_uuid().as_bytes().to_vec()));
+                these.push(Value::Text(prompt.key.to_string()));
+                let n: u32 = stmt.query_row(params_from_iter(these), |r| r.get(0))?;
+                total += n;
+            }
         }
         Ok(total)
     }
@@ -876,16 +916,18 @@ fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
     }
 }
 
-/// SQL for the cards with a prompt whose first review (not undone) came at
-/// or after the day's start, parameter `?{day}`: the cards begun today.
-/// A card learned on another day is begun again when a new side of it is
-/// first answered, so it takes one of today's slots like any other.
-pub(super) fn begun_today(day: usize) -> String {
+/// SQL for the cards with a prompt whose first review (not undone) came in
+/// the day, from its start (parameter `?{start}`) up to its end (`?{end}`):
+/// the cards begun today. One first answered on a clock a day fast is begun
+/// on the day its answer is dated, so takes no slot today. A card learned on
+/// another day is begun again when a new side of it is first answered, so
+/// it takes one of today's slots like any other.
+pub(super) fn begun_today(start: usize, end: usize) -> String {
     format!(
         "SELECT DISTINCT t.card FROM (SELECT DISTINCT r.card AS card, r.key AS key FROM reviews r INDEXED BY reviews_by_time
-           WHERE r.at >= ?{day} AND {NOT_RETRACTED}) t
+           WHERE r.at >= ?{start} AND r.at < ?{end} AND {NOT_RETRACTED}) t
          WHERE NOT EXISTS (SELECT 1 FROM reviews r
-           WHERE r.card = t.card AND r.key = t.key AND r.at < ?{day} AND {NOT_RETRACTED})"
+           WHERE r.card = t.card AND r.key = t.key AND r.at < ?{start} AND {NOT_RETRACTED})"
     )
 }
 
@@ -987,7 +1029,7 @@ mod tests {
         let query = StudyQuery {
             scope: Scope::All,
             mode: StudyMode::MultipleChoice,
-            day: DayInfo::utc(0),
+            day: Day::utc(0),
             cards: None,
             ask: Ask::Today,
         };

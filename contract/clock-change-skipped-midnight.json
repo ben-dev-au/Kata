@@ -1,0 +1,15 @@
+{
+  "about": "Santiago's clocks go on at midnight, so 6 September 2026 starts at 01:00: an answer at that first moment is today's, and one half an hour before is yesterday's.",
+  "zone": "America/Santiago",
+  "start": "2026-09-06T03:30:00.000Z",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 25}},
+    {"answer": {"card": 0, "key": "front", "grade": "good"}},
+    {"decks": {"Words": {"reviewedToday": 1, "newLeft": 19}}},
+    {"wait": 1800000},
+    {"decks": {"Words": {"reviewedToday": 0, "newLeft": 20}}},
+    {"answer": {"card": 1, "key": "front", "grade": "good"}},
+    {"decks": {"Words": {"reviewedToday": 1, "newLeft": 19}}}
+  ]
+}

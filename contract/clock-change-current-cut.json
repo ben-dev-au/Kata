@@ -1,0 +1,18 @@
+{
+  "about": "Cards added since the midnight 7 days back are current, here with Sydney's 25-hour day between: one added in that day's first hour is current, though 7 times 24 hours back would leave it out.",
+  "zone": "Australia/Sydney",
+  "start": "2026-01-31T22:00:00.000Z",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 1}},
+    {"answer": {"card": 0, "key": "front", "grade": "easy"}},
+    {"wait": 5067000000},
+    {"add": {"deck": "Words", "kind": "basic", "count": 1}},
+    {"wait": 27000000},
+    {"answer": {"card": 1, "key": "front", "grade": "again"}},
+    {"setting": {"name": "current_days", "value": 7}},
+    {"setting": {"name": "daily_minutes", "value": 30}},
+    {"wait": 612000000},
+    {"today": {"offered": [1, 0]}}
+  ]
+}

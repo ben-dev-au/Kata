@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use kata_app::commands::{self, BrowseInput, CardEdit, DayInput, PromptInput, ScopeInput, StudyInput};
 use kata_app::state::Shared;
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::ids::PromptRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
@@ -91,7 +92,8 @@ fn main() -> ExitCode {
     println!("library: {CARDS} cards in {DECKS} decks, {reviewed} reviewed");
     let mut gate = Gate { missed: false };
     let day = T0 + 30 * DAY_MS - 3_600_000;
-    gate.check("decks", median(|| serialised(commands::decks(&lib, day).unwrap())), 6.0);
+    let sydney = DayInput { zone: "Australia/Sydney".into(), now: day };
+    gate.check("decks", median(|| serialised(commands::decks(&lib, &sydney).unwrap())), 6.0);
 
     let all = BrowseInput { text: String::new(), state: None, deck: None };
     let due = BrowseInput { state: Some(CardState::Due), ..all.clone() };
@@ -126,7 +128,7 @@ fn main() -> ExitCode {
     let id = first.rows[0].id.to_string();
     gate.check("card", median(|| serialised(commands::card(&lib, &id).unwrap())), 4.0);
 
-    let deck = lib.decks(0).unwrap()[0].id.to_string();
+    let deck = lib.decks(&Day::utc(0)).unwrap()[0].id.to_string();
     let mut n = 0;
     gate.check(
         "rename_deck",
@@ -149,11 +151,7 @@ fn main() -> ExitCode {
     let flip = StudyInput {
         scope: ScopeInput::All,
         mode: StudyMode::Flip,
-        day: DayInput {
-            day_start: day,
-            next_day_start: day + DAY_MS,
-            local_day: i32::try_from(day.div_euclid(DAY_MS)).unwrap(),
-        },
+        day: DayInput { zone: "Australia/Sydney".into(), now: day },
         cards: None,
         ask: Ask::Today,
         holding: vec![],
@@ -208,7 +206,7 @@ fn queueing(gate: &mut Gate, lib: Library, clock: &ManualClock, flip: &StudyInpu
                 choices: None,
                 nice: None,
             };
-            serialised(shared.edit_card_later(&card, &seen, edit).unwrap());
+            serialised(shared.edit_card_later(&card, "bench", &seen, edit).unwrap());
         }),
         1.0,
     );

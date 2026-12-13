@@ -3,6 +3,7 @@
 
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -25,7 +26,7 @@ fn front(card: CardId) -> PromptRef {
 }
 
 fn summary(lib: &Library, name: &str) -> DeckSummary {
-    lib.decks(0).unwrap().into_iter().find(|d| d.name == name).unwrap()
+    lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.name == name).unwrap()
 }
 
 #[test]
@@ -185,7 +186,8 @@ fn decks_and_collections_list_live_ones_by_name() {
     let gone = lib.create_deck("gone", None).unwrap();
     lib.delete(EntityRef::Deck(gone)).unwrap();
     lib.delete(EntityRef::Collection(art)).unwrap();
-    let names: Vec<_> = lib.decks(0).unwrap().into_iter().map(|d| (d.name, d.collection)).collect();
+    let names: Vec<_> =
+        lib.decks(&Day::utc(0)).unwrap().into_iter().map(|d| (d.name, d.collection)).collect();
     assert_eq!(names, [("a".to_string(), None), ("b".to_string(), Some(uni))]);
     let cols: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
     assert_eq!(cols, ["Uni"]);
@@ -352,7 +354,7 @@ fn a_card_whose_deck_has_not_arrived_is_not_offered() {
     let (from_a, from_b): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.id.device == a.device());
     let (mut local, _) = library();
     local.apply_remote(&from_b).unwrap();
-    assert_eq!(local.decks(T0).unwrap(), vec![]);
+    assert_eq!(local.decks(&Day::utc(T0)).unwrap(), vec![]);
     assert_eq!(local.next_prompt(Scope::All).unwrap(), None);
     local.apply_remote(&from_a).unwrap();
     assert!(local.next_prompt(Scope::All).unwrap().is_some());

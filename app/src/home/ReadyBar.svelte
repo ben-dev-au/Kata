@@ -3,7 +3,8 @@
      it, or that nothing is, or a holiday, or how to start. -->
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import type { DeckSummary, Today } from "../core/api";
+  import type { DeckSummary, Today, Waiting } from "../core/api";
+  import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import { useApp } from "../nav/context";
   import { holidayLine, PER_MINUTE, readyAll, todayMinutes, todayReady } from "./ready";
 
@@ -11,14 +12,16 @@
     decks: readonly DeckSummary[];
     /** What today offers, once read; `null` until then, or when it couldn't be. */
     today: Today | null;
-    /** Today's local day (days since 1970). */
-    localDay: number;
+    /** Answers that can't be saved yet, while today's offer waits for them; `null` when none wait. */
+    waiting?: Waiting | null;
+    /** Try again, while answers wait. */
+    onretry?: () => void;
     /** Shown beside the words when there are no decks: the New control. */
     children?: Snippet;
   }
 
 
-  const { decks, today, localDay, children }: Props = $props();
+  const { decks, today, waiting = null, onretry, children }: Props = $props();
   const { review } = useApp();
   const n = (count: number) => count.toLocaleString("en-AU");
   // Cards due (as Browse's due filter counts them) and the new cards
@@ -40,9 +43,15 @@
   {#if decks.length === 0}
     <p class="big">No decks yet. Add one to start.</p>
     {@render children?.()}
+  {:else if waiting !== null}
+    <div data-answers-waiting>
+      <span class="big">{SAVING_FIRST}</span>
+      <span class="more">{notSavedYet(waiting)}</span>
+    </div>
+    <button class="go quiet" onclick={() => onretry?.()}>Try again</button>
   {:else if today !== null && today.holidayUntil !== null}
     <div data-holiday>
-      <span class="big">{holidayLine(today.holidayUntil, localDay)}</span>
+      <span class="big">{holidayLine(today.holidayUntil, today.day.localDay)}</span>
       <span class="more">Nothing is asked until you're back.</span>
     </div>
   {:else if limited && offer && offer.cards > 0}

@@ -6,6 +6,7 @@ mod common;
 
 use common::{HOUR_MS, T0, UNDO_V6, UNDO_V7, device_at, exchange};
 use kata_core::CoreError;
+use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::{Ask, EditOutcome, EditStamp, Library};
@@ -61,20 +62,43 @@ fn an_edit_from_an_older_read_is_not_saved() {
     let id = add(&mut lib);
     let mine = lib.card_for_edit(id).unwrap().unwrap();
     clock.advance(1_000);
-    // Another window changes the front meanwhile.
+    // Another window changes the front meanwhile; this one changes it too.
     lib.edit_card(id, vec![CardField::Front("What does the `?` operator do?".into())]).unwrap();
-    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Back("Mine".into())]).unwrap();
+    let outcome = lib
+        .edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into()), CardField::Back("Mine".into())])
+        .unwrap();
     let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
     assert_eq!(newer.front, "What does the `?` operator do?");
     assert_eq!(newer.back, "Returns early on an error", "nothing of mine was written");
     assert_eq!(lib.card_for_edit(id).unwrap().unwrap(), newer);
     // Keeping mine: saved from the newer read.
-    let outcome = lib.edit_card_if(id, &newer.seen, vec![CardField::Back("Mine".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &newer.seen, vec![CardField::Front("Mine".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
     // Suspending isn't editing the card's text: it doesn't count.
     let now = lib.card_for_edit(id).unwrap().unwrap();
     lib.edit_card(id, vec![CardField::Suspended(true)]).unwrap();
     let outcome = lib.edit_card_if(id, &now.seen, vec![CardField::Extra("More".into())]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
+}
+
+#[test]
+fn an_edit_of_one_field_is_saved_over_a_change_to_another_and_still_meets_that_change() {
+    let (mut lib, clock) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    clock.advance(1_000);
+    // Another window changes the front meanwhile; this one changes the back.
+    lib.edit_card(id, vec![CardField::Front("Theirs".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Back("Mine".into())]).unwrap();
+    let EditOutcome::Saved { seen } = outcome else { panic!("{outcome:?}") };
+    let now = lib.card_for_edit(id).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Theirs", "Mine"), "both kept");
+    // This window never saw their front: changing it from here meets it.
+    let outcome = lib.edit_card_if(id, &seen, vec![CardField::Front("Mine too".into())]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("saved over it: {outcome:?}") };
+    assert_eq!(newer.front, "Theirs");
+    // Its own field goes on from the stamp its save gave.
+    let outcome = lib.edit_card_if(id, &seen, vec![CardField::Back("Mine again".into())]).unwrap();
     assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
 }
 
@@ -105,6 +129,46 @@ fn a_change_from_another_device_counts_too() {
     let outcome = a.edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into())]).unwrap();
     let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
     assert_eq!(newer.kind, CardKind::Reversed);
+}
+
+#[test]
+fn a_synced_change_to_another_field_lets_an_edit_through_and_one_to_its_own_field_does_not() {
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0 + HOUR_MS);
+    let id = add(&mut a);
+    exchange(&mut a, &mut b);
+    let mine = a.card_for_edit(id).unwrap().unwrap();
+    b.edit_card(id, vec![CardField::Back("The other device's".into())]).unwrap();
+    exchange(&mut a, &mut b);
+    let outcome = a.edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into())]).unwrap();
+    let EditOutcome::Saved { seen } = outcome else { panic!("refused: {outcome:?}") };
+    let now = a.card_for_edit(id).unwrap().unwrap();
+    assert_eq!((now.front.as_str(), now.back.as_str()), ("Mine", "The other device's"));
+    exchange(&mut a, &mut b);
+    b.edit_card(id, vec![CardField::Front("The other device's too".into())]).unwrap();
+    exchange(&mut a, &mut b);
+    let outcome = a.edit_card_if(id, &seen, vec![CardField::Front("Mine again".into())]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("saved over it: {outcome:?}") };
+    assert_eq!(newer.front, "The other device's too");
+}
+
+#[test]
+fn a_change_of_kind_meets_an_edit_of_the_text_and_the_text_a_change_of_kind() {
+    let (mut lib, clock) = device_at(T0);
+    let id = add(&mut lib);
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    clock.advance(1_000);
+    // The front changes elsewhere: a change of kind from the older read
+    // would read it differently, so it is refused.
+    lib.edit_card(id, vec![CardField::Front("Theirs".into())]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Kind(CardKind::Reversed)]).unwrap();
+    let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("saved over it: {outcome:?}") };
+    assert_eq!(newer.kind, CardKind::Basic);
+    // The deck and the nice mark stand apart from the text and the kind.
+    let mine = lib.card_for_edit(id).unwrap().unwrap();
+    lib.edit_card(id, vec![CardField::Nice(true)]).unwrap();
+    let outcome = lib.edit_card_if(id, &mine.seen, vec![CardField::Kind(CardKind::Reversed)]).unwrap();
+    assert!(matches!(outcome, EditOutcome::Saved { .. }), "{outcome:?}");
 }
 
 #[test]
@@ -154,8 +218,9 @@ fn the_decks_language_round_trips_and_syncs() {
     let (mut a, clock_a) = device_at(T0);
     let (mut b, clock_b) = device_at(T0);
     let deck = a.create_deck("Code", None).unwrap();
-    let language =
-        |lib: &Library| lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().code_language;
+    let language = |lib: &Library| {
+        lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap().code_language
+    };
     assert_eq!(language(&a), "", "none to begin with");
     a.set_deck(deck, vec![DeckField::CodeLanguage("rust".into())]).unwrap();
     assert_eq!(language(&a), "rust");
@@ -188,10 +253,10 @@ fn a_version_5_file_gains_an_empty_language() {
         .execute_batch(&format!("{UNDO_V7} {UNDO_V6} PRAGMA user_version = 5;"))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
-    let decks = lib.decks(T0).unwrap();
+    let decks = lib.decks(&Day::utc(T0)).unwrap();
     assert_eq!((decks[0].name.as_str(), decks[0].code_language.as_str()), ("Old", ""));
     lib.set_deck(deck, vec![DeckField::CodeLanguage("sql".into())]).unwrap();
-    assert_eq!(lib.decks(T0).unwrap()[0].code_language, "sql");
+    assert_eq!(lib.decks(&Day::utc(T0)).unwrap()[0].code_language, "sql");
 }
 
 /// Before version 6 a card that synced before its deck could be studied.
@@ -257,13 +322,8 @@ fn one_card_reads_as_a_session_shows_it() {
     for mode in
         [StudyMode::Flip, StudyMode::Cram, StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match]
     {
-        let query = StudyQuery {
-            scope: Scope::Deck(deck),
-            mode,
-            day: common::day_from(T0),
-            cards: None,
-            ask: Ask::Today,
-        };
+        let query =
+            StudyQuery { scope: Scope::Deck(deck), mode, day: Day::utc(T0), cards: None, ask: Ask::Today };
         let page = lib.study(&query, None, 100).unwrap();
         for &card in &cards {
             let session: Vec<_> =
@@ -403,4 +463,26 @@ fn an_older_change_that_arrives_late_still_counts() {
     let outcome = mac.edit_card_if(id, &mine.seen, vec![CardField::Front("Mine".into())]).unwrap();
     let EditOutcome::ChangedElsewhere(newer) = outcome else { panic!("{outcome:?}") };
     assert_eq!(newer.front, "The phone's");
+}
+
+#[test]
+fn the_stamp_an_edit_left_reads_back_after_changes_made_since() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let read = lib.card_for_edit(id).unwrap().unwrap().seen;
+    let writer = lib.device();
+    let before = lib.written_by(writer).unwrap();
+    let EditOutcome::Saved { seen: left } =
+        lib.edit_card_if(id, &read, vec![CardField::Front("What does `?` return?".into())]).unwrap()
+    else {
+        panic!("not saved")
+    };
+    // A change made since, by another writer: the card's stamp moves on.
+    lib.new_writer();
+    lib.edit_card(id, vec![CardField::Back("The error".into())]).unwrap();
+    assert_ne!(lib.card_for_edit(id).unwrap().unwrap().seen, left);
+    // What the edit left, from the read and what its writer wrote after `before`.
+    assert_eq!(lib.stamp_left_by(id, &read, writer, before).unwrap(), left);
+    // A writer that wrote nothing after it left the read as it was.
+    assert_eq!(lib.stamp_left_by(id, &read, writer, before + 1).unwrap(), read);
 }

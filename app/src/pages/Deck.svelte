@@ -2,11 +2,11 @@
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
   import { tick } from "svelte";
-  import type { Ask, BrowseRow, StudyMode, Today } from "../core/api";
+  import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
+  import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
-  import { todayInfo } from "../nav/day";
   import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
@@ -37,20 +37,34 @@
 
   /** Today's offer, read again whenever the library changes; `null` until read, or when it couldn't be. */
   let today = $state<Today | null>(null);
+  /** Answers that can't be saved yet, while today's offer waits for them. */
+  let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
 
   $effect(() => {
     void library.changes;
     const read = ++todayReads;
-    library.core.today(todayInfo()).then(
+    library.core.today(library.day).then(
       (found) => {
-        if (read === todayReads) today = found;
+        if (read === todayReads) {
+          today = found;
+          waiting = null;
+        }
       },
-      () => {
-        if (read === todayReads) today = null;
+      (error: unknown) => {
+        if (read === todayReads) {
+          today = null;
+          waiting = answersWaiting(error);
+        }
       },
     );
   });
+
+  /** Try again: save the answers waiting, then read everything again. */
+  async function saveThenRead() {
+    await library.core.retryWrites().catch(() => undefined);
+    await library.settle();
+  }
 
   /** With a daily time, this deck's part of today's offer (decision 94); `null` without one. */
   const share = $derived.by(() => {
@@ -62,6 +76,23 @@
 
   /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
   const plan = $derived(today?.plans.find((p) => p.deck === id) ?? null);
+
+  // Review due is drawn afresh as its state changes (the saving note, the
+  // share due): one that had focus gives it to the one drawn in its place,
+  // so focus never drops to the page.
+  let modes: HTMLElement | undefined = $state();
+  let reviewFocused = false;
+  $effect.pre(() => {
+    void [waiting, share];
+    reviewFocused = modes?.querySelector("[data-mode=review]") === document.activeElement;
+  });
+  $effect(() => {
+    void [waiting, share];
+    if (reviewFocused && document.activeElement === document.body) {
+      modes?.querySelector<HTMLElement>("[data-mode=review]")?.focus();
+    }
+  });
+
   /** The plan takes more than today's time. */
   const over = $derived(plan !== null && today !== null && today.budgetMs !== null && plan.minutesADay * 60_000 > today.budgetMs);
 
@@ -83,7 +114,7 @@
     // Any answer newer than the one shown lands, so a burst of changes faster
     // than a check still settles each mode. The promise settles once its
     // answer is written, so a mode waiting on it reads that answer.
-    const check: Promise<Reasons> = whyNot(library.core, id, todayInfo()).then(
+    const check: Promise<Reasons> = whyNot(library.core, id, library.day).then(
       (found) => {
         if (n > answered) {
           answered = n;
@@ -203,8 +234,14 @@
           About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}
         </p>
       {/if}
-      <div class="modes">
-        {#if share !== null && share > 0}
+      <div class="modes" bind:this={modes}>
+        {#if waiting !== null}
+          <!-- Today's offer waits for them: what's due, read now, would count them again. -->
+          <button class="mode" data-mode="review" data-answers-waiting onclick={() => void saveThenRead()}>
+            <span><b>{SAVING_FIRST}</b><span>{notSavedYet(waiting)}</span></span>
+            <span class="start">Try again</span>
+          </button>
+        {:else if share !== null && share > 0}
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
             <span><b>Review today's {n(share)}</b><span>This deck's part of your daily time.</span></span>
             <span class="start">Start</span>

@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
 <script lang="ts">
-  import { isGone, type DeckSummary, type Today } from "../core/api";
+  import { tick } from "svelte";
+  import { answersWaiting, isGone, type DeckSummary, type Today, type Waiting } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
   import DeckItem from "../home/DeckItem.svelte";
@@ -9,7 +10,8 @@
   import ReadyBar from "../home/ReadyBar.svelte";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
-  import { dayInfo } from "../nav/day";
+  import { calendarDate } from "../nav/day";
+  import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
   interface Group {
     readonly key: string;
@@ -27,22 +29,66 @@
 
   /** What today offers, read with the decks: on each visit, change and focus. */
   let today = $state<Today | null>(null);
+  /** The catching-up estimate, read after today's counts (decision 107): it takes longer. */
+  let catchingUp = $state<number | null>(null);
+  /** Answers that can't be saved yet, while today's offer waits for them. */
+  let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
-  const day = $derived(dayInfo(library.day));
+  /** The latest read of today's offer, settled either way. */
+  let todayRead: Promise<void> = Promise.resolve();
 
   $effect(() => {
     void library.changes;
     const read = ++todayReads;
-    library.core.today(day).then(
+    todayRead = library.core.today(library.day).then(
       (found) => {
-        if (read === todayReads) today = found;
+        if (read === todayReads) {
+          today = found;
+          catchingUp = null;
+          waiting = null;
+          if (found.dueLeftOut) {
+            readCatchingUp(read);
+          }
+        }
       },
-      () => {
-        // Unknown: the bar says what the decks say, as with no daily time.
-        if (read === todayReads) today = null;
+      (error: unknown) => {
+        // Unknown: the bar says what the decks say, as with no daily time;
+        // or, while answers wait to be saved, says that instead.
+        if (read === todayReads) {
+          today = null;
+          catchingUp = null;
+          waiting = answersWaiting(error);
+        }
       },
     );
   });
+
+  /** The catching-up estimate for today's read `read`, dropped once a later read has begun; unknown, the line stays empty. */
+  function readCatchingUp(read: number) {
+    library.core.catchingUp(library.day).then(
+      (days) => {
+        if (read === todayReads) {
+          catchingUp = days;
+        }
+      },
+      () => undefined,
+    );
+  }
+
+  /** Try again: save the answers waiting, then read everything again. */
+  async function saveThenRead() {
+    await library.core.retryWrites().catch(() => undefined);
+    await library.settle();
+    // The read the settling started, then the bar it draws.
+    await tick();
+    await todayRead;
+    await tick();
+    if (waiting === null) {
+      // Try again is gone with the answers it saved: on to what the bar
+      // offers now, or the page's title when it offers nothing to press.
+      focusIfLost(document.querySelector<HTMLElement>("[data-top] [data-ready] button") ?? pageTitle());
+    }
+  }
 
   let making = $state<NewKind | null>(null);
   let opener: HTMLElement | null = null;
@@ -90,13 +136,13 @@
 <header class="head">
   <div class="heading">
     <h1 class="title" tabindex="-1">Home</h1>
-    <DateStamp day={library.day} />
+    {#if library.date !== null}<DateStamp day={calendarDate(library.date)} />{/if}
   </div>
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks} {today} localDay={day.localDay}>{@render newMenu()}</ReadyBar>
-<CatchingUp {today} />
+<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead}>{@render newMenu()}</ReadyBar>
+<CatchingUp {today} days={catchingUp} />
 
 <div class="sections">
   {#each groups as group (group.key)}

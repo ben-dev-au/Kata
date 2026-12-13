@@ -31,7 +31,7 @@ function focused(): HTMLElement | null {
 }
 
 /** `el`'s place in the document: its index among its parent's elements, from the body down. */
-function placeOf(el: HTMLElement | null): number[] | null {
+export function placeOf(el: HTMLElement | null): number[] | null {
   const at: number[] = [];
   for (let node: Element | null = el; node !== null && node !== document.body; node = node.parentElement) {
     const parent: Element | null = node.parentElement;
@@ -63,7 +63,11 @@ function sameControl(drawn: Element, control: HTMLElement): boolean {
  * pages afresh, so its opener is then the same control drawn in its place.
  */
 function openerOf(entry: Entry): HTMLElement | null {
-  const { opener, openerAt } = entry;
+  return drawnAgain(entry.opener, entry.openerAt);
+}
+
+/** `opener`, or the same control drawn again at `openerAt` once it has gone; `null` when neither is there. */
+export function drawnAgain(opener: HTMLElement | null, openerAt: readonly number[] | null): HTMLElement | null {
   if (opener === null || opener.isConnected || openerAt === null) {
     return opener;
   }

@@ -3,7 +3,7 @@
 import { flushSync } from "svelte";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { FakeCore } from "./core/fake";
-import { startOfDay, todayInfo } from "./nav/day";
+import { todayHere } from "./nav/day";
 import { mountApp, type Mounted, reduceMotion } from "./test-app";
 import { forgetCourseSaves } from "./pages/DeckSettings.svelte";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -17,7 +17,7 @@ describe("a deck's course choices", () => {
   // the last choice until its own save has landed.
   reduceMotion();
 
-  const today = () => startOfDay(new Date()).getTime();
+  const today = todayHere;
 
   /** A fake whose course saves each wait until `release` lets the next one through. */
   class HeldCore extends FakeCore {
@@ -104,7 +104,7 @@ describe("a deck's course choices", () => {
     core.release();
     await vi.waitFor(() => expect(core.saves).toHaveLength(2));
     core.release();
-    await vi.waitFor(async () => expect((await core.decks(today()))[0]?.assessments).toEqual(["2027-03-01", "2027-04-01"]));
+    await vi.waitFor(async () => expect((await core.decks(today())).decks[0]?.assessments).toEqual(["2027-03-01", "2027-04-01"]));
     expect(core.saves.map((s) => s.assessments)).toEqual([["2027-03-01"], ["2027-03-01", "2027-04-01"]]);
   });
 
@@ -127,7 +127,7 @@ describe("a deck's course choices", () => {
       expect(toggle.getAttribute("aria-pressed"), `while save ${String(asked)} waits`).toBe("true");
     }
     core.release();
-    await vi.waitFor(async () => expect((await core.decks(today()))[0]?.nice).toBe(true));
+    await vi.waitFor(async () => expect((await core.decks(today())).decks[0]?.nice).toBe(true));
   });
 });
 
@@ -140,7 +140,7 @@ describe("study settings changed on You", () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 10, due: 0, mastered: 0, reviewedToday: 0 }] });
     await core.setSetting("new_per_day", "5");
     // The day's five new cards are begun: nothing more is ready.
-    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayInfo(), cards: null }, null, 50);
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 50);
     for (const asked of page.prompts) {
       await core.review(asked.view.prompt, "easy", "flip", 5_000);
     }
@@ -172,6 +172,224 @@ describe("Home's ready bar", () => {
     const app = await mountApp(core);
     onTestFinished(() => app.close());
     await vi.waitFor(() => expect(app.target.querySelector("[data-ready-time]")?.textContent).toBe("About 1 minute, from 1 deck"));
+  });
+});
+
+describe("Pages that offer cards while answers can't be saved", () => {
+  // Reading on would offer cards already answered: the page says the
+  // answers are saved first, and Try again saves them, then reads.
+  reduceMotion();
+
+  test("says the answers are saved first, and shows the cards once Try again saves them", async () => {
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    // Typed, from the deck's page: Home's bar and the deck's Review due
+    // say the answers are saved first.
+    app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+    await vi.waitFor(() => expect(app.top().querySelector("[data-mode=typed]:not([disabled])")).not.toBeNull());
+    app.top().querySelector<HTMLElement>("[data-mode=typed]")?.click();
+    const note = await vi.waitFor(() => {
+      const found = app.target.querySelector<HTMLElement>("[data-review] [data-answers-waiting]");
+      if (!found) throw new Error("not said yet");
+      return found;
+    });
+    expect(note.textContent.replace(/\s+/g, " ").trim()).toBe("Saving your last answers first. 1 answer isn't saved yet. Try again");
+    expect(app.target.querySelector("[data-review] [data-card-state]")).toBeNull();
+    core.failWrites(false);
+    app.button(note, "Try again").click();
+    await vi.waitFor(() => expect(app.target.querySelector("[data-review] [data-card-state]")).not.toBeNull());
+    expect(app.target.querySelector("[data-review] [data-answers-waiting]")).toBeNull();
+    expect(core.answersWritten).toHaveLength(1);
+  });
+
+  test("Review's Try again, pressed twice while it saves, saves and begins once", async () => {
+    let retries = 0;
+    class Counting extends FakeCore {
+      override retryWrites(): Promise<void> {
+        retries += 1;
+        return super.retryWrites();
+      }
+    }
+    const core = new Counting({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+    await vi.waitFor(() => expect(app.top().querySelector("[data-mode=typed]:not([disabled])")).not.toBeNull());
+    app.top().querySelector<HTMLElement>("[data-mode=typed]")?.click();
+    const note = await vi.waitFor(() => {
+      const found = app.target.querySelector<HTMLElement>("[data-review] [data-answers-waiting]");
+      if (!found) throw new Error("not said yet");
+      return found;
+    });
+    core.failWrites(false);
+    const again = app.button(note, "Try again");
+    again.click();
+    flushSync();
+    expect(again.getAttribute("aria-disabled")).toBe("true");
+    again.click();
+    await vi.waitFor(() => expect(app.target.querySelector("[data-review] [data-card-state]")).not.toBeNull());
+    expect(retries).toBe(1);
+  });
+
+  test("Home's bar says the answers are saved first, not a count, and reads today once Try again saves them", async () => {
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    await core.setSetting("daily_minutes", "5");
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    const bar = () => app.target.querySelector<HTMLElement>("[data-page=home] [data-ready]");
+    const words = () => (bar()?.textContent ?? "").replace(/\s+/g, " ").trim();
+    await vi.waitFor(() => expect(words()).toBe("Saving your last answers first. 1 answer isn't saved yet. Try again"));
+    core.failWrites(false);
+    const ready = bar();
+    if (!ready) throw new Error("no bar");
+    const again = app.button(ready, "Try again");
+    again.focus();
+    again.click();
+    await vi.waitFor(() => expect(bar()?.querySelector("[data-ready-time]")).not.toBeNull());
+    expect(core.answersWritten).toHaveLength(1);
+    // Focus goes to what the bar now offers, not lost with the button.
+    await vi.waitFor(() => expect(document.activeElement).toBe(bar()?.querySelector("[data-review-open]")));
+  });
+
+  test("Home's Try again, once saved, puts focus on the page's title when the bar offers nothing to press", async () => {
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 1, due: 1, mastered: 0, reviewedToday: 0 }] });
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    const bar = () => app.target.querySelector<HTMLElement>("[data-page=home] [data-ready]");
+    await vi.waitFor(() => expect(bar()?.querySelector("[data-answers-waiting]")).not.toBeNull());
+    core.failWrites(false);
+    const ready = bar();
+    if (!ready) throw new Error("no bar");
+    const again = app.button(ready, "Try again");
+    again.focus();
+    again.click();
+    await vi.waitFor(() => expect(bar()?.textContent).toContain("Nothing due"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(app.top().querySelector("h1")));
+  });
+
+  test("a deck's page says the answers are saved first, not what's due, and reads today once Try again saves them", async () => {
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+    const review = () => app.top().querySelector<HTMLElement>("[data-mode=review]");
+    // Its title, its line, and what pressing it does, as a reader says them.
+    const words = () => [...(review()?.querySelectorAll("b, b + span, .start") ?? [])].map((el) => el.textContent.trim()).join(" ");
+    await vi.waitFor(() => expect(words()).toBe("Saving your last answers first. 1 answer isn't saved yet. Try again"));
+    core.failWrites(false);
+    review()?.click();
+    await vi.waitFor(() => expect(words()).toContain("Review due"));
+    expect(core.answersWritten).toHaveLength(1);
+  });
+
+  test("closing Review on an answer left unsaved gives focus to the deck's saving note", async () => {
+    // jsdom draws nothing, so nothing is moving when Review closes.
+    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+    onTestFinished(() => void Reflect.deleteProperty(Element.prototype, "getAnimations"));
+    const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+    const opener = await vi.waitFor(() => {
+      const found = app.top().querySelector<HTMLElement>("[data-mode=review]");
+      if (!found?.textContent.includes("Review due")) throw new Error("not read yet");
+      return found;
+    });
+    opener.focus();
+    opener.click();
+    const layer = await vi.waitFor(() => {
+      const found = app.target.querySelector<HTMLElement>("[data-review]");
+      if (!found?.querySelector("[data-show]")) throw new Error("not open yet");
+      return found;
+    });
+    core.failWrites(true);
+    layer.querySelector<HTMLElement>("[data-show]")?.click();
+    await vi.waitFor(() => expect(layer.querySelector("[data-grade=good]")).not.toBeNull());
+    layer.querySelector<HTMLElement>("[data-grade=good]")?.click();
+    await vi.waitFor(() => expect(layer.querySelector("[data-saving-failed]")).not.toBeNull());
+    layer.querySelector<HTMLElement>("[data-review-close]")?.click();
+    const ask = await vi.waitFor(() => {
+      const found = layer.querySelector<HTMLElement>("[data-unsaved]");
+      if (!found) throw new Error("not asked yet");
+      return found;
+    });
+    app.button(ask, "Close anyway").click();
+    await vi.waitFor(() => expect(app.target.querySelector("[data-review]")).toBeNull());
+    await vi.waitFor(() => {
+      const note = app.top().querySelector("[data-mode=review][data-answers-waiting]");
+      expect(note).not.toBeNull();
+      expect(document.activeElement).toBe(note);
+    });
+  });
+
+  test("the editor says the answers are saved first, and opens the card once Try again saves them", async () => {
+    let retries = 0;
+    class Counting extends FakeCore {
+      override retryWrites(): Promise<void> {
+        retries += 1;
+        return super.retryWrites();
+      }
+    }
+    const core = new Counting({ specs: [{ name: "Words", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+    const app = await mountApp(core);
+    onTestFinished(() => app.close());
+    app.target.querySelector<HTMLElement>("[data-page=home] [data-deck]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("deck"));
+    await vi.waitFor(() => expect(app.top().querySelector("[data-card]")).not.toBeNull());
+    app.top().querySelector<HTMLElement>("[data-card]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("card"));
+    const page = await core.study({ scope: { kind: "all" }, mode: "flip", day: todayHere(), cards: null }, null, 1);
+    const first = page.prompts[0];
+    if (!first) throw new Error("nothing due");
+    core.failWrites(true);
+    await core.review(first.view.prompt, "good", "flip", 5_000);
+    app.button(app.top(), "Edit").click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("editor"));
+    await vi.waitFor(() => expect(app.top().textContent).toContain("Saving your last answers first. 1 answer isn't saved yet."));
+    expect(app.top().querySelector("[data-editor]")).toBeNull();
+    core.failWrites(false);
+    const again = app.button(app.top(), "Try again");
+    again.focus();
+    again.click();
+    flushSync();
+    // Pressed again while it saves, it saves and reads once.
+    expect(again.getAttribute("aria-disabled")).toBe("true");
+    again.click();
+    await vi.waitFor(() => expect(app.top().querySelector("[data-editor]")).not.toBeNull());
+    expect(core.answersWritten).toHaveLength(1);
+    expect(retries).toBe(1);
+    // Focus goes to the page's title, not lost with the button.
+    await vi.waitFor(() => expect(document.activeElement).toBe(app.top().querySelector("h1")));
   });
 });
 

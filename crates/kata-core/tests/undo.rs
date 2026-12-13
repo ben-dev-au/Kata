@@ -5,6 +5,7 @@ mod common;
 
 use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, card, device_at, send};
 use kata_core::CoreError;
+use kata_core::day::Day;
 use kata_core::event::Op;
 use kata_core::ids::{CardId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
@@ -118,13 +119,13 @@ fn a_retracted_first_review_makes_the_card_new_again() {
     let flip = StudyQuery {
         scope: Scope::All,
         mode: StudyMode::Flip,
-        day: common::day_from(T0 - HOUR_MS),
+        day: Day::utc(T0 - HOUR_MS),
         cards: None,
         ask: Ask::Today,
     };
     let reviewed = lib.review(front(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
     clock.advance(1_000);
-    let summary = |lib: &Library| lib.decks(T0 - HOUR_MS).unwrap().remove(0);
+    let summary = |lib: &Library| lib.decks(&Day::utc(T0 - HOUR_MS)).unwrap().remove(0);
     assert_eq!(lib.card_state(ids[0]).unwrap(), Some(CardState::Learning));
     assert_eq!((summary(&lib).unreviewed, summary(&lib).reviewed_today), (24, 1));
     assert_eq!(lib.study(&flip, None, 50).unwrap().total, Some(19));
@@ -178,4 +179,63 @@ fn undoing_the_only_review_of_a_prompt_no_longer_asked_leaves_no_trace() {
     assert_eq!(keys, [kata_core::store::Cell::Text("c2".into())]);
     lib.rebuild_projection().unwrap();
     assert_eq!(lib.snapshot().unwrap(), live);
+}
+
+/// A library on disk in `dir` with one card, and a second connection on it
+/// that drops a prompt's row as its schedule is written, so reading the
+/// schedule back fails.
+fn spoiled_after_write(dir: &std::path::Path) -> (Library, CardId, Connection) {
+    let path = dir.join("library.kata");
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER spoil AFTER UPDATE OF reps ON prompts BEGIN
+                 DELETE FROM prompts WHERE card = NEW.card AND key = NEW.key;
+             END;",
+        )
+        .unwrap();
+    (lib, id, other)
+}
+
+#[test]
+fn an_answer_that_fails_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut lib, id, other) = spoiled_after_write(dir.path());
+    let before = event_count(&lib);
+    // The schedule can't be read back after the write: the write is undone
+    // with it, so a failure always means nothing was written.
+    assert!(lib.review(front(id), Grade::Good, StudyMode::Flip, 1_000).is_err());
+    assert_eq!(event_count(&lib), before, "nothing written");
+    other.execute_batch("DROP TRIGGER spoil").unwrap();
+    lib.review(front(id), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    assert_eq!(event_count(&lib), before + 1, "written once, when tried again");
+}
+
+#[test]
+fn an_undo_that_fails_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let answer = lib.review(front(id), Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    // Undoing works the prompt's schedule out again; a second connection
+    // spoils its count as it is written, so reading it back fails.
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER spoil AFTER UPDATE OF reps ON prompts WHEN NEW.reps >= 0 BEGIN
+                 UPDATE prompts SET reps = -1 WHERE card = NEW.card AND key = NEW.key;
+             END;",
+        )
+        .unwrap();
+    let before = event_count(&lib);
+    assert!(lib.retract(answer.review).is_err());
+    assert_eq!(event_count(&lib), before, "nothing written");
+    other.execute_batch("DROP TRIGGER spoil").unwrap();
+    lib.retract(answer.review).unwrap();
+    assert_eq!(event_count(&lib), before + 1, "written once, when tried again");
 }

@@ -4,6 +4,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  answersWaiting,
   CoreError,
   MAX_FIELD_BYTES,
   MAX_MEDIA_BYTES,
@@ -16,7 +17,7 @@ import {
   type CardState,
   type CoreApi,
   type CoreErrorDetail,
-  type DayInfo,
+  type Day,
   type Grade,
   type PromptRef,
   type Scope,
@@ -25,19 +26,18 @@ import {
   type StudyQuery,
 } from "./api";
 import { readyAll, readyIn } from "../home/ready";
-import { dayInfo, todayInfo } from "../nav/day";
+import { todayHere } from "../nav/day";
 import { FakeCore, LARGE, SCREENSHOT, type DeckSpec } from "./fake";
 import { TauriCore } from "./tauri";
+import errorKinds from "./error-kinds.json";
 import typedCases from "./typed-cases.json";
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HOUR_MS = 3_600_000;
 
-/** Today's start, as the app sends it. */
-function today(): number {
-  const day = new Date();
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
+/** Today, as the app sends it. */
+function today(): Day {
+  return todayHere();
 }
 
 /** A `TauriCore` whose commands answer as `fake` does, its errors crossing as the bridge sends them. */
@@ -51,7 +51,7 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "app_info":
           return await fake.appInfo();
         case "decks":
-          return await fake.decks(a["dayStart"] as number);
+          return await fake.decks(a["day"] as Day);
         case "collections":
           return await fake.collections();
         case "browse":
@@ -78,10 +78,20 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.settleWrites();
         case "retry_writes":
           return await fake.retryWrites();
+        case "quit_held":
+          return await fake.quitHeld();
+        case "retry_quit":
+          return await fake.retryQuit();
+        case "quit_anyway":
+          return await fake.quitAnyway();
+        case "opening_notices":
+          return await fake.openingNotices();
+        case "kept_written":
+          return await fake.keptWritten();
         case "check_typed":
           return await fake.checkTyped(a["prompt"] as PromptRef, text("given"), a["accents"] as Accents);
         case "next_due":
-          return await fake.nextDue(a["scope"] as Scope);
+          return await fake.nextDue(a["scope"] as Scope, a["day"] as Day);
         case "launched":
           return await fake.launched();
         case "add_cards":
@@ -91,20 +101,20 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "edit_card":
           return await fake.editCard(text("id"), text("seen"), a["edit"] as CardEdit);
         case "edit_card_later":
-          return await fake.editCardLater(text("id"), text("seen"), a["edit"] as CardEdit);
+          return await fake.editCardLater(text("id"), text("editor"), text("seen"), a["edit"] as CardEdit);
         case "settle_edit":
-          return await fake.settleEdit(text("id"));
+          return await fake.settleEdit(text("id"), text("editor"));
         case "flush_edit":
-          return await fake.flushEdit(text("id"));
+          return await fake.flushEdit(text("id"), text("editor"));
         case "discard_edit":
-          return await fake.discardEdit(text("id"), a["edits"] as number[]);
+          return await fake.discardEdit(text("id"), text("editor"));
         case "add_media":
           // The image comes as the raw body, not as named arguments.
           return await fake.addMedia(args as Uint8Array);
         case "set_deck_language":
           return await fake.setDeckLanguage(text("deck"), text("language"));
         case "today":
-          return await fake.today(a["day"] as DayInfo);
+          return await fake.today(a["day"] as Day);
         case "workload":
           return await fake.workload();
         case "set_setting":
@@ -181,7 +191,7 @@ const implementations: [string, () => CoreApi][] = [
 
 describe.each(implementations)("%s", (_, make) => {
   test("decks are sorted by name, with ids the core would write", async () => {
-    const decks = await make().decks(today());
+    const { decks } = await make().decks(today());
     expect(decks).toHaveLength(12);
     for (const deck of decks) {
       expect(deck.id).toMatch(ID);
@@ -200,21 +210,22 @@ describe.each(implementations)("%s", (_, make) => {
   test("each deck's collection is listed, or none", async () => {
     const core = make();
     const ids = new Set((await core.collections()).map((c) => c.id));
-    for (const deck of await core.decks(today())) {
+    for (const deck of (await core.decks(today())).decks) {
       expect(deck.collection === null || ids.has(deck.collection)).toBe(true);
     }
   });
 
-  test("a day start more than 36 hours from now is refused", async () => {
+  test("a day more than 36 hours from now is refused, and a time zone the database doesn't hold", async () => {
     const core = make();
-    for (const day of [Date.now() - 37 * HOUR_MS, Date.now() + 37 * HOUR_MS]) {
-      expect((await failure(core.decks(day))).kind).toBe("badInput");
+    for (const now of [Date.now() - 37 * HOUR_MS, Date.now() + 37 * HOUR_MS]) {
+      expect((await failure(core.decks({ zone: "UTC", now }))).kind).toBe("badInput");
     }
+    expect(await failure(core.decks({ zone: "Etc/Unknown", now: Date.now() }))).toEqual({ kind: "unknownZone", zone: "Etc/Unknown" });
   });
 
   test("pages list every card once, in deck order, and agree with the decks", async () => {
     const core = make();
-    const decks = await core.decks(today());
+    const decks = (await core.decks(today())).decks;
     const rows = await everyRow(core, ALL, 97);
     expect(rows).toHaveLength(decks.reduce((sum, d) => sum + d.total, 0));
     expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
@@ -309,13 +320,13 @@ describe.each(implementations)("%s", (_, make) => {
     expect(collection).toMatch(ID);
     expect((await core.collections()).find((c) => c.id === collection)?.name).toBe("Japanese");
     const deck = await core.createDeck(" Kanji ", collection);
-    let found = (await core.decks(today())).find((d) => d.id === deck);
+    let found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kanji", collection, total: 0, due: 0 });
     await core.renameDeck(deck, "Kana");
     await core.moveDeck(deck, null);
-    found = (await core.decks(today())).find((d) => d.id === deck);
+    found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kana", collection: null });
-    const names = (await core.decks(today())).map((d) => d.name);
+    const names = (await core.decks(today())).decks.map((d) => d.name);
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
     const twin = await core.createDeck("Kana", null);
     expect(twin).not.toBe(deck);
@@ -323,7 +334,7 @@ describe.each(implementations)("%s", (_, make) => {
 
   test("bad names are refused with the reason", async () => {
     const core = make();
-    const deck = (await core.decks(today()))[0]?.id ?? "";
+    const deck = (await core.decks(today())).decks[0]?.id ?? "";
     const cases: [string, string][] = [
       ["", "empty"],
       ["   ", "empty"],
@@ -339,7 +350,7 @@ describe.each(implementations)("%s", (_, make) => {
     }
     const long = "é".repeat(120);
     const made = await core.createDeck(long, null);
-    expect((await core.decks(today())).find((d) => d.id === made)?.name).toBe(long);
+    expect((await core.decks(today())).decks.find((d) => d.id === made)?.name).toBe(long);
   });
 
   test("cards added read back for editing, and an edit from an older read is not saved", async () => {
@@ -353,7 +364,7 @@ describe.each(implementations)("%s", (_, make) => {
     expect(choice).toMatch(ID);
     const read = await core.cardForEdit(choice ?? "");
     expect(read).toMatchObject({ id: choice, deck, kind: "multiple_choice", front: "Capital of Peru?", back: "Lima", extra: "Andes", choices: ["Quito", "La Paz"] });
-    expect((await core.decks(today())).find((d) => d.id === deck)?.total).toBe(2);
+    expect((await core.decks(today())).decks.find((d) => d.id === deck)?.total).toBe(2);
     const saved = await core.editCard(choice ?? "", read?.seen ?? "", { back: "Lima, by the sea" });
     expect(saved.kind).toBe("saved");
     const seen = saved.kind === "saved" ? saved.seen : "";
@@ -430,9 +441,9 @@ describe.each(implementations)("%s", (_, make) => {
   test("the deck's code language is set and listed", async () => {
     const core = make();
     const deck = await core.createDeck("Code", null);
-    expect((await core.decks(today())).find((d) => d.id === deck)?.codeLanguage).toBe("");
+    expect((await core.decks(today())).decks.find((d) => d.id === deck)?.codeLanguage).toBe("");
     await core.setDeckLanguage(deck, "rust");
-    expect((await core.decks(today())).find((d) => d.id === deck)?.codeLanguage).toBe("rust");
+    expect((await core.decks(today())).decks.find((d) => d.id === deck)?.codeLanguage).toBe("rust");
     for (const bad of ["Rust", "c++ ", "x".repeat(33), "a/b"]) {
       expect((await failure(core.setDeckLanguage(deck, bad))).kind, bad).toBe("badInput");
     }
@@ -457,7 +468,7 @@ test("both give the same answers", async () => {
 });
 
 test("the large library holds 35,000 cards", async () => {
-  const decks = await new FakeCore(LARGE).decks(today());
+  const { decks } = await new FakeCore(LARGE).decks(today());
   expect(decks.reduce((sum, d) => sum + d.total, 0)).toBe(35_000);
   expect(new Set(decks.map((d) => d.id)).size).toBe(decks.length);
 });
@@ -469,6 +480,25 @@ test("a failed open reaches the screens as a CoreError", async () => {
   await expect(new TauriCore().decks(today())).rejects.toEqual(new CoreError({ kind: "openFailed", reason: "locked", folder: "/somewhere" }));
   await expect(new FakeCore({ failure: "locked" }).decks(today())).rejects.toBeInstanceOf(CoreError);
   await expect(new FakeCore({ failure: "locked" }).browse(ALL, null, 10)).rejects.toBeInstanceOf(CoreError);
+});
+
+test("every error kind the core can send reaches the screens as itself", async () => {
+  for (const kind of errorKinds) {
+    mockIPC(() => {
+      throw { kind };
+    });
+    const error: unknown = await new TauriCore().decks(today()).catch((e: unknown) => e);
+    expect((error as CoreError).detail.kind, kind).toBe(kind);
+  }
+});
+
+test("a read refused while answers wait reaches the screens with how many", async () => {
+  mockIPC(() => {
+    throw { kind: "answersWaiting", answers: 2, elsewhere: true, unlocked: 0 };
+  });
+  const error: unknown = await new TauriCore().cardForEdit("x").catch((e: unknown) => e);
+  expect(error).toEqual(new CoreError({ kind: "answersWaiting", answers: 2, elsewhere: true, unlocked: 0 }));
+  expect(answersWaiting(error)).toEqual({ answers: 2, elsewhere: true, unlocked: 0 });
 });
 
 test("an error the core didn't shape is still a CoreError", async () => {
@@ -487,14 +517,15 @@ test("each argument reaches its command by name", async () => {
     return null;
   });
   const core = new TauriCore();
-  await core.decks(5);
+  const day: Day = { zone: "Australia/Lord_Howe", now: 5 };
+  await core.decks(day);
   await core.browse(ALL, "c", 9);
   await core.card("i");
   await core.createDeck("n", "c");
   await core.createCollection("n");
   await core.renameDeck("i", "n");
   await core.moveDeck("i", null);
-  const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", day: { dayStart: 5, nextDayStart: 6, localDay: 7 }, cards: null };
+  const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", day, cards: null };
   const prompt: PromptRef = { card: "i", key: "front" };
   await core.study(query, "c", 9);
   await core.today(query.day);
@@ -505,16 +536,21 @@ test("each argument reaches its command by name", async () => {
   await core.retract("r");
   await core.settleWrites();
   await core.retryWrites();
+  await core.quitHeld();
+  await core.retryQuit();
+  await core.quitAnyway();
+  await core.openingNotices();
+  await core.keptWritten();
   await core.checkTyped(prompt, "g", "ignore");
-  await core.nextDue({ kind: "deck", deck: "d" });
+  await core.nextDue({ kind: "deck", deck: "d" }, day);
   const card: CardInput = { kind: "basic", front: "f", back: "b", extra: "", choices: [] };
   await core.addCards("d", [card]);
   await core.cardForEdit("i");
   await core.editCard("i", "s", { back: "b" });
-  await core.editCardLater("i", "s", { back: "b" });
-  await core.settleEdit("i");
-  await core.flushEdit("i");
-  await core.discardEdit("i", [3, 4]);
+  await core.editCardLater("i", "e", "s", { back: "b" });
+  await core.settleEdit("i", "e");
+  await core.flushEdit("i", "e");
+  await core.discardEdit("i", "e");
   const bytes = new Uint8Array([1, 2, 3]);
   await core.addMedia(bytes);
   await core.setDeckLanguage("d", "rust");
@@ -524,7 +560,7 @@ test("each argument reaches its command by name", async () => {
   await core.clangFormat();
   await core.keepClangFormat(bytes);
   expect(calls).toEqual([
-    ["decks", { dayStart: 5 }],
+    ["decks", { day }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
     ["card", { id: "i" }],
     ["create_deck", { name: "n", collection: "c" }],
@@ -540,15 +576,20 @@ test("each argument reaches its command by name", async () => {
     ["retract", { ticket: "r" }],
     ["settle_writes", {}],
     ["retry_writes", {}],
+    ["quit_held", {}],
+    ["retry_quit", {}],
+    ["quit_anyway", {}],
+    ["opening_notices", {}],
+    ["kept_written", {}],
     ["check_typed", { prompt, given: "g", accents: "ignore" }],
-    ["next_due", { scope: { kind: "deck", deck: "d" } }],
+    ["next_due", { scope: { kind: "deck", deck: "d" }, day }],
     ["add_cards", { deck: "d", cards: [card] }],
     ["card_for_edit", { id: "i" }],
     ["edit_card", { id: "i", seen: "s", edit: { back: "b" } }],
-    ["edit_card_later", { id: "i", seen: "s", edit: { back: "b" } }],
-    ["settle_edit", { id: "i" }],
-    ["flush_edit", { id: "i" }],
-    ["discard_edit", { id: "i", edits: [3, 4] }],
+    ["edit_card_later", { id: "i", editor: "e", seen: "s", edit: { back: "b" } }],
+    ["settle_edit", { id: "i", editor: "e" }],
+    ["flush_edit", { id: "i", editor: "e" }],
+    ["discard_edit", { id: "i", editor: "e" }],
     // Raw, as the bridge sends bytes, never a list of numbers.
     ["add_media", bytes],
     ["set_deck_language", { deck: "d", language: "rust" }],
@@ -582,7 +623,7 @@ const studyCores: [string, (fake: FakeCore) => CoreApi][] = [
 ];
 
 function flip(scope: Scope = { kind: "all" }): StudyQuery {
-  return { scope, mode: "flip", day: todayInfo(), cards: null };
+  return { scope, mode: "flip", day: todayHere(), cards: null };
 }
 
 /** Every prompt a session asks, page by page. */
@@ -657,13 +698,13 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a deck's assessments and nice mark are set", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     if (!deck) throw new Error("no deck");
     await core.setDeckCourse(deck.id, { assessments: ["2027-03-01", "2027-02-01"], nice: true });
-    const row = (await core.decks(today())).find((d) => d.id === deck.id);
+    const row = (await core.decks(today())).decks.find((d) => d.id === deck.id);
     expect([row?.assessments, row?.nice]).toEqual([["2027-02-01", "2027-03-01"], true]);
     await core.setDeckCourse(deck.id, { nice: false });
-    const kept = (await core.decks(today())).find((d) => d.id === deck.id);
+    const kept = (await core.decks(today())).decks.find((d) => d.id === deck.id);
     expect([kept?.assessments.length, kept?.nice]).toEqual([2, false]);
     expect((await failure(core.setDeckCourse(deck.id, { assessments: ["2027-02-30"] }))).kind).toBe("badInput");
     expect((await failure(core.setDeckCourse("x", {}))).kind).toBe("badId");
@@ -671,7 +712,7 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a card's nice mark is an edit", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     const [id] = await core.addCards(deck?.id ?? "", [{ kind: "basic", front: "f", back: "b", extra: "", choices: [] }]);
     const card = await core.cardForEdit(id ?? "");
     await core.editCard(id ?? "", card?.seen ?? "", { nice: true });
@@ -683,14 +724,14 @@ describe.each(studyCores)("%s study", (_, over) => {
     await core.setSetting("daily_minutes", "5");
     const share = await session(core, flip(), 50);
     const all = await session(core, { ...flip(), ask: "allDue" }, 50);
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     expect(all.total).toBe((deck?.due ?? 0) + (deck?.new ?? 0));
     expect(share.total).toBeLessThan(all.total ?? 0);
   });
 
   test("study pages ask due then new", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const [deck] = await core.decks(today());
+    const [deck] = (await core.decks(today())).decks;
     if (!deck) throw new Error("no deck");
     const { prompts, total } = await session(core, flip({ kind: "deck", deck: deck.id }), 4);
     expect(total).toBe(deck.due + deck.new);
@@ -732,24 +773,24 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a review moves the card out of due", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const before = (await core.decks(today()))[0];
+    const before = (await core.decks(today())).decks[0];
     const first = (await core.study(flip(), null, 1)).prompts[0];
     if (!before || !first) throw new Error("nothing to study");
     expect(first.state).toBe("due");
     const queued = await core.review(first.view.prompt, "good", "flip", 3_000);
     expect(queued.ticket).toMatch(/^[0-9]+$/);
-    const after = (await core.decks(today()))[0];
+    const after = (await core.decks(today())).decks[0];
     expect(after?.due).toBe(before.due - 1);
     expect(after?.reviewedToday).toBe(before.reviewedToday + 1);
     const again = await session(core, flip(), 50);
     expect(again.prompts.map(promptId)).not.toContain(promptId(first));
-    expect(await core.nextDue({ kind: "all" })).not.toBeNull();
+    expect(await core.nextDue({ kind: "all" }, today())).not.toBeNull();
   });
 
   test("a new card begun counts against the cards left today", async () => {
     // More new cards than may be begun in a day.
     const core = over(new FakeCore({ specs: [{ name: "Many", collection: null, cards: 40, due: 2, mastered: 2, reviewedToday: 0 }] }));
-    const before = (await core.decks(today()))[0];
+    const before = (await core.decks(today())).decks[0];
     const page = await core.study(flip(), null, 50);
     const fresh = page.prompts.find((p) => p.state === "new");
     if (!before || !fresh) throw new Error("no new card");
@@ -758,7 +799,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     expect(before.unreviewed).toBeGreaterThan(20);
     expect(before.newCards).toBe(20);
     await core.review(fresh.view.prompt, "good", "flip", 3_000);
-    const after = (await core.decks(today()))[0];
+    const after = (await core.decks(today())).decks[0];
     expect(after?.newLeft).toBe(19);
     // Counted up to the slots left: Review due begins no more.
     expect(after?.newCards).toBe(19);
@@ -792,7 +833,7 @@ describe.each(studyCores)("%s study", (_, over) => {
       const all = cardsOf((await session(core, flip(), 7)).prompts);
       expect(all.size).toBe(20);
       expect(all.has(both.view.prompt.card)).toBe(true);
-      const decks = await core.decks(today());
+      const decks = (await core.decks(today())).decks;
       expect(readyAll(decks).cards).toBe(all.size);
       for (const d of decks) {
         const mine = cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts);
@@ -831,7 +872,7 @@ describe.each(studyCores)("%s study", (_, over) => {
       const again = (await session(core, flip(), 7)).prompts;
       expect(again.filter((p) => p.view.prompt.card === both.view.prompt.card)).toHaveLength(2);
       expect(cardsOf(again).size).toBe(20);
-      const decks = await core.decks(today());
+      const decks = (await core.decks(today())).decks;
       expect(readyAll(decks).cards).toBe(20);
       for (const d of decks) {
         expect(readyIn(d)).toBe(cardsOf((await session(core, flip({ kind: "deck", deck: d.id }), 7)).prompts).size);
@@ -851,7 +892,7 @@ describe.each(studyCores)("%s study", (_, over) => {
       }),
     );
     const asked = await session(core, flip(), 50);
-    const decks = await core.decks(today());
+    const decks = (await core.decks(today())).decks;
     const fromDecks = new Set(asked.prompts.map((p) => decks.find((d) => d.id === p.view.deck || d.name === p.view.deck)?.id));
     expect(fromDecks.size).toBe(1);
     expect(readyAll(decks)).toMatchObject({ cards: 20, from: 1 });
@@ -880,18 +921,18 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("retract puts it back", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    const before = (await core.decks(today()))[0];
+    const before = (await core.decks(today())).decks[0];
     const fresh = (await session(core, flip(), 50)).prompts.find((p) => p.state === "new");
     if (!before || !fresh) throw new Error("no new card");
     const { ticket } = await core.review(fresh.view.prompt, "easy", "flip", 1_000);
-    expect((await core.decks(today()))[0]?.new).toBe(before.new - 1);
+    expect((await core.decks(today())).decks[0]?.new).toBe(before.new - 1);
     await core.retract(ticket);
-    expect((await core.decks(today()))[0]).toEqual(before);
+    expect((await core.decks(today())).decks[0]).toEqual(before);
     expect((await session(core, flip(), 50)).prompts.map(promptId)).toContain(promptId(fresh));
     // Undoing twice does nothing more, nor does undoing an answer never given; a bad ticket is refused.
     await core.retract(ticket);
     await core.retract("999");
-    expect((await core.decks(today()))[0]).toEqual(before);
+    expect((await core.decks(today())).decks[0]).toEqual(before);
     expect((await failure(core.retract("x"))).kind).toBe("badInput");
   });
 
@@ -953,12 +994,12 @@ describe.each(studyCores)("%s study", (_, over) => {
   test("a suspended card is counted in the total only, and never asked", async () => {
     const fake = new FakeCore({ specs: STUDY });
     const core = over(fake);
-    const [before] = await core.decks(today());
+    const [before] = (await core.decks(today())).decks;
     if (!before) throw new Error("no deck");
     const asked = await session(core, { ...flip(), mode: "cram" }, 50);
     const card = asked.prompts[0]?.view.prompt.card ?? "";
     fake.suspendCard(card);
-    const [after] = await core.decks(today());
+    const [after] = (await core.decks(today())).decks;
     expect(after?.total).toBe(before.total);
     expect((after?.mastered ?? 0) + (after?.learning ?? 0) + (after?.unreviewed ?? 0)).toBe(before.mastered + before.learning + before.unreviewed - 1);
     const again = await session(core, { ...flip(), mode: "cram" }, 50);
@@ -979,8 +1020,8 @@ describe.each(studyCores)("%s study", (_, over) => {
   test.each(["flip", "typed", "multiple_choice", "match", "cram"] as const)("one card reads as a %s session shows it", async (mode) => {
     const fake = new FakeCore({ specs: STUDY });
     const core = over(fake);
-    const [deck] = await core.decks(today());
-    const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, day: todayInfo(), cards: null };
+    const [deck] = (await core.decks(today())).decks;
+    const query: StudyQuery = { scope: { kind: "deck", deck: deck?.id ?? "" }, mode, day: todayHere(), cards: null };
     const { prompts } = await session(core, query, MAX_PAGE);
     const cards = [...new Set(prompts.map((p) => p.view.prompt.card))];
     expect(cards.length).toBeGreaterThan(0);
@@ -995,20 +1036,20 @@ describe.each(studyCores)("%s study", (_, over) => {
 
   test("a bad study query is refused", async () => {
     const core = over(new FakeCore({ specs: STUDY }));
-    expect((await failure(core.study({ ...flip(), day: dayInfo(new Date(Date.now() - 37 * HOUR_MS)) }, null, 10))).kind).toBe("badInput");
+    expect((await failure(core.study({ ...flip(), day: { zone: "UTC", now: Date.now() - 37 * HOUR_MS } }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.study({ ...flip(), cards: 0 }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), "garbage", 10))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), null, 0))).kind).toBe("badInput");
     expect((await failure(core.study(flip(), null, MAX_PAGE + 1))).kind).toBe("badInput");
     expect((await failure(core.study(flip({ kind: "deck", deck: "x" }), null, 10))).kind).toBe("badId");
-    expect((await failure(core.nextDue({ kind: "deck", deck: "x" }))).kind).toBe("badId");
+    expect((await failure(core.nextDue({ kind: "deck", deck: "x" }, today()))).kind).toBe("badId");
   });
 });
 
 test("the large library's first study page comes quickly", async () => {
   const core = new FakeCore(LARGE);
   const started = performance.now();
-  const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", day: todayInfo(), cards: 20 }, null, 20);
+  const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", day: todayHere(), cards: 20 }, null, 20);
   expect(page.prompts).toHaveLength(20);
   expect(performance.now() - started).toBeLessThan(2_000);
 });

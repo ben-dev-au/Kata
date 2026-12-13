@@ -2,6 +2,7 @@
 // Review opens as a full page over everything, out of the button pressed.
 import { tick } from "svelte";
 import type { Ask, Scope, StudyMode } from "../core/api";
+import { drawnAgain, placeOf } from "./router.svelte";
 
 /** Each mode as review's heading names it. */
 export const MODE_TITLES: Readonly<Record<StudyMode, string>> = {
@@ -14,6 +15,8 @@ export const MODE_TITLES: Readonly<Record<StudyMode, string>> = {
 
 export class ReviewLayer {
   #from = $state.raw<HTMLElement | null>(null);
+  /** Where that button was drawn, to find it again if it is drawn afresh meanwhile. */
+  #fromAt: readonly number[] | null = null;
   #mode = $state<StudyMode>("flip");
   #scope = $state.raw<Scope>({ kind: "all" });
   #ask = $state<Ask>("today");
@@ -51,12 +54,20 @@ export class ReviewLayer {
     this.#scope = scope;
     this.#ask = ask;
     this.#from = from;
+    this.#fromAt = placeOf(from);
   }
 
-  /** Called once review has shrunk away: focus goes back to its button. */
+  /**
+   * Called once review has shrunk away: focus goes back to its button, or
+   * to the button drawn in its place meanwhile, or else to the page's
+   * title, as going back gives it.
+   */
   closed(): void {
-    const from = this.#from;
+    const [from, at] = [this.#from, this.#fromAt];
     this.#from = null;
-    void tick().then(() => from?.focus());
+    void tick().then(() => {
+      const to = drawnAgain(from, at);
+      (to?.isConnected ? to : document.querySelector<HTMLElement>("[data-top] h1"))?.focus();
+    });
   }
 }

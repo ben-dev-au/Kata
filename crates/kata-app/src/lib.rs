@@ -2,7 +2,9 @@
 //! The Kata app: a Tauri window over the core. It holds no product logic;
 //! each command calls `kata-core`.
 
+pub mod app_quit;
 pub mod commands;
+pub mod data_folder;
 mod editor_commands;
 pub mod formatter_store;
 pub mod launch;
@@ -12,15 +14,17 @@ pub mod names;
 pub mod navigation;
 #[cfg(debug_assertions)]
 mod queue_test;
+pub mod quitting;
 pub mod rustfmt;
 pub mod state;
+pub mod unsaved;
 pub mod writes;
 
 use std::sync::Arc;
 
 use kata_core::answer::Accents;
 use kata_core::model::{Grade, StudyMode};
-use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary, StudyPage};
+use kata_core::store::{BrowsePage, CollectionSummary, StudyPage};
 use tauri::Manager;
 
 use crate::commands::{
@@ -28,8 +32,10 @@ use crate::commands::{
 };
 use crate::launch::{Launch, Mark};
 use crate::logging::SteadyClock;
+use crate::quitting::QuitStep;
 use crate::state::Shared;
-use crate::writes::{Queued, WriteState};
+use crate::unsaved::Notice;
+use crate::writes::{Queued, Unsaved, WriteState};
 
 include!("commands_list.rs");
 
@@ -55,14 +61,37 @@ async fn on_library<T: Send + 'static>(
     run_on_library(shared, timing, Order::Now, f).await
 }
 
-/// As [`on_library`], once the writes queued before it are written: for
-/// the reads that show what was answered or typed.
+/// As [`on_library`], once the writes queued before it are written, and
+/// the writes kept from last time: for the reads that offer cards to
+/// answer.
 async fn after_writes<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     run_on_library(shared, timing, Order::AfterWrites, f).await
+}
+
+/// As [`after_writes`], for opening card `id` to edit: the answers an open
+/// without the data folder to itself couldn't write don't hold it up.
+async fn reading_to_edit<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    run_on_library(shared, timing, Order::ReadingToEdit(id), f).await
+}
+
+/// As [`on_library`], once the writes queued before it are written, but
+/// not those kept from last time: for the reads that only show the
+/// library, which the page reads again once those are written.
+async fn after_own_writes<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    run_on_library(shared, timing, Order::AfterOwnWrites, f).await
 }
 
 /// As [`after_writes`], for the editor's direct writes, which must follow
@@ -76,10 +105,12 @@ async fn write_after_writes<T: Send + 'static>(
 }
 
 /// When a command runs against the write queue.
-#[derive(Clone, Copy)]
 enum Order {
     Now,
+    AfterOwnWrites,
     AfterWrites,
+    /// Opening the card it names to edit.
+    ReadingToEdit(String),
     WriteAfterWrites,
 }
 
@@ -92,7 +123,9 @@ async fn run_on_library<T: Send + 'static>(
     let shared = Arc::clone(&shared);
     let answer = tauri::async_runtime::spawn_blocking(move || match order {
         Order::Now => shared.with(f),
+        Order::AfterOwnWrites => shared.after_own_writes(f),
         Order::AfterWrites => shared.after_writes(f),
+        Order::ReadingToEdit(id) => shared.reading_to_edit(&id, f),
         Order::WriteAfterWrites => shared.write_after_writes(f),
     })
     .await
@@ -110,9 +143,9 @@ fn app_info() -> AppInfo {
 async fn decks(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
-    day_start: i64,
-) -> Result<Vec<DeckSummary>, CommandError> {
-    after_writes(shared, timing, move |lib| commands::decks(lib, day_start)).await
+    day: commands::DayInput,
+) -> Result<commands::DeckList, CommandError> {
+    after_own_writes(shared, timing, move |lib| commands::decks(lib, &day)).await
 }
 
 #[tauri::command]
@@ -131,7 +164,7 @@ async fn browse(
     after: Option<String>,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    after_writes(shared, timing, move |lib| commands::browse(lib, query, after.as_deref(), limit)).await
+    after_own_writes(shared, timing, move |lib| commands::browse(lib, query, after.as_deref(), limit)).await
 }
 
 #[tauri::command]
@@ -142,7 +175,7 @@ async fn browse_at(
     index: u32,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    after_writes(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
+    after_own_writes(shared, timing, move |lib| commands::browse_at(lib, query, index, limit)).await
 }
 
 #[tauri::command]
@@ -214,13 +247,23 @@ async fn today(
     after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
 }
 
-/// The workload settings, once queued writes have landed.
+/// Catching up on the user's day, once queued writes have landed.
+#[tauri::command]
+async fn catching_up(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<Option<u32>, CommandError> {
+    after_writes(shared, timing, move |lib| commands::catching_up(lib, &day)).await
+}
+
+/// The workload settings, once this session's queued writes have landed.
 #[tauri::command]
 async fn workload(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
 ) -> Result<commands::WorkloadView, CommandError> {
-    after_writes(shared, timing, |lib| commands::workload(lib)).await
+    after_own_writes(shared, timing, |lib| commands::workload(lib)).await
 }
 
 #[tauri::command]
@@ -291,6 +334,55 @@ fn retry_writes(shared: tauri::State<'_, Arc<Shared>>) {
     shared.retry_writes();
 }
 
+/// Once the library is open: what writing the writes kept from quitting
+/// last time found, for the page to tell, each once.
+#[tauri::command]
+async fn opening_notices(shared: tauri::State<'_, Arc<Shared>>) -> Result<Vec<Notice>, CommandError> {
+    waiting(&shared, Shared::opening_notices).await?
+}
+
+/// Once the writes kept from quitting last time that opening couldn't
+/// write are written: what writing them found, for the page to tell, each
+/// once.
+#[tauri::command]
+async fn kept_written(shared: tauri::State<'_, Arc<Shared>>) -> Result<Vec<Notice>, CommandError> {
+    waiting(&shared, Shared::kept_written).await
+}
+
+/// Once a quit is held with writes still to save: what is left.
+#[tauri::command]
+async fn quit_held(shared: tauri::State<'_, Arc<Shared>>) -> Result<Unsaved, CommandError> {
+    waiting(&shared, Shared::quit_held).await
+}
+
+/// The quit is held: try what is left again. `None` once it is all
+/// written, and the app goes.
+#[tauri::command]
+async fn retry_quit<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+) -> Result<Option<Unsaved>, CommandError> {
+    Ok(match waiting(&shared, Shared::retry_quit).await? {
+        QuitStep::Go => {
+            app.exit(0);
+            None
+        }
+        QuitStep::Held(left) => Some(left),
+        QuitStep::Busy => Some(shared.unsaved()),
+    })
+}
+
+/// The quit is held: keep what is left for the next open, and go.
+#[tauri::command]
+async fn quit_anyway<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+) -> Result<(), CommandError> {
+    waiting(&shared, Shared::quit_anyway).await??;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 async fn check_typed(
     shared: tauri::State<'_, Arc<Shared>>,
@@ -307,8 +399,9 @@ async fn next_due(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     scope: ScopeInput,
-) -> Result<Option<i64>, CommandError> {
-    on_library(shared, timing, move |lib| commands::next_due(lib, &scope)).await
+    day: commands::DayInput,
+) -> Result<Option<commands::NextDue>, CommandError> {
+    on_library(shared, timing, move |lib| commands::next_due(lib, &scope, &day)).await
 }
 
 /// The webview's report that its first screen has painted. Only the first
@@ -333,8 +426,21 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     // Taken before the thread starts, so even a thread that never runs
     // settles the library when it is dropped.
     let opener = shared.opener();
+    // Held before anything is queued, so a quit while opening keeps what
+    // is left; another Kata holding it has the library open already.
+    // Locked on this machine's own disk too, so a disk that takes no
+    // locks still keeps a second Kata here out.
+    let local = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let held = folder.as_deref().map(|folder| shared.hold_folder(folder, &local)).transpose();
+    let replaying = Arc::clone(shared);
     std::thread::spawn(move || {
-        opener.finish(state::open_in(folder.as_deref(), logs.as_deref()));
+        let library = held.and_then(|_| state::open_in(folder.as_deref(), logs.as_deref())).map(|mut lib| {
+            // Writes kept from quitting anyway go first, before anything
+            // else reads or writes the library.
+            replaying.replay_kept(&mut lib);
+            lib
+        });
+        opener.finish(library);
         timing.mark(Mark::LibraryOpen);
     });
     #[cfg(debug_assertions)]
@@ -355,9 +461,16 @@ pub fn run() {
     let started = SteadyClock::default();
     let shared = Arc::new(Shared::default());
     let shared_at_exit = Arc::clone(&shared);
-    media_scheme::register(tauri::Builder::default(), &shared)
+    let shared_at_close = Arc::clone(&shared);
+    let shared_at_menu = Arc::clone(&shared);
+    let builder = media_scheme::register(tauri::Builder::default(), &shared);
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_quit::menu);
+    builder
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
+        .on_window_event(move |window, event| app_quit::on_window_event(&shared_at_close, window, event))
+        .on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event))
         .setup(move |app| {
             let timing = Timing(
                 app.path()
@@ -383,6 +496,7 @@ pub fn run() {
             move_deck,
             study,
             today,
+            catching_up,
             workload,
             set_setting,
             set_deck_course,
@@ -390,6 +504,11 @@ pub fn run() {
             retract,
             settle_writes,
             retry_writes,
+            quit_held,
+            retry_quit,
+            opening_notices,
+            kept_written,
+            quit_anyway,
             check_typed,
             next_due,
             launched,
@@ -411,9 +530,10 @@ pub fn run() {
         .build(context())
         .expect("the app builds")
         .run(move |_, event| {
-            // Whatever is still queued is written before the app goes.
+            // Going without the close above (the system quitting the app):
+            // what is still queued is written, or kept for the next open.
             if let tauri::RunEvent::Exit = event {
-                shared_at_exit.drain();
+                shared_at_exit.leave();
             }
         });
 }
