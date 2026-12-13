@@ -1974,6 +1974,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "html5ever",
  "peak_alloc",
  "quick-xml",
  "rusqlite",

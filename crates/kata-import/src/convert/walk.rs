@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Walks a field's parsed HTML and writes Markdown: blocks as paragraphs,
+//! lists, tables, headings and quotes; code as fenced blocks with their
+//! language; inline formatting as Markdown's own; anything Markdown can't
+//! hold either dropped (and counted) or kept as plain HTML.
+
+use super::code::{fence, guess_language, language_from_class};
+use super::dom::{Dom, Id};
+use super::escape::{collapse, decode_uri_component, encode_uri, escape, space, trim, wrap};
+use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
+
+/// Elements that start a block of their own.
+const BLOCK: [&str; 17] = [
+    "p",
+    "div",
+    "ul",
+    "ol",
+    "li",
+    "pre",
+    "table",
+    "blockquote",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "section",
+    "article",
+];
+
+/// Elements never shown: anything that runs, plays or takes input.
+const DROP: [&str; 14] = [
+    "script", "style", "iframe", "object", "embed", "video", "audio", "input", "button", "select",
+    "textarea", "canvas", "svg", "noscript",
+];
+
+/// How deep the walk goes before reading what is below as plain text, so a
+/// field of thousands of nested tags can't run the stack out.
+const MAX_DEPTH: usize = 200;
+
+/// A part of a block: a paragraph, or a line (from a `<div>`) that joins
+/// the line before it with a single line break.
+enum Part {
+    Hard(String),
+    Soft(String),
+}
+
+pub(crate) struct Walker<'a> {
+    pub(crate) dom: &'a Dom,
+    pub(crate) options: &'a ConvertOptions<'a>,
+    pub(crate) changes: &'a mut Changes,
+    pub(crate) images: &'a mut Vec<Vec<u8>>,
+    depth: usize,
+}
+
+fn is_block(tag: &str) -> bool {
+    BLOCK.contains(&tag)
+}
+
+impl<'a> Walker<'a> {
+    pub(crate) fn new(
+        dom: &'a Dom,
+        options: &'a ConvertOptions<'a>,
+        changes: &'a mut Changes,
+        images: &'a mut Vec<Vec<u8>>,
+    ) -> Self {
+        Walker { dom, options, changes, images, depth: 0 }
+    }
+
+    /// Whether an element's style or `face` names a monospace font.
+    fn mono(&self, id: Id) -> bool {
+        let style = format!(
+            "{} {}",
+            self.dom.attr(id, "style").unwrap_or(""),
+            self.dom.attr(id, "face").unwrap_or("")
+        )
+        .to_lowercase();
+        ["monospace", "courier", "consolas", "menlo", "monaco"].iter().any(|f| style.contains(f))
+    }
+
+    fn class(&self, id: Id) -> &str {
+        self.dom.attr(id, "class").unwrap_or("")
+    }
+
+    /// The first element below `id` (in document order) that `found` picks.
+    fn find(&self, id: Id, found: impl Fn(Id) -> bool) -> Option<Id> {
+        self.dom.descendants(id).into_iter().find(|&n| found(n))
+    }
+
+    /// The language a class names on `id` or any element around it.
+    fn language_around(&self, id: Id) -> Option<&'static str> {
+        let mut at = Some(id);
+        while let Some(e) = at {
+            if self.dom.any_tag(e).is_some() {
+                let names = format!("{} {}", self.class(e), self.dom.attr(e, "data-lang").unwrap_or(""));
+                if let Some(language) = language_from_class(&names) {
+                    return Some(language);
+                }
+            }
+            at = self.dom.node(e).parent;
+        }
+        None
+    }
+
+    /// Text below `id`, collapsed and escaped, for content too deep to walk.
+    fn flat(&self, id: Id) -> String {
+        escape(&collapse(&self.dom.text_content(id, false)))
+    }
+
+    /// Markdown for a run of inline nodes.
+    pub(crate) fn inline(&mut self, nodes: &[Id]) -> String {
+        let mut out = String::new();
+        for &n in nodes {
+            if let Some(t) = self.dom.text(n) {
+                out.push_str(&escape(&collapse(t)));
+                continue;
+            }
+            let Some(any) = self.dom.any_tag(n) else { continue };
+            if DROP.contains(&any.to_ascii_lowercase().as_str()) {
+                self.changes.removed += 1;
+                continue;
+            }
+            match self.dom.tag(n) {
+                Some("br") => out.push('\n'),
+                Some("img") => {
+                    if let Some(image) = self.image(n) {
+                        out.push_str(&image);
+                    }
+                }
+                Some(t) if is_block(t) => {
+                    out.push('\n');
+                    out.push_str(trim(&self.block(n)));
+                    out.push('\n');
+                }
+                tag => {
+                    let inner = self.inline_of(n);
+                    out.push_str(&self.formatted(n, tag, inner));
+                }
+            }
+        }
+        out
+    }
+
+    /// Markdown for an element's children, walked one level deeper.
+    fn inline_of(&mut self, id: Id) -> String {
+        if self.depth >= MAX_DEPTH {
+            return self.flat(id);
+        }
+        self.depth += 1;
+        let kids = self.dom.children(id).to_vec();
+        let out = self.inline(&kids);
+        self.depth -= 1;
+        out
+    }
+
+    /// An inline element's Markdown, given its children's.
+    fn formatted(&mut self, n: Id, tag: Option<&str>, inner: String) -> String {
+        let mono = matches!(tag, Some("span" | "font")) && self.mono(n);
+        match tag {
+            Some("b" | "strong") => wrap(&inner, "**", "**"),
+            Some("i" | "em") => wrap(&inner, "*", "*"),
+            Some("s" | "strike" | "del") => wrap(&inner, "~~", "~~"),
+            Some(t @ ("u" | "sub" | "sup")) => wrap(&inner, &format!("<{t}>"), &format!("</{t}>")),
+            Some("code" | "kbd" | "tt") => self.code_span(n),
+            _ if mono => self.code_span(n),
+            Some("a") => {
+                let href = self.dom.attr(n, "href").unwrap_or("");
+                let lower = href.to_ascii_lowercase();
+                if ["http:", "https:", "mailto:"].iter().any(|p| lower.starts_with(p)) {
+                    self.changes.links += 1;
+                    let text = trim(&inner);
+                    format!("[{}]({href})", if text.is_empty() { href } else { text })
+                } else {
+                    inner
+                }
+            }
+            Some("span" | "font" | "mark") => self.styled(n, tag == Some("mark"), inner),
+            _ => inner,
+        }
+    }
+
+    /// An element's text as inline code.
+    fn code_span(&self, n: Id) -> String {
+        let text = self.dom.text_content(n, false);
+        if trim(&text).is_empty() {
+            return String::new();
+        }
+        if text.contains('`') { format!("`` {text} ``") } else { format!("`{text}`") }
+    }
+
+    /// A `span`, `font` or `mark`: colour becomes bold, and bold or italic
+    /// set by style becomes Markdown's own.
+    fn styled(&mut self, n: Id, mark: bool, inner: String) -> String {
+        let style = self.dom.attr(n, "style").unwrap_or("").to_lowercase();
+        let bold = declares(&style, "font-weight", &["bold", "600", "700", "800", "900"]);
+        let coloured = sets_colour(&style) || self.dom.has_attr(n, "color") || mark;
+        let mut x = inner;
+        if coloured && !trim(&x).is_empty() {
+            self.changes.colour += 1;
+            let t = trim(&x);
+            let already_bold = t.chars().count() >= 4 && t.starts_with("**") && t.ends_with("**");
+            if !already_bold && !bold {
+                x = wrap(&x, "**", "**");
+            }
+        }
+        if bold {
+            x = wrap(&x, "**", "**");
+        }
+        if declares(&style, "font-style", &["italic"]) {
+            x = wrap(&x, "*", "*");
+        }
+        x
+    }
+
+    /// An image's Markdown: a file in the package, a web address, or
+    /// image bytes written into the field itself.
+    fn image(&mut self, n: Id) -> Option<String> {
+        let src = self.dom.attr(n, "src").unwrap_or("");
+        if src.is_empty() {
+            return None;
+        }
+        self.changes.images += 1;
+        let alt = escape(self.dom.attr(n, "alt").unwrap_or(""));
+        if let Some(data) = src.strip_prefix("data:") {
+            return match inline_image(data) {
+                Inline::Bytes(bytes) => {
+                    self.images.push(bytes);
+                    Some(format!("![{alt}](inline:{})", self.images.len() - 1))
+                }
+                Inline::TooLarge => {
+                    self.changes.inline_too_large += 1;
+                    None
+                }
+                Inline::Unreadable => {
+                    self.changes.removed += 1;
+                    None
+                }
+            };
+        }
+        let name = decode_uri_component(src).unwrap_or_else(|| src.to_string());
+        let web = src.starts_with("http:") || src.starts_with("https:");
+        if !web && !self.options.media.contains(&name) {
+            self.changes.missing.push(name.clone());
+        }
+        Some(format!("![{alt}]({})", encode_uri(&name)))
+    }
+
+    /// A block element's Markdown: its paragraphs, lists, tables and code.
+    pub(crate) fn block(&mut self, el: Id) -> String {
+        if self.depth >= MAX_DEPTH {
+            return self.flat(el);
+        }
+        self.depth += 1;
+        let out = self.block_inner(el);
+        self.depth -= 1;
+        out
+    }
+
+    fn block_inner(&mut self, el: Id) -> String {
+        let kids = self.dom.children(el).to_vec();
+        let mut parts: Vec<Part> = Vec::new();
+        let mut line = String::new();
+        let flush = |line: &mut String, parts: &mut Vec<Part>| {
+            let tidy = trailing_space_before_breaks(line);
+            if !trim(&tidy).is_empty() {
+                parts.push(Part::Hard(trim(&tidy).to_string()));
+            }
+            line.clear();
+        };
+        let mut k = 0;
+        while k < kids.len() {
+            let n = kids[k];
+            let Some(t) = self.dom.tag(n).filter(|t| is_block(t)) else {
+                line.push_str(&self.inline(&[n]));
+                k += 1;
+                continue;
+            };
+            // Runs of monospace lines (code typed straight into Anki) become one code block.
+            if matches!(t, "div" | "p") && self.mono(n) {
+                flush(&mut line, &mut parts);
+                let mut lines = Vec::new();
+                while let Some(&m) = kids.get(k) {
+                    if matches!(self.dom.tag(m), Some("div" | "p")) && self.mono(m) {
+                        lines.push(self.dom.text_content(m, false).replace('\u{a0}', " "));
+                    } else if !self.dom.text(m).is_some_and(|t| trim(t).is_empty()) {
+                        break;
+                    }
+                    k += 1;
+                }
+                let code = lines.join("\n");
+                let language = self.language_from_deck_or_guess(&code);
+                parts.push(Part::Hard(fence(&code, language.unwrap_or(""))));
+                continue;
+            }
+            flush(&mut line, &mut parts);
+            let class = self.class(n);
+            let highlighted = (t == "table" && class.contains("highlighttable"))
+                || (t == "div"
+                    && ["highlight", "codehilite", "sourceCode"].iter().any(|c| class.contains(c))
+                    && self.find(n, |d| self.dom.tag(d) == Some("pre")).is_some());
+            if t == "pre" || highlighted {
+                parts.push(Part::Hard(self.code_block(n)));
+            } else if t == "table" {
+                parts.push(Part::Hard(self.table(n)));
+            } else if t == "ul" || t == "ol" {
+                parts.push(Part::Hard(self.list(n, 0)));
+            } else if let Some(level) = t.strip_prefix('h').and_then(|l| l.parse::<usize>().ok()) {
+                let text = self.inline_of(n);
+                parts.push(Part::Hard(format!("{} {}", "#".repeat(level), trim(&text))));
+            } else if t == "hr" {
+                parts.push(Part::Hard("---".to_string()));
+            } else if t == "blockquote" {
+                let inner = self.block(n);
+                parts.push(Part::Hard(
+                    inner.split('\n').map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n"),
+                ));
+            } else if t == "div" && !self.dom.elements(n).any(|c| self.dom.tag(c).is_some_and(is_block)) {
+                let text = self.inline_of(n);
+                if !trim(&text).is_empty() {
+                    parts.push(Part::Soft(trim(&text).to_string()));
+                }
+            } else {
+                parts.push(Part::Hard(self.block(n)));
+            }
+            k += 1;
+        }
+        flush(&mut line, &mut parts);
+        // Anki writes each line as a <div>; consecutive ones are lines of one paragraph.
+        let mut out = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            let (text, soft) = match part {
+                Part::Hard(t) => (t, false),
+                Part::Soft(t) => (t, true),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            if i > 0 {
+                out.push_str(if soft && matches!(parts[i - 1], Part::Soft(_)) { "\n" } else { "\n\n" });
+            }
+            out.push_str(text);
+        }
+        out
+    }
+
+    /// The deck's language, else a guess from the code, counted.
+    fn language_from_deck_or_guess(&mut self, code: &str) -> Option<&'a str> {
+        self.changes.code_blocks += 1;
+        if let Some(hint) = self.options.language_hint {
+            self.changes.code_from_deck += 1;
+            return Some(hint);
+        }
+        let guess = guess_language(code);
+        if guess.is_some() {
+            self.changes.code_guessed += 1;
+        }
+        guess
+    }
+
+    /// A `<pre>`, or a highlighter's table or `<div>` around one, as a fenced block.
+    fn code_block(&mut self, el: Id) -> String {
+        let pre = if self.dom.tag(el) == Some("pre") {
+            el
+        } else {
+            self.find(el, |d| self.dom.tag(d) == Some("pre") && self.in_code_cell(d))
+                .or_else(|| self.find(el, |d| self.dom.tag(d) == Some("pre")))
+                .unwrap_or(el)
+        };
+        let text = self.dom.text_content(pre, true).replace('\u{a0}', " ");
+        let code = text.strip_prefix('\n').unwrap_or(&text).trim_end_matches(space).to_string();
+        self.changes.code_blocks += 1;
+        let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
+        let mut language: Option<&str> = self.language_around(inner).or_else(|| self.language_around(el));
+        if language.is_some() {
+            self.changes.code_stated += 1;
+        } else if let Some(hint) = self.options.language_hint {
+            self.changes.code_from_deck += 1;
+            language = Some(hint);
+        } else {
+            language = guess_language(&code);
+            if language.is_some() {
+                self.changes.code_guessed += 1;
+            }
+        }
+        fence(&code, language.unwrap_or(""))
+    }
+
+    /// Whether a `<pre>` sits in a `td` of class `code` (a highlighter's
+    /// table, whose other cell holds line numbers).
+    fn in_code_cell(&self, id: Id) -> bool {
+        let mut at = self.dom.node(id).parent;
+        while let Some(e) = at {
+            if self.dom.tag(e) == Some("td") && self.class(e).split_ascii_whitespace().any(|c| c == "code") {
+                return true;
+            }
+            at = self.dom.node(e).parent;
+        }
+        false
+    }
+
+    /// A table as a Markdown table, or kept as plain HTML (structure only)
+    /// when Markdown can't hold it.
+    fn table(&mut self, el: Id) -> String {
+        let mut rows = Vec::new();
+        for c in self.dom.elements(el) {
+            match self.dom.tag(c) {
+                Some("tr") => rows.push(c),
+                Some("tbody" | "thead") => {
+                    rows.extend(self.dom.elements(c).filter(|&r| self.dom.tag(r) == Some("tr")));
+                }
+                _ => {}
+            }
+        }
+        let complex = self.find(el, |d| {
+            self.dom.any_tag(d).is_some()
+                && (self.dom.has_attr(d, "rowspan")
+                    || self.dom.has_attr(d, "colspan")
+                    || matches!(self.dom.tag(d), Some("table" | "ul" | "ol" | "pre")))
+        });
+        if rows.is_empty() || complex.is_some() {
+            self.changes.kept_html += 1;
+            return self.clean(el);
+        }
+        let mut cells: Vec<Vec<String>> = Vec::new();
+        for r in rows {
+            let mut row = Vec::new();
+            for c in self.dom.elements(r).collect::<Vec<_>>() {
+                let text = self.inline_of(c);
+                row.push(trim(&text).replace('\n', "<br>").replace('|', "\\|"));
+            }
+            cells.push(row);
+        }
+        let width = cells.iter().map(Vec::len).max().unwrap_or(0);
+        let line = |r: &Vec<String>| {
+            let padded: Vec<&str> = (0..width).map(|i| r.get(i).map_or("", String::as_str)).collect();
+            format!("| {} |", padded.join(" | "))
+        };
+        let mut out = vec![line(&cells[0]), format!("|{}", " --- |".repeat(width))];
+        out.extend(cells[1..].iter().map(line));
+        out.join("\n")
+    }
+
+    /// Tables Markdown can't hold stay as plain HTML: structure only, no styles or scripts.
+    fn clean(&self, el: Id) -> String {
+        let keep = |root: bool, name: &str| {
+            if root {
+                matches!(name, "rowspan" | "colspan")
+            } else {
+                matches!(name, "rowspan" | "colspan" | "src" | "href" | "alt")
+            }
+        };
+        let html = self.dom.outer_html(el, &keep, &|name| DROP.contains(&name.to_ascii_lowercase().as_str()));
+        drop_line_breaks(&html)
+    }
+
+    /// A list, its nested lists indented below each item.
+    fn list(&mut self, el: Id, depth: usize) -> String {
+        let ordered = self.dom.tag(el) == Some("ol");
+        let mut i = 0;
+        let mut out = Vec::new();
+        for li in self.dom.elements(el).collect::<Vec<_>>() {
+            if self.dom.tag(li) != Some("li") {
+                continue;
+            }
+            i += 1;
+            let nested: Vec<Id> =
+                self.dom.elements(li).filter(|&c| matches!(self.dom.tag(c), Some("ul" | "ol"))).collect();
+            let kids: Vec<Id> =
+                self.dom.children(li).iter().copied().filter(|c| !nested.contains(c)).collect();
+            let text = if self.depth >= MAX_DEPTH {
+                escape(&collapse(&kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>()))
+            } else {
+                self.depth += 1;
+                let t = self.inline(&kids);
+                self.depth -= 1;
+                t
+            };
+            let marker = if ordered { format!("{i}. ") } else { "- ".to_string() };
+            let indent = "  ".repeat(depth);
+            let body = trim(&text).replace('\n', &format!("\n{}", "  ".repeat(depth + 1)));
+            out.push(format!("{indent}{marker}{body}"));
+            for c in nested {
+                if self.depth >= MAX_DEPTH {
+                    out.push(self.flat(c));
+                    continue;
+                }
+                self.depth += 1;
+                out.push(self.list(c, depth + 1));
+                self.depth -= 1;
+            }
+        }
+        out.join("\n")
+    }
+}
+
+/// Whether a style sets a colour or background, as a declaration of its own.
+fn sets_colour(style: &str) -> bool {
+    let c: Vec<char> = style.chars().collect();
+    (0..=c.len()).any(|i| {
+        if i > 0 && c[i - 1] != ';' {
+            return false;
+        }
+        let mut j = i;
+        while j < c.len() && space(c[j]) {
+            j += 1;
+        }
+        let rest: String = c[j..].iter().collect();
+        ["background-color", "background", "color"].iter().any(|p| {
+            rest.strip_prefix(p).is_some_and(|after| after.trim_start_matches(space).starts_with(':'))
+        })
+    })
+}
+
+/// Whether a style declares `property` with a value starting with one of `values`.
+fn declares(style: &str, property: &str, values: &[&str]) -> bool {
+    style.match_indices(property).any(|(at, _)| {
+        let after = style[at + property.len()..].trim_start_matches(space);
+        after
+            .strip_prefix(':')
+            .is_some_and(|v| values.iter().any(|value| v.trim_start_matches(space).starts_with(value)))
+    })
+}
+
+/// Spaces and tabs before each line break taken out.
+fn trailing_space_before_breaks(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, piece) in s.split('\n').enumerate() {
+        if i > 0 {
+            let kept = out.trim_end_matches([' ', '\t']).len();
+            out.truncate(kept);
+            out.push('\n');
+        }
+        out.push_str(piece);
+    }
+    out
+}
+
+/// Every line break, and the space around it, taken out.
+fn drop_line_breaks(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, piece) in s.split('\n').enumerate() {
+        if i > 0 {
+            let kept = out.trim_end_matches(space).len();
+            out.truncate(kept);
+            out.push_str(piece.trim_start_matches(space));
+        } else {
+            out.push_str(piece);
+        }
+    }
+    out
+}
+
+enum Inline {
+    Bytes(Vec<u8>),
+    TooLarge,
+    Unreadable,
+}
+
+/// The bytes of a `data:` address (after `data:`), base64 or not.
+fn inline_image(data: &str) -> Inline {
+    let Some((header, body)) = data.split_once(',') else { return Inline::Unreadable };
+    let base64 = header.to_ascii_lowercase().split(';').any(|p| p.trim() == "base64");
+    let estimate = if base64 { body.len() / 4 * 3 } else { body.len() };
+    if estimate > INLINE_IMAGE_BYTES {
+        return Inline::TooLarge;
+    }
+    let bytes = if base64 {
+        decode_base64(body)
+    } else {
+        decode_uri_component(body).map(String::into_bytes).or_else(|| Some(body.as_bytes().to_vec()))
+    };
+    match bytes {
+        Some(b) if b.len() > INLINE_IMAGE_BYTES => Inline::TooLarge,
+        Some(b) if !b.is_empty() => Inline::Bytes(b),
+        _ => Inline::Unreadable,
+    }
+}
+
+/// Standard base64, white space ignored and padding optional.
+fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_decodes() {
+        assert_eq!(decode_base64("aGVsbG8=").as_deref(), Some(&b"hello"[..]));
+        assert_eq!(decode_base64("aGVs\nbG8").as_deref(), Some(&b"hello"[..]));
+        assert_eq!(decode_base64("a*"), None);
+    }
+
+    #[test]
+    fn styles_are_read_by_declaration() {
+        assert!(sets_colour("color: red"));
+        assert!(sets_colour("font-weight: bold; background-color:#ff0"));
+        assert!(!sets_colour("border-color: red"));
+        assert!(declares("font-weight: 700", "font-weight", &["bold", "700"]));
+        assert!(!declares("font-weight: 400", "font-weight", &["bold", "700"]));
+    }
+}

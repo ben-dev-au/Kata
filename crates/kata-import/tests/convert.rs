@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Field HTML to Markdown. `convert-cases.json` holds the prototype's own
+//! output for the modern fixture's first 18 notes and for made-up HTML
+//! that reaches every branch; the Rust converter must give the same.
+
+use std::collections::BTreeSet;
+
+use kata_import::convert::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, to_markdown};
+use serde_json::Value;
+
+fn convert(html: &str) -> kata_import::convert::Converted {
+    let media = BTreeSet::from(["heart.png".to_string()]);
+    to_markdown(html, &ConvertOptions { media: &media, code_field: false, language_hint: None })
+}
+
+/// The prototype's flags as this crate's counts.
+fn expected_changes(flags: &Value) -> Changes {
+    let n = |k: &str| u32::try_from(flags.get(k).and_then(Value::as_u64).unwrap_or(0)).unwrap();
+    let languages = n("codeLang");
+    Changes {
+        code_blocks: n("code"),
+        code_stated: languages - n("codeDeck") - n("codeGuess"),
+        code_from_deck: n("codeDeck"),
+        code_guessed: n("codeGuess"),
+        maths: n("math"),
+        colour: n("colour"),
+        kept_html: n("kept"),
+        sounds: n("sound"),
+        removed: n("removed"),
+        images: n("images"),
+        missing: flags["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m.as_str().unwrap().to_string())
+            .collect(),
+        ..Changes::default()
+    }
+}
+
+#[test]
+fn the_prototypes_cases_convert() {
+    let file: Value = serde_json::from_str(include_str!("convert-cases.json")).unwrap();
+    let media: BTreeSet<String> =
+        file["media"].as_array().unwrap().iter().map(|m| m.as_str().unwrap().to_string()).collect();
+    let cases = file["cases"].as_array().unwrap();
+    assert!(cases.len() >= 42, "the cases file lost cases");
+    let mut wrong = Vec::new();
+    for (i, case) in cases.iter().enumerate() {
+        let hint = case["language_hint"].as_str().filter(|h| !h.is_empty());
+        let options = ConvertOptions {
+            media: &media,
+            code_field: case["code_field"].as_bool().unwrap(),
+            language_hint: hint,
+        };
+        let got = to_markdown(case["html"].as_str().unwrap(), &options);
+        let want = case["markdown"].as_str().unwrap();
+        let mut changes = got.changes.clone();
+        changes.links = 0;
+        if got.markdown != want || changes != expected_changes(&case["changes"]) {
+            wrong.push(format!(
+                "case {i} ({} {}):\n  html {:?}\n  want {want:?}\n  got  {:?}\n  want {:?}\n  got  {:?}",
+                case["type"],
+                case["field"],
+                case["html"],
+                got.markdown,
+                expected_changes(&case["changes"]),
+                changes
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} cases differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+#[test]
+fn the_plans_named_cases_are_among_them() {
+    let file = include_str!("convert-cases.json");
+    for needle in [
+        "yield i * i",
+        "if xs[i] = 0:",
+        "{{c1::sorted}}(words, key={{c2::len}})",
+        "$O(n \\\\log n)$",
+        "$$\\\\sum_{i=1}^{n} i = {{c1::\\\\frac{n(n+1)}{2} }}$$",
+    ] {
+        assert!(file.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn a_script_never_survives() {
+    let got = convert(
+        "<p>hi<script>alert(1)</script><img src=\"heart.png\" onerror=\"alert(2)\"></p>\
+         <table><tr><td rowspan=\"2\" onclick=\"alert(3)\">a<script>alert(4)</script></td></tr></table>\
+         <svg><script>alert(5)</script></svg><style>p { color: red }</style>",
+    );
+    for gone in ["alert", "script", "onerror", "onclick", "style", "svg"] {
+        assert!(!got.markdown.contains(gone), "{gone} in {:?}", got.markdown);
+    }
+    assert!(got.markdown.contains("hi"));
+    assert!(got.markdown.contains("rowspan"), "the table is kept as HTML: {:?}", got.markdown);
+}
+
+/// A 1x1 PNG.
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+#[test]
+fn an_inline_image_becomes_bytes() {
+    let got = convert(&format!(
+        "<img src=\"data:image/png;base64,{PNG}\" alt=\"dot\"> and <img src=\"heart.png\">"
+    ));
+    assert_eq!(got.inline_images.len(), 1);
+    assert!(got.inline_images[0].starts_with(b"\x89PNG"));
+    assert_eq!(got.markdown, "![dot](inline:0) and ![](heart.png)");
+    assert_eq!(got.changes.images, 2);
+    assert_eq!(got.changes.missing, Vec::<String>::new());
+}
+
+#[test]
+fn an_inline_image_over_20_mb_is_counted_not_kept() {
+    let body = "A".repeat(INLINE_IMAGE_BYTES / 3 * 4 + 8);
+    let got = convert(&format!("before <img src=\"data:image/png;base64,{body}\"> after"));
+    assert_eq!(got.inline_images, Vec::<Vec<u8>>::new());
+    assert_eq!(got.changes.inline_too_large, 1);
+    // As any element left out: the text either side keeps its own spaces.
+    assert_eq!(got.markdown, "before  after");
+}
+
+#[test]
+fn a_sound_is_removed_and_counted() {
+    let got = convert("Hola [sound:hola.mp3] and [sound:gracias.mp3]");
+    assert_eq!(got.markdown, "Hola and");
+    assert_eq!(got.changes.sounds, 2);
+    assert_eq!(got.changes.missing, Vec::<String>::new());
+}
+
+#[test]
+fn a_missing_image_is_listed() {
+    let got = convert(
+        "<img src=\"heart.png\"> <img src=\"gone%20away.png\"> <img src=\"https://example.com/a.png\">",
+    );
+    assert_eq!(got.changes.missing, ["gone away.png"]);
+    assert_eq!(got.changes.images, 3);
+    assert!(got.markdown.contains("![](gone%20away.png)"));
+}
+
+#[test]
+fn a_deep_field_never_overflows() {
+    for open in ["<div>", "<span>", "<ul><li>", "<blockquote>"] {
+        let got = convert(&format!("{}deep", open.repeat(5_000)));
+        assert!(got.markdown.contains("deep"), "{open}");
+    }
+}
+
+#[test]
+fn links_are_counted() {
+    let got = convert("<a href=\"https://example.com\">site</a> <a href=\"javascript:x()\">no</a>");
+    assert_eq!(got.changes.links, 1);
+    assert_eq!(got.markdown, "[site](https://example.com) no");
+}
+
+#[test]
+fn a_field_too_costly_to_parse_is_read_as_text() {
+    // Thousands of tags nested: each new one searches all those still open.
+    let got = convert(&format!("{}deep", "<div>".repeat(13_000)));
+    assert_eq!(got.changes.read_as_text, 1);
+    assert_eq!(got.markdown, "deep");
+    // Thousands of attributes on one tag: each is compared with those before it.
+    let names: Vec<String> = (0..2_000).map(|i| format!("a{i}")).collect();
+    let got = convert(&format!("<b {}>*hi*</b>", names.join(" ")));
+    assert_eq!(got.changes.read_as_text, 1);
+    assert_eq!(got.markdown, "\\*hi\\*");
+}
+
+#[test]
+fn a_large_ordinary_field_is_still_parsed() {
+    let html = "<div>Some <b>bold</b> and <span style=\"color: red\">red</span> text</div>".repeat(3_500);
+    let got = convert(&html);
+    assert_eq!(got.changes.read_as_text, 0);
+    assert!(got.markdown.starts_with("Some **bold** and **red** text\nSome"));
+}
