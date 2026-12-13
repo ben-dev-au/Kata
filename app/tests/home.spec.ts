@@ -440,14 +440,22 @@ async function underNotices(page: Page): Promise<number> {
   return page.evaluate(async () => {
     const top = document.querySelector<HTMLElement>("[data-page][data-top]");
     if (!top) throw new Error("no page");
-    top.scrollTop = top.scrollHeight;
-    // Long lists draw the rows near the screen once scrolled.
-    await new Promise((r) => setTimeout(r, 300));
+    // Long lists draw the rows near the screen once scrolled: scroll to the end
+    // until the page stops growing and its rows stop changing.
+    let was = "";
+    for (let i = 0; i < 50; i += 1) {
+      top.scrollTop = top.scrollHeight;
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
+      const now = `${String(top.scrollHeight)}/${String(top.scrollTop)}/${String(top.querySelectorAll("*").length)}`;
+      if (now === was) break;
+      was = now;
+    }
     const notices = [...document.querySelectorAll("[data-zone-notice], [data-opening-notice]")].map((n) => n.getBoundingClientRect().top);
     const lowest = [...top.querySelectorAll("button, a, input, li, p, h2")]
       .map((el) => el.getBoundingClientRect())
       .filter((r) => r.width > 0 && r.height > 0)
       .map((r) => r.bottom);
+    if (notices.length === 0 || lowest.length === 0) throw new Error("nothing to measure");
     return Math.max(...lowest) - Math.min(...notices);
   });
 }
