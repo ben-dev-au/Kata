@@ -133,10 +133,10 @@
     <p class="note">Nothing is asked on a holiday.</p>
     <details class="more">
       <summary>More</summary>
-      {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with an assessment coming. Older cards get the rest.")}
+      {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with a learn-by date coming. Older cards get the rest.")}
       {@render numbers("current", "Cards count as current for", "currentDays", CURRENT_DAYS, "Days after a card is added.")}
-      {@render numbers("near", "Assessment window", "nearDays", NEAR_DAYS, "Days before an assessment when current topics get three quarters of the day, while its deck has new cards to learn.")}
-      {@render numbers("final", "Last days before an assessment", "finalDays", FINAL_DAYS, "Kept for review: the deck's new cards are spread over the days before them. With a daily time.")}
+      {@render numbers("near", "Learn-by window", "nearDays", NEAR_DAYS, "Days before a learn-by date when current topics get three quarters of the day, while its deck has new cards to learn.")}
+      {@render numbers("final", "Last days before a learn-by date", "finalDays", FINAL_DAYS, "Kept for review: the deck's new cards are spread over the days before them. With a daily time.")}
       {#if time.workload}
         {@const now = time.workload.finalCards}
         <p class="label" id="final-cards">In those last days</p>

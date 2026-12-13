@@ -139,7 +139,7 @@
     return today.byDeck.reduce((sum, [deckId, count]) => (ids.has(deckId) ? sum + count : sum), 0);
   });
 
-  /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
+  /** With a daily time and a learn-by date coming, this deck's new cards spread over the days before its last days (decision 96). */
   const plan = $derived(today?.plans.find((p) => p.deck === id) ?? null);
 
   // Review due is drawn afresh as its state changes (the saving note, the

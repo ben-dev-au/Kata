@@ -195,6 +195,18 @@ test("deleting_counts_archived_decks_inside_too", async ({ page }) => {
   await expect(ask).toContainText("2 decks inside, 150 cards and their history.");
 });
 
+test("a_deck_inside_another_moves_with_it_not_from_its_settings", async ({ page }) => {
+  await nest(page);
+  await deck(home(page), "None due").click();
+  await deck(top(page), "Five due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Five due");
+  await top(page).locator("[data-deck-settings]").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+  // Its collection is its top deck's (decision 116): no picker to pull it out.
+  await expect(top(page).getByRole("radio")).toHaveCount(0);
+  await expect(top(page).locator("[data-collection-from]")).toHaveText("Inside None due, so it's in that deck's collection. Use Move to on the deck to move it.");
+});
+
 test("recently_deleted_lists_a_delete_and_restore_brings_it_all_back", async ({ page }) => {
   await nest(page);
   await deck(home(page), "None due").click();
