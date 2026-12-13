@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Applying a confirmed plan: 500 cards at a time, each batch storing its
+//! images and long fields first, links rewritten to the stored files, then
+//! written whole with one `import_batch`. The library is held for one file
+//! or one batch at a time, never across the import, so the app stays
+//! usable; Stop is read between files and between batches, and a stop
+//! leaves whole batches only.
+
+mod fit;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use kata_core::CoreError;
+use kata_core::event::MAX_FIELD_BYTES;
+use kata_core::model::CardKind;
+use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES};
+
+use crate::convert::escape::encode_uri;
+use crate::plan::{ImportPlan, PlannedCard, SkipWhy, Why};
+use crate::{ImportError, PackageFiles};
+
+/// Cards written in one batch, with their images and answers.
+pub const BATCH: usize = 500;
+
+/// Access to the library one step at a time. The app implements it over
+/// its own write path; tests use a `Mutex<Library>`.
+pub trait LibraryAccess {
+    /// Runs `f` with the library held, and lets it go after.
+    ///
+    /// # Errors
+    /// Whatever `f` returns.
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T>;
+}
+
+impl LibraryAccess for Mutex<Library> {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        // A panic elsewhere while it was held left nothing half-written:
+        // every write is one transaction.
+        let mut lib = self.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut lib)
+    }
+}
+
+/// Which part of a batch is being written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Its images and long fields, stored.
+    Media,
+    /// Its cards, written.
+    Cards,
+}
+
+/// How far an import has gone, in cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub done: u32,
+    pub total: u32,
+    pub stage: Stage,
+}
+
+/// What an import wrote.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub added: u32,
+    pub updated: u32,
+    /// Answers that came in.
+    pub answers: u32,
+    /// Answers dated after the import began, moved back to it.
+    pub moved_from_future: u32,
+    /// Media the plan listed, and any found unusable while storing.
+    pub not_kept: Vec<(String, Why)>,
+    /// Cards left out while writing (a cloze too long to cut).
+    pub skipped: Vec<(SkipWhy, u32)>,
+    /// Cards written when Stop was pressed; none when the import finished.
+    pub stopped_at: Option<u32>,
+}
+
+/// Writes `plan`'s cards in whole batches, reading images from `files`
+/// (none for text). `progress` is called after each batch's media and
+/// cards, with the library free.
+///
+/// # Errors
+/// `Io` when the library can't be written; batches written before stay.
+pub fn apply<L: LibraryAccess>(
+    plan: &ImportPlan,
+    files: Option<&mut PackageFiles>,
+    library: &L,
+    progress: &dyn Fn(Progress),
+    stop: &AtomicBool,
+) -> Result<ImportSummary, ImportError> {
+    let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
+    let started_ms = library.with(|lib| Ok(lib.now_ms())).map_err(core_error)?;
+    let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
+    let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
+    let mut collection = plan.collection.clone();
+    let mut skipped = 0;
+    let mut done = 0_u32;
+    for batch in plan.cards.chunks(BATCH) {
+        if stop.load(Ordering::SeqCst) {
+            summary.stopped_at = Some(done);
+            break;
+        }
+        let mut cards = Vec::with_capacity(batch.len());
+        let mut stopped = false;
+        for planned in batch {
+            match store.card(planned, &mut summary.not_kept)? {
+                Ready::Card(card) => cards.push(*card),
+                Ready::TooLarge => skipped += 1,
+                Ready::Stopped => {
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+        if stopped {
+            summary.stopped_at = Some(done);
+            break;
+        }
+        progress(Progress { done, total, stage: Stage::Media });
+        if !cards.is_empty() {
+            let batch = ImportBatch { collection: collection.clone(), cards, started_ms };
+            let report = library.with(|lib| lib.import_batch(&batch)).map_err(core_error)?;
+            collection = ImportCollection::Existing(report.collection);
+            summary.added += report.added;
+            summary.updated += report.updated;
+            summary.answers += report.reviews;
+            summary.moved_from_future += report.moved_from_future;
+        }
+        done += u32::try_from(batch.len()).unwrap_or(u32::MAX);
+        progress(Progress { done, total, stage: Stage::Cards });
+    }
+    if skipped > 0 {
+        summary.skipped.push((SkipWhy::TooLarge, skipped));
+    }
+    Ok(summary)
+}
+
+/// A card made ready to write, or why not.
+enum Ready {
+    Card(Box<ImportCard>),
+    /// A cloze whose text can't be cut without losing a cloze.
+    TooLarge,
+    Stopped,
+}
+
+/// Stores a batch's files, each once per import.
+struct Store<'a, L> {
+    plan: &'a ImportPlan,
+    files: Option<&'a mut PackageFiles>,
+    /// Package image names already stored, and the link each became.
+    stored: HashMap<String, Option<String>>,
+    library: &'a L,
+    stop: &'a AtomicBool,
+}
+
+impl<L: LibraryAccess> Store<'_, L> {
+    /// The card with its images stored and linked, and long fields kept
+    /// as text files.
+    fn card(
+        &mut self,
+        planned: &PlannedCard,
+        not_kept: &mut Vec<(String, Why)>,
+    ) -> Result<Ready, ImportError> {
+        let mut card = planned.card.clone();
+        let mut links = BTreeMap::new();
+        for name in &planned.images {
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(Ready::Stopped);
+            }
+            if let Some(link) = self.image(name, not_kept)? {
+                links.insert(format!("]({})", encode_uri(name)), format!("]({link})"));
+            }
+        }
+        let mut dropped = Vec::new();
+        for (i, bytes) in planned.inline.iter().enumerate() {
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(Ready::Stopped);
+            }
+            match self.library.with(|lib| lib.add_media(bytes)) {
+                Ok(link) => {
+                    links.insert(format!("](inline:{i})"), format!("]({link})"));
+                }
+                Err(CoreError::InvalidInput(_) | CoreError::FieldTooLarge { .. }) => dropped.push(i),
+                Err(e) => return Err(core_error(e)),
+            }
+        }
+        for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
+            relink(field, &links, &dropped);
+        }
+        if card.new.kind == CardKind::Cloze && card.new.front.len() > MAX_FIELD_BYTES {
+            return Ok(Ready::TooLarge);
+        }
+        for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
+            if field.len() > MAX_FIELD_BYTES {
+                if self.stop.load(Ordering::SeqCst) {
+                    return Ok(Ready::Stopped);
+                }
+                let link = self.library.with(|lib| lib.add_text(field)).map_err(core_error)?;
+                *field = format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string();
+            }
+        }
+        Ok(Ready::Card(Box::new(card)))
+    }
+
+    /// The link to the package image `name`, stored on first use; none,
+    /// and listed, when it can't be kept.
+    fn image(
+        &mut self,
+        name: &str,
+        not_kept: &mut Vec<(String, Why)>,
+    ) -> Result<Option<String>, ImportError> {
+        if let Some(link) = self.stored.get(name) {
+            return Ok(link.clone());
+        }
+        let Some(entry) = self.plan.media.entries.get(name) else {
+            // Listed by the plan already.
+            return Ok(None);
+        };
+        let link = match self.read_and_store(entry)? {
+            Ok(link) => Some(link),
+            Err(why) => {
+                not_kept.push((name.to_string(), why));
+                None
+            }
+        };
+        self.stored.insert(name.to_string(), link.clone());
+        Ok(link)
+    }
+}
+
+impl<L: LibraryAccess> Store<'_, L> {
+    /// Reads a package image and stores it: its link, or why it can't be
+    /// kept. An error ends the import.
+    fn read_and_store(&mut self, entry: &str) -> Result<Result<String, Why>, ImportError> {
+        let read = match self.files.as_deref_mut() {
+            Some(files) => files.media(entry, MEDIA_BYTES as u64),
+            None => Ok(None),
+        };
+        let bytes = match read {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) | Err(ImportError::Damaged(_)) => return Ok(Err(Why::Missing)),
+            Err(ImportError::TooLarge { .. }) => return Ok(Err(Why::TooLarge)),
+            Err(e) => return Err(e),
+        };
+        match self.library.with(|lib| lib.add_media(&bytes)) {
+            Ok(link) => Ok(Ok(link)),
+            Err(CoreError::InvalidInput(_)) => Ok(Err(Why::NotAnImage)),
+            Err(CoreError::FieldTooLarge { .. }) => Ok(Err(Why::TooLarge)),
+            Err(e) => Err(core_error(e)),
+        }
+    }
+}
+
+/// Points a field's image links at the stored files, and drops the
+/// written-in images that couldn't be kept.
+fn relink(field: &mut String, links: &BTreeMap<String, String>, dropped: &[usize]) {
+    if !field.contains("](") {
+        return;
+    }
+    for (from, to) in links {
+        if field.contains(from.as_str()) {
+            *field = field.replace(from.as_str(), to);
+        }
+    }
+    for i in dropped {
+        let target = format!("](inline:{i})");
+        while let Some(end) = field.find(&target) {
+            let start = field[..end].rfind("![").unwrap_or(end);
+            field.replace_range(start..end + target.len(), "");
+        }
+    }
+}
+
+/// A library failure as the import reports it.
+fn core_error(e: CoreError) -> ImportError {
+    match e {
+        CoreError::Io(io) => ImportError::Io(io),
+        other => ImportError::Library(other.to_string()),
+    }
+}

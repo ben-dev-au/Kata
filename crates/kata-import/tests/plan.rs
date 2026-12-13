@@ -118,6 +118,8 @@ fn the_modern_fixture_plans() {
     assert_eq!(not_kept(plan::Why::Sound).len(), 2);
     assert_eq!(not_kept(plan::Why::Missing), ["missing-diagram.png"]);
     assert_eq!(plan.cards.iter().map(|c| c.images.len()).sum::<usize>(), 1);
+    let entry = &package.media["paste-cell-wall.png"].entry;
+    assert_eq!(plan.media.entries.iter().collect::<Vec<_>>(), [(&"paste-cell-wall.png".to_string(), entry)]);
     // Answered long before the import, many prompts are due.
     assert!(plan.decks.iter().map(|d| d.due).sum::<u32>() > 0);
     assert!(plan.progress.overdue > 0);

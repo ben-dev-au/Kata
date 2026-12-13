@@ -4,6 +4,7 @@
 //! writes to the library; a later step turns a package into a plan.
 
 pub mod anki;
+pub mod apply;
 pub mod convert;
 mod edn;
 mod error;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The plan's budget: a made-up package the size of a big medical deck
+//! The import's budgets: a made-up package the size of a big medical deck
 //! (35,000 notes of about 1 KB of fields, 70,000 cards, 600,000 answers),
-//! read and planned within 3 s. Exits 1 if the budget is missed.
+//! read and planned within 3 s, then imported within 25 s (10 s for the
+//! cards, up to 15 s more for a history that long). Exits 1 if a budget is
+//! missed.
 //!
 //! Run with `cargo run --release -p kata-import --example plan_bench`.
 
@@ -9,14 +11,20 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+use kata_core::clock::ManualClock;
+use kata_core::store::Library;
+use kata_import::apply::apply;
 use kata_import::plan::{self, Again};
-use kata_import::{Limits, anki};
+use kata_import::{Limits, PackageFiles, anki};
 
 const NOTES: i64 = 35_000;
 const ANSWERS: i64 = 600_000;
-const BUDGET_MS: f64 = 3_000.0;
+const PLAN_MS: f64 = 3_000.0;
+const IMPORT_MS: f64 = 25_000.0;
 /// 1 January 2026; answers fall in the two years after it.
 const T0: i64 = 1_767_225_600_000;
 const NOW: i64 = T0 + 730 * 86_400_000;
@@ -128,13 +136,33 @@ fn main() -> ExitCode {
     let took = start.elapsed();
 
     assert_eq!(planned.cards.len(), 35_000);
-    let ms = took.as_secs_f64() * 1_000.0;
-    let ok = ms <= BUDGET_MS;
-    println!(
-        "planning 35,000 notes: {ms:.0} ms (reading {:.0} ms; {} answers) of {BUDGET_MS:.0} ms {}",
-        reading.as_secs_f64() * 1_000.0,
-        planned.progress.answers,
-        if ok { "ok" } else { "MISSED" }
+    let plan_ok = report(
+        "planning 35,000 notes",
+        took.as_secs_f64(),
+        PLAN_MS,
+        &format!("reading {:.0} ms", reading.as_secs_f64() * 1_000.0),
     );
-    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+
+    let library =
+        Mutex::new(Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(NOW))).unwrap());
+    let mut files = PackageFiles::open(&path, &Limits::DEFAULT).unwrap();
+    let start = Instant::now();
+    let summary = apply(&planned, Some(&mut files), &library, &|_| {}, &AtomicBool::new(false)).unwrap();
+    let took = start.elapsed();
+    assert_eq!(summary.added, 35_000);
+    let import_ok = report(
+        "importing 35,000 notes",
+        took.as_secs_f64(),
+        IMPORT_MS,
+        &format!("{} answers", summary.answers),
+    );
+    if plan_ok && import_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Prints one timing against its budget; whether it was met.
+fn report(what: &str, seconds: f64, budget_ms: f64, detail: &str) -> bool {
+    let ms = seconds * 1_000.0;
+    let ok = ms <= budget_ms;
+    println!("{what}: {ms:.0} ms ({detail}) of {budget_ms:.0} ms {}", if ok { "ok" } else { "MISSED" });
+    ok
 }

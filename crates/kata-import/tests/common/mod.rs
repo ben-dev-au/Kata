@@ -174,3 +174,36 @@ pub const LEGACY_SCHEMA: &str = "
     INSERT INTO col VALUES (1, 0, 0, 11,
       '{\"7\": {\"id\": 7, \"name\": \"Basic\", \"type\": 0, \"css\": \"\", \"flds\": [{\"name\": \"Front\", \"ord\": 0}, {\"name\": \"Back\", \"ord\": 1}], \"tmpls\": [{\"name\": \"Card 1\", \"ord\": 0, \"qfmt\": \"{{Front}}\", \"afmt\": \"{{Back}}\"}]}}',
       '{\"1\": {\"id\": 1, \"name\": \"Default\"}}');";
+
+/// A legacy package of Basic notes, one card each in deck 1, the note `i`
+/// with guid `g{i}` and the given fields, each card answered once.
+pub fn basic_package(fields: &[(String, String)]) -> Vec<u8> {
+    let fields = fields.to_vec();
+    legacy_with(move |c| {
+        c.execute_batch(LEGACY_SCHEMA).unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        for (i, (front, back)) in (1_i64..).zip(&fields) {
+            c.execute(
+                "INSERT INTO notes VALUES (?1, ?2, 7, 5, '', ?3 || char(31) || ?4)",
+                rusqlite::params![1_700_000_000_000 + i, format!("g{i}"), front, back],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO cards VALUES (?1, ?2, 1, 0, 2, 2)",
+                rusqlite::params![i, 1_700_000_000_000 + i],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO revlog VALUES (?1, ?2, 3, 4000, 1)",
+                rusqlite::params![1_700_000_100_000 + i, i],
+            )
+            .unwrap();
+        }
+        c.execute_batch("COMMIT").unwrap();
+    })
+}
+
+/// `n` made-up notes, "question {i}" and "answer {i}".
+pub fn numbered(n: usize) -> Vec<(String, String)> {
+    (1..=n).map(|i| (format!("question {i}"), format!("answer {i}"))).collect()
+}

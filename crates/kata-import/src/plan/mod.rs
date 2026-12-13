@@ -156,6 +156,8 @@ pub struct MediaPlan {
     /// The images' sizes, as the file states them.
     pub kept_bytes: u64,
     pub not_kept: Vec<(String, Why)>,
+    /// The package entry each kept image is read from, by name.
+    pub entries: BTreeMap<String, String>,
 }
 
 /// What importing a file again does, when it matches cards here.

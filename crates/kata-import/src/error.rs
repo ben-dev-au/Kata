@@ -15,6 +15,9 @@ pub enum ImportError {
     Unsupported(String),
     #[error("Kata couldn't read or write a file while importing: {0}")]
     Io(#[from] std::io::Error),
+    /// The library refused a write; batches written before it stay.
+    #[error("Kata couldn't write the import ({0}).")]
+    Library(String),
 }
 
 /// A query stopped by the time limit is too large; any other failure is damage.

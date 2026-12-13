@@ -533,9 +533,10 @@ fn media(package: &Package, content: &Changes) -> MediaPlan {
             plan.not_kept.push((name.clone(), Why::NotAnImage));
         } else if size > IMAGE_BYTES {
             plan.not_kept.push((name.clone(), Why::TooLarge));
-        } else {
+        } else if let Some(entry) = package.media.get(name) {
             plan.images += 1;
             plan.kept_bytes += size;
+            plan.entries.insert(name.clone(), entry.entry.clone());
         }
     }
     for name in package.media.keys().filter(|n| SOUNDS.contains(&extension(n).as_str())) {
