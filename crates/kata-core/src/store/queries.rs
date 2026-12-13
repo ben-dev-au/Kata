@@ -13,6 +13,7 @@ use super::Library;
 use super::apply::{DECK_IS_LIVE, NOT_RETRACTED};
 use super::codec::{kind_from_text, list_from_json};
 use super::render::{self, CardHtml, CardText};
+use crate::day::Day;
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::CardKind;
@@ -64,7 +65,7 @@ pub struct DeckSummary {
     pub mastered: u32,
     pub learning: u32,
     pub unreviewed: u32,
-    /// Reviews of the deck's cards since the day began, less any undone.
+    /// Reviews of the deck's cards on the day, less any undone.
     pub reviewed_today: u32,
     /// New cards Review due on this deck begins today: its first cards with
     /// a prompt never reviewed (oldest first, none begun today), as many as
@@ -252,14 +253,13 @@ impl Library {
 
     /// Live decks by name (ASCII case ignored, the order card lists use),
     /// with due, new and total counts, how far along
-    /// their cards are, and how many reviews they had since `day_start_ms`
-    /// (the start of the user's day, which only they know).
+    /// their cards are, and how many reviews they had on the user's `day`.
     ///
     /// # Errors
     /// Database errors.
-    pub fn decks(&self, day_start_ms: i64) -> Result<Vec<DeckSummary>> {
+    pub fn decks(&self, day: &Day) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
-        let begun = super::study::begun_today(2);
+        let begun = super::study::begun_today(2, 4);
         // A card that takes a slot but is due counts as due, not as new.
         // Checked card by card: only the few cards in the slots are checked.
         let not_due = |card: &str| {
@@ -284,7 +284,7 @@ impl Library {
              today AS (
                SELECT k.deck AS deck, COUNT(*) AS reviews
                FROM reviews r JOIN cards k ON k.id = r.card
-               WHERE r.at >= ?2 AND {NOT_RETRACTED} GROUP BY k.deck
+               WHERE r.at >= ?2 AND r.at < ?4 AND {NOT_RETRACTED} GROUP BY k.deck
              ),
              begun AS MATERIALIZED ({begun}),
              -- New cards the library may still begin today.
@@ -322,7 +322,7 @@ impl Library {
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
-        let rows = stmt.query_map(params![now, day_start_ms, new_per_day], |r| {
+        let rows = stmt.query_map(params![now, day.start_ms(), new_per_day, day.end_ms()], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,

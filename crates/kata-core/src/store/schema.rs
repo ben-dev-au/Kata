@@ -389,4 +389,21 @@ mod tests {
         let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION + 1);
     }
+
+    /// SQLite's memory statistics take one process-wide lock on every
+    /// allocation, so threads that each hold their own library wait on each
+    /// other. Nothing reads those statistics; `.cargo/config.toml` turns them
+    /// off in every build, as SQLite's recommended options advise.
+    #[test]
+    fn sqlite_is_built_without_memory_statistics() {
+        let conn = Connection::open_in_memory().unwrap();
+        let options: Vec<String> = conn
+            .prepare("PRAGMA compile_options")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(options.iter().any(|o| o == "DEFAULT_MEMSTATUS=0"), "{options:?}");
+    }
 }

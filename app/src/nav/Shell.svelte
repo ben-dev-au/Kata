@@ -12,6 +12,7 @@
   import type { Library } from "./library.svelte";
   import LibraryUnread from "./LibraryUnread.svelte";
   import OpeningNotice from "./OpeningNotice.svelte";
+  import ZoneNotice from "./ZoneNotice.svelte";
   import { OPENED_PAGES, PLACE_PAGES, isOpened } from "./pages";
   import { ReviewLayer } from "./review.svelte";
   import { PLACES, Router } from "./router.svelte";
@@ -45,6 +46,8 @@
    */
   const wide = $derived(roomForSidebar(width, remPx));
   let pages: HTMLElement;
+  /** How tall the column of notices is now (0 with none showing), so each page's end can scroll clear of it. */
+  let noticesPx = $state(0);
 
   onMount(() => onBackSwipe(pages, back));
 
@@ -155,7 +158,7 @@
 <span class="rem" aria-hidden="true" bind:clientWidth={remPx}></span>
 <div class="app" class:wide={wide} data-shell inert={review.isOpen}>
   {#if wide}<Sidebar />{/if}
-  <main class="pages" class:unread={library.unread} data-pages bind:this={pages}>
+  <main class="pages" class:noticed={noticesPx > 0} style:--notices="{noticesPx}px" data-pages bind:this={pages}>
     {#each router.rendered as entry (entry.key)}
       {@const top = entry === router.current}
       {@const page = entry.page}
@@ -176,8 +179,12 @@
         {/if}
       </section>
     {/each}
-    {#if library.unread}<LibraryUnread {library} {wide} />{/if}
-    <OpeningNotice {library} {wide} />
+    <!-- One column at the page's foot, so a notice never covers another; measured as it changes. -->
+    <div class="notices" bind:clientHeight={noticesPx}>
+      {#if library.unread}<LibraryUnread {library} />{/if}
+      <OpeningNotice {library} />
+      <ZoneNotice {library} />
+    </div>
   </main>
   {#if !wide}<Tabs />{/if}
 </div>
@@ -231,12 +238,35 @@
     padding: 2.125rem 2.75rem 2.75rem;
   }
 
-  /* Room at each page's end for the line saying the library couldn't be read. */
-  .unread .page {
-    padding-bottom: 6.5rem;
+  /* Floating above the page's foot; the column takes no clicks, only the notices in it.
+     Each notice keeps its own space above it, so the column is no height at all
+     with none showing. */
+  .notices {
+    position: absolute;
+    inset-inline: 1rem;
+    /* On the phone the tabs below already keep clear of the screen's edge. */
+    bottom: 1rem;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
   }
 
-  .wide .unread .page {
-    padding-bottom: calc(env(safe-area-inset-bottom) + 6.5rem);
+  .notices :global([data-floating]) {
+    margin-top: 0.5rem;
+  }
+
+  .wide .notices {
+    bottom: calc(env(safe-area-inset-bottom) + 1rem);
+  }
+
+  /* Room at each page's end for the notices, as tall as they are now, so its
+     last rows scroll clear of them. */
+  .noticed .page {
+    padding-bottom: calc(1.5rem + var(--notices));
+  }
+
+  .wide .noticed .page {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 1.5rem + var(--notices));
   }
 </style>

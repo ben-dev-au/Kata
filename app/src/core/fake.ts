@@ -22,7 +22,9 @@ import {
   type CardView,
   type CollectionSummary,
   type CoreApi,
-  type DayInfo,
+  type Day,
+  type DeckList,
+  type NextDue,
   type DeckSummary,
   type EditableCard,
   type EditOutcome,
@@ -49,8 +51,10 @@ import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seen
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
+import { INTERVAL_MS } from "./fake-catching-up";
 import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
 import { normalisedSetting, workloadOf } from "./fake-workload";
+import { counted, dayIn, isZone, type ZonedDay } from "./zoned";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -158,8 +162,6 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KEY = /^(front|back|c[1-9]\d*)$/;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/** How far each grade puts a prompt off, before doubling for each review it has had. */
-const INTERVAL_MS: Readonly<Record<Grade, number>> = { again: 10 * 60_000, hard: DAY_MS, good: 3 * DAY_MS, easy: 8 * DAY_MS };
 const MASTERED_MS = 21 * DAY_MS;
 const DAY_WINDOW_MS = 36 * 3_600_000;
 const MAX_SEARCH_CHARS = 200;
@@ -371,20 +373,19 @@ function parsedId(text: string): string {
   return text;
 }
 
-/** A day start within 36 hours of now, or a `badInput` error. */
-/** `day`, when it starts near now, lasts 20 to 28 hours and has a date. */
-function checkDayInfo(day: DayInfo): void {
-  checkDay(day.dayStart);
-  const length = day.nextDayStart - day.dayStart;
-  if (!(length >= 20 * 3_600_000 && length <= 28 * 3_600_000) || !Number.isInteger(day.localDay) || Math.abs(day.localDay) > 2_932_896) {
-    throw badInput("not a day");
+/**
+ * The user's day, worked out from its zone and instant as the core works it
+ * out; `unknownZone` for a zone the time zone database doesn't hold, and
+ * `badInput` for an instant more than 36 hours from now.
+ */
+function checkDay(day: Day): ZonedDay {
+  if (!(Math.abs(day.now - Date.now()) <= DAY_WINDOW_MS)) {
+    throw badInput(`no day is near the instant ${String(day.now)}`);
   }
-}
-
-function checkDay(dayStart: number): void {
-  if (!(Math.abs(dayStart - Date.now()) <= DAY_WINDOW_MS)) {
-    throw badInput(`the day can't start at ${String(dayStart)}`);
+  if (!isZone(day.zone)) {
+    throw new CoreError({ kind: "unknownZone", zone: [...day.zone].slice(0, 64).join("") });
   }
+  return dayIn(day.zone, day.now);
 }
 
 /** Mastered when every prompt the card asks is strong; otherwise learning (`progressOf` reads an unreviewed card as new). */
@@ -526,6 +527,8 @@ export class FakeCore implements CoreApi {
   readonly #heldWaiters = new Set<(left: Unsaved) => void>();
   /** Deleted cards' fronts as they last read, as the core keeps them, to name them by. */
   readonly #lastFronts = new Map<string, string>();
+  /** A deleted card's deck: the core keeps its prompts' deck for pricing their answers. */
+  readonly #lastDecks = new Map<string, string>();
   /** What opening found of the writes kept last time, not yet told. */
   #notices: OpeningNotice[] = [];
   /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
@@ -618,15 +621,15 @@ export class FakeCore implements CoreApi {
     return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 6 });
   }
 
-  decks(dayStart: number): Promise<DeckSummary[]> {
-    return this.#afterOwnWrites(() => this.#decksRead(dayStart));
+  decks(day: Day): Promise<DeckList> {
+    return this.#afterOwnWrites(() => this.#decksRead(day));
   }
 
-  #decksRead(dayStart: number): Promise<DeckSummary[]> {
+  #decksRead(asked: Day): Promise<DeckList> {
     return this.#answer(() => {
-      checkDay(dayStart);
+      const day = checkDay(asked);
       this.#listsReadable();
-      const begun = this.#begun(dayStart);
+      const begun = this.#begun(day);
       const slots = Math.max(0, this.#workload().newPerDay - begun.size);
       // The slots go to the library's oldest cards that need one, as Review all
       // takes them; one that is due counts as due, not new.
@@ -634,7 +637,7 @@ export class FakeCore implements CoreApi {
       for (const card of this.#slotted([...this.#cardsById.values()].filter((c) => !c.suspended), begun, slots)) {
         taken.set(card.deck, (taken.get(card.deck) ?? 0) + 1);
       }
-      return this.#decks.map((d) => this.#summary(d, { start: dayStart, begun, slots, taken }));
+      return { day: counted(day), decks: this.#decks.map((d) => this.#summary(d, { day, begun, slots, taken })) };
     });
   }
 
@@ -807,23 +810,32 @@ export class FakeCore implements CoreApi {
       if (after !== null && this.#readsFail) {
         throw new CoreError({ kind: "failed", message: "database is locked" });
       }
-      checkDayInfo(query.day);
+      const day = checkDay(query.day);
       const workload = this.#workload();
       const ask = query.mode === "flip" ? (query.ask ?? "today") : null;
       // A later page keeps the kind its session began with, as in the core.
-      const todays = after !== null ? after.startsWith("t.") : workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null;
+      const todays = after !== null ? after.startsWith("t.") : workload.dailyMinutes !== null || holidayEnd(workload, day.localDay) !== null;
       if (ask === "early" || (ask === "today" && todays)) {
-        return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
+        return todayPage(this.#todaySource(day), query, day, after, limit, Date.now(), (p) => this.#flipPrompt(p));
       }
-      return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);
+      return studyPage(this.#source(this.#inScope(query.scope), day), query, after, limit);
     });
   }
 
-  today(day: DayInfo): Promise<Today> {
+  today(asked: Day): Promise<Today> {
     return this.#afterWrites(() =>
       this.#answer(() => {
-        checkDayInfo(day);
-        return offer(this.#todaySource(day.dayStart), day, Date.now()).today;
+        const day = checkDay(asked);
+        return offer(this.#todaySource(day), day, Date.now()).today;
+      }),
+    );
+  }
+
+  catchingUp(asked: Day): Promise<number | null> {
+    return this.#afterWrites(() =>
+      this.#answer(() => {
+        const day = checkDay(asked);
+        return offer(this.#todaySource(day), day, Date.now(), "catchingUp").catchingUpDays;
       }),
     );
   }
@@ -991,8 +1003,9 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  nextDue(scope: Scope): Promise<number | null> {
+  nextDue(scope: Scope, asked: Day): Promise<NextDue | null> {
     return this.#answer(() => {
+      checkDay(asked);
       const now = Date.now();
       let next: number | null = null;
       for (const card of this.#inScope(scope)) {
@@ -1002,7 +1015,7 @@ export class FakeCore implements CoreApi {
           }
         }
       }
-      return next;
+      return next === null ? null : { at: next, localDay: dayIn(asked.zone, next).localDay };
     });
   }
 
@@ -1155,8 +1168,8 @@ export class FakeCore implements CoreApi {
         return [];
       }
       const deckCards = (this.#cards.get(card.deck) ?? []).filter((c) => !c.suspended);
-      const now = Date.now();
-      return cardPrompts(this.#source(deckCards, now), card, mode, deckCards);
+      // The UTC day, as the core reads one card.
+      return cardPrompts(this.#source(deckCards, dayIn("UTC", Date.now())), card, mode, deckCards);
     });
   }
 
@@ -1332,6 +1345,7 @@ export class FakeCore implements CoreApi {
     }
     this.#cardsById.delete(cardId);
     this.#lastFronts.set(cardId, card.front);
+    this.#lastDecks.set(cardId, card.deck);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
   }
@@ -1351,6 +1365,7 @@ export class FakeCore implements CoreApi {
     for (const card of this.#cards.get(deckId) ?? []) {
       this.#cardsById.delete(card.id);
       this.#lastFronts.set(card.id, card.front);
+      this.#lastDecks.set(card.id, card.deck);
     }
     this.#cards.delete(deckId);
   }
@@ -1416,7 +1431,7 @@ export class FakeCore implements CoreApi {
   }
 
   /** What today's view reads: every prompt that can be studied, every answer. */
-  #todaySource(dayStart: number): TodaySource {
+  #todaySource(day: ZonedDay): TodaySource {
     const decks = new Map(this.#decks.map((d) => [d.id, d]));
     const prompts: TodaySource["prompts"][number][] = [];
     for (const card of this.#cardsById.values()) {
@@ -1424,28 +1439,39 @@ export class FakeCore implements CoreApi {
       if (card.suspended || !deck) continue;
       let ord = 0;
       for (const [key, schedule] of card.prompts) {
-        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, added: card.added, nice: Boolean(card.nice) || deck.nice });
+        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, last: schedule.last, reps: schedule.reps, added: card.added, nice: Boolean(card.nice) || deck.nice });
         ord += 1;
       }
     }
-    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, live: r.live }));
+    const deckOf = (card: string) => this.#cardsById.get(card)?.deck ?? this.#lastDecks.get(card) ?? null;
+    const seeded = this.#seeded();
+    const answers = [...this.#reviews.values()].map((r) => ({
+      card: r.card,
+      key: r.key,
+      at: r.at,
+      durationMs: r.durationMs,
+      again: r.grade === "again",
+      live: r.live,
+      deck: deckOf(r.card),
+      seeded: seeded.has(`${r.card}/${r.key}`),
+    }));
     const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
-    return { prompts, answers, assessments, begun: this.#begun(dayStart), workload: this.#workload() };
+    return { prompts, answers, assessments, begun: this.#begun(day), workload: this.#workload() };
   }
 
   /** `prompt` as Flip asks it. */
   #flipPrompt(prompt: PromptRef): StudyPrompt {
     const card = this.#cardsById.get(prompt.card);
-    const asked = card ? cardPrompts(this.#source([card], 0), card, "flip", []).find((p) => p.view.prompt.key === prompt.key) : undefined;
+    const asked = card ? cardPrompts(this.#source([card], null), card, "flip", []).find((p) => p.view.prompt.key === prompt.key) : undefined;
     if (!asked) throw gone();
     return asked;
   }
 
-  /** What a session reads, over `cards`. */
-  #source(cards: readonly FakeCard[], dayStart: number): StudySource {
+  /** What a session reads, over `cards`, on `day` (or with every card begun before, for `null`). */
+  #source(cards: readonly FakeCard[], day: ZonedDay | null): StudySource {
     return {
       cards,
-      begun: this.#begun(dayStart),
+      begun: day === null ? new Set() : this.#begun(day),
       newPerDay: this.#workload().newPerDay,
       now: Date.now(),
       state: (card: { id: string }) => {
@@ -1472,17 +1498,17 @@ export class FakeCore implements CoreApi {
     return needing.slice(0, slots).filter((c) => this.#state(c) !== "due");
   }
 
-  #summary(deck: FakeDeck, day: { start: number; begun: ReadonlySet<string>; slots: number; taken: ReadonlyMap<string, number> }): DeckSummary {
+  #summary(deck: FakeDeck, day: { day: ZonedDay; begun: ReadonlySet<string>; slots: number; taken: ReadonlyMap<string, number> }): DeckSummary {
     const all = this.#cards.get(deck.id) ?? [];
     // Counts leave suspended cards out; the total keeps them.
     const cards = all.filter((c) => !c.suspended);
-    const { start: dayStart, begun } = day;
+    const { day: today, begun } = day;
     const now = Date.now();
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
     const prompts = (keep: (s: Schedule) => boolean) => cards.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
     let reviewedToday = deck.reviewedToday;
     for (const r of this.#reviews.values()) {
-      reviewedToday += r.live && r.deck === deck.id && r.at >= dayStart ? 1 : 0;
+      reviewedToday += r.live && r.deck === deck.id && r.at >= today.start && r.at < today.end ? 1 : 0;
     }
     return {
       id: deck.id,
@@ -1513,25 +1539,30 @@ export class FakeCore implements CoreApi {
   }
 
   /**
-   * Cards with a prompt whose first answer not undone came since `dayStart`.
-   * A prompt reviewed before the library was made (its very first answer
-   * here, undone or not, found a last review) was begun then, not today.
+   * Prompts reviewed before the library was made, as `card/key`: the very
+   * first answer here, undone or not, found a last review.
    */
-  #begun(dayStart: number): Set<string> {
-    const prompts = new Map<string, { card: string; liveAt: number; firstAt: number; seeded: boolean }>();
+  #seeded(): Set<string> {
+    const earliest = new Map<string, { at: number; seeded: boolean }>();
     for (const r of this.#reviews.values()) {
       const key = `${r.card}/${r.key}`;
-      const p = prompts.get(key) ?? { card: r.card, liveAt: Infinity, firstAt: Infinity, seeded: false };
-      if (r.at < p.firstAt) {
-        p.firstAt = r.at;
-        p.seeded = r.before.last !== null;
-      }
-      if (r.live) {
-        p.liveAt = Math.min(p.liveAt, r.at);
-      }
-      prompts.set(key, p);
+      if (r.at < (earliest.get(key)?.at ?? Infinity)) earliest.set(key, { at: r.at, seeded: r.before.last !== null });
     }
-    return new Set([...prompts.values()].filter((p) => !p.seeded && p.liveAt !== Infinity && p.liveAt >= dayStart).map((p) => p.card));
+    return new Set([...earliest].filter(([, p]) => p.seeded).map(([key]) => key));
+  }
+
+  /**
+   * Cards with a prompt whose first answer not undone came on `day`.
+   * A prompt reviewed before the library was made was begun then, not today.
+   */
+  #begun(day: ZonedDay): Set<string> {
+    const seeded = this.#seeded();
+    const liveAt = new Map<string, { card: string; at: number }>();
+    for (const r of this.#reviews.values()) {
+      const key = `${r.card}/${r.key}`;
+      if (r.live && !seeded.has(key) && r.at < (liveAt.get(key)?.at ?? Infinity)) liveAt.set(key, { card: r.card, at: r.at });
+    }
+    return new Set([...liveAt.values()].filter((p) => p.at >= day.start && p.at < day.end).map((p) => p.card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */

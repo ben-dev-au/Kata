@@ -334,9 +334,9 @@ test("the_next_review_date_shows", async ({ page }) => {
   const stamp = layer(page).locator("[data-next] [data-date-stamp]");
   await expect(stamp).toHaveText(/^[A-Z]{3} \d{1,2} [A-Z]{3}$/);
   const expected = await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { nextDue(scope: unknown): Promise<number | null>; deckNamed(name: string): string } }).kataFake;
-    const at = await fake.nextDue({ kind: "deck", deck: fake.deckNamed("One due") });
-    return at === null ? "" : String(new Date(at).getDate());
+    const fake = (window as unknown as { kataFake: { nextDue(scope: unknown, day: { zone: string; now: number }): Promise<{ at: number; localDay: number } | null>; deckNamed(name: string): string } }).kataFake;
+    const next = await fake.nextDue({ kind: "deck", deck: fake.deckNamed("One due") }, { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
+    return next === null ? "" : String(new Date(next.localDay * 86_400_000).getUTCDate());
   });
   expect((await stamp.textContent())?.split(" ")[1]).toBe(expected);
 });
@@ -361,6 +361,84 @@ test("reduce_motion_the_stamp_is_simply_there", async ({ page }) => {
   await expect(done.locator("[data-done-stamp]")).toBeVisible();
   expect(await done.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
   await expect(done.locator("[data-row=mastered] [data-count]")).toHaveText("5");
+});
+
+/** From now on, note each text the Done stamp shows while it can be seen, once per change. */
+async function noteStamps(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { kataStamps: string[] }).kataStamps = seen;
+    const look = () => {
+      const stamp = document.querySelector<HTMLElement>("[data-done-stamp]");
+      // A stamp kept hidden until its date is known is noted once as "hidden".
+      const now = !stamp ? null : getComputedStyle(stamp).visibility === "hidden" ? "hidden" : (stamp.textContent ?? "");
+      if (now !== null && seen.at(-1) !== now) {
+        seen.push(now);
+      }
+    };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { kataStamps: string[] }).kataStamps);
+}
+
+/** Answer every card left with Good, calling `beforeLast` before the last one. */
+async function finishWith(page: Page, beforeLast: () => Promise<void>): Promise<void> {
+  for (let i = 0; i < 60 && (await card(page).count()) > 0; i += 1) {
+    const now = await shown(page);
+    if ((await left(page)) === 1) {
+      await beforeLast();
+    }
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  await expect(layer(page).locator("[data-review-done]")).toBeVisible();
+}
+
+test("the_done_stamp_shows_its_date_from_the_start_and_never_changes", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await tenFromOneDue(page);
+  const stamps = await noteStamps(page);
+  await finish(page, "2");
+  // The next review is read once the session's own finish has been read.
+  await expect(layer(page).locator("[data-next]")).toBeVisible();
+  expect(await stamps()).toEqual([expect.stringMatching(/^DONE \d{1,2} [A-Z]{3}$/)]);
+});
+
+test("a_session_finished_past_midnight_stamps_the_new_day_once_known_and_never_changes", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  // The library reads 7 December; the end of its day is minutes off, so it hasn't read again by the finish.
+  await page.clock.install({ time: new Date(2026, 11, 7, 23, 57, 0) });
+  await tenFromOneDue(page);
+  const stamps = await noteStamps(page);
+  await finishWith(page, () => page.clock.setSystemTime(new Date(2026, 11, 8, 0, 0, 30)));
+  await expect(layer(page).locator("[data-next]")).toBeVisible();
+  expect(await stamps()).toEqual(["hidden", "DONE 8 DEC"]);
+});
+
+test("a_session_finished_after_a_flight_across_the_date_line_stamps_the_sessions_own_date", async ({ page }) => {
+  await page.addInitScript(() => {
+    // The device's zone, which the test moves as a flight would.
+    const resolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const w = window as unknown as { kataZone: string };
+    w.kataZone = "Pacific/Kiritimati";
+    Intl.DateTimeFormat.prototype.resolvedOptions = function (this: Intl.DateTimeFormat) {
+      return { ...resolved.call(this), timeZone: w.kataZone };
+    };
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  // 15:30 on 7 December at Kiritimati is 14:30 on 6 December at Pago Pago.
+  await page.clock.install({ time: new Date(Date.UTC(2026, 11, 7, 1, 30)) });
+  await tenFromOneDue(page);
+  const stamps = await noteStamps(page);
+  // Landed before the library reads again: its date is still Kiritimati's.
+  await finishWith(page, () =>
+    page.evaluate(() => {
+      (window as unknown as { kataZone: string }).kataZone = "Pacific/Pago_Pago";
+    }),
+  );
+  await expect(layer(page).locator("[data-next]")).toBeVisible();
+  expect(await stamps()).toEqual(["hidden", "DONE 6 DEC"]);
 });
 
 test("a_day_turning_mid_session_keeps_the_session", async ({ page }) => {
@@ -697,9 +775,9 @@ test("undo_from_the_done_card_reads_the_date_again", async ({ page }) => {
   const stamp = layer(page).locator("[data-next] [data-date-stamp]");
   const expected = () =>
     page.evaluate(async () => {
-      const made = (window as unknown as { kataFake: { nextDue(scope: unknown): Promise<number | null>; deckNamed(name: string): string } }).kataFake;
-      const at = await made.nextDue({ kind: "deck", deck: made.deckNamed("Single") });
-      return at === null ? "" : String(new Date(at).getDate());
+      const made = (window as unknown as { kataFake: { nextDue(scope: unknown, day: { zone: string; now: number }): Promise<{ at: number; localDay: number } | null>; deckNamed(name: string): string } }).kataFake;
+      const next = await made.nextDue({ kind: "deck", deck: made.deckNamed("Single") }, { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
+      return next === null ? "" : String(new Date(next.localDay * 86_400_000).getUTCDate());
     });
   await reveal(page);
   await page.keyboard.press("2");
@@ -1242,8 +1320,8 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
     const deck = await fake.createDeck("Words", null);
     const ids = Array.from({ length: 20 }, (_, i) => fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning"));
     await fake.setSetting("daily_minutes", "5");
-    // Four of the five minutes went on another device: a minute is left.
-    fake.answerElsewhere({ card: ids[0] ?? "", key: "front" }, "good", 240_000, Date.now());
+    // Four of the five minutes went on another device, a minute an answer: a minute is left.
+    for (const card of ids.slice(0, 4)) fake.answerElsewhere({ card, key: "front" }, "good", 60_000, Date.now());
     window.dispatchEvent(new Event("focus"));
     return ids;
   });
@@ -1274,6 +1352,104 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
   await expect(page.locator("[data-page=home] [data-keep-going]")).toBeVisible();
 });
 
+test("with_minutes_left_the_session_carries_on_and_ends_done_for_today", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: TimeFake }).kataFake;
+    const deck = await fake.createDeck("Words", null);
+    for (let i = 0; i < 30; i += 1) fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning");
+    await fake.setSetting("daily_minutes", "5");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  await still(page);
+  // Five minutes hold 12 new cards at 25 s each; quick answers leave time for more.
+  const first = await left(page);
+  // Each frame painted with the reading note in place of a card: a visible break.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { kataBreaks: string[] }).kataBreaks = seen;
+    const frame = () => {
+      if (document.querySelector("[data-review] [data-reading]")) seen.push("reading");
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  const done = layer(page).locator("[data-review-done]");
+  let answered = 0;
+  for (; answered < 60; answered += 1) {
+    await expect(card(page).or(done)).toBeVisible();
+    if (await done.isVisible()) break;
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  expect(answered).toBeGreaterThan(first);
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for today");
+  expect(await page.evaluate(() => (window as unknown as { kataBreaks: string[] }).kataBreaks)).toEqual([]);
+});
+
+test("carrying_on_with_minutes_left_stops_at_cards_per_session", async ({ page }) => {
+  await chooseInYou(page, "Review due", "20");
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: TimeFake }).kataFake;
+    const deck = await fake.createDeck("Words", null);
+    for (let i = 0; i < 30; i += 1) fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning");
+    await fake.setSetting("daily_minutes", "5");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  // Five minutes hold 12 new cards at 25 s each; quick answers leave time for more, up to the 20 a session asks.
+  const done = layer(page).locator("[data-review-done]");
+  let answered = 0;
+  for (; answered < 40; answered += 1) {
+    await expect(card(page).or(done)).toBeVisible();
+    if (await done.isVisible()) break;
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  expect(answered).toBe(20);
+  // Stopped at the limit with minutes left and cards still offered: not done for the day.
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for now");
+});
+
+test("a_day_that_cant_be_read_again_ends_done_for_now", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: TimeFake }).kataFake;
+    const deck = await fake.createDeck("Words", null);
+    for (let i = 0; i < 30; i += 1) fake.addCard(deck, "basic", `Word ${String(i)}`, "Meaning");
+    await fake.setSetting("daily_minutes", "5");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  // Once the session has begun, the day can't be read again: whether it is done is unknown.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { today: () => Promise<never> } }).kataFake;
+    fake.today = () => Promise.reject(new Error("the library couldn't be read"));
+  });
+  const done = layer(page).locator("[data-review-done]");
+  for (let answered = 0; answered < 40; answered += 1) {
+    await expect(card(page).or(done)).toBeVisible();
+    if (await done.isVisible()) break;
+    const now = await shown(page);
+    await reveal(page);
+    await page.keyboard.press("2");
+    await expect.poll(async () => ((await card(page).count()) === 0 ? "" : shown(page))).not.toBe(now);
+  }
+  await expect(done.getByRole("heading", { level: 2 })).toHaveText("Done for now");
+});
+
 test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async ({ page }) => {
   await review(page);
   await fake(page).failWrites(true);
@@ -1299,6 +1475,28 @@ test("review_waits_for_answers_that_cant_be_saved_then_shows_the_cards", async (
   await expect(card(page)).toBeVisible();
   await expect(note).toHaveCount(0);
   expect(await fake(page).answers()).toBe(1);
+});
+
+test("review_begun_just_after_the_device_moves_to_a_zone_kata_doesnt_know_counts_in_utc_and_begins", async ({ page }) => {
+  await page.addInitScript(() => {
+    // The device's zone, which the test moves as a flight would.
+    const resolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const w = window as unknown as { kataZone: string | null };
+    w.kataZone = null;
+    Intl.DateTimeFormat.prototype.resolvedOptions = function (this: Intl.DateTimeFormat) {
+      const options = resolved.call(this);
+      return w.kataZone === null ? options : { ...options, timeZone: w.kataZone };
+    };
+  });
+  await page.goto("/");
+  await expect(page.locator("[data-review-open]")).toBeVisible();
+  // Moved before the library's next read notices.
+  await page.evaluate(() => {
+    (window as unknown as { kataZone: string }).kataZone = "Etc/Unknown";
+  });
+  await page.locator("[data-review-open]").click();
+  await expect(card(page)).toBeVisible();
+  await expect(layer(page).getByText("Your cards couldn't be read.")).toHaveCount(0);
 });
 
 test("try_again_before_review_begins_that_fails_again_keeps_focus_on_it", async ({ page }) => {

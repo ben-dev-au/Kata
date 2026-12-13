@@ -6,6 +6,7 @@
 //! through the same path remote events take.
 
 mod apply;
+mod catching_up;
 mod codec;
 mod edit;
 mod export;
@@ -55,7 +56,7 @@ pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
 pub use self::study::{Ask, NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
 pub use self::times::AnswerTimes;
-pub use self::today::{DayInfo, DeckPlan, ORDER, Order, Today};
+pub use self::today::{DeckPlan, ORDER, Order, Today};
 
 /// A review just recorded: its event, to undo it by, and its prompt's new
 /// schedule.

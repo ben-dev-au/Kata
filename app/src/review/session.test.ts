@@ -2,9 +2,11 @@
 // A study session: what is asked next, and every answer written in order
 // without the screen ever waiting on the disk.
 import { afterEach, expect, test, vi } from "vitest";
-import { type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "../core/api";
+import { type Day, type Grade, type PromptRef, type Queued, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery, type Today } from "../core/api";
 import { FakeCore, type DeckSpec } from "../core/fake";
-import { dayInfo, todayInfo } from "../nav/day";
+import { pinDeviceZone } from "../core/pinned-zone";
+import { todayHere } from "../nav/day";
+import { Library } from "../nav/library.svelte";
 import { PAGE, practiceGrade, Session } from "./session.svelte";
 
 /** A page is read once this many are left. */
@@ -18,14 +20,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function today(): number {
-  const day = new Date();
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
+function today(): Day {
+  return todayHere();
 }
 
 function query(mode: StudyMode = "flip", cards: number | null = null): StudyQuery {
-  return { scope: { kind: "all" }, mode, day: todayInfo(), cards };
+  return { scope: { kind: "all" }, mode, day: todayHere(), cards };
 }
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
@@ -156,13 +156,13 @@ test("the last card forgotten comes back last", async () => {
 
 test("undo retracts and shows the card again", async () => {
   const core = new SlowCore({ specs: SPECS });
-  const before = await core.decks(today());
+  const before = (await core.decks(today())).decks;
   const session = await started(core);
   const first = current(session);
   const left = session.left;
   session.answer("easy");
   await session.settled();
-  expect(await core.decks(today())).not.toEqual(before);
+  expect((await core.decks(today())).decks).not.toEqual(before);
   expect(session.canUndo).toBe(true);
   session.undo();
   expect(current(session)).toBe(first);
@@ -170,7 +170,7 @@ test("undo retracts and shows the card again", async () => {
   expect(session.summary.answered).toBe(0);
   expect(session.canUndo).toBe(false);
   await session.settled();
-  expect(await core.decks(today())).toEqual(before);
+  expect((await core.decks(today())).decks).toEqual(before);
   // A forgotten card undone isn't asked twice.
   session.answer("again");
   session.undo();
@@ -181,7 +181,7 @@ test("undo retracts and shows the card again", async () => {
 
 test("undo before the write lands takes it back once it does", async () => {
   const core = new SlowCore({ specs: SPECS });
-  const before = await core.decks(today());
+  const before = (await core.decks(today())).decks;
   const session = await started(core);
   const first = current(session);
   session.answer("good");
@@ -192,7 +192,7 @@ test("undo before the write lands takes it back once it does", async () => {
   expect(current(session)).toBe(second);
   await session.settled();
   expect(core.written[0]).toBe(`${first}:good`);
-  const [after] = await core.decks(today());
+  const [after] = (await core.decks(today())).decks;
   expect(after?.due).toBe((before[0]?.due ?? 0) - 1);
   expect(after?.reviewedToday).toBe((before[0]?.reviewedToday ?? 0) + 1);
 });
@@ -330,7 +330,7 @@ test("a session begun again keeps what it has, whatever an earlier start reads a
 
 test("left counts what will be asked", async () => {
   const core = new FakeCore({ specs: SPECS });
-  const [deck] = await core.decks(today());
+  const [deck] = (await core.decks(today())).decks;
   const session = await started(core);
   expect(session.left).toBe((deck?.due ?? 0) + (deck?.new ?? 0));
   expect(session.summary.startMastered).toBe(deck?.mastered);
@@ -347,7 +347,7 @@ test("left counts what will be asked", async () => {
   expect(session.left).toBe(0);
   expect(session.done).toBe(true);
   await session.settled();
-  const [after] = await core.decks(today());
+  const [after] = (await core.decks(today())).decks;
   expect(session.summary.nowMastered).toBe(after?.mastered);
 });
 
@@ -389,25 +389,25 @@ test("a card can be answered out of turn", async () => {
 });
 
 test("later pages follow the new day", async () => {
-  const days: number[] = [];
+  const days: Day[] = [];
   class DayCore extends FakeCore {
     override study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
-      days.push(q.day.dayStart);
+      days.push(q.day);
       return super.study(q, after, limit);
     }
   }
-  // A day that is 25 hours long where clocks go back that night.
-  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 10, 1, 12) });
-  let day = today();
-  const session = new Session(new DayCore({ specs: SPECS }), () => dayInfo(new Date(day)));
-  await session.start(query());
-  const next = new Date(day);
-  day = new Date(next.getFullYear(), next.getMonth(), next.getDate() + 1).getTime();
+  // Sydney's clocks go back the night after: a day 25 hours long.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-04-04T12:00:00+11:00") });
+  const first: Day = { zone: "Australia/Sydney", now: Date.now() };
+  let day = first;
+  const session = new Session(new DayCore({ specs: SPECS }), (ask) => ask(day));
+  await session.start({ ...query(), day });
+  day = { zone: "Australia/Sydney", now: Date.parse("2026-04-05T00:30:00+10:00") };
   await answerAll(session, "good", PAGE - AHEAD_AT);
   await vi.waitFor(() => {
     expect(days).toHaveLength(2);
   });
-  expect(days).toEqual([today(), day]);
+  expect(days).toEqual([first, day]);
   expect(session.began).toBeLessThanOrEqual(performance.now());
 });
 
@@ -565,14 +565,18 @@ test("a skipped card changes where it waits", async () => {
   expect(session.current?.view.front).toBe("One, changed");
 });
 
+/** Another device uses `minutes` of the day: one answer a minute, the most one answer counts. */
+async function usedElsewhere(core: FakeCore, minutes: number): Promise<void> {
+  const prompts = (await core.study({ ...query(), ask: "allDue" }, null, minutes)).prompts;
+  if (prompts.length < minutes) throw new Error("too few due");
+  for (const p of prompts) core.answerElsewhere(p.view.prompt, "good", 60_000, Date.now());
+}
+
 test("past the daily time the session says so once and keeps asking what's due", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
-  const [deck] = await core.decks(today());
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!deck || !first) throw new Error("no deck");
   // Another device used the day's five minutes.
-  core.answerElsewhere(first.view.prompt, "good", 5 * 60_000, Date.now());
+  await usedElsewhere(core, 5);
   const session = new Session(core);
   await session.start(query());
   await vi.waitFor(() => expect(session.current).not.toBeNull());
@@ -600,10 +604,8 @@ class HeldAnswers extends FakeCore {
 test("the daily time is read once the session's last answers are queued", async () => {
   const core = new HeldAnswers({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!first) throw new Error("no deck");
   // Another device used four of the day's five minutes.
-  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  await usedElsewhere(core, 4);
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   const session = new Session(core);
@@ -634,9 +636,7 @@ test("a card put back while the rest of what's due is read stays in the session"
   }
   const core = new HeldMore({ specs: SPECS });
   await core.setSetting("daily_minutes", "5");
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!first) throw new Error("no deck");
-  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  await usedElsewhere(core, 4);
   core.holding = true;
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -675,9 +675,7 @@ test("a card put back while more than a page of what's due is read is counted on
   }
   const core = new HeldMore({ specs: [{ name: "Spanish", collection: null, cards: 60, due: 45, mastered: 5, reviewedToday: 0 }] });
   await core.setSetting("daily_minutes", "5");
-  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
-  if (!first) throw new Error("no deck");
-  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  await usedElsewhere(core, 4);
   core.holding = true;
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -697,9 +695,9 @@ test("a card put back while more than a page of what's due is read is counted on
   expect(current(session)).toBe(last);
   go();
   await vi.waitFor(() => expect(session.note).not.toBeNull());
-  // The page held it too: it is asked once, and counted once in what's left.
+  // The page leaves it out, as the session holds it: it is asked once, and counted once in what's left.
   expect(total).toBeGreaterThan(PAGE);
-  expect(session.left).toBe(total);
+  expect(session.left).toBe((total ?? 0) + 1);
   expect(current(session)).toBe(last);
   expect(session.upcoming(PAGE * 2).filter((p) => idOf(p.view.prompt) === last)).toHaveLength(1);
 });
@@ -717,6 +715,551 @@ test("an offer done inside the daily time ends the session", async () => {
   expect(session.note).toBeNull();
 });
 
+test("with minutes left when its cards run out, the session reads today's offer again and carries on (decision 109)", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  const first = (await core.today(todayHere())).offered.length;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const shown: string[] = [];
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      shown.push(current(session));
+      // Quick answers: the offer priced each at 10 s or more.
+      now += 3_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(session.done).toBe(true);
+  expect(shown.length).toBeGreaterThan(first);
+  expect(new Set(shown).size).toBe(shown.length);
+  expect(session.note).toBeNull();
+  // Done for today is true: today offers nothing more, and no card limit stopped it.
+  expect(session.endedEarly).toBeNull();
+  const after = await core.today(todayHere());
+  expect(after.minutesLeft).toBeGreaterThan(0);
+  expect(after.offered).toEqual([]);
+});
+
+/** Answers what the session asks, each taking `ms`, until it is done; what was shown, in order. */
+async function answerTimed(session: Session, ms: number, clock: { now: number }): Promise<string[]> {
+  const shown: string[] = [];
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      shown.push(current(session));
+      clock.now += ms;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  return shown;
+}
+
+test("carrying on with minutes left never passes the session's card limit", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "30");
+  const clock = { now: 0 };
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+  const session = await started(core, query("flip", 3));
+  const shown = await answerTimed(session, 3_000, clock);
+  expect(session.done).toBe(true);
+  expect(shown).toHaveLength(3);
+  // The rest waits for Home to offer: done for now, not for the day.
+  expect((await core.today(todayHere())).minutesLeft).toBeGreaterThan(0);
+  expect(session.endedEarly).toBe("limit");
+});
+
+test("a session that reaches its card limit as the daily time runs out ends there", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four of the day's five minutes.
+  await usedElsewhere(core, 4);
+  const clock = { now: 0 };
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+  const session = await started(core, query("flip", 3));
+  // The first page fills the limit, so the time is never read.
+  const shown = await answerTimed(session, 40_000, clock);
+  expect(session.done).toBe(true);
+  expect(shown).toHaveLength(3);
+  expect(session.note).toBeNull();
+});
+
+test("a session stopped at its card limit ends at once, without reading the day again", async () => {
+  class Counted extends FakeCore {
+    todays = 0;
+
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      return super.today(day);
+    }
+  }
+  const core = new Counted({ specs: SPECS });
+  await core.setSetting("daily_minutes", "30");
+  const session = await started(core, query("flip", 3));
+  const before = core.todays;
+  for (let i = 0; i < 3; i += 1) session.answer("good");
+  // Ending never waits on storage (decision 103): the session is done as its last card is answered.
+  expect(session.done).toBe(true);
+  expect(session.endedEarly).toBe("limit");
+  await session.settled();
+  expect(core.todays).toBe(before);
+});
+
+test("keep going past the daily time never passes the session's card limit", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four of the day's five minutes.
+  await usedElsewhere(core, 4);
+  const clock = { now: 0 };
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+  const session = await started(core, query("flip", 8));
+  // Today's offer holds 5 in the minute left; at 40 s each they use it, and "Keep going" asks only the 3 the limit leaves.
+  expect(session.left).toBe(5);
+  const notes = new Set<string>();
+  const shown: string[] = [];
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.note) notes.add(session.note);
+    if (session.current) {
+      shown.push(current(session));
+      clock.now += 40_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(notes).toEqual(new Set(["That's your 5 minutes. Keep going if you like."]));
+  expect(session.done).toBe(true);
+  expect(shown).toHaveLength(8);
+  expect(new Set(shown).size).toBe(8);
+  // Stopped by the limit as well as the time.
+  expect(session.endedEarly).toBe("limit");
+});
+
+test("undo while today's offer is read again never ends the session with minutes left and prompts offered", async () => {
+  const core = new FakeCore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four minutes and two seconds of the day's five.
+  const elsewhere = (await core.study({ ...query(), ask: "allDue" }, null, 5)).prompts;
+  elsewhere.forEach((p, i) => core.answerElsewhere(p.view.prompt, "good", i < 4 ? 60_000 : 2_000, Date.now()));
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const press = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const first = session.left;
+  let answered = 0;
+  let undone = false;
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      await press();
+      now += 4_000;
+      session.answer("good");
+      answered += 1;
+      // The last card of the first carry-on: put back at once, as today's offer is read again.
+      if (!undone && answered === first + 2) {
+        undone = true;
+        session.undo();
+      }
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(undone).toBe(true);
+  expect(session.done).toBe(true);
+  const after = await core.today(todayHere());
+  // Done means today offers nothing more, or its minutes are used.
+  expect(after.minutesLeft === 0 || after.offered.length === 0).toBe(true);
+});
+
+test("a card put back and answered again while today's offer is read again still leaves the day read again", async () => {
+  let entered: () => void = () => undefined;
+  let go: () => void = () => undefined;
+  class Held extends FakeCore {
+    holding = false;
+
+    // A first page read with the session's holdings is the offer read again: it says when it is asked, and arrives once let go.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      const page = await super.study(q, after, limit);
+      if (this.holding && after === null && q.holding !== undefined) {
+        this.holding = false;
+        entered();
+        await new Promise<void>((resolve) => (go = resolve));
+      }
+      return page;
+    }
+  }
+  const core = new Held({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four minutes and two seconds of the day's five.
+  const elsewhere = (await core.study({ ...query(), ask: "allDue" }, null, 5)).prompts;
+  elsewhere.forEach((p, i) => core.answerElsewhere(p.view.prompt, "good", i < 4 ? 60_000 : 2_000, Date.now()));
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const first = session.left;
+  let answered = 0;
+  let raced = false;
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      now += 4_000;
+      if (!raced && answered === first + 1) {
+        // The last card of the first carry-on: put back at once, and answered again while the offer is read.
+        raced = true;
+        core.holding = true;
+        const asked = new Promise<void>((resolve) => (entered = resolve));
+        session.answer("good");
+        session.undo();
+        await asked;
+        now += 4_000;
+        session.answer("good");
+        go();
+      } else {
+        session.answer("good");
+      }
+      answered += 1;
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(raced).toBe(true);
+  expect(session.done).toBe(true);
+  const after = await core.today(todayHere());
+  // Done means today offers nothing more, or its minutes are used.
+  expect(after.minutesLeft === 0 || after.offered.length === 0).toBe(true);
+});
+
+test("a session whose day can't be read again when its cards run out ends done for now, not for the day", async () => {
+  class Unread extends FakeCore {
+    todays = 0;
+
+    // The session's first read of the day works; the one when its cards run out fails outright.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      if (this.todays > 1) throw new Error("the library couldn't be read");
+      return super.today(day);
+    }
+  }
+  const core = new Unread({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      // Quick answers, so minutes are left when the offer runs out.
+      now += 3_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(core.todays).toBe(2);
+  expect(session.done).toBe(true);
+  expect(session.endedEarly).toBe("unread");
+});
+
+test("a session whose minutes are used is done for the day, even if what's due past them can't be read", async () => {
+  class NoMore extends FakeCore {
+    // Everything due past the day's time fails to be read.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (q.ask === "allDue") throw new Error("the library couldn't be read");
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new NoMore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      // Slow answers: the offer's cards use the day's minutes.
+      now += 60_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(session.done).toBe(true);
+  expect((await core.today(todayHere())).minutesLeft).toBe(0);
+  expect(session.endedEarly).toBeNull();
+});
+
+test("a day left unread by one session, or by a read it left behind, isn't taken as unread by the next", async () => {
+  let entered: () => void = () => undefined;
+  let fail: () => void = () => undefined;
+  class Planned extends FakeCore {
+    /** What each next read of the day does: work, fail at once, or fail once let go; past the plan, they work. */
+    plan: ("ok" | "fail" | "held")[] = [];
+
+    override async today(day: Day): Promise<Today> {
+      const next = this.plan.shift();
+      if (next === "fail") throw new Error("the library couldn't be read");
+      if (next === "held") {
+        entered();
+        await new Promise<void>((resolve) => (fail = resolve));
+        throw new Error("the library couldn't be read");
+      }
+      return super.today(day);
+    }
+  }
+  const core = new Planned({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = new Session(core);
+  const answerAllTimed = async () => {
+    for (let i = 0; i < 200 && !session.done; i += 1) {
+      if (session.current) {
+        now += 3_000;
+        session.answer("good");
+      }
+      await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+    }
+  };
+  // The first session's read of the day when its cards run out fails.
+  core.plan = ["ok", "fail"];
+  await session.start(query("flip"));
+  await answerAllTimed();
+  expect(session.endedEarly).toBe("unread");
+  // The second's is still failing when the session is started again.
+  const asked = new Promise<void>((resolve) => (entered = resolve));
+  core.plan = ["ok", "held"];
+  await session.start(query("flip"));
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await asked;
+  await session.start(query("flip"));
+  fail();
+  // The third runs out with its day read.
+  await answerAllTimed();
+  expect(session.done).toBe(true);
+  expect(session.endedEarly).toBeNull();
+});
+
+test("a day read that fails after an Undo raced it is read again once the card put back is answered", async () => {
+  let entered: () => void = () => undefined;
+  let fail: () => void = () => undefined;
+  class FailsOnce extends FakeCore {
+    todays = 0;
+
+    // The session's first read of the day works; the second, when its cards run out, fails once let go; the rest work.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      if (this.todays === 2) {
+        entered();
+        await new Promise<void>((resolve) => (fail = resolve));
+        throw new Error("the library couldn't be read");
+      }
+      return super.today(day);
+    }
+  }
+  const core = new FailsOnce({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const asked = new Promise<void>((resolve) => (entered = resolve));
+  // Quick answers, so minutes are left when the offer runs out.
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await asked;
+  // The last card is put back while the day is read, and the read then fails.
+  session.undo();
+  fail();
+  await vi.waitFor(() => expect(session.current).not.toBeNull());
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      now += 3_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(core.todays).toBeGreaterThanOrEqual(3);
+  expect(session.done).toBe(true);
+  expect(session.endedEarly).toBeNull();
+});
+
+test("minutes used elsewhere between the day's read and its page are found by reading the day once more", async () => {
+  class UsedBetween extends FakeCore {
+    todays = 0;
+
+    // The second read of the day, when the session's cards run out, still has minutes left; another device's answers
+    // then use them before the page is read.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      const found = await super.today(day);
+      if (this.todays === 2) await usedElsewhere(this, 5);
+      return found;
+    }
+  }
+  const core = new UsedBetween({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  // Quick answers, so minutes are left when the offer runs out.
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  expect(core.todays).toBe(3);
+  expect(session.note).toBe("That's your 5 minutes. Keep going if you like.");
+  expect(session.current).not.toBeNull();
+});
+
+test("a day read that offers nothing more with minutes left ends the session without reading the day again", async () => {
+  class NothingOffered extends FakeCore {
+    todays = 0;
+    empty = false;
+
+    // Once the offer has run out, the day offers nothing more, and its first page is empty.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      const found = await super.today(day);
+      return this.empty ? { ...found, offered: [], byDeck: found.byDeck.map(([deck]): [string, number] => [deck, 0]) } : found;
+    }
+
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (this.empty && after === null && q.holding !== undefined) return { prompts: [], next: null, total: 0 };
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new NothingOffered({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  core.empty = true;
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await vi.waitFor(() => expect(session.done).toBe(true));
+  await session.settled();
+  // Read when the cards ran out, offering nothing: not read once more.
+  expect(core.todays).toBe(2);
+  expect(session.endedEarly).toBeNull();
+});
+
+test("a day read once more that still finds nothing offered with minutes left ends the session", async () => {
+  class EmptyPages extends FakeCore {
+    todays = 0;
+    empty = false;
+
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      return super.today(day);
+    }
+
+    // Once the offer has run out, every first page of today's offer comes back empty.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (this.empty && after === null && q.holding !== undefined) return { prompts: [], next: null, total: 0 };
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new EmptyPages({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  core.empty = true;
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await vi.waitFor(() => expect(session.done).toBe(true));
+  await session.settled();
+  // Read when the cards ran out, then once more: never again.
+  expect(core.todays).toBe(3);
+  expect(session.endedEarly).toBeNull();
+});
+
+test("a card put back as Keep going is read doesn't take the session's last slot", async () => {
+  let go: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  let entered: () => void = () => undefined;
+  const reading = new Promise<void>((resolve) => (entered = resolve));
+  class HeldBefore extends FakeCore {
+    holding = false;
+
+    // Everything due is read only once let go, so an Undo meanwhile comes first.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (this.holding && q.ask === "allDue") {
+        entered();
+        await held;
+      }
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new HeldBefore({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  // Another device used four of the day's five minutes.
+  await usedElsewhere(core, 4);
+  core.holding = true;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  // Today's offer holds 5 in the minute left, and "Keep going" has room for one more card.
+  const session = await started(core, query("flip", 6));
+  const shown = new Set<string>();
+  while (session.current) {
+    shown.add(current(session));
+    now += 40_000;
+    session.answer("good");
+  }
+  // The day's time is used, and Keep going is being read: put the last card back, then let the read go.
+  await reading;
+  session.undo();
+  go();
+  for (let i = 0; i < 200 && !session.done; i += 1) {
+    if (session.current) {
+      shown.add(current(session));
+      now += 40_000;
+      session.answer("good");
+    }
+    await vi.waitFor(() => expect(session.current !== null || session.done).toBe(true));
+  }
+  expect(shown.size).toBe(6);
+  expect(session.endedEarly).toBe("limit");
+});
+
+test("a card put back while today's offer is read again stays in the session, once", async () => {
+  let go: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  class HeldAgain extends FakeCore {
+    holding = false;
+
+    // A first page read with the session's holdings is the offer read again: it arrives once let go.
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      const page = await super.study(q, after, limit);
+      if (this.holding && after === null && q.holding !== undefined) await held;
+      return page;
+    }
+  }
+  const core = new HeldAgain({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  core.holding = true;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = new Session(core);
+  await session.start(query());
+  let last = "";
+  for (let i = 0; i < 100 && session.current; i += 1) {
+    last = current(session);
+    now += 3_000;
+    session.answer("good");
+    await new Promise((done) => setTimeout(done, 0));
+  }
+  await new Promise((done) => setTimeout(done, 20));
+  session.undo();
+  expect(current(session)).toBe(last);
+  go();
+  await vi.waitFor(() => expect(session.left).toBeGreaterThan(1));
+  expect(current(session)).toBe(last);
+  expect(session.upcoming(PAGE + 1).filter((p) => idOf(p.view.prompt) === last)).toHaveLength(1);
+});
+
 test("with no daily time there is nothing to say", async () => {
   const session = new Session(new FakeCore({ specs: SPECS }));
   await session.start(query());
@@ -726,7 +1269,7 @@ test("with no daily time there is nothing to say", async () => {
 test("on today's offer every card is asked once, a skipped one included, as later pages leave out what the session holds", async () => {
   const core = new FakeCore({ specs: SPECS });
   await core.setSetting("daily_minutes", "60");
-  const offered = (await core.today(todayInfo())).offered.map(idOf);
+  const offered = (await core.today(todayHere())).offered.map(idOf);
   expect(offered.length).toBeGreaterThan(PAGE);
   const session = await started(core);
   const skipped = current(session);
@@ -734,7 +1277,7 @@ test("on today's offer every card is asked once, a skipped one included, as late
   const shown = await answerAll(session, "good");
   expect([...shown].sort()).toEqual([...offered].sort());
   expect(shown.at(-1)).toBe(skipped);
-  expect((await core.today(todayInfo())).offered).toEqual([]);
+  expect((await core.today(todayHere())).offered).toEqual([]);
 });
 
 test("today's time, checked while answers can't be saved, waits for Try again and is checked once then", async () => {
@@ -764,4 +1307,130 @@ test("today's time, checked while answers can't be saved, waits for Try again an
   await session.retry();
   await session.settled();
   expect([core.todays, session.waiting, session.done]).toEqual([read + 1, null, true]);
+});
+
+/** A fake that notes how long each answer is said to have taken. */
+class TimedAnswers extends FakeCore {
+  readonly durations: number[] = [];
+
+  override review(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number): Promise<Queued> {
+    this.durations.push(durationMs);
+    return super.review(prompt, grade, mode, durationMs);
+  }
+}
+
+/** Shows or hides the document, as switching apps or locking a phone does. */
+function setSight(state: "visible" | "hidden"): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+test("time out of sight doesn't count toward an answer", async () => {
+  const core = new TimedAnswers({ specs: SPECS });
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  const stop = session.watchSight();
+  try {
+    // 2 s looking, an hour away, 3 s more: the answer took 5 s.
+    now += 2_000;
+    setSight("hidden");
+    now += 3_600_000;
+    setSight("visible");
+    now += 3_000;
+    session.answer("good");
+    // Hidden on the next card and answered from a notification's return: only the time in sight counts.
+    now += 1_000;
+    setSight("hidden");
+    now += 60_000;
+    session.answer("good");
+    // Once it stops watching, hiding pauses nothing.
+    setSight("visible");
+    stop();
+    setSight("hidden");
+    now += 7_000;
+    setSight("visible");
+    session.answer("good");
+    await vi.waitFor(() => expect(core.durations).toEqual([5_000, 1_000, 7_000]));
+  } finally {
+    stop();
+    setSight("visible");
+  }
+});
+
+test("a session that finishes past midnight keeps the day the core counted at its finish", async () => {
+  // Begun just before midnight in Sydney; its last answer comes just after.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T23:55:00+11:00") });
+  let day: Day = { zone: "Australia/Sydney", now: Date.now() };
+  const session = new Session(new FakeCore({ specs: [{ name: "Capitals", collection: null, cards: 2, due: 2, mastered: 0, reviewedToday: 0 }] }), (ask) => ask(day));
+  await session.start({ ...query(), day });
+  expect(session.finishedOn).toBeNull();
+  vi.setSystemTime(Date.parse("2026-12-13T00:05:00+11:00"));
+  day = { zone: "Australia/Sydney", now: Date.now() };
+  await answerAll(session, "good");
+  await session.settled();
+  expect(session.done).toBe(true);
+  expect(session.finishedOn).toBe(Date.UTC(2026, 11, 13) / 86_400_000);
+});
+
+/** Answer what is shown with Good until the session is done or its next page can't be read. */
+async function answerThrough(session: Session): Promise<void> {
+  while (!session.done && !session.readFailed) {
+    if (session.current) {
+      session.answer("good");
+      continue;
+    }
+    await vi.waitFor(() => {
+      expect(session.current !== null || session.done || session.readFailed).toBe(true);
+    });
+  }
+}
+
+/** A session read through `library`, as Review reads it. */
+function readThrough(core: FakeCore, library: Library): Session {
+  return new Session(core, (ask) => library.askToday(ask));
+}
+
+test("a session whose device moves to a zone the core refuses reads its later pages and its finish in UTC", async () => {
+  pinDeviceZone("Australia/Sydney");
+  // More due than a page holds, so a later page is read after the move.
+  const core = new FakeCore({ specs: [{ name: "Spanish", collection: null, cards: 30, due: 30, mastered: 0, reviewedToday: 0 }] });
+  const library = new Library(core);
+  await library.load();
+  const session = readThrough(core, library);
+  await library.askToday((day) => session.start({ ...query(), day }));
+  // A flight lands before the library reads again.
+  pinDeviceZone("Mars/Olympus_Mons");
+  await answerThrough(session);
+  await session.settled();
+  expect(session.readFailed).toBe(false);
+  expect(session.done).toBe(true);
+  // The finish was read, so mastered counts as it now is.
+  expect(session.finishedOn).not.toBeNull();
+  expect(library.unknownZone).toBe("Mars/Olympus_Mons");
+});
+
+test("a session whose device moves to a zone the core refuses still says when its time is up", async () => {
+  pinDeviceZone("Australia/Sydney");
+  const core = new HeldAnswers({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  const first = (await core.study({ ...query(), ask: "allDue" }, null, 1)).prompts[0];
+  if (!first) throw new Error("no deck");
+  // Another device used four of the day's five minutes.
+  core.answerElsewhere(first.view.prompt, "good", 4 * 60_000, Date.now());
+  const library = new Library(core);
+  await library.load();
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = readThrough(core, library);
+  await library.askToday((day) => session.start({ ...query(), day }));
+  pinDeviceZone("Mars/Olympus_Mons");
+  // Each answer takes 40 seconds, so the offer's answers use the minute left.
+  while (session.current) {
+    now += 40_000;
+    session.answer("good");
+  }
+  setTimeout(() => core.letGo(), 20);
+  await vi.waitFor(() => expect(session.note).toBe("That's your 5 minutes. Keep going if you like."));
+  expect(session.current).not.toBeNull();
 });

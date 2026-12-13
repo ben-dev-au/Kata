@@ -18,6 +18,27 @@ pub struct LocalDate {
 }
 
 impl LocalDate {
+    /// The first date held: 1 January of year 1.
+    pub const FIRST: Self = Self { year: 1, month: 1, day: 1 };
+    /// The last date held: 31 December 9999.
+    pub const LAST: Self = Self { year: 9999, month: 12, day: 31 };
+
+    /// The date `year`-`month`-`day`, or `None` for one that isn't real or
+    /// falls outside years 1 to 9999.
+    #[must_use]
+    pub const fn new(year: u16, month: u8, day: u8) -> Option<Self> {
+        if year == 0
+            || year > 9999
+            || month == 0
+            || month > 12
+            || day == 0
+            || day > days_in_month(year, month)
+        {
+            return None;
+        }
+        Some(Self { year, month, day })
+    }
+
     #[must_use]
     pub const fn year(self) -> u16 {
         self.year
@@ -108,10 +129,7 @@ impl FromStr for LocalDate {
             return Err(refused());
         };
         let (Ok(month), Ok(day)) = (u8::try_from(month), u8::try_from(day)) else { return Err(refused()) };
-        if year == 0 || !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
-            return Err(refused());
-        }
-        Ok(Self { year, month, day })
+        Self::new(year, month, day).ok_or_else(refused)
     }
 }
 

@@ -16,14 +16,12 @@
     waiting?: Waiting | null;
     /** Try again, while answers wait. */
     onretry?: () => void;
-    /** Today's local day (days since 1970). */
-    localDay: number;
     /** Shown beside the words when there are no decks: the New control. */
     children?: Snippet;
   }
 
 
-  const { decks, today, waiting = null, onretry, localDay, children }: Props = $props();
+  const { decks, today, waiting = null, onretry, children }: Props = $props();
   const { review } = useApp();
   const n = (count: number) => count.toLocaleString("en-AU");
   // Cards due (as Browse's due filter counts them) and the new cards
@@ -53,7 +51,7 @@
     <button class="go quiet" onclick={() => onretry?.()}>Try again</button>
   {:else if today !== null && today.holidayUntil !== null}
     <div data-holiday>
-      <span class="big">{holidayLine(today.holidayUntil, localDay)}</span>
+      <span class="big">{holidayLine(today.holidayUntil, today.day.localDay)}</span>
       <span class="more">Nothing is asked until you're back.</span>
     </div>
   {:else if limited && offer && offer.cards > 0}

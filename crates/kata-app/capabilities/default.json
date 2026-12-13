@@ -18,6 +18,7 @@
     "allow-move-deck",
     "allow-study",
     "allow-today",
+    "allow-catching-up",
     "allow-workload",
     "allow-set-setting",
     "allow-set-deck-course",

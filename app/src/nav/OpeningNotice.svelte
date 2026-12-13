@@ -5,7 +5,7 @@
   import type { Library } from "./library.svelte";
   import { OpeningNotices, told } from "./opening.svelte";
 
-  const { library, wide }: { library: Library; wide: boolean } = $props();
+  const { library }: { library: Library } = $props();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
   // What is shown was read without the kept writes still being saved: read again once they are.
@@ -19,7 +19,7 @@
 <!-- Always there, so what is added to it is read out. -->
 <div role="status">
   {#if notices.shown.length > 0 && !library.unread}
-    <Floating {wide} data-opening-notice>
+    <Floating data-opening-notice>
       <!-- At most half the screen, so the page and OK stay in view: the rest scrolls, by keyboard too, so it takes focus. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="said" role="region" aria-label="What opening found" tabindex="0">

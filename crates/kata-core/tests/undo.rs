@@ -5,6 +5,7 @@ mod common;
 
 use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, card, device_at, send};
 use kata_core::CoreError;
+use kata_core::day::Day;
 use kata_core::event::Op;
 use kata_core::ids::{CardId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
@@ -118,13 +119,13 @@ fn a_retracted_first_review_makes_the_card_new_again() {
     let flip = StudyQuery {
         scope: Scope::All,
         mode: StudyMode::Flip,
-        day: common::day_from(T0 - HOUR_MS),
+        day: Day::utc(T0 - HOUR_MS),
         cards: None,
         ask: Ask::Today,
     };
     let reviewed = lib.review(front(ids[0]), Grade::Easy, StudyMode::Flip, 1_000).unwrap();
     clock.advance(1_000);
-    let summary = |lib: &Library| lib.decks(T0 - HOUR_MS).unwrap().remove(0);
+    let summary = |lib: &Library| lib.decks(&Day::utc(T0 - HOUR_MS)).unwrap().remove(0);
     assert_eq!(lib.card_state(ids[0]).unwrap(), Some(CardState::Learning));
     assert_eq!((summary(&lib).unreviewed, summary(&lib).reviewed_today), (24, 1));
     assert_eq!(lib.study(&flip, None, 50).unwrap().total, Some(19));

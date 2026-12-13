@@ -6,6 +6,7 @@ mod common;
 
 use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, card, device_at, exchange};
 use kata_core::CoreError;
+use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField};
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::CardKind;
@@ -16,11 +17,11 @@ fn dates(list: &[&str]) -> DeckField {
 }
 
 fn assessments(lib: &Library, deck: DeckId) -> Vec<String> {
-    lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().assessments
+    lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap().assessments
 }
 
 fn deck_nice(lib: &Library, deck: DeckId) -> bool {
-    lib.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().nice
+    lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap().nice
 }
 
 fn card_nice(lib: &Library, id: CardId) -> bool {
@@ -127,7 +128,7 @@ fn a_bad_date_from_elsewhere_never_blocks_the_batch() {
     let report = b.apply_remote(&[bad, rename]).unwrap();
     assert_eq!(report.applied, 2);
     assert_eq!(assessments(&b, deck), ["2026-12-20"]);
-    let name = b.decks(T0).unwrap().into_iter().find(|d| d.id == deck).unwrap().name;
+    let name = b.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap().name;
     assert_eq!(name, "Renamed");
 }
 
@@ -198,7 +199,7 @@ fn decks_table(lib: &Library) -> Vec<Vec<Cell>> {
 }
 
 fn deck_names(lib: &Library) -> Vec<String> {
-    lib.decks(T0).unwrap().into_iter().map(|d| d.name).collect()
+    lib.decks(&Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect()
 }
 
 /// A change from elsewhere whose every field is ignored changes nothing: it

@@ -7,7 +7,6 @@
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
-  import { todayInfo } from "../nav/day";
   import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
@@ -45,7 +44,7 @@
   $effect(() => {
     void library.changes;
     const read = ++todayReads;
-    library.core.today(todayInfo()).then(
+    library.core.today(library.day).then(
       (found) => {
         if (read === todayReads) {
           today = found;
@@ -115,7 +114,7 @@
     // Any answer newer than the one shown lands, so a burst of changes faster
     // than a check still settles each mode. The promise settles once its
     // answer is written, so a mode waiting on it reads that answer.
-    const check: Promise<Reasons> = whyNot(library.core, id, todayInfo()).then(
+    const check: Promise<Reasons> = whyNot(library.core, id, library.day).then(
       (found) => {
         if (n > answered) {
           answered = n;

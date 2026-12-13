@@ -9,7 +9,7 @@ type Query = { text: string; state: string | null; deck: string | null };
 type Fake = {
   browse(query: Query, after: string | null, limit: number): Promise<{ total: number | null }>;
   deckNamed(name: string): string | undefined;
-  decks(dayStart: number): Promise<{ startedCards: number; newTaken: number }[]>;
+  decks(day: { zone: string; now: number }): Promise<{ decks: { startedCards: number; newTaken: number }[] }>;
 };
 
 function wide(page: Page): boolean {
@@ -268,9 +268,7 @@ test("home_and_browse_agree_on_what_is_due", async ({ page }) => {
   expect(due).toBe(listed);
   // Review due also takes new cards, up to what may still be begun today.
   const fresh = await page.evaluate(async () => {
-    const day = new Date();
-    day.setHours(0, 0, 0, 0);
-    const decks = await (window as unknown as { kataFake: Fake }).kataFake.decks(day.getTime());
+    const { decks } = await (window as unknown as { kataFake: Fake }).kataFake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
     return decks.reduce((sum, d) => sum + d.startedCards + d.newTaken, 0);
   });
   await expect(page.locator("[data-ready]")).toContainText(cards(listed + fresh));

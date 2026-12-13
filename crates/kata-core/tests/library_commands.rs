@@ -3,6 +3,7 @@
 
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, Op};
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::{CardKind, NewCard};
@@ -32,7 +33,7 @@ fn event_count(lib: &Library) -> usize {
 
 /// The live deck with this id, from `decks()`.
 fn deck_summary(lib: &Library, id: DeckId) -> Option<DeckSummary> {
-    lib.decks(0).unwrap().into_iter().find(|d| d.id == id)
+    lib.decks(&Day::utc(0)).unwrap().into_iter().find(|d| d.id == id)
 }
 
 #[test]
@@ -263,7 +264,7 @@ fn two_handles_on_one_file_can_both_write() {
     app.create_deck("A", None).unwrap();
     tool.create_deck("B", None).unwrap();
     app.create_deck("C", None).unwrap();
-    let names: Vec<String> = app.decks(0).unwrap().into_iter().map(|d| d.name).collect();
+    let names: Vec<String> = app.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(names, ["A", "B", "C"]);
     let events = app.events_since(&VersionVector::default()).unwrap();
     assert_eq!(events.len(), 3);
@@ -352,7 +353,7 @@ fn names_sort_with_accents_and_capitals_ignored() {
     }
     let collections: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
     assert_eq!(collections, ["apple", "Ébène", "Öl", "zebra"]);
-    let decks: Vec<_> = lib.decks(T0).unwrap().into_iter().map(|d| d.name).collect();
+    let decks: Vec<_> = lib.decks(&Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(decks, ["apple", "Ébène", "Öl", "zebra"]);
 }
 

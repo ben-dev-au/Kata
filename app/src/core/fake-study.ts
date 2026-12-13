@@ -231,8 +231,10 @@ export function studyPage(source: StudySource, query: StudyQuery, after: string 
   // ask, up to the card limit: every page of Flip and Cram, and of practice
   // with a card limit; only the first page of practice without one.
   const counting = cursor === null || query.cards !== null || query.mode === "flip" || query.mode === "cram";
+  // What the session holds is left out, as on today's offer: a card Undo put back is asked from where it waits.
+  const held = new Set((query.holding ?? []).map((p) => `${p.card}/${p.key}`));
   for (const item of ordered(source, query.mode, start)) {
-    if (cursor && compare(item.at, cursor.at) <= 0) {
+    if ((cursor && compare(item.at, cursor.at) <= 0) || held.has(`${item.card.id}/${item.key}`)) {
       continue;
     }
     const ask = asked(item, query.mode, byDeck.get(item.card.deck) ?? []);

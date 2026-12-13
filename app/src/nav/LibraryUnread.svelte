@@ -5,7 +5,7 @@
   import type { Library } from "./library.svelte";
   import { focusIfLost, pageTitle } from "./stray-focus";
 
-  const { library, wide }: { library: Library; wide: boolean } = $props();
+  const { library }: { library: Library } = $props();
   /** Tries that failed, so each failure is said again as a new alert. */
   let tries = $state(0);
 
@@ -20,7 +20,7 @@
   }
 </script>
 
-<Floating {wide} data-library-unread>
+<Floating data-library-unread>
   {#key tries}<p role="alert">Kata couldn't read your library.</p>{/key}
   {#snippet action()}<button onclick={() => void again()}>Try again</button>{/snippet}
 </Floating>

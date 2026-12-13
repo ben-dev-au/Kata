@@ -75,10 +75,10 @@ async function workload(page: Page, settings: Record<string, string>, niceFirst 
   await page.evaluate(
     async ({ settings, niceFirst }) => {
       const fake = (window as unknown as {
-        kataFake: { setSetting(n: string, v: string): Promise<void>; decks(d: number): Promise<{ id: string }[]>; setDeckCourse(d: string, c: { nice: boolean }): Promise<void> };
+        kataFake: { setSetting(n: string, v: string): Promise<void>; decks(d: { zone: string; now: number }): Promise<{ decks: { id: string }[] }>; setDeckCourse(d: string, c: { nice: boolean }): Promise<void> };
       }).kataFake;
       for (const [name, value] of Object.entries(settings)) await fake.setSetting(name, value);
-      if (niceFirst) await fake.setDeckCourse((await fake.decks(Date.now()))[0]?.id ?? "", { nice: true });
+      if (niceFirst) await fake.setDeckCourse((await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks[0]?.id ?? "", { nice: true });
       window.dispatchEvent(new Event("focus"));
     },
     { settings, niceFirst },
@@ -370,8 +370,8 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
     show: async (page) => {
       await deck(page);
       await page.evaluate(async () => {
-        const fake = (window as unknown as { kataFake: { decks(d: number): Promise<{ id: string; name: string }[]>; setDeckCourse(d: string, c: { assessments: string[]; nice: boolean }): Promise<void> } }).kataFake;
-        const anatomy = (await fake.decks(Date.now())).find((d) => d.name === "Anatomy");
+        const fake = (window as unknown as { kataFake: { decks(d: { zone: string; now: number }): Promise<{ decks: { id: string; name: string }[] }>; setDeckCourse(d: string, c: { assessments: string[]; nice: boolean }): Promise<void> } }).kataFake;
+        const anatomy = (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.name === "Anatomy");
         await fake.setDeckCourse(anatomy?.id ?? "", { assessments: ["2027-03-01", "2027-06-14"], nice: true });
         window.dispatchEvent(new Event("focus"));
       });

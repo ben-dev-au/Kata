@@ -9,6 +9,7 @@ use std::path::Path;
 
 use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7};
 use kata_core::clock::{ManualClock, WallClock};
+use kata_core::day::Day;
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -54,7 +55,7 @@ fn strengthen(lib: &mut Library, clock: &ManualClock, p: PromptRef, days: f64) {
 }
 
 fn summary(lib: &Library, deck: DeckId) -> DeckSummary {
-    lib.decks(T0 - DAY_MS).unwrap().into_iter().find(|d| d.id == deck).unwrap()
+    lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap()
 }
 
 #[test]
@@ -140,19 +141,22 @@ fn a_missing_card_has_no_state() {
     assert_eq!(lib.card_state(CardId::from_uuid(uuid::Uuid::from_u128(7))).unwrap(), None);
 }
 
+/// Reviews count on their own day only: one just before midnight is
+/// yesterday's, one at midnight today's, and none is counted twice.
 #[test]
-fn reviewed_today_counts_from_the_day_start() {
+fn reviewed_today_counts_the_days_own_reviews() {
     let (mut lib, clock) = library();
     let deck = lib.create_deck("D", None).unwrap();
     let ids = lib.add_cards(deck, vec![card(CardKind::Basic), card(CardKind::Basic)]).unwrap();
-    let day_start = T0 + 1;
+    let midnight = Day::utc(T0).end_ms();
+    clock.set(midnight - 1);
     lib.review(prompt(ids[0], PromptKey::Front), Grade::Good, StudyMode::Flip, 2_000).unwrap();
-    clock.set(T0 + 2);
+    clock.set(midnight);
     lib.review(prompt(ids[1], PromptKey::Front), Grade::Good, StudyMode::Flip, 2_000).unwrap();
-    let count = |start| lib.decks(start).unwrap()[0].reviewed_today;
-    assert_eq!(count(day_start), 1);
-    assert_eq!(count(day_start - 1), 2);
-    assert_eq!(count(T0 + 3), 0);
+    let count = |at| lib.decks(&Day::utc(at)).unwrap()[0].reviewed_today;
+    assert_eq!(count(midnight - 1), 1, "the day before midnight");
+    assert_eq!(count(midnight), 1, "the day from midnight");
+    assert_eq!(count(midnight + DAY_MS), 0, "the day after");
 }
 
 #[test]

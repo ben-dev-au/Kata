@@ -2,8 +2,8 @@
 // A study session: the pile of prompts to ask, read a page ahead, and every
 // answer handed to the core's write queue, one after another, so grading
 // never waits on the disk.
-import { todayInfo } from "../nav/day";
-import { answersWaiting, type Waiting, type CoreApi, type DayInfo, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyPage, type StudyQuery, type Today } from "../core/api";
+import { todayHere } from "../nav/day";
+import { answersWaiting, type Waiting, type CoreApi, type Day, type DeckSummary, type Grade, type PromptRef, type Scope, type StudyMode, type StudyPrompt, type StudyQuery, type Today } from "../core/api";
 
 /** Prompts read at a time. */
 export const PAGE = 20;
@@ -31,6 +31,9 @@ export interface SessionSummary {
 
 export type Saving = "idle" | "saving" | "failed";
 
+/** Why a session ended before the day was shown to be done: at Cards per session, or with the day unread. */
+export type EndedEarly = "limit" | "unread";
+
 /** One answer, from the screen to the disk. */
 interface Write {
   shown: StudyPrompt;
@@ -54,14 +57,36 @@ type Op = { kind: "review"; write: Write } | { kind: "retract"; write: Write } |
 
 const idOf = (prompt: PromptRef) => `${prompt.card}/${prompt.key}`;
 
+/**
+ * Asks the core with today's day: `ask` is given today, and when the core
+ * refuses the zone, once more on the day the library then falls back to.
+ * The library's `askToday`, shared by every read a session makes.
+ */
+export type OnToday = <T>(ask: (day: Day) => Promise<T>) => Promise<T>;
+
+/** Today in the device's zone, asked once: for a session with no library behind it. */
+const here: OnToday = (ask) => ask(todayHere());
+
 function mastered(decks: readonly DeckSummary[], scope: Scope): number {
   return decks.filter((d) => scope.kind === "all" || d.id === scope.deck).reduce((sum, d) => sum + d.mastered, 0);
 }
 
+/**
+ * Whether `today` offered anything in `scope` beyond what the session holds. A deck's offered prompts are counted
+ * by deck only, and what the session holds is answered by then, so the offer leaves it out.
+ */
+function offeredThen(today: Today, scope: Scope, holding: readonly PromptRef[]): boolean {
+  if (scope.kind === "deck") {
+    return today.byDeck.some(([deck, n]) => deck === scope.deck && n > 0);
+  }
+  const held = new Set(holding.map(idOf));
+  return today.offered.some((p) => !held.has(idOf(p)));
+}
+
 export class Session {
   readonly #core: CoreApi;
-  /** The user's day now. */
-  readonly #day: () => DayInfo;
+  /** Asks the core on the user's day now, with the library's fallback for a zone it refuses. */
+  readonly #onToday: OnToday;
   #began = 0;
   #query: StudyQuery | null = null;
   /** What will be asked, the card on screen first. */
@@ -96,18 +121,33 @@ export class Session {
   /** Each prompt a page gave this session, by id: today's later pages leave them out. Bookkeeping only. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
   #given = new Map<string, PromptRef>();
+  /** The most cards the whole session asks, as chosen when it began; `null` for no limit. */
+  #cards: number | null = null;
+  /** Undos so far: a read of the day that an Undo overtook doesn't count as reading it. */
+  #undos = 0;
+  /** Reading the day when the cards ran out failed, so whether it is done is unknown. */
+  #dayUnread = false;
   #summary = $state<SessionSummary>({ answered: 0, rightFirstTime: 0, startMastered: 0, nowMastered: 0 });
+  #finishedOn = $state<number | null>(null);
   #shownAt = 0;
-  /** Whether today's time has been checked once today's offer ran out; set from the start with no daily time. */
+  /** While the document is out of sight, when it went: the clock is paused from then. */
+  #hiddenAt: number | null = null;
+  /** Whether today's time has been checked since today's offer last ran out; set from the start with no daily time. */
   #checkedTime = false;
   /** The time check waited for answers that couldn't be saved: "Try again" checks it again. */
   #timeWaits = false;
+  /** Today's time was checked once more after its offer came back empty with minutes left; it isn't again. */
+  #checkedAgain = false;
   #note = $state<string | null>(null);
 
-  /** `day` gives today as the clock says now: later pages follow a day that turns mid-session. */
-  constructor(core: CoreApi, day: () => DayInfo = todayInfo) {
+  /**
+   * `onToday` asks on today as the clock says now: later pages follow a day
+   * that turns mid-session, and a zone the core refuses mid-session (a
+   * flight, say) falls back as the library does.
+   */
+  constructor(core: CoreApi, onToday: OnToday = here) {
     this.#core = core;
-    this.#day = day;
+    this.#onToday = onToday;
   }
 
   /** When the session began (`performance.now()`), for how long it took. */
@@ -140,6 +180,17 @@ export class Session {
     return this.#query !== null && this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null && this.#waiting === null;
   }
 
+  /**
+   * Why it ended before the day was shown to be done, or `null`: given as many cards as Cards per session allows
+   * (Home offers any rest), or unable to read the day when its cards ran out.
+   */
+  get endedEarly(): EndedEarly | null {
+    if (this.#cards !== null && this.#given.size >= this.#cards) {
+      return "limit";
+    }
+    return this.#dayUnread ? "unread" : null;
+  }
+
   /** The next page couldn't be read; "Try again" reads it again. */
   get readFailed(): boolean {
     return this.#readFailed;
@@ -160,6 +211,15 @@ export class Session {
 
   get summary(): SessionSummary {
     return this.#summary;
+  }
+
+  /**
+   * The date the session finished on (days since 1970), as the core counted
+   * it when the summary was read at the end; `null` until then, or when that
+   * read failed.
+   */
+  get finishedOn(): number | null {
+    return this.#finishedOn;
   }
 
   /** Said once, over the next card, when the session goes on past the daily time. */
@@ -185,44 +245,85 @@ export class Session {
     this.#last = null;
     this.#seen.clear();
     this.#given.clear();
+    this.#cards = query.cards;
+    this.#dayUnread = false;
+    this.#checkedAgain = false;
     this.#note = null;
+    this.#finishedOn = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
-    let read: [StudyPage, DeckSummary[], Today | null];
-    try {
-      read = await Promise.all([
-        this.#core.study(query, null, PAGE),
-        this.#core.decks(query.day.dayStart),
-        offered ? this.#core.today(query.day) : null,
-      ]);
-    } catch (error) {
+    const read = await Promise.all([
+      this.#core.study(query, null, PAGE),
+      this.#core.decks(query.day),
+      offered ? this.#core.today(query.day) : null,
+    ]).catch((error: unknown) => {
       // Begun again meanwhile: why this one failed is its own no longer.
       if (generation !== this.#generation) {
-        return;
+        return null;
       }
       throw error;
-    }
+    });
     // Begun again meanwhile: that start's session stands.
-    if (generation !== this.#generation) {
+    if (read === null || generation !== this.#generation) {
       return;
     }
     const [page, decks, today] = read;
     // Only today's offer, with a daily time, can run out before the time does.
     this.#checkedTime = today?.budgetMs === null || today?.budgetMs === undefined || today.holidayUntil !== null;
-    const before = mastered(decks, query.scope);
+    const before = mastered(decks.decks, query.scope);
     this.#summary = { answered: 0, rightFirstTime: 0, startMastered: before, nowMastered: before };
     this.#query = query;
     this.#give(page.prompts);
     this.#queue = page.prompts;
     this.#next = page.next;
     this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
-    this.#shownAt = performance.now();
+    this.#show();
     this.#began = this.#shownAt;
-    this.#keepGoingIfTimeIsUp();
+    this.#whenTodayRunsOut();
   }
 
   /** The next `count` prompts to ask, the one on screen first: a match board's. */
   upcoming(count: number): readonly StudyPrompt[] {
     return this.#queue.slice(0, count);
+  }
+
+  /**
+   * Pause the shown prompt's clock while the document is out of sight (another app, a locked phone): time away
+   * isn't an answer's. Call what it returns to stop.
+   */
+  watchSight(): () => void {
+    const seen = () => {
+      const now = performance.now();
+      if (document.visibilityState === "hidden") {
+        this.#hiddenAt ??= now;
+      } else if (this.#hiddenAt !== null) {
+        this.#shownAt += now - this.#hiddenAt;
+        this.#hiddenAt = null;
+      }
+    };
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      document.removeEventListener("visibilitychange", seen);
+      // The time away so far stays out; from now the clock runs.
+      if (this.#hiddenAt !== null) {
+        this.#shownAt += performance.now() - this.#hiddenAt;
+        this.#hiddenAt = null;
+      }
+    };
+  }
+
+  /** The time the prompt on screen has been in sight. */
+  #inSight(): number {
+    const now = performance.now();
+    return now - this.#shownAt - (this.#hiddenAt === null ? 0 : now - this.#hiddenAt);
+  }
+
+  /** A prompt is shown now: its clock starts, paused if out of sight. */
+  #show(): void {
+    this.#shownAt = performance.now();
+    if (this.#hiddenAt !== null) {
+      this.#hiddenAt = this.#shownAt;
+    }
   }
 
   /**
@@ -254,7 +355,7 @@ export class Session {
       prompt: shown.view.prompt,
       grade,
       mode: query.mode,
-      durationMs: Math.min(MAX_DURATION_MS, Math.max(0, Math.round(performance.now() - this.#shownAt))),
+      durationMs: Math.min(MAX_DURATION_MS, Math.max(0, Math.round(this.#inSight()))),
       first,
       rightFirst,
       again,
@@ -264,7 +365,7 @@ export class Session {
     this.#queue = rest;
     this.#last = write;
     this.#note = null;
-    this.#shownAt = performance.now();
+    this.#show();
     if (this.#saving === "failed") {
       // The next answer tries again, first things first.
       this.#ops.push({ kind: "retry" });
@@ -284,6 +385,7 @@ export class Session {
     }
     this.#last = null;
     write.undone = true;
+    this.#undos += 1;
     if (write.ticket !== null) {
       this.#ops.push({ kind: "retract", write });
       this.#pump();
@@ -297,7 +399,7 @@ export class Session {
       this.#seen.delete(idOf(write.prompt));
       this.#count(-1, write.rightFirst);
     }
-    this.#shownAt = performance.now();
+    this.#show();
   }
 
   /** "Skip for now": the card on screen waits until everything else is asked, pages not yet read included. */
@@ -308,7 +410,7 @@ export class Session {
     }
     this.#queue = rest;
     this.#skipped = [...this.#skipped, shown];
-    this.#shownAt = performance.now();
+    this.#show();
     this.#readAhead();
     this.#bringBackSkipped();
   }
@@ -340,7 +442,7 @@ export class Session {
     if (this.#last && idOf(this.#last.shown.view.prompt) === id) {
       this.#last = null;
     }
-    this.#shownAt = performance.now();
+    this.#show();
     this.#readAhead();
     this.#bringBackSkipped();
     this.#finishIfDone();
@@ -547,6 +649,17 @@ export class Session {
     for (const p of prompts) this.#given.set(idOf(p.view.prompt), p.view.prompt);
   }
 
+  /**
+   * Every prompt the session holds, so today's offer leaves it out: each a page gave (answered, waiting, skipped or
+   * set aside; an answer may not have reached the core yet), and anything waiting here.
+   */
+  #holding(): PromptRef[] {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and sent at once
+    const holding = new Map(this.#given);
+    for (const p of [...this.#queue, ...this.#skipped]) holding.set(idOf(p.view.prompt), p.view.prompt);
+    return [...holding.values()];
+  }
+
   #readAhead(): void {
     const query = this.#query;
     const after = this.#next;
@@ -555,14 +668,7 @@ export class Session {
     }
     const generation = this.#generation;
     this.#readFailed = false;
-    // Every prompt the session holds, so today's next page leaves it out:
-    // each a page gave (answered, waiting, skipped or set aside; an answer
-    // may not have reached the core yet), and anything waiting here.
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and sent at once
-    const holding = new Map(this.#given);
-    for (const p of [...this.#queue, ...this.#skipped]) holding.set(idOf(p.view.prompt), p.view.prompt);
-    this.#reading = this.#core
-      .study({ ...query, day: this.#day(), holding: [...holding.values()] }, after, PAGE)
+    this.#reading = this.#onToday((day) => this.#core.study({ ...query, day, holding: this.#holding() }, after, PAGE))
       .then((page) => {
         if (generation !== this.#generation) {
           return;
@@ -592,55 +698,94 @@ export class Session {
   }
 
   /**
-   * Today's offer has run out: once its time is used up, say so and go on
-   * with everything due (decision 94's "Keep going"). Inside the time, the
-   * offer held all that fits, so the session ends.
+   * Today's offer has run out: once every answer has reached the core, read the day again as of now. With minutes
+   * left, carry on with what today's offer gives now, leaving out what the session holds (decision 109), and check
+   * again when that runs out. With the time used up, say so and go on with everything due (decision 94's "Keep
+   * going"). With neither, nothing is due and the session ends. Either read asks only for the room the session's card
+   * limit has left, so the session never asks more than it was started with: once it is reached, the session ends
+   * and Home offers the rest.
    */
-  #keepGoingIfTimeIsUp(): void {
+  #whenTodayRunsOut(): void {
     const query = this.#query;
     const ranOut = this.#queue.length === 0 && this.#skipped.length === 0 && this.#next === null && this.#reading === null;
     if (!query || query.mode !== "flip" || (query.ask ?? "today") !== "today" || this.#checkedTime || !ranOut) {
+      return;
+    }
+    // A fresh read counts its limit from nothing, so it is given only what is left of the session's.
+    const room = this.#cards === null ? null : this.#cards - this.#given.size;
+    if (room !== null && room <= 0) {
       return;
     }
     this.#checkedTime = true;
     this.#readFailed = false;
     this.#waiting = null;
     const generation = this.#generation;
+    const undos = this.#undos;
+    // The day was read and its minutes are used: done for the day, whatever reading on past them does.
+    let timeUsed = false;
     this.#reading = (async () => {
       // The core counts the time of answers in its queue: hand it the last ones first.
       while (this.#pumped) {
         await this.#pumped;
       }
-      const day = this.#day();
-      const today = await this.#core.today(day);
-      if (generation !== this.#generation || today.budgetMs === null || today.minutesLeft !== 0 || today.holidayUntil !== null) {
+      const { day, today } = await this.#onToday(async (day) => ({ day, today: await this.#core.today(day) }));
+      if (generation !== this.#generation || today.budgetMs === null || today.holidayUntil !== null) {
         return;
       }
-      const more: StudyQuery = { ...query, day, ask: "allDue" };
-      const page = await this.#core.study(more, null, PAGE);
-      if (generation !== this.#generation || page.prompts.length === 0) {
+      const timeLeft = today.minutesLeft !== 0;
+      timeUsed = !timeLeft;
+      const more: StudyQuery = { ...query, day, cards: room, ...(timeLeft ? {} : { ask: "allDue" as const }) };
+      const page = await this.#core.study({ ...more, holding: this.#holding() }, null, PAGE);
+      if (generation !== this.#generation) {
         return;
       }
+      if (page.prompts.length === 0) {
+        if (this.#undos !== undos) {
+          // Empty because Undo put back a card the offer still holds: the day is read again once it is answered,
+          // even if it already has been.
+          this.#checkedTime = false;
+        } else if (timeLeft && offeredThen(today, query.scope, this.#holding()) && !this.#checkedAgain) {
+          // The day's read offered more, but its page nothing: answers from another device may have used the minutes
+          // between the two reads. The day is read once more, to say so and keep going if they did.
+          this.#checkedAgain = true;
+          this.#checkedTime = false;
+        }
+        return;
+      }
+      this.#checkedAgain = false;
       this.#query = more;
+      this.#give(page.prompts);
+      // What today's offer gives now runs out in turn: its time is checked again then.
+      this.#checkedTime = !timeLeft;
       // A card put back by Undo while this was read stays first, and once.
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- never shown
       const kept = new Set(this.#queue.map((p) => idOf(p.view.prompt)));
       this.#queue = [...this.#queue, ...page.prompts.filter((p) => !kept.has(idOf(p.view.prompt)))];
       this.#next = page.next;
       this.#unread = page.next === null ? 0 : Math.max(0, (page.total ?? 0) - page.prompts.length);
-      this.#note = `That's your ${String(Math.round(today.budgetMs / 60_000))} minutes. Keep going if you like.`;
+      if (!timeLeft) {
+        this.#note = `That's your ${String(Math.round(today.budgetMs / 60_000))} minutes. Keep going if you like.`;
+      }
       if (kept.size === 0) {
-        this.#shownAt = performance.now();
+        this.#show();
       }
     })()
       .catch((error: unknown) => {
-        // A read that fails leaves the session done, as today's offer is;
+        // A read that fails leaves the session done, as today's offer is, without knowing the day is;
         // one that waits for answers is read again on "Try again".
+        if (generation !== this.#generation) {
+          return;
+        }
         const waiting = answersWaiting(error);
-        if (waiting !== null && generation === this.#generation) {
+        if (waiting !== null) {
           this.#timeWaits = true;
           this.#readFailed = true;
           this.#waiting = waiting;
+        } else if (this.#undos !== undos) {
+          // Undo put back a card while the day was read: it is read again once that card is answered.
+          this.#checkedTime = false;
+        } else if (!timeUsed) {
+          this.#dayUnread = true;
         }
       })
       .finally(() => {
@@ -653,18 +798,21 @@ export class Session {
 
   /** Once the last card is answered and written, read how many are mastered now. */
   #finishIfDone(): void {
-    this.#keepGoingIfTimeIsUp();
+    this.#whenTodayRunsOut();
     const query = this.#query;
     if (!query || !this.done || this.#finishing) {
       return;
     }
     const generation = this.#generation;
+    // Finishing again, after an undo, finishes on the day it is then.
+    this.#finishedOn = null;
     this.#finishing = (async () => {
       await this.#pumped;
       await this.#watching;
-      const decks = await this.#core.decks(this.#day().dayStart).catch(() => null);
-      if (decks && generation === this.#generation) {
-        this.#summary.nowMastered = mastered(decks, query.scope);
+      const read = await this.#onToday((day) => this.#core.decks(day)).catch(() => null);
+      if (read && generation === this.#generation) {
+        this.#summary.nowMastered = mastered(read.decks, query.scope);
+        this.#finishedOn = read.day.localDay;
       }
     })().finally(() => {
       this.#finishing = null;

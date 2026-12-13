@@ -110,7 +110,7 @@ test("a library that couldn't be opened has nothing to tell", async () => {
 
 test("on screen: said once the library opens, naming the file, until put away", async () => {
   const target = document.createElement("div");
-  const shown = mount(OpeningNoticeView, { target, props: { library: new Library(new FakeCore({ decks: 1, cards: 1, unsaved: "unreadable" })), wide: true } });
+  const shown = mount(OpeningNoticeView, { target, props: { library: new Library(new FakeCore({ decks: 1, cards: 1, unsaved: "unreadable" })) } });
   await expect.poll(() => target.querySelector("[data-opening-notice]")).not.toBeNull();
   const notice = target.querySelector("[data-opening-notice]");
   expect(notice?.closest('[role="status"]')).not.toBeNull();
@@ -135,7 +135,7 @@ test("once the kept writes still being saved are written, the library is read ag
   await library.load();
   expect(library.decks[0]?.reviewedToday).toBe(0);
   const target = document.createElement("div");
-  const shown = mount(OpeningNoticeView, { target, props: { library, wide: true } });
+  const shown = mount(OpeningNoticeView, { target, props: { library } });
   await expect.poll(() => target.querySelector("[data-opening-notice]")).not.toBeNull();
   const changes = library.changes;
   core.failWrites(false);

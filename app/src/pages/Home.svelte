@@ -10,7 +10,7 @@
   import ReadyBar from "../home/ReadyBar.svelte";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
-  import { dayInfo } from "../nav/day";
+  import { calendarDate } from "../nav/day";
   import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
   interface Group {
@@ -29,21 +29,26 @@
 
   /** What today offers, read with the decks: on each visit, change and focus. */
   let today = $state<Today | null>(null);
+  /** The catching-up estimate, read after today's counts (decision 107): it takes longer. */
+  let catchingUp = $state<number | null>(null);
   /** Answers that can't be saved yet, while today's offer waits for them. */
   let waiting = $state.raw<Waiting | null>(null);
   let todayReads = 0;
   /** The latest read of today's offer, settled either way. */
   let todayRead: Promise<void> = Promise.resolve();
-  const day = $derived(dayInfo(library.day));
 
   $effect(() => {
     void library.changes;
     const read = ++todayReads;
-    todayRead = library.core.today(day).then(
+    todayRead = library.core.today(library.day).then(
       (found) => {
         if (read === todayReads) {
           today = found;
+          catchingUp = null;
           waiting = null;
+          if (found.dueLeftOut) {
+            readCatchingUp(read);
+          }
         }
       },
       (error: unknown) => {
@@ -51,11 +56,24 @@
         // or, while answers wait to be saved, says that instead.
         if (read === todayReads) {
           today = null;
+          catchingUp = null;
           waiting = answersWaiting(error);
         }
       },
     );
   });
+
+  /** The catching-up estimate for today's read `read`, dropped once a later read has begun; unknown, the line stays empty. */
+  function readCatchingUp(read: number) {
+    library.core.catchingUp(library.day).then(
+      (days) => {
+        if (read === todayReads) {
+          catchingUp = days;
+        }
+      },
+      () => undefined,
+    );
+  }
 
   /** Try again: save the answers waiting, then read everything again. */
   async function saveThenRead() {
@@ -118,13 +136,13 @@
 <header class="head">
   <div class="heading">
     <h1 class="title" tabindex="-1">Home</h1>
-    <DateStamp day={library.day} />
+    {#if library.date !== null}<DateStamp day={calendarDate(library.date)} />{/if}
   </div>
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} localDay={day.localDay}>{@render newMenu()}</ReadyBar>
-<CatchingUp {today} />
+<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead}>{@render newMenu()}</ReadyBar>
+<CatchingUp {today} days={catchingUp} />
 
 <div class="sections">
   {#each groups as group (group.key)}

@@ -145,10 +145,14 @@ fn an_image_is_kept_and_named() {
 fn the_decks_language_is_set_and_listed() {
     let (mut lib, deck) = library();
     commands::set_deck_language(&mut lib, &deck, "rust").unwrap();
-    let decks = commands::decks(&lib, T0).unwrap();
+    let decks = commands::decks(&lib, &commands::DayInput { zone: "UTC".into(), now: T0 }).unwrap().decks;
     assert_eq!(decks[0].code_language, "rust");
     commands::set_deck_language(&mut lib, &deck, "").unwrap();
-    assert_eq!(commands::decks(&lib, T0).unwrap()[0].code_language, "");
+    assert_eq!(
+        commands::decks(&lib, &commands::DayInput { zone: "UTC".into(), now: T0 }).unwrap().decks[0]
+            .code_language,
+        ""
+    );
     // A language is a short name, never text to show.
     for bad in ["Rust", "c++ ", "x".repeat(33).as_str(), "a/b"] {
         assert!(

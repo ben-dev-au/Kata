@@ -91,27 +91,55 @@ export type Grade = "again" | "hard" | "good" | "easy";
 /** Where to study: every deck, or one. */
 export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
 
-/** The user's day, in the device's own time zone. */
-export interface DayInfo {
-  /** When it starts (ms), within 36 hours of now. */
-  dayStart: number;
-  /** When the next day starts (ms): 20 to 28 hours on (a clock change moves it, by two hours in one time zone). */
-  nextDayStart: number;
+/**
+ * The user's day, as the core takes it: the device's time zone, by its IANA
+ * name (such as `Australia/Sydney`), and an instant in the day (ms), now or
+ * when a session began, within 36 hours of now. The core works out the
+ * day's date, its start and its end from the time zone database.
+ */
+export interface Day {
+  zone: string;
+  now: number;
+}
+
+/**
+ * A day as the core worked it out and counted it: the one source of the
+ * app's dates and midnights, so the app never works a day out for itself.
+ */
+export interface CountedDay {
   /** Its date, as days since 1970-01-01. */
   localDay: number;
+  /** Its first moment (ms). */
+  startMs: number;
+  /** The next day's first moment (ms): the first not in this day. */
+  endMs: number;
+}
+
+/** When the next review falls due, and the date the core counts it on in the user's zone. */
+export interface NextDue {
+  /** The instant (ms). */
+  at: number;
+  /** Its date, as days since 1970-01-01. */
+  localDay: number;
+}
+
+/** Every deck with its counts, and the day they were counted for. */
+export interface DeckList {
+  day: CountedDay;
+  decks: DeckSummary[];
 }
 
 /** What a study session asks. */
 export interface StudyQuery {
   scope: Scope;
   mode: StudyMode;
-  /** The user's day: new cards are counted from its start, and with a daily time Flip asks today's cards. */
-  day: DayInfo;
+  /** The user's day: new cards begun on it take its slots, and with a daily time Flip asks its cards. */
+  day: Day;
   /** The most cards the session asks, or `null` for every one the mode asks. */
   cards: number | null;
   /** What Flip asks; today's offer when left out. */
   ask?: Ask;
-  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): a later page of today's offer leaves them out, and is refused with fewer than it gave. */
+  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): every page leaves them out, and counts without them; a later page of today's offer is refused with fewer than it gave. */
   holding?: PromptRef[];
 }
 
@@ -157,9 +185,11 @@ export interface Workload {
 
 /** What today offers, and what Home says about it. */
 export interface Today {
+  /** The day this is for. */
+  day: CountedDay;
   /** The day's time (ms), or `null` with no daily time set. */
   budgetMs: number | null;
-  /** Time today's answers took, every device's, undone ones left out. */
+  /** Time today's answers took, every device's, undone ones left out, each 2 s at least, and a distracted one (over a minute and five times its deck's usual) counted as a usual answer in its deck. */
   usedMs: number;
   /** The prompts to ask, in order. */
   offered: PromptRef[];
@@ -167,8 +197,8 @@ export interface Today {
   byDeck: [string, number][];
   /** Whole minutes left, rounded up; `null` with no daily time. */
   minutesLeft: number | null;
-  /** When due prompts are left out: the days, today first, their work takes. */
-  catchingUpDays: number | null;
+  /** Whether due prompts are left out: then `catchingUp` says the days their work takes, and Home keeps a line for it. */
+  dueLeftOut: boolean;
   /** Nice-to-learn cards with a prompt, due or new, that today leaves out. */
   niceWaiting: number;
   /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
@@ -406,6 +436,8 @@ export type CoreErrorDetail =
   | { kind: "badId"; id: string }
   | { kind: "badName"; reason: NameProblem }
   | { kind: "badInput"; message: string }
+  /** A time zone name the core's time zone database doesn't hold, as sent. */
+  | { kind: "unknownZone"; zone: string }
   /** The card, review, deck or collection is gone since it was shown (study and naming commands). */
   | { kind: "gone" }
   /** A field past `MAX_FIELD_BYTES`, or an image past `MAX_MEDIA_BYTES`. */
@@ -445,6 +477,11 @@ export function answersWaiting(error: unknown): Waiting | null {
   return error instanceof CoreError && error.detail.kind === "answersWaiting" ? { answers: error.detail.answers, elsewhere: error.detail.elsewhere, unlocked: error.detail.unlocked } : null;
 }
 
+/** The time zone `error` says the core doesn't know, or `null` for any other error. */
+export function unknownZone(error: unknown): string | null {
+  return error instanceof CoreError && error.detail.kind === "unknownZone" ? error.detail.zone : null;
+}
+
 /** Whether `error` says the thing named was deleted, perhaps on another device. */
 export function isGone(error: unknown): boolean {
   return error instanceof CoreError && error.detail.kind === "gone";
@@ -452,8 +489,8 @@ export function isGone(error: unknown): boolean {
 
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
-  /** Every deck with its counts; `dayStart` (ms) is the start of the user's day, within 36 hours of now. */
-  decks(dayStart: number): Promise<DeckSummary[]>;
+  /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
+  decks(day: Day): Promise<DeckList>;
   collections(): Promise<CollectionSummary[]>;
   /** A page of the cards `query` matches, after `after` (a page's `next`), `limit` rows at most (1 to 500). */
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage>;
@@ -477,7 +514,12 @@ export interface CoreApi {
    */
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
   /** What today offers on the user's day, once queued writes have landed. */
-  today(day: DayInfo): Promise<Today>;
+  today(day: Day): Promise<Today>;
+  /**
+   * The days, today first, the due work waiting today takes at each day's time, or `null` when nothing due is left
+   * out, with no daily time, or on a holiday. Read on its own after `today`, which it takes longer than (decision 107).
+   */
+  catchingUp(day: Day): Promise<number | null>;
   /** The workload settings, once queued writes have landed. */
   workload(): Promise<Workload>;
   /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */
@@ -508,8 +550,8 @@ export interface CoreApi {
   keptWritten(): Promise<OpeningNotice[]>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
-  /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */
-  nextDue(scope: Scope): Promise<number | null>;
+  /** When something in `scope` is next due, with the date it falls on in `day`'s zone; `null` when nothing is waiting. */
+  nextDue(scope: Scope, day: Day): Promise<NextDue | null>;
   /** Tell the core the first screen has painted, for launch timing. Only the first call counts. */
   launched(): Promise<void>;
   /** Add cards to the deck in one change; their ids. */

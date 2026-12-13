@@ -4,21 +4,28 @@
 <script lang="ts">
   import type { Today } from "../core/api";
   import { useApp } from "../nav/context";
-  import { catchingUpLine, niceLine } from "./ready";
+  import { catchingUpLine, catchingUpRoom, niceLine } from "./ready";
 
-  const { today }: { today: Today | null } = $props();
+  const { today, days }: { today: Today | null; days: number | null } = $props();
   const { review } = useApp();
   const n = (count: number) => count.toLocaleString("en-AU");
 
   const onHoliday = $derived(today === null || today.holidayUntil !== null);
-  const catchingUp = $derived(today && !onHoliday ? catchingUpLine(today) : null);
+  /** Due work waits: the catching-up line comes, read after the counts, into room kept for it so nothing moves. */
+  const waits = $derived(today !== null && !onHoliday && today.budgetMs !== null && today.dueLeftOut);
+  const catchingUp = $derived(today && waits && days !== null ? catchingUpLine(days, today) : null);
   const nice = $derived(today && !onHoliday && today.budgetMs !== null ? niceLine(today.niceWaiting) : null);
   const early = $derived(today && !onHoliday ? new Set(today.early.map((p) => p.card)).size : 0);
 </script>
 
-{#if catchingUp || nice || early > 0}
+{#if waits || nice || early > 0}
   <section class="panel" data-catching-up aria-label="Your time">
-    {#if catchingUp}<p class="line" data-catching-up-line>{catchingUp}</p>{/if}
+    {#if today && waits}
+      <p class="line held">
+        <span class="room" aria-hidden="true">{catchingUpRoom(today)}</span>
+        <span data-catching-up-line>{catchingUp ?? ""}</span>
+      </p>
+    {/if}
     {#if nice}<p class="line muted" data-nice-waiting>{nice}</p>{/if}
     {#if early > 0}
       <div class="early">
@@ -42,6 +49,19 @@
   .line {
     margin: 0;
     font-size: 0.9375rem;
+  }
+
+  /* The longest the line can be, unseen, holds its room; the line sits over it. */
+  .held {
+    display: grid;
+  }
+
+  .held > * {
+    grid-area: 1 / 1;
+  }
+
+  .room {
+    visibility: hidden;
   }
 
   .muted {

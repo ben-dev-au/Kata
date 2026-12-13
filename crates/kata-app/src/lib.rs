@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use kata_core::answer::Accents;
 use kata_core::model::{Grade, StudyMode};
-use kata_core::store::{BrowsePage, CollectionSummary, DeckSummary, StudyPage};
+use kata_core::store::{BrowsePage, CollectionSummary, StudyPage};
 use tauri::Manager;
 
 use crate::commands::{
@@ -143,9 +143,9 @@ fn app_info() -> AppInfo {
 async fn decks(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
-    day_start: i64,
-) -> Result<Vec<DeckSummary>, CommandError> {
-    after_own_writes(shared, timing, move |lib| commands::decks(lib, day_start)).await
+    day: commands::DayInput,
+) -> Result<commands::DeckList, CommandError> {
+    after_own_writes(shared, timing, move |lib| commands::decks(lib, &day)).await
 }
 
 #[tauri::command]
@@ -245,6 +245,16 @@ async fn today(
     day: commands::DayInput,
 ) -> Result<kata_core::store::Today, CommandError> {
     after_writes(shared, timing, move |lib| commands::today(lib, &day)).await
+}
+
+/// Catching up on the user's day, once queued writes have landed.
+#[tauri::command]
+async fn catching_up(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<Option<u32>, CommandError> {
+    after_writes(shared, timing, move |lib| commands::catching_up(lib, &day)).await
 }
 
 /// The workload settings, once this session's queued writes have landed.
@@ -389,8 +399,9 @@ async fn next_due(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     scope: ScopeInput,
-) -> Result<Option<i64>, CommandError> {
-    on_library(shared, timing, move |lib| commands::next_due(lib, &scope)).await
+    day: commands::DayInput,
+) -> Result<Option<commands::NextDue>, CommandError> {
+    on_library(shared, timing, move |lib| commands::next_due(lib, &scope, &day)).await
 }
 
 /// The webview's report that its first screen has painted. Only the first
@@ -485,6 +496,7 @@ pub fn run() {
             move_deck,
             study,
             today,
+            catching_up,
             workload,
             set_setting,
             set_deck_course,
