@@ -448,6 +448,9 @@ export interface DeleteCounts {
   cards: number;
 }
 
+/** How many days Recently deleted keeps a delete (decision 122). */
+export const KEPT_DAYS = 30;
+
 /** One delete in Recently deleted. */
 export interface Deleted {
   /** The delete's time (ms). */

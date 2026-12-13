@@ -6,6 +6,7 @@
   import type { DeckSummary } from "../core/api";
   import Icon from "../nav/Icon.svelte";
   import DayRing from "./DayRing.svelte";
+  import ProgressBar from "./ProgressBar.svelte";
   import { cardWords, comesRound, mainNumber, type MainNumber } from "./card";
   import Stack from "./Stack.svelte";
   import { stackOf } from "./stack";
@@ -24,8 +25,8 @@
     /** Open the deck; `from` is the item pressed. */
     onopen: (from: HTMLElement) => void;
     /** Whether the decks inside show under it; `undefined` where it can't expand. */
-    expanded?: boolean;
-    ontoggle?: () => void;
+    expanded?: boolean | undefined;
+    ontoggle?: (() => void) | undefined;
   }
 
   const { deck, totals, inside = 0, main, now, onopen, expanded, ontoggle }: Props = $props();
@@ -35,8 +36,6 @@
   const minutes = $derived(mainNumber(totals, "minutes"));
   const shown = $derived(mainNumber(totals, main));
   const finished = $derived(left === 0 && totals.reviewedToday > 0);
-  const unmastered = $derived(Math.max(0, totals.total - totals.mastered - totals.learning));
-  const share = (count: number) => `${((100 * count) / Math.max(1, totals.total)).toFixed(1)}%`;
   const again = $derived(totals.nextDue === null ? null : comesRound(totals.nextDue, now));
   const label = $derived(cardWords(deck.name, totals, inside, again));
   const learnBy = $derived(totals.learnBy === null ? null : new Date(`${totals.learnBy}T00:00`));
@@ -68,11 +67,7 @@
         </span>
         {#if totals.total > 0}
           <span class="barrow" aria-hidden="true">
-            <span class="bar" data-bar>
-              {#if totals.mastered > 0}<i class="m" style:width={share(totals.mastered)}></i>{/if}
-              {#if totals.learning > 0}<i class="l" style:width={share(totals.learning)}></i>{/if}
-              {#if unmastered > 0}<i class="n" style:width={share(unmastered)}></i>{/if}
-            </span>
+            <ProgressBar mastered={totals.mastered} learning={totals.learning} total={totals.total} />
             {#if learnBy !== null}
               <span class="post" data-learn-by>
                 <svg viewBox="0 0 10 15"><path d="M2 14V1.5" /><path d="M2 2h6l-1.4 2.2L8 6.4H2" /></svg>
@@ -208,33 +203,6 @@
     min-width: 0;
     color: var(--muted);
     font-size: 0.75rem;
-  }
-
-  .bar {
-    display: flex;
-    flex: 1 1 auto;
-    gap: 2px;
-    max-width: 10rem;
-    height: 0.3125rem;
-    border-radius: 999px;
-    overflow: hidden;
-  }
-
-  .bar i {
-    display: block;
-    height: 100%;
-  }
-
-  .bar .m {
-    background: var(--done);
-  }
-
-  .bar .l {
-    background: var(--learn);
-  }
-
-  .bar .n {
-    background: var(--fresh);
   }
 
   .post {

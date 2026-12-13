@@ -2,8 +2,10 @@
 <!-- The desktop sidebar: search, the places, Add card, and the collections with their decks. -->
 <script lang="ts">
   import { MAX_SEARCH } from "../core/api";
+  import { buildTree } from "../home/tree";
   import { useApp } from "./context";
   import Icon, { type IconName } from "./Icon.svelte";
+  import { LIBRARY_PAGES } from "./library-pages";
   import type { Place } from "./router.svelte";
 
   const PLACES: readonly [Place, string, IconName][] = [
@@ -24,9 +26,11 @@
     router.go("browse");
   }
 
+  /** Each top deck's cards due, everything inside it counted (decision 112). */
+  const dueUnder = $derived(new Map(buildTree(library.decks, "").map((node) => [node.deck.id, node.totals.dueCards])));
   const groups = $derived([
-    ...library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id) })),
-    { key: "none", name: "No collection", decks: library.decksIn(null) },
+    ...library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id).filter((d) => d.parent === null) })),
+    { key: "none", name: "No collection", decks: library.decksIn(null).filter((d) => d.parent === null) },
   ].filter((g) => g.decks.length > 0));
 
   const openDeck = $derived(router.current.page === "deck" ? router.current.params["id"] : undefined);
@@ -78,11 +82,16 @@
     {#each group.decks as d (d.id)}
       <button class="deck" class:on={openDeck === d.id} data-sidebar-deck={d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
         <span class="name" title={d.name}>{d.name}</span>
-        {#if d.dueCards > 0}<span class="due">{d.dueCards.toLocaleString("en-AU")}</span>{/if}
+        {#if (dueUnder.get(d.id) ?? 0) > 0}<span class="due">{(dueUnder.get(d.id) ?? 0).toLocaleString("en-AU")}</span>{/if}
       </button>
     {/each}
   {/each}
   <div class="foot">
+    {#each LIBRARY_PAGES as { page, label, icon, open } (page)}
+      <button class="item" class:on={router.current.page === page} data-page-link={page} aria-current={router.current.page === page ? "page" : undefined} onclick={(e) => open(router, e.currentTarget)}
+        ><Icon name={icon} />{label}</button
+      >
+    {/each}
     <button
       class="item"
       class:on={router.place === "you"}
@@ -104,6 +113,11 @@
     box-shadow: inset -1px 0 0 var(--rule);
     font-size: 0.90625rem;
     scrollbar-width: none;
+  }
+
+  /* A long library scrolls; nothing in it is squeezed to fit. */
+  .side > * {
+    flex-shrink: 0;
   }
 
   .search {

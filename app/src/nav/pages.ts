@@ -2,10 +2,12 @@
 // Which screen draws each page in the stack: the four places, which take
 // nothing, and the pages they open, which take what to show.
 import type { Component } from "svelte";
+import Archived from "../pages/Archived.svelte";
 import Browse from "../pages/Browse.svelte";
 import Card from "../pages/Card.svelte";
 import Collection from "../pages/Collection.svelte";
 import Deck from "../pages/Deck.svelte";
+import Deleted from "../pages/Deleted.svelte";
 import DeckSettings from "../pages/DeckSettings.svelte";
 import Editor from "../pages/Editor.svelte";
 import Home from "../pages/Home.svelte";
@@ -24,6 +26,8 @@ export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: 
   "deck-settings": DeckSettings,
   card: Card,
   editor: Editor,
+  archived: Archived,
+  deleted: Deleted,
 };
 
 export function isOpened(page: PageName): page is Opened {

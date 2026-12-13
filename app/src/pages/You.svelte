@@ -7,6 +7,8 @@
   import { CARD_CHOICES } from "../review/settings.svelte";
   import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, FINAL_CARDS, FINAL_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, holidayDates, type NumberChoice } from "../settings/time";
   import { WorkloadSettings, type NumberSetting } from "../settings/workload.svelte";
+  import Icon from "../nav/Icon.svelte";
+  import { LIBRARY_PAGES } from "../nav/library-pages";
   import PageHead from "./PageHead.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
@@ -75,6 +77,15 @@
 {/snippet}
 
 <PageHead title="You" back={router.previous !== null} onback={() => router.returnToPrevious()} />
+<!-- On a phone, the place the Mac's sidebar foot holds. -->
+<section class="library" aria-labelledby="library">
+  <h2 id="library" class="section">Library</h2>
+  <div class="links">
+    {#each LIBRARY_PAGES as { page, label, icon, open } (page)}
+      <button class="link" data-page-link={page} onclick={(e) => open(router, e.currentTarget)}><span><Icon name={icon} /><b>{label}</b></span><Icon name="chevron" /></button>
+    {/each}
+  </div>
+</section>
 <section aria-labelledby="your-time">
   <h2 id="your-time" class="section">Your time</h2>
   {#if readFailed}
@@ -237,6 +248,48 @@
   .modes {
     display: grid;
     gap: 0.375rem;
+  }
+
+  /* The Mac's sidebar foot holds these. */
+  :global(.wide) .library {
+    display: none;
+  }
+
+  .links {
+    display: grid;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+
+  .link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 3rem;
+    padding: 0 0.875rem 0 1rem;
+    border: 0;
+    background: none;
+    box-shadow: inset 0 -1px 0 var(--rule);
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .link:last-child {
+    box-shadow: none;
+  }
+
+  .link span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+  }
+
+  .link b {
+    font-weight: 500;
   }
 
   .mode {

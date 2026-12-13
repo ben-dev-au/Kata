@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { expect, test } from "vitest";
+import type { DeckSummary } from "../core/api";
+import { moveTargets } from "./move";
+
+const deck = (id: string, parent: string | null, collection: string | null, more: Partial<DeckSummary> = {}): DeckSummary => ({
+  id,
+  name: id,
+  collection,
+  parent,
+  archived: false,
+  hidden: false,
+  lastStudied: null,
+  changed: 0,
+  nextDue: null,
+  due: 0,
+  dueCards: 0,
+  new: 0,
+  total: 0,
+  mastered: 0,
+  learning: 0,
+  unreviewed: 0,
+  reviewedToday: 0,
+  newCards: 0,
+  newLeft: 0,
+  startedCards: 0,
+  newTaken: 0,
+  codeLanguage: "",
+  assessments: [],
+  nice: false,
+  ...more,
+});
+
+const COLLECTIONS = [
+  { id: "uni", name: "Uni" },
+  { id: "work", name: "Work" },
+];
+const DECKS = [
+  deck("Biology", null, "uni"),
+  deck("Week 2", "Biology", "uni"),
+  deck("Week 10", "Biology", "uni"),
+  deck("Deep", "Week 2", "uni"),
+  deck("Chemistry", null, "uni"),
+  deck("Rust", null, "work"),
+  deck("Loose", null, null),
+];
+const named = (id: string): DeckSummary => {
+  const found = DECKS.find((d) => d.id === id);
+  if (!found) throw new Error(id);
+  return found;
+};
+const rows = (moving: string, query = "") => moveTargets(named(moving), DECKS, COLLECTIONS, query).map((t) => `${"  ".repeat(t.depth)}${t.name}${t.tag ? ` (${t.tag})` : ""}`);
+
+test("a_deck_can_go_anywhere_but_inside_itself", () => {
+  expect(rows("Week 2")).toEqual([
+    "Uni",
+    "  Biology (Now here)",
+    "    Week 2 (This deck)",
+    "    Week 10",
+    "  Chemistry",
+    "Work",
+    "  Rust",
+    "No collection",
+    "  Loose",
+  ]);
+});
+
+test("a_top_deck_is_now_here_at_its_collection_s_top", () => {
+  expect(rows("Rust").filter((r) => r.includes("Now here"))).toEqual(["Work (Now here)"]);
+  expect(rows("Loose").filter((r) => r.includes("Now here"))).toEqual(["No collection (Now here)"]);
+});
+
+test("typing_finds_decks_by_name_with_where_they_are", () => {
+  const found = moveTargets(named("Chemistry"), DECKS, COLLECTIONS, "  WEEK ");
+  expect(found.map((t) => [t.name, t.path])).toEqual([
+    ["Week 2", "Uni › Biology"],
+    ["Week 10", "Uni › Biology"],
+  ]);
+  // Not the deck itself, nor what is inside it.
+  expect(moveTargets(named("Biology"), DECKS, COLLECTIONS, "e").map((t) => t.name)).toEqual(["Chemistry", "Loose"]);
+});

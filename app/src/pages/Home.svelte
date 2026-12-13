@@ -6,12 +6,13 @@
   import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
   import { dayText } from "../home/card";
-  import DeckCard from "../home/DeckCard.svelte";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
   import ReadyBar from "../home/ReadyBar.svelte";
   import SortControl from "../home/SortControl.svelte";
-  import { sortDecks, type Sortable } from "../home/sort";
-  import { ownTotals } from "../home/totals";
+  import DeckTable from "../home/DeckTable.svelte";
+  import StackTree from "../home/StackTree.svelte";
+  import { buildTree, sortTree, type TreeNode } from "../home/tree";
+  import ViewToggle from "../home/ViewToggle.svelte";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
   import { calendarDate } from "../nav/day";
@@ -21,33 +22,24 @@
     readonly key: string;
     readonly name: string;
     readonly decks: readonly DeckSummary[];
-    readonly cards: readonly Sortable[];
+    /** Its top decks, each with what is inside it, in the chosen order. */
+    readonly tops: readonly TreeNode[];
   }
 
-  const { router, library, home } = useApp();
+  const { router, library, home, motion } = useApp();
   /** The day the learn-by dates are read against, and the time the next review is told from. */
   const learnDay = $derived(library.date === null ? new Date().toISOString().slice(0, 10) : dayText(library.date));
   const now = $derived.by(() => {
     void library.changes;
     return Date.now();
   });
-  /** How many decks each deck has directly inside it. */
-  const inside = $derived.by(() => {
-    const counts: Record<string, number> = {};
-    for (const d of library.decks) if (d.parent !== null) counts[d.parent] = (counts[d.parent] ?? 0) + 1;
-    return counts;
-  });
+  const tree = $derived(buildTree(library.decks, learnDay));
 
   const groups: Group[] = $derived.by(() => {
-    const group = (key: string, name: string, decks: readonly DeckSummary[]): Group => ({
-      key,
-      name,
-      decks,
-      cards: sortDecks(
-        decks.map((deck) => ({ deck, totals: ownTotals(deck, learnDay) })),
-        home.sort,
-      ),
-    });
+    const group = (key: string, name: string, decks: readonly DeckSummary[]): Group => {
+      const top = (collection: string | null) => tree.filter((node) => node.deck.collection === collection);
+      return { key, name, decks, tops: sortTree(top(key === "none" ? null : key), home.sort) };
+    };
     const list = library.collections.map((c) => group(c.id, c.name, library.decksIn(c.id)));
     const loose = library.decksIn(null);
     return loose.length > 0 ? [...list, group("none", "No collection", loose)] : list;
@@ -173,21 +165,41 @@
 {#if library.decks.length > 1}
   <div class="viewbar">
     <SortControl choice={home.sort} onchange={(choice) => (home.sort = choice)} />
+    <ViewToggle layout={home.layout} onchange={(layout) => (home.layout = layout)} />
   </div>
 {/if}
 
-<div class="sections">
+<div class="sections" class:table={home.layout === "table"}>
   {#each groups as group (group.key)}
     <section data-collection-section aria-labelledby="group-{group.key}">
       <div class="section-head" data-section-head>
         <h2 id="group-{group.key}" dir="auto">{group.name}</h2>
         <span data-section-status>{status(group.decks)}</span>
       </div>
-      {#each group.cards as { deck, totals } (deck.id)}
-        <DeckCard {deck} {totals} inside={inside[deck.id] ?? 0} main={home.main} {now} onopen={(from) => router.push("deck", { id: deck.id }, from)} />
-      {:else}
+      {#if group.tops.length === 0}
         <p class="empty">Nothing here yet. Add a deck when you're ready.</p>
-      {/each}
+      {:else if home.layout === "table"}
+        <DeckTable
+          nodes={group.tops}
+          label={group.name}
+          sort={home.sort}
+          onsort={(choice) => (home.sort = choice)}
+          isExpanded={(id) => home.isExpanded(id)}
+          ontoggle={(id) => home.toggle(id)}
+          onopen={(id, from) => router.push("deck", { id }, from)}
+          {now}
+        />
+      {:else}
+        <StackTree
+          nodes={group.tops}
+          main={home.main}
+          {now}
+          isExpanded={(id) => home.isExpanded(id)}
+          ontoggle={(id) => home.toggle(id)}
+          onopen={(id, from) => router.push("deck", { id }, from)}
+          reduced={motion.reduced}
+        />
+      {/if}
     </section>
   {/each}
 </div>
@@ -233,7 +245,10 @@
 
   .viewbar {
     display: flex;
-    justify-content: flex-start;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
     margin: 1.5rem 0 -0.375rem;
   }
 
@@ -242,8 +257,9 @@
     align-items: start;
   }
 
-  /* Up to three columns, each wide enough for a card at any text size. */
-  :global(.wide) .sections {
+  /* Stacks: up to three columns, each wide enough for a card at any text
+     size. The table needs the width, so its sections run one under another. */
+  :global(.wide) .sections:not(.table) {
     grid-template-columns: repeat(auto-fill, minmax(max(min(100%, 15rem), calc((100% - 3.5rem) / 3)), 1fr));
     column-gap: 1.75rem;
   }

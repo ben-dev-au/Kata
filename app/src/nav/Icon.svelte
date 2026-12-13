@@ -25,6 +25,8 @@
     // Comes round again: the next review.
     again: { paths: ["M15.6 8.4A6 6 0 1 0 16 11", "M16.2 4.6v3.9h-3.9"] },
     tick: { paths: ["M5 10.5l3.2 3.2L15 6.5"] },
+    archive: { paths: ["M3.5 5h13v3.2h-13z", "M4.6 8.2V15a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1V8.2", "M8.2 11h3.6"] },
+    bin: { paths: ["M4 6h12", "M8 6V4.4h4V6", "M5.6 6l.7 9.6a1 1 0 0 0 1 .9h5.4a1 1 0 0 0 1-.9l.7-9.6"] },
     up: { paths: ["M10 16V4.5M5.5 9 10 4.5 14.5 9"] },
     down: { paths: ["M10 4v11.5M5.5 11 10 15.5l4.5-4.5"] },
     // What a sort key's values are: counts, a share, dates, or text.

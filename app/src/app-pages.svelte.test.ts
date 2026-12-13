@@ -405,9 +405,26 @@ describe("Back and the controls that open pages", () => {
 
   /** The app over a deck of three cards in one collection, taken down when the test ends, passed or not. */
   async function mounted(): Promise<Mounted> {
-    const app = await mountApp(new FakeCore({ collections: ["Languages"], specs: SPECS }));
+    const core = new FakeCore({ collections: ["Languages"], specs: SPECS });
+    // A deck inside Words, for the controls that open the decks inside one.
+    await core.moveDeck(await core.createDeck("Verbs", null), core.deckNamed("Words") ?? "", null);
+    const app = await mountApp(core);
     onTestFinished(() => app.close());
     return app;
+  }
+
+  /** Words' page, then Verbs' from its decks inside. */
+  async function openInside(app: Mounted): Promise<HTMLElement> {
+    const words = await openDeck(app);
+    await vi.waitFor(() => expect(words.querySelector("[data-decks-inside] [data-deck]")).not.toBeNull());
+    click(words.querySelector("[data-decks-inside] [data-deck]"));
+    await vi.waitFor(() => expect(app.top().querySelector("h1")?.textContent).toBe("Verbs"));
+    return app.top();
+  }
+
+  async function openYou(app: Mounted): Promise<HTMLElement> {
+    click(app.target.querySelector("[data-place=you]"));
+    return onTop(app, "you");
   }
 
   async function onTop(app: Mounted, page: string): Promise<HTMLElement> {
@@ -545,14 +562,38 @@ describe("Back and the controls that open pages", () => {
       },
     },
     {
-      file: "pages/rows.ts",
+      file: "pages/Collection.svelte",
       page: "deck",
       params: ["id"],
       press: async (app) => {
         click((await openBrowse(app)).querySelector("[data-collection]"));
-        click((await onTop(app, "collection")).querySelector("[data-deck]"));
+        const collection = await onTop(app, "collection");
+        await vi.waitFor(() => expect(collection.querySelector("[data-deck]")).not.toBeNull());
+        click(collection.querySelector("[data-deck]"));
       },
     },
+    {
+      file: "pages/Home.svelte",
+      page: "deck",
+      params: ["id"],
+      press: async (app) => {
+        onTestFinished(() => localStorage.removeItem("kata.home.layout"));
+        click(app.target.querySelector("[data-page=home] [data-layout=table]"));
+        await vi.waitFor(() => expect(app.target.querySelector("[data-page=home] [data-deck-table] [data-deck]")).not.toBeNull());
+        click(app.target.querySelector("[data-page=home] [data-deck-table] [data-deck]"));
+      },
+    },
+    { file: "pages/Deck.svelte", page: "deck", params: ["id"], press: openInside },
+    {
+      file: "pages/Deck.svelte",
+      page: "deck",
+      params: ["id"],
+      // Verbs' path: its collection, then Words, the deck above it.
+      press: async (app) => click((await openInside(app)).querySelector("[data-path-step]:last-of-type")),
+    },
+    { file: "pages/Deck.svelte", page: "collection", params: ["id"], press: async (app) => click((await openDeck(app)).querySelector("[data-path-step]")) },
+    { file: "nav/library-pages.ts", page: "archived", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=archived]")) },
+    { file: "nav/library-pages.ts", page: "deleted", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=deleted]")) },
   ];
 
   async function openBrowse(app: Mounted): Promise<HTMLElement> {

@@ -140,3 +140,14 @@ test("the_sort_choice_stays_after_a_restart", async ({ page }) => {
   await expect(home(page).locator("[data-sort-way]")).toHaveText("Z to A");
   expect(await names.allInnerTexts()).toEqual(sorted);
 });
+
+test("new_is_the_same_blue_on_the_card_and_the_deck_page", async ({ page }) => {
+  // One colour, one meaning (decision 132): blue is new wherever a bar shows it.
+  await page.goto("/");
+  const card = home(page).locator("[data-deck]").filter({ has: page.locator("[data-bar] .n") }).first();
+  const blue = await card.locator("[data-bar] .n").evaluate((el) => getComputedStyle(el).backgroundColor);
+  await card.click();
+  const deckPage = page.locator("[data-page=deck][data-top]");
+  await expect(deckPage.locator(".bar .new")).toHaveCSS("background-color", blue);
+  await expect(deckPage.locator(".key.new")).toHaveCSS("background-color", blue);
+});
