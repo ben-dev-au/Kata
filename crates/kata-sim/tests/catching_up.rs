@@ -65,7 +65,7 @@ impl History {
             // cards added after the return. Each history used to add a topic
             // a week to its end.
             course: Some(Course {
-                weeks: self.back().div_ceil(7),
+                weeks: self.back() / 7,
                 per_topic: self.per_topic,
                 must_share: 1.0,
                 assess_after: None,
