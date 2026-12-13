@@ -199,7 +199,8 @@ CREATE INDEX first_answers ON reviews (at) WHERE first = 1;
 /// archived flag as written, and a collection's archived flag; then where
 /// each deck really sits, worked out from them by `tree::settle`: its
 /// parent after the loop rule, its top deck's collection, its key in tree
-/// order, and whether it is hidden.
+/// order, and whether it is hidden. And when each deck and card was last
+/// changed, and each card last answered, to sort decks by (decision 120).
 const V8: &str = "
 ALTER TABLE decks ADD COLUMN parent BLOB;
 ALTER TABLE decks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
@@ -209,6 +210,12 @@ ALTER TABLE decks ADD COLUMN path_key BLOB NOT NULL DEFAULT x'';
 ALTER TABLE decks ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE collections ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX decks_by_parent ON decks (parent) WHERE parent IS NOT NULL;
+CREATE INDEX decks_by_tree_parent ON decks (tree_parent) WHERE tree_parent IS NOT NULL;
+ALTER TABLE decks ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cards ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cards ADD COLUMN studied INTEGER;
+CREATE INDEX cards_by_deck_edited ON cards (deck, edited);
+CREATE INDEX cards_by_deck_studied ON cards (deck, studied) WHERE studied IS NOT NULL;
 ";
 
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
@@ -355,6 +362,7 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(V8)?;
         if found >= 1 {
             super::tree::settle_all(&tx)?;
+            super::apply::work_out_times(&tx)?;
         }
     }
     // Last, on the whole schema: refreshing prompts writes every column a

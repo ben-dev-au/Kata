@@ -1721,3 +1721,56 @@ fn catching_up_follows_a_spread_of_nice_cards() {
     // it is done only on a day that answers them too: today and 20 more.
     assert_eq!(d.catching_up(), Some(21));
 }
+
+/// A topic inside a course takes the course's learn-by date (decision 119).
+#[test]
+fn a_topic_takes_its_course_s_learn_by_date() {
+    let mut d = Day::new();
+    let course = d.deck("Course");
+    let topic = d.deck("Topic");
+    d.lib.set_deck(topic, vec![DeckField::Parent(Some(course))]).unwrap();
+    d.new_cards(topic, 30, 1);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(7)])]).unwrap();
+    d.minutes(60);
+    let plans = d.today().plans;
+    assert_eq!(plans.iter().map(|p| p.deck).collect::<Vec<_>>(), [topic]);
+    assert_eq!(plans[0].until, date_in(4).parse().unwrap());
+}
+
+/// A topic with its own earlier date keeps it (decision 119).
+#[test]
+fn a_topic_with_its_own_date_keeps_it() {
+    let mut d = Day::new();
+    let course = d.deck("Course");
+    let topic = d.deck("Topic");
+    d.lib
+        .set_deck(topic, vec![DeckField::Parent(Some(course)), DeckField::Assessments(vec![date_in(6)])])
+        .unwrap();
+    d.new_cards(topic, 30, 1);
+    d.lib.set_deck(course, vec![DeckField::Assessments(vec![date_in(9)])]).unwrap();
+    d.minutes(60);
+    let plans = d.today().plans;
+    assert_eq!(plans.iter().map(|p| p.deck).collect::<Vec<_>>(), [topic]);
+    assert_eq!(plans[0].until, date_in(3).parse().unwrap(), "its own date, less the last 3 days");
+}
+
+/// An archived deck's cards leave today's offer, and their schedules stay
+/// as they were (decision 118).
+#[test]
+fn a_hidden_deck_is_not_in_today_s_offer_but_stays_scheduled() {
+    let mut d = Day::new();
+    let course = d.deck("Course");
+    let due = d.due_cards(course, 3, 5);
+    assert!(due.iter().all(|p| d.today().offered.contains(p)));
+    let before = d.lib.snapshot().unwrap();
+    d.lib.set_deck(course, vec![DeckField::Archived(true)]).unwrap();
+    assert_eq!(d.today().offered, []);
+    d.lib.set_deck(course, vec![DeckField::Archived(false)]).unwrap();
+    assert!(due.iter().all(|p| d.today().offered.contains(p)), "back, due as before");
+    let due_of = |s: &kata_core::store::LibrarySnapshot| {
+        let t = s.tables.iter().find(|t| t.name == "prompts").unwrap();
+        let at = t.columns.iter().position(|c| c == "due").unwrap();
+        t.rows.iter().map(|r| r[at].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(due_of(&d.lib.snapshot().unwrap()), due_of(&before));
+}

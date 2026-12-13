@@ -157,6 +157,12 @@ fn tree_key(above: &[u8], name: &str, id: Uuid) -> Vec<u8> {
     key
 }
 
+/// Whether `key` could be a tree-order key: it ends with a 0 then a deck's
+/// 16 id bytes, or it was cut at [`PATH_BYTES`].
+pub(super) fn looks_like_key(key: &[u8]) -> bool {
+    key.len() == PATH_BYTES || (key.len() > 16 && key[key.len() - 17] == 0)
+}
+
 /// Refreshes whether the deck's prompts can be studied, after it became
 /// hidden or shown, as `copy_card_to_prompts` works it out.
 fn refresh_studyable(conn: &Connection, deck: Uuid) -> Result<()> {
@@ -319,6 +325,22 @@ impl Work<'_> {
             .optional()?;
         Ok(archived.unwrap_or(false))
     }
+}
+
+/// SQL for the ids of the deck `deck` (a placeholder or literal) and every
+/// deck under it, for `IN (...)`. Each step reads `decks_by_tree_parent`.
+pub(super) fn subtree_sql(deck: &str) -> String {
+    format!(
+        "WITH RECURSIVE sub(id) AS (SELECT {deck} UNION SELECT d.id FROM decks d INDEXED BY decks_by_tree_parent JOIN sub ON d.tree_parent = sub.id) SELECT id FROM sub"
+    )
+}
+
+/// The deck and every deck under it.
+pub(super) fn subtree(conn: &Connection, deck: Uuid) -> Result<HashSet<Uuid>> {
+    Ok(conn
+        .prepare_cached(&subtree_sql("?1"))?
+        .query_map(params![deck], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 #[cfg(test)]

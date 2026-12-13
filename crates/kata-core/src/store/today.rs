@@ -1234,20 +1234,46 @@ impl Spread {
     }
 }
 
+/// Each deck shown with its learn-by dates: its own, or else its nearest
+/// dated parent's (decision 119). By id, so the plans come in a set order.
+fn dated_decks(conn: &Connection) -> Result<Vec<(Uuid, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.id, d.tree_parent, d.assessments FROM decks d WHERE d.live = 1 AND d.hidden = 0",
+    )?;
+    let decks: HashMap<Uuid, (Option<Uuid>, String)> = stmt
+        .query_map([], |r| Ok((r.get::<_, Uuid>(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut dated: Vec<(Uuid, String)> = Vec::new();
+    for &deck in decks.keys() {
+        // Up the tree to the first dated deck. Worked-out parents never loop.
+        let mut at = deck;
+        let found = loop {
+            let Some((parent, own)) = decks.get(&at) else { break None };
+            if own != "[]" {
+                break Some(own.clone());
+            }
+            match parent {
+                Some(parent) => at = *parent,
+                None => break None,
+            }
+        };
+        if let Some(dates) = found {
+            dated.push((deck, dates));
+        }
+    }
+    dated.sort();
+    Ok(dated)
+}
+
 impl Courses {
     fn read(conn: &Connection, date: LocalDate, workload: &Workload) -> Result<Self> {
         let today = date.to_string();
         let last_near = date.add_days(i64::from(workload.near_days)).map(|d| d.to_string());
-        let mut stmt = conn.prepare_cached(
-            "SELECT d.id, d.assessments FROM decks d WHERE d.live = 1 AND d.assessments != '[]' ORDER BY d.id",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, String>(1)?)))?;
         let mut coming = HashSet::new();
         let mut near = Vec::new();
         let mut next_dates = Vec::new();
         let mut all_dates = HashMap::new();
-        for row in rows {
-            let (deck, dates) = row?;
+        for (deck, dates) in dated_decks(conn)? {
             // Kept sorted, so the first today or later is the next.
             let ahead: Vec<String> = list_from_json(&dates)?.into_iter().filter(|d| *d >= today).collect();
             let Some(next) = ahead.first().cloned() else { continue };

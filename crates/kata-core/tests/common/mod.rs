@@ -12,6 +12,12 @@ pub const HOUR_MS: i64 = 3_600_000;
 /// SQL that takes away what schema version 8 added, so a test can make the
 /// file an older build left. Run it before setting the older version.
 pub const UNDO_V8: &str = "DROP INDEX decks_by_parent;
+    DROP INDEX decks_by_tree_parent;
+    DROP INDEX cards_by_deck_edited;
+    DROP INDEX cards_by_deck_studied;
+    ALTER TABLE decks DROP COLUMN edited;
+    ALTER TABLE cards DROP COLUMN edited;
+    ALTER TABLE cards DROP COLUMN studied;
     ALTER TABLE decks DROP COLUMN parent;
     ALTER TABLE decks DROP COLUMN archived;
     ALTER TABLE decks DROP COLUMN tree_parent;

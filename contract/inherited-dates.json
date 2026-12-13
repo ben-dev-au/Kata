@@ -1,0 +1,15 @@
+{
+  "about": "A learn-by date on a deck covers every deck inside it (decision 119): a topic with no date of its own takes its course's, and a topic with its own date keeps it.",
+  "steps": [
+    {"deck": "Course"},
+    {"deck": "Cells"},
+    {"deck": "Genes"},
+    {"deckField": {"deck": "Cells", "parent": "Course"}},
+    {"deckField": {"deck": "Genes", "parent": "Course", "assessments": ["2025-12-08"]}},
+    {"add": {"deck": "Cells", "kind": "basic", "count": 30}},
+    {"add": {"deck": "Genes", "kind": "basic", "count": 30}},
+    {"deckField": {"deck": "Course", "assessments": ["2025-12-10"]}},
+    {"setting": {"name": "daily_minutes", "value": 60}},
+    {"today": {"plans": [{"deck": "Cells", "newPrompts": 30, "until": "2025-12-07", "minutesADay": 3}, {"deck": "Genes", "newPrompts": 30, "until": "2025-12-05", "minutesADay": 5}]}}
+  ]
+}

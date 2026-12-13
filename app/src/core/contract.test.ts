@@ -67,7 +67,17 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "rename_deck":
           return await fake.renameDeck(text("id"), text("name"));
         case "move_deck":
-          return await fake.moveDeck(text("id"), maybe("collection"));
+          return await fake.moveDeck(text("id"), maybe("parent"), maybe("collection"));
+        case "set_archived":
+          return await fake.setArchived(text("kind") as "deck" | "collection", text("id"), a["archived"] as boolean);
+        case "delete_tree":
+          return await fake.deleteTree(text("id"));
+        case "archived":
+          return await fake.archived();
+        case "recently_deleted":
+          return await fake.recentlyDeleted();
+        case "restore_deleted":
+          return await fake.restoreDeleted({ kind: text("kind") as "deck" | "collection" | "card", id: text("id") });
         case "study":
           return await fake.study(a["query"] as StudyQuery, maybe("after"), a["limit"] as number);
         case "review":
@@ -311,7 +321,7 @@ describe.each(implementations)("%s", (_, make) => {
     expect((await failure(core.browse(ALL, null, MAX_PAGE + 1))).kind).toBe("badInput");
     expect((await failure(core.browse({ ...ALL, text: "x".repeat(201) }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.renameDeck("x", "Name"))).kind).toBe("badId");
-    expect((await failure(core.moveDeck("x", null))).kind).toBe("badId");
+    expect((await failure(core.moveDeck("x", null, null))).kind).toBe("badId");
   });
 
   test("decks and collections are made, named and moved", async () => {
@@ -323,7 +333,7 @@ describe.each(implementations)("%s", (_, make) => {
     let found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kanji", collection, total: 0, due: 0 });
     await core.renameDeck(deck, "Kana");
-    await core.moveDeck(deck, null);
+    await core.moveDeck(deck, null, null);
     found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kana", collection: null });
     const names = (await core.decks(today())).decks.map((d) => d.name);
@@ -459,12 +469,18 @@ describe.each(implementations)("%s", (_, make) => {
 });
 
 test("both give the same answers", async () => {
-  const fake = new FakeCore(SCREENSHOT);
-  const tauri = tauriOver(new FakeCore(SCREENSHOT));
-  expect(await tauri.decks(today())).toEqual(await fake.decks(today()));
-  expect(await tauri.browse(ALL, null, 50)).toEqual(await fake.browse(ALL, null, 50));
-  expect(await tauri.collections()).toEqual(await fake.collections());
-  expect(await tauri.appInfo()).toEqual(await fake.appInfo());
+  // The same library made at the same moment: each card's times match too.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const fake = new FakeCore(SCREENSHOT);
+    const tauri = tauriOver(new FakeCore(SCREENSHOT));
+    expect(await tauri.decks(today())).toEqual(await fake.decks(today()));
+    expect(await tauri.browse(ALL, null, 50)).toEqual(await fake.browse(ALL, null, 50));
+    expect(await tauri.collections()).toEqual(await fake.collections());
+    expect(await tauri.appInfo()).toEqual(await fake.appInfo());
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("the large library holds 35,000 cards", async () => {
@@ -524,7 +540,12 @@ test("each argument reaches its command by name", async () => {
   await core.createDeck("n", "c");
   await core.createCollection("n");
   await core.renameDeck("i", "n");
-  await core.moveDeck("i", null);
+  await core.moveDeck("i", "p", null);
+  await core.setArchived("collection", "i", true);
+  await core.deleteTree("i");
+  await core.archived();
+  await core.recentlyDeleted();
+  await core.restoreDeleted({ kind: "card", id: "i" });
   const query: StudyQuery = { scope: { kind: "all" }, mode: "flip", day, cards: null };
   const prompt: PromptRef = { card: "i", key: "front" };
   await core.study(query, "c", 9);
@@ -566,7 +587,12 @@ test("each argument reaches its command by name", async () => {
     ["create_deck", { name: "n", collection: "c" }],
     ["create_collection", { name: "n" }],
     ["rename_deck", { id: "i", name: "n" }],
-    ["move_deck", { id: "i", collection: null }],
+    ["move_deck", { id: "i", parent: "p", collection: null }],
+    ["set_archived", { kind: "collection", id: "i", archived: true }],
+    ["delete_tree", { id: "i" }],
+    ["archived", {}],
+    ["recently_deleted", {}],
+    ["restore_deleted", { kind: "card", id: "i" }],
     ["study", { query, after: "c", limit: 9 }],
     ["today", { day: query.day }],
     ["workload", {}],

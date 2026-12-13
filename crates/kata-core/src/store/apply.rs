@@ -81,7 +81,7 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
     let hlc = hlc_key(&event.hlc);
     match &event.op {
         Op::SetCollection { id, fields } => set_collection(conn, id.as_uuid(), fields, &hlc),
-        Op::SetDeck { id, fields } => set_deck(conn, id.as_uuid(), fields, &hlc),
+        Op::SetDeck { id, fields } => set_deck(conn, id.as_uuid(), fields, &hlc, event.hlc.wall_ms),
         Op::SetCard { id, fields } => {
             let id = id.as_uuid();
             // A card leaving a deleted deck can let it go, which moves what
@@ -95,7 +95,7 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             for field in fields {
                 set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
             }
-            mark_added(conn, id, event.hlc.wall_ms)?;
+            mark_card_times(conn, id, event.hlc.wall_ms)?;
             refresh_live(conn, Table::Cards, id)?;
             refresh_card_prompts(conn, id)?;
             tree::settle_card_deck(conn, id, old_deck)
@@ -104,6 +104,9 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             let (table, id) = Table::of(*target);
             let arrived = matches!(table, Table::Decks) && !has_row(conn, table, id)?;
             mark_deleted(conn, table, id, &hlc)?;
+            if !matches!(table, Table::Collections) {
+                mark_edited(conn, table, id, event.hlc.wall_ms)?;
+            }
             refresh_live(conn, table, id)?;
             if arrived {
                 deck_arrived(conn, id)?;
@@ -123,6 +126,7 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             touch(conn, Table::Cards, card, &hlc)?;
             refresh_live(conn, Table::Cards, card)?;
             refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
+            mark_studied(conn, card)?;
             copy_card_to_prompts(conn, card)?;
             tree::settle_card_deck(conn, card, None)
         }
@@ -151,6 +155,7 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             let key =
                 key.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {key:?}")))?;
             refold(conn, scheduler, CardId::from_uuid(card), key)?;
+            mark_studied(conn, card)?;
             copy_card_to_prompts(conn, card)
         }
     }
@@ -174,7 +179,7 @@ fn set_collection(conn: &Connection, id: Uuid, fields: &[CollectionField], hlc: 
 }
 
 /// A deck's change.
-fn set_deck(conn: &Connection, id: Uuid, fields: &[DeckField], hlc: &[u8]) -> Result<()> {
+fn set_deck(conn: &Connection, id: Uuid, fields: &[DeckField], hlc: &[u8], wall_ms: i64) -> Result<()> {
     // An ignored field claims no clock, so it never stops a later
     // change. A change of nothing but ignored fields is no change at
     // all, so it never brings back a deck deleted before it.
@@ -191,6 +196,7 @@ fn set_deck(conn: &Connection, id: Uuid, fields: &[DeckField], hlc: &[u8]) -> Re
     if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
         copy_deck_mark(conn, id)?;
     }
+    mark_edited(conn, Table::Decks, id, wall_ms)?;
     refresh_live(conn, Table::Decks, id)?;
     // Where it sits, and so everything inside it, follows its name,
     // parent, collection, archived flag and whether it is live.
@@ -414,6 +420,69 @@ fn copy_deck_mark(conn: &Connection, deck: Uuid) -> Result<()> {
 fn mark_added(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
     conn.prepare_cached("UPDATE cards SET added = ?2 WHERE id = ?1 AND (added = 0 OR added > ?2)")?
         .execute(params![card, wall_ms.max(1)])?;
+    Ok(())
+}
+
+/// [`mark_added`] and [`mark_edited`] for a card in one write, as every
+/// change to a card needs both.
+fn mark_card_times(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE cards SET added = CASE WHEN added = 0 OR added > ?2 THEN ?2 ELSE added END,
+                          edited = MAX(edited, ?3)
+         WHERE id = ?1 AND (added = 0 OR added > ?2 OR edited < ?3)",
+    )?
+    .execute(params![card, wall_ms.max(1), wall_ms])?;
+    Ok(())
+}
+
+/// Raises when the deck or card was last changed: the latest wall time of
+/// any change to it, whatever order they arrive in.
+fn mark_edited(conn: &Connection, table: Table, id: Uuid, wall_ms: i64) -> Result<()> {
+    let sql = format!("UPDATE {} SET edited = ?2 WHERE id = ?1 AND edited < ?2", table.name());
+    conn.prepare_cached(&sql)?.execute(params![id, wall_ms])?;
+    Ok(())
+}
+
+/// Works out when the card was last answered, an answer undone aside.
+fn mark_studied(conn: &Connection, card: Uuid) -> Result<()> {
+    conn.prepare_cached(&format!(
+        "UPDATE cards SET studied = (SELECT MAX(r.at) FROM reviews r INDEXED BY reviews_by_prompt
+                                     WHERE r.card = ?1 AND {NOT_RETRACTED})
+         WHERE id = ?1"
+    ))?
+    .execute(params![card])?;
+    Ok(())
+}
+
+/// For a file from before version 8: when each deck and card was last
+/// changed, from the stored changes, and each card last answered.
+pub(super) fn work_out_times(conn: &Connection) -> Result<()> {
+    let mut last: std::collections::HashMap<(bool, Uuid), i64> = std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT body FROM events")?;
+        for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let event: Event = serde_json::from_str(&body?)?;
+            let changed = match event.op {
+                Op::SetDeck { id, .. } | Op::Delete { target: EntityRef::Deck(id) } => {
+                    Some((true, id.as_uuid()))
+                }
+                Op::SetCard { id, .. } | Op::Delete { target: EntityRef::Card(id) } => {
+                    Some((false, id.as_uuid()))
+                }
+                _ => None,
+            };
+            if let Some(key) = changed {
+                let at = last.entry(key).or_insert(event.hlc.wall_ms);
+                *at = (*at).max(event.hlc.wall_ms);
+            }
+        }
+    }
+    for ((deck, id), wall_ms) in last {
+        mark_edited(conn, if deck { Table::Decks } else { Table::Cards }, id, wall_ms)?;
+    }
+    conn.execute_batch(&format!(
+        "UPDATE cards SET studied = (SELECT MAX(r.at) FROM reviews r WHERE r.card = cards.id AND {NOT_RETRACTED})"
+    ))?;
     Ok(())
 }
 

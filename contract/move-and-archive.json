@@ -1,0 +1,27 @@
+{
+  "about": "Moving, archiving and deleting a tree (decisions 115 to 118 and 122): a deck can't go inside itself; archiving hides what is inside and restoring brings it back; deleting a parent takes everything inside it, says how much, and Recently deleted brings it all back.",
+  "steps": [
+    { "deck": "Course" },
+    { "deck": "Topic" },
+    { "deck": "Week" },
+    { "move": { "deck": "Topic", "parent": "Course" } },
+    { "move": { "deck": "Week", "parent": "Topic" } },
+    { "add": { "deck": "Week", "kind": "basic", "count": 2 } },
+    { "add": { "deck": "Course", "kind": "basic", "count": 1 } },
+    { "move": { "deck": "Course", "parent": "Week", "refused": true } },
+    { "move": { "deck": "Topic", "parent": "Topic", "refused": true } },
+    { "deckOrder": ["Course", "Topic", "Week"] },
+    { "decks": { "Week": { "parent": "Topic" }, "Topic": { "parent": "Course" } } },
+    { "archive": { "deck": "Topic", "archived": true } },
+    { "deckOrder": ["Course"] },
+    { "archive": { "deck": "Topic", "archived": false } },
+    { "deckOrder": ["Course", "Topic", "Week"] },
+    { "deleteTree": { "deck": "Course", "decks": 3, "cards": 3 } },
+    { "deckOrder": [] },
+    { "deleted": [{ "name": "Course", "decks": 3, "cards": 3 }] },
+    { "restore": "Course" },
+    { "deckOrder": ["Course", "Topic", "Week"] },
+    { "decks": { "Week": { "parent": "Topic", "total": 2 }, "Course": { "total": 1 } } },
+    { "deleted": [] }
+  ]
+}

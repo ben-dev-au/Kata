@@ -30,7 +30,7 @@ test("a deleted deck is gone to naming, moving and adding, as in the core", asyn
   core.deleteDeck(deck.id);
   const kind = (p: Promise<unknown>) => p.then(() => "saved", (e: { detail?: { kind?: string } }) => e.detail?.kind);
   expect(await kind(core.renameDeck(deck.id, "Elsewhere"))).toBe("gone");
-  expect(await kind(core.moveDeck(deck.id, null))).toBe("gone");
+  expect(await kind(core.moveDeck(deck.id, null, null))).toBe("gone");
   expect(await kind(core.setDeckLanguage(deck.id, "rust"))).toBe("gone");
   expect(await kind(core.addCards(deck.id, [{ kind: "basic", front: "a", back: "b", extra: "", choices: [] }]))).toBe("gone");
 });

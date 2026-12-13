@@ -11,8 +11,18 @@ export interface AppInfo {
 export interface DeckSummary {
   id: string;
   name: string;
-  /** `null` when the deck is in no collection. */
+  /** `null` when the deck is in no collection. Inside another deck, its top deck's collection. */
   collection: string | null;
+  /** The deck it sits inside, `null` at the top (decision 112). */
+  parent: string | null;
+  /** Archived itself (decision 118). */
+  archived: boolean;
+  /** Archived, inside an archived deck, or in an archived collection; such a deck is left off the list. */
+  hidden: boolean;
+  /** When a card in it was last answered (an answer undone aside); `null` for never. */
+  lastStudied: number | null;
+  /** When the deck or a card in it last changed. */
+  changed: number;
   /** Prompts due now that can be studied; new prompts count in `new`, not here. */
   due: number;
   /** Cards with a prompt due now, as Browse's due filter counts them. */
@@ -422,6 +432,39 @@ export type EditOutcome =
 /** Why a name was refused. */
 export type NameProblem = "empty" | "long" | "control";
 
+/** A deck, collection or card, as deletes and archives name them. */
+export interface EntityRef {
+  kind: "deck" | "collection" | "card";
+  id: string;
+}
+
+/** What deleting a deck takes: it and every deck inside it, and their cards. */
+export interface DeleteCounts {
+  decks: number;
+  cards: number;
+}
+
+/** One delete in Recently deleted. */
+export interface Deleted {
+  /** The delete's time (ms). */
+  at: number;
+  what: EntityRef;
+  /** Its name, or a card's front's first line. */
+  name: string;
+  /** The decks it took, itself included for a deck. */
+  decks: number;
+  cards: number;
+}
+
+/** One deck or collection archived itself. */
+export interface Archived {
+  what: EntityRef;
+  name: string;
+  /** The decks it holds, itself included for a deck. */
+  decks: number;
+  cards: number;
+}
+
 export interface CollectionSummary {
   id: string;
   name: string;
@@ -506,8 +549,21 @@ export interface CoreApi {
   /** Make a collection; its id. */
   createCollection(name: string): Promise<string>;
   renameDeck(id: string, name: string): Promise<void>;
-  /** Put the deck in `collection`, or in none. */
-  moveDeck(id: string, collection: string | null): Promise<void>;
+  /**
+   * Put the deck inside `parent`, or at the top of `collection` (or of none) when `parent` is `null`.
+   * Inside a deck it takes that deck's collection. Refused (`badInput`) into itself or a deck inside it.
+   */
+  moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
+  /** Archive or restore a deck or collection; each keeps its own flag (decision 118). */
+  setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
+  /** Delete a deck with every deck inside it and all their cards; how much it took. */
+  deleteTree(id: string): Promise<DeleteCounts>;
+  /** The decks and collections archived themselves, by name. */
+  archived(): Promise<Archived[]>;
+  /** The deletes of the last 30 days, newest first (decision 122). */
+  recentlyDeleted(): Promise<Deleted[]>;
+  /** Bring back all one delete took. A deck whose collection is gone comes back in none. */
+  restoreDeleted(what: EntityRef): Promise<void>;
   /**
    * A page of the prompts a study session asks, after `after` (a page's `next`), `limit` at most (1 to 500).
    * The session is fixed when its first page is read: a card answered since never comes round again.

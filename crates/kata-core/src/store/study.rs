@@ -488,12 +488,13 @@ impl Library {
         }
         let room = query.cards.unwrap_or(u32::MAX).saturating_sub(given);
         let asked = if query.ask == Ask::Early { &offer.early } else { &offer.places };
+        let within = match query.scope {
+            Scope::All => None,
+            Scope::Deck(deck) => Some(super::tree::subtree(&snapshot, deck.as_uuid())?),
+        };
         let rest: Vec<&today::Candidate> = asked
             .iter()
-            .filter(|c| match query.scope {
-                Scope::All => true,
-                Scope::Deck(deck) => c.deck == deck.as_uuid(),
-            })
+            .filter(|c| within.as_ref().is_none_or(|decks| decks.contains(&c.deck)))
             .filter(|c| !holding.contains(&c.prompt))
             .collect();
         let total = u32::try_from(rest.len()).unwrap_or(u32::MAX).min(room);
@@ -905,13 +906,14 @@ fn seed_of(card: Uuid, key: PromptKey) -> u64 {
     hash
 }
 
-/// SQL restricting the prompt `alias` to `scope`, adding its value to `args`.
+/// SQL restricting the prompt `alias` to `scope` (a deck and every deck
+/// under it), adding its value to `args`.
 fn scope_sql(alias: &str, scope: Scope, args: &mut Vec<Value>) -> String {
     match scope {
         Scope::All => String::new(),
         Scope::Deck(deck) => {
             args.push(Value::Blob(deck.as_uuid().as_bytes().to_vec()));
-            format!(" AND {alias}.deck = ?{}", args.len())
+            format!(" AND {alias}.deck IN ({})", super::tree::subtree_sql(&format!("?{}", args.len())))
         }
     }
 }

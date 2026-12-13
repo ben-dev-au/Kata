@@ -15,13 +15,13 @@ pub(crate) use editing::{checked_edit, write_edit};
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
 use kata_core::day::Day;
-use kata_core::event::DeckField;
+use kata_core::event::{DeckField, EntityRef};
 use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
-    Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, Library, Scope, StudyPage,
-    StudyQuery, Today,
+    Archived, Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, DeleteCounts, Deleted,
+    Library, Scope, StudyPage, StudyQuery, Today,
 };
 use serde::{Deserialize, Serialize};
 
@@ -308,14 +308,80 @@ pub fn rename_deck(lib: &mut Library, id: &str, name: &str) -> Result<(), Comman
     lib.set_deck(id, vec![DeckField::Name(name)]).map_err(CommandError::or_gone)
 }
 
-/// Put the deck in `collection`, or in none.
+/// Put the deck inside `parent`, or at the top of `collection` (or of no
+/// collection) when `parent` is `None`.
 ///
 /// # Errors
-/// `BadId`; the library's own errors (a deleted deck or collection).
-pub fn move_deck(lib: &mut Library, id: &str, collection: Option<&str>) -> Result<(), CommandError> {
+/// `BadId`; the library's own errors (a deleted deck or collection, or a
+/// move into the deck itself or a deck inside it).
+pub fn move_deck(
+    lib: &mut Library,
+    id: &str,
+    parent: Option<&str>,
+    collection: Option<&str>,
+) -> Result<(), CommandError> {
     let id = deck_id(id)?;
+    let parent = parent.map(deck_id).transpose()?;
     let collection = collection.map(collection_id).transpose()?;
-    lib.set_deck(id, vec![DeckField::Collection(collection)]).map_err(CommandError::or_gone)
+    lib.move_deck(id, parent, collection).map_err(CommandError::or_gone)
+}
+
+/// A deck or collection named by its kind and id.
+///
+/// # Errors
+/// `BadId` for another kind, or an id Kata doesn't write.
+pub fn deck_or_collection(kind: &str, id: &str) -> Result<EntityRef, CommandError> {
+    match kind {
+        "deck" => Ok(EntityRef::Deck(deck_id(id)?)),
+        "collection" => Ok(EntityRef::Collection(collection_id(id)?)),
+        _ => Err(CommandError::BadId { id: kind.chars().take(64).collect() }),
+    }
+}
+
+/// Archive or restore a deck or collection (decision 118).
+///
+/// # Errors
+/// `BadId`; the library's own errors (one deleted).
+pub fn set_archived(lib: &mut Library, kind: &str, id: &str, archived: bool) -> Result<(), CommandError> {
+    let target = deck_or_collection(kind, id)?;
+    lib.set_archived(target, archived).map_err(CommandError::or_gone)
+}
+
+/// Delete a deck with everything inside it; says how much it took.
+///
+/// # Errors
+/// `BadId`; the library's own errors (a deleted deck).
+pub fn delete_tree(lib: &mut Library, id: &str) -> Result<DeleteCounts, CommandError> {
+    let id = deck_id(id)?;
+    lib.delete_tree(id).map_err(CommandError::or_gone)
+}
+
+/// The decks and collections archived themselves, by name (decision 118).
+///
+/// # Errors
+/// The library's own errors.
+pub fn archived(lib: &Library) -> Result<Vec<Archived>, CommandError> {
+    Ok(lib.archived()?)
+}
+
+/// The deletes of the last 30 days, newest first (decision 122).
+///
+/// # Errors
+/// The library's own errors.
+pub fn recently_deleted(lib: &Library) -> Result<Vec<Deleted>, CommandError> {
+    Ok(lib.recently_deleted(lib.now_ms())?)
+}
+
+/// Bring back all one delete took.
+///
+/// # Errors
+/// `BadId`; the library's own errors (nothing by that id deleted).
+pub fn restore_deleted(lib: &mut Library, kind: &str, id: &str) -> Result<(), CommandError> {
+    let target = match kind {
+        "card" => EntityRef::Card(card_id(id)?),
+        _ => deck_or_collection(kind, id)?,
+    };
+    lib.restore_deleted(target).map_err(CommandError::or_gone)
 }
 
 /// A page of the prompts a study session asks, after `after` (a page's

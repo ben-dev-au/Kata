@@ -88,8 +88,10 @@ export interface TodayAnswer {
 export interface TodaySource {
   prompts: readonly TodayPrompt[];
   answers: readonly TodayAnswer[];
-  /** Each live deck's assessment dates, sorted. */
+  /** Each live deck's assessment dates, sorted: its own, or else its nearest dated parent's. */
   assessments: ReadonlyMap<string, readonly string[]>;
+  /** Whether `deck` is `top` or a deck inside it; without it, only `top` itself. */
+  inside?: (deck: string, top: string) => boolean;
   /** Cards first answered today. */
   begun: ReadonlySet<string>;
   workload: Workload;
@@ -806,7 +808,8 @@ export function todayPage(
   const found = offer(source, day, start);
   const places = query.ask === "early" ? found.early : found.places;
   const scope = query.scope;
-  const rest = places.filter((p) => (scope.kind === "all" || p.deck === scope.deck) && !holding.has(`${p.prompt.card}/${p.prompt.key}`));
+  const inside = source.inside ?? ((deck: string, top: string) => deck === top);
+  const rest = places.filter((p) => (scope.kind === "all" || inside(p.deck, scope.deck)) && !holding.has(`${p.prompt.card}/${p.prompt.key}`));
   const total = Math.min(rest.length, room);
   const take = Math.min(limit, total);
   const next = take > 0 && take < rest.length && take < room ? ["t", start, given + take].join(".") : null;

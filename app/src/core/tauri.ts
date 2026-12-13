@@ -4,6 +4,7 @@ import {
   CoreError,
   type Accents,
   type AppInfo,
+  type Archived,
   type BrowsePage,
   type BrowseQuery,
   type CardEdit,
@@ -16,6 +17,9 @@ import {
   type CoreErrorDetail,
   type Day,
   type DeckList,
+  type DeleteCounts,
+  type Deleted,
+  type EntityRef,
   type NextDue,
   type EditableCard,
   type EditOutcome,
@@ -91,8 +95,28 @@ export class TauriCore implements CoreApi {
     return call("rename_deck", { id, name });
   }
 
-  moveDeck(id: string, collection: string | null): Promise<void> {
-    return call("move_deck", { id, collection });
+  moveDeck(id: string, parent: string | null, collection: string | null): Promise<void> {
+    return call("move_deck", { id, parent, collection });
+  }
+
+  setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void> {
+    return call("set_archived", { kind, id, archived });
+  }
+
+  deleteTree(id: string): Promise<DeleteCounts> {
+    return call("delete_tree", { id });
+  }
+
+  archived(): Promise<Archived[]> {
+    return call("archived");
+  }
+
+  recentlyDeleted(): Promise<Deleted[]> {
+    return call("recently_deleted");
+  }
+
+  restoreDeleted(what: EntityRef): Promise<void> {
+    return call("restore_deleted", { kind: what.kind, id: what.id });
   }
 
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {

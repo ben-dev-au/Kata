@@ -205,7 +205,7 @@
   async function moveNow(collection: string | null) {
     problem = "";
     try {
-      await library.core.moveDeck(id, collection);
+      await library.core.moveDeck(id, null, collection);
     } catch (error) {
       if (isGone(error)) {
         // The deck or that collection was deleted elsewhere: read again, so
