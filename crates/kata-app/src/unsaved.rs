@@ -650,15 +650,19 @@ fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notic
     Ok(())
 }
 
-/// Add `edit` to the file of edits not applied, once.
+/// Add `edit` to the file of edits not applied, once: a copy kept before of
+/// the same edit (the same card and what it set), by a replay stopped
+/// before it was told, is brought up to date with why it wasn't applied and
+/// how the card reads now, as last found.
 fn keep_with_others(
     held: &DataFolder,
     edit: &serde_json::Value,
     notices: &mut Vec<Notice>,
 ) -> io::Result<()> {
     let mut file = not_applied_file(held, notices)?;
-    if !file.edits.contains(edit) {
-        file.edits.push(edit.clone());
+    match file.edits.iter().position(|kept| same_edit(kept, edit)) {
+        Some(at) => file.edits[at] = edit.clone(),
+        None => file.edits.push(edit.clone()),
     }
     let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
     kept_in(held, &held.path().join(NOT_APPLIED_FILE), &bytes)
@@ -698,16 +702,20 @@ fn keep_alone(held: &DataFolder, edit: serde_json::Value) -> io::Result<PathBuf>
 fn kept_alone_before(folder: &Path, edit: &serde_json::Value) -> Option<(PathBuf, NotAppliedFile, usize)> {
     let stem = NOT_APPLIED_FILE.strip_suffix(".json").unwrap_or(NOT_APPLIED_FILE);
     let prefix = format!("{stem}.edit-");
-    let same =
-        |kept: &serde_json::Value| ["card", "yourEdit"].iter().all(|key| kept.get(key) == edit.get(key));
     fs::read_dir(folder).ok()?.filter_map(Result::ok).map(|entry| entry.path()).find_map(|path| {
         if !name_of(&path).starts_with(&prefix) || path.extension().is_none_or(|ext| ext != "json") {
             return None;
         }
         let file = serde_json::from_slice::<NotAppliedFile>(&fs::read(&path).ok()?).ok()?;
-        let at = file.edits.iter().position(same)?;
+        let at = file.edits.iter().position(|kept| same_edit(kept, edit))?;
         Some((path, file, at))
     })
+}
+
+/// Whether two edits not applied are the same edit: the same card and what
+/// it set, whatever was found of why and of the card since.
+fn same_edit(kept: &serde_json::Value, edit: &serde_json::Value) -> bool {
+    ["card", "yourEdit"].iter().all(|key| kept.get(key) == edit.get(key))
 }
 
 /// A file in the data folder as the person is told of it: by its name
@@ -1488,6 +1496,22 @@ mod tests {
         let other = keep_alone(&held, edit("two")).unwrap();
         assert_ne!(other, first, "another edit, a copy of its own");
         assert_eq!(keep_alone(&held, edit("two")).unwrap(), other);
+    }
+
+    #[test]
+    fn an_edit_not_applied_met_again_is_listed_once_with_why_and_how_the_card_reads_as_last_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap();
+        let edit = |why: &str, now: &str| serde_json::json!({"card": "made-up", "why": why, "cardReadsNow": now, "yourEdit": ["one"]});
+        let other = serde_json::json!({"card": "another", "why": "cardDeleted", "cardReadsNow": "", "yourEdit": ["two"]});
+        let mut notices = Vec::new();
+        keep_with_others(&held, &edit("changedElsewhere", "Before"), &mut notices).unwrap();
+        keep_with_others(&held, &other, &mut notices).unwrap();
+        keep_with_others(&held, &edit("cardDeleted", "After"), &mut notices).unwrap();
+        let kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join(NOT_APPLIED_FILE)).unwrap()).unwrap();
+        assert_eq!(kept["edits"], serde_json::json!([edit("cardDeleted", "After"), other]));
     }
 
     #[test]
