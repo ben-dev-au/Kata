@@ -14,7 +14,7 @@ use kata_app::state::{Shared, open_library};
 use kata_app::unsaved::Kept;
 use kata_app::writes::{EDIT_DELAY_MS, Settled, SettledEdit, Unsaved, WriteState};
 use kata_core::clock::ManualClock;
-use kata_core::event::{EntityRef, Op};
+use kata_core::event::{CardField, EntityRef, Op};
 use kata_core::ids::{CardId, EventId};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::Library;
@@ -1017,4 +1017,34 @@ fn an_editors_own_save_still_goes_on_after_its_own_edit_is_refused() {
     let (_, later) = written(shared.flush_edit(card, A).unwrap());
     assert!(matches!(later, EditOutcomeView::Saved { .. }), "{later:?}");
     assert_eq!(sides(&shared, card).0, "A2");
+}
+
+#[test]
+fn an_editors_own_save_still_goes_on_after_its_card_is_deleted_and_comes_back() {
+    let (shared, clock, cards) = shared_with(1);
+    let card = &cards[0];
+    let id: CardId = card.parse().unwrap();
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    shared.edit_card_later(card, A, &seen, edit_front("A1")).unwrap();
+    assert!(matches!(written(shared.flush_edit(card, A).unwrap()).1, EditOutcomeView::Saved { .. }));
+    // A phone that has the card.
+    let phone_clock = ManualClock::new(T0);
+    let mut phone = Library::open_in_memory(Box::new(phone_clock.clone())).unwrap();
+    let none = VersionVector::default();
+    phone.apply_remote(&shared.after_writes(|lib| Ok(lib.events_since(&none)?)).unwrap()).unwrap();
+    // Deleted here, so B's edit finds it gone.
+    clock.set(T0 + 60_000);
+    shared.after_writes(|lib| Ok(lib.delete(EntityRef::Card(id))?)).unwrap();
+    shared.edit_card_later(card, B, &seen, edit_front("B1")).unwrap();
+    assert!(matches!(written(shared.flush_edit(card, B).unwrap()).1, EditOutcomeView::Gone));
+    // The phone edited the back after the delete: syncing it brings the card back.
+    phone_clock.set(T0 + 120_000);
+    phone.edit_card(id, vec![CardField::Back("Phone".into())]).unwrap();
+    let from_phone = phone.events_since(&none).unwrap();
+    shared.after_writes(|lib| Ok(lib.apply_remote(&from_phone)?)).unwrap();
+    // A's page hasn't heard of its own save yet, so it still sends from the read.
+    shared.edit_card_later(card, A, &seen, edit_front("A2")).unwrap();
+    let (_, later) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(later, EditOutcomeView::Saved { .. }), "{later:?}");
+    assert_eq!(sides(&shared, card), ("A2".into(), "Phone".into()));
 }

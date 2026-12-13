@@ -592,12 +592,10 @@ export class FakeWrites {
     remember({ edit: item.number, outcome: value });
     if (value.kind === "saved") {
       record.ours = [...record.ours.slice(-63), { from, to: value.seen, editor: item.editor }];
-    } else if (value.kind === "gone") {
-      // The card is deleted: every edit of it is refused from now on.
-      record.ours = [];
     }
     // Any other outcome wrote nothing, so the queue's own writes still go on
-    // from their stamps, as the core's: those move on only for the fields
-    // each wrote, so a change made elsewhere since is still met.
+    // from their stamps, a card deleted since included, as the core's: those
+    // move on only for the fields each wrote, so a change made elsewhere
+    // since is still met.
   }
 }
