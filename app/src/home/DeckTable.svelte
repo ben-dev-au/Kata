@@ -23,6 +23,49 @@
   }
 
   const { nodes, label, sort, onsort, isExpanded, ontoggle, onopen, now }: Props = $props();
+
+  /**
+   * A tree grid's keys, on a row's buttons: Up and Down go row to row, Home
+   * and End to the first and last, Right opens a row and then steps into it,
+   * Left closes it and then steps out to the row it is inside.
+   */
+  function keys(event: KeyboardEvent) {
+    const table = event.currentTarget as HTMLElement;
+    const row = (event.target as HTMLElement).closest<HTMLElement>("[data-row]");
+    if (!row || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const all = [...table.querySelectorAll<HTMLElement>("[data-row]")];
+    const at = all.indexOf(row);
+    const id = row.dataset["row"] ?? "";
+    const level = Number(row.getAttribute("aria-level"));
+    const expanded = row.getAttribute("aria-expanded");
+    let to: HTMLElement | undefined;
+    switch (event.key) {
+      case "ArrowDown":
+        to = all[at + 1];
+        break;
+      case "ArrowUp":
+        to = all[at - 1];
+        break;
+      case "Home":
+        to = all[0];
+        break;
+      case "End":
+        to = all.at(-1);
+        break;
+      case "ArrowRight":
+        if (expanded === "false") ontoggle(id);
+        else if (expanded === "true") to = all[at + 1];
+        break;
+      case "ArrowLeft":
+        if (expanded === "true") ontoggle(id);
+        else to = all.slice(0, at).reverse().find((r) => Number(r.getAttribute("aria-level")) < level);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    to?.querySelector<HTMLElement>("button[data-deck]")?.focus();
+  }
   type Column = Exclude<SortKey, "name">;
   const HEADS: Record<Column, string> = { due: "Due", cards: "Cards", mastered: "Mastered", studied: "Last studied", changed: "Last changed", learnBy: "Learn by" };
   const WIDTHS: Record<Column, string> = { due: "4.5rem", cards: "4.5rem", mastered: "7.25rem", studied: "8.25rem", changed: "8.25rem", learnBy: "5.75rem" };
@@ -98,7 +141,7 @@
   </span>
 {/snippet}
 
-<div class="table" role="treegrid" aria-label={label} data-deck-table style:--cols={columns.map((k) => WIDTHS[k]).join(" ")} style:--phone-cols={columns.filter(onPhone).map((k) => WIDTHS[k]).join(" ")}>
+<div class="table" role="treegrid" tabindex="-1" aria-label={label} onkeydown={keys} data-deck-table style:--cols={columns.map((k) => WIDTHS[k]).join(" ")} style:--phone-cols={columns.filter(onPhone).map((k) => WIDTHS[k]).join(" ")}>
   <div class="trow headrow" role="row">
     {@render head("name", "Deck")}
     {#each columns as key (key)}{@render head(key, HEADS[key], !onPhone(key))}{/each}

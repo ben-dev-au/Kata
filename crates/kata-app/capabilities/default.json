@@ -8,6 +8,7 @@
   "permissions": [
     "allow-app-info",
     "allow-decks",
+    "allow-hidden-decks",
     "allow-collections",
     "allow-browse",
     "allow-browse-at",

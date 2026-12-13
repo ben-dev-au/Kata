@@ -22,6 +22,7 @@
     clock: { paths: ["M10 6.2V10l2.6 1.6"], circles: [[10, 10, 6.4]] },
     // A deck with decks inside it.
     stack: { paths: ["M4 7.5h12v8H4z", "M5.5 5.2h9", "M7 3h6"] },
+    one: { paths: ["M5 5h10v10.5H5z"] },
     // Comes round again: the next review.
     again: { paths: ["M15.6 8.4A6 6 0 1 0 16 11", "M16.2 4.6v3.9h-3.9"] },
     tick: { paths: ["M5 10.5l3.2 3.2L15 6.5"] },

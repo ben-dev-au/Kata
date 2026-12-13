@@ -672,10 +672,27 @@ export class FakeCore implements CoreApi {
     });
   }
 
+  hiddenDecks(day: Day): Promise<DeckSummary[]> {
+    return this.#afterOwnWrites(() => this.#hiddenRead(day));
+  }
+
+  #hiddenRead(asked: Day): Promise<DeckSummary[]> {
+    return this.#answer(() => {
+      const day = checkDay(asked);
+      this.#listsReadable();
+      const begun = this.#begun(day);
+      const places = this.#places();
+      const studied = this.#lastStudied();
+      // Hidden decks give no new cards today, so none of the day's slots.
+      return this.#decks.filter((d) => places.get(d.id)?.hidden).map((d) => this.#summary(d, { day, begun, slots: 0, taken: new Map() }, places.get(d.id), studied));
+    });
+  }
+
   collections(): Promise<CollectionSummary[]> {
     return this.#answer(() => {
       this.#listsReadable();
-      return this.#collections.map((c) => ({ ...c }));
+      // An archived collection is listed by Archived, not offered as a place.
+      return this.#collections.filter((c) => !this.#archivedCollections.has(c.id)).map((c) => ({ ...c }));
     });
   }
 
@@ -708,8 +725,8 @@ export class FakeCore implements CoreApi {
     if ([...query.text].length > MAX_SEARCH_CHARS) {
       throw badInput("the search text is too long");
     }
-    // In one deck: its cards and those of every deck inside it.
-    const within = query.deck === null ? null : new Set(subtree(this.#places(), parsedId(query.deck)));
+    // In one deck: its cards and those of every deck inside it, or its own only.
+    const within = query.deck === null ? null : new Set(query.own === true ? [parsedId(query.deck)] : subtree(this.#places(), parsedId(query.deck)));
     const cursor = after === null ? null : decodeCursor(after);
     if (after !== null && cursor === null) {
       throw badInput("that list position is not one a page gave");

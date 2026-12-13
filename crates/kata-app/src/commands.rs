@@ -106,6 +106,9 @@ pub struct BrowseInput {
     pub text: String,
     pub state: Option<CardState>,
     pub deck: Option<String>,
+    /// Only the deck's own cards; left out, everything inside it too.
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Where to study, as the webview sends it; a deck's id as text.
@@ -238,7 +241,7 @@ pub fn browse(
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
     let deck = query.deck.as_deref().map(deck_id).transpose()?;
-    let query = BrowseQuery { text: query.text, state: query.state, deck };
+    let query = BrowseQuery { text: query.text, state: query.state, deck, own: query.own };
     Ok(lib.browse(&query, after, limit)?)
 }
 
@@ -255,7 +258,7 @@ pub fn browse_at(
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
     let deck = query.deck.as_deref().map(deck_id).transpose()?;
-    let query = BrowseQuery { text: query.text, state: query.state, deck };
+    let query = BrowseQuery { text: query.text, state: query.state, deck, own: query.own };
     Ok(lib.browse_at(&query, index, limit)?)
 }
 
@@ -345,6 +348,15 @@ pub fn deck_or_collection(kind: &str, id: &str) -> Result<EntityRef, CommandErro
 pub fn set_archived(lib: &mut Library, kind: &str, id: &str, archived: bool) -> Result<(), CommandError> {
     let target = deck_or_collection(kind, id)?;
     lib.set_archived(target, archived).map_err(CommandError::or_gone)
+}
+
+/// The decks Home leaves out (archived, or under or in something archived).
+///
+/// # Errors
+/// The library's own errors.
+pub fn hidden_decks(lib: &Library, day: &DayInput) -> Result<Vec<DeckSummary>, CommandError> {
+    let day = checked_day(lib, day)?;
+    Ok(lib.hidden_decks(&day)?)
 }
 
 /// What deleting a deck would take, for the question before it.

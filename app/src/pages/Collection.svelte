@@ -8,6 +8,8 @@
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
   import PageHead from "./PageHead.svelte";
+  import AskDialog, { type Answer } from "../names/AskDialog.svelte";
+  import Icon from "../nav/Icon.svelte";
 
   const { params }: { params: Params } = $props();
   const { router, library, home, motion } = useApp();
@@ -25,6 +27,27 @@
     void library.changes;
     return Date.now();
   });
+
+  let asking = $state(false);
+  let asker: HTMLElement | null = null;
+  const plural = (count: number, one: string) => `${count.toLocaleString("en-AU")} ${one}${count === 1 ? "" : "s"}`;
+  /** Archiving a collection takes its decks out of Home and review with it (decision 113). */
+  const archiveAnswers: Answer[] = [
+    {
+      label: "Archive",
+      kind: "go",
+      act: async () => {
+        await library.core.setArchived("collection", id, true);
+        await library.settle();
+        router.back();
+      },
+    },
+  ];
+
+  function asked() {
+    asking = false;
+    if (asker?.isConnected) asker.focus();
+  }
 </script>
 
 <PageHead title={name} sub={count === 1 ? "1 deck" : `${count.toLocaleString("en-AU")} decks`} back />
@@ -41,8 +64,44 @@
     reduced={motion.reduced}
   />
 {/if}
+{#if id !== "none" && library.collection(id)}
+  <div class="more">
+    <button
+      class="archive"
+      data-archive-collection
+      onclick={(e) => {
+        asker = e.currentTarget;
+        asking = true;
+      }}><Icon name="archive" />Archive collection</button
+    >
+  </div>
+{/if}
+{#if asking}
+  <AskDialog title="Archive {name}?" body="It and its {plural(count, "deck")} leave Home and today's reviews. Everything is kept, with its history. Restore it any time from Archived." answers={archiveAnswers} onclose={asked} />
+{/if}
 
 <style>
+  .more {
+    display: flex;
+    margin-top: 1.5rem;
+  }
+
+  .archive {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.875rem;
+    cursor: pointer;
+  }
+
   .empty {
     margin: 0;
     padding: 0.875rem 1rem;

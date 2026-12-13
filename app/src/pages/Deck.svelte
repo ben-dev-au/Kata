@@ -34,8 +34,10 @@
   const id = (() => params["id"] ?? "")();
   const deck = $derived(library.deck(id));
   const learnDay = $derived(library.date === null ? new Date().toISOString().slice(0, 10) : dayText(library.date));
+  /** The decks its tree is drawn from: a hidden deck's are hidden too, so it takes them in. */
+  const pool = $derived(deck?.hidden ? [...library.decks, ...library.hiddenDecks] : library.decks);
   /** The deck in the tree: what it and everything inside it hold, and the decks above it. */
-  const found = $derived(findNode(buildTree(library.decks, learnDay), id));
+  const found = $derived(findNode(buildTree(pool, learnDay), id));
   const totals = $derived(found?.node.totals ?? null);
   /** What the deck and everything inside it hold; nothing while it isn't shown. */
   const held = $derived(totals ?? { dueCards: 0, total: 0, mastered: 0, learning: 0, unreviewed: 0 });
@@ -92,7 +94,17 @@
     },
   ];
   const n = (count: number) => count.toLocaleString("en-AU");
-  const source = listOf(library.core, { text: "", state: null, deck: id });
+  /** Whether the card list shows the deck's own cards, not everything inside it (decision 126). */
+  let own = $state(false);
+  const source = $derived(listOf(library.core, { text: "", state: null, deck: id, own }));
+  /** The deck's own cards, as its own counts give them. */
+  const ownTotal = $derived(deck?.total ?? 0);
+  const listed = $derived(own ? ownTotal : held.total);
+
+  async function restore() {
+    await library.core.setArchived("deck", id, false);
+    await library.settle();
+  }
   let failed = $state(false);
   /** Why a practice mode can't open on this deck, read again whenever the library changes; `null` until first known. */
   let reasons = $state<Reasons | null>(null);
@@ -292,6 +304,13 @@
     onopencollection={(c, from) => router.push("collection", { id: c ?? "none" }, from)}
     onopendeck={(d, from) => router.push("deck", { id: d }, from)}
   />
+  {#if deck.hidden}
+    <!-- Kept, but out of Home and review until restored (decision 126). -->
+    <div class="banner" data-archived-banner role="status">
+      <span class="say"><Icon name="archive" />{deck.archived ? "Archived" : "Inside something archived"}: not offered for review</span>
+      {#if deck.archived}<button class="restore" onclick={() => void restore()}>Restore</button>{/if}
+    </div>
+  {/if}
   <div class="layout">
     <div class="figures">
       <!-- Colour at the summary (decision 125): red asks for attention, green is mastered; a zero is no signal. -->
@@ -384,7 +403,7 @@
             <Icon name="chevron" />
           </button>
           <button class="mode" data-move-deck onclick={(e) => void ask("move", e.currentTarget)}><span><b>Move to</b></span></button>
-          <button class="mode" data-archive-deck onclick={(e) => void ask("archive", e.currentTarget)}><span><b>Archive</b></span></button>
+          {#if !deck.archived}<button class="mode" data-archive-deck onclick={(e) => void ask("archive", e.currentTarget)}><span><b>Archive</b></span></button>{/if}
           <button class="mode" data-delete-deck onclick={(e) => void ask("delete", e.currentTarget)}><span><b>Delete</b></span></button>
         </div>
       </section>
@@ -415,13 +434,26 @@
         {/if}
       </div>
       {#if held.total > 0}
+        {#if inside.length > 0}
+          <!-- With decks inside: everything, or this deck's own cards (decision 126). -->
+          <div class="scope" role="group" aria-label="Which cards">
+            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(held.total)} cards" onclick={() => (own = false)}><Icon name="stack" />All {n(held.total)}</button>
+            <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => (own = true)}
+              ><Icon name="one" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
+            >
+          </div>
+        {/if}
         {#if failed}
           <div class="failed">
             <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
             <button class="again" onclick={retry}>Try again</button>
           </div>
         {/if}
-        <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:failed />
+        {#if listed > 0}
+          <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:failed />
+        {:else}
+          <p class="empty">{deck.name} holds no cards of its own; they're in the decks inside it.</p>
+        {/if}
       {:else}
         <p class="empty">This deck is empty. Cards you add will show here.</p>
       {/if}
@@ -555,6 +587,98 @@
 
   .side {
     grid-area: side;
+  }
+
+  .banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    margin: 0 0 1rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius);
+    background: var(--sunk);
+    font-size: 0.875rem;
+  }
+
+  .banner .say {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .banner .say :global(.icon) {
+    color: var(--muted);
+  }
+
+  .restore {
+    min-height: 2.5rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .scope {
+    display: inline-flex;
+    max-width: 100%;
+    margin: 0 0 0.75rem;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--sunk);
+  }
+
+  .scope button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+    min-height: 1.875rem;
+    padding: 0 0.7rem;
+    border: 0;
+    border-radius: 999px;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+
+  /* A taller target than it looks. */
+  .scope button::after {
+    content: "";
+    position: absolute;
+    inset: -0.4375rem 0;
+  }
+
+  .scope button[aria-pressed="true"] {
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .scope :global(.icon) {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .scope-label {
+    display: inline-flex;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .scope-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .cards {

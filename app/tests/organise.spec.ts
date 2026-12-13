@@ -123,6 +123,33 @@ test("the_table_expands_a_row_to_its_sub_decks", async ({ page }) => {
   await expect(deck(home(page), "Five due")).toBeVisible();
 });
 
+test("the_table_moves_and_opens_rows_with_arrow_keys", async ({ page }) => {
+  await nest(page);
+  await home(page).locator("[data-layout=table]").click();
+  const table = home(page).locator("[data-deck-table]").first();
+  const named = (name: string) => table.locator("[data-row]").filter({ has: page.locator("[data-name]", { hasText: new RegExp(`^${name}$`) }) });
+  const opener = (name: string) => named(name).locator("button[data-deck]");
+  await opener("None due").focus();
+  // Right opens a row, then steps into it; Left steps back out, then closes it.
+  await page.keyboard.press("ArrowRight");
+  await expect(named("None due")).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(opener("Five due")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(opener("None due")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(named("None due")).toHaveAttribute("aria-expanded", "false");
+  // Down and Up go row to row; End and Home to the last and first.
+  await page.keyboard.press("ArrowDown");
+  await expect(opener("None due")).not.toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(opener("None due")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(table.locator("[data-row]").last().locator("button[data-deck]")).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(table.locator("[data-row]").first().locator("button[data-deck]")).toBeFocused();
+});
+
 test("the_view_choice_stays_after_a_restart", async ({ page }) => {
   await page.goto("/?library=stacks");
   await home(page).locator("[data-layout=table]").click();
@@ -243,3 +270,83 @@ async function openKept(page: Page, kind: "archived" | "deleted"): Promise<void>
   if (!wide(page)) await page.locator("[data-place=you]").first().click();
   await page.locator(`[data-page-link=${kind}]`).first().click();
 }
+
+test("a_deck_archived_elsewhere_says_so_on_its_page_and_restores", async ({ page }) => {
+  await nest(page);
+  await deck(home(page), "One due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("One due"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  const banner = top(page).locator("[data-archived-banner]");
+  await expect(banner).toContainText("Archived: not offered for review");
+  await banner.getByRole("button", { name: "Restore" }).click();
+  await expect(banner).toHaveCount(0);
+  await page.locator("[data-place=home]").first().click();
+  await expect(deck(home(page), "One due")).toBeVisible();
+});
+
+test("a_deck_inside_an_archived_one_says_why_it_is_hidden", async ({ page }) => {
+  await nest(page);
+  await deck(home(page), "None due").click();
+  await deck(top(page), "Five due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Five due");
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("None due"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  const banner = top(page).locator("[data-archived-banner]");
+  await expect(banner).toContainText("Inside something archived: not offered for review");
+  await expect(banner.getByRole("button")).toHaveCount(0);
+});
+
+test("a_deck_of_decks_lists_all_its_cards_or_its_own", async ({ page }) => {
+  await nest(page);
+  await deck(home(page), "None due").click();
+  const scope = top(page).getByRole("group", { name: "Which cards" });
+  const all = scope.getByRole("button", { name: "Everything inside None due, 150 cards" });
+  const own = scope.getByRole("button", { name: "None due only, 50 cards" });
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(all).toHaveText("All 150");
+  await own.click();
+  await expect(own).toHaveAttribute("aria-pressed", "true");
+  await expect(top(page).locator("[data-card-list] [data-card]").first()).toContainText("None due");
+  const decks = await top(page).locator("[data-card-list] [data-front]").allTextContents();
+  expect(decks.length).toBeGreaterThan(0);
+  expect(decks.every((front) => front.includes("None due"))).toBe(true);
+});
+
+test("browse_names_an_archived_decks_cards_as_archived", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("None due"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-place=browse]").first().click();
+  await top(page).getByRole("searchbox").fill("None due");
+  const row = top(page).locator("[data-card-list] [data-card]").first();
+  await expect(row.locator("[data-row-deck]")).toHaveText("None due (archived)");
+});
+
+test("archiving_a_collection_takes_it_off_home_until_restored", async ({ page }) => {
+  await page.goto("/");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.locator("[data-place=browse]").first().click();
+  await top(page).locator("[data-collection]", { hasText: "Languages" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await top(page).locator("[data-archive-collection]").click();
+  const ask = page.getByRole("dialog", { name: "Archive Languages?" });
+  await ask.getByRole("button", { name: "Archive", exact: true }).click();
+  await page.locator("[data-place=home]").first().click();
+  await expect(home(page).getByRole("heading", { name: "Languages" })).toHaveCount(0);
+  await openKept(page, "archived");
+  const row = top(page).locator("[data-kept-row]", { hasText: "Languages" });
+  await row.getByRole("button", { name: /Restore/ }).click();
+  await page.locator("[data-place=home]").first().click();
+  await expect(home(page).getByRole("heading", { name: "Languages" })).toBeVisible();
+});

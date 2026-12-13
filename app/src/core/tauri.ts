@@ -17,6 +17,7 @@ import {
   type CoreErrorDetail,
   type Day,
   type DeckList,
+  type DeckSummary,
   type DeleteCounts,
   type Deleted,
   type EntityRef,
@@ -65,6 +66,10 @@ export class TauriCore implements CoreApi {
 
   decks(day: Day): Promise<DeckList> {
     return call("decks", { day });
+  }
+
+  hiddenDecks(day: Day): Promise<DeckSummary[]> {
+    return call("hidden_decks", { day });
   }
 
   collections(): Promise<CollectionSummary[]> {

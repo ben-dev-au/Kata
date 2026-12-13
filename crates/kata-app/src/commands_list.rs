@@ -6,6 +6,7 @@
 pub const COMMANDS: &[&str] = &[
     "app_info",
     "decks",
+    "hidden_decks",
     "collections",
     "browse",
     "browse_at",

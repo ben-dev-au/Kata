@@ -40,13 +40,15 @@ const ROW_CHARS: usize = 200;
 const ROW_READ_CHARS: u32 = 2_000;
 
 /// What to list: cards holding every word of `text` (case and accents
-/// ignored), in `state`, in `deck` or a deck inside it. Empty text and
-/// `None` match all.
+/// ignored), in `state`, in `deck` or a deck inside it (in `deck` alone
+/// when `own`). Empty text and `None` match all.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct BrowseQuery {
     pub text: String,
     pub state: Option<CardState>,
     pub deck: Option<DeckId>,
+    /// Only the deck's own cards, none from the decks inside it.
+    pub own: bool,
 }
 
 /// One card in a list.
@@ -145,7 +147,11 @@ impl Filter {
         let mut filter = Self { sql: String::new(), values: vec![Value::Integer(now_ms)], due_only: false };
         if let Some(deck) = query.deck {
             let deck = filter.value(Value::Blob(deck.as_uuid().as_bytes().to_vec()));
-            let _ = write!(filter.sql, " AND k.deck IN ({})", super::tree::subtree_sql(&deck));
+            if query.own {
+                let _ = write!(filter.sql, " AND k.deck = {deck}");
+            } else {
+                let _ = write!(filter.sql, " AND k.deck IN ({})", super::tree::subtree_sql(&deck));
+            }
         }
         filter.text(&query.text);
         if let Some(state) = query.state {

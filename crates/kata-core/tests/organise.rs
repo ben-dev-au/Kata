@@ -245,3 +245,53 @@ fn archived_lists_what_was_archived_and_how_much_it_holds() {
     lib.set_archived(EntityRef::Deck(course), false).unwrap();
     assert_eq!(lib.archived().unwrap().len(), 1);
 }
+
+/// A deck's card list can show everything inside it or its own cards only
+/// (decision 126 e).
+#[test]
+fn browse_lists_a_decks_own_cards_or_everything_inside() {
+    let (mut lib, _) = device_at(T0);
+    let course = lib.create_deck("Course", None).unwrap();
+    let topic = lib.create_deck("Topic", None).unwrap();
+    lib.move_deck(topic, Some(course), None).unwrap();
+    lib.add_card(course, card(CardKind::Basic, "own")).unwrap();
+    lib.add_card(topic, card(CardKind::Basic, "inside")).unwrap();
+    let fronts = |own: bool| -> Vec<String> {
+        let query = kata_core::store::BrowseQuery { deck: Some(course), own, ..Default::default() };
+        let mut rows: Vec<String> =
+            lib.browse(&query, None, 50).unwrap().rows.into_iter().map(|r| r.front).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(fronts(false), ["inside", "own"]);
+    assert_eq!(fronts(true), ["own"]);
+}
+
+/// The decks Home leaves out, for a deck page and Browse to name them.
+#[test]
+fn hidden_decks_are_the_ones_home_leaves_out() {
+    let (mut lib, _) = device_at(T0);
+    let shown = lib.create_deck("Shown", None).unwrap();
+    let old = lib.create_deck("Old", None).unwrap();
+    let under = lib.create_deck("Under", None).unwrap();
+    lib.move_deck(under, Some(old), None).unwrap();
+    lib.set_deck(old, vec![kata_core::event::DeckField::Archived(true)]).unwrap();
+    let hidden = lib.hidden_decks(&Day::utc(T0)).unwrap();
+    let names: Vec<(&str, bool, bool)> =
+        hidden.iter().map(|d| (d.name.as_str(), d.archived, d.hidden)).collect();
+    assert_eq!(names, [("Old", true, true), ("Under", false, true)]);
+    assert!(lib.decks(&Day::utc(T0)).unwrap().iter().all(|d| d.id == shown));
+}
+
+/// An archived collection leaves the collection list, so nothing offers it
+/// as a place for a deck; Archived still lists it to restore (decision 113).
+#[test]
+fn an_archived_collection_leaves_the_collection_list() {
+    let (mut lib, _) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    lib.create_collection("Work").unwrap();
+    lib.set_archived(EntityRef::Collection(uni), true).unwrap();
+    let names: Vec<String> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["Work"]);
+    assert_eq!(lib.archived().unwrap().len(), 1);
+}

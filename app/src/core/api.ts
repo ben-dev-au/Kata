@@ -59,11 +59,12 @@ export type CardState = "new" | "learning" | "mastered" | "due";
 
 export type CardKind = "basic" | "reversed" | "cloze" | "typed" | "multiple_choice";
 
-/** What a list shows: cards holding every word of `text` (case and accents ignored), in `state`, in `deck`. */
+/** What a list shows: cards holding every word of `text` (case and accents ignored), in `state`, in `deck` or a deck inside it (only `deck` itself when `own`). */
 export interface BrowseQuery {
   text: string;
   state: CardState | null;
   deck: string | null;
+  own?: boolean;
 }
 
 export interface BrowseRow {
@@ -541,6 +542,8 @@ export interface CoreApi {
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
   decks(day: Day): Promise<DeckList>;
+  /** The decks `decks` leaves out (archived, inside an archived deck, or in an archived collection), for a deck page and Browse to name them. */
+  hiddenDecks(day: Day): Promise<DeckSummary[]>;
   collections(): Promise<CollectionSummary[]>;
   /** A page of the cards `query` matches, after `after` (a page's `next`), `limit` rows at most (1 to 500). */
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage>;

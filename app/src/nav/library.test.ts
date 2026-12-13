@@ -2,7 +2,7 @@
 // The library keeps to the user's day: at midnight, and when the window
 // comes back after a night away, it reloads with the new day.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CoreError, type CountedDay, type Day, type DeckList, type NextDue, type Scope, type StudyPage, type StudyQuery, type Today } from "../core/api";
+import { CoreError, type CountedDay, type Day, type DeckList, type DeckSummary, type NextDue, type Scope, type StudyPage, type StudyQuery, type Today } from "../core/api";
 import { FakeCore, SCREENSHOT } from "../core/fake";
 import { daysSince1970, pinDeviceZone } from "../core/pinned-zone";
 import { isZone, localDay } from "../core/zoned";
@@ -439,6 +439,10 @@ class NewerCore extends FakeCore {
     return super.decks(this.#known(day));
   }
 
+  override hiddenDecks(day: Day): Promise<DeckSummary[]> {
+    return super.hiddenDecks(this.#known(day));
+  }
+
   override today(day: Day): Promise<Today> {
     return super.today(this.#known(day));
   }
@@ -457,7 +461,8 @@ test("a_zone_the_core_knows_but_the_browser_does_not_is_still_sent_and_the_cores
   expect([library.day.zone, library.now().zone]).toEqual([zone, zone]);
   expect(library.dayRead).toEqual((await core.decks({ zone, now: Date.now() })).day);
   expect(library.date).toBe(december(7));
-  expect(core.asked).toEqual([zone, zone]);
+  // The load's two reads (shown and hidden decks) and the check's own.
+  expect(core.asked).toEqual([zone, zone, zone]);
 });
 
 /** A core that refuses `zone` only when asked for the next review, as one updated meanwhile might. */

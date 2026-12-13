@@ -275,6 +275,20 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn decks(&self, day: &Day) -> Result<Vec<DeckSummary>> {
+        self.deck_summaries(day, false)
+    }
+
+    /// The live decks [`Library::decks`] leaves out: archived, inside an
+    /// archived deck, or in an archived collection; in tree order. For a
+    /// deck page and Browse to name and mark them.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn hidden_decks(&self, day: &Day) -> Result<Vec<DeckSummary>> {
+        self.deck_summaries(day, true)
+    }
+
+    fn deck_summaries(&self, day: &Day, hidden: bool) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
         let begun = super::study::begun_today(2, 4);
         // A card that takes a slot but is due counts as due, not as new.
@@ -338,12 +352,12 @@ impl Library {
                LEFT JOIN today t ON t.deck = d.id
                LEFT JOIN started s ON s.deck = d.id
                LEFT JOIN taken n ON n.deck = d.id
-             WHERE {DECK_IS_LIVE} AND d.hidden = 0
+             WHERE {DECK_IS_LIVE} AND d.hidden = ?5
              ORDER BY d.path_key, d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
-        let rows = stmt.query_map(params![now, day.start_ms(), new_per_day, day.end_ms()], |r| {
+        let rows = stmt.query_map(params![now, day.start_ms(), new_per_day, day.end_ms(), hidden], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,
@@ -376,13 +390,14 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Live collections by name, ignoring case as decks do.
+    /// Live collections that aren't archived, by name, ignoring case as
+    /// decks do. An archived one is listed by [`Library::archived`].
     ///
     /// # Errors
     /// Database errors.
     pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, name FROM collections WHERE live = 1 ORDER BY kata_sort_key(name), id",
+            "SELECT id, name FROM collections WHERE live = 1 AND archived = 0 ORDER BY kata_sort_key(name), id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(CollectionSummary { id: CollectionId::from_uuid(r.get(0)?), name: r.get(1)? })
