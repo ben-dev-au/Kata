@@ -1,13 +1,17 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Home: today's date, what's ready, and every deck as a stack, by collection. -->
+<!-- Home: today's date, what's ready, and every deck as a stack, by collection, sorted as chosen on this device. -->
 <script lang="ts">
   import { tick } from "svelte";
   import { answersWaiting, isGone, type DeckSummary, type Today, type Waiting } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
-  import DeckItem from "../home/DeckItem.svelte";
+  import { dayText } from "../home/card";
+  import DeckCard from "../home/DeckCard.svelte";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
   import ReadyBar from "../home/ReadyBar.svelte";
+  import SortControl from "../home/SortControl.svelte";
+  import { sortDecks, type Sortable } from "../home/sort";
+  import { ownTotals } from "../home/totals";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
   import { calendarDate } from "../nav/day";
@@ -17,14 +21,36 @@
     readonly key: string;
     readonly name: string;
     readonly decks: readonly DeckSummary[];
+    readonly cards: readonly Sortable[];
   }
 
-  const { router, library } = useApp();
+  const { router, library, home } = useApp();
+  /** The day the learn-by dates are read against, and the time the next review is told from. */
+  const learnDay = $derived(library.date === null ? new Date().toISOString().slice(0, 10) : dayText(library.date));
+  const now = $derived.by(() => {
+    void library.changes;
+    return Date.now();
+  });
+  /** How many decks each deck has directly inside it. */
+  const inside = $derived.by(() => {
+    const counts: Record<string, number> = {};
+    for (const d of library.decks) if (d.parent !== null) counts[d.parent] = (counts[d.parent] ?? 0) + 1;
+    return counts;
+  });
 
   const groups: Group[] = $derived.by(() => {
-    const list = library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id) }));
+    const group = (key: string, name: string, decks: readonly DeckSummary[]): Group => ({
+      key,
+      name,
+      decks,
+      cards: sortDecks(
+        decks.map((deck) => ({ deck, totals: ownTotals(deck, learnDay) })),
+        home.sort,
+      ),
+    });
+    const list = library.collections.map((c) => group(c.id, c.name, library.decksIn(c.id)));
     const loose = library.decksIn(null);
-    return loose.length > 0 ? [...list, { key: "none", name: "No collection", decks: loose }] : list;
+    return loose.length > 0 ? [...list, group("none", "No collection", loose)] : list;
   });
 
   /** What today offers, read with the decks: on each visit, change and focus. */
@@ -141,8 +167,14 @@
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead}>{@render newMenu()}</ReadyBar>
+<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} main={home.main}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} days={catchingUp} />
+
+{#if library.decks.length > 1}
+  <div class="viewbar">
+    <SortControl choice={home.sort} onchange={(choice) => (home.sort = choice)} />
+  </div>
+{/if}
 
 <div class="sections">
   {#each groups as group (group.key)}
@@ -151,8 +183,8 @@
         <h2 id="group-{group.key}" dir="auto">{group.name}</h2>
         <span data-section-status>{status(group.decks)}</span>
       </div>
-      {#each group.decks as deck (deck.id)}
-        <DeckItem {deck} onopen={(from) => router.push("deck", { id: deck.id }, from)} />
+      {#each group.cards as { deck, totals } (deck.id)}
+        <DeckCard {deck} {totals} inside={inside[deck.id] ?? 0} main={home.main} {now} onopen={(from) => router.push("deck", { id: deck.id }, from)} />
       {:else}
         <p class="empty">Nothing here yet. Add a deck when you're ready.</p>
       {/each}
@@ -199,13 +231,20 @@
     font-size: 2.125rem;
   }
 
+  .viewbar {
+    display: flex;
+    justify-content: flex-start;
+    margin: 1.5rem 0 -0.375rem;
+  }
+
   .sections {
     display: grid;
     align-items: start;
   }
 
+  /* Up to three columns, each wide enough for a card at any text size. */
   :global(.wide) .sections {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(max(min(100%, 15rem), calc((100% - 3.5rem) / 3)), 1fr));
     column-gap: 1.75rem;
   }
 

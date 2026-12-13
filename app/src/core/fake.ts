@@ -1682,6 +1682,14 @@ export class FakeCore implements CoreApi {
       if (at !== undefined && (lastStudied === null || at > lastStudied)) lastStudied = at;
       changed = Math.max(changed, c.edited ?? c.added);
     }
+    const due = prompts((s) => s.due !== null && s.due <= now);
+    // A resting deck's next review: its soonest prompt, once none is due.
+    let soonest: number | null = null;
+    for (const c of cards) {
+      for (const s of c.prompts.values()) {
+        if (s.due !== null && (soonest === null || s.due < soonest)) soonest = s.due;
+      }
+    }
     return {
       id: deck.id,
       name: deck.name,
@@ -1691,7 +1699,8 @@ export class FakeCore implements CoreApi {
       hidden: place?.hidden ?? false,
       lastStudied,
       changed,
-      due: prompts((s) => s.due !== null && s.due <= now),
+      nextDue: due === 0 ? soonest : null,
+      due,
       dueCards: count((c) => this.#state(c) === "due"),
       new: prompts((s) => s.due === null),
       total: all.length,

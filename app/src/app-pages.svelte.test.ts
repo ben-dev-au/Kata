@@ -158,7 +158,7 @@ describe("study settings changed on You", () => {
     app.button(choices, "10").click();
     await vi.waitFor(async () => expect((await core.workload()).newPerDay).toBe(10));
     app.target.querySelector<HTMLElement>("[data-place=home]")?.click();
-    await vi.waitFor(() => expect(ready()).toContain("5 cards"));
+    await vi.waitFor(() => expect(app.target.querySelector("[data-page=home] [data-ready-day]")?.getAttribute("data-cards")).toBe("5"));
   });
 });
 
@@ -166,12 +166,13 @@ describe("Home's ready bar", () => {
   // Home's ready bar, mounted in the app: its words for a short day's offer.
   reduceMotion();
 
-  test("a one-minute offer says minute, not minutes", async () => {
+  test("a one-minute offer says about 1 min", async () => {
     const core = new FakeCore({ specs: [{ name: "Words", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }] });
     await core.setSetting("daily_minutes", "5");
     const app = await mountApp(core);
     onTestFinished(() => app.close());
-    await vi.waitFor(() => expect(app.target.querySelector("[data-ready-time]")?.textContent).toBe("About 1 minute, from 1 deck"));
+    await vi.waitFor(() => expect(app.target.querySelector("[data-ready-time]")?.textContent).toBe("1 min"));
+    expect(app.target.querySelector("[data-ready]")?.getAttribute("aria-label")).toBe("1 to do today: 0 due and 1 new, about 1 min, 0 done today");
   });
 });
 

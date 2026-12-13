@@ -1774,3 +1774,27 @@ fn a_hidden_deck_is_not_in_today_s_offer_but_stays_scheduled() {
     };
     assert_eq!(due_of(&d.lib.snapshot().unwrap()), due_of(&before));
 }
+
+/// Home's ring splits today's offer into new and due (decision 129): the
+/// offered cards asked only for new prompts, with or without a daily time.
+#[test]
+fn today_says_how_many_offered_cards_are_new() {
+    let mut d = Day::new();
+    let deck = d.deck("Older");
+    d.due_cards(deck, 30, 30);
+    let fresh = d.new_cards(deck, 25, 30);
+    let new: HashSet<_> = fresh.iter().map(|p| p.card).collect();
+    let count = |today: &Today| today.offered.iter().filter(|p| new.contains(&p.card)).count();
+    let today = d.today();
+    assert_eq!(today.offered_new_cards, 20, "the day's 20 new cards");
+    // Ten minutes hold the 30 due and some of the new.
+    d.minutes(10);
+    let today = d.today();
+    assert!(
+        count(&today) > 0 && count(&today) < 25,
+        "some new: {} of {}",
+        count(&today),
+        today.offered.len()
+    );
+    assert_eq!(today.offered_new_cards as usize, count(&today));
+}

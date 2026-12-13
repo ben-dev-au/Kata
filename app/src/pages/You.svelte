@@ -15,7 +15,7 @@
     ["dark", "Dark"],
   ];
 
-  const { motion, study, editor, library, router } = useApp();
+  const { motion, study, editor, library, router, home } = useApp();
   const time = new WorkloadSettings(library.core, () => library.settle());
   let readFailed = $state(false);
   void time.load().catch(() => (readFailed = true));
@@ -147,6 +147,13 @@
       <button aria-pressed={scheme === value} data-scheme-choice={value} onclick={() => choose(value)}>{label}</button>
     {/each}
   </div>
+  <p class="label" id="main-number">Each deck's ring shows</p>
+  <div class="choices" role="group" aria-labelledby="main-number">
+    {#each [["cards", "Cards to do"], ["minutes", "Minutes"]] as const as [value, label] (value)}
+      <button aria-pressed={home.main === value} data-main-number={value} onclick={() => (home.main = value)}>{label}</button>
+    {/each}
+  </div>
+  <p class="note">What's left today, in the ring on Home.</p>
 </section>
 <section aria-labelledby="study">
   <h2 id="study" class="section">Study</h2>

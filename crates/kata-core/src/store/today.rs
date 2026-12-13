@@ -47,6 +47,9 @@ pub struct Today {
     pub offered: Vec<PromptRef>,
     /// How many of the offered each deck has, by deck id.
     pub by_deck: Vec<(DeckId, u32)>,
+    /// The offered cards asked only for new prompts: the rest are due. A
+    /// card with a prompt due counts as due, as the deck list counts it.
+    pub offered_new_cards: u32,
     /// Whole minutes left, rounded up; `None` with no daily time.
     pub minutes_left: Option<u32>,
     /// Whether due prompts are left out: then [`Library::catching_up`]
@@ -332,6 +335,7 @@ fn limited(
         used_ms: used,
         offered: places.iter().map(|c| c.prompt).collect(),
         by_deck: by_deck(&places),
+        offered_new_cards: new_cards_offered(&places),
         minutes_left: Some(u32::try_from(left.div_ceil(60_000)).unwrap_or(u32::MAX)),
         due_left_out,
         nice_waiting: u32::try_from(nice_waiting).unwrap_or(u32::MAX),
@@ -935,6 +939,20 @@ fn local_day(date: LocalDate) -> i32 {
     i32::try_from(date.days_since_1970()).unwrap_or(i32::MAX)
 }
 
+/// The offered cards asked only for new prompts.
+fn new_cards_offered(places: &[Candidate]) -> u32 {
+    let mut due = HashSet::new();
+    let mut fresh = HashSet::new();
+    for c in places {
+        if c.at.new {
+            fresh.insert(c.prompt.card);
+        } else {
+            due.insert(c.prompt.card);
+        }
+    }
+    u32::try_from(fresh.difference(&due).count()).unwrap_or(u32::MAX)
+}
+
 /// A holiday's day: nothing offered, nothing waiting (decision 88).
 fn on_holiday(conn: &Connection, day: &Day, workload: &Workload, end: LocalDate) -> Result<Offer> {
     let limited = workload.daily_minutes.is_some();
@@ -944,6 +962,7 @@ fn on_holiday(conn: &Connection, day: &Day, workload: &Workload, end: LocalDate)
         used_ms: used_today(conn, day, None, |_, _| false)?.1,
         offered: Vec::new(),
         by_deck: Vec::new(),
+        offered_new_cards: 0,
         minutes_left: limited.then_some(0),
         due_left_out: false,
         nice_waiting: 0,
@@ -1035,6 +1054,7 @@ fn no_limit(conn: &Connection, day: &Day, workload: &Workload, due_by: i64) -> R
         used_ms: used,
         offered: places.iter().map(|c| c.prompt).collect(),
         by_deck: by_deck(&places),
+        offered_new_cards: new_cards_offered(&places),
         minutes_left: None,
         due_left_out: false,
         nice_waiting: 0,

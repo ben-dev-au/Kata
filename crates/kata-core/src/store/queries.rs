@@ -65,6 +65,10 @@ pub struct DeckSummary {
     pub last_studied: Option<i64>,
     /// When it or one of its cards was last changed.
     pub changed: i64,
+    /// When the deck's next prompt comes due, once none is due now: a
+    /// resting deck says when it comes round again. `None` while something
+    /// is due, or with nothing scheduled.
+    pub next_due: Option<i64>,
     /// Active prompts due now: the reviews waiting.
     pub due: u32,
     /// Cards with a prompt due now, as Browse's due filter counts them.
@@ -326,7 +330,9 @@ impl Library {
                   ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
                COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language, d.assessments, d.nice
+               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language, d.assessments, d.nice,
+               (SELECT MIN(p.due) FROM prompts p INDEXED BY prompts_to_study_by_deck
+                  WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NOT NULL)
              FROM decks d LEFT JOIN collections c ON c.id = d.tree_collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
@@ -347,6 +353,7 @@ impl Library {
                 hidden: r.get(5)?,
                 last_studied: r.get(6)?,
                 changed: r.get(7)?,
+                next_due: if r.get::<_, u32>(8)? == 0 { r.get(23)? } else { None },
                 due: r.get(8)?,
                 due_cards: r.get(9)?,
                 new: r.get(10)?,

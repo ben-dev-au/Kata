@@ -2,6 +2,7 @@
 // What every screen reaches: the page stack, the library, and the settings.
 import { getContext, setContext } from "svelte";
 import type { EditorSettings } from "../editor/settings.svelte";
+import type { HomeView } from "../home/view.svelte";
 import type { Motion } from "../motion/motion.svelte";
 import type { StudySettings } from "../review/settings.svelte";
 import type { BrowseFilter } from "./browse-filter.svelte";
@@ -17,6 +18,7 @@ export interface AppContext {
   readonly browse: BrowseFilter;
   readonly study: StudySettings;
   readonly editor: EditorSettings;
+  readonly home: HomeView;
 }
 
 const KEY = Symbol("kata");

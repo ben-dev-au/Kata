@@ -194,6 +194,8 @@ test("add_card_from_the_sidebar_on_home_goes_to_homes_first_deck", async ({ page
 });
 
 test("the_deck_menu_lists_decks_as_home_does", async ({ page }) => {
+  // Home sorted by name: the library's own order, which the menu keeps.
+  await page.addInitScript(() => localStorage.setItem("kata.home.sort", "name"));
   await library(page);
   await page.evaluate(async () => {
     await (window as unknown as { kataFake: Fake }).kataFake.createDeck("~Notes", null);

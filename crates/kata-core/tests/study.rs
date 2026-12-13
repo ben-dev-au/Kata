@@ -2,7 +2,7 @@
 //! Reviewing, prompt schedules and the read models.
 
 use kata_core::CoreError;
-use kata_core::clock::ManualClock;
+use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, PromptKey, PromptRef};
@@ -431,4 +431,22 @@ fn a_deck_says_when_it_was_last_studied_and_changed() {
     clock.advance(1_000);
     lib.edit_card(id, vec![CardField::Back("B".into())]).unwrap();
     assert_eq!(summary(&lib, "D").changed, T0 + 2_000);
+}
+
+/// A resting deck says when it comes round again (decision 129): its next
+/// prompt's due time, once nothing is due now.
+#[test]
+fn next_due_is_the_earliest_due_time_when_nothing_is_due() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let first = lib.add_card(deck, card(CardKind::Basic, "Q1")).unwrap();
+    let second = lib.add_card(deck, card(CardKind::Basic, "Q2")).unwrap();
+    assert_eq!(summary(&lib, "D").next_due, None, "nothing scheduled yet");
+    let soon = lib.review(front(first), Grade::Again, StudyMode::Flip, 0).unwrap().schedule.due_ms.unwrap();
+    let later = lib.review(front(second), Grade::Easy, StudyMode::Flip, 0).unwrap().schedule.due_ms.unwrap();
+    assert!(soon < later);
+    assert_eq!(summary(&lib, "D").next_due, Some(soon), "the earliest");
+    clock.advance(soon - clock.now_ms());
+    assert_eq!(summary(&lib, "D").due, 1);
+    assert_eq!(summary(&lib, "D").next_due, None, "something is due now");
 }

@@ -23,6 +23,8 @@ export interface DeckSummary {
   lastStudied: number | null;
   /** When the deck or a card in it last changed. */
   changed: number;
+  /** When the deck's next prompt comes due, once none is due now: when a resting deck comes round again. `null` while something is due, or with nothing scheduled. */
+  nextDue: number | null;
   /** Prompts due now that can be studied; new prompts count in `new`, not here. */
   due: number;
   /** Cards with a prompt due now, as Browse's due filter counts them. */
@@ -205,6 +207,8 @@ export interface Today {
   offered: PromptRef[];
   /** How many of the offered each deck has: deck id and count, by deck id. */
   byDeck: [string, number][];
+  /** The offered cards asked only for new prompts: the rest are due. A card with a prompt due counts as due. */
+  offeredNewCards: number;
   /** Whole minutes left, rounded up; `null` with no daily time. */
   minutesLeft: number | null;
   /** Whether due prompts are left out: then `catchingUp` says the days their work takes, and Home keeps a line for it. */

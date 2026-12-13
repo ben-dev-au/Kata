@@ -112,6 +112,12 @@ export interface Offered {
   deck: string;
 }
 
+/** The offered cards asked only for new prompts; one with a prompt due counts as due. */
+function newCardsOffered(places: readonly Offered[]): number {
+  const due = new Set(places.filter((o) => !o.at.isNew).map((o) => o.prompt.card));
+  return new Set(places.filter((o) => o.at.isNew && !due.has(o.prompt.card)).map((o) => o.prompt.card)).size;
+}
+
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -423,7 +429,7 @@ export function offer(source: TodaySource, day: ZonedDay, dueBy: number, read: R
     const limited = source.workload.dailyMinutes !== null;
     const countUsed = usedCounter(source.answers);
     const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countUsed(a), 0);
-    const today: Today = { day: counted(day), budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], minutesLeft: limited ? 0 : null, dueLeftOut: false, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
+    const today: Today = { day: counted(day), budgetMs: limited ? 0 : null, usedMs: used, offered: [], byDeck: [], offeredNewCards: 0, minutesLeft: limited ? 0 : null, dueLeftOut: false, niceWaiting: 0, holidayUntil: end, early: [], plans: [] };
     return { today, places: [], early: [], catchingUpDays: null };
   }
   const found = offerOn(source, day, dueBy, read);
@@ -447,7 +453,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
     const countUsed = usedCounter(source.answers);
     const used = source.answers.filter((a) => a.live && a.at >= day.start && a.at < day.end).reduce((s, a) => s + countUsed(a), 0);
     return {
-      today: { day: counted(day), budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), minutesLeft: null, dueLeftOut: false, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
+      today: { day: counted(day), budgetMs: null, usedMs: used, offered: places.map((p) => p.prompt), byDeck: byDeck(places), offeredNewCards: newCardsOffered(places), minutesLeft: null, dueLeftOut: false, niceWaiting: 0, holidayUntil: null, early: [], plans: [] },
       places,
       catchingUpDays: null,
     };
@@ -758,6 +764,7 @@ function offerOn(source: TodaySource, day: ZonedDay, dueBy: number, read: Read):
       usedMs: used,
       offered: places.map((p) => p.prompt),
       byDeck: byDeck(places),
+      offeredNewCards: newCardsOffered(places),
       minutesLeft: Math.ceil(left / 60_000),
       dueLeftOut,
       niceWaiting,
