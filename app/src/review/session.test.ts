@@ -1109,6 +1109,40 @@ test("minutes used elsewhere between the day's read and its page are found by re
   expect(session.current).not.toBeNull();
 });
 
+test("a day read that offers nothing more with minutes left ends the session without reading the day again", async () => {
+  class NothingOffered extends FakeCore {
+    todays = 0;
+    empty = false;
+
+    // Once the offer has run out, the day offers nothing more, and its first page is empty.
+    override async today(day: Day): Promise<Today> {
+      this.todays += 1;
+      const found = await super.today(day);
+      return this.empty ? { ...found, offered: [], byDeck: found.byDeck.map(([deck]): [string, number] => [deck, 0]) } : found;
+    }
+
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      if (this.empty && after === null && q.holding !== undefined) return { prompts: [], next: null, total: 0 };
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new NothingOffered({ specs: SPECS });
+  await core.setSetting("daily_minutes", "5");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const session = await started(core);
+  core.empty = true;
+  while (session.current) {
+    now += 3_000;
+    session.answer("good");
+  }
+  await vi.waitFor(() => expect(session.done).toBe(true));
+  await session.settled();
+  // Read when the cards ran out, offering nothing: not read once more.
+  expect(core.todays).toBe(2);
+  expect(session.endedEarly).toBeNull();
+});
+
 test("a day read once more that still finds nothing offered with minutes left ends the session", async () => {
   class EmptyPages extends FakeCore {
     todays = 0;
@@ -1145,12 +1179,17 @@ test("a day read once more that still finds nothing offered with minutes left en
 test("a card put back as Keep going is read doesn't take the session's last slot", async () => {
   let go: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (go = resolve));
+  let entered: () => void = () => undefined;
+  const reading = new Promise<void>((resolve) => (entered = resolve));
   class HeldBefore extends FakeCore {
     holding = false;
 
     // Everything due is read only once let go, so an Undo meanwhile comes first.
     override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
-      if (this.holding && q.ask === "allDue") await held;
+      if (this.holding && q.ask === "allDue") {
+        entered();
+        await held;
+      }
       return super.study(q, after, limit);
     }
   }
@@ -1170,7 +1209,7 @@ test("a card put back as Keep going is read doesn't take the session's last slot
     session.answer("good");
   }
   // The day's time is used, and Keep going is being read: put the last card back, then let the read go.
-  await new Promise((done) => setTimeout(done, 20));
+  await reading;
   session.undo();
   go();
   for (let i = 0; i < 200 && !session.done; i += 1) {
