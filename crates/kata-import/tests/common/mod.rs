@@ -136,3 +136,41 @@ pub fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     std::fs::write(&path, bytes).unwrap();
     path
 }
+
+pub fn read(name: &str) -> kata_import::Package {
+    let scratch = tempfile::tempdir().unwrap();
+    kata_import::anki::read(&fixture(name), &kata_import::Limits::DEFAULT, scratch.path()).unwrap()
+}
+
+pub fn read_bytes(
+    bytes: &[u8],
+    limits: &kata_import::Limits,
+) -> Result<kata_import::Package, kata_import::ImportError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "made-up.apkg", bytes);
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    kata_import::anki::read(&path, limits, &scratch)
+}
+
+/// A legacy package whose collection is `db`, built by `make` in SQLite.
+pub fn legacy_with(make: impl FnOnce(&rusqlite::Connection)) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    make(&c);
+    drop(c);
+    zip(&[
+        Entry::deflated("collection.anki2", std::fs::read(&path).unwrap()),
+        Entry::stored("media", b"{}".to_vec()),
+    ])
+}
+
+pub const LEGACY_SCHEMA: &str = "
+    CREATE TABLE col (id integer primary key, crt integer, mod integer, ver integer, models text, decks text);
+    CREATE TABLE notes (id integer primary key, guid text, mid integer, mod integer, tags text, flds text);
+    CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, type integer, queue integer);
+    CREATE TABLE revlog (id integer primary key, cid integer, ease integer, time integer, type integer);
+    INSERT INTO col VALUES (1, 0, 0, 11,
+      '{\"7\": {\"id\": 7, \"name\": \"Basic\", \"type\": 0, \"css\": \"\", \"flds\": [{\"name\": \"Front\", \"ord\": 0}, {\"name\": \"Back\", \"ord\": 1}], \"tmpls\": [{\"name\": \"Card 1\", \"ord\": 0, \"qfmt\": \"{{Front}}\", \"afmt\": \"{{Back}}\"}]}}',
+      '{\"1\": {\"id\": 1, \"name\": \"Default\"}}');";

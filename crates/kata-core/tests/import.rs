@@ -75,7 +75,7 @@ fn from_file(front: &str, guid: &str, version: i64) -> ImportCard {
         take_fields: true,
         deck: vec!["Spanish".into()],
         new: card(CardKind::Basic, front),
-        source: SourceMark { id: format!("anki:{guid}"), version },
+        source: Some(SourceMark { id: format!("anki:{guid}"), version }),
         added: None,
         suspended: false,
         reviews: Vec::new(),
@@ -97,7 +97,7 @@ fn again(lib: &mut Library, mut cards: Vec<ImportCard>, started_ms: i64) -> Batc
     let known = lib.sources("anki:").unwrap();
     let mut collection = None;
     for c in &mut cards {
-        if let Some(state) = known.get(&c.source.id) {
+        if let Some(state) = known.get(&c.source.as_ref().unwrap().id) {
             c.matched = Some(state.card);
             collection = state.collection;
         }
@@ -238,7 +238,7 @@ fn a_matched_card_takes_the_files_fields_and_keeps_its_answers() {
     )
     .unwrap();
     c.new.front = "¡hola!".into();
-    c.source.version = 2;
+    c.source.as_mut().unwrap().version = 2;
     c.deck = vec!["Elsewhere".into()];
     let report = again(&mut lib, vec![c], T0 + HOUR_MS);
     assert_eq!((report.added, report.updated), (0, 1));
@@ -273,7 +273,7 @@ fn a_card_that_keeps_your_edit_stays_marked() {
     clock.advance(HOUR_MS);
     lib.edit_card(only_card(&lib), vec![CardField::Back("my own words".into())]).unwrap();
     c.take_fields = false;
-    c.source.version = 2;
+    c.source.as_mut().unwrap().version = 2;
     c.reviews = vec![answer(T0 + 30 * 60_000)];
     let report = again(&mut lib, vec![c], T0 + 2 * HOUR_MS);
     assert_eq!(report.reviews, 1, "its answers still come in");
@@ -290,7 +290,7 @@ fn a_deleted_card_is_never_written() {
     first(&mut lib, vec![c.clone()]);
     let id = only_card(&lib);
     lib.delete(EntityRef::Card(id)).unwrap();
-    c.source.version = 2;
+    c.source.as_mut().unwrap().version = 2;
     c.new.front = "changed".into();
     c.reviews = vec![answer(T0 + 60_000)];
     let report = again(&mut lib, vec![c], T0 + HOUR_MS);
@@ -340,7 +340,7 @@ fn added_is_never_reset_by_importing_again() {
     c.added = Some(T0 - 400 * DAY_MS);
     first(&mut lib, vec![c.clone()]);
     c.added = Some(T0 - 10 * DAY_MS);
-    c.source.version = 2;
+    c.source.as_mut().unwrap().version = 2;
     again(&mut lib, vec![c], T0 + HOUR_MS);
     assert_eq!(column(&lib, "cards", "added"), [Cell::Integer(T0 - 400 * DAY_MS)]);
     lib.rebuild_projection().unwrap();
@@ -442,4 +442,14 @@ fn the_answer_mark_never_falls() {
     assert_eq!(source(&b, "g1").answers_to, T0 - 3 * DAY_MS);
     assert_eq!(again(&mut b, vec![newer.clone()], T0 + 3 * HOUR_MS).reviews, 0, "nothing comes in twice");
     assert_eq!(again(&mut a, vec![newer], T0 + 3 * HOUR_MS).reviews, 0, "nothing comes in twice");
+}
+
+#[test]
+fn a_card_from_text_has_no_source() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.source = None;
+    let report = first(&mut lib, vec![c]);
+    assert_eq!(report.added, 1);
+    assert_eq!(lib.sources("").unwrap().len(), 0, "nothing to match it by");
 }

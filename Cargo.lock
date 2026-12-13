@@ -1976,6 +1976,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "html5ever",
+ "kata-core",
  "peak_alloc",
  "quick-xml",
  "rusqlite",

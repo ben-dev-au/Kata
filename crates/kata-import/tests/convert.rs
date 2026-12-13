@@ -57,6 +57,7 @@ fn the_prototypes_cases_convert() {
         let want = case["markdown"].as_str().unwrap();
         let mut changes = got.changes.clone();
         changes.links = 0;
+        changes.linked.clear();
         if got.markdown != want || changes != expected_changes(&case["changes"]) {
             wrong.push(format!(
                 "case {i} ({} {}):\n  html {:?}\n  want {want:?}\n  got  {:?}\n  want {:?}\n  got  {:?}",
@@ -140,6 +141,7 @@ fn a_missing_image_is_listed() {
         "<img src=\"heart.png\"> <img src=\"gone%20away.png\"> <img src=\"https://example.com/a.png\">",
     );
     assert_eq!(got.changes.missing, ["gone away.png"]);
+    assert_eq!(got.changes.linked, ["heart.png"], "the package's own image, to be stored");
     assert_eq!(got.changes.images, 3);
     assert!(got.markdown.contains("![](gone%20away.png)"));
 }

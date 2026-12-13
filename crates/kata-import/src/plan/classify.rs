@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What a source's note type becomes: the kind of Kata card, and which side
+//! each field goes to, read from the type's templates.
+
+use std::collections::HashSet;
+
+use kata_core::model::CardKind;
+
+use super::{Side, TypeKind};
+use crate::package::{Note, NoteType};
+
+/// A note type, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Classified {
+    pub kind: TypeKind,
+    /// One of the source's own types, unchanged.
+    pub stock: bool,
+    /// A custom type with its own styling, whose layout can't be kept.
+    pub styled: bool,
+    /// Where each field goes, in the type's field order.
+    pub sides: Vec<Side>,
+    /// Fields the templates show as code.
+    pub code: Vec<bool>,
+}
+
+/// The source's own types, by name, and the kind each one is.
+const STOCK: [(&str, TypeKind); 6] = [
+    ("Basic", TypeKind::Card(CardKind::Basic)),
+    ("Basic (and reversed card)", TypeKind::Card(CardKind::Reversed)),
+    ("Basic (optional reversed card)", TypeKind::Card(CardKind::Reversed)),
+    ("Basic (type in the answer)", TypeKind::Card(CardKind::Typed)),
+    ("Cloze", TypeKind::Card(CardKind::Cloze)),
+    ("Image Occlusion", TypeKind::ImageOcclusion),
+];
+
+/// `notes` are the type's notes, for telling image occlusion apart.
+pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Note>) -> Classified {
+    let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
+    let answers: Vec<&str> = t.templates.iter().map(|x| x.back.as_str()).collect();
+    let (q, a) = (questions.join("\n"), answers.join("\n"));
+    let typed: HashSet<String> = refs(&q).filter(|r| r.typed).map(|r| r.field).collect();
+    let on_question: HashSet<String> =
+        refs(&q).filter(|r| !typed.contains(&r.field)).map(|r| r.field).collect();
+    let on_answer: HashSet<String> = refs(&a).map(|r| r.field).collect();
+    let cloze_fields: HashSet<String> = refs(&q).filter(|r| r.cloze).map(|r| r.field).collect();
+
+    let io = t.name.to_lowercase().contains("image occlusion")
+        || t.css.contains("image-occlusion")
+        || notes.any(|n| n.fields.first().is_some_and(|f| f.contains("image-occlusion:")));
+    let kind = if io {
+        TypeKind::ImageOcclusion
+    } else if t.cloze {
+        TypeKind::Card(CardKind::Cloze)
+    } else if q.to_lowercase().contains("{{type:") {
+        TypeKind::Card(CardKind::Typed)
+    } else if t.templates.len() == 2 {
+        TypeKind::Card(CardKind::Reversed)
+    } else {
+        TypeKind::Card(CardKind::Basic)
+    };
+    let base = stock_name(&t.name);
+    let stock = STOCK.iter().any(|(name, k)| *name == base && *k == kind);
+
+    let mut sides: Vec<Side> = t
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let shown = on_question.contains(f) || on_answer.contains(f);
+            match kind {
+                TypeKind::ImageOcclusion => Side::Out,
+                TypeKind::Card(CardKind::Cloze) => {
+                    if i == 0 || cloze_fields.contains(f) {
+                        Side::Front
+                    } else if shown {
+                        Side::Extra
+                    } else {
+                        Side::Out
+                    }
+                }
+                TypeKind::Card(CardKind::Reversed) if t.fields.len() == 2 => {
+                    if i == 0 {
+                        Side::Front
+                    } else {
+                        Side::Back
+                    }
+                }
+                TypeKind::Card(k) => {
+                    if typed.contains(f) {
+                        Side::Back
+                    } else if on_question.contains(f) && k != CardKind::Reversed || shown && i == 0 {
+                        Side::Front
+                    } else if shown {
+                        Side::Back
+                    } else {
+                        Side::Out
+                    }
+                }
+            }
+        })
+        .collect();
+    if kind != TypeKind::ImageOcclusion
+        && !sides.contains(&Side::Front)
+        && let Some(first) = sides.first_mut()
+    {
+        *first = Side::Front;
+    }
+    let both = format!("{q}\n{a}");
+    let code = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
+    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code }
+}
+
+/// A type's name without the number or `+` the source adds to a copy.
+fn stock_name(name: &str) -> &str {
+    let trimmed = name.strip_suffix('+').unwrap_or_else(|| {
+        let digits = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        digits.strip_suffix(['+', '-']).unwrap_or(name)
+    });
+    trimmed.trim()
+}
+
+/// A field a template names.
+struct Ref {
+    field: String,
+    /// Named as `{{type:..}}`: the answer typed in.
+    typed: bool,
+    /// Named as `{{cloze:..}}`.
+    cloze: bool,
+}
+
+/// The fields a template names, as `{{Field}}`, `{{#Field}}`, `{{/Field}}`,
+/// `{{^Field}}` or with filters, `{{text:hint:Field}}`.
+fn refs(template: &str) -> impl Iterator<Item = Ref> + '_ {
+    template.split("{{").skip(1).filter_map(|piece| {
+        let inner = &piece[..piece.find("}}")?];
+        let inner = inner.strip_prefix(['#', '^', '/']).unwrap_or(inner);
+        let (filters, field) = split_filters(inner);
+        let field = field.trim();
+        (!field.is_empty()).then(|| Ref {
+            field: field.to_string(),
+            typed: filters.first().is_some_and(|f| f.eq_ignore_ascii_case("type")),
+            cloze: filters == ["cloze"],
+        })
+    })
+}
+
+/// `a:b:Field` as its filters (letters and `-` only) and the field.
+fn split_filters(inner: &str) -> (Vec<&str>, &str) {
+    let mut filters = Vec::new();
+    let mut rest = inner;
+    while let Some((head, tail)) = rest.split_once(':') {
+        if head.is_empty() || !head.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+            break;
+        }
+        filters.push(head);
+        rest = tail;
+    }
+    (filters, rest)
+}
+
+/// Whether the templates wrap `field` alone in `<pre>` or `<code>`.
+fn shown_as_code(templates: &str, field: &str) -> bool {
+    let lower = templates.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = templates[from..].find("{{").map(|i| from + i) {
+        let Some(len) = templates[at..].find("}}") else { break };
+        let end = at + len + 2;
+        let (filters, named) = split_filters(&templates[at + 2..end - 2]);
+        let plain = !templates[at + 2..].starts_with(['#', '^', '/']);
+        if plain && named.trim() == field && filters.iter().all(|f| !f.eq_ignore_ascii_case("cloze")) {
+            let before = lower[..at].trim_end();
+            let after = lower[end..].trim_start();
+            for tag in ["pre", "code"] {
+                if opens_with(before, tag) && after.starts_with(&format!("</{tag}>")) {
+                    return true;
+                }
+            }
+        }
+        from = end;
+    }
+    false
+}
+
+/// Whether `before` ends with an opening `<tag ...>`.
+fn opens_with(before: &str, tag: &str) -> bool {
+    let Some(open) = before.strip_suffix('>') else { return false };
+    let Some(start) = open.rfind('<') else { return false };
+    let element = &open[start + 1..];
+    element.strip_prefix(tag).is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        && !element.contains('<')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::Template;
+
+    fn template(front: &str, back: &str) -> Template {
+        Template { name: "Card".into(), front: front.into(), back: back.into() }
+    }
+
+    fn note_type(name: &str, fields: &[&str], templates: Vec<Template>) -> NoteType {
+        NoteType {
+            name: name.into(),
+            fields: fields.iter().map(ToString::to_string).collect(),
+            templates,
+            css: String::new(),
+            cloze: false,
+        }
+    }
+
+    #[test]
+    fn question_fields_go_to_the_front_and_unused_ones_out() {
+        let t = note_type(
+            "Code card",
+            &["Prompt", "Code", "Answer", "Source"],
+            vec![template("{{Prompt}}<pre><code>{{Code}}</code></pre>", "{{FrontSide}}<hr>{{Answer}}")],
+        );
+        let c = classify(&t, std::iter::empty());
+        assert_eq!(c.kind, TypeKind::Card(CardKind::Basic));
+        assert!(!c.stock);
+        assert_eq!(c.sides, [Side::Front, Side::Front, Side::Back, Side::Out]);
+        assert_eq!(c.code, [false, true, false, false]);
+    }
+
+    #[test]
+    fn typed_answers_go_to_the_back() {
+        let t = note_type(
+            "Basic (type in the answer)",
+            &["Front", "Back"],
+            vec![template("{{Front}}\n{{type:Back}}", "{{Front}}<hr>{{Back}}")],
+        );
+        let c = classify(&t, std::iter::empty());
+        assert_eq!((c.kind, c.stock), (TypeKind::Card(CardKind::Typed), true));
+        assert_eq!(c.sides, [Side::Front, Side::Back]);
+    }
+
+    #[test]
+    fn a_copy_of_a_stock_type_is_stock() {
+        assert_eq!(stock_name("Basic-2"), "Basic");
+        assert_eq!(stock_name("Cloze+"), "Cloze");
+        assert_eq!(stock_name("Basic (and reversed card) "), "Basic (and reversed card)");
+        assert_eq!(stock_name("Vocab"), "Vocab");
+    }
+
+    #[test]
+    fn a_type_naming_no_front_field_keeps_its_first() {
+        let t = note_type("Odd", &["A", "B"], vec![template("static text", "{{B}}")]);
+        assert_eq!(classify(&t, std::iter::empty()).sides, [Side::Front, Side::Back]);
+    }
+
+    #[test]
+    fn filters_and_sections_name_their_field() {
+        let names: Vec<String> =
+            refs("{{#Hint}}{{hint:Hint}}{{/Hint}} {{text:Front}} {{ Back }}").map(|r| r.field).collect();
+        assert_eq!(names, ["Hint", "Hint", "Hint", "Front", "Back"]);
+    }
+}

@@ -208,7 +208,7 @@ impl Story {
                         extra: String::new(),
                         tags: vec![],
                     },
-                    source: SourceMark { id: format!("anki:{n}"), version: 1 },
+                    source: Some(SourceMark { id: format!("anki:{n}"), version: 1 }),
                     added: None,
                     suspended: false,
                     reviews,

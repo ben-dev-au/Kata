@@ -241,8 +241,12 @@ impl<'a> Walker<'a> {
         }
         let name = decode_uri_component(src).unwrap_or_else(|| src.to_string());
         let web = src.starts_with("http:") || src.starts_with("https:");
-        if !web && !self.options.media.contains(&name) {
-            self.changes.missing.push(name.clone());
+        if !web {
+            if self.options.media.contains(&name) {
+                self.changes.linked.push(name.clone());
+            } else {
+                self.changes.missing.push(name.clone());
+            }
         }
         Some(format!("![{alt}]({})", encode_uri(&name)))
     }

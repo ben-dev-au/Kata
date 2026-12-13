@@ -6,43 +6,8 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Entry, entries, fixture, write, zeros_zstd, zip};
+use common::{Entry, LEGACY_SCHEMA, entries, fixture, legacy_with, read, read_bytes, write, zeros_zstd, zip};
 use kata_import::{ImportError, Limits, Package, PackageFiles, SourceState, anki};
-
-fn read(name: &str) -> Package {
-    let scratch = tempfile::tempdir().unwrap();
-    anki::read(&fixture(name), &Limits::DEFAULT, scratch.path()).unwrap()
-}
-
-fn read_bytes(bytes: &[u8], limits: &Limits) -> Result<Package, ImportError> {
-    let dir = tempfile::tempdir().unwrap();
-    let path = write(dir.path(), "made-up.apkg", bytes);
-    let scratch = dir.path().join("scratch");
-    std::fs::create_dir(&scratch).unwrap();
-    anki::read(&path, limits, &scratch)
-}
-
-/// A legacy package whose collection is `db`, built by `make` in SQLite.
-fn legacy_with(make: impl FnOnce(&rusqlite::Connection)) -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("c.sqlite");
-    let c = rusqlite::Connection::open(&path).unwrap();
-    make(&c);
-    drop(c);
-    zip(&[
-        Entry::deflated("collection.anki2", std::fs::read(&path).unwrap()),
-        Entry::stored("media", b"{}".to_vec()),
-    ])
-}
-
-const LEGACY_SCHEMA: &str = "
-    CREATE TABLE col (id integer primary key, crt integer, mod integer, ver integer, models text, decks text);
-    CREATE TABLE notes (id integer primary key, guid text, mid integer, mod integer, tags text, flds text);
-    CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, type integer, queue integer);
-    CREATE TABLE revlog (id integer primary key, cid integer, ease integer, time integer, type integer);
-    INSERT INTO col VALUES (1, 0, 0, 11,
-      '{\"7\": {\"id\": 7, \"name\": \"Basic\", \"type\": 0, \"css\": \"\", \"flds\": [{\"name\": \"Front\", \"ord\": 0}, {\"name\": \"Back\", \"ord\": 1}], \"tmpls\": [{\"name\": \"Card 1\", \"ord\": 0, \"qfmt\": \"{{Front}}\", \"afmt\": \"{{Back}}\"}]}}',
-      '{\"1\": {\"id\": 1, \"name\": \"Default\"}}');";
 
 fn grades(p: &Package, only_review_kinds: bool) -> BTreeMap<u8, usize> {
     let mut out = BTreeMap::new();

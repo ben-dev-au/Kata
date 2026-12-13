@@ -435,7 +435,7 @@ impl Device {
                 extra: String::new(),
                 tags: Vec::new(),
             },
-            source: SourceMark { id, version },
+            source: Some(SourceMark { id, version }),
             added: Some(T0 - version * 86_400_000),
             suspended: false,
             reviews,

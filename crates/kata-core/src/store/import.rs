@@ -50,7 +50,8 @@ pub struct ImportCard {
     /// The deck path, top first, for a new card. A matched card stays put.
     pub deck: Vec<String>,
     pub new: NewCard,
-    pub source: SourceMark,
+    /// Where it came from; none for text, which has no ids to match by.
+    pub source: Option<SourceMark>,
     /// When the source made it, kept for a new card only.
     pub added: Option<i64>,
     /// For a new card only.
@@ -109,7 +110,7 @@ impl Library {
     /// that doesn't exist; `FieldTooLarge` past 256 KB.
     pub fn import_batch(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
         for c in &batch.cards {
-            if c.source.id.is_empty() || c.source.id.len() > MAX_SOURCE_ID_BYTES {
+            if c.source.as_ref().is_some_and(|s| s.id.is_empty() || s.id.len() > MAX_SOURCE_ID_BYTES) {
                 return Err(CoreError::InvalidInput(format!(
                     "a source id must be 1 to {MAX_SOURCE_ID_BYTES} bytes"
                 )));
@@ -186,7 +187,7 @@ impl Library {
                 let mut fields = Vec::new();
                 if c.take_fields {
                     fields = content(&c.new);
-                    fields.push(CardField::Source(c.source.clone()));
+                    fields.extend(c.source.clone().map(CardField::Source));
                     report.updated += 1;
                 }
                 (id, mark, fields)
@@ -194,11 +195,8 @@ impl Library {
                 let deck = self.import_deck(&mut ops, &mut decks, collection, &c.deck)?;
                 let mut fields = vec![CardField::Deck(deck)];
                 fields.extend(content(&c.new));
-                fields.extend([
-                    CardField::Suspended(c.suspended),
-                    CardField::Choices(Vec::new()),
-                    CardField::Source(c.source.clone()),
-                ]);
+                fields.extend([CardField::Suspended(c.suspended), CardField::Choices(Vec::new())]);
+                fields.extend(c.source.clone().map(CardField::Source));
                 fields.extend(c.added.map(CardField::Added));
                 report.added += 1;
                 (CardId::new(), None, fields)

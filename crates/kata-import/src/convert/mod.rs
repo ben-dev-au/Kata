@@ -6,7 +6,7 @@
 
 mod code;
 mod dom;
-mod escape;
+pub(crate) mod escape;
 mod maths;
 mod walk;
 
@@ -62,9 +62,31 @@ pub struct Changes {
     pub read_as_text: u32,
     /// Images the field shows that the package doesn't hold.
     pub missing: Vec<String>,
+    /// The package's images the field shows, by name, linked as
+    /// `![alt](<name, URI-encoded>)` for the import to store and relink.
+    pub linked: Vec<String>,
 }
 
 impl Changes {
+    /// Adds another field's changes to these.
+    pub fn add(&mut self, other: Changes) {
+        self.code_blocks += other.code_blocks;
+        self.code_stated += other.code_stated;
+        self.code_from_deck += other.code_from_deck;
+        self.code_guessed += other.code_guessed;
+        self.maths += other.maths;
+        self.colour += other.colour;
+        self.kept_html += other.kept_html;
+        self.sounds += other.sounds;
+        self.removed += other.removed;
+        self.images += other.images;
+        self.inline_too_large += other.inline_too_large;
+        self.links += other.links;
+        self.read_as_text += other.read_as_text;
+        self.missing.extend(other.missing);
+        self.linked.extend(other.linked);
+    }
+
     /// Code blocks with no language.
     #[must_use]
     pub fn code_without_language(&self) -> u32 {
@@ -85,13 +107,26 @@ pub struct Converted {
 /// The field's HTML as Markdown.
 #[must_use]
 pub fn to_markdown(html: &str, options: &ConvertOptions) -> Converted {
+    let mut inline_images = Vec::new();
+    let (markdown, changes) = to_markdown_after(html, options, &mut inline_images);
+    Converted { markdown, changes, inline_images }
+}
+
+/// As [`to_markdown`], adding the field's inline images to `images`, which
+/// a card's earlier fields began, so each `inline:<n>` names its place there
+/// whichever of the card's fields it's in.
+pub fn to_markdown_after(
+    html: &str,
+    options: &ConvertOptions,
+    images: &mut Vec<Vec<u8>>,
+) -> (String, Changes) {
     let mut changes = Changes::default();
     let mut kept = Kept::default();
     let protected = protect(html, &mut kept, &mut changes);
     if options.code_field {
         let markdown =
             code_field(&protected, options, &mut changes).map_or_else(String::new, |m| kept.restore(&m));
-        return Converted { markdown, changes, inline_images: Vec::new() };
+        return (markdown, changes);
     }
     let Some(dom) = Dom::parse(&protected) else {
         // HTML too costly to read as a browser would: its text, line by line.
@@ -99,13 +134,10 @@ pub fn to_markdown(html: &str, options: &ConvertOptions) -> Converted {
         let text = strip_tags(&protected);
         let lines: Vec<String> =
             text.split('\n').map(|line| escape::escape(&escape::collapse(line))).collect();
-        let markdown = kept.restore(trim(&tidy_lines(&lines.join("\n"))));
-        return Converted { markdown, changes, inline_images: Vec::new() };
+        return (kept.restore(trim(&tidy_lines(&lines.join("\n")))), changes);
     };
-    let mut inline_images = Vec::new();
-    let markdown = Walker::new(&dom, options, &mut changes, &mut inline_images).block(dom.body());
-    let markdown = kept.restore(trim(&tidy_lines(&markdown)));
-    Converted { markdown, changes, inline_images }
+    let markdown = Walker::new(&dom, options, &mut changes, images).block(dom.body());
+    (kept.restore(trim(&tidy_lines(&markdown))), changes)
 }
 
 /// A field the note type shows as code: its lines and indents kept exactly.

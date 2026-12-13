@@ -12,6 +12,7 @@ mod limits;
 pub mod mochi;
 pub mod notes;
 mod package;
+pub mod plan;
 mod proto;
 pub mod text;
 mod transit;

@@ -348,7 +348,7 @@ fn file_batches(answers: usize) -> Vec<Vec<ImportCard>> {
                 take_fields: true,
                 deck: vec!["File".into(), format!("Deck {}", n % DECKS)],
                 new,
-                source: SourceMark { id: format!("anki:note{n}"), version: 1 },
+                source: Some(SourceMark { id: format!("anki:note{n}"), version: 1 }),
                 added: Some(first),
                 suspended: false,
                 reviews,
