@@ -15,7 +15,7 @@
     padding: 0.125rem 0.5rem;
     border: 2px solid currentColor;
     border-radius: 5px;
-    color: var(--stamp);
+    color: var(--muted);
     font-family: var(--font-mono);
     font-weight: 700;
     font-size: 0.75rem;

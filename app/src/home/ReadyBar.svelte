@@ -113,11 +113,9 @@
   .label {
     display: block;
     width: fit-content;
-    margin-bottom: 0.3125rem;
-    padding-bottom: 0.3125rem;
+    margin-bottom: 0.25rem;
     color: var(--muted);
     font-size: 0.8125rem;
-    box-shadow: inset 0 -1.5px 0 var(--danger);
   }
 
   .more {

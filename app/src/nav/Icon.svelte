@@ -19,6 +19,7 @@
     plus: { paths: ["M10 4.5v11M4.5 10h11"] },
     close: { paths: ["M5.5 5.5l9 9M14.5 5.5l-9 9"] },
     more: { paths: [], circles: [[5, 10, 1.3], [10, 10, 1.3], [15, 10, 1.3]] },
+    clock: { paths: ["M10 6.2V10l2.6 1.6"], circles: [[10, 10, 6.4]] },
   } satisfies Record<string, Shape>;
 
   export type IconName = keyof typeof ICONS;

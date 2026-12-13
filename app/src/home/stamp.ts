@@ -17,6 +17,12 @@ export function stampText(date: Date): string {
   return `${dayName(date).slice(0, 3)} ${String(date.getDate())} ${monthName(date).slice(0, 3)}`.toUpperCase();
 }
 
+/** `3 DEC`: a `YYYY-MM-DD` day as a small stamp, without its weekday. */
+export function dayStamp(day: string): string {
+  const [, month = 1, date = 1] = day.split("-").map(Number);
+  return `${String(date)} ${(MONTHS[month - 1] ?? "").slice(0, 3)}`.toUpperCase();
+}
+
 /** `Thursday 3 December`. */
 export function spokenDate(date: Date): string {
   return `${dayName(date)} ${String(date.getDate())} ${monthName(date)}`;
