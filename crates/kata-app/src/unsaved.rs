@@ -29,7 +29,11 @@
 //! never kept again.
 //!
 //! Only the Kata holding the data folder ([`DataFolder`]) reads or writes
-//! the file, so two copies of Kata never write the same item. A Kata that
+//! the file, so two copies of Kata never write the same item. One race is
+//! left open: where only a lock on this machine guards the folder (its
+//! disk takes no locks) and a cleaner deletes that lock during a write,
+//! another Kata can take the folder and write the same item before this
+//! one's write lands, as the folder is not asked again within a write. A Kata that
 //! can't hold it keeps its writes in a file of its own beside it, named by
 //! its batch, so no two clash; the next Kata to hold the folder adds them
 //! to the file and writes them.
@@ -37,7 +41,7 @@
 //! A file that can't be read, or that a newer Kata wrote, is never deleted:
 //! it is set aside under another name beside it, and the log says where.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -51,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::{CommandError, EditOutcomeView};
 use crate::data_folder::DataFolder;
-use crate::writes::{Done, Unsaved, lasting, message, write_kept};
+use crate::writes::{Done, Editor, Unsaved, lasting, message, write_kept};
 
 /// The file's name in the app's data folder.
 pub const UNSAVED_FILE: &str = "unsaved-writes.json";
@@ -64,16 +68,18 @@ pub const NOT_APPLIED_FILE: &str = "unsaved-writes.not-applied.json";
 pub const NOT_APPLIED_VERSION: u32 = 1;
 
 /// The file's version: each session's writes as a batch, the log of marks
-/// it names, and the files of their own it has taken in. One this Kata
-/// doesn't know is set aside, never read. The first (one list of writes,
-/// from builds before batches) is read as a single batch, begun before any
-/// other; the second and third, from before the log and the files taken
-/// in, as naming none.
-pub const UNSAVED_VERSION: u32 = 4;
+/// it names, the files of their own it has taken in, and each edit's
+/// editor. One this Kata doesn't know is set aside, never read. The first
+/// (one list of writes, from builds before batches) is read as a single
+/// batch, begun before any other; the second and third, from before the
+/// log and the files taken in, as naming none; the fourth, from before
+/// edits named their editor, as edits of no editor known.
+pub const UNSAVED_VERSION: u32 = 5;
 
-/// The longest opening waits for writes kept from quitting anyway: what
-/// isn't written by then is written by the queue, first, as the session
-/// goes on.
+/// How long opening goes on writing what was kept from quitting anyway: it
+/// starts no write after the budget, though one under way then finishes.
+/// What isn't written by then is written by the queue, first, as the
+/// session goes on.
 pub const OPENING_BUDGET: Duration = Duration::from_millis(200);
 
 /// Of the budget, what is kept for the write under way when it runs out:
@@ -126,8 +132,16 @@ pub enum Kept {
     /// Undoing the answer `ticket` named: `review` once that answer is
     /// written, `None` while it is still to be written (or never was).
     Retract { ticket: u64, review: Option<EventId> },
-    /// A card edit from the read that gave `seen`.
-    Edit { card: CardId, seen: String, fields: Vec<CardField> },
+    /// A card edit from the read that gave `seen`, by `editor`: `None` in a
+    /// file from before edits named their editor, each such edit taken as
+    /// its own editor's.
+    Edit {
+        card: CardId,
+        seen: String,
+        fields: Vec<CardField>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        editor: Option<Editor>,
+    },
 }
 
 /// How far a writer had reached when the file's head began to be written.
@@ -285,7 +299,9 @@ pub enum Notice {
     StillSaving,
     /// Writes kept from quitting wait in the data folder, but this Kata
     /// can't hold the folder alone (no lock of any kind could be had): they
-    /// are written when a Kata next holds it.
+    /// are written when a Kata next holds it. Meanwhile reads that offer
+    /// cards say their answers wait, and Try again looks for the folder
+    /// again.
     KeptWaiting,
     /// Every write kept in `file` is written, but the file couldn't be
     /// removed: it is settled again at the next open, writing nothing twice.
@@ -299,7 +315,8 @@ pub enum Notice {
     SetAside { file: String },
     /// A kept edit wasn't written, for `why`. `front` names the card as it
     /// reads now, or last read; `kept_in` is the file in Kata's data folder
-    /// the edit is kept in, if it could be written.
+    /// the edit is kept in. An edit that can't be kept there stays in the
+    /// file of kept writes, and is told once it is.
     EditNotApplied { front: String, why: NotAppliedWhy, kept_in: Option<String> },
 }
 
@@ -337,7 +354,8 @@ pub enum Replayed {
     Unguarded,
     /// Its time ran out between writes: what is left is in the file and
     /// its log, as a crash there would leave them, its last mark showing
-    /// its write made, for the queue to write next.
+    /// its write made (or, after a write that made nothing, in the file
+    /// stored as it stands), for the queue to write next.
     Paused,
 }
 
@@ -610,25 +628,94 @@ fn not_applied_file(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<
 }
 
 /// Keep an edit that wasn't written, for `why`, beside the others, and say
-/// so in `notices`. Kept once, however often a replay meets it.
-fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notice>) {
-    let path = held.path().join(NOT_APPLIED_FILE);
+/// so in `notices`. Kept once in that file, however often a replay meets
+/// it. If that file can't be written, the edit is kept alone in a file
+/// named for it, so one path the disk refuses for good never holds up
+/// the writes behind it.
+///
+/// # Errors
+/// The disk's, when no copy can be kept: nothing is told, and the edit
+/// must stay where it is kept now, or the person's text is lost.
+fn keep_not_applied(held: &DataFolder, edit: NotApplied, notices: &mut Vec<Notice>) -> io::Result<()> {
     let (front, why) = (named(&edit.card_reads_now), edit.why);
-    let kept = not_applied_file(held, notices).and_then(|mut file| {
-        let edit = serde_json::to_value(edit).map_err(io::Error::other)?;
-        if !file.edits.contains(&edit) {
-            file.edits.push(edit);
+    let edit = serde_json::to_value(edit).map_err(io::Error::other)?;
+    let kept = match keep_with_others(held, &edit, notices) {
+        Ok(()) => NOT_APPLIED_FILE.to_owned(),
+        Err(e) => {
+            eprintln!("kata: {NOT_APPLIED_FILE} couldn't be added to ({e}); the edit is kept beside it");
+            name_of(&keep_alone(held, edit)?)
         }
-        kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)
-    });
-    if let Err(e) = &kept {
-        eprintln!("kata: an edit kept from quitting couldn't be kept aside: {e}");
+    };
+    notices.push(Notice::EditNotApplied { front, why, kept_in: Some(kept) });
+    Ok(())
+}
+
+/// Add `edit` to the file of edits not applied, once: a copy kept before of
+/// the same edit (the same card and what it set), by a replay stopped
+/// before it was told, is brought up to date with why it wasn't applied and
+/// how the card reads now, as last found.
+fn keep_with_others(
+    held: &DataFolder,
+    edit: &serde_json::Value,
+    notices: &mut Vec<Notice>,
+) -> io::Result<()> {
+    let mut file = not_applied_file(held, notices)?;
+    match file.edits.iter().position(|kept| same_edit(kept, edit)) {
+        Some(at) => file.edits[at] = edit.clone(),
+        None => file.edits.push(edit.clone()),
     }
-    notices.push(Notice::EditNotApplied {
-        front,
-        why,
-        kept_in: kept.ok().map(|()| NOT_APPLIED_FILE.to_owned()),
-    });
+    let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+    kept_in(held, &held.path().join(NOT_APPLIED_FILE), &bytes)
+}
+
+/// Keep `edit` in a file of edits not applied of its own, under a name no
+/// other file has: where it is. A copy kept before of the same edit (the
+/// same card and what it set), by a replay stopped before the file said
+/// so, is where it is kept: one copy an edit, however often replay stops.
+/// That copy is brought up to date with why the edit wasn't applied and
+/// how the card reads now, as last found.
+fn keep_alone(held: &DataFolder, edit: serde_json::Value) -> io::Result<PathBuf> {
+    if let Some((kept, mut file, at)) = kept_alone_before(held.path(), &edit) {
+        if file.edits[at] != edit {
+            file.edits[at] = edit;
+            let brought = serde_json::to_vec_pretty(&file)
+                .map_err(io::Error::other)
+                .and_then(|bytes| kept_in(held, &kept, &bytes));
+            // The copy as it stands still holds the edit: it is kept there
+            // all the same, its reason as found before.
+            if let Err(e) = brought {
+                eprintln!("kata: an edit kept alone couldn't be brought up to date: {e}");
+            }
+        }
+        return Ok(kept);
+    }
+    let file =
+        NotAppliedFile { version: NOT_APPLIED_VERSION, edits: vec![edit], rest: serde_json::Map::new() };
+    let path = free_name(held.path(), NOT_APPLIED_FILE, "edit")?;
+    kept_in(held, &path, &serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)?;
+    Ok(path)
+}
+
+/// A file of its own in `folder` that already keeps `edit`, if one does:
+/// where it is, what it holds, and which of its edits it is. One that
+/// can't be listed or read is passed over: a new copy is kept.
+fn kept_alone_before(folder: &Path, edit: &serde_json::Value) -> Option<(PathBuf, NotAppliedFile, usize)> {
+    let stem = NOT_APPLIED_FILE.strip_suffix(".json").unwrap_or(NOT_APPLIED_FILE);
+    let prefix = format!("{stem}.edit-");
+    fs::read_dir(folder).ok()?.filter_map(Result::ok).map(|entry| entry.path()).find_map(|path| {
+        if !name_of(&path).starts_with(&prefix) || path.extension().is_none_or(|ext| ext != "json") {
+            return None;
+        }
+        let file = serde_json::from_slice::<NotAppliedFile>(&fs::read(&path).ok()?).ok()?;
+        let at = file.edits.iter().position(|kept| same_edit(kept, edit))?;
+        Some((path, file, at))
+    })
+}
+
+/// Whether two edits not applied are the same edit: the same card and what
+/// it set, whatever was found of why and of the card since.
+fn same_edit(kept: &serde_json::Value, edit: &serde_json::Value) -> bool {
+    ["card", "yourEdit"].iter().all(|key| kept.get(key) == edit.get(key))
 }
 
 /// A file in the data folder as the person is told of it: by its name
@@ -637,18 +724,25 @@ fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
+/// A name in `folder` beside the file `name`, marked `what` and the time,
+/// that no file has yet.
+fn free_name(folder: &Path, name: &str, what: &str) -> io::Result<PathBuf> {
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut free = folder.join(format!("{stem}.{what}-{ms}.json"));
+    let mut n = 1;
+    while free.try_exists()? {
+        n += 1;
+        free = folder.join(format!("{stem}.{what}-{ms}-{n}.json"));
+    }
+    Ok(free)
+}
+
 /// Move the unreadable file `name` in `held` out of the way, kept beside
 /// under a name of its own, never over another.
 fn set_aside(held: &DataFolder, name: &str, why: &str) -> io::Result<PathBuf> {
     let folder = held.path();
-    let stem = name.strip_suffix(".json").unwrap_or(name);
-    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let mut aside = folder.join(format!("{stem}.unreadable-{ms}.json"));
-    let mut n = 1;
-    while aside.try_exists()? {
-        n += 1;
-        aside = folder.join(format!("{stem}.unreadable-{ms}-{n}.json"));
-    }
+    let aside = free_name(folder, name, "unreadable")?;
     fs::rename(folder.join(name), &aside)?;
     renamed(held);
     eprintln!("kata: {name} couldn't be read ({why}); kept as {}", aside.display());
@@ -718,33 +812,82 @@ fn renamed(held: &DataFolder) {
     }
 }
 
-/// How many of each kind of write wait in the file in `folder`: not a
-/// head its mark shows written in `lib`. Without the library, every item.
+/// How many of each kind of write wait in `folder`, as [`waiting_on`]
+/// finds them.
 #[must_use]
 pub fn waiting(folder: &DataFolder, lib: Option<&Library>) -> Unsaved {
+    waiting_on(folder, lib).left
+}
+
+/// The writes kept that still wait: how many of each kind, and the cards
+/// their answers are to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub left: Unsaved,
+    pub answered: HashSet<CardId>,
+}
+
+impl Waiting {
+    fn add(&mut self, item: &Kept) {
+        count(&mut self.left, item);
+        if let Kept::Review { prompt, .. } = item {
+            self.answered.insert(prompt.card);
+        }
+    }
+}
+
+/// The writes that wait in `folder`: in the file, not a head its mark
+/// shows written in `lib` (without the library, every item), and in files
+/// of their own not yet taken in, a batch the file holds already counted
+/// once. A file of its own this session leaves as it was is counted too:
+/// nothing in it is written yet, so its cards must not be offered again.
+#[must_use]
+pub fn waiting_on(folder: &DataFolder, lib: Option<&Library>) -> Waiting {
     let file = match read(folder.path()) {
-        Read::Kept(file) => file,
+        Read::Kept(file) => Some(file),
         // Each counted, as none is known written.
         Read::Unsure(_) => match read_at(&path_in(folder.path())) {
-            Read::Kept(file) => file,
-            _ => return Unsaved::default(),
+            Read::Kept(file) => Some(file),
+            _ => None,
         },
-        Read::Missing | Read::Unreadable(_) => return Unsaved::default(),
+        Read::Missing | Read::Unreadable(_) => None,
     };
-    let head_written = file
-        .writing
-        .zip(lib)
-        .is_some_and(|(mark, lib)| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
-    let mut left = Unsaved::default();
-    for item in file.items().skip(usize::from(head_written)) {
-        let count = match item {
-            Kept::Review { .. } => &mut left.answers,
-            Kept::Retract { .. } => &mut left.undos,
-            Kept::Edit { .. } => &mut left.edits,
-        };
-        *count = count.saturating_add(1);
+    let mut left = Waiting::default();
+    let mut counted = HashSet::new();
+    let mut gathered = HashSet::new();
+    if let Some(file) = &file {
+        let head_written = file
+            .writing
+            .zip(lib)
+            .is_some_and(|(mark, lib)| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
+        for item in file.items().skip(usize::from(head_written)) {
+            left.add(item);
+        }
+        counted.extend(file.batches.iter().map(|batch| batch.id));
+        gathered.extend(file.gathered.iter().copied());
+    }
+    for name in own_files(folder.path()).unwrap_or_default() {
+        let Some(id) = own_file_id(&name) else { continue };
+        if gathered.contains(&id) {
+            continue;
+        }
+        if let Read::Kept(own) = read_at(&folder.path().join(&name)) {
+            for batch in own.batches.iter().filter(|batch| counted.insert(batch.id)) {
+                batch.items.iter().for_each(|item| left.add(item));
+            }
+        }
     }
     left
+}
+
+/// Count `item` in `left`, by its kind.
+fn count(left: &mut Unsaved, item: &Kept) {
+    let count = match item {
+        Kept::Review { .. } => &mut left.answers,
+        Kept::Retract { .. } => &mut left.undos,
+        Kept::Edit { .. } => &mut left.edits,
+    };
+    *count = count.saturating_add(1);
 }
 
 /// Write the items kept in `folder` to `lib`, in order, as the queue writes
@@ -764,9 +907,10 @@ pub enum Step {
     Written(usize),
 }
 
-/// As [`replay`], for opening: writing nothing more once `budget`
-/// ([`OPENING_BUDGET`]) has run, so opening never waits longer, whatever
-/// the count. What is left then waits in the file ([`Replayed::Paused`]).
+/// As [`replay`], for opening: it starts no write after `budget`
+/// ([`OPENING_BUDGET`]), whatever the count, though a write under way then
+/// finishes (a busy library can hold one up to SQLite's own timeout). What
+/// is left then waits in the file ([`Replayed::Paused`]).
 pub fn replay_at_open(
     held: &DataFolder,
     lib: &mut Library,
@@ -801,12 +945,9 @@ fn replay_until(
         Err(ended) => return ended,
     };
     loop {
-        // Out of time, it stops with nothing more to store: the file and
-        // its log stand as a crash here would leave them, and this session
-        // writes on under a new writer, as after a crash.
-        if until.is_some_and(|until| Instant::now() >= until) && replaying.may_pause(lib) {
-            leave_mark(lib, replaying.marked);
-            return Replayed::Paused;
+        // Out of time, it starts no more writes.
+        if until.is_some_and(|until| Instant::now() >= until) && replaying.file.head().is_some() {
+            return replaying.pause(held, lib);
         }
         if let Some(ended) = replaying.write_next(held, lib, notices, &mut step) {
             return ended;
@@ -870,14 +1011,26 @@ pub(crate) fn begin_replay(
 }
 
 impl Replaying {
-    /// Whether the replay may stop here, writes left: only once the last
-    /// mark shows its write made. A write that made nothing (an answer
-    /// dropped) would be tried again, so the next is written first.
-    fn may_pause(&self, lib: &Library) -> bool {
-        self.file.head().is_some()
-            && self
-                .last
-                .is_none_or(|mark| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq))
+    /// Stop here, writes left. If the last mark shows its write made, the
+    /// file and its log stand as a crash here would leave them, and this
+    /// session writes on under a new writer, as after a crash. If that
+    /// write made nothing (an answer refused, an edit not applied), its
+    /// mark would read as not written, and the item be tried again: the
+    /// file is stored as it now stands instead, naming no log. Should that
+    /// store fail, the mark stands, and the item is tried once more, to be
+    /// refused or not applied again.
+    fn pause(&mut self, held: &DataFolder, lib: &mut Library) -> Replayed {
+        let made =
+            self.last.is_none_or(|mark| lib.written_by(mark.device).is_ok_and(|reached| reached > mark.seq));
+        if !made && held.is_held() {
+            self.file.writing = None;
+            match store(held, &self.file) {
+                Ok(()) => return Replayed::Paused,
+                Err(e) => eprintln!("kata: {UNSAVED_FILE} couldn't be updated as replay paused: {e}"),
+            }
+        }
+        leave_mark(lib, self.marked);
+        Replayed::Paused
     }
 
     /// Write the next item, marked first: `None` while more are left, or
@@ -942,7 +1095,12 @@ impl Replaying {
                 (Some((why, front)), Kept::Edit { card, fields, .. }) => {
                     let edit =
                         NotApplied { card: *card, why, card_reads_now: front, your_edit: fields.clone() };
-                    keep_not_applied(held, edit, notices);
+                    // Not kept aside: it stays the head, its mark standing
+                    // for nothing written, and is met again when tried again.
+                    if let Err(e) = keep_not_applied(held, edit, notices) {
+                        let why = format!("an edit kept from quitting couldn't be kept aside: {e}");
+                        return Some(stopped(lib, self.marked, why));
+                    }
                 }
                 // An answer for a card deleted since, or an undo of an answer
                 // never stored, is dropped as the queue drops it while open.
@@ -1105,17 +1263,35 @@ fn gather(held: &DataFolder, notices: &mut Vec<Notice>) -> io::Result<()> {
     // later; should that store fail, the file still names it as taken in.
     file.gathered.extend(gathered.iter().map(|(_, id, _)| *id));
     write_whole(held, &path_in(held.path()), &bytes(&file)?)?;
-    let mut kept_out = Vec::new();
+    let (mut kept_out, mut removed) = (Vec::new(), Vec::new());
     for (name, id, ids) in gathered {
-        if let Err(e) = fs::remove_file(held.path().join(&name)) {
-            left_as_it_was(held, name, &e, notices);
-            kept_out.extend(ids);
+        match fs::remove_file(held.path().join(&name)) {
+            Ok(()) => removed.push(id),
+            Err(e) => {
+                left_as_it_was(held, name, &e, notices);
+                kept_out.extend(ids);
+                file.gathered.retain(|taken| *taken != id);
+            }
         }
-        file.gathered.retain(|taken| *taken != id);
+    }
+    // A removal lasts once the folder is synced. Until then the file still
+    // names it as taken in: a removal lost in a crash brings back a file
+    // that would otherwise be taken in twice. Named, it is removed again
+    // later, and the file stops naming it once it is gone.
+    let lasts = removed.is_empty()
+        || held
+            .sync_names()
+            .inspect_err(|e| {
+                eprintln!("kata: files taken in are removed, but the data folder couldn't be synced: {e}");
+            })
+            .is_ok();
+    if lasts {
+        file.gathered.retain(|taken| !removed.contains(taken));
     }
     file.batches.retain(|batch| !kept_out.contains(&batch.id));
-    kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
-    renamed(held);
+    if lasts || !kept_out.is_empty() {
+        kept_in(held, &path_in(held.path()), &bytes(&file)?)?;
+    }
     Ok(())
 }
 
@@ -1233,12 +1409,16 @@ fn settle_mark(lib: &mut Library, file: &mut UnsavedFile) -> Result<(), CommandE
 }
 
 /// What a written item tells those after it in its `batch`, as the queue
-/// that kept them would: an undo learns its answer's review, and a later
-/// edit from the same read goes from the new stamp. Another session's
-/// writes are never told: a ticket names an answer only in its own
-/// session, and an edit read in another session meets this one as a
-/// change made since. `batch` begins with the written item itself, never
-/// told. `true` if any after it was.
+/// that kept them would: an undo learns its answer's review, and the same
+/// editor's later edit from the same read goes from the new stamp. That
+/// stamp moved on only for the fields the editor wrote. Another editor's
+/// edit, or one of no editor known from an older file, goes from its own
+/// read: one of another field is written all the same, and one of a field
+/// or the kind this one changed meets it as a change made since (decision
+/// 101). Another session's writes are never told: a ticket names an
+/// answer only in its own session, and an edit read in another session
+/// meets this one as a change made since. `batch` begins with the written
+/// item itself, never told. `true` if any after it was.
 fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) -> bool {
     let Some(items) = batch else { return false };
     let mut told = false;
@@ -1253,11 +1433,15 @@ fn follow(batch: Option<&mut VecDeque<Kept>>, written: &Kept, done: &Done) -> bo
                 }
             }
         }
-        (Kept::Edit { card, seen, .. }, Done::Edit(EditOutcomeView::Saved { seen: now })) => {
+        (
+            Kept::Edit { card, seen, editor: Some(editor), .. },
+            Done::Edit(EditOutcomeView::Saved { seen: now }),
+        ) => {
             for item in items.iter_mut().skip(1) {
-                if let Kept::Edit { card: c, seen: s, .. } = item
+                if let Kept::Edit { card: c, seen: s, editor: Some(e), .. } = item
                     && c == card
                     && s == seen
+                    && e == editor
                 {
                     s.clone_from(now);
                     told = true;
@@ -1299,5 +1483,46 @@ mod tests {
         write_whole(&held, &path, b"second").unwrap();
         assert_eq!(*synced.lock().unwrap(), [(dir.path().to_path_buf(), b"second".to_vec())]);
         assert_eq!(fs::read(&path).unwrap(), b"second");
+    }
+
+    #[test]
+    fn an_edit_kept_alone_again_reuses_its_copy_and_another_edit_gets_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap();
+        let edit = |front: &str| serde_json::json!({"card": "made-up", "why": "changedElsewhere", "yourEdit": [front]});
+        let first = keep_alone(&held, edit("one")).unwrap();
+        assert_eq!(keep_alone(&held, edit("one")).unwrap(), first, "the same edit, one copy");
+        let other = keep_alone(&held, edit("two")).unwrap();
+        assert_ne!(other, first, "another edit, a copy of its own");
+        assert_eq!(keep_alone(&held, edit("two")).unwrap(), other);
+    }
+
+    #[test]
+    fn an_edit_not_applied_met_again_is_listed_once_with_why_and_how_the_card_reads_as_last_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap();
+        let edit = |why: &str, now: &str| serde_json::json!({"card": "made-up", "why": why, "cardReadsNow": now, "yourEdit": ["one"]});
+        let other = serde_json::json!({"card": "another", "why": "cardDeleted", "cardReadsNow": "", "yourEdit": ["two"]});
+        let mut notices = Vec::new();
+        keep_with_others(&held, &edit("changedElsewhere", "Before"), &mut notices).unwrap();
+        keep_with_others(&held, &other, &mut notices).unwrap();
+        keep_with_others(&held, &edit("cardDeleted", "After"), &mut notices).unwrap();
+        let kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join(NOT_APPLIED_FILE)).unwrap()).unwrap();
+        assert_eq!(kept["edits"], serde_json::json!([edit("cardDeleted", "After"), other]));
+    }
+
+    #[test]
+    fn an_edit_kept_alone_again_tells_why_and_how_the_card_reads_as_last_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], fs::File::try_lock).unwrap();
+        let edit = |why: &str, now: &str| serde_json::json!({"card": "made-up", "why": why, "cardReadsNow": now, "yourEdit": ["one"]});
+        let first = keep_alone(&held, edit("changedElsewhere", "Before")).unwrap();
+        assert_eq!(keep_alone(&held, edit("cardDeleted", "After")).unwrap(), first, "one copy");
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
+        assert_eq!(kept["edits"], serde_json::json!([edit("cardDeleted", "After")]));
     }
 }

@@ -58,7 +58,13 @@
   let editProblem = $state("");
   let opened = $state<"opening" | "open" | "failed" | "waiting">("opening");
   /** Answers that can't be saved yet, while the session waits for them to begin. */
-  let waitingAnswers = $state<Waiting>({ answers: 0, elsewhere: false });
+  let waitingAnswers = $state<Waiting>({ answers: 0, elsewhere: false, unlocked: 0 });
+  /**
+   * A Try again is under way: pressed again, it would save and read twice
+   * over. Said with `aria-disabled`, never `disabled`, which would drop the
+   * focus on it.
+   */
+  let retrying = $state(false);
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
   let hint = $state(HINT);
@@ -183,8 +189,16 @@
 
   /** Try again: save the answers waiting, then begin. */
   async function saveThenBegin() {
-    await library.core.retryWrites().catch(() => undefined);
-    await begin();
+    if (retrying) {
+      return;
+    }
+    retrying = true;
+    try {
+      await library.core.retryWrites().catch(() => undefined);
+      await begin();
+    } finally {
+      retrying = false;
+    }
     await tick();
     if (opened === "waiting") {
       layer.querySelector<HTMLElement>("[data-answers-waiting] button")?.focus();
@@ -323,7 +337,15 @@
 
   /** Read the page that failed again, then put focus on the next card, or back on Try again if it fails again. */
   async function readAgain() {
-    await session.retry();
+    if (retrying) {
+      return;
+    }
+    retrying = true;
+    try {
+      await session.retry();
+    } finally {
+      retrying = false;
+    }
     await tick();
     if (session.readFailed) {
       layer.querySelector<HTMLElement>("[data-read-failed] button, [data-answers-waiting] button")?.focus();
@@ -461,7 +483,7 @@
   <div class="note" role="alert" data-answers-waiting>
     <p class="done">{SAVING_FIRST}</p>
     <p class="muted">{notSavedYet(waiting)}</p>
-    <button class="btn" onclick={onretry}>Try again</button>
+    <button class="btn" aria-disabled={retrying || undefined} onclick={onretry}>Try again</button>
   </div>
 {/snippet}
 
@@ -556,7 +578,7 @@
       {:else if opened === "open" && !current && session.readFailed}
         <div class="note" role="alert" data-read-failed>
           <p class="done">Your next cards couldn't be read.</p>
-          <button class="btn" onclick={readAgain}>Try again</button>
+          <button class="btn" aria-disabled={retrying || undefined} onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
         <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} date={finishedOn} reduced={motion.reduced} />

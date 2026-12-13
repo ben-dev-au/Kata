@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use crate::commands::CommandError;
 use crate::data_folder::{DataFolder, NotHeld};
 use crate::state::{OpenFailed, OpenFailure, Shared};
-use crate::unsaved::{self, Batch, Notice, Replayed};
+use crate::unsaved::{self, Batch, Notice, Replayed, Waiting};
 use crate::writes::{Unsaved, message};
 
 /// What asking to quit came to.
@@ -74,15 +74,17 @@ impl Quitting {
 
 /// Why writing the writes kept last time stopped short, and what is left.
 pub(crate) struct KeptStopped {
-    pub(crate) left: Unsaved,
+    pub(crate) left: Waiting,
     pub(crate) why: String,
-    /// Another Kata holds the data folder.
+    /// The data folder isn't this Kata's alone...
     pub(crate) elsewhere: bool,
+    /// ...as it stood down for another Kata, which holds it now.
+    pub(crate) stood_down: bool,
 }
 
 impl KeptStopped {
-    fn by(left: Unsaved, why: String) -> Self {
-        Self { left, why, elsewhere: false }
+    fn by(left: Waiting, why: String) -> Self {
+        Self { left, why, elsewhere: false, stood_down: false }
     }
 }
 
@@ -122,7 +124,7 @@ impl Shared {
 
     /// Write what was kept from quitting anyway into `lib`, before it is
     /// shared, and hold what the person should hear of for the page. Only
-    /// once the data folder is held, and for no longer than
+    /// once the data folder is held, starting no write after
     /// [`unsaved::OPENING_BUDGET`]. What isn't written by then, or can't be
     /// yet (a busy or full disk), is written by the queue before anything
     /// this session queues, and the person hears it is still being saved.
@@ -150,7 +152,12 @@ impl Shared {
                 self.kept_waiting(unsaved::waiting(&folder, Some(lib)));
             }
             Replayed::NotRemoved(why) => eprintln!("kata: writes kept from quitting are written: {why}"),
-            Replayed::Unguarded if unsaved::any_kept(&folder) => found.push(Notice::KeptWaiting),
+            // Reads that offer cards wait for their answers, and Try again
+            // looks for the folder again; this session's own writes go on.
+            Replayed::Unguarded if unsaved::any_kept(&folder) => {
+                found.push(Notice::KeptWaiting);
+                self.kept_unguarded(unsaved::waiting_on(&folder, Some(lib)), folder.stood_down());
+            }
             Replayed::Nothing | Replayed::Written | Replayed::SetAside(_) | Replayed::Unguarded => {}
         }
         self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
@@ -167,14 +174,14 @@ impl Shared {
         let mut replaying = match self.with(|lib| Ok(unsaved::begin_replay(&folder, lib, found))) {
             Ok(Ok(replaying)) => replaying,
             Ok(Err(ended)) => return self.replay_ended(&folder, ended),
-            Err(e) => return Some(KeptStopped::by(unsaved::waiting(&folder, None), message(&e))),
+            Err(e) => return Some(KeptStopped::by(unsaved::waiting_on(&folder, None), message(&e))),
         };
         loop {
             self.make_way();
             match self.with(|lib| Ok(replaying.write_next(&folder, lib, found, &mut |_| ()))) {
                 Ok(None) => {}
                 Ok(Some(ended)) => return self.replay_ended(&folder, ended),
-                Err(e) => return Some(KeptStopped::by(unsaved::waiting(&folder, None), message(&e))),
+                Err(e) => return Some(KeptStopped::by(unsaved::waiting_on(&folder, None), message(&e))),
             }
         }
     }
@@ -182,13 +189,14 @@ impl Shared {
     /// What is left once a replay in `folder` has `ended`, as
     /// [`Shared::replay_left`] tells it.
     fn replay_ended(&self, folder: &DataFolder, ended: Replayed) -> Option<KeptStopped> {
-        let waiting = || self.with(|lib| Ok(unsaved::waiting(folder, Some(lib)))).unwrap_or_default();
+        let waiting = || self.with(|lib| Ok(unsaved::waiting_on(folder, Some(lib)))).unwrap_or_default();
         match ended {
             Replayed::Stopped(why) => Some(KeptStopped::by(waiting(), why)),
             // Another Kata holds the folder now: they wait for one that
             // holds it alone, and this session's writes wait behind them.
             Replayed::Unguarded => Some(KeptStopped {
                 elsewhere: true,
+                stood_down: folder.stood_down(),
                 ..KeptStopped::by(waiting(), "the data folder is no longer this Kata's alone".into())
             }),
             // Written: a file that couldn't be removed holds nothing up.
@@ -332,8 +340,11 @@ impl Shared {
         let folder = self.quitting.folder().ok_or("there is no data folder to keep them in")?;
         let kept = self.unsaved_items();
         let count = kept.len();
-        unsaved::keep(&folder, self.quitting.batch, kept)
-            .map_err(|e| format!("{count} writes couldn't be kept: {e}"))?;
+        if let Err(e) = unsaved::keep(&folder, self.quitting.batch, kept) {
+            // Nothing was kept: they are the queue's again.
+            self.not_kept();
+            return Err(format!("{count} writes couldn't be kept: {e}"));
+        }
         self.forget_unsaved(count);
         Ok(())
     }

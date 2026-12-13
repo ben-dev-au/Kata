@@ -301,6 +301,33 @@ test("a page read while answers can't be saved says they wait, and comes once Tr
   expect(core.answersWritten).toHaveLength(PAGE);
 });
 
+test("a session begun again keeps what it has, whatever an earlier start reads after", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  class Gated extends FakeCore {
+    override async study(q: StudyQuery, after: string | null, limit: number): Promise<StudyPage> {
+      reads += 1;
+      if (reads === 1) {
+        await held;
+      }
+      return super.study(q, after, limit);
+    }
+  }
+  const core = new Gated({ specs: SPECS });
+  const session = new Session(core);
+  const first = session.start(query());
+  await session.start(query());
+  session.answer("good");
+  // The first start's reads land only now: the session begun after stands.
+  release();
+  await first;
+  expect(session.summary.answered).toBe(1);
+  await session.settled();
+});
+
 test("left counts what will be asked", async () => {
   const core = new FakeCore({ specs: SPECS });
   const [deck] = (await core.decks(today())).decks;
@@ -727,7 +754,7 @@ test("today's time, checked while answers can't be saved, waits for Try again an
     session.answer("good");
   }
   await vi.waitFor(() => {
-    expect(session.waiting).toEqual({ answers: 3, elsewhere: false });
+    expect(session.waiting).toEqual({ answers: 3, elsewhere: false, unlocked: 0 });
   });
   const read = core.todays;
   await new Promise((done) => setTimeout(done, 200));

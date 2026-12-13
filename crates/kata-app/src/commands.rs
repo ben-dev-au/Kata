@@ -67,8 +67,9 @@ pub enum CommandError {
     /// written yet (a write failed, or the writes kept from last time
     /// stopped): it would offer them again. Saving them first answers it.
     /// `elsewhere` when those kept wait because another Kata holds the
-    /// data folder.
-    AnswersWaiting { answers: u32, elsewhere: bool },
+    /// data folder; `unlocked`, how many of them wait because this Kata
+    /// holds no lock on it.
+    AnswersWaiting { answers: u32, elsewhere: bool, unlocked: u32 },
 }
 
 impl CommandError {

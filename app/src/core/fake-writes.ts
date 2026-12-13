@@ -19,7 +19,8 @@ type Entry =
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
   /** `review` once the answer undone is known written, as one kept from quitting may be. */
   | { kind: "retract"; ticket: string; review?: string }
-  | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number };
+  /** `by`, for an edit kept from quitting, names the editor that made it, if its session named one. */
+  | { kind: "edit"; card: string; editor: string; number: number; seen: string; edit: CardEdit; readyAt: number; by?: string };
 
 /**
  * `kept` marks a write kept from quitting last time, naming the session
@@ -38,7 +39,8 @@ type Item = Entry & { seq: number; kept?: string };
 export type KeptWrite = { batch: string } & (
   | { kind: "review"; ticket: string; prompt: PromptRef; grade: Grade; mode: StudyMode; durationMs: number; at: number }
   | { kind: "retract"; ticket: string; review: string | null }
-  | { kind: "edit"; card: string; seen: string; edit: CardEdit }
+  /** `editor` names who made it: without one, as a core's file from before editors were kept, it is taken as its own editor's. */
+  | { kind: "edit"; card: string; seen: string; edit: CardEdit; editor?: string }
 );
 
 /** Where an edit kept from quitting is kept aside when another change stood against it. */
@@ -62,15 +64,25 @@ function notApplied(value: string | EditOutcome | null, error: unknown): NotAppl
   return value.kind === "changedElsewhere" ? "changedElsewhere" : value.kind === "gone" ? "cardDeleted" : null;
 }
 
-/** The label edits kept from quitting are written under: their editors are gone. */
-const KEPT_EDITOR = "kept";
+/**
+ * The label edits kept from quitting are written under: their editors are
+ * gone. No editor's own label can name it, so no live editor's lookup
+ * finds them.
+ */
+const KEPT_EDITOR = "#kept";
+
+/** One of this queue's own writes of a card: the stamp it replaced, the stamp it gave, and the editor that made it. */
+interface OwnWrite {
+  from: string;
+  to: string;
+  editor: string;
+}
 
 interface CardRecord {
   /** Each editor's last edit written and what came of it, the editor heard from last at the end. */
   settled: Map<string, SettledEdit>;
-  /** Stamps this queue's own writes replaced, and the stamp the last gave. */
-  ours: string[];
-  current: string | null;
+  /** This queue's own writes of the card, oldest first. */
+  ours: OwnWrite[];
 }
 
 const SETTLE_PATIENCE_MS = 5_000;
@@ -104,8 +116,10 @@ export class FakeWrites {
   readonly #cards = new Map<string, CardRecord>();
   readonly #listeners = new Set<() => void>();
   #running = false;
-  /** The app is quitting: nothing more is queued. */
+  /** The app is quitting: nothing more is queued, and only a drain writes, as the core's writer stops then. */
   #closed = false;
+  /** A drain is writing what is queued. */
+  #draining = false;
   /** Wakes the writer from waiting on an edit's half second. */
   #wake: (() => void) | null = null;
   /** Names a card by its front, deleted or not, for a kept edit not written. */
@@ -217,10 +231,13 @@ export class FakeWrites {
     this.#run();
   }
 
+  /** Try the failed head again. Once quitting, only a drain writes it: trying the quit again drains. */
   retry(): void {
     this.#failed = null;
     this.#changed();
-    this.#run();
+    if (!this.#closed) {
+      this.#run();
+    }
   }
 
   /**
@@ -257,8 +274,14 @@ export class FakeWrites {
     return { answers: count("review"), edits: count("edit"), undos: count("retract") };
   }
 
-  /** Take everything still queued, in order, as it would be written, to keep until the next open. */
-  keep(): KeptWrite[] {
+  /**
+   * Take everything still queued, in order, as it would be written, to keep
+   * until the next open: once no write is under way, so none can still
+   * write what is kept.
+   */
+  async keep(): Promise<KeptWrite[]> {
+    this.#closed = true;
+    await this.#until(() => !this.#inFlight);
     const kept = this.#items.map((item): KeptWrite => {
       const batch = item.kept ?? this.#batch;
       switch (item.kind) {
@@ -266,8 +289,11 @@ export class FakeWrites {
           return { batch, kind: "review", ticket: item.ticket, prompt: item.prompt, grade: item.grade, mode: item.mode, durationMs: item.durationMs, at: item.at };
         case "retract":
           return { batch, kind: "retract", ticket: item.ticket, review: item.review ?? this.#reviews.get(item.ticket) ?? null };
-        case "edit":
-          return { batch, kind: "edit", card: item.card, seen: this.#seenFor(item), edit: item.edit };
+        case "edit": {
+          const editor = item.kept === undefined ? item.editor : item.by;
+          const write = { batch, kind: "edit" as const, card: item.card, seen: this.#seenFor(item), edit: item.edit };
+          return editor === undefined ? write : { ...write, editor };
+        }
       }
     });
     this.#items = [];
@@ -309,7 +335,8 @@ export class FakeWrites {
       if (write.kind === "edit") {
         const number = this.#edits;
         this.#edits += 1;
-        return { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq, kept };
+        const item: Item = { kind: "edit", card: write.card, editor: KEPT_EDITOR, number, seen: write.seen, edit: write.edit, readyAt: 0, seq, kept };
+        return write.editor === undefined ? item : { ...item, by: write.editor };
       }
       if (write.kind === "retract") {
         const ticket = ticketFor(kept, write.ticket);
@@ -354,21 +381,30 @@ export class FakeWrites {
   }
 
   /** For tests, as quitting does: write everything now, waiting edits included. */
-  drain(): Promise<void> {
+  async drain(): Promise<void> {
     this.#urgent = this.#seq;
+    this.#draining = true;
     this.#changed();
-    return this.#until(() => this.#items.length === 0 || this.#failed !== null);
+    this.#run();
+    await this.#until(() => this.#items.length === 0 || this.#failed !== null);
+    this.#draining = false;
   }
 
   /** The stamp an edit goes from: a kept one's own, its batch told it; this session's, as `#stampFor` gives it. */
   #seenFor(item: Item & { kind: "edit" }): string {
-    return item.kept !== undefined ? item.seen : this.#stampFor(item.card, item.seen);
+    return item.kept !== undefined ? item.seen : this.#stampFor(item.card, item.editor, item.seen);
   }
 
-  /** Sent before the page heard of this queue's own write: an edit goes from that write. */
-  #stampFor(card: string, seen: string): string {
-    const record = this.#cards.get(card);
-    return record?.ours.includes(seen) && record.current !== null ? record.current : seen;
+  /**
+   * Sent before its page heard of a write of the same editor's, an edit goes
+   * from the stamp the editor's last write gave, which moved on only for the
+   * fields it wrote. Any other edit goes from `seen`, so another editor's
+   * change since, to a field it sets or to the kind, is met.
+   */
+  #stampFor(card: string, editor: string, seen: string): string {
+    const mine = (this.#cards.get(card)?.ours ?? []).filter((write) => write.editor === editor);
+    const last = mine.at(-1);
+    return last !== undefined && mine.some((write) => write.from === seen) ? last.to : seen;
   }
 
   #open(): void {
@@ -423,6 +459,11 @@ export class FakeWrites {
     });
   }
 
+  /** Whether the writer may write now: not once quitting, but while a drain writes. */
+  #writing(): boolean {
+    return this.#failed === null && (!this.#closed || this.#draining);
+  }
+
   #run(): void {
     if (this.#running) {
       return;
@@ -431,14 +472,14 @@ export class FakeWrites {
     void this.#write().finally(() => {
       this.#running = false;
       // Queued after the writer last looked, before it stopped.
-      if (this.#items.length > 0 && this.#failed === null) {
+      if (this.#items.length > 0 && this.#writing()) {
         this.#run();
       }
     });
   }
 
   async #write(): Promise<void> {
-    for (let head = this.#items[0]; head && this.#failed === null; head = this.#items[0]) {
+    for (let head = this.#items[0]; head && this.#writing(); head = this.#items[0]) {
       if (head.kind === "edit" && head.seq >= this.#urgent) {
         const wait = head.readyAt - Date.now();
         if (wait > 0) {
@@ -458,8 +499,14 @@ export class FakeWrites {
       if (delay > 0) {
         await sleep(delay);
       }
-      // The item may have been replaced while the write was slow to start.
-      const item = this.#items[0] ?? head;
+      // The item may have been replaced while the write was slow to start;
+      // never dropped, as nothing is kept while a write is under way.
+      const item = this.#items[0];
+      if (item === undefined) {
+        this.#inFlight = false;
+        this.#changed();
+        return;
+      }
       let error: unknown = null;
       let value: string | EditOutcome | null = null;
       try {
@@ -513,17 +560,21 @@ export class FakeWrites {
     if (item.kept !== undefined) {
       // A kept edit tells only the edits its own session kept, as the core's
       // replay does: this session's records are its own.
-      if (error === null && typeof value === "object" && value?.kind === "saved") {
+      // The same editor's later edit from the same read goes on from it;
+      // any other, or one of no editor known, goes from its own read.
+      if (error === null && typeof value === "object" && value?.kind === "saved" && item.by !== undefined) {
         const from = item.seen;
         for (const later of queued) {
-          if (later.kind === "edit" && later.kept === item.kept && later.card === item.card && later.seen === from) {
+          if (later.kind === "edit" && later.kept === item.kept && later.card === item.card && later.seen === from && later.by === item.by) {
             later.seen = value.seen;
           }
         }
       }
       return;
     }
-    const record: CardRecord = this.#cards.get(item.card) ?? { settled: new Map(), ours: [], current: null };
+    // The stamp it was written from, found before this write is recorded.
+    const from = this.#stampFor(item.card, item.editor, item.seen);
+    const record: CardRecord = this.#cards.get(item.card) ?? { settled: new Map(), ours: [] };
     this.#cards.set(item.card, record);
     const remember = (settled: SettledEdit) => {
       record.settled.delete(item.editor);
@@ -536,18 +587,15 @@ export class FakeWrites {
     if (error !== null || value === null || typeof value === "string") {
       const refused = error instanceof CoreError ? error.detail : { kind: "failed" as const, message: messageOf(error) };
       remember({ edit: item.number, refused });
-      record.ours = [];
-      record.current = null;
       return;
     }
     remember({ edit: item.number, outcome: value });
     if (value.kind === "saved") {
-      const from = record.ours.includes(item.seen) && record.current !== null ? record.current : item.seen;
-      record.ours = [...record.ours.slice(-63), from];
-      record.current = value.seen;
-    } else {
-      record.ours = [];
-      record.current = null;
+      record.ours = [...record.ours.slice(-63), { from, to: value.seen, editor: item.editor }];
     }
+    // Any other outcome wrote nothing, so the queue's own writes still go on
+    // from their stamps, a card deleted since included, as the core's: those
+    // move on only for the fields each wrote, so a change made elsewhere
+    // since is still met.
   }
 }

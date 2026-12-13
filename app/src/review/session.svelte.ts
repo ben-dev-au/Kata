@@ -196,7 +196,7 @@ export class Session {
    * (a library that can't be read, a bad query), leaving nothing to ask.
    */
   async start(query: StudyQuery): Promise<void> {
-    this.#generation += 1;
+    const generation = ++this.#generation;
     this.#query = null;
     this.#queue = [];
     this.#skipped = [];
@@ -212,11 +212,22 @@ export class Session {
     this.#note = null;
     this.#finishedOn = null;
     const offered = query.mode === "flip" && (query.ask ?? "today") === "today";
-    const [page, decks, today] = await Promise.all([
+    const read = await Promise.all([
       this.#core.study(query, null, PAGE),
       this.#core.decks(query.day),
       offered ? this.#core.today(query.day) : null,
-    ]);
+    ]).catch((error: unknown) => {
+      // Begun again meanwhile: why this one failed is its own no longer.
+      if (generation !== this.#generation) {
+        return null;
+      }
+      throw error;
+    });
+    // Begun again meanwhile: that start's session stands.
+    if (read === null || generation !== this.#generation) {
+      return;
+    }
+    const [page, decks, today] = read;
     // Only today's offer, with a daily time, can run out before the time does.
     this.#checkedTime = today?.budgetMs === null || today?.budgetMs === undefined || today.holidayUntil !== null;
     const before = mastered(decks.decks, query.scope);

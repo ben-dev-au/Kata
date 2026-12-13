@@ -3,6 +3,7 @@
 <script lang="ts">
   import Floating from "./Floating.svelte";
   import type { Library } from "./library.svelte";
+  import { focusIfLost, pageTitle } from "./stray-focus";
 
   const { library }: { library: Library } = $props();
   /** Tries that failed, so each failure is said again as a new alert. */
@@ -12,9 +13,9 @@
     await library.settle();
     if (library.unread) {
       tries += 1;
-    } else if (document.activeElement === null || document.activeElement === document.body) {
+    } else {
       // This line, and the button focus was on, are gone: on to the page.
-      document.querySelector<HTMLElement>("[data-top] h1")?.focus({ preventScroll: true });
+      focusIfLost(pageTitle());
     }
   }
 </script>

@@ -63,13 +63,24 @@ async fn on_library<T: Send + 'static>(
 
 /// As [`on_library`], once the writes queued before it are written, and
 /// the writes kept from last time: for the reads that offer cards to
-/// answer, or open one to edit.
+/// answer.
 async fn after_writes<T: Send + 'static>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     run_on_library(shared, timing, Order::AfterWrites, f).await
+}
+
+/// As [`after_writes`], for opening card `id` to edit: the answers an open
+/// without the data folder to itself couldn't write don't hold it up.
+async fn reading_to_edit<T: Send + 'static>(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    run_on_library(shared, timing, Order::ReadingToEdit(id), f).await
 }
 
 /// As [`on_library`], once the writes queued before it are written, but
@@ -94,11 +105,12 @@ async fn write_after_writes<T: Send + 'static>(
 }
 
 /// When a command runs against the write queue.
-#[derive(Clone, Copy)]
 enum Order {
     Now,
     AfterOwnWrites,
     AfterWrites,
+    /// Opening the card it names to edit.
+    ReadingToEdit(String),
     WriteAfterWrites,
 }
 
@@ -113,6 +125,7 @@ async fn run_on_library<T: Send + 'static>(
         Order::Now => shared.with(f),
         Order::AfterOwnWrites => shared.after_own_writes(f),
         Order::AfterWrites => shared.after_writes(f),
+        Order::ReadingToEdit(id) => shared.reading_to_edit(&id, f),
         Order::WriteAfterWrites => shared.write_after_writes(f),
     })
     .await

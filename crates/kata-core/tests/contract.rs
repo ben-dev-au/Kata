@@ -12,8 +12,23 @@ use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{Ask, EditOutcome, Library, Scope, StudyQuery};
+use kata_core::store::{Ask, EditOutcome, EditStamp, Library, Scope, StudyQuery};
 use serde_json::Value;
+
+/// The fields a step sets, as an edit: any of `kind`, `front` and `back`.
+fn fields_of(arg: &Value) -> Vec<CardField> {
+    let mut fields = Vec::new();
+    if let Some(kind) = arg.get("kind") {
+        fields.push(CardField::Kind(serde_json::from_value(kind.clone()).unwrap()));
+    }
+    if let Some(front) = arg.get("front") {
+        fields.push(CardField::Front(front.as_str().unwrap().to_owned()));
+    }
+    if let Some(back) = arg.get("back") {
+        fields.push(CardField::Back(back.as_str().unwrap().to_owned()));
+    }
+    fields
+}
 
 /// A page holds this many prompts, so every story reads several.
 const PAGE: u32 = 4;
@@ -49,6 +64,8 @@ struct Story {
     elsewhere: Option<(Library, kata_core::clock::ManualClock)>,
     /// The time zone the story's days are in.
     zone: String,
+    /// The editor's reads kept by name, each a stamp to save from.
+    reads: HashMap<String, EditStamp>,
 }
 
 impl Story {
@@ -111,20 +128,15 @@ impl Story {
             }
             "edit" => {
                 let card = self.card(&arg["card"]);
-                let mut fields = Vec::new();
-                if let Some(kind) = arg.get("kind") {
-                    fields.push(CardField::Kind(serde_json::from_value(kind.clone()).unwrap()));
-                }
-                if let Some(front) = arg.get("front") {
-                    fields.push(CardField::Front(front.as_str().unwrap().to_owned()));
-                }
-                if let Some(back) = arg.get("back") {
-                    fields.push(CardField::Back(back.as_str().unwrap().to_owned()));
-                }
                 let seen = self.lib.card_for_edit(card).unwrap().unwrap().seen;
-                let saved = self.lib.edit_card_if(card, &seen, fields).unwrap();
+                let saved = self.lib.edit_card_if(card, &seen, fields_of(arg)).unwrap();
                 assert!(matches!(saved, EditOutcome::Saved { .. }), "{at}: not saved");
             }
+            "read" => {
+                let seen = self.lib.card_for_edit(self.card(&arg["card"])).unwrap().unwrap().seen;
+                self.reads.insert(arg["as"].as_str().unwrap().to_owned(), seen);
+            }
+            "editFrom" => self.edit_from(arg, at),
             "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
             "deckField" => {
                 let deck = self.deck(arg["deck"].as_str().unwrap());
@@ -163,6 +175,23 @@ impl Story {
             }
             "study" => self.study(arg, at),
             other => panic!("{at}: no step {other}"),
+        }
+    }
+
+    /// An edit from the read kept as `arg["read"]`, coming out as
+    /// `arg["outcome"]`; a saved one's stamp kept as `arg["as"]`, if given.
+    fn edit_from(&mut self, arg: &Value, at: &str) {
+        let read = arg["read"].as_str().unwrap();
+        let seen = self.reads.get(read).unwrap_or_else(|| panic!("{at}: no read {read}")).clone();
+        let outcome = self.lib.edit_card_if(self.card(&arg["card"]), &seen, fields_of(arg)).unwrap();
+        let kind = match &outcome {
+            EditOutcome::Saved { .. } => "saved",
+            EditOutcome::ChangedElsewhere(_) => "changedElsewhere",
+            EditOutcome::Gone => "gone",
+        };
+        assert_eq!(kind, arg["outcome"].as_str().unwrap(), "{at}");
+        if let (EditOutcome::Saved { seen }, Some(name)) = (outcome, arg.get("as")) {
+            self.reads.insert(name.as_str().unwrap().to_owned(), seen);
         }
     }
 
@@ -275,6 +304,7 @@ fn the_core_keeps_every_contract_scenario() {
             answers: Vec::new(),
             elsewhere: None,
             zone: scenario["zone"].as_str().unwrap_or("UTC").to_owned(),
+            reads: HashMap::new(),
         };
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             story.step(step, &format!("{name} step {i}"));

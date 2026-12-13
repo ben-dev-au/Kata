@@ -13,7 +13,7 @@ use crate::commands::{
 };
 use crate::state::Shared;
 use crate::writes::SettledEdit;
-use crate::{Timing, after_writes, on_library, write_after_writes};
+use crate::{Timing, after_writes, on_library, reading_to_edit, write_after_writes};
 
 #[tauri::command]
 pub async fn add_cards(
@@ -31,7 +31,7 @@ pub async fn card_for_edit(
     timing: tauri::State<'_, Timing>,
     id: String,
 ) -> Result<Option<EditableCardView>, CommandError> {
-    after_writes(shared, timing, move |lib| commands::card_for_edit(lib, &id)).await
+    reading_to_edit(shared, timing, id.clone(), move |lib| commands::card_for_edit(lib, &id)).await
 }
 
 #[tauri::command]

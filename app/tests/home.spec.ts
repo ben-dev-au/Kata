@@ -496,3 +496,21 @@ test("the_zone_notice_put_away_stays_away_for_that_zone_until_the_zone_changes",
   });
   await expect(notice).toBeVisible();
 });
+
+test("opening's notices, however many, leave the page and their OK in view", async ({ page }) => {
+  await page.goto("/?library=kept-aside");
+  const notice = page.locator("[data-opening-notice]");
+  await expect(notice.locator("p")).toHaveCount(24);
+  const height = page.viewportSize()?.height ?? 0;
+  const box = await notice.boundingBox();
+  // About half the screen at most; the rest is read by scrolling the words.
+  expect(box?.height ?? Infinity).toBeLessThanOrEqual(height * 0.5 + 1);
+  expect(box?.y ?? -1).toBeGreaterThanOrEqual(0);
+  const ok = notice.getByRole("button", { name: "OK" });
+  await expect(ok).toBeInViewport();
+  const words = notice.locator("p").last();
+  await words.scrollIntoViewIfNeeded();
+  await expect(words).toBeInViewport();
+  await ok.click();
+  await expect(notice).toHaveCount(0);
+});
