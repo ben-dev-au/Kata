@@ -211,6 +211,28 @@ fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
         median(|| assert_eq!(lib.study(&flip, after.as_deref(), 50).unwrap().prompts.len(), 50)),
         3.0,
     );
+    // A session sends every prompt it holds with each later page, so a page
+    // deep into "Keep going" or Cram is read holding all those before it:
+    // each is looked up to leave it out of what's left, a few microseconds
+    // each. 2,000 held measured 3.9 to 5.6 ms here with another job
+    // running; 8 ms leaves room for that and still catches a slower count.
+    for (name, mode) in [("Flip, all due", StudyMode::Flip), ("Cram", StudyMode::Cram)] {
+        let query = StudyQuery { mode, ask: Ask::AllDue, ..flip.clone() };
+        let mut held: Vec<PromptRef> = Vec::new();
+        let mut after = None;
+        for _ in 0..4 {
+            let page = lib.study_holding(&query, after.as_deref(), 500, &held).unwrap();
+            held.extend(page.prompts.iter().map(|p| p.view.prompt));
+            after = page.next;
+        }
+        gate.check(
+            &format!("study({name}) page 2,000 in, held"),
+            median(|| {
+                assert_eq!(lib.study_holding(&query, after.as_deref(), 50, &held).unwrap().prompts.len(), 50);
+            }),
+            8.0,
+        );
+    }
     for mode in [StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match] {
         let practice = StudyQuery {
             scope: Scope::Deck(decks[7]),
