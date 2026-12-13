@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Text with one card per row: Quizlet's "Copy text" export, CSV and TSV
+//! from Brainscape, Noji, `StudySmarter` or any spreadsheet. The layout is
+//! found from the text itself; which column is which is guessed from a
+//! header row when there is one, and the person can change it.
+
+/// What the columns are separated by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Separator {
+    Tab,
+    Comma,
+    Semicolon,
+    /// ` - `, a dash with a space each side.
+    Dash,
+}
+
+impl Separator {
+    fn text(self) -> &'static str {
+        match self {
+            Separator::Tab => "\t",
+            Separator::Comma => ",",
+            Separator::Semicolon => ";",
+            Separator::Dash => " - ",
+        }
+    }
+}
+
+/// Rows read from text or a sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextSource {
+    /// Where it seems to come from, for the plan's words: "Quizlet",
+    /// "Spreadsheet", "Excel" or "Text".
+    pub source: &'static str,
+    /// The file's name without its extension; empty for pasted text.
+    pub name: String,
+    /// Every row with something in it, cells trimmed; the header first, if any.
+    pub rows: Vec<Vec<String>>,
+    /// `None` for a sheet, which has cells of its own.
+    pub separator: Option<Separator>,
+    /// Whether the first row names the columns.
+    pub header: bool,
+}
+
+/// What a column becomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Front,
+    Back,
+    Extra,
+    Tags,
+    Skip,
+}
+
+/// Reads `bytes` (a file named `name`, or pasted text with no name).
+#[allow(clippy::cast_precision_loss, reason = "a share of lines, compared with 0.6")]
+pub fn read(bytes: &[u8], name: &str) -> TextSource {
+    let text = decode(bytes);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = text.trim();
+    let ext = extension(name);
+    let lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
+    let share =
+        |sep: &str| lines.iter().filter(|l| l.contains(sep)).count() as f64 / lines.len().max(1) as f64;
+    let row_sep = if text.contains("####") {
+        "####"
+    } else if lines.len() == 1 && text.matches(';').count() > 1 {
+        ";"
+    } else {
+        "\n"
+    };
+    let separator = if ext == "csv" {
+        Separator::Comma
+    } else if ext == "tsv" || share("\t") > 0.6 {
+        Separator::Tab
+    } else if share(",") > 0.6 {
+        Separator::Comma
+    } else if share(";") > 0.6 && row_sep != ";" {
+        Separator::Semicolon
+    } else if share(" - ") > 0.6 {
+        Separator::Dash
+    } else {
+        Separator::Tab
+    };
+    let rows = parse_rows(text, separator.text(), row_sep);
+    let header = has_header(&rows);
+    let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let source = if ext == "csv" || ext == "tsv" || separator == Separator::Comma {
+        "Spreadsheet"
+    } else if separator == Separator::Tab && !header && widest <= 2 {
+        "Quizlet"
+    } else {
+        "Text"
+    };
+    TextSource { source, name: stem(name), rows, separator: Some(separator), header }
+}
+
+pub(crate) fn extension(name: &str) -> String {
+    name.rsplit_once('.').map_or_else(String::new, |(_, e)| e.to_ascii_lowercase())
+}
+
+pub(crate) fn stem(name: &str) -> String {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    file.rsplit_once('.').map_or(file, |(s, _)| s).to_string()
+}
+
+/// UTF-8 when it is (a byte-order mark dropped), and Windows-1252 when it
+/// isn't, as older spreadsheets save text.
+fn decode(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| windows_1252(b)).collect(),
+    }
+}
+
+/// Windows-1252: Latin-1, but for the printable characters it puts in 0x80 to 0x9f.
+fn windows_1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+        '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}', '\u{90}',
+        '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}',
+        '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+    ];
+    if (0x80..0xa0).contains(&b) { HIGH[usize::from(b - 0x80)] } else { char::from(b) }
+}
+
+/// Rows of cells. A cell that starts with `"` runs to its closing quote,
+/// separators and line breaks included, `""` standing for one quote.
+fn parse_rows(text: &str, sep: &str, row_sep: &str) -> Vec<Vec<String>> {
+    let quotable = matches!(sep, "," | "\t" | ";");
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if quoted {
+            if let Some(after) = rest.strip_prefix("\"\"") {
+                cell.push('"');
+                rest = after;
+            } else {
+                if c == '"' {
+                    quoted = false;
+                } else {
+                    cell.push(c);
+                }
+                rest = &rest[c.len_utf8()..];
+            }
+            continue;
+        }
+        if c == '"' && quotable && cell.trim().is_empty() {
+            quoted = true;
+            cell.clear();
+            rest = &rest[1..];
+        } else if let Some(after) = rest.strip_prefix(sep) {
+            row.push(std::mem::take(&mut cell));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(row_sep) {
+            row.push(std::mem::take(&mut cell));
+            rows.push(std::mem::take(&mut row));
+            rest = if row_sep == "\n" { after } else { after.strip_prefix('\n').unwrap_or(after) };
+        } else {
+            cell.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    tidy(rows)
+}
+
+/// Cells trimmed, and rows with nothing in them left out.
+pub(crate) fn tidy(rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    rows.into_iter()
+        .map(|r| r.into_iter().map(|c| c.trim().to_string()).collect::<Vec<_>>())
+        .filter(|r| r.iter().any(|c| !c.is_empty()))
+        .collect()
+}
+
+fn lower(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+/// `q`, `q.` or `q` then a word (`Q1`, `Question`), and the same for `a`.
+fn lettered(s: &str, letter: char) -> bool {
+    let Some(rest) = s.strip_prefix(letter) else { return false };
+    let rest = rest.strip_prefix('.').unwrap_or(rest).trim_start();
+    rest.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn names_front(h: &str) -> bool {
+    let h = lower(h);
+    ["front", "term", "terms", "question", "questions", "prompt", "word", "vocab", "kanji", "expression"]
+        .contains(&h.as_str())
+        || lettered(&h, 'q')
+}
+
+fn names_back(h: &str) -> bool {
+    let h = lower(h);
+    ["back", "definition", "definitions", "answer", "answers", "meaning", "translation", "reading"]
+        .contains(&h.as_str())
+        || lettered(&h, 'a')
+}
+
+fn names_tags(h: &str) -> bool {
+    matches!(lower(h).as_str(), "tag" | "tags")
+}
+
+fn names_extra(h: &str) -> bool {
+    [
+        "extra",
+        "note",
+        "notes",
+        "example",
+        "examples",
+        "hint",
+        "comment",
+        "comments",
+        "explanation",
+        "source",
+        "context",
+    ]
+    .contains(&lower(h).as_str())
+}
+
+/// Whether the first row reads as column names: short, and one of them a
+/// name Kata knows.
+pub(crate) fn has_header(rows: &[Vec<String>]) -> bool {
+    let Some(first) = rows.first() else { return false };
+    rows.len() > 1
+        && first.iter().any(|c| names_front(c) || names_back(c) || names_tags(c) || names_extra(c))
+        && first.iter().all(|c| c.chars().count() < 40)
+}
+
+/// Which column does what: the first two are front and back and the rest
+/// extra, unless a header row says otherwise.
+pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut roles: Vec<Role> = (0..width)
+        .map(|i| match i {
+            0 => Role::Front,
+            1 => Role::Back,
+            _ => Role::Extra,
+        })
+        .collect();
+    if let (true, Some(first)) = (header, rows.first()) {
+        for (role, name) in roles.iter_mut().zip(first) {
+            if names_front(name) {
+                *role = Role::Front;
+            } else if names_back(name) {
+                *role = Role::Back;
+            } else if names_tags(name) {
+                *role = Role::Tags;
+            } else if names_extra(name) {
+                *role = Role::Extra;
+            }
+        }
+        if !roles.contains(&Role::Front) && width > 0 {
+            roles[0] = Role::Front;
+        }
+        if !roles.contains(&Role::Back) && width > 1 {
+            // Back goes second, unless Front is there already.
+            let at = usize::from(roles.iter().position(|r| *r == Role::Front) != Some(1));
+            roles[at] = Role::Back;
+        }
+    }
+    roles
+}

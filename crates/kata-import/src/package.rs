@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Anki,
+    Mochi,
 }
 
 /// Everything read from one file.
@@ -106,4 +107,7 @@ pub struct PackageFiles {
     pub(crate) package_len: u64,
     /// Bytes unpacked so far, held to `limits.unpacked_bytes`.
     pub(crate) unpacked: u64,
+    /// Whether media is read by its entry's name (Mochi's attachments)
+    /// rather than only by number (Anki's).
+    pub(crate) by_name: bool,
 }

@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Reading Mochi files, pasted or saved text, Excel sheets and Markdown
+//! notes: the made-up fixtures, and text as other apps write it.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{Entry, fixture, write, zip};
+use kata_import::notes::NoteKind::{Basic, Cloze, Reversed};
+use kata_import::text::{self, Role, Separator};
+use kata_import::{ImportError, Limits, Package, PackageFiles, SourceKind, mochi, notes, xlsx};
+
+fn deck_paths(package: &Package) -> Vec<Vec<String>> {
+    let mut paths: Vec<Vec<String>> = package.decks.values().cloned().collect();
+    paths.sort();
+    paths
+}
+
+fn grades(package: &Package) -> BTreeMap<u8, usize> {
+    let mut counts = BTreeMap::new();
+    for review in &package.reviews {
+        *counts.entry(review.grade).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| (*p).to_string()).collect()
+}
+
+#[test]
+fn the_mochi_fixture_reads() {
+    let package = mochi::read(&fixture("sample.mochi"), &Limits::DEFAULT).unwrap();
+    assert_eq!(package.source, SourceKind::Mochi);
+    assert_eq!(package.name, "sample");
+    assert_eq!(package.notes.len(), 53);
+    assert_eq!(package.cards.len(), 54);
+    assert_eq!(package.reviews.len(), 114);
+    assert_eq!(grades(&package), BTreeMap::from([(1, 17), (3, 97)]));
+    let media: Vec<&str> = package.media.keys().map(String::as_str).collect();
+    assert_eq!(media, ["cell.png", "hola.mp3", "mito.png"]);
+    assert_eq!(
+        deck_paths(&package),
+        [
+            path(&["Biology"]),
+            path(&["Languages"]),
+            path(&["Languages", "Spanish"]),
+            path(&["Programming"]),
+            path(&["Programming", "Go"]),
+        ]
+    );
+    // A template's fields come in its order, each card's value in its place.
+    let vocab = package.types.values().find(|t| t.name == "Vocabulary").unwrap();
+    assert_eq!(vocab.fields, ["Word", "Meaning", "Example"]);
+    let dog = package.notes.iter().find(|n| n.fields.first().is_some_and(|f| f == "el perro")).unwrap();
+    assert_eq!(dog.fields, ["el perro", "the dog", "Veo el perro desde aquí."]);
+    assert_eq!(dog.tags, ["vocab"]);
+    // A durations is in seconds; answers keep their own times.
+    let first = package
+        .reviews
+        .iter()
+        .find(|r| package.cards.iter().any(|c| c.id == r.card && c.note == dog.id))
+        .unwrap();
+    assert_eq!(first.at_ms, 1_792_918_800_000);
+    assert_eq!(first.duration_ms, 9_000);
+    // An archived card comes in suspended.
+    assert_eq!(package.cards.iter().filter(|c| c.suspended).count(), 1);
+}
+
+#[test]
+fn a_mochi_attachment_is_read_by_its_entry() {
+    let package = mochi::read(&fixture("sample.mochi"), &Limits::DEFAULT).unwrap();
+    let mut files = PackageFiles::open_attachments(&fixture("sample.mochi"), &Limits::DEFAULT).unwrap();
+    let cell = &package.media["cell.png"];
+    assert_eq!(files.media(&cell.entry, 1 << 20).unwrap().map(|b| b.len()), Some(3_159));
+    // The data file is not an attachment, and an Anki package's opener
+    // still reads numbered entries only.
+    assert_eq!(files.media("data.json", 1 << 20).unwrap(), None);
+    let mut anki = PackageFiles::open(&fixture("sample.mochi"), &Limits::DEFAULT).unwrap();
+    assert_eq!(anki.media("cell.png", 1 << 20).unwrap(), None);
+}
+
+/// Transit JSON as Mochi writes it, rewritten as EDN, with no cache codes.
+mod transit_to_edn {
+    use serde_json::Value;
+
+    pub struct Cache(Vec<String>);
+
+    const DIGITS: u32 = 44;
+
+    impl Cache {
+        pub fn new() -> Cache {
+            Cache(Vec::new())
+        }
+
+        fn read(&mut self, s: &str, key: bool) -> String {
+            if let Some(code) = s.strip_prefix('^').filter(|c| *c != " ") {
+                let n = code.chars().fold(0, |n, c| n * DIGITS + (c as u32 - 48));
+                return self.0[n as usize].clone();
+            }
+            if s.len() > 3 && (key || s.starts_with("~:") || s.starts_with("~#") || s.starts_with("~$")) {
+                if self.0.len() == (DIGITS * DIGITS) as usize {
+                    self.0.clear();
+                }
+                self.0.push(s.to_string());
+            }
+            s.to_string()
+        }
+
+        fn scalar(s: &str) -> String {
+            if let Some(k) = s.strip_prefix("~:") {
+                format!(":{k}")
+            } else if let Some(ms) = s.strip_prefix("~m") {
+                format!("#inst {}", serde_json::to_string(&iso(ms.parse().unwrap())).unwrap())
+            } else {
+                serde_json::to_string(
+                    s.strip_prefix('~').filter(|r| r.starts_with('~') || r.starts_with('^')).unwrap_or(s),
+                )
+                .unwrap()
+            }
+        }
+
+        pub fn edn(&mut self, v: &Value, key: bool) -> String {
+            match v {
+                Value::Null => "nil".into(),
+                Value::Bool(b) => b.to_string(),
+                Value::Number(n) => n.to_string(),
+                Value::String(s) => {
+                    let s = self.read(s, key);
+                    Cache::scalar(&s)
+                }
+                Value::Array(items) => {
+                    if items.first().and_then(Value::as_str) == Some("^ ") {
+                        let mut out = Vec::new();
+                        for pair in items[1..].chunks(2) {
+                            out.push(format!("{} {}", self.edn(&pair[0], true), self.edn(&pair[1], false)));
+                        }
+                        return format!("{{{}}}", out.join(", "));
+                    }
+                    let mut parts = Vec::new();
+                    for (i, x) in items.iter().enumerate() {
+                        // A two-item array may be a tag and its value; each string is read once.
+                        if let (0, 2, Some(first)) = (i, items.len(), x.as_str()) {
+                            let first = self.read(first, false);
+                            if first == "~#set" {
+                                let inner = items[1]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|y| self.edn(y, false))
+                                    .collect::<Vec<_>>();
+                                return format!("#{{{}}}", inner.join(" "));
+                            }
+                            parts.push(Cache::scalar(&first));
+                            continue;
+                        }
+                        parts.push(self.edn(x, false));
+                    }
+                    format!("[{}]", parts.join(" "))
+                }
+                Value::Object(_) => unreachable!("Transit writes maps as arrays"),
+            }
+        }
+    }
+
+    /// `ms` as an RFC 3339 time in UTC.
+    fn iso(ms: i64) -> String {
+        let (days, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+        // Days since 1970 to a civil date (Howard Hinnant's algorithm).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        let (h, m, s, milli) = (rest / 3_600_000, rest / 60_000 % 60, rest / 1_000 % 60, rest % 1_000);
+        format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}.{milli:03}-00:00")
+    }
+}
+
+#[test]
+fn an_edn_mochi_file_reads_the_same() {
+    let json: serde_json::Value = serde_json::from_slice(
+        &common::entries(&fixture("sample.mochi")).into_iter().find(|(n, _)| n == "data.json").unwrap().1,
+    )
+    .unwrap();
+    let edn = transit_to_edn::Cache::new().edn(&json, false);
+    let mut entries = vec![Entry::deflated("data.edn", edn.into_bytes())];
+    for (name, bytes) in common::entries(&fixture("sample.mochi")) {
+        if name != "data.json" {
+            entries.push(Entry::stored(&name, bytes));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let edn_file = write(dir.path(), "sample.mochi", &zip(&entries));
+    let from_edn = mochi::read(&edn_file, &Limits::DEFAULT).unwrap();
+    let from_json = mochi::read(&fixture("sample.mochi"), &Limits::DEFAULT).unwrap();
+    assert_eq!(from_edn.notes, from_json.notes);
+    assert_eq!(from_edn.cards, from_json.cards);
+    assert_eq!(from_edn.reviews, from_json.reviews);
+    assert_eq!(from_edn.decks, from_json.decks);
+    assert_eq!(from_edn.types, from_json.types);
+    assert_eq!(from_edn.media.keys().collect::<Vec<_>>(), from_json.media.keys().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_mochi_file_with_too_many_notes_is_refused() {
+    let limits = Limits { notes: 10, ..Limits::DEFAULT };
+    assert!(matches!(mochi::read(&fixture("sample.mochi"), &limits), Err(ImportError::TooLarge { .. })));
+}
+
+#[test]
+fn a_zip_without_mochi_data_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = write(dir.path(), "other.mochi", &zip(&[Entry::stored("notes.txt", b"hello".to_vec())]));
+    let error = mochi::read(&other, &Limits::DEFAULT).unwrap_err();
+    assert_eq!(error.to_string(), "This file isn't a Mochi export.");
+    let not_zip = write(dir.path(), "png.mochi", b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        mochi::read(&not_zip, &Limits::DEFAULT).unwrap_err().to_string(),
+        "This file isn't a Mochi export."
+    );
+}
+
+#[test]
+fn edn_outside_what_mochi_writes_is_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in ["{:decks [#uuid \"x\"]}", "{:decks [", &"[".repeat(10_000)] {
+        let file =
+            write(dir.path(), "bad.mochi", &zip(&[Entry::stored("data.edn", bad.as_bytes().to_vec())]));
+        assert!(
+            matches!(
+                mochi::read(&file, &Limits::DEFAULT),
+                Err(ImportError::Unsupported(_) | ImportError::Damaged(_))
+            ),
+            "{bad:.20}"
+        );
+    }
+}
+
+#[test]
+fn the_quizlet_export_reads() {
+    let source = text::read(&std::fs::read(fixture("quizlet-export.txt")).unwrap(), "quizlet-export.txt");
+    assert_eq!(source.source, "Quizlet");
+    assert_eq!(source.separator, Some(Separator::Tab));
+    assert!(!source.header);
+    assert_eq!(source.rows.len(), 12);
+    assert_eq!(
+        source.rows[0],
+        ["photosynthesis", "how plants turn light, water and CO2 into sugar and oxygen"]
+    );
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);
+}
+
+#[test]
+fn the_spreadsheet_reads() {
+    let source = text::read(&std::fs::read(fixture("cs-terms.csv")).unwrap(), "cs-terms.csv");
+    assert_eq!(source.source, "Spreadsheet");
+    assert_eq!(source.separator, Some(Separator::Comma));
+    assert!(source.header);
+    // The header and 6 rows.
+    assert_eq!(source.rows.len(), 7);
+    assert_eq!(source.rows[4][0], "What does \"idempotent\" mean?");
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back, Role::Tags]);
+}
+
+#[test]
+fn quoted_new_lines_stay_in_their_cell() {
+    let source = text::read(&std::fs::read(fixture("cs-terms.csv")).unwrap(), "cs-terms.csv");
+    assert_eq!(
+        source.rows[6][1],
+        "Two keys mapping to the same bucket.\nHandled by chaining or open addressing."
+    );
+    assert_eq!(source.rows[6][2], "data-structures");
+}
+
+#[test]
+fn windows_line_endings_and_a_bom_read_cleanly() {
+    let source = text::read(b"\xef\xbb\xbfTerm\tDefinition\r\nchat\tcat\r\nchien\tdog\r\n", "words.txt");
+    assert!(source.header);
+    assert_eq!(source.rows, [["Term", "Definition"], ["chat", "cat"], ["chien", "dog"]]);
+}
+
+#[test]
+fn latin_1_text_reads() {
+    let source = text::read(b"caf\xe9\tcoffee\nna\xefve\tnaive\n\x93quoted\x94\tsmart quotes\n", "words.txt");
+    assert_eq!(source.rows[0][0], "café");
+    assert_eq!(source.rows[1][0], "naïve");
+    // Windows-1252's own characters in the 0x80 to 0x9f range.
+    assert_eq!(source.rows[2][0], "\u{201c}quoted\u{201d}");
+}
+
+#[test]
+fn other_separators_are_found() {
+    let dashes = text::read(b"hola - hello\nadios - goodbye\ngracias - thanks\n", "words.txt");
+    assert_eq!(dashes.separator, Some(Separator::Dash));
+    assert_eq!(dashes.rows[2], ["gracias", "thanks"]);
+    let semis = text::read(b"Front;Back\nuno;one\ndos;two\n", "words.txt");
+    assert_eq!(semis.separator, Some(Separator::Semicolon));
+    assert_eq!(semis.rows.len(), 3);
+    // Quizlet's custom export: rows joined by `;` on one line.
+    let one_line = text::read(b"uno,one;dos,two;tres,three", "words.txt");
+    assert_eq!(one_line.rows, [["uno", "one"], ["dos", "two"], ["tres", "three"]]);
+}
+
+#[test]
+fn the_excel_sheet_reads() {
+    let source = xlsx::read(&fixture("french.xlsx"), &Limits::DEFAULT).unwrap();
+    assert_eq!(source.source, "Excel");
+    assert_eq!(source.name, "french");
+    assert!(source.header);
+    assert_eq!(source.rows.len(), 9);
+    assert_eq!(source.rows[0], ["Term", "Definition"]);
+    assert_eq!(source.rows[4], ["s'il vous plaît", "please"]);
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);
+}
+
+/// An `.xlsx` holding `sheet` as its first worksheet, with shared `strings`.
+fn workbook(sheet: &str, strings: &str) -> Vec<u8> {
+    zip(&[
+        Entry::deflated("xl/worksheets/sheet1.xml", sheet.as_bytes().to_vec()),
+        Entry::deflated("xl/sharedStrings.xml", strings.as_bytes().to_vec()),
+    ])
+}
+
+#[test]
+fn a_merged_cell_fills_its_first_cell_only() {
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+        <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>3</v></c></row>
+        <row r="3"><c r="A3"/><c r="B3" t="s"><v>4</v></c></row>
+        <row r="4"><c r="A4" t="str"><v>sum</v></c><c r="C4"><v>42</v></c></row>
+        </sheetData><mergeCells count="1"><mergeCell ref="A2:A3"/></mergeCells></worksheet>"#;
+    let strings = r"<sst><si><t>Front</t></si><si><t>Back</t></si><si><t>merged</t></si><si><r><t>first </t></r><r><t>run</t></r></si><si><t>second</t><rPh><t>reading</t></rPh></si></sst>";
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(dir.path(), "merged.xlsx", &workbook(sheet, strings));
+    let source = xlsx::read(&file, &Limits::DEFAULT).unwrap();
+    assert_eq!(
+        source.rows,
+        [
+            path(&["Front", "Back"]),
+            path(&["merged", "first run"]),
+            path(&["", "second"]),
+            path(&["sum", "", "42"])
+        ]
+    );
+}
+
+#[test]
+fn a_sheet_that_unpacks_too_far_is_refused() {
+    let sheet = format!("<worksheet><sheetData>{}</sheetData></worksheet>", "<row/>".repeat(200_000));
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(dir.path(), "big.xlsx", &workbook(&sheet, "<sst/>"));
+    let limits = Limits { text_bytes: 100_000, ..Limits::DEFAULT };
+    assert!(matches!(xlsx::read(&file, &limits), Err(ImportError::TooLarge { .. })));
+}
+
+#[test]
+fn the_notes_read() {
+    let source =
+        notes::read(&std::fs::read_to_string(fixture("obsidian-notes.md")).unwrap(), "obsidian-notes.md");
+    let kinds: Vec<_> = source.cards.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [Basic, Basic, Reversed, Basic, Cloze]);
+    assert_eq!(source.skipped, 2);
+    assert_eq!(
+        (source.cards[1].front.as_str(), source.cards[1].back.as_str()),
+        ("What port does HTTPS use?", "443")
+    );
+    assert_eq!(source.cards[3].back, "1. Client sends SYN\n2. Server replies SYN-ACK\n3. Client sends ACK");
+    assert_eq!(source.cards[4].front, "The default subnet mask for a /24 network is {{c1::255.255.255.0}}.");
+    assert_eq!(source.name, "obsidian-notes");
+}

@@ -4,12 +4,18 @@
 //! writes to the library; a later step turns a package into a plan.
 
 pub mod anki;
+mod edn;
 mod error;
 mod files;
 mod limits;
+pub mod mochi;
+pub mod notes;
 mod package;
 mod proto;
+pub mod text;
+mod transit;
 mod unpack;
+pub mod xlsx;
 
 pub use error::ImportError;
 pub use limits::Limits;

@@ -13,6 +13,9 @@ use crate::{ImportError, Limits, PackageFiles};
 /// small, sparse collection can pack tighter than the ratio allows.
 const ALWAYS_ALLOWED: u64 = 1 << 20;
 
+/// Entries that hold a file's data, never an attachment.
+const DATA_FILES: [&str; 2] = ["data.json", "data.edn"];
+
 impl PackageFiles {
     /// Opens the package at `path`; nothing is unpacked yet.
     ///
@@ -27,19 +30,39 @@ impl PackageFiles {
             return Err(ImportError::TooLarge { what: "over the file size Kata can read" });
         }
         let zip = zip::ZipArchive::new(file).map_err(|_| ImportError::NotAPackage)?;
-        Ok(PackageFiles { zip, limits: *limits, package_len, unpacked: 0 })
+        Ok(PackageFiles { zip, limits: *limits, package_len, unpacked: 0, by_name: false })
     }
 
-    /// The media file in numbered entry `entry`, at most `max_bytes` once
-    /// unpacked; `None` when the package has no such entry. Only numbers
-    /// are looked up, so a name from the package never picks an entry.
+    /// Opens a zip whose media are named entries, as Mochi's attachments
+    /// are; the data files are never media.
+    ///
+    /// # Errors
+    ///
+    /// As [`PackageFiles::open`].
+    pub fn open_attachments(path: &Path, limits: &Limits) -> Result<PackageFiles, ImportError> {
+        Ok(PackageFiles { by_name: true, ..PackageFiles::open(path, limits)? })
+    }
+
+    /// Every entry's name and the size its header states (a guide only).
+    pub(crate) fn entries(&mut self) -> Vec<(String, u64)> {
+        (0..self.zip.len())
+            .filter_map(|i| {
+                self.zip.by_index_raw(i).ok().and_then(|e| Some((e.name().ok()?.to_string(), e.size())))
+            })
+            .collect()
+    }
+
+    /// The media file in entry `entry`, at most `max_bytes` once unpacked;
+    /// `None` when the package has no such entry. An Anki package's are
+    /// looked up by number only, so a name a note uses never picks one.
     ///
     /// # Errors
     ///
     /// `TooLarge` past `max_bytes` or the package's limits; `Damaged` when
     /// the entry can't be unpacked.
     pub fn media(&mut self, entry: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, ImportError> {
-        if !is_entry_number(entry) {
+        let allowed = if self.by_name { !DATA_FILES.contains(&entry) } else { is_entry_number(entry) };
+        if !allowed {
             return Ok(None);
         }
         let mut out = Vec::new();

@@ -1,0 +1,12 @@
+photosynthesis	how plants turn light, water and CO2 into sugar and oxygen
+mitosis	cell division that makes two identical cells
+meiosis	cell division that makes four sex cells with half the chromosomes
+osmosis	water moving across a membrane towards more solute
+diffusion	particles spreading from high to low concentration
+enzyme	a protein that speeds up a reaction
+ATP	the cell's energy currency
+chloroplast	where photosynthesis happens
+ribosome	where proteins are made
+nucleus	holds the cell's DNA
+mitosis	cell division that makes two identical cells
+allele	
