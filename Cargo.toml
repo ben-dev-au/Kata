@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kata-app", "crates/kata-core", "crates/kata-render", "crates/kata-sim", "crates/kata-sync"]
+members = ["crates/kata-app", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync"]
 
 [workspace.package]
 version = "0.1.0"
@@ -46,6 +46,11 @@ memchr = "2.8"
 # Folding accents for search, as the index does. Already in the build
 # through comrak.
 unicode-normalization = "0.1.26"
+# Reading Anki packages: zip with deflate on zlib-rs only (pure Rust; the
+# wider `deflate` feature also brings a compressor a reader never uses),
+# and zstd for modern collections and media.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+ruzstd = "0.9.1"
 # Compressed backups, pure Rust. Already in the build through syntect.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # Mac builds only: asking iCloud Drive to download a file. Already in the
