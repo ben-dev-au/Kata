@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Images kept as files beside the library, named by their content: the
-//! SHA-256 of the bytes and the type's extension. A file is written once
-//! and never changed, so two devices never disagree about one.
+//! Images, and fields too long to keep in a card, kept as files beside the
+//! library, named by their content: the SHA-256 of the bytes and the type's
+//! extension (`.txt` for text). A file is written once and never changed,
+//! so two devices never disagree about one.
 
 use std::fs;
 use std::io::Write;
@@ -58,16 +59,51 @@ impl ImageKind {
     }
 }
 
-/// Whether `name` is a stored image's file name exactly: 64 lower-case hex
-/// digits, a dot and a kept type's extension. Nothing else is ever a path.
+/// The extension of a stored text file.
+const TEXT: &str = "txt";
+
+/// Whether `name` is a stored file's name exactly: 64 lower-case hex
+/// digits, a dot and a kept image type's extension or `txt`. Nothing else
+/// is ever a path.
 #[must_use]
 pub fn is_media_name(name: &str) -> bool {
-    let Some((hex, extension)) = name.split_once('.') else {
-        return false;
-    };
-    hex.len() == 64
+    name_parts(name).is_some()
+}
+
+/// Whether `name` is a stored image's name: what may be shown as an image.
+/// A text file never is; it is read only as plain text.
+#[must_use]
+pub fn is_image_name(name: &str) -> bool {
+    name_parts(name).is_some_and(|extension| extension != TEXT)
+}
+
+/// A stored file's extension, if `name` is one's name exactly.
+fn name_parts(name: &str) -> Option<&str> {
+    let (hex, extension) = name.split_once('.')?;
+    (hex.len() == 64
         && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && matches!(extension, "png" | "jpg" | "gif" | "webp")
+        && matches!(extension, "png" | "jpg" | "gif" | "webp" | TEXT))
+    .then_some(extension)
+}
+
+/// The file name text is kept under, `<sha-256>.txt`, if `bytes` are UTF-8.
+#[must_use]
+pub fn text_name_for(bytes: &[u8]) -> Option<String> {
+    std::str::from_utf8(bytes).ok()?;
+    Some(format!("{}.{TEXT}", to_hex(Sha256::digest(bytes))))
+}
+
+/// Whether `bytes` are the stored file `name`, checked by the kind its name
+/// says: text that happens to start as an image does is still text. Sync
+/// checks every copy with this.
+#[must_use]
+pub fn holds(name: &str, bytes: &[u8]) -> bool {
+    let expected = match name_parts(name) {
+        Some(TEXT) => text_name_for(bytes),
+        Some(_) => name_for(bytes),
+        None => None,
+    };
+    expected.as_deref() == Some(name)
 }
 
 /// The file name `bytes` are kept under, `<sha-256>.<ext>`, if they are an
@@ -113,10 +149,44 @@ impl Library {
         }
         let name = name_for(bytes)
             .ok_or_else(|| CoreError::InvalidInput("only PNG, JPEG, GIF and WebP images are kept".into()))?;
+        self.keep(&name, bytes)
+    }
+
+    /// Keep `text`, a field too long for a card, and return its path
+    /// relative to the library, `media/<sha-256>.txt`, as `add_media` keeps
+    /// an image.
+    ///
+    /// # Errors
+    /// As [`Library::add_media`], past [`MEDIA_BYTES`] or with no folder.
+    pub fn add_text(&mut self, text: &str) -> Result<String> {
+        if text.len() > MEDIA_BYTES {
+            return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
+        }
+        let name = text_name_for(text.as_bytes()).unwrap_or_default();
+        self.keep(&name, text.as_bytes())
+    }
+
+    /// Keep a stored file another device made, if `bytes` are what its name
+    /// says ([`holds`]).
+    ///
+    /// # Errors
+    /// `InvalidInput` if they aren't; otherwise as [`Library::add_media`].
+    pub fn add_stored(&mut self, name: &str, bytes: &[u8]) -> Result<String> {
+        if bytes.len() > MEDIA_BYTES {
+            return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
+        }
+        if !holds(name, bytes) {
+            return Err(CoreError::InvalidInput(format!("the file doesn't match its name {name}")));
+        }
+        self.keep(name, bytes)
+    }
+
+    /// Writes `bytes` as `name` unless that file is already there.
+    fn keep(&self, name: &str, bytes: &[u8]) -> Result<String> {
         let Some(dir) = &self.media_dir else {
             return Err(CoreError::InvalidInput("this library keeps no images".into()));
         };
-        let path = dir.join(&name);
+        let path = dir.join(name);
         if !path.exists() {
             fs::create_dir_all(dir)?;
             let temporary = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
@@ -140,8 +210,9 @@ impl Library {
         Ok(format!("{MEDIA_DIR}/{name}"))
     }
 
-    /// Where the stored image `name` is, if `name` is a stored image's file
-    /// name exactly and the file is there.
+    /// Where the stored file `name` is, if `name` is a stored file's name
+    /// exactly and the file is there. Text files included: anything that
+    /// shows images checks [`is_image_name`] first.
     #[must_use]
     pub fn media_path(&self, name: &str) -> Option<PathBuf> {
         if !is_media_name(name) {
@@ -151,7 +222,7 @@ impl Library {
         path.is_file().then_some(path)
     }
 
-    /// Every stored image's file name, sorted.
+    /// Every stored file's name, images and text, sorted.
     ///
     /// # Errors
     /// `Io` if the folder exists but can't be read.

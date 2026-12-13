@@ -132,6 +132,7 @@ pub(crate) fn apply_event(conn: &Connection, event: &Event, pending: &mut Pendin
             for field in fields {
                 match field {
                     CardField::Source(mark) => set_source(conn, id, mark, &hlc)?,
+                    CardField::SourceAnswers(at) => raise_source_answers(conn, id, *at)?,
                     CardField::Added(at) => {
                         set_field(conn, Table::Cards, id, "added", &Value::Integer((*at).max(1)), &hlc)?;
                     }
@@ -493,6 +494,16 @@ fn set_source(conn: &Connection, card: Uuid, mark: &SourceMark, hlc: &[u8]) -> R
         conn.prepare_cached("UPDATE cards SET source = ?2, source_version = ?3 WHERE id = ?1")?
             .execute(params![card, mark.id, mark.version])?;
     }
+    Ok(())
+}
+
+/// The latest source answer a card has taken only ever rises: two devices
+/// importing the same file can't lower it, so no answer comes in twice.
+fn raise_source_answers(conn: &Connection, card: Uuid, at: i64) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE cards SET source_answers = ?2 WHERE id = ?1 AND (source_answers IS NULL OR source_answers < ?2)",
+    )?
+    .execute(params![card, at])?;
     Ok(())
 }
 

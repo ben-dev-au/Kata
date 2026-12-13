@@ -84,6 +84,34 @@ fn an_image_on_one_device_reaches_the_other() {
 }
 
 #[test]
+fn text_files_sync_like_images() {
+    let sim = Sim::new(1, Faults::NONE);
+    let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
+    let text = "a long made-up field, é 字\n".repeat(20_000);
+    let kept = a.lib.add_text(&text).unwrap();
+    let image = b.lib.add_media(PNG).unwrap();
+    until(&sim, &mut a, &mut b, 20, |a, b| {
+        b.holds(file(&kept), text.as_bytes()) && a.holds(file(&image), PNG)
+    });
+    assert!(sim.paths().contains(&kept), "{:?}", sim.paths());
+}
+
+#[test]
+fn a_text_file_that_doesnt_match_its_name_is_not_taken() {
+    let sim = Sim::new(2, Faults::NONE);
+    let mut a = Device::new(&sim);
+    let kept = a.lib.add_text("the right words").unwrap();
+    a.round();
+    sim.damage(&kept, b"other words");
+    let mut b = Device::new(&sim);
+    for _ in 0..3 {
+        b.round();
+        sim.step();
+    }
+    assert_eq!(b.lib.media_names().unwrap(), Vec::<String>::new(), "never taken");
+}
+
+#[test]
 fn a_damaged_copy_is_skipped_and_kept() {
     let sim = Sim::new(2, Faults::NONE);
     let mut a = Device::new(&sim);

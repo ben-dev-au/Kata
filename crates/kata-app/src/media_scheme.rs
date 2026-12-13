@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use kata_core::store::media::is_media_name;
+use kata_core::store::media::is_image_name;
 use tauri::http::{Response, StatusCode, header};
 
 use crate::state::Shared;
@@ -18,7 +18,7 @@ pub const SCHEME: &str = "kata-media";
 /// The response to a request for `path`, the address's path (`/<name>`).
 #[must_use]
 pub fn respond(shared: &Shared, path: &str) -> Response<Vec<u8>> {
-    let Some(name) = path.strip_prefix('/').filter(|name| is_media_name(name)) else {
+    let Some(name) = path.strip_prefix('/').filter(|name| is_image_name(name)) else {
         return not_found();
     };
     // Find the file with the library held; read it without.

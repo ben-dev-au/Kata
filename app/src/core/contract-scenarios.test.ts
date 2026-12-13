@@ -95,6 +95,17 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         core.answerElsewhere({ card: cardId(arg["card"]), key: String(arg["key"] ?? "front") }, arg["grade"] as Grade, ms, when);
         break;
       }
+      case "import": {
+        const name = String(arg["deck"]);
+        const deck = decks.get(name) ?? (await core.createDeck(name, null));
+        decks.set(name, deck);
+        const now = Date.now();
+        const files = (arg["cards"] as { answers?: { key?: string; grade: Grade; at: number }[] }[]).map((c) => ({
+          answers: (c.answers ?? []).map((a) => ({ key: a.key ?? "front", grade: a.grade, at: now + a.at })),
+        }));
+        cards.push(...core.importCards(deck, files, now));
+        break;
+      }
       case "today": {
         const today = await core.today(day());
         if ("offered" in arg) {

@@ -5,9 +5,14 @@
 mod common;
 
 use common::{HOUR_MS, T0, card, device_at, send};
+use kata_core::day::Day;
+use kata_core::event::{CardField, EntityRef, SourceMark};
 use kata_core::fold_count;
-use kata_core::ids::{PromptKey, PromptRef};
+use kata_core::ids::{CardId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::store::{
+    BatchReport, Cell, ImportBatch, ImportCard, ImportCollection, ImportReview, Library, SourceState,
+};
 
 const MINUTE_MS: i64 = 60_000;
 
@@ -59,4 +64,382 @@ fn a_learning_step_every_minute_for_an_hour_folds_as_answered() {
     let (got, want) = (schedule(&b, prompt), schedule(&a, prompt));
     assert_eq!(got, want);
     assert_eq!(got.reps, 60);
+}
+
+const DAY_MS: i64 = 24 * HOUR_MS;
+
+/// A card from a file, new to the library, in the deck `Spanish`.
+fn from_file(front: &str, guid: &str, version: i64) -> ImportCard {
+    ImportCard {
+        matched: None,
+        take_fields: true,
+        deck: vec!["Spanish".into()],
+        new: card(CardKind::Basic, front),
+        source: SourceMark { id: format!("anki:{guid}"), version },
+        added: None,
+        suspended: false,
+        reviews: Vec::new(),
+    }
+}
+
+fn answer(at_ms: i64) -> ImportReview {
+    ImportReview { key: PromptKey::Front, grade: Grade::Good, at_ms, duration_ms: 4_000 }
+}
+
+/// A first import into a new collection, started at `T0`.
+fn first(lib: &mut Library, cards: Vec<ImportCard>) -> BatchReport {
+    let batch = ImportBatch { collection: ImportCollection::New("Languages".into()), cards, started_ms: T0 };
+    lib.import_batch(&batch).unwrap()
+}
+
+/// The file again: each card matched by its source, as the plan matches them.
+fn again(lib: &mut Library, mut cards: Vec<ImportCard>, started_ms: i64) -> BatchReport {
+    let known = lib.sources("anki:").unwrap();
+    let mut collection = None;
+    for c in &mut cards {
+        if let Some(state) = known.get(&c.source.id) {
+            c.matched = Some(state.card);
+            collection = state.collection;
+        }
+    }
+    let collection =
+        collection.map_or_else(|| ImportCollection::New("Languages".into()), ImportCollection::Existing);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms }).unwrap()
+}
+
+fn source(lib: &Library, guid: &str) -> SourceState {
+    lib.sources("anki:").unwrap().remove(&format!("anki:{guid}")).unwrap()
+}
+
+/// Every stored answer's time, oldest first.
+fn answer_times(lib: &Library) -> Vec<i64> {
+    let snapshot = lib.snapshot().unwrap();
+    let table = snapshot.tables.into_iter().find(|t| t.name == "reviews").unwrap();
+    let at = table.columns.iter().position(|c| c == "at").unwrap();
+    let mut times: Vec<i64> = table
+        .rows
+        .iter()
+        .map(|r| match r[at] {
+            Cell::Integer(t) => t,
+            ref other => panic!("an answer's time is {other:?}"),
+        })
+        .collect();
+    times.sort_unstable();
+    times
+}
+
+fn column(lib: &Library, table: &str, name: &str) -> Vec<Cell> {
+    let snapshot = lib.snapshot().unwrap();
+    let table = snapshot.tables.into_iter().find(|t| t.name == table).unwrap();
+    let at = table.columns.iter().position(|c| c == name).unwrap_or_else(|| panic!("no column {name}"));
+    table.rows.iter().map(|r| r[at].clone()).collect()
+}
+
+fn only_card(lib: &Library) -> CardId {
+    source(lib, "g1").card
+}
+
+#[test]
+fn a_batch_folds_each_prompt_once() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.reviews = (0..60).map(|i| answer(T0 - 2 * DAY_MS + i * MINUTE_MS)).collect();
+    let before = fold_count();
+    let report = first(&mut lib, vec![c]);
+    assert_eq!(fold_count() - before, 1, "60 answers to one prompt fold once");
+    assert_eq!(report.reviews, 60);
+    assert_eq!(schedule(&lib, PromptRef { card: only_card(&lib), key: PromptKey::Front }).reps, 60);
+}
+
+#[test]
+fn an_import_keeps_answer_times() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.reviews = vec![answer(T0 - 30 * DAY_MS), answer(T0 - 3 * DAY_MS)];
+    first(&mut lib, vec![c]);
+    assert_eq!(answer_times(&lib), [T0 - 30 * DAY_MS, T0 - 3 * DAY_MS]);
+    let s = schedule(&lib, PromptRef { card: only_card(&lib), key: PromptKey::Front });
+    assert_eq!(s.last_review_ms, Some(T0 - 3 * DAY_MS));
+}
+
+#[test]
+fn answers_from_the_future_move_to_the_start_in_order() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    // Given out of order: a later answer first.
+    c.reviews = vec![answer(T0 + 2 * DAY_MS), answer(T0 - DAY_MS), answer(T0 + DAY_MS)];
+    c.reviews[0].grade = Grade::Easy;
+    c.reviews[2].grade = Grade::Again;
+    let report = first(&mut lib, vec![c]);
+    assert_eq!(report.moved_from_future, 2);
+    let times = answer_times(&lib);
+    assert_eq!(times[0], T0 - DAY_MS);
+    assert!(times[1] >= T0 && times[1] < times[2] && times[2] < T0 + 1_000, "{times:?}");
+    // In their own order: Again (the earlier) before Easy, so Easy is last.
+    let mut want = device_at(T0).0;
+    let deck = want.create_deck("Deck", None).unwrap();
+    let id = want.add_card(deck, card(CardKind::Basic, "hola")).unwrap();
+    let p = PromptRef { card: id, key: PromptKey::Front };
+    for (grade, at) in [(Grade::Good, T0 - DAY_MS), (Grade::Again, times[1]), (Grade::Easy, times[2])] {
+        want.review_at(p, grade, StudyMode::Flip, 4_000, at).unwrap();
+    }
+    let got = schedule(&lib, PromptRef { card: only_card(&lib), key: PromptKey::Front });
+    assert_eq!(got, schedule(&want, p));
+}
+
+#[test]
+fn a_repeated_answer_comes_in_once() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.reviews = vec![answer(T0 - DAY_MS), answer(T0 - DAY_MS)];
+    let report = first(&mut lib, vec![c.clone()]);
+    assert_eq!(report.reviews, 1);
+    let report = again(&mut lib, vec![c], T0 + HOUR_MS);
+    assert_eq!(report.reviews, 0);
+    assert_eq!(answer_times(&lib), [T0 - DAY_MS]);
+}
+
+#[test]
+fn importing_again_never_repeats_moved_answers() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.reviews = vec![answer(T0 + DAY_MS), answer(T0 + 2 * DAY_MS)];
+    first(&mut lib, vec![c.clone()]);
+    again(&mut lib, vec![c], T0 + HOUR_MS);
+    assert_eq!(answer_times(&lib).len(), 2);
+    assert_eq!(source(&lib, "g1").answers_to, T0 + 2 * DAY_MS, "the source's own time");
+}
+
+#[test]
+fn only_answers_past_the_mark_come_in() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.reviews = vec![answer(T0 - 5 * DAY_MS)];
+    first(&mut lib, vec![c.clone()]);
+    c.reviews = vec![answer(T0 - 5 * DAY_MS), answer(T0 - 6 * DAY_MS), answer(T0 + HOUR_MS / 2)];
+    let report = again(&mut lib, vec![c], T0 + HOUR_MS);
+    assert_eq!(report.reviews, 1, "only the answer after the last one taken");
+    assert_eq!(answer_times(&lib), [T0 - 5 * DAY_MS, T0 + HOUR_MS / 2]);
+}
+
+#[test]
+fn a_matched_card_takes_the_files_fields_and_keeps_its_answers() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.reviews = vec![answer(T0 - DAY_MS)];
+    first(&mut lib, vec![c.clone()]);
+    let id = only_card(&lib);
+    lib.review_at(
+        PromptRef { card: id, key: PromptKey::Front },
+        Grade::Good,
+        StudyMode::Flip,
+        1,
+        T0 + 60_000,
+    )
+    .unwrap();
+    c.new.front = "¡hola!".into();
+    c.source.version = 2;
+    c.deck = vec!["Elsewhere".into()];
+    let report = again(&mut lib, vec![c], T0 + HOUR_MS);
+    assert_eq!((report.added, report.updated), (0, 1));
+    let card = lib.card(id).unwrap().unwrap();
+    assert_eq!(card.front, "¡hola!");
+    let deck = lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == card.deck).unwrap();
+    assert_eq!(deck.name, "Spanish", "a matched card stays where it is");
+    assert_eq!(answer_times(&lib).len(), 2, "the answer given here is kept");
+    assert_eq!(source(&lib, "g1").version, 2);
+}
+
+#[test]
+fn edited_since_import_is_seen() {
+    let (mut lib, clock) = device_at(T0);
+    let c = from_file("hola", "g1", 1);
+    first(&mut lib, vec![c.clone()]);
+    assert!(!source(&lib, "g1").edited_since);
+    clock.advance(HOUR_MS);
+    lib.edit_card(only_card(&lib), vec![CardField::Back("my own words".into())]).unwrap();
+    assert!(source(&lib, "g1").edited_since);
+    clock.advance(HOUR_MS);
+    lib.edit_card(only_card(&lib), vec![CardField::Suspended(true)]).unwrap();
+    again(&mut lib, vec![c], T0 + 3 * HOUR_MS);
+    assert!(!source(&lib, "g1").edited_since, "taking the file's fields clears it");
+}
+
+#[test]
+fn a_card_that_keeps_your_edit_stays_marked() {
+    let (mut lib, clock) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    first(&mut lib, vec![c.clone()]);
+    clock.advance(HOUR_MS);
+    lib.edit_card(only_card(&lib), vec![CardField::Back("my own words".into())]).unwrap();
+    c.take_fields = false;
+    c.source.version = 2;
+    c.reviews = vec![answer(T0 + 30 * 60_000)];
+    let report = again(&mut lib, vec![c], T0 + 2 * HOUR_MS);
+    assert_eq!(report.reviews, 1, "its answers still come in");
+    let state = source(&lib, "g1");
+    assert!(state.edited_since);
+    assert_eq!(state.version, 1, "the source mark moves only with the fields");
+    assert_eq!(lib.card(state.card).unwrap().unwrap().back, "my own words");
+}
+
+#[test]
+fn a_deleted_card_is_never_written() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    first(&mut lib, vec![c.clone()]);
+    let id = only_card(&lib);
+    lib.delete(EntityRef::Card(id)).unwrap();
+    c.source.version = 2;
+    c.new.front = "changed".into();
+    c.reviews = vec![answer(T0 + 60_000)];
+    let report = again(&mut lib, vec![c], T0 + HOUR_MS);
+    assert_eq!((report.added, report.updated, report.reviews), (0, 0, 0));
+    let state = source(&lib, "g1");
+    assert!(state.deleted);
+    assert_eq!(state.version, 1);
+    assert!(lib.card(id).unwrap().is_none());
+    assert_eq!(answer_times(&lib), Vec::<i64>::new());
+}
+
+#[test]
+fn two_cards_from_one_source_match_the_lowest_id() {
+    let (mut lib, _) = device_at(T0);
+    first(&mut lib, vec![from_file("a", "g1", 1), from_file("b", "g1", 1)]);
+    let ids: Vec<CardId> = {
+        let deck = lib.card(only_card(&lib)).unwrap().unwrap().deck;
+        let mut ids: Vec<_> = lib.cards_page(deck, None, 10).unwrap().into_iter().map(|r| r.id).collect();
+        ids.sort_unstable_by_key(CardId::as_uuid);
+        ids
+    };
+    assert_eq!(ids.len(), 2);
+    assert_eq!(source(&lib, "g1").card, ids[0]);
+}
+
+#[test]
+fn added_uses_the_imported_time() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.added = Some(T0 - 400 * DAY_MS);
+    first(&mut lib, vec![c, from_file("adiós", "g2", 1)]);
+    let mut added: Vec<i64> = column(&lib, "cards", "added")
+        .into_iter()
+        .map(|c| match c {
+            Cell::Integer(t) => t,
+            other => panic!("added is {other:?}"),
+        })
+        .collect();
+    added.sort_unstable();
+    assert_eq!(added, [T0 - 400 * DAY_MS, T0], "the file's time, else now");
+}
+
+#[test]
+fn added_is_never_reset_by_importing_again() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.added = Some(T0 - 400 * DAY_MS);
+    first(&mut lib, vec![c.clone()]);
+    c.added = Some(T0 - 10 * DAY_MS);
+    c.source.version = 2;
+    again(&mut lib, vec![c], T0 + HOUR_MS);
+    assert_eq!(column(&lib, "cards", "added"), [Cell::Integer(T0 - 400 * DAY_MS)]);
+    lib.rebuild_projection().unwrap();
+    assert_eq!(
+        column(&lib, "cards", "added"),
+        [Cell::Integer(T0 - 400 * DAY_MS)],
+        "as a rebuild works it out"
+    );
+}
+
+#[test]
+fn prompts_added_follows_added() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("{{c1::uno}} {{c2::dos}}", "g1", 1);
+    c.new.kind = CardKind::Cloze;
+    c.added = Some(T0 - 400 * DAY_MS);
+    first(&mut lib, vec![c]);
+    assert_eq!(column(&lib, "prompts", "added"), vec![Cell::Integer(T0 - 400 * DAY_MS); 2]);
+}
+
+#[test]
+fn sub_decks_nest_and_a_taken_name_gets_a_number() {
+    let (mut lib, _) = device_at(T0);
+    lib.create_collection("Languages").unwrap();
+    let mut a = from_file("hola", "g1", 1);
+    a.deck = vec!["Spanish".into(), "Verbs".into()];
+    let mut b = from_file("ser", "g2", 1);
+    b.deck = vec!["Spanish".into(), "Verbs".into()];
+    let c = from_file("adiós", "g3", 1);
+    let report = first(&mut lib, vec![a, b, c]);
+    let names: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert!(names.contains(&"Languages 2".to_string()), "{names:?}");
+    let decks = lib.decks(&Day::utc(T0)).unwrap();
+    let spanish = decks.iter().find(|d| d.name == "Spanish").unwrap();
+    let verbs = decks.iter().find(|d| d.name == "Verbs").unwrap();
+    assert_eq!(decks.len(), 2, "one deck per path");
+    assert_eq!(verbs.parent, Some(spanish.id));
+    assert_eq!(spanish.collection, Some(report.collection));
+}
+
+#[test]
+fn a_source_id_over_200_bytes_is_refused() {
+    let (mut lib, _) = device_at(T0);
+    let c = from_file("hola", &"x".repeat(200), 1);
+    let batch = ImportBatch { collection: ImportCollection::New("L".into()), cards: vec![c], started_ms: T0 };
+    assert!(lib.import_batch(&batch).is_err());
+}
+
+#[test]
+fn a_half_written_batch_leaves_nothing() {
+    let (mut lib, _) = device_at(T0);
+    let mut good = from_file("hola", "g1", 1);
+    good.reviews = vec![answer(T0 - DAY_MS)];
+    let mut bad = from_file("adiós", "g2", 1);
+    bad.deck = vec!["Other".into()];
+    // A card matched to one that doesn't exist: found only when it is written.
+    bad.matched = Some(CardId::new());
+    let batch =
+        ImportBatch { collection: ImportCollection::New("L".into()), cards: vec![good, bad], started_ms: T0 };
+    assert!(lib.import_batch(&batch).is_err());
+    assert_eq!(lib.collections().unwrap().len(), 0);
+    assert_eq!(lib.decks(&Day::utc(T0)).unwrap().len(), 0);
+    assert_eq!(answer_times(&lib), Vec::<i64>::new());
+    assert_eq!(lib.sources("anki:").unwrap().len(), 0);
+}
+
+#[test]
+fn an_imported_batch_syncs() {
+    let (mut a, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.added = Some(T0 - 400 * DAY_MS);
+    c.reviews = vec![answer(T0 - DAY_MS), answer(T0 + DAY_MS)];
+    first(&mut a, vec![c]);
+    let (mut b, _) = device_at(T0);
+    send(&a, &mut b);
+    assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+    assert_eq!(source(&b, "g1").answers_to, T0 + DAY_MS);
+}
+
+#[test]
+fn the_answer_mark_never_falls() {
+    // Device b takes answers to day 3; device a, later by its clock but not
+    // yet synced, takes an older copy of the file with answers to day 2.
+    let (mut a, clock_a) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.reviews = vec![answer(T0 - 10 * DAY_MS)];
+    first(&mut a, vec![c.clone()]);
+    let (mut b, _) = device_at(T0 + HOUR_MS);
+    send(&a, &mut b);
+    let mut newer = c.clone();
+    newer.reviews.push(answer(T0 - 3 * DAY_MS));
+    again(&mut b, vec![newer.clone()], T0 + HOUR_MS);
+    clock_a.advance(2 * HOUR_MS);
+    let mut older = c;
+    older.reviews.push(answer(T0 - 5 * DAY_MS));
+    again(&mut a, vec![older], T0 + 2 * HOUR_MS);
+    common::exchange(&mut a, &mut b);
+    assert_eq!(source(&a, "g1").answers_to, T0 - 3 * DAY_MS);
+    assert_eq!(source(&b, "g1").answers_to, T0 - 3 * DAY_MS);
+    assert_eq!(again(&mut b, vec![newer.clone()], T0 + 3 * HOUR_MS).reviews, 0, "nothing comes in twice");
+    assert_eq!(again(&mut a, vec![newer], T0 + 3 * HOUR_MS).reviews, 0, "nothing comes in twice");
 }

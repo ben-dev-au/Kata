@@ -11,6 +11,7 @@ mod codec;
 mod edit;
 mod export;
 pub(crate) mod fold;
+mod import;
 pub mod media;
 mod organise;
 mod queries;
@@ -48,6 +49,9 @@ use crate::version_vector::VersionVector;
 
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
+pub use self::import::{
+    BatchReport, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, SourceState,
+};
 pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
@@ -107,11 +111,12 @@ pub struct Library {
     render_after_write: BTreeSet<uuid::Uuid>,
 }
 
-/// Where `commit` writes: its own transaction, or a savepoint inside the
-/// one `in_write` holds.
+/// Where `commit` writes: its own transaction, a savepoint inside the one
+/// `in_write` holds, or straight into that one (`commit_whole`).
 enum Write<'c> {
     Own(rusqlite::Transaction<'c>),
     Within(rusqlite::Savepoint<'c>),
+    Open(&'c Connection),
 }
 
 impl std::ops::Deref for Write<'_> {
@@ -120,6 +125,7 @@ impl std::ops::Deref for Write<'_> {
         match self {
             Self::Own(tx) => tx,
             Self::Within(savepoint) => savepoint,
+            Self::Open(conn) => conn,
         }
     }
 }
@@ -129,6 +135,8 @@ impl Write<'_> {
         match self {
             Self::Own(tx) => tx.commit(),
             Self::Within(savepoint) => savepoint.commit(),
+            // `in_write` commits it, or rolls it back if anything fails.
+            Self::Open(_) => Ok(()),
         }
     }
 }
@@ -812,6 +820,25 @@ impl Library {
         ops: Vec<Op>,
         read: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<(Vec<Event>, T)> {
+        self.write_ops(ops, read, true)
+    }
+
+    /// As `commit`, inside `in_write`, writing straight into its transaction
+    /// with no savepoint: a failure anywhere rolls back all `in_write` did.
+    /// For one big write (an import batch): under a savepoint SQLite's
+    /// in-memory journal grows with the whole batch and is walked again at
+    /// the end of every statement, so the time grows with its square.
+    fn commit_whole(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
+        debug_assert!(!self.conn.is_autocommit(), "commit_whole runs inside in_write");
+        self.write_ops(ops, |_| Ok(()), false).map(|(events, ())| events)
+    }
+
+    fn write_ops<T>(
+        &mut self,
+        ops: Vec<Op>,
+        read: impl FnOnce(&Connection) -> Result<T>,
+        savepoint: bool,
+    ) -> Result<(Vec<Event>, T)> {
         for op in &ops {
             if op.largest_field() > MAX_FIELD_BYTES {
                 return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
@@ -819,7 +846,9 @@ impl Library {
         }
         let now = self.wall.now_ms();
         let within = !self.conn.is_autocommit();
-        let tx = if within {
+        let tx = if within && !savepoint {
+            Write::Open(&self.conn)
+        } else if within {
             Write::Within(self.conn.savepoint()?)
         } else {
             Write::Own(self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?)

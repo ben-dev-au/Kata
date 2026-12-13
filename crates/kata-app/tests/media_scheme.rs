@@ -47,3 +47,19 @@ fn the_scheme_serves_only_named_media() {
         assert!(response.body().is_empty(), "{path}");
     }
 }
+
+/// A field kept as a text file is read only as plain text, through its own
+/// command; the scheme never serves it, as an image or otherwise.
+#[test]
+fn the_scheme_never_serves_a_text_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = open_library(&dir.path().join("library.kata")).unwrap();
+    let stored = lib.add_text("<script>made-up words</script>").unwrap();
+    let name = stored.strip_prefix("media/").unwrap().to_owned();
+    assert!(lib.media_path(&name).is_some(), "it is stored");
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(lib));
+    let response = respond(&shared, &format!("/{name}"));
+    assert_eq!(response.status(), 404);
+    assert_eq!(response.body(), &Vec::<u8>::new());
+}

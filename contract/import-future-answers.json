@@ -1,0 +1,12 @@
+{
+  "about": "Two answers from a file dated tomorrow come in as today's, in order, and take one of today's 20 new slots, once.",
+  "steps": [
+    { "import": { "deck": "Words", "cards": [
+      { "answers": [ { "key": "front", "grade": "again", "at": 86400000 }, { "key": "front", "grade": "good", "at": 86460000 } ] }
+    ] } },
+    { "add": { "deck": "Words", "kind": "basic", "count": 30 } },
+    { "decks": { "Words": { "total": 31, "newLeft": 19, "startedCards": 0, "newCards": 19, "newTaken": 19 } } },
+    { "wait": 600000 },
+    { "decks": { "Words": { "total": 31, "newLeft": 19, "startedCards": 0, "newCards": 19, "newTaken": 19 } } }
+  ]
+}
