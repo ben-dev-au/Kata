@@ -5,6 +5,7 @@
 
 pub mod learner;
 pub mod scenario;
+pub mod workers;
 
 use std::collections::{HashMap, HashSet};
 

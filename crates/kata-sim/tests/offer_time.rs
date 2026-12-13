@@ -6,7 +6,7 @@
 use kata_core::store::ORDER;
 use kata_sim::learner::Learner;
 use kata_sim::scenario::{Course, Scenario};
-use kata_sim::{Options, run_watched};
+use kata_sim::{Options, run_watched, workers};
 
 /// The `n`th history: a course of weekly topics, studied every day but for
 /// a break, at its daily time, each topic assessed 13 days on if
@@ -109,10 +109,7 @@ fn days(own: bool) -> Vec<Full> {
 }
 
 fn days_by(way: Way) -> Vec<Full> {
-    std::thread::scope(|s| {
-        let runs: Vec<_> = (0..32).map(|n| s.spawn(move || full_days(n, way))).collect();
-        runs.into_iter().flat_map(|r| r.join().expect("a run")).collect()
-    })
+    workers::each(32, |n| full_days(n, way)).into_iter().flatten().collect()
 }
 
 /// The time a full day's offer lists is the time it takes: on the median

@@ -5,13 +5,10 @@
 //! The promise made the day back is compared with the days it took to
 //! answer what waited that day.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use kata_core::store::ORDER;
 use kata_sim::learner::Learner;
 use kata_sim::scenario::{Course, Scenario};
-use kata_sim::{Options, run_watched};
+use kata_sim::{Options, run_watched, workers};
 
 /// Days after the break that a history runs on for; a promise not kept by
 /// then counts as taking this long.
@@ -204,29 +201,9 @@ fn keeps_its_promise(again: Again, count: u32) {
     assert!(least >= -7, "a history done {} days sooner than promised", -least);
 }
 
-/// Measures the first `count` histories on all cores, in order.
+/// Measures the first `count` histories, a few at a time, in order.
 fn measure_all(again: Again, count: u32, speeds: Option<&'static [f64]>) -> Vec<Kept> {
-    let next = AtomicU32::new(0);
-    let kept = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    let n = next.fetch_add(1, Ordering::Relaxed);
-                    if n >= count {
-                        break;
-                    }
-                    if let Some(k) = measure_at(History::nth(n), again, speeds) {
-                        kept.lock().expect("no run panics holding it").push((n, k));
-                    }
-                }
-            });
-        }
-    });
-    let mut kept = kept.into_inner().expect("no run panicked holding it");
-    kept.sort_unstable_by_key(|&(n, _)| n);
-    kept.into_iter().map(|(_, k)| k).collect()
+    workers::each(count, |n| measure_at(History::nth(n), again, speeds)).into_iter().flatten().collect()
 }
 
 /// The Wilson score interval, 95%, of `k` in `n`.
