@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::codec::{
     card_field_value, collection_field_value, deck_field_value, grade_from_rating, hlc_from_key, hlc_key,
-    kind_from_text, mode_text, prompt_ord,
+    ignored_deck_field, kind_from_text, mode_text, prompt_ord,
 };
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
@@ -89,9 +89,16 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
         }
         Op::SetDeck { id, fields } => {
             let id = id.as_uuid();
+            // An ignored field claims no clock, so it never stops a later
+            // change. A change of nothing but ignored fields is no change at
+            // all, so it never brings back a deck deleted before it.
+            let kept: Vec<&DeckField> = fields.iter().filter(|f| !ignored_deck_field(f)).collect();
+            if kept.is_empty() && !fields.is_empty() {
+                return Ok(());
+            }
             let arrived = !has_row(conn, Table::Decks, id)?;
             touch(conn, Table::Decks, id, &hlc)?;
-            for field in fields {
+            for field in kept {
                 set_field(conn, Table::Decks, id, field.name(), &deck_field_value(field)?, &hlc)?;
             }
             if fields.iter().any(|f| matches!(f, DeckField::Nice(_))) {
@@ -344,10 +351,11 @@ fn copy_deck_mark(conn: &Connection, deck: Uuid) -> Result<()> {
 
 /// A card was added when its first change was made: keep the smallest wall
 /// time any of its changes carries, whatever order they arrive in. 0 is
-/// none yet.
+/// none yet, so a time of 0 or before is kept as 1: still the smallest,
+/// and never read as none.
 fn mark_added(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
     conn.prepare_cached("UPDATE cards SET added = ?2 WHERE id = ?1 AND (added = 0 OR added > ?2)")?
-        .execute(params![card, wall_ms])?;
+        .execute(params![card, wall_ms.max(1)])?;
     Ok(())
 }
 

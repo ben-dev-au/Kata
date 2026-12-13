@@ -6,6 +6,7 @@
 //! through the same path remote events take.
 
 mod apply;
+mod catching_up;
 mod codec;
 mod edit;
 mod export;
@@ -53,9 +54,9 @@ pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
-pub use self::study::{NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
+pub use self::study::{Ask, NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
 pub use self::times::AnswerTimes;
-pub use self::today::{DayInfo, ORDER, Order, Today};
+pub use self::today::{DeckPlan, ORDER, Order, Today};
 
 /// A review just recorded: its event, to undo it by, and its prompt's new
 /// schedule.
@@ -200,6 +201,14 @@ impl Library {
     #[must_use]
     pub fn device(&self) -> DeviceId {
         self.device
+    }
+
+    /// Write from now on under a new writer id, as reopening the library
+    /// would: what was written so far stays counted under the old one,
+    /// which writes nothing more. For a mark that names how far the old
+    /// writer had reached and can't be taken back.
+    pub fn new_writer(&mut self) {
+        self.device = DeviceId::random();
     }
 
     /// The library's clock: the time it stamps changes and judges due by.
@@ -403,6 +412,10 @@ impl Library {
     /// waited to be written): the review keeps that time, or just after the
     /// prompt's last review if that is later.
     ///
+    /// An error always means nothing was written: the new schedule is read
+    /// back before the write commits, so an answer that fails can be tried
+    /// again without being written twice.
+    ///
     /// # Errors
     /// As [`Library::review`].
     pub fn review_at(
@@ -429,17 +442,21 @@ impl Library {
                 )
             })?),
         };
-        let events =
-            self.commit(vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })])?;
+        let (events, schedule) = self.commit_reading(
+            vec![Op::Review(Review { prompt, grade, mode, reviewed_at_ms, duration_ms })],
+            |conn| {
+                queries::schedule_in(conn, prompt)?
+                    .ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))
+            },
+        )?;
         let review = events.first().map(|e| e.id).ok_or_else(|| CoreError::NotFound("the review".into()))?;
-        let schedule =
-            self.schedule(prompt)?.ok_or_else(|| CoreError::NotFound(format!("prompt {}", prompt.key)))?;
         Ok(Reviewed { review, schedule })
     }
 
     /// Undoes the review `review` on every device: it stays stored, and its
     /// prompt's schedule is worked out again without it. Returns the
     /// prompt's schedule. Undoing a review already undone writes nothing.
+    /// As with [`Library::review_at`], an error means nothing was written.
     ///
     /// # Errors
     /// `NotFound` if no review with that id is stored.
@@ -460,12 +477,13 @@ impl Library {
             card: CardId::from_uuid(card),
             key: key.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {key:?}")))?,
         };
-        if !retracted {
-            self.commit(vec![Op::Retract { review }])?;
-        }
         // A prompt the card no longer asks, left with no review, keeps no
         // row: it stands as never reviewed.
-        Ok(self.schedule(prompt)?.unwrap_or_default())
+        let read = |conn: &Connection| Ok(queries::schedule_in(conn, prompt)?.unwrap_or_default());
+        if retracted {
+            return read(&self.conn);
+        }
+        self.commit_reading(vec![Op::Retract { review }], read).map(|(_, schedule)| schedule)
     }
 
     // ---------- sync ----------
@@ -600,6 +618,20 @@ impl Library {
             }
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// The last change `device` numbered in this library, or 0 if none: how
+    /// far its writes have reached. A writer that has just written counts
+    /// one more than before.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn written_by(&self, device: DeviceId) -> Result<u64> {
+        let last: i64 = self
+            .conn
+            .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events WHERE device = ?1")?
+            .query_row(params![device.as_uuid()], |r| r.get(0))?;
+        Ok(u64::try_from(last).unwrap_or(0))
     }
 
     /// For each device, the highest seq such that every event from 1 up to it
@@ -756,6 +788,17 @@ impl Library {
     /// Writes and applies one event per op, all in one transaction. Nothing
     /// changes (not even the clock or sequence) if any step fails.
     fn commit(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
+        self.commit_reading(ops, |_| Ok(())).map(|(events, ())| events)
+    }
+
+    /// As `commit`, reading `read` from what the write leaves before it
+    /// commits: a read that fails undoes the write, so an error always
+    /// means nothing was written.
+    fn commit_reading<T>(
+        &mut self,
+        ops: Vec<Op>,
+        read: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<(Vec<Event>, T)> {
         for op in &ops {
             if op.largest_field() > MAX_FIELD_BYTES {
                 return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
@@ -789,13 +832,14 @@ impl Library {
         let changed = render::cards_to_render(&events);
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
+        let read = read(&tx)?;
         tx.commit()?;
         if within {
             self.render_after_write.extend(changed);
         } else {
             self.render_soon(&changed);
         }
-        Ok(events)
+        Ok((events, read))
     }
 
     /// Run `f` holding the write lock, so what it reads stays true until

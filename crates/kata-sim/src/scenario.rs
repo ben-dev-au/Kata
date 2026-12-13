@@ -31,7 +31,8 @@ pub struct Course {
 }
 
 /// Every built-in scenario's name.
-pub const NAMES: [&str; 5] = ["steady", "missed_fortnight", "holiday", "easy_days", "course_150_away_10"];
+pub const NAMES: [&str; 6] =
+    ["steady", "missed_fortnight", "holiday", "easy_days", "course_150_away_10", "exam_in_a_week"];
 
 /// The built-in scenario named so.
 #[must_use]
@@ -42,6 +43,7 @@ pub fn named(name: &str) -> Option<Scenario> {
         "holiday" => holiday(),
         "easy_days" => easy_days(),
         "course_150_away_10" => course_150_away_10(),
+        "exam_in_a_week" => exam_in_a_week(),
         _ => return None,
     })
 }
@@ -96,5 +98,21 @@ pub fn course_150_away_10() -> Scenario {
         holidays: vec![],
         study_early: true,
         course: Some(Course { weeks: 12, per_topic: 150, must_share: 0.7, assess_after: Some(13) }),
+    }
+}
+
+/// Decision 96's case: 300 unseen cards, all must-learn, assessed in a week,
+/// 60 minutes a day (the research's spike had no limit; the plan needs about
+/// 50).
+#[must_use]
+pub fn exam_in_a_week() -> Scenario {
+    Scenario {
+        days: 8,
+        daily_minutes: Some(60),
+        away: vec![],
+        easy_days: vec![],
+        holidays: vec![],
+        study_early: true,
+        course: Some(Course { weeks: 1, per_topic: 300, must_share: 1.0, assess_after: Some(7) }),
     }
 }

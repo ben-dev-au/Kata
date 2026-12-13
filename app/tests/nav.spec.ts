@@ -241,3 +241,26 @@ test("long_names_in_the_sidebar_show_two_lines_at_most", async ({ page }) => {
   // A heading's title would be read twice by VoiceOver; Home shows it in full.
   await expect(heading).not.toHaveAttribute("title");
 });
+
+test("settings_goes_back_to_the_screen_it_was_chosen_from", async ({ page }) => {
+  await page.goto("/");
+  const ways = isWide(page) ? ["button", "Escape"] : ["button"];
+  for (const how of ways) {
+    await placeControl(page, "home").click();
+    await page.locator("[data-page=home] [data-deck]").first().click();
+    await expect(top(page)).toHaveAttribute("data-page", "deck");
+    const deck = (await top(page).getByRole("heading", { level: 1 }).textContent()) ?? "";
+    await placeControl(page, "you").click();
+    await expect(top(page)).toHaveAttribute("data-page", "you");
+    if (how === "button") await top(page).getByRole("button", { name: "Back" }).click();
+    else await page.keyboard.press(how);
+    await expect(top(page)).toHaveAttribute("data-page", "deck");
+    await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(deck);
+    await expect(placeControl(page, "home")).toHaveAttribute("aria-current", "page");
+  }
+  // Chosen straight after starting, it still goes back to Home.
+  await page.goto("/");
+  await placeControl(page, "you").click();
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+});

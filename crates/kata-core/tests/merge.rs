@@ -5,6 +5,7 @@ mod common;
 
 use common::{HOUR_MS, T0, card, device_at, exchange, send};
 use kata_core::CoreError;
+use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{DeviceId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
@@ -27,7 +28,7 @@ fn two_devices_converge_after_exchange() {
     b.add_card(other, card(CardKind::Cloze, "{{c1::x}} {{c2::y}}")).unwrap();
     exchange(&mut a, &mut b);
     assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
-    assert_eq!(a.decks(0).unwrap().len(), 2);
+    assert_eq!(a.decks(&Day::utc(0)).unwrap().len(), 2);
     assert_eq!(a.version_vector().unwrap(), b.version_vector().unwrap());
 }
 
@@ -316,7 +317,7 @@ fn a_copied_file_writes_as_its_own_device() {
     copied.create_deck("copy", None).unwrap();
     exchange(&mut original, &mut copied);
     for lib in [&original, &copied] {
-        let mut names: Vec<String> = lib.decks(0).unwrap().into_iter().map(|d| d.name).collect();
+        let mut names: Vec<String> = lib.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.name).collect();
         names.sort();
         assert_eq!(names, ["before", "copy", "original"]);
     }

@@ -1,0 +1,13 @@
+{
+  "about": "Today counts the nice-to-learn cards it leaves out, not their prompts: a reversed card waits once, whether one side or both are left out (decision 83).",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 11}},
+    {"add": {"deck": "Words", "kind": "reversed", "count": 2}},
+    {"wait": 1728000000},
+    {"nice": {"card": 11, "value": true}},
+    {"nice": {"card": 12, "value": true}},
+    {"setting": {"name": "daily_minutes", "value": 5}},
+    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "niceWaiting": 2}}
+  ]
+}

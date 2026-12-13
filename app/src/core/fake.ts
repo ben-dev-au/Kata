@@ -5,6 +5,7 @@
 // rules; schedules are simpler (a fixed interval for each grade).
 import {
   CoreError,
+  MAX_EDITOR_LABEL,
   MAX_PAGE,
   MAX_TYPED,
   type Accents,
@@ -21,15 +22,19 @@ import {
   type CardView,
   type CollectionSummary,
   type CoreApi,
-  type DayInfo,
+  type Day,
+  type DeckList,
+  type NextDue,
   type DeckSummary,
   type EditableCard,
   type EditOutcome,
   type Grade,
   type OpenFailure,
+  type OpeningNotice,
   type PromptRef,
   type Queued,
   type SettledEdit,
+  type Unsaved,
   type WriteState,
   type Scope,
   type StudyMode,
@@ -38,14 +43,18 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type Workload,
 } from "./api";
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
-import { checkCard, checkEdit, checkLanguage, mediaPath, parsedSeen, seenOf } from "./fake-editing";
+import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
-import { FakeWrites } from "./fake-writes";
+import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
-import { holidayEnd, offer, todayPage, workloadOf, type TodaySource, type Workload } from "./fake-today";
+import { INTERVAL_MS } from "./fake-catching-up";
+import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
+import { normalisedSetting, workloadOf } from "./fake-workload";
+import { counted, dayIn, isZone, type ZonedDay } from "./zoned";
 import { nameProblem, trimmedName } from "./names";
 
 /** One deck drawn exactly: its cards are the first `due` due, then `mastered` mastered, then new. */
@@ -72,7 +81,22 @@ export interface FakeOptions {
   failure?: OpenFailure;
   /** Open, but fail every library command as a damaged page would. */
   broken?: boolean;
+  /**
+   * Writes the last made-up library kept on quitting anyway: written first,
+   * in order, as the core writes its file on opening; or a file of them that
+   * can't be read, set aside.
+   */
+  unsaved?: readonly KeptWrite[] | "unreadable";
+  /** Open with saving failing, as a library another program holds: what was kept can't be written yet. */
+  writesFail?: boolean;
+  /** Cards another device changed since the last made-up library closed, by id: their front now. */
+  changedElsewhere?: Readonly<Record<string, string>>;
+  /** Cards or decks another device deleted since the last made-up library closed. */
+  deletedElsewhere?: readonly string[];
 }
+
+/** The made-up library's folder, as the core would name the app's data folder. */
+const FOLDER = "/Users/someone/Library/Application Support/au.ben-dev.kata";
 
 /** A small library for screenshots. */
 export const SCREENSHOT: FakeOptions = { decks: 12, cards: 1_240 };
@@ -110,6 +134,11 @@ export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   wide: { decks: 500, cards: 5_000, collections: Array.from({ length: 100 }, (_, i) => `Subject ${String(i + 1)}`) },
   /** One deck of 35,000 cards, the size of a large medical deck. */
   huge: { specs: [spec("Everything", 1, 35_000, 2_900, 9_000)] },
+  /** Edits kept from quitting anyway, each to a card deleted since: more for opening to say than the screen holds. */
+  "kept-aside": {
+    specs: [spec("Spanish verbs", null, 10, 2, 0)],
+    unsaved: Array.from({ length: 24 }, (_, i): KeptWrite => ({ batch: `kept-${String(i)}`, kind: "edit", card: id(9, i), seen: seenOf(UNCHANGED), edit: { front: `Gone ${String(i)}` } })),
+  },
   /** Names at the edges: the longest the app writes, one far longer from elsewhere, right to left. */
   names: {
     collections: [`${"Pathology and pharmacology of the cardiovascular system ".repeat(2).trim()}`, "עברית"],
@@ -131,12 +160,8 @@ const WORDS = ["mitochondria", "café", "résumé", "naïve", "verb", "kanji", "
 const KINDS: CardKind[] = ["basic", "basic", "cloze", "reversed", "typed", "multiple_choice"];
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KEY = /^(front|back|c[1-9]\d*)$/;
-/** The fake's own device, which writes its reviews. */
-const DEVICE = "00000000-0000-4000-8000-00000000fa4e";
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/** How far each grade puts a prompt off, before doubling for each review it has had. */
-const INTERVAL_MS: Readonly<Record<Grade, number>> = { again: 10 * 60_000, hard: DAY_MS, good: 3 * DAY_MS, easy: 8 * DAY_MS };
 const MASTERED_MS = 21 * DAY_MS;
 const DAY_WINDOW_MS = 36 * 3_600_000;
 const MAX_SEARCH_CHARS = 200;
@@ -169,8 +194,8 @@ interface FakeCard {
   extra: string;
   /** A multiple-choice card's own wrong options. */
   choices: string[];
-  /** The change that last set its deck, kind or text: edits read before it aren't saved. */
-  changed: number;
+  /** The change that last set each field a stamp covers: an edit read before it isn't saved over it. */
+  changed: Changes;
   /** How far along once reviewed; a card with no prompt reviewed is new whatever this says. */
   progress: Progress;
   /** Each prompt the card asks, in card order. */
@@ -291,7 +316,7 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     back,
     extra,
     choices: [],
-    changed: 0,
+    changed: UNCHANGED,
     progress,
     prompts: schedules(kind, front, progress, due, n, born),
     folded: fold(`${front}\n${back}\n${extra}`),
@@ -348,20 +373,19 @@ function parsedId(text: string): string {
   return text;
 }
 
-/** A day start within 36 hours of now, or a `badInput` error. */
-/** `day`, when it starts near now, lasts 23 to 25 hours and has a date. */
-function checkDayInfo(day: DayInfo): void {
-  checkDay(day.dayStart);
-  const length = day.nextDayStart - day.dayStart;
-  if (!(length >= 23 * 3_600_000 && length <= 25 * 3_600_000) || !Number.isInteger(day.localDay) || Math.abs(day.localDay) > 2_932_896) {
-    throw badInput("not a day");
+/**
+ * The user's day, worked out from its zone and instant as the core works it
+ * out; `unknownZone` for a zone the time zone database doesn't hold, and
+ * `badInput` for an instant more than 36 hours from now.
+ */
+function checkDay(day: Day): ZonedDay {
+  if (!(Math.abs(day.now - Date.now()) <= DAY_WINDOW_MS)) {
+    throw badInput(`no day is near the instant ${String(day.now)}`);
   }
-}
-
-function checkDay(dayStart: number): void {
-  if (!(Math.abs(dayStart - Date.now()) <= DAY_WINDOW_MS)) {
-    throw badInput(`the day can't start at ${String(dayStart)}`);
+  if (!isZone(day.zone)) {
+    throw new CoreError({ kind: "unknownZone", zone: [...day.zone].slice(0, 64).join("") });
   }
+  return dayIn(day.zone, day.now);
 }
 
 /** Mastered when every prompt the card asks is strong; otherwise learning (`progressOf` reads an unreviewed card as new). */
@@ -402,6 +426,11 @@ function sortedDates(list: readonly string[]): string[] {
   return [...new Set(list)].sort();
 }
 
+/** `changed` with each of `fields` set to change number `n`. */
+function changedNow(changed: Changes, fields: readonly string[], n: number): Changes {
+  return STAMPED.map((field, at) => (fields.includes(field) ? n : (changed[at] ?? 0)));
+}
+
 function editable(card: FakeCard): EditableCard {
   const { id: cardId, deck, kind, front, back, extra, choices } = card;
   return { id: cardId, deck, kind, front, back, extra, choices: [...choices], nice: card.nice ?? false, seen: seenOf(card.changed) };
@@ -424,6 +453,15 @@ function checkedPrompt(prompt: PromptRef): void {
   parsedId(prompt.card);
 }
 
+const EDITOR_LABEL = new RegExp(`^[A-Za-z0-9_-]{1,${String(MAX_EDITOR_LABEL)}}$`);
+
+/** An editor's label as the core checks it. */
+function checkedEditor(editor: string): void {
+  if (!EDITOR_LABEL.test(editor)) {
+    throw badInput(`not an editor label: ${JSON.stringify([...editor].slice(0, 24).join(""))}`);
+  }
+}
+
 /** An edit as the core checks it before writing: the card, the stamp, the deck, the sizes. */
 function checkedEdit(cardId: string, seen: string, edit: CardEdit): void {
   parsedId(cardId);
@@ -432,6 +470,13 @@ function checkedEdit(cardId: string, seen: string, edit: CardEdit): void {
     parsedId(edit.deck);
   }
   checkEdit(edit);
+}
+
+/** A card and an editor's label, checked in the core's order; the card's id. */
+function checkedCardAndEditor(cardId: string, editor: string): string {
+  const id = parsedId(cardId);
+  checkedEditor(editor);
+  return id;
 }
 
 export class FakeCore implements CoreApi {
@@ -451,11 +496,17 @@ export class FakeCore implements CoreApi {
   #readsFail = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
+  /**
+   * This made-up library's own writer, which names its reviews: each one
+   * opened has its own, as each core session writes as itself, so a review
+   * id kept from one never names another's review.
+   */
+  readonly #device = crypto.randomUUID();
   /** Each prompt's live reviews, oldest first, by `card/key`. */
   readonly #history = new Map<string, string[]>();
   #made = 0;
   #seq = 0;
-  /** Counts changes to cards' decks, kinds and text, for seen stamps. */
+  /** Counts changes to cards' decks, kinds, text and nice marks, for seen stamps. */
   #changes = 0;
   /** Answers and edits, written behind the page as the core writes them. */
   /** Settings that sync, by name, each value JSON text; read by today's view. */
@@ -470,6 +521,18 @@ export class FakeCore implements CoreApi {
   });
   /** For tests: each answer as it is written, `card/key:grade`. */
   readonly answersWritten: string[] = [];
+  /** Where quitting stands: as the core's, with what a held quit leaves. */
+  #quit: "running" | "finishing" | { held: Unsaved } | "gone" = "running";
+  /** Waiting for a held quit. */
+  readonly #heldWaiters = new Set<(left: Unsaved) => void>();
+  /** Deleted cards' fronts as they last read, as the core keeps them, to name them by. */
+  readonly #lastFronts = new Map<string, string>();
+  /** A deleted card's deck: the core keeps its prompts' deck for pricing their answers. */
+  readonly #lastDecks = new Map<string, string>();
+  /** What opening found of the writes kept last time, not yet told. */
+  #notices: OpeningNotice[] = [];
+  /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
+  kept: KeptWrite[] | null = null;
 
   constructor(options: FakeOptions = SCREENSHOT) {
     const decks = options.decks ?? 0;
@@ -480,8 +543,27 @@ export class FakeCore implements CoreApi {
     this.#sortCollections();
     if (options.specs) {
       this.#drawn(options.specs);
-      return;
+    } else {
+      this.#generated(decks, cards);
     }
+    for (const [cardId, front] of Object.entries(options.changedElsewhere ?? {})) {
+      const card = this.#cardsById.get(cardId);
+      if (card) {
+        this.#set(card, { front });
+      }
+    }
+    for (const deleted of options.deletedElsewhere ?? []) {
+      this.deleteCard(deleted);
+      this.deleteDeck(deleted);
+    }
+    this.#writesFail = options.writesFail ?? false;
+    const unsaved = options.unsaved ?? [];
+    this.#notices =
+      unsaved === "unreadable" ? [{ kind: "setAside", file: `unsaved-writes.unreadable-${String(Date.now())}.json` }] : this.#writes.replay(unsaved, (card) => this.#cardsById.get(card)?.front ?? this.#lastFronts.get(card) ?? "");
+  }
+
+  /** `decks` made-up decks sharing `cards` cards. */
+  #generated(decks: number, cards: number): void {
     const born = Date.now();
     let n = 0;
     for (let i = 0; i < decks; i += 1) {
@@ -539,15 +621,15 @@ export class FakeCore implements CoreApi {
     return Promise.resolve({ version: "0.1.0", renderVersion: 2, schemaVersion: 6 });
   }
 
-  decks(dayStart: number): Promise<DeckSummary[]> {
-    return this.#afterWrites(() => this.#decksRead(dayStart));
+  decks(day: Day): Promise<DeckList> {
+    return this.#afterOwnWrites(() => this.#decksRead(day));
   }
 
-  #decksRead(dayStart: number): Promise<DeckSummary[]> {
+  #decksRead(asked: Day): Promise<DeckList> {
     return this.#answer(() => {
-      checkDay(dayStart);
+      const day = checkDay(asked);
       this.#listsReadable();
-      const begun = this.#begun(dayStart);
+      const begun = this.#begun(day);
       const slots = Math.max(0, this.#workload().newPerDay - begun.size);
       // The slots go to the library's oldest cards that need one, as Review all
       // takes them; one that is due counts as due, not new.
@@ -555,7 +637,7 @@ export class FakeCore implements CoreApi {
       for (const card of this.#slotted([...this.#cardsById.values()].filter((c) => !c.suspended), begun, slots)) {
         taken.set(card.deck, (taken.get(card.deck) ?? 0) + 1);
       }
-      return this.#decks.map((d) => this.#summary(d, { start: dayStart, begun, slots, taken }));
+      return { day: counted(day), decks: this.#decks.map((d) => this.#summary(d, { day, begun, slots, taken })) };
     });
   }
 
@@ -567,7 +649,7 @@ export class FakeCore implements CoreApi {
   }
 
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
-    return this.#afterWrites(() => this.#browseRead(query, after, limit));
+    return this.#afterOwnWrites(() => this.#browseRead(query, after, limit));
   }
 
   #browseRead(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage> {
@@ -575,7 +657,7 @@ export class FakeCore implements CoreApi {
   }
 
   browseAt(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage> {
-    return this.#afterWrites(() => this.#browseAtRead(query, index, limit));
+    return this.#afterOwnWrites(() => this.#browseAtRead(query, index, limit));
   }
 
   #browseAtRead(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage> {
@@ -728,20 +810,32 @@ export class FakeCore implements CoreApi {
       if (after !== null && this.#readsFail) {
         throw new CoreError({ kind: "failed", message: "database is locked" });
       }
-      checkDayInfo(query.day);
+      const day = checkDay(query.day);
       const workload = this.#workload();
-      if (query.mode === "flip" && (workload.dailyMinutes !== null || holidayEnd(workload, query.day.localDay) !== null)) {
-        return todayPage(this.#todaySource(query.day.dayStart), query, after, limit, Date.now(), (p) => this.#flipPrompt(p));
+      const ask = query.mode === "flip" ? (query.ask ?? "today") : null;
+      // A later page keeps the kind its session began with, as in the core.
+      const todays = after !== null ? after.startsWith("t.") : workload.dailyMinutes !== null || holidayEnd(workload, day.localDay) !== null;
+      if (ask === "early" || (ask === "today" && todays)) {
+        return todayPage(this.#todaySource(day), query, day, after, limit, Date.now(), (p) => this.#flipPrompt(p));
       }
-      return studyPage(this.#source(this.#inScope(query.scope), query.day.dayStart), query, after, limit);
+      return studyPage(this.#source(this.#inScope(query.scope), day), query, after, limit);
     });
   }
 
-  today(day: DayInfo): Promise<Today> {
+  today(asked: Day): Promise<Today> {
     return this.#afterWrites(() =>
       this.#answer(() => {
-        checkDayInfo(day);
-        return offer(this.#todaySource(day.dayStart), day, Date.now()).today;
+        const day = checkDay(asked);
+        return offer(this.#todaySource(day), day, Date.now()).today;
+      }),
+    );
+  }
+
+  catchingUp(asked: Day): Promise<number | null> {
+    return this.#afterWrites(() =>
+      this.#answer(() => {
+        const day = checkDay(asked);
+        return offer(this.#todaySource(day), day, Date.now(), "catchingUp").catchingUpDays;
       }),
     );
   }
@@ -761,7 +855,7 @@ export class FakeCore implements CoreApi {
     const when = schedule.last === null ? at : Math.max(at, schedule.last + 1);
     const interval = grade === "again" ? INTERVAL_MS.again : INTERVAL_MS[grade] * 2 ** schedule.reps;
     this.#seq += 1;
-    const review = `${DEVICE}:${String(this.#seq)}`;
+    const review = `${this.#device}:${String(this.#seq)}`;
     this.#reviews.set(review, { card: card.id, deck: card.deck, key, at: when, grade, mode, durationMs, before: schedule, live: true });
     const history = this.#history.get(`${card.id}/${key}`) ?? [];
     history.push(review);
@@ -814,6 +908,82 @@ export class FakeCore implements CoreApi {
     return this.#writes.drain();
   }
 
+  /** For tests, as closing the window does: write what is queued, then go, or hold the quit while a write fails. */
+  async requestQuit(): Promise<void> {
+    if (this.#quit !== "running") {
+      return;
+    }
+    this.#quit = "finishing";
+    this.#writes.close();
+    await this.#finish();
+  }
+
+  /** For tests: the app went. */
+  get gone(): boolean {
+    return this.#quit === "gone";
+  }
+
+  openingNotices(): Promise<OpeningNotice[]> {
+    return queued(() => {
+      this.#usable();
+      const told = this.#notices;
+      this.#notices = [];
+      return told;
+    });
+  }
+
+  keptWritten(): Promise<OpeningNotice[]> {
+    return this.#writes.keptWritten();
+  }
+
+  quitHeld(): Promise<Unsaved> {
+    const quit = this.#quit;
+    if (typeof quit === "object") {
+      return Promise.resolve(quit.held);
+    }
+    return new Promise((resolve) => this.#heldWaiters.add(resolve));
+  }
+
+  retryQuit(): Promise<Unsaved | null> {
+    const quit = this.#quit;
+    if (quit === "gone") {
+      return Promise.resolve(null);
+    }
+    if (typeof quit !== "object") {
+      return Promise.resolve(this.#writes.unsaved());
+    }
+    this.#quit = "finishing";
+    return this.#finish();
+  }
+
+  async quitAnyway(): Promise<void> {
+    if (typeof this.#quit === "object") {
+      this.#quit = "finishing";
+      this.kept = await this.#writes.keep();
+      this.#quit = "gone";
+    }
+    if (this.#quit !== "gone") {
+      throw new CoreError({ kind: "failed", message: "the quit isn't held" });
+    }
+  }
+
+  /** Write what is queued, a failed write tried again first; `null` once all is written and the app goes. */
+  async #finish(): Promise<Unsaved | null> {
+    this.#writes.retry();
+    await this.#writes.drain();
+    const left = this.#writes.unsaved();
+    if (left.answers + left.edits + left.undos === 0) {
+      this.#quit = "gone";
+      return null;
+    }
+    this.#quit = { held: left };
+    for (const waiter of [...this.#heldWaiters]) {
+      waiter(left);
+    }
+    this.#heldWaiters.clear();
+    return left;
+  }
+
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict> {
     if (this.#checkDelay > 0) {
       const ms = this.#checkDelay;
@@ -833,8 +1003,9 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  nextDue(scope: Scope): Promise<number | null> {
+  nextDue(scope: Scope, asked: Day): Promise<NextDue | null> {
     return this.#answer(() => {
+      checkDay(asked);
       const now = Date.now();
       let next: number | null = null;
       for (const card of this.#inScope(scope)) {
@@ -844,7 +1015,7 @@ export class FakeCore implements CoreApi {
           }
         }
       }
-      return next;
+      return next === null ? null : { at: next, localDay: dayIn(asked.zone, next).localDay };
     });
   }
 
@@ -853,7 +1024,7 @@ export class FakeCore implements CoreApi {
   }
 
   addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
-    return this.#afterWrites(() => this.#addCardsRead(deckId, cards));
+    return this.#writeAfterWrites(() => this.#addCardsRead(deckId, cards));
   }
 
   #addCardsRead(deckId: string, cards: CardInput[]): Promise<string[]> {
@@ -883,7 +1054,7 @@ export class FakeCore implements CoreApi {
           back: input.back,
           extra: input.extra,
           choices: [...input.choices],
-          changed: this.#changes,
+          changed: STAMPED.map(() => this.#changes),
           progress: "new",
           prompts: schedules(input.kind, input.front, "new", false, 0, Date.now()),
           folded: fold(`${input.front}\n${input.back}\n${input.extra}`),
@@ -908,7 +1079,7 @@ export class FakeCore implements CoreApi {
   }
 
   editCard(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
-    return this.#afterWrites(() => this.#editCardRead(cardId, seen, edit));
+    return this.#writeAfterWrites(() => this.#editCardRead(cardId, seen, edit));
   }
 
   #editCardRead(cardId: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
@@ -918,22 +1089,29 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  editCardLater(cardId: string, seen: string, edit: CardEdit): Promise<number> {
+  editCardLater(cardId: string, editor: string, seen: string, edit: CardEdit): Promise<number> {
     return queued(() => {
+      checkedEditor(editor);
       checkedEdit(cardId, seen, edit);
-      return this.#writes.editLater(parsedId(cardId), seen, edit);
+      return this.#writes.editLater(parsedId(cardId), editor, seen, edit);
     });
   }
 
-  settleEdit(cardId: string): Promise<SettledEdit | null> {
-    return queued(() => parsedId(cardId)).then((id) => this.#writes.settleEdit(id));
+  settleEdit(cardId: string, editor: string): Promise<SettledEdit | null> {
+    return queued(() => checkedCardAndEditor(cardId, editor)).then((id) => this.#writes.settleEdit(id, editor));
   }
 
-  flushEdit(cardId: string): Promise<SettledEdit | null> {
-    return queued(() => parsedId(cardId)).then((id) => this.#writes.flushEdit(id));
+  flushEdit(cardId: string, editor: string): Promise<SettledEdit | null> {
+    return queued(() => checkedCardAndEditor(cardId, editor)).then((id) => this.#writes.flushEdit(id, editor));
   }
 
-  /** Write a checked edit if nothing changed the card since `seen`. */
+  discardEdit(cardId: string, editor: string): Promise<void> {
+    return queued(() => {
+      this.#writes.discardEdit(checkedCardAndEditor(cardId, editor), editor);
+    });
+  }
+
+  /** Write a checked edit if none of the fields it sets changed since `seen`, field by field, as the core's: its stamp then moves on only for those. */
   #editNow(cardId: string, seen: string, edit: CardEdit): EditOutcome {
     this.#usable();
     const read = parsedSeen(seen);
@@ -943,14 +1121,15 @@ export class FakeCore implements CoreApi {
     if (!card) {
       return { kind: "gone" };
     }
-    if (card.changed > read) {
+    const fields = STAMPED.filter((field) => edit[field] !== undefined);
+    if (metBy(fields).some((at) => card.changed[at] !== read[at])) {
       return { kind: "changedElsewhere", card: editable(card) };
     }
     if (deck !== undefined) {
       this.#liveDeck(deck, true);
     }
     this.#set(card, deck === undefined ? edit : { ...edit, deck });
-    return { kind: "saved", seen: seenOf(card.changed) };
+    return { kind: "saved", seen: seenOf(STAMPED.map((field, at) => (fields.includes(field) ? card.changed[at] : read[at]) ?? 0)) };
   }
 
   addMedia(bytes: Uint8Array): Promise<string> {
@@ -989,8 +1168,8 @@ export class FakeCore implements CoreApi {
         return [];
       }
       const deckCards = (this.#cards.get(card.deck) ?? []).filter((c) => !c.suspended);
-      const now = Date.now();
-      return cardPrompts(this.#source(deckCards, now), card, mode, deckCards);
+      // The UTC day, as the core reads one card.
+      return cardPrompts(this.#source(deckCards, dayIn("UTC", Date.now())), card, mode, deckCards);
     });
   }
 
@@ -1033,7 +1212,7 @@ export class FakeCore implements CoreApi {
       back,
       extra: "",
       choices: [],
-      changed: 0,
+      changed: UNCHANGED,
       progress: "new",
       prompts: schedules(kind, front, "new", false, 0, Date.now()),
       folded: fold(`${front}\n${back}`),
@@ -1064,21 +1243,37 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests, until a screen sets them: a deck's assessment dates (kept sorted and once; a bad one is refused) or its nice-to-learn mark. */
-  setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): void {
-    const deck = this.#liveDeck(deckId, false);
-    const dates = change.assessments === undefined ? deck.assessments : sortedDates(change.assessments);
-    deck.assessments = dates;
-    if (change.nice !== undefined) deck.nice = change.nice;
+  setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): Promise<void> {
+    return this.#write(() =>
+      this.#answer(() => {
+        parsedId(deckId);
+        const dates = change.assessments === undefined ? undefined : sortedDates(change.assessments);
+        const deck = this.#liveDeck(deckId, true);
+        if (dates !== undefined) deck.assessments = dates;
+        if (change.nice !== undefined) deck.nice = change.nice;
+      }),
+    );
   }
 
-  /** For tests, until a screen sets them: a setting that syncs, by name, its value JSON text. */
-  setSetting(name: string, value: string): void {
-    try {
-      JSON.parse(value);
-    } catch {
-      throw badInput(`${value} is not JSON`);
+  workload(): Promise<Workload> {
+    return this.#afterOwnWrites(() => this.#answer(() => this.#workload()));
+  }
+
+  setSetting(name: string, value: string): Promise<void> {
+    return this.#write(() =>
+      this.#answer(() => {
+        this.#settings.set(name, normalisedSetting(name, value));
+      }),
+    );
+  }
+
+  /** `act` after the write delay tests set, if any. */
+  #write(act: () => Promise<void>): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(act);
     }
-    this.#settings.set(name, value);
+    return act();
   }
 
   /** For tests: an answer from another device, given at `at`, that took `durationMs`. */
@@ -1086,10 +1281,15 @@ export class FakeCore implements CoreApi {
     this.#reviewNow(prompt, grade, "flip", durationMs, at);
   }
 
-  /** For tests, until a screen sets it: mark a card nice to learn, or not. */
+  /** For tests, until a screen sets it: mark a card nice to learn, or not, as an edit elsewhere would. */
   markNice(cardId: string, value: boolean): void {
     const card = this.#cardsById.get(cardId);
     if (!card) throw new Error(`no card ${cardId}`);
+    // The mark is one of the fields an edit's stamp covers.
+    if (Boolean(card.nice) !== value) {
+      this.#changes += 1;
+      card.changed = changedNow(card.changed, ["nice"], this.#changes);
+    }
     card.nice = value;
   }
 
@@ -1144,6 +1344,8 @@ export class FakeCore implements CoreApi {
       return;
     }
     this.#cardsById.delete(cardId);
+    this.#lastFronts.set(cardId, card.front);
+    this.#lastDecks.set(cardId, card.deck);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
   }
@@ -1162,6 +1364,8 @@ export class FakeCore implements CoreApi {
     this.#decks.splice(at, 1);
     for (const card of this.#cards.get(deckId) ?? []) {
       this.#cardsById.delete(card.id);
+      this.#lastFronts.set(card.id, card.front);
+      this.#lastDecks.set(card.id, card.deck);
     }
     this.#cards.delete(deckId);
   }
@@ -1188,6 +1392,7 @@ export class FakeCore implements CoreApi {
       back: edit.back ?? card.back,
       extra: edit.extra ?? card.extra,
       choices: edit.choices ?? card.choices,
+      nice: edit.nice ?? Boolean(card.nice),
     };
     const same =
       next.deck === card.deck &&
@@ -1196,7 +1401,8 @@ export class FakeCore implements CoreApi {
       next.back === card.back &&
       next.extra === card.extra &&
       next.choices.length === card.choices.length &&
-      next.choices.every((c, i) => c === card.choices[i]);
+      next.choices.every((c, i) => c === card.choices[i]) &&
+      next.nice === Boolean(card.nice);
     if (same) {
       return;
     }
@@ -1212,7 +1418,11 @@ export class FakeCore implements CoreApi {
       prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
     this.#changes += 1;
-    Object.assign(card, next, { choices: [...next.choices], prompts, changed: this.#changes, folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    const differ = STAMPED.filter((field) => {
+      if (field === "choices") return next.choices.length !== card.choices.length || next.choices.some((c, i) => c !== card.choices[i]);
+      return field === "nice" ? next.nice !== Boolean(card.nice) : next[field] !== card[field];
+    });
+    Object.assign(card, next, { choices: [...next.choices], prompts, changed: changedNow(card.changed, differ, this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
     card.progress = progressNow(card);
   }
 
@@ -1221,7 +1431,7 @@ export class FakeCore implements CoreApi {
   }
 
   /** What today's view reads: every prompt that can be studied, every answer. */
-  #todaySource(dayStart: number): TodaySource {
+  #todaySource(day: ZonedDay): TodaySource {
     const decks = new Map(this.#decks.map((d) => [d.id, d]));
     const prompts: TodaySource["prompts"][number][] = [];
     for (const card of this.#cardsById.values()) {
@@ -1229,28 +1439,39 @@ export class FakeCore implements CoreApi {
       if (card.suspended || !deck) continue;
       let ord = 0;
       for (const [key, schedule] of card.prompts) {
-        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, added: card.added, nice: Boolean(card.nice) || deck.nice });
+        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, last: schedule.last, reps: schedule.reps, added: card.added, nice: Boolean(card.nice) || deck.nice });
         ord += 1;
       }
     }
-    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, live: r.live }));
+    const deckOf = (card: string) => this.#cardsById.get(card)?.deck ?? this.#lastDecks.get(card) ?? null;
+    const seeded = this.#seeded();
+    const answers = [...this.#reviews.values()].map((r) => ({
+      card: r.card,
+      key: r.key,
+      at: r.at,
+      durationMs: r.durationMs,
+      again: r.grade === "again",
+      live: r.live,
+      deck: deckOf(r.card),
+      seeded: seeded.has(`${r.card}/${r.key}`),
+    }));
     const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
-    return { prompts, answers, assessments, begun: this.#begun(dayStart), workload: this.#workload() };
+    return { prompts, answers, assessments, begun: this.#begun(day), workload: this.#workload() };
   }
 
   /** `prompt` as Flip asks it. */
   #flipPrompt(prompt: PromptRef): StudyPrompt {
     const card = this.#cardsById.get(prompt.card);
-    const asked = card ? cardPrompts(this.#source([card], 0), card, "flip", []).find((p) => p.view.prompt.key === prompt.key) : undefined;
+    const asked = card ? cardPrompts(this.#source([card], null), card, "flip", []).find((p) => p.view.prompt.key === prompt.key) : undefined;
     if (!asked) throw gone();
     return asked;
   }
 
-  /** What a session reads, over `cards`. */
-  #source(cards: readonly FakeCard[], dayStart: number): StudySource {
+  /** What a session reads, over `cards`, on `day` (or with every card begun before, for `null`). */
+  #source(cards: readonly FakeCard[], day: ZonedDay | null): StudySource {
     return {
       cards,
-      begun: this.#begun(dayStart),
+      begun: day === null ? new Set() : this.#begun(day),
       newPerDay: this.#workload().newPerDay,
       now: Date.now(),
       state: (card: { id: string }) => {
@@ -1277,17 +1498,17 @@ export class FakeCore implements CoreApi {
     return needing.slice(0, slots).filter((c) => this.#state(c) !== "due");
   }
 
-  #summary(deck: FakeDeck, day: { start: number; begun: ReadonlySet<string>; slots: number; taken: ReadonlyMap<string, number> }): DeckSummary {
+  #summary(deck: FakeDeck, day: { day: ZonedDay; begun: ReadonlySet<string>; slots: number; taken: ReadonlyMap<string, number> }): DeckSummary {
     const all = this.#cards.get(deck.id) ?? [];
     // Counts leave suspended cards out; the total keeps them.
     const cards = all.filter((c) => !c.suspended);
-    const { start: dayStart, begun } = day;
+    const { day: today, begun } = day;
     const now = Date.now();
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
     const prompts = (keep: (s: Schedule) => boolean) => cards.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
     let reviewedToday = deck.reviewedToday;
     for (const r of this.#reviews.values()) {
-      reviewedToday += r.live && r.deck === deck.id && r.at >= dayStart ? 1 : 0;
+      reviewedToday += r.live && r.deck === deck.id && r.at >= today.start && r.at < today.end ? 1 : 0;
     }
     return {
       id: deck.id,
@@ -1318,25 +1539,30 @@ export class FakeCore implements CoreApi {
   }
 
   /**
-   * Cards with a prompt whose first answer not undone came since `dayStart`.
-   * A prompt reviewed before the library was made (its very first answer
-   * here, undone or not, found a last review) was begun then, not today.
+   * Prompts reviewed before the library was made, as `card/key`: the very
+   * first answer here, undone or not, found a last review.
    */
-  #begun(dayStart: number): Set<string> {
-    const prompts = new Map<string, { card: string; liveAt: number; firstAt: number; seeded: boolean }>();
+  #seeded(): Set<string> {
+    const earliest = new Map<string, { at: number; seeded: boolean }>();
     for (const r of this.#reviews.values()) {
       const key = `${r.card}/${r.key}`;
-      const p = prompts.get(key) ?? { card: r.card, liveAt: Infinity, firstAt: Infinity, seeded: false };
-      if (r.at < p.firstAt) {
-        p.firstAt = r.at;
-        p.seeded = r.before.last !== null;
-      }
-      if (r.live) {
-        p.liveAt = Math.min(p.liveAt, r.at);
-      }
-      prompts.set(key, p);
+      if (r.at < (earliest.get(key)?.at ?? Infinity)) earliest.set(key, { at: r.at, seeded: r.before.last !== null });
     }
-    return new Set([...prompts.values()].filter((p) => !p.seeded && p.liveAt !== Infinity && p.liveAt >= dayStart).map((p) => p.card));
+    return new Set([...earliest].filter(([, p]) => p.seeded).map(([key]) => key));
+  }
+
+  /**
+   * Cards with a prompt whose first answer not undone came on `day`.
+   * A prompt reviewed before the library was made was begun then, not today.
+   */
+  #begun(day: ZonedDay): Set<string> {
+    const seeded = this.#seeded();
+    const liveAt = new Map<string, { card: string; at: number }>();
+    for (const r of this.#reviews.values()) {
+      const key = `${r.card}/${r.key}`;
+      if (r.live && !seeded.has(key) && r.at < (liveAt.get(key)?.at ?? Infinity)) liveAt.set(key, { card: r.card, at: r.at });
+    }
+    return new Set([...liveAt.values()].filter((p) => p.at >= day.start && p.at < day.end).map((p) => p.card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */
@@ -1394,7 +1620,7 @@ export class FakeCore implements CoreApi {
   /** Throw as a library that couldn't be opened, or can't be read, would. */
   #usable(): void {
     if (this.#failure) {
-      throw new CoreError({ kind: "openFailed", reason: this.#failure, folder: "/Users/someone/Library/Application Support/au.ben-dev.kata" });
+      throw new CoreError({ kind: "openFailed", reason: this.#failure, folder: FOLDER });
     }
     if (this.#broken) {
       throw new CoreError({ kind: "failed", message: "database disk image is malformed" });
@@ -1409,8 +1635,28 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  /** As the core's reads that show what was answered or typed: `read` once the writes queued before it are written. */
+  /** As the core's reads that offer cards to answer, or open one to edit: `read` once the writes queued before it are written, and those kept last time. */
   #afterWrites<T>(read: () => Promise<T>): Promise<T> {
-    return this.#writes.empty ? read() : this.#writes.caughtUp().then(read);
+    if (this.#writes.empty) {
+      return read();
+    }
+    // As the core's: never read past answers that can't be saved yet.
+    return this.#writes.caughtUp().then((failed) => {
+      const { answers } = this.#writes.unsaved();
+      return failed !== null && answers > 0 ? Promise.reject(new CoreError({ kind: "answersWaiting", answers, elsewhere: false, unlocked: 0 })) : read();
+    });
+  }
+
+  /** As the core's reads that only show the library: `read` once this session's writes queued before it are written, not waiting for those kept last time. */
+  #afterOwnWrites<T>(read: () => Promise<T>): Promise<T> {
+    return this.#writes.empty ? read() : this.#writes.caughtUp(false, false).then(read);
+  }
+
+  /** A direct write, after what is queued before it: refused if that still can't be written. */
+  #writeAfterWrites<T>(write: () => Promise<T>): Promise<T> {
+    if (this.#writes.empty) {
+      return write();
+    }
+    return this.#writes.caughtUp(true).then((failed) => (failed === null ? write() : Promise.reject(new CoreError({ kind: "failed", message: failed }))));
   }
 }

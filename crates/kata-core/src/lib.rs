@@ -5,6 +5,7 @@
 pub mod answer;
 pub mod clock;
 pub mod date;
+pub mod day;
 mod error;
 pub mod event;
 pub mod ids;

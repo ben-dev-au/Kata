@@ -18,6 +18,27 @@ pub struct LocalDate {
 }
 
 impl LocalDate {
+    /// The first date held: 1 January of year 1.
+    pub const FIRST: Self = Self { year: 1, month: 1, day: 1 };
+    /// The last date held: 31 December 9999.
+    pub const LAST: Self = Self { year: 9999, month: 12, day: 31 };
+
+    /// The date `year`-`month`-`day`, or `None` for one that isn't real or
+    /// falls outside years 1 to 9999.
+    #[must_use]
+    pub const fn new(year: u16, month: u8, day: u8) -> Option<Self> {
+        if year == 0
+            || year > 9999
+            || month == 0
+            || month > 12
+            || day == 0
+            || day > days_in_month(year, month)
+        {
+            return None;
+        }
+        Some(Self { year, month, day })
+    }
+
     #[must_use]
     pub const fn year(self) -> u16 {
         self.year
@@ -108,10 +129,7 @@ impl FromStr for LocalDate {
             return Err(refused());
         };
         let (Ok(month), Ok(day)) = (u8::try_from(month), u8::try_from(day)) else { return Err(refused()) };
-        if year == 0 || !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
-            return Err(refused());
-        }
-        Ok(Self { year, month, day })
+        Self::new(year, month, day).ok_or_else(refused)
     }
 }
 
@@ -139,10 +157,21 @@ impl<'de> Deserialize<'de> for LocalDate {
 /// # Errors
 /// `InvalidInput` naming the first that isn't a date written `YYYY-MM-DD`.
 pub fn sorted_dates(list: &[String]) -> Result<Vec<String>> {
-    let mut dates = list.iter().map(|d| d.parse()).collect::<Result<Vec<LocalDate>>>()?;
+    Ok(written_sorted(list.iter().map(|d| d.parse()).collect::<Result<Vec<LocalDate>>>()?))
+}
+
+/// The dates in `list`, sorted, each once, written back as text; anything
+/// that isn't a date written `YYYY-MM-DD` is dropped. For lists from
+/// elsewhere, where refusing one would stop every change that came with it.
+#[must_use]
+pub fn sorted_valid_dates(list: &[String]) -> Vec<String> {
+    written_sorted(list.iter().filter_map(|d| d.parse().ok()).collect())
+}
+
+fn written_sorted(mut dates: Vec<LocalDate>) -> Vec<String> {
     dates.sort_unstable();
     dates.dedup();
-    Ok(dates.iter().map(LocalDate::to_string).collect())
+    dates.iter().map(LocalDate::to_string).collect()
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use kata_core::CoreError;
 use kata_core::clock::{SystemClock, WallClock};
@@ -15,6 +16,7 @@ use serde::Serialize;
 
 use crate::commands::CommandError;
 use crate::logging;
+use crate::quitting::Quitting;
 use crate::writes::Writes;
 
 /// The library's file name in the app's data folder.
@@ -99,7 +101,11 @@ enum Opening {
 pub struct Shared {
     opening: Mutex<Opening>,
     opened: Condvar,
+    /// How many are waiting to take the library now, told when one has.
+    asking: Mutex<usize>,
+    asked: Condvar,
     pub(crate) writes: Writes,
+    pub(crate) quitting: Quitting,
     /// When a queued answer was given.
     pub(crate) clock: Box<dyn WallClock + Sync>,
 }
@@ -117,7 +123,10 @@ impl Shared {
         Self {
             opening: Mutex::new(Opening::Pending),
             opened: Condvar::new(),
+            asking: Mutex::new(0),
+            asked: Condvar::new(),
             writes: Writes::default(),
+            quitting: Quitting::begun_at(clock.now_ms()),
             clock,
         }
     }
@@ -161,7 +170,34 @@ impl Shared {
     /// A command that panicked mid-way leaves the library as SQLite does:
     /// each change is one transaction, so going on is safe.
     fn lock(&self) -> MutexGuard<'_, Opening> {
-        self.opening.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.count_asking() += 1;
+        let opening = self.opening.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.count_asking() -= 1;
+        self.asked.notify_all();
+        opening
+    }
+
+    fn count_asking(&self) -> MutexGuard<'_, usize> {
+        self.asking.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Between one long run of writes and the next, let whoever is waiting
+    /// for the library take it first: a lock let go and at once taken
+    /// again is seldom taken by another meanwhile. Briefly: past that, the
+    /// writes go on.
+    pub(crate) fn make_way(&self) {
+        let asking = self.count_asking();
+        drop(
+            self.asked
+                .wait_timeout_while(asking, Duration::from_millis(50), |asking| *asking > 0)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+
+    /// How many are waiting to take the library now.
+    #[cfg(test)]
+    fn asking(&self) -> usize {
+        *self.count_asking()
     }
 }
 
@@ -183,5 +219,39 @@ impl Drop for Opener {
         if let Some(shared) = self.0.take() {
             shared.opened(Err(OpenFailed { reason: OpenFailure::Unknown, folder: String::new() }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// The time this thread has spent running.
+    fn spent() -> Duration {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        Duration::new(t.tv_sec.unsigned_abs(), u32::try_from(t.tv_nsec).unwrap_or(0))
+    }
+
+    #[test]
+    fn making_way_waits_without_keeping_a_core_busy() {
+        let shared = Arc::new(Shared::default());
+        // Held for longer than making way waits, by a write between reads.
+        let held = shared.opening.lock().unwrap();
+        let asker = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || drop(shared.lock()))
+        };
+        while shared.asking() == 0 {
+            std::thread::yield_now();
+        }
+        let (began, before) = (Instant::now(), spent());
+        shared.make_way();
+        let (waited, busy) = (began.elapsed(), spent().saturating_sub(before));
+        drop(held);
+        asker.join().unwrap();
+        assert!(waited >= Duration::from_millis(40), "made way for {waited:?}");
+        assert!(busy < waited / 10, "busy {busy:?} of {waited:?}");
     }
 }

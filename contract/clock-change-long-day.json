@@ -1,0 +1,14 @@
+{
+  "about": "New York's clocks go back on 1 November 2026, a 25-hour day: an answer in its first half hour still counts as today's in its last.",
+  "zone": "America/New_York",
+  "start": "2026-11-01T04:30:00.000Z",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 25}},
+    {"answer": {"card": 0, "key": "front", "grade": "good"}},
+    {"wait": 86400000},
+    {"decks": {"Words": {"reviewedToday": 1, "newLeft": 19}}},
+    {"wait": 3600000},
+    {"decks": {"Words": {"reviewedToday": 0, "newLeft": 20}}}
+  ]
+}

@@ -5,6 +5,7 @@
   import { chooseCore } from "./core/choose";
   import { Library } from "./nav/library.svelte";
   import Shell from "./nav/Shell.svelte";
+  import QuitDialog from "./nav/QuitDialog.svelte";
   import OpenError from "./pages/OpenError.svelte";
 
   interface Props {
@@ -16,6 +17,8 @@
 
   let library = $state<Library | null>(null);
   let failed = $state<{ reason: OpenFailure; folder: string } | null>(null);
+  /** The core chosen, once it is: the quit dialog asks it whether a quit is held. */
+  let chosenCore = $state.raw<CoreApi | null>(null);
 
   /** Once the first screen has drawn, mark it and tell the core, for launch timing. */
   async function reportPainted(chosen: CoreApi): Promise<void> {
@@ -36,6 +39,7 @@
       let chosen: CoreApi | null = null;
       try {
         chosen = core ?? (await chooseCore());
+        chosenCore = chosen;
         const loading = new Library(chosen);
         await loading.load();
         if (unmounted) {
@@ -67,4 +71,7 @@
   <OpenError reason={failed.reason} folder={failed.folder} />
 {:else if library}
   <Shell {library} />
+{/if}
+{#if chosenCore}
+  <QuitDialog core={chosenCore} />
 {/if}

@@ -6,6 +6,7 @@ mod common;
 use common::{device_at, exchange};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef, Op};
 use kata_core::ids::DeckId;
 use kata_core::model::{CardKind, NewCard};
@@ -30,7 +31,7 @@ fn basic(front: &str) -> NewCard {
 
 /// The live deck with this id, from `decks()`.
 fn deck_summary(lib: &Library, id: DeckId) -> Option<DeckSummary> {
-    lib.decks(0).unwrap().into_iter().find(|d| d.id == id)
+    lib.decks(&Day::utc(0)).unwrap().into_iter().find(|d| d.id == id)
 }
 
 #[test]

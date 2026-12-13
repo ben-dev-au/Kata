@@ -1,0 +1,14 @@
+{
+  "about": "Lord Howe Island's clocks go back half an hour on 5 April 2026, so the day lasts 24.5 hours there: an answer in its first quarter hour still counts as today's ten minutes before its end.",
+  "zone": "Australia/Lord_Howe",
+  "start": "2026-04-04T13:15:00.000Z",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 25}},
+    {"answer": {"card": 0, "key": "front", "grade": "good"}},
+    {"wait": 86700000},
+    {"decks": {"Words": {"reviewedToday": 1, "newLeft": 19}}},
+    {"wait": 1200000},
+    {"decks": {"Words": {"reviewedToday": 0, "newLeft": 20}}}
+  ]
+}

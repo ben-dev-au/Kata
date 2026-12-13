@@ -108,14 +108,27 @@ pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
     })
 }
 
+/// Assessment dates are written sorted, each once, here where every change
+/// passes, local or from elsewhere. A local list is checked before it gets
+/// here (`Library::set_deck`); anything in a list from elsewhere that isn't
+/// a date is dropped, so it never fails the batch it came in.
 pub(crate) fn deck_field_value(field: &DeckField) -> Result<Value> {
     Ok(match field {
         DeckField::Name(name) | DeckField::CodeLanguage(name) => Value::Text(name.clone()),
         DeckField::Collection(Some(c)) => Value::Blob(c.as_uuid().as_bytes().to_vec()),
         DeckField::Collection(None) => Value::Null,
-        DeckField::Assessments(dates) => json_list(dates)?,
+        DeckField::Assessments(dates) => json_list(&crate::date::sorted_valid_dates(dates))?,
         DeckField::Nice(on) => Value::Integer(i64::from(*on)),
     })
+}
+
+/// Whether a deck field from elsewhere is ignored whole, as if it never
+/// came: a date list that names dates but holds no real one. Kept, it would
+/// read as an empty list and, winning last-write-wins, clear the deck's dates
+/// everywhere. An empty list is a real change, and clears them.
+pub(crate) fn ignored_deck_field(field: &DeckField) -> bool {
+    matches!(field, DeckField::Assessments(dates)
+        if !dates.is_empty() && crate::date::sorted_valid_dates(dates).is_empty())
 }
 
 pub(crate) fn collection_field_value(field: &CollectionField) -> Value {

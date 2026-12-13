@@ -13,7 +13,7 @@ use crate::commands::{
 };
 use crate::state::Shared;
 use crate::writes::SettledEdit;
-use crate::{Timing, after_writes, on_library};
+use crate::{Timing, after_writes, on_library, reading_to_edit, write_after_writes};
 
 #[tauri::command]
 pub async fn add_cards(
@@ -22,7 +22,7 @@ pub async fn add_cards(
     deck: String,
     cards: Vec<CardInput>,
 ) -> Result<Vec<String>, CommandError> {
-    after_writes(shared, timing, move |lib| commands::add_cards(lib, &deck, cards)).await
+    write_after_writes(shared, timing, move |lib| commands::add_cards(lib, &deck, cards)).await
 }
 
 #[tauri::command]
@@ -31,7 +31,7 @@ pub async fn card_for_edit(
     timing: tauri::State<'_, Timing>,
     id: String,
 ) -> Result<Option<EditableCardView>, CommandError> {
-    after_writes(shared, timing, move |lib| commands::card_for_edit(lib, &id)).await
+    reading_to_edit(shared, timing, id.clone(), move |lib| commands::card_for_edit(lib, &id)).await
 }
 
 #[tauri::command]
@@ -42,41 +42,56 @@ pub async fn edit_card(
     seen: String,
     edit: CardEdit,
 ) -> Result<EditOutcomeView, CommandError> {
-    after_writes(shared, timing, move |lib| commands::edit_card(lib, &id, &seen, edit)).await
+    write_after_writes(shared, timing, move |lib| commands::edit_card(lib, &id, &seen, edit)).await
 }
 
-/// Queue an edit, written half a second after the last change; its number.
+/// Queue an editor's edit, written half a second after the last change;
+/// its number.
 #[tauri::command]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
 pub fn edit_card_later(
     shared: tauri::State<'_, Arc<Shared>>,
     id: String,
+    editor: String,
     seen: String,
     edit: CardEdit,
 ) -> Result<u64, CommandError> {
-    shared.edit_card_later(&id, &seen, edit)
+    shared.edit_card_later(&id, &editor, &seen, edit)
 }
 
-/// Once the card's edits are written: what came of the last.
+/// Drop the editor's own queued edits of the card: left without saving.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
+pub fn discard_edit(
+    shared: tauri::State<'_, Arc<Shared>>,
+    id: String,
+    editor: String,
+) -> Result<(), CommandError> {
+    shared.discard_edit(&id, &editor)
+}
+
+/// Once the editor's edits of the card are written: what came of the last.
 #[tauri::command]
 pub async fn settle_edit(
     shared: tauri::State<'_, Arc<Shared>>,
     id: String,
+    editor: String,
 ) -> Result<Option<SettledEdit>, CommandError> {
     let shared = Arc::clone(&shared);
-    tauri::async_runtime::spawn_blocking(move || shared.settle_edit(&id))
+    tauri::async_runtime::spawn_blocking(move || shared.settle_edit(&id, &editor))
         .await
         .map_err(|e| CommandError::Failed { message: e.to_string() })?
 }
 
-/// Write the card's waiting edit now; what came of it.
+/// Write the editor's waiting edit of the card now; what came of it.
 #[tauri::command]
 pub async fn flush_edit(
     shared: tauri::State<'_, Arc<Shared>>,
     id: String,
+    editor: String,
 ) -> Result<Option<SettledEdit>, CommandError> {
     let shared = Arc::clone(&shared);
-    tauri::async_runtime::spawn_blocking(move || shared.flush_edit(&id))
+    tauri::async_runtime::spawn_blocking(move || shared.flush_edit(&id, &editor))
         .await
         .map_err(|e| CommandError::Failed { message: e.to_string() })?
 }

@@ -48,6 +48,8 @@ pub struct CardEdit {
     pub back: Option<String>,
     pub extra: Option<String>,
     pub choices: Option<Vec<String>>,
+    /// Nice to learn by its own mark (decision 83).
+    pub nice: Option<bool>,
 }
 
 /// A card as the editor shows it. `seen` goes back with the next edit.
@@ -87,7 +89,8 @@ impl From<EditableCard> for EditableCardView {
 pub enum EditOutcomeView {
     /// Saved; the next edit goes with `seen`.
     Saved { seen: String },
-    /// Changed since it was read, so nothing was written: the card now.
+    /// A field it sets changed since it was read (or the kind, for its
+    /// text), so nothing was written: the card now.
     ChangedElsewhere { card: EditableCardView },
     /// Deleted since it was read; nothing was written.
     Gone,
@@ -164,8 +167,8 @@ pub fn card_for_edit(lib: &Library, id: &str) -> Result<Option<EditableCardView>
     Ok(lib.card_for_edit(card_id(id)?)?.map(EditableCardView::from))
 }
 
-/// Save `edit` to the card if nothing changed it since the read that gave
-/// `seen`.
+/// Save `edit` to the card if none of the fields it sets changed since the
+/// read that gave `seen` (decision 101): see `Library::edit_card_if`.
 ///
 /// # Errors
 /// `BadId`; `BadInput` for a `seen` no read gave; `TooLarge` naming a
@@ -214,10 +217,13 @@ pub(crate) fn checked_edit(
         fits(FieldName::Choices, list_bytes(&choices))?;
         fields.push(CardField::Choices(choices));
     }
+    if let Some(nice) = edit.nice {
+        fields.push(CardField::Nice(nice));
+    }
     Ok((id, seen.to_owned(), fields))
 }
 
-/// Write checked `fields` to card `id` if nothing changed it since `seen`.
+/// Write checked `fields` to card `id` if none of them changed since `seen`.
 ///
 /// # Errors
 /// `BadInput` for a `seen` no read gave; `Gone` for a deck it is moved to

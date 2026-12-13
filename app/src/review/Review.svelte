@@ -4,18 +4,19 @@
      written behind. Escape shrinks it back into the button. "Edit this
      card" opens the editor in its place, and Done shows the card changed. -->
 <script lang="ts">
-  import { onMount, tick } from "svelte";
-  import type { EditableCard, Grade, StudyPrompt } from "../core/api";
+  import { onMount, tick, untrack } from "svelte";
+  import { answersWaiting, type EditableCard, type Grade, type NextDue, type StudyPrompt, type Waiting } from "../core/api";
+  import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardEditor from "../editor/CardEditor.svelte";
   import { growFrom, shrinkInto } from "../motion/grow";
   import "./acts.css";
   import { useApp } from "../nav/context";
-  import { todayInfo } from "../nav/day";
   import Icon from "../nav/Icon.svelte";
   import Menu from "../nav/Menu.svelte";
   import type { Feel } from "./drag";
   import ChoiceActs from "./ChoiceActs.svelte";
   import Done from "./Done.svelte";
+  import { readSince, stampDate } from "./finish-date";
   import FlipActs from "./FlipActs.svelte";
   import MatchBoard from "./MatchBoard.svelte";
   import { flyAway } from "./fly";
@@ -25,7 +26,9 @@
   import TypedActs from "./TypedActs.svelte";
 
   const { review, motion, library, study } = useApp();
-  const session = new Session(library.core);
+  const session = new Session(library.core, (ask) => library.askToday(ask));
+  // An answer's time leaves out time with Kata out of sight.
+  $effect(() => session.watchSight());
   const scope = review.scope;
   const mode = review.mode;
   /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */
@@ -55,13 +58,42 @@
   let editing = $state.raw<EditableCard | null>(null);
   let editor = $state<ReturnType<typeof CardEditor>>();
   let editProblem = $state("");
-  let opened = $state<"opening" | "open" | "failed">("opening");
+  let opened = $state<"opening" | "open" | "failed" | "waiting">("opening");
+  /** Answers that can't be saved yet, while the session waits for them to begin. */
+  let waitingAnswers = $state<Waiting>({ answers: 0, elsewhere: false, unlocked: 0 });
+  /**
+   * A Try again is under way: pressed again, it would save and read twice
+   * over. Said with `aria-disabled`, never `disabled`, which would drop the
+   * focus on it.
+   */
+  let retrying = $state(false);
   let revealed = $state(false);
   let lit = $state<Grade | null>(null);
   let hint = $state(HINT);
   /** When the next review is due, read once the session is done and written. */
-  let next = $state<number | null>(null);
+  let next = $state<NextDue | null>(null);
   let minutes = $state(1);
+  /** When the session finished (the clock's time), so only a library read asked since can stand in for its date; `null` until it has. */
+  let finishedAt = $state<number | null>(null);
+  /** The library's date at the finish, when its day still held then; `null` past a midnight or a zone change. */
+  let heldAtFinish = $state<number | null>(null);
+  /** Whether the session's finish has settled: its own date read, or that read failed. */
+  let finishSettled = $state(false);
+  /**
+   * The date the Done stamp shows: the library's when its day held at the
+   * finish, else the core's day when the session's summary was read at its
+   * end, or only once that read has failed, the first day the library was
+   * asked for after the finish. Never a day asked for before a midnight that
+   * has passed.
+   */
+  const finishedOn = $derived(
+    stampDate({
+      held: heldAtFinish,
+      session: session.finishedOn,
+      settled: finishSettled,
+      readSince: readSince(finishedAt, library.day.now, library.date),
+    }),
+  );
   let finished = false;
   /** Bumped each time the done card is read, so a late read for an earlier one is dropped. */
   let reads = 0;
@@ -76,6 +108,9 @@
         finished = false;
         reads += 1;
         next = null;
+        finishedAt = null;
+        heldAtFinish = null;
+        finishSettled = false;
       }
       return;
     }
@@ -83,12 +118,19 @@
       return;
     }
     finished = true;
+    finishedAt = Date.now();
+    heldAtFinish = untrack(() => (library.dayHolds() ? library.date : null));
     minutes = Math.max(1, Math.round((performance.now() - session.began) / 60_000));
+    const read = ++reads;
+    void session.settled().then(() => {
+      if (read === reads) {
+        finishSettled = true;
+      }
+    });
     if (!practice) {
-      const read = ++reads;
       void session
         .settled()
-        .then(() => library.core.nextDue(scope))
+        .then(() => library.nextDue(scope))
         .then((at) => {
           if (read === reads) {
             next = at;
@@ -131,12 +173,37 @@
   async function begin() {
     opened = "opening";
     try {
-      await session.start({ scope, mode, day: todayInfo(), cards: study.cards[mode] });
+      await library.askToday((day) => session.start({ scope, mode, day, cards: study.cards[mode], ask: review.ask }));
       opened = "open";
       await tick();
       focusAct();
-    } catch {
-      opened = "failed";
+    } catch (error) {
+      const waiting = answersWaiting(error);
+      if (waiting === null) {
+        opened = "failed";
+        return;
+      }
+      // Begun now, the session would offer cards already answered.
+      waitingAnswers = waiting;
+      opened = "waiting";
+    }
+  }
+
+  /** Try again: save the answers waiting, then begin. */
+  async function saveThenBegin() {
+    if (retrying) {
+      return;
+    }
+    retrying = true;
+    try {
+      await library.core.retryWrites().catch(() => undefined);
+      await begin();
+    } finally {
+      retrying = false;
+    }
+    await tick();
+    if (opened === "waiting") {
+      layer.querySelector<HTMLElement>("[data-answers-waiting] button")?.focus();
     }
   }
 
@@ -272,10 +339,18 @@
 
   /** Read the page that failed again, then put focus on the next card, or back on Try again if it fails again. */
   async function readAgain() {
-    await session.retry();
+    if (retrying) {
+      return;
+    }
+    retrying = true;
+    try {
+      await session.retry();
+    } finally {
+      retrying = false;
+    }
     await tick();
     if (session.readFailed) {
-      layer.querySelector<HTMLElement>("[data-read-failed] button")?.focus();
+      layer.querySelector<HTMLElement>("[data-read-failed] button, [data-answers-waiting] button")?.focus();
     } else {
       focusAct();
     }
@@ -321,8 +396,9 @@
       } else {
         session.drop(shown);
       }
-    } catch {
-      editProblem = "Kata couldn't open this card. Try again.";
+    } catch (error) {
+      const waiting = answersWaiting(error);
+      editProblem = waiting === null ? "Kata couldn't open this card. Try again." : `Kata saves your last answers before it opens a card. ${notSavedYet(waiting)}`;
     }
   }
 
@@ -404,6 +480,15 @@
 
 <svelte:window {onkeydown} />
 
+<!-- In place of the cards while answers can't be saved yet: reading on would offer them again. -->
+{#snippet savingFirst(waiting: Waiting, onretry: () => void)}
+  <div class="note" role="alert" data-answers-waiting>
+    <p class="done">{SAVING_FIRST}</p>
+    <p class="muted">{notSavedYet(waiting)}</p>
+    <button class="btn" aria-disabled={retrying || undefined} onclick={onretry}>Try again</button>
+  </div>
+{/snippet}
+
 <div class="review" data-review role="dialog" aria-modal="true" aria-labelledby="review-title" bind:this={layer}>
   <Peeks decks={library.decks.filter((d) => scope.kind === "all" || d.id !== scope.deck)} />
   <div class="content" bind:this={content}>
@@ -479,21 +564,26 @@
           <p>Your cards couldn't be read.</p>
           <button class="btn" onclick={begin}>Try again</button>
         </div>
+      {:else if opened === "waiting"}
+        {@render savingFirst(waitingAnswers, () => void saveThenBegin())}
       {:else if matching}
         {#key board}
           <MatchBoard prompts={board} reduced={motion.reduced} onmatch={matched} onsay={say} ondone={() => (board = [])} />
         {/key}
       {:else if opened === "open" && current && mode !== "match"}
+        {#if session.note}<p class="time-note" role="status" data-time-note>{session.note}</p>{/if}
         <Pile prompt={current} left={session.left} {revealed} {deckName} reduced={motion.reduced} draggable={flips} frozen={waiting} {onfeel} ongrade={grade} bind:card />
       {:else if opened === "open" && !current && !session.readFailed && !session.done}
         <p class="note muted" role="status" data-reading>Reading your next cards.</p>
+      {:else if opened === "open" && !current && session.waiting !== null}
+        {@render savingFirst(session.waiting, () => void readAgain())}
       {:else if opened === "open" && !current && session.readFailed}
         <div class="note" role="alert" data-read-failed>
           <p class="done">Your next cards couldn't be read.</p>
-          <button class="btn" onclick={readAgain}>Try again</button>
+          <button class="btn" aria-disabled={retrying || undefined} onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
-        <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} reduced={motion.reduced} />
+        <Done {practice} everyDeck={scope.kind === "all"} early={session.endedEarly !== null} name={what} summary={session.summary} {minutes} {next} date={finishedOn} reduced={motion.reduced} />
       {:else if opened === "open" && session.done}
         <div class="note">
           <p class="done">Nothing to study here</p>
@@ -657,6 +747,14 @@
     display: flex;
     flex-direction: column;
     flex-shrink: 1;
+  }
+
+  /* Said once, over the next card: the day's time is used, and the session goes on. */
+  .time-note {
+    margin: 0 0 0.625rem;
+    color: var(--muted);
+    font-size: 0.9375rem;
+    text-align: center;
   }
 
   .note {

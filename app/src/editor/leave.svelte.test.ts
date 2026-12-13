@@ -8,7 +8,7 @@ import { LeaveGuard } from "./leave.svelte";
 import type { CardSaver, SaveState } from "./saver.svelte";
 
 function saverIn(state: SaveState): CardSaver {
-  return { state, flush: () => Promise.resolve(), dispose: () => undefined } as unknown as CardSaver;
+  return { state, flush: () => Promise.resolve(), dispose: () => undefined, discard: () => Promise.resolve() } as unknown as CardSaver;
 }
 
 test("leaving is held, saying what to do, only while work isn't saved", async () => {
@@ -50,6 +50,9 @@ class Saving {
     return Promise.resolve();
   }
   dispose(): void {}
+  discard(): Promise<void> {
+    return Promise.resolve();
+  }
 }
 
 test("once resolved, a held leave is dropped: it doesn't come back, and its old retry never runs", () => {

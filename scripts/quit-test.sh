@@ -5,7 +5,8 @@
 # the app quits). Runs 3 times unless given a count.
 #
 # Each run starts the debug app on a made-up library in a new temporary
-# folder (`--queue-test`), which queues three answers and an edit, prints
+# folder (`--queue-test`), which holds its writer so only the drain on
+# quitting writes, queues three answers and an edit, prints
 # `queued`, then goes on changing the edit every 100 ms as typing would,
 # printing each change; the run quits the app 100 ms later, while the last
 # change still waits its half second, then reads the library: the answers

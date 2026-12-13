@@ -91,31 +91,105 @@ export type Grade = "again" | "hard" | "good" | "easy";
 /** Where to study: every deck, or one. */
 export type Scope = { kind: "all" } | { kind: "deck"; deck: string };
 
-/** The user's day, in the device's own time zone. */
-export interface DayInfo {
-  /** When it starts (ms), within 36 hours of now. */
-  dayStart: number;
-  /** When the next day starts (ms): 23 to 25 hours on. */
-  nextDayStart: number;
+/**
+ * The user's day, as the core takes it: the device's time zone, by its IANA
+ * name (such as `Australia/Sydney`), and an instant in the day (ms), now or
+ * when a session began, within 36 hours of now. The core works out the
+ * day's date, its start and its end from the time zone database.
+ */
+export interface Day {
+  zone: string;
+  now: number;
+}
+
+/**
+ * A day as the core worked it out and counted it: the one source of the
+ * app's dates and midnights, so the app never works a day out for itself.
+ */
+export interface CountedDay {
   /** Its date, as days since 1970-01-01. */
   localDay: number;
+  /** Its first moment (ms). */
+  startMs: number;
+  /** The next day's first moment (ms): the first not in this day. */
+  endMs: number;
+}
+
+/** When the next review falls due, and the date the core counts it on in the user's zone. */
+export interface NextDue {
+  /** The instant (ms). */
+  at: number;
+  /** Its date, as days since 1970-01-01. */
+  localDay: number;
+}
+
+/** Every deck with its counts, and the day they were counted for. */
+export interface DeckList {
+  day: CountedDay;
+  decks: DeckSummary[];
 }
 
 /** What a study session asks. */
 export interface StudyQuery {
   scope: Scope;
   mode: StudyMode;
-  /** The user's day: new cards are counted from its start, and with a daily time Flip asks today's cards. */
-  day: DayInfo;
+  /** The user's day: new cards begun on it take its slots, and with a daily time Flip asks its cards. */
+  day: Day;
   /** The most cards the session asks, or `null` for every one the mode asks. */
   cards: number | null;
+  /** What Flip asks; today's offer when left out. */
+  ask?: Ask;
+  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): every page leaves them out, and counts without them; a later page of today's offer is refused with fewer than it gave. */
+  holding?: PromptRef[];
+}
+
+/**
+ * What a Flip session asks: today's offer (with a daily time or on a
+ * holiday, else everything due and the day's new cards); everything due
+ * and the day's new cards whatever the daily time (a deck's "due in all",
+ * and "Keep going"); or, before a holiday, what falls due while away.
+ */
+export type Ask = "today" | "allDue" | "early";
+
+/** The daily times a person can choose, in minutes. */
+export const DAILY_MINUTES: readonly number[] = [5, 10, 15, 20, 30, 45, 60];
+
+/** A setting that syncs, by its stored name. */
+export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days" | "final_days" | "final_cards";
+
+/** What an assessment's last days offer besides what's due, weakest first (decision 96). */
+export type FinalCards = "likely_forget" | "every_card";
+
+/** Days off, `from` to `to` inclusive, as `YYYY-MM-DD`. */
+export interface Holiday {
+  from: string;
+  to: string;
+}
+
+/** The workload settings, each its value or its default. */
+export interface Workload {
+  /** Minutes a day, one of 5, 10, 15, 20, 30, 45 or 60, or `null` for no limit. */
+  dailyMinutes: number | null;
+  /** Easy weekdays, 1 Monday to 7 Sunday, sorted. */
+  easyDays: number[];
+  holidays: Holiday[];
+  newPerDay: number;
+  earlyDays: number;
+  currentShare: number;
+  currentDays: number;
+  nearDays: number;
+  /** The last days before an assessment, kept for review: its deck's new cards are spread over the days before them. */
+  finalDays: number;
+  finalCards: FinalCards;
 }
 
 /** What today offers, and what Home says about it. */
 export interface Today {
+  /** The day this is for. */
+  day: CountedDay;
   /** The day's time (ms), or `null` with no daily time set. */
   budgetMs: number | null;
-  /** Time today's answers took, every device's, undone ones left out. */
+  /** Time today's answers took, every device's, undone ones left out, each 2 s at least, and a distracted one (over a minute and five times its deck's usual) counted as a usual answer in its deck. */
   usedMs: number;
   /** The prompts to ask, in order. */
   offered: PromptRef[];
@@ -123,14 +197,27 @@ export interface Today {
   byDeck: [string, number][];
   /** Whole minutes left, rounded up; `null` with no daily time. */
   minutesLeft: number | null;
-  /** When due prompts are left out: the days, today first, their work takes. */
-  catchingUpDays: number | null;
-  /** Nice-to-learn prompts, due or new, today leaves out. */
+  /** Whether due prompts are left out: then `catchingUp` says the days their work takes, and Home keeps a line for it. */
+  dueLeftOut: boolean;
+  /** Nice-to-learn cards with a prompt, due or new, that today leaves out. */
   niceWaiting: number;
   /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
   holidayUntil: number | null;
   /** In the days before a holiday, the prompts that fall due during it, soonest first, to study early. */
   early: PromptRef[];
+  /** With a daily time, each assessed deck whose new cards are being spread before its last days (decision 96). */
+  plans: DeckPlan[];
+}
+
+/** An assessed deck's new cards, spread over the days before its last days. */
+export interface DeckPlan {
+  deck: string;
+  /** New prompts to learn from today, those begun today included. */
+  newPrompts: number;
+  /** The last day of the spread, `YYYY-MM-DD`. */
+  until: string;
+  /** About how many minutes a day they take, rounded up. */
+  minutesADay: number;
 }
 
 /** One prompt: a card and what of it is asked (`front`, `back`, or a cloze, `c1`...). */
@@ -191,11 +278,50 @@ export interface WriteState {
   gone: string[];
 }
 
-/** What became of a card's last queued edit; `edit` is the number `editCardLater` gave it. */
-export interface SettledEdit {
-  edit: number;
-  outcome: EditOutcome;
+/**
+ * What became of an editor's last queued edit of a card; `edit` is the
+ * number `editCardLater` gave it, so a result always names its own edit.
+ * Written (`outcome`), or refused when written (`refused`: a deck deleted
+ * since it was shown).
+ */
+export type SettledEdit = { edit: number; outcome: EditOutcome } | { edit: number; refused: CoreErrorDetail };
+
+/** The longest editor label the core takes; letters, digits, `-` and `_` only. */
+export const MAX_EDITOR_LABEL = 64;
+
+/** What quitting now would leave unsaved, by kind. */
+export interface Unsaved {
+  answers: number;
+  edits: number;
+  /** Undoing answers. */
+  undos: number;
 }
+
+/** What opening found of the writes kept from quitting anyway last time, to tell once. */
+export type OpeningNotice =
+  /** Some kept writes couldn't be written yet: they are written before anything else, and what that finds is told then. */
+  | { kind: "stillSaving" }
+  /** Kept writes wait in the data folder, but this Kata can't hold it alone: they are written when a Kata next does. */
+  | { kind: "keptWaiting" }
+  /** Every write kept in `file`, named in Kata's data folder, is saved, but the file couldn't be removed. */
+  | { kind: "notRemoved"; file: string }
+  /** A file of kept writes couldn't be read: set aside, whole, as `file`, named in Kata's data folder. */
+  | { kind: "setAside"; file: string }
+  /** A file of kept writes, named in Kata's data folder, couldn't be taken in: left as it was, its writes saved at a later open. */
+  | { kind: "leftAsItWas"; file: string }
+  /**
+   * A kept edit wasn't written, for `why`. `front` names the card as it
+   * reads now, or last read if it was deleted; `keptIn` is the file in
+   * Kata's data folder the edit is kept in, or `null` if it couldn't be kept.
+   */
+  | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null };
+
+/**
+ * Why a kept edit wasn't written: the card had changed elsewhere and that
+ * change stands; the card was deleted elsewhere; or the edit moved it to a
+ * deck deleted elsewhere, so the card is left as it was.
+ */
+export type NotAppliedWhy = "changedElsewhere" | "cardDeleted" | "deckDeleted";
 
 /** How long a queued edit waits after its last change before it is written. */
 export const EDIT_DELAY_MS = 500;
@@ -265,6 +391,8 @@ export interface CardEdit {
   back?: string;
   extra?: string;
   choices?: string[];
+  /** Nice to learn by its own mark. */
+  nice?: boolean;
 }
 
 /** What the computer's rustfmt gave. */
@@ -286,7 +414,7 @@ export interface CardPreview {
 /** What saving an edit did. Nothing is written unless it is `saved`. */
 export type EditOutcome =
   | { kind: "saved"; seen: string }
-  /** Changed since it was read (here or on another device): the card now. */
+  /** A field it sets changed since it was read (here or on another device), or the kind, for its text: the card now. */
   | { kind: "changedElsewhere"; card: EditableCard }
   /** Deleted since it was read. */
   | { kind: "gone" };
@@ -308,13 +436,23 @@ export type CoreErrorDetail =
   | { kind: "badId"; id: string }
   | { kind: "badName"; reason: NameProblem }
   | { kind: "badInput"; message: string }
+  /** A time zone name the core's time zone database doesn't hold, as sent. */
+  | { kind: "unknownZone"; zone: string }
   /** The card, review, deck or collection is gone since it was shown (study and naming commands). */
   | { kind: "gone" }
   /** A field past `MAX_FIELD_BYTES`, or an image past `MAX_MEDIA_BYTES`. */
   | { kind: "tooLarge"; field: FieldName }
   /** Bytes that aren't a PNG, JPEG, GIF or WebP image. */
   | { kind: "notAnImage" }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; message: string }
+  /**
+   * A read that offers cards, refused while `answers` given can't be saved
+   * yet (a write failed): it would offer them again. Saving them first
+   * answers it. `elsewhere` when those kept from last time wait because
+   * another copy of Kata holds the library; `unlocked`, how many of them
+   * wait because Kata couldn't lock its data folder.
+   */
+  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: number };
 
 export class CoreError extends Error {
   readonly detail: CoreErrorDetail;
@@ -326,6 +464,24 @@ export class CoreError extends Error {
   }
 }
 
+/** Answers that wait to be saved, and whether another copy of Kata holds the library meanwhile, or Kata couldn't lock its data folder. */
+export interface Waiting {
+  answers: number;
+  elsewhere: boolean;
+  /** How many of `answers` wait because Kata couldn't lock its data folder. */
+  unlocked: number;
+}
+
+/** The answers that wait to be saved, when `error` refuses a read that offers cards until they are; otherwise `null`. */
+export function answersWaiting(error: unknown): Waiting | null {
+  return error instanceof CoreError && error.detail.kind === "answersWaiting" ? { answers: error.detail.answers, elsewhere: error.detail.elsewhere, unlocked: error.detail.unlocked } : null;
+}
+
+/** The time zone `error` says the core doesn't know, or `null` for any other error. */
+export function unknownZone(error: unknown): string | null {
+  return error instanceof CoreError && error.detail.kind === "unknownZone" ? error.detail.zone : null;
+}
+
 /** Whether `error` says the thing named was deleted, perhaps on another device. */
 export function isGone(error: unknown): boolean {
   return error instanceof CoreError && error.detail.kind === "gone";
@@ -333,8 +489,8 @@ export function isGone(error: unknown): boolean {
 
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
-  /** Every deck with its counts; `dayStart` (ms) is the start of the user's day, within 36 hours of now. */
-  decks(dayStart: number): Promise<DeckSummary[]>;
+  /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
+  decks(day: Day): Promise<DeckList>;
   collections(): Promise<CollectionSummary[]>;
   /** A page of the cards `query` matches, after `after` (a page's `next`), `limit` rows at most (1 to 500). */
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage>;
@@ -358,7 +514,18 @@ export interface CoreApi {
    */
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
   /** What today offers on the user's day, once queued writes have landed. */
-  today(day: DayInfo): Promise<Today>;
+  today(day: Day): Promise<Today>;
+  /**
+   * The days, today first, the due work waiting today takes at each day's time, or `null` when nothing due is left
+   * out, with no daily time, or on a holiday. Read on its own after `today`, which it takes longer than (decision 107).
+   */
+  catchingUp(day: Day): Promise<number | null>;
+  /** The workload settings, once queued writes have landed. */
+  workload(): Promise<Workload>;
+  /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */
+  setSetting(name: string, value: string): Promise<void>;
+  /** Set a deck's assessment dates (`YYYY-MM-DD`), its nice-to-learn mark, or both; one left out is left as it is. */
+  setDeckCourse(deck: string, change: { assessments?: string[]; nice?: boolean }): Promise<void>;
   /**
    * Queue an answer, timed now; it is written behind the page, in order. One
    * whose card was deleted, or no longer asks the prompt, by then is dropped
@@ -371,28 +538,41 @@ export interface CoreApi {
   settleWrites(): Promise<WriteState>;
   /** Try the failed write at the head of the queue again. */
   retryWrites(): Promise<void>;
+  /** Resolves once quitting is held because a write still fails (a busy or full disk): what is left. */
+  quitHeld(): Promise<Unsaved>;
+  /** The quit is held: try what is left again. `null` once it is all written, as the app goes. */
+  retryQuit(): Promise<Unsaved | null>;
+  /** The quit is held: keep what is left, to save the next time Kata opens, and go. Rejects `failed` when it can't be kept; the quit stays held. */
+  quitAnyway(): Promise<void>;
+  /** Once the library is open: what writing the writes kept from quitting last time found, each told once. */
+  openingNotices(): Promise<OpeningNotice[]>;
+  /** Once the writes kept from quitting last time that opening couldn't write are written: what writing them found, each told once. */
+  keptWritten(): Promise<OpeningNotice[]>;
   /** Check a typed answer (at most `MAX_TYPED` characters) against the prompt's own. */
   checkTyped(prompt: PromptRef, given: string, accents: Accents): Promise<TypedVerdict>;
-  /** When something in `scope` is next due (ms), or `null` when nothing is waiting. */
-  nextDue(scope: Scope): Promise<number | null>;
+  /** When something in `scope` is next due, with the date it falls on in `day`'s zone; `null` when nothing is waiting. */
+  nextDue(scope: Scope, day: Day): Promise<NextDue | null>;
   /** Tell the core the first screen has painted, for launch timing. Only the first call counts. */
   launched(): Promise<void>;
   /** Add cards to the deck in one change; their ids. */
   addCards(deck: string, cards: CardInput[]): Promise<string[]>;
   /** The card as the editor shows it, or `null` when it is missing or deleted. */
   cardForEdit(id: string): Promise<EditableCard | null>;
-  /** Save `edit` if nothing changed the card since the read that gave `seen`. */
+  /** Save `edit` if none of the fields it sets changed since the read that gave `seen` (the kind counts for the text); a change to another field stands beside it. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
   /**
-   * Queue `edit`, written `EDIT_DELAY_MS` after the card's last change, as
-   * `editCard` would; its number. A newer edit of the card replaces one
-   * still waiting. Checked now: `badId`, `badInput`, `tooLarge`.
+   * Queue `edit` from the editor labelled `editor`, written `EDIT_DELAY_MS`
+   * after the card's last change, as `editCard` would; its number. A newer
+   * edit from the same editor and read replaces one still waiting; each
+   * editor's edits stay apart. Checked now: `badId`, `badInput`, `tooLarge`.
    */
-  editCardLater(id: string, seen: string, edit: CardEdit): Promise<number>;
-  /** Once the card's queued edits are written, what came of the last; `null` if none was queued. Rejects as `editCard` would, or `failed` while the queue waits for a retry. */
-  settleEdit(id: string): Promise<SettledEdit | null>;
-  /** Write the card's waiting edit now, then as `settleEdit`. */
-  flushEdit(id: string): Promise<SettledEdit | null>;
+  editCardLater(id: string, editor: string, seen: string, edit: CardEdit): Promise<number>;
+  /** Once the editor's queued edits of the card are written, what came of its last; `null` if it queued none. Rejects `failed` while the queue waits for a retry with one of them still queued. */
+  settleEdit(id: string, editor: string): Promise<SettledEdit | null>;
+  /** Write the editor's waiting edit of the card now, then as `settleEdit`. */
+  flushEdit(id: string, editor: string): Promise<SettledEdit | null>;
+  /** Drop the editor's queued edits of the card, for leaving without saving; one being written now still is. */
+  discardEdit(id: string, editor: string): Promise<void>;
   /** Keep an image; the path a card names it by, `media/<name>`. */
   addMedia(bytes: Uint8Array): Promise<string>;
   /** Set the language new code blocks in the deck start in; empty for none. */

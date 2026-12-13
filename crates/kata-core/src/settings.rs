@@ -33,10 +33,16 @@ pub enum Setting {
     CurrentDays,
     /// Days before an assessment its deck's cards come first, 0 to 60.
     NearDays,
+    /// The last days before an assessment, kept for review (decision 96), 0
+    /// to 14: its deck's new cards are spread over the days before them.
+    FinalDays,
+    /// What those last days offer besides what's due: `"likely_forget"` or
+    /// `"every_card"` (decision 96).
+    FinalCards,
 }
 
 impl Setting {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::DailyMinutes,
         Self::EasyDays,
         Self::Holidays,
@@ -45,6 +51,8 @@ impl Setting {
         Self::CurrentShare,
         Self::CurrentDays,
         Self::NearDays,
+        Self::FinalDays,
+        Self::FinalCards,
     ];
 
     /// The name it syncs under.
@@ -59,6 +67,8 @@ impl Setting {
             Self::CurrentShare => "current_share",
             Self::CurrentDays => "current_days",
             Self::NearDays => "near_days",
+            Self::FinalDays => "final_days",
+            Self::FinalCards => "final_cards",
         }
     }
 }
@@ -82,6 +92,24 @@ pub struct Holiday {
     pub to: LocalDate,
 }
 
+/// What an assessment's last days offer besides what's due, weakest first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FinalCards {
+    /// The deck's seen cards likely forgotten by the date's morning.
+    LikelyForget,
+    /// Every seen card in the deck.
+    EveryCard,
+}
+
+impl FinalCards {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::LikelyForget => "likely_forget",
+            Self::EveryCard => "every_card",
+        }
+    }
+}
+
 /// What the workload settings say, each its default until set.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Workload {
@@ -96,6 +124,8 @@ pub struct Workload {
     pub current_share: u32,
     pub current_days: u32,
     pub near_days: u32,
+    pub final_days: u32,
+    pub final_cards: FinalCards,
 }
 
 impl Default for Workload {
@@ -109,6 +139,8 @@ impl Default for Workload {
             current_share: 50,
             current_days: 14,
             near_days: 5,
+            final_days: 2,
+            final_cards: FinalCards::LikelyForget,
         }
     }
 }
@@ -167,6 +199,13 @@ impl Workload {
             Setting::CurrentShare => self.current_share = whole(setting, value, &json, 0..=100)?,
             Setting::CurrentDays => self.current_days = whole(setting, value, &json, 1..=365)?,
             Setting::NearDays => self.near_days = whole(setting, value, &json, 0..=60)?,
+            Setting::FinalDays => self.final_days = whole(setting, value, &json, 0..=14)?,
+            Setting::FinalCards => {
+                self.final_cards = [FinalCards::LikelyForget, FinalCards::EveryCard]
+                    .into_iter()
+                    .find(|c| json.as_str() == Some(c.name()))
+                    .ok_or_else(|| refused(setting, value))?;
+            }
         }
         Ok(())
     }
@@ -183,6 +222,8 @@ impl Workload {
             Setting::CurrentShare => self.current_share.to_string(),
             Setting::CurrentDays => self.current_days.to_string(),
             Setting::NearDays => self.near_days.to_string(),
+            Setting::FinalDays => self.final_days.to_string(),
+            Setting::FinalCards => serde_json::to_string(self.final_cards.name())?,
         })
     }
 }

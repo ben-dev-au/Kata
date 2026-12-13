@@ -29,12 +29,14 @@ test("only_a_multiple_choice_card_keeps_its_options", () => {
 
 test("a_card_read_back_is_a_draft_again", () => {
   const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, seen: "s" };
-  expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny" });
+  expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny", nice: false });
+  expect(draftOf({ ...card, nice: true }).nice).toBe(true);
 });
 
 test("only_what_changed_is_sent", () => {
-  const before = { kind: "multiple_choice" as const, front: "Q", back: "A", extra: "", choices: "x\ny" };
+  const before = { kind: "multiple_choice" as const, front: "Q", back: "A", extra: "", choices: "x\ny", nice: false };
   expect(changesFrom(before, before)).toEqual({});
+  expect(changesFrom(before, { ...before, nice: true })).toEqual({ nice: true });
   expect(changesFrom(before, { ...before, back: "B" })).toEqual({ back: "B" });
   expect(changesFrom(before, { ...before, kind: "basic" })).toEqual({ kind: "basic", choices: [] });
   // Blank lines are not a change to the options.

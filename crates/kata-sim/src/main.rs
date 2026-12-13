@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The simulator's report: each built-in scenario (or the one named) in each
-//! order older prompts can take, over several seeds, one thread each. Run with
+//! order older prompts can take, over several seeds, a few at a time. Run with
 //! `cargo run --release -p kata-sim [scenario] [seeds]`.
 
 use std::process::ExitCode;
 
 use kata_core::store::Order;
 use kata_sim::scenario::{self, NAMES};
-use kata_sim::{Outcome, run_with};
+use kata_sim::{Outcome, run_with, workers};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -20,7 +20,15 @@ fn main() -> ExitCode {
     } else {
         NAMES.to_vec()
     };
-    let seeds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8);
+    // Eight seeds unless given; a count that gives no runs has no report.
+    let seeds: u32 = match args.next().map(|s| s.parse::<u32>()) {
+        None => 8,
+        Some(Ok(n)) if n > 0 => n,
+        Some(_) => {
+            eprintln!("seeds must be a whole number of 1 or more");
+            return ExitCode::FAILURE;
+        }
+    };
     println!(
         "| Scenario | Order | Minutes a day (mean / most) | Days over the time | Answers a day | Assessments (mean / worst) |"
     );
@@ -28,17 +36,8 @@ fn main() -> ExitCode {
     for name in names {
         let scenario = scenario::named(name).expect("a built-in scenario");
         for order in [Order::MostOverdue, Order::MostAtRisk, Order::LeastAtRisk] {
-            let outcomes: Vec<Outcome> = std::thread::scope(|s| {
-                let runs: Vec<_> = (1..=seeds)
-                    .map(|seed| {
-                        s.spawn({
-                            let scenario = &scenario;
-                            move || run_with(scenario, seed, order)
-                        })
-                    })
-                    .collect();
-                runs.into_iter().map(|r| r.join().expect("a run")).collect()
-            });
+            let outcomes: Vec<Outcome> =
+                workers::each(seeds, |n| run_with(&scenario, u64::from(n) + 1, order));
             println!("| {name} | {order:?} | {} |", summary(&outcomes, scenario.daily_minutes));
         }
     }
