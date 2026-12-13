@@ -2,18 +2,21 @@
 // The contract scenarios in `contract/`, told to the made-up library. The
 // core's tests tell the same stories to the Rust core, so the two count alike.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CardEdit, CardKind, Grade, Scope, StudyMode } from "./api";
+import type { Ask, CardEdit, CardKind, Day, Grade, Scope, StudyMode, StudyQuery } from "./api";
 import { FakeCore } from "./fake";
 
-/** The time each story starts, as the core's tests start it. */
-const T0 = 1_764_800_000_000;
-const HOUR_MS = 3_600_000;
+/** When a story starts unless it says, as the core's runner starts it: an hour into a UTC day. */
+const START = "2025-12-03T01:00:00Z";
 /** A page holds this many prompts, so every story reads several. */
 const PAGE = 4;
 
 type Step = Record<string, unknown>;
 interface Scenario {
   about: string;
+  /** The time zone the story's days are in; UTC unless given. */
+  zone?: string;
+  /** When the story starts, as an RFC 3339 instant. */
+  start?: string;
   steps: Step[];
 }
 
@@ -24,7 +27,6 @@ const scenarios: [string, Scenario][] = Object.entries(files)
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(T0);
 });
 
 afterEach(() => {
@@ -35,12 +37,25 @@ test("the scenarios are found", () => {
   expect(scenarios.length).toBeGreaterThanOrEqual(5);
 });
 
+/** The fields a step sets, as an edit: any of `kind`, `front` and `back`. */
+function editOf(arg: Record<string, unknown>): CardEdit {
+  const edit: CardEdit = {};
+  for (const field of ["kind", "front", "back"] as const) {
+    if (field in arg) Object.assign(edit, { [field]: arg[field] });
+  }
+  return edit;
+}
+
 test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
+  vi.setSystemTime(Date.parse(scenario.start ?? START));
   const core = new FakeCore({ specs: [] });
   const decks = new Map<string, string>();
   const cards: string[] = [];
   const answers: string[] = [];
-  const dayStart = () => Date.now() - HOUR_MS;
+  /** The editor's reads kept by name, each a stamp to save from. */
+  const reads = new Map<string, string>();
+  let zone = scenario.zone ?? "UTC";
+  const day = (): Day => ({ zone, now: Date.now() });
   const deckId = (deck: unknown) => {
     const found = decks.get(String(deck));
     if (found === undefined) throw new Error(`${name}: no deck ${String(deck)}`);
@@ -69,8 +84,40 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "answer": {
-        const done = await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", 1_000);
-        answers.push(done.review);
+        const ms = typeof arg["durationMs"] === "number" ? arg["durationMs"] : 10_000;
+        const done = await core.review({ card: cardId(arg["card"]), key: String(arg["key"]) }, arg["grade"] as Grade, "flip", ms);
+        answers.push(done.ticket);
+        break;
+      }
+      case "answerElsewhere": {
+        const ms = typeof arg["durationMs"] === "number" ? arg["durationMs"] : 10_000;
+        const when = Date.now() + (typeof arg["at"] === "number" ? arg["at"] : 0);
+        core.answerElsewhere({ card: cardId(arg["card"]), key: String(arg["key"] ?? "front") }, arg["grade"] as Grade, ms, when);
+        break;
+      }
+      case "today": {
+        const today = await core.today(day());
+        const offered = today.offered.map((p) => cards.indexOf(p.card));
+        expect(offered, `${at}: offered`).toEqual(arg["offered"]);
+        if ("budgetMs" in arg) expect(today.budgetMs, `${at}: budget`).toBe(arg["budgetMs"]);
+        if ("catchingUpDays" in arg) {
+          // Read on its own after the counts (decision 107); the counts say whether it has days to say.
+          const days = await core.catchingUp(day());
+          expect(days, `${at}: catching up`).toBe(arg["catchingUpDays"]);
+          expect(today.dueLeftOut, `${at}: due left out`).toBe(days !== null);
+        }
+        if ("niceWaiting" in arg) expect(today.niceWaiting, `${at}: nice waiting`).toBe(arg["niceWaiting"]);
+        if ("holidayUntil" in arg) expect(today.holidayUntil, `${at}: holiday until`).toBe(arg["holidayUntil"]);
+        if ("early" in arg) expect(today.early.map((p) => cards.indexOf(p.card)), `${at}: early`).toEqual(arg["early"]);
+        if ("plans" in arg) {
+          // Each plan's deck by name.
+          const expected = (arg["plans"] as Record<string, unknown>[]).map((p) => ({ ...p, deck: deckId(p["deck"]) }));
+          expect(today.plans, `${at}: plans`).toEqual(expected);
+        }
+        const known = new Set(["offered", "early", "budgetMs", "catchingUpDays", "niceWaiting", "holidayUntil", "plans"]);
+        for (const key of Object.keys(arg)) {
+          if (!known.has(key)) throw new Error(`${at}: no today key ${key}`);
+        }
         break;
       }
       case "undo": {
@@ -81,17 +128,40 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
       }
       case "edit": {
         const id = cardId(arg["card"]);
-        const edit: CardEdit = {};
-        for (const field of ["kind", "front", "back"] as const) {
-          if (field in arg) Object.assign(edit, { [field]: arg[field] });
-        }
         const seen = (await core.cardForEdit(id))?.seen ?? "";
-        const saved = await core.editCard(id, seen, edit);
+        const saved = await core.editCard(id, seen, editOf(arg));
         if (saved.kind !== "saved") throw new Error(`${at}: not saved`);
+        break;
+      }
+      case "read": {
+        reads.set(String(arg["as"]), (await core.cardForEdit(cardId(arg["card"])))?.seen ?? "");
+        break;
+      }
+      case "editFrom": {
+        const seen = reads.get(String(arg["read"]));
+        if (seen === undefined) throw new Error(`${at}: no read ${String(arg["read"])}`);
+        const outcome = await core.editCard(cardId(arg["card"]), seen, editOf(arg));
+        expect(outcome.kind, at).toBe(arg["outcome"]);
+        if (outcome.kind === "saved" && "as" in arg) reads.set(String(arg["as"]), outcome.seen);
         break;
       }
       case "suspend": {
         core.suspendCard(cardId(arg));
+        break;
+      }
+      case "deckField": {
+        const change: { assessments?: string[]; nice?: boolean } = {};
+        if ("assessments" in arg) change.assessments = arg["assessments"] as string[];
+        if ("nice" in arg) change.nice = Boolean(arg["nice"]);
+        await core.setDeckCourse(deckId(arg["deck"]), change);
+        break;
+      }
+      case "setting": {
+        await core.setSetting(String(arg["name"]), JSON.stringify(arg["value"]));
+        break;
+      }
+      case "nice": {
+        core.markNice(cardId(arg["card"]), Boolean(arg["value"]));
         break;
       }
       case "delete": {
@@ -102,8 +172,12 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         vi.setSystemTime(Date.now() + Number(arg));
         break;
       }
+      case "zone": {
+        zone = String(arg);
+        break;
+      }
       case "decks": {
-        const rows = await core.decks(dayStart());
+        const rows = (await core.decks(day())).decks;
         for (const [deck, expected] of Object.entries(arg)) {
           expect(rows.find((r) => r.name === deck), `${at}: ${deck}`).toMatchObject(expected as object);
         }
@@ -114,22 +188,27 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const scope: Scope = typeof deck === "string" ? { kind: "deck", deck: deckId(deck) } : { kind: "all" };
         const mode = arg["mode"] as StudyMode;
         const limit = typeof arg["cards"] === "number" ? arg["cards"] : null;
-        const query = { scope, mode, dayStart: dayStart(), cards: limit };
+        const query: StudyQuery = { scope, mode, day: day(), cards: limit, ask: (arg["ask"] as Ask | undefined) ?? "today" };
         const asks = Number(arg["asks"]);
-        let page = await core.study(query, null, PAGE);
+        // Prompts the session already holds (front sides, by card number): no page asks them.
+        const held = Array.isArray(arg["holding"]) ? (arg["holding"] as unknown[]).map((n) => ({ card: cardId(n), key: "front" })) : [];
+        let page = await core.study(held.length > 0 ? { ...query, holding: held } : query, null, PAGE);
         expect(page.total, `${at}: the first page's count`).toBe(asks);
         let seen = page.prompts.length;
         const asked = page.prompts.map((p) => p.view.prompt.card);
         const counted = mode === "flip" || mode === "cram" || limit !== null;
+        // Nothing is answered, so the session holds every prompt read.
+        const holding = [...held, ...page.prompts.map((p) => p.view.prompt)];
         for (let pages = 0; page.next !== null && pages < 1_000; pages += 1) {
-          page = await core.study(query, page.next, PAGE);
+          page = await core.study({ ...query, holding }, page.next, PAGE);
+          holding.push(...page.prompts.map((p) => p.view.prompt));
           expect(page.total, `${at}: a later page's count, ${String(seen)} in`).toBe(counted ? asks - seen : null);
           seen += page.prompts.length;
           asked.push(...page.prompts.map((p) => p.view.prompt.card));
         }
         expect(page.next, `${at}: the pages end`).toBeNull();
         expect(seen, `${at}: prompts asked`).toBe(asks);
-        const known = new Set(["deck", "mode", "cards", "asks", "cardsAsked"]);
+        const known = new Set(["deck", "mode", "cards", "ask", "asks", "cardsAsked", "holding"]);
         for (const key of Object.keys(arg)) {
           if (!known.has(key)) throw new Error(`${at}: no study key ${key}`);
         }

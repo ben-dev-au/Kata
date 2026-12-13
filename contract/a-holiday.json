@@ -1,0 +1,15 @@
+{
+  "about": "A holiday offers nothing and nothing waits, with or without a daily time (decision 88); holidays that overlap count as one, and the day after, study is back.",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 10}},
+    {"wait": 1728000000},
+    {"setting": {"name": "holidays", "value": [{"from": "2025-12-22", "to": "2025-12-23"}, {"from": "2025-12-23", "to": "2025-12-24"}]}},
+    {"today": {"offered": [], "budgetMs": null, "holidayUntil": 20446}},
+    {"setting": {"name": "daily_minutes", "value": 5}},
+    {"today": {"offered": [], "budgetMs": 0, "catchingUpDays": null, "niceWaiting": 0, "holidayUntil": 20446}},
+    {"study": {"deck": null, "mode": "flip", "cards": null, "asks": 0}},
+    {"wait": 172800000},
+    {"today": {"offered": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "holidayUntil": null}}
+  ]
+}

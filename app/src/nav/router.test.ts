@@ -62,6 +62,71 @@ test("back gives focus back to the control that opened the page", async () => {
   opener.remove();
 });
 
+/** Home's page as drawn: a list of deck buttons, each showing its due count. */
+function drawHome(due: number): HTMLElement {
+  const page = document.createElement("section");
+  page.innerHTML = `<button data-deck="a" data-due="1">A</button><button data-deck="b" data-due="${String(due)}">B</button>`;
+  document.body.append(page);
+  return page;
+}
+
+test("back after a place's pages come back focuses its opener as drawn again", async () => {
+  const router = new Router();
+  let home = drawHome(3);
+  const opener = home.querySelector<HTMLElement>("[data-deck=b]");
+  router.push("deck", { id: "b" }, opener);
+  router.go("you");
+  // Its pages left the screen, so they are drawn afresh when it comes back.
+  home.remove();
+  expect(router.returnToPrevious()).toBe(true);
+  home = drawHome(4);
+  router.back();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(home.querySelector("[data-deck=b]"));
+  home.remove();
+});
+
+test("an opener drawn again in another's place is not focused: the page's title is", async () => {
+  const router = new Router();
+  let home = drawHome(3);
+  router.push("deck", { id: "a" }, home.querySelector<HTMLElement>("[data-deck=a]"));
+  router.go("you");
+  home.remove();
+  router.returnToPrevious();
+  // Deck a is gone; b is drawn where it was.
+  home = document.createElement("section");
+  home.dataset["top"] = "";
+  home.innerHTML = `<h1 tabindex="-1">Home</h1><button data-deck="b" data-due="1">B</button>`;
+  document.body.append(home);
+  router.back();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(home.querySelector("h1"));
+  home.remove();
+});
+
+test("an opener with nothing to know it by is not taken for what is drawn in its place", async () => {
+  const router = new Router();
+  let home = document.createElement("section");
+  home.innerHTML = `<button class="more">More</button>`;
+  document.body.append(home);
+  router.push("deck", { id: "a" }, home.querySelector<HTMLElement>("button"));
+  router.go("you");
+  home.remove();
+  router.returnToPrevious();
+  // Another button, just as bare, is drawn where it was.
+  home = document.createElement("section");
+  home.dataset["top"] = "";
+  home.innerHTML = `<button class="more">Delete</button><h1 tabindex="-1">Home</h1>`;
+  document.body.append(home);
+  router.back();
+  flushSync();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.activeElement).toBe(home.querySelector("h1"));
+  home.remove();
+});
+
 test("a page closed by back is kept, leaving, until forgotten", () => {
   const router = new Router();
   router.push("deck", { id: "a" });
@@ -100,4 +165,39 @@ test("a_hold_refuses_leaving_until_it_lets_go", () => {
   router.push("editor", { deck: "d" });
   router.go("browse");
   expect(router.place).toBe("browse");
+});
+
+test("settings goes back to the screen it was chosen from, with its open pages", () => {
+  const router = new Router();
+  router.open("home", "deck", { id: "a" });
+  const left = router.entries;
+  expect(router.previous).toBeNull();
+  router.go("you");
+  expect(router.previous).toBe("home");
+  expect(router.returnToPrevious()).toBe(true);
+  expect(router.place).toBe("home");
+  expect(router.entries).toEqual(left);
+  expect(router.previous).toBeNull();
+  // Chosen with nothing before it to go back to (already there), it offers none.
+  router.go("you");
+  router.go("browse");
+  router.go("you");
+  expect(router.previous).toBe("browse");
+  router.go("you");
+  expect(router.previous).toBe("browse");
+});
+
+test("going back from settings asks the holds first", () => {
+  const router = new Router();
+  router.go("you");
+  let letGo = (): void => undefined;
+  const stop = router.hold((retry) => {
+    letGo = retry;
+    return false;
+  });
+  expect(router.returnToPrevious()).toBe(false);
+  expect(router.place).toBe("you");
+  stop();
+  letGo();
+  expect(router.place).toBe("home");
 });

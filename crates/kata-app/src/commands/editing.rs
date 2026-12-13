@@ -48,6 +48,8 @@ pub struct CardEdit {
     pub back: Option<String>,
     pub extra: Option<String>,
     pub choices: Option<Vec<String>>,
+    /// Nice to learn by its own mark (decision 83).
+    pub nice: Option<bool>,
 }
 
 /// A card as the editor shows it. `seen` goes back with the next edit.
@@ -61,6 +63,7 @@ pub struct EditableCardView {
     pub back: String,
     pub extra: String,
     pub choices: Vec<String>,
+    pub nice: bool,
     pub seen: String,
 }
 
@@ -74,6 +77,7 @@ impl From<EditableCard> for EditableCardView {
             back: card.back,
             extra: card.extra,
             choices: card.choices,
+            nice: card.nice,
             seen: card.seen.token(),
         }
     }
@@ -85,7 +89,8 @@ impl From<EditableCard> for EditableCardView {
 pub enum EditOutcomeView {
     /// Saved; the next edit goes with `seen`.
     Saved { seen: String },
-    /// Changed since it was read, so nothing was written: the card now.
+    /// A field it sets changed since it was read (or the kind, for its
+    /// text), so nothing was written: the card now.
     ChangedElsewhere { card: EditableCardView },
     /// Deleted since it was read; nothing was written.
     Gone,
@@ -162,8 +167,8 @@ pub fn card_for_edit(lib: &Library, id: &str) -> Result<Option<EditableCardView>
     Ok(lib.card_for_edit(card_id(id)?)?.map(EditableCardView::from))
 }
 
-/// Save `edit` to the card if nothing changed it since the read that gave
-/// `seen`.
+/// Save `edit` to the card if none of the fields it sets changed since the
+/// read that gave `seen` (decision 101): see `Library::edit_card_if`.
 ///
 /// # Errors
 /// `BadId`; `BadInput` for a `seen` no read gave; `TooLarge` naming a
@@ -175,8 +180,22 @@ pub fn edit_card(
     seen: &str,
     edit: CardEdit,
 ) -> Result<EditOutcomeView, CommandError> {
+    let (id, seen, fields) = checked_edit(id, seen, edit)?;
+    write_edit(lib, id, &seen, fields)
+}
+
+/// An edit checked before it is written: the card, its `seen` and the
+/// fields it sets.
+///
+/// # Errors
+/// As [`edit_card`] before anything is written.
+pub(crate) fn checked_edit(
+    id: &str,
+    seen: &str,
+    edit: CardEdit,
+) -> Result<(CardId, String, Vec<CardField>), CommandError> {
     let id = card_id(id)?;
-    let seen = EditStamp::from_token(seen)?;
+    EditStamp::from_token(seen)?;
     let mut fields = Vec::new();
     if let Some(deck) = edit.deck {
         fields.push(CardField::Deck(deck_id(&deck)?));
@@ -198,6 +217,24 @@ pub fn edit_card(
         fits(FieldName::Choices, list_bytes(&choices))?;
         fields.push(CardField::Choices(choices));
     }
+    if let Some(nice) = edit.nice {
+        fields.push(CardField::Nice(nice));
+    }
+    Ok((id, seen.to_owned(), fields))
+}
+
+/// Write checked `fields` to card `id` if none of them changed since `seen`.
+///
+/// # Errors
+/// `BadInput` for a `seen` no read gave; `Gone` for a deck it is moved to
+/// that was deleted since it was shown; the library's own errors.
+pub(crate) fn write_edit(
+    lib: &mut Library,
+    id: CardId,
+    seen: &str,
+    fields: Vec<CardField>,
+) -> Result<EditOutcomeView, CommandError> {
+    let seen = EditStamp::from_token(seen)?;
     // A missing card is `Gone` in the outcome; `NotFound` here is the deck
     // it was moved to, deleted since it was shown.
     Ok(match lib.edit_card_if(id, &seen, fields).map_err(CommandError::or_gone)? {

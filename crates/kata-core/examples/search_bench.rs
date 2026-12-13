@@ -245,7 +245,11 @@ fn main() -> ExitCode {
         // Back to version 3: undo version 6's column, version 5's table and
         // version 4's index, so the upgrade below runs each step again.
         conn.execute_batch(&format!(
-            "ALTER TABLE decks DROP COLUMN code_language; DROP TABLE retracted; {UNDO_V4} PRAGMA user_version = 3; VACUUM;"
+            "DROP INDEX first_answers; ALTER TABLE reviews DROP COLUMN first; DROP TABLE settings;
+             DROP INDEX prompts_for_today; ALTER TABLE prompts DROP COLUMN nice; ALTER TABLE prompts DROP COLUMN added;
+             ALTER TABLE cards DROP COLUMN nice; ALTER TABLE cards DROP COLUMN added;
+             ALTER TABLE decks DROP COLUMN assessments; ALTER TABLE decks DROP COLUMN nice;
+             ALTER TABLE decks DROP COLUMN code_language; DROP TABLE retracted; {UNDO_V4} PRAGMA user_version = 3; VACUUM;"
         ))
             .unwrap();
     }

@@ -6,9 +6,6 @@
 import { CoreError, MAX_PAGE, type CardKind, type CardState, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "./api";
 import { answerKey, answerOf, shortAnswer, type Answer } from "./fake-answers";
 
-/** New cards Flip asks a day, across the library. */
-export const NEW_PER_DAY = 20;
-
 /** Where one prompt stands. */
 export interface Schedule {
   /** When it is next due (ms); `null` until first reviewed. */
@@ -35,6 +32,8 @@ export interface StudySource {
   cards: readonly StudyCard[];
   /** Cards first reviewed since the day began. */
   begun: ReadonlySet<string>;
+  /** New cards Flip begins a day. */
+  newPerDay: number;
   now: number;
   state(card: StudyCard): CardState;
   /** The prompt's fields as safe HTML. */
@@ -108,7 +107,7 @@ function ordered(source: StudySource, mode: StudyMode, start: number): Item[] {
   }
   // Flip's new prompts: a card begun today already took its slot, so its
   // others come too; then the first other cards, up to the day's slots left.
-  const left = Math.max(0, NEW_PER_DAY - source.begun.size);
+  const left = Math.max(0, source.newPerDay - source.begun.size);
   const allowed = new Set<string>();
   return items.filter((item) => {
     if (item.at.part !== 2 || source.begun.has(item.card.id)) {
@@ -232,8 +231,10 @@ export function studyPage(source: StudySource, query: StudyQuery, after: string 
   // ask, up to the card limit: every page of Flip and Cram, and of practice
   // with a card limit; only the first page of practice without one.
   const counting = cursor === null || query.cards !== null || query.mode === "flip" || query.mode === "cram";
+  // What the session holds is left out, as on today's offer: a card Undo put back is asked from where it waits.
+  const held = new Set((query.holding ?? []).map((p) => `${p.card}/${p.key}`));
   for (const item of ordered(source, query.mode, start)) {
-    if (cursor && compare(item.at, cursor.at) <= 0) {
+    if ((cursor && compare(item.at, cursor.at) <= 0) || held.has(`${item.card.id}/${item.key}`)) {
       continue;
     }
     const ask = asked(item, query.mode, byDeck.get(item.card.deck) ?? []);

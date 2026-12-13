@@ -3,6 +3,7 @@
 
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, Op};
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::{CardKind, NewCard};
@@ -32,7 +33,7 @@ fn event_count(lib: &Library) -> usize {
 
 /// The live deck with this id, from `decks()`.
 fn deck_summary(lib: &Library, id: DeckId) -> Option<DeckSummary> {
-    lib.decks(0).unwrap().into_iter().find(|d| d.id == id)
+    lib.decks(&Day::utc(0)).unwrap().into_iter().find(|d| d.id == id)
 }
 
 #[test]
@@ -263,7 +264,7 @@ fn two_handles_on_one_file_can_both_write() {
     app.create_deck("A", None).unwrap();
     tool.create_deck("B", None).unwrap();
     app.create_deck("C", None).unwrap();
-    let names: Vec<String> = app.decks(0).unwrap().into_iter().map(|d| d.name).collect();
+    let names: Vec<String> = app.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(names, ["A", "B", "C"]);
     let events = app.events_since(&VersionVector::default()).unwrap();
     assert_eq!(events.len(), 3);
@@ -352,7 +353,7 @@ fn names_sort_with_accents_and_capitals_ignored() {
     }
     let collections: Vec<_> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
     assert_eq!(collections, ["apple", "Ébène", "Öl", "zebra"]);
-    let decks: Vec<_> = lib.decks(T0).unwrap().into_iter().map(|d| d.name).collect();
+    let decks: Vec<_> = lib.decks(&Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(decks, ["apple", "Ébène", "Öl", "zebra"]);
 }
 
@@ -394,4 +395,46 @@ fn refusing_a_newer_file_loses_nothing_in_its_log() {
     assert_eq!(version, SCHEMA_VERSION + 1);
     let kept: String = after.query_row("SELECT v FROM future", [], |r| r.get(0)).unwrap();
     assert_eq!(kept, "kept");
+}
+
+#[test]
+fn a_cards_last_front_is_read_deleted_or_not() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    let card = lib.add_card(deck, basic("France", "Paris")).unwrap();
+    assert_eq!(lib.last_front(card).unwrap().as_deref(), Some("France"));
+    lib.delete(kata_core::event::EntityRef::Card(card)).unwrap();
+    assert!(lib.card_for_edit(card).unwrap().is_none());
+    assert_eq!(lib.last_front(card).unwrap().as_deref(), Some("France"), "named still, once deleted");
+    assert_eq!(lib.last_front(CardId::new()).unwrap(), None, "never known here");
+}
+
+#[test]
+fn written_by_counts_a_writers_own_changes_only() {
+    let (mut lib, _) = library();
+    let device = lib.device();
+    assert_eq!(lib.written_by(device).unwrap(), 0);
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    lib.set_deck(deck, vec![DeckField::Name("Cities".into())]).unwrap();
+    assert_eq!(lib.written_by(device).unwrap(), 2);
+    // Another session's writer has written nothing here.
+    let other = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap().device();
+    assert_eq!(lib.written_by(other).unwrap(), 0);
+}
+
+#[test]
+fn a_new_writer_leaves_the_old_ones_count_where_it_was() {
+    let (mut lib, _) = library();
+    let old = lib.device();
+    let deck = lib.create_deck("Capitals", None).unwrap();
+    lib.new_writer();
+    let new = lib.device();
+    assert_ne!(new, old);
+    lib.set_deck(deck, vec![DeckField::Name("Cities".into())]).unwrap();
+    lib.add_card(deck, basic("France", "Paris")).unwrap();
+    assert_eq!(lib.written_by(old).unwrap(), 1, "the old writer writes nothing more");
+    assert_eq!(lib.written_by(new).unwrap(), 2, "the new one numbers from the start");
+    // Both are whole in what the library says it holds, for sync to send.
+    let held = lib.version_vector().unwrap();
+    assert_eq!((held.get(old), held.get(new)), (1, 2));
 }

@@ -76,7 +76,7 @@
   {#each groups as group (group.key)}
     <p class="collection">{group.name}</p>
     {#each group.decks as d (d.id)}
-      <button class="deck" class:on={openDeck === d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
+      <button class="deck" class:on={openDeck === d.id} data-sidebar-deck={d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
         <span class="name" title={d.name}>{d.name}</span>
         {#if d.dueCards > 0}<span class="due">{d.dueCards.toLocaleString("en-AU")}</span>{/if}
       </button>

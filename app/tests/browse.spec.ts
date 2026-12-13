@@ -9,7 +9,7 @@ type Query = { text: string; state: string | null; deck: string | null };
 type Fake = {
   browse(query: Query, after: string | null, limit: number): Promise<{ total: number | null }>;
   deckNamed(name: string): string | undefined;
-  decks(dayStart: number): Promise<{ startedCards: number; newTaken: number }[]>;
+  decks(day: { zone: string; now: number }): Promise<{ decks: { startedCards: number; newTaken: number }[] }>;
 };
 
 function wide(page: Page): boolean {
@@ -18,6 +18,11 @@ function wide(page: Page): boolean {
 
 function top(page: Page): Locator {
   return page.locator("[data-page][data-top]");
+}
+
+/** Until nothing on the page is moving: on the phone a page opened slides in, and a tap as it lands can miss. */
+async function still(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
 }
 
 function field(page: Page): Locator {
@@ -48,6 +53,7 @@ async function openBrowse(page: Page, url = "/"): Promise<void> {
 }
 
 test("typing_filters_as_you_go", async ({ page }) => {
+  await page.clock.install();
   await openBrowse(page);
   await expect(heading(page)).toHaveText(cards(await expected(page, {})));
   // Count the searches the screen starts (first pages), not those this test asks for.
@@ -62,12 +68,19 @@ test("typing_filters_as_you_go", async ({ page }) => {
       return real(query, after, limit);
     };
   });
-  await field(page).pressSequentially("mitochondria", { delay: 20 });
+  // Keys 20 ms apart are one search, after the typing stops. The page's
+  // clock moves 20 ms after each key, however slowly the keys arrive.
+  await page.clock.pauseAt(Date.now() + 60_000);
+  for (const key of "mitochondria") {
+    await field(page).press(key);
+    await page.clock.runFor(20);
+  }
+  await page.clock.runFor(1_000);
   const one = await expected(page, { text: "mitochondria" });
   expect(one).toBeGreaterThan(0);
   await expect(heading(page)).toHaveText(cards(one));
-  // Keys 20 ms apart are one search, after the typing stops.
   expect(await page.evaluate(() => (window as unknown as { searches: string[] }).searches)).toEqual(["mitochondria"]);
+  await page.clock.resume();
   await expect(top(page).locator("[data-collection]")).toHaveCount(0);
   await field(page).pressSequentially(" anatomy");
   const two = await expected(page, { text: "mitochondria anatomy" });
@@ -100,6 +113,8 @@ test("each_chip_filters_by_state", async ({ page }) => {
 test("the_deck_chip_filters_and_clears", async ({ page }) => {
   await page.goto("/");
   await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await still(page);
   await top(page).getByRole("button", { name: "Search this deck" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "browse");
   const chip = top(page).locator("[data-deck-chip]");
@@ -253,9 +268,7 @@ test("home_and_browse_agree_on_what_is_due", async ({ page }) => {
   expect(due).toBe(listed);
   // Review due also takes new cards, up to what may still be begun today.
   const fresh = await page.evaluate(async () => {
-    const day = new Date();
-    day.setHours(0, 0, 0, 0);
-    const decks = await (window as unknown as { kataFake: Fake }).kataFake.decks(day.getTime());
+    const { decks } = await (window as unknown as { kataFake: Fake }).kataFake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
     return decks.reduce((sum, d) => sum + d.startedCards + d.newTaken, 0);
   });
   await expect(page.locator("[data-ready]")).toContainText(cards(listed + fresh));

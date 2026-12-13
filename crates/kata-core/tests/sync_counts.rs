@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashMap;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5, UNDO_V6};
+use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7};
 use kata_core::clock::ManualClock;
 use kata_core::store::{Library, SCHEMA_VERSION};
 use kata_core::version_vector::VersionVector;
@@ -52,7 +52,7 @@ fn a_version_two_file_gains_the_counts() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V6} {UNDO_V5} {UNDO_V4} DROP TABLE sync_counts; PRAGMA user_version = 2;"
+            "{UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} DROP TABLE sync_counts; PRAGMA user_version = 2;"
         ))
         .unwrap();
     let mut lib = open(&path);

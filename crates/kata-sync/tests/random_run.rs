@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use kata_core::clock::{ManualClock, WallClock};
+use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, DeckId, EventId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -158,7 +159,7 @@ impl Device {
     }
 
     fn decks(&self) -> Vec<DeckId> {
-        self.lib.decks(0).unwrap().into_iter().map(|d| d.id).collect()
+        self.lib.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.id).collect()
     }
 
     fn cards(&self) -> Vec<CardId> {

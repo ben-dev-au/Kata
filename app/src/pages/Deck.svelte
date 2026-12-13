@@ -2,16 +2,17 @@
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
   import { tick } from "svelte";
-  import type { BrowseRow, StudyMode } from "../core/api";
+  import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
+  import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
-  import { today } from "../nav/day";
   import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
+  import { longDate } from "../settings/time";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { library, router, review, motion, browse } = useApp();
@@ -34,6 +35,67 @@
   /** The check under way, which a mode pressed meanwhile waits for. */
   let checking: Promise<Reasons> | null = null;
 
+  /** Today's offer, read again whenever the library changes; `null` until read, or when it couldn't be. */
+  let today = $state<Today | null>(null);
+  /** Answers that can't be saved yet, while today's offer waits for them. */
+  let waiting = $state.raw<Waiting | null>(null);
+  let todayReads = 0;
+
+  $effect(() => {
+    void library.changes;
+    const read = ++todayReads;
+    library.core.today(library.day).then(
+      (found) => {
+        if (read === todayReads) {
+          today = found;
+          waiting = null;
+        }
+      },
+      (error: unknown) => {
+        if (read === todayReads) {
+          today = null;
+          waiting = answersWaiting(error);
+        }
+      },
+    );
+  });
+
+  /** Try again: save the answers waiting, then read everything again. */
+  async function saveThenRead() {
+    await library.core.retryWrites().catch(() => undefined);
+    await library.settle();
+  }
+
+  /** With a daily time, this deck's part of today's offer (decision 94); `null` without one. */
+  const share = $derived.by(() => {
+    if (!today || today.budgetMs === null || today.holidayUntil !== null) {
+      return null;
+    }
+    return today.byDeck.find(([deckId]) => deckId === id)?.[1] ?? 0;
+  });
+
+  /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
+  const plan = $derived(today?.plans.find((p) => p.deck === id) ?? null);
+
+  // Review due is drawn afresh as its state changes (the saving note, the
+  // share due): one that had focus gives it to the one drawn in its place,
+  // so focus never drops to the page.
+  let modes: HTMLElement | undefined = $state();
+  let reviewFocused = false;
+  $effect.pre(() => {
+    void [waiting, share];
+    reviewFocused = modes?.querySelector("[data-mode=review]") === document.activeElement;
+  });
+  $effect(() => {
+    void [waiting, share];
+    if (reviewFocused && document.activeElement === document.body) {
+      modes?.querySelector<HTMLElement>("[data-mode=review]")?.focus();
+    }
+  });
+
+  /** The plan takes more than today's time. */
+  const over = $derived(plan !== null && today !== null && today.budgetMs !== null && plan.minutesADay * 60_000 > today.budgetMs);
+
   /** Checks started, and the newest whose answer is shown: an older answer never overwrites a newer one. */
   let started = 0;
   let answered = 0;
@@ -52,7 +114,7 @@
     // Any answer newer than the one shown lands, so a burst of changes faster
     // than a check still settles each mode. The promise settles once its
     // answer is written, so a mode waiting on it reads that answer.
-    const check: Promise<Reasons> = whyNot(library.core, id, today().getTime()).then(
+    const check: Promise<Reasons> = whyNot(library.core, id, library.day).then(
       (found) => {
         if (n > answered) {
           answered = n;
@@ -110,9 +172,9 @@
     }
   }
 
-  function study(mode: StudyMode, from: HTMLElement) {
+  function study(mode: StudyMode, from: HTMLElement, ask: Ask = "today") {
     if (deck) {
-      review.open(from, mode, { kind: "deck", deck: deck.id });
+      review.open(from, mode, { kind: "deck", deck: deck.id }, ask);
     }
   }
 
@@ -167,9 +229,38 @@
 
     <section class="study" data-study aria-labelledby="study-{id}">
       <h2 class="head" id="study-{id}">Study</h2>
-      <div class="modes">
-        {#if readyIn(deck) > 0}
+      {#if plan}
+        <p class="plan" data-plan>
+          About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}
+        </p>
+      {/if}
+      <div class="modes" bind:this={modes}>
+        {#if waiting !== null}
+          <!-- Today's offer waits for them: what's due, read now, would count them again. -->
+          <button class="mode" data-mode="review" data-answers-waiting onclick={() => void saveThenRead()}>
+            <span><b>{SAVING_FIRST}</b><span>{notSavedYet(waiting)}</span></span>
+            <span class="start">Try again</span>
+          </button>
+        {:else if share !== null && share > 0}
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget)}>
+            <span><b>Review today's {n(share)}</b><span>This deck's part of your daily time.</span></span>
+            <span class="start">Start</span>
+          </button>
+          <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
+            <span><b>{n(deck.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <Icon name="chevron" />
+          </button>
+        {:else if share !== null && readyIn(deck) > 0}
+          <button class="mode" data-mode="review" onclick={(e) => shrug(e.currentTarget)}>
+            <span><b>Review today's</b><span>This deck's part of today is done.</span></span>
+          </button>
+          <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
+            <span><b>{n(deck.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <Icon name="chevron" />
+          </button>
+        {:else if readyIn(deck) > 0}
+          <!-- On a holiday the day offers nothing; a deck opened anyway asks what it has due. -->
+          <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget, (today?.holidayUntil ?? null) === null ? "today" : "allDue")}>
             <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(deck)}.</span></span>
             <span class="start">Start</span>
           </button>
@@ -212,7 +303,7 @@
       <section aria-labelledby="more-{id}">
         <h2 class="head" id="more-{id}">More</h2>
         <div class="modes">
-          <button class="mode" onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
+          <button class="mode" data-deck-settings onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
             <span><b>Deck settings</b></span>
             <Icon name="chevron" />
           </button>
@@ -223,7 +314,7 @@
     <section class="cards" aria-labelledby="cards-{id}">
       <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
       <div class="tools">
-        <button class="add" onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
+        <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
         {#if deck.total > 0}
           <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
         {/if}
@@ -251,6 +342,12 @@
     color: var(--muted);
     font-size: 0.90625rem;
     overflow-wrap: anywhere;
+  }
+
+  .plan {
+    margin: 0 0 0.75rem;
+    color: var(--muted);
+    font-size: 0.90625rem;
   }
 
   .layout {

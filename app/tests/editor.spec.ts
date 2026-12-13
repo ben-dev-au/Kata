@@ -259,7 +259,7 @@ test("a_change_elsewhere_asks_which_to_keep", async ({ page }) => {
   const id = ids[0] ?? "";
   await editCard(page, id);
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type(" (mine)");
   const asked = top(page).locator("[data-changed-elsewhere]");
@@ -272,12 +272,12 @@ test("a_change_elsewhere_asks_which_to_keep", async ({ page }) => {
   await expect(field(page, "back")).toHaveText("Paris, said elsewhere");
   // Again, keeping mine this time.
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said again"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type("?");
   await asked.getByRole("button", { name: "Keep mine" }).click();
   await expect(asked).toHaveCount(0);
-  await expect.poll(async () => await stored(page, id)).toMatchObject({ front: "France?", back: "Paris, said elsewhere" });
+  await expect.poll(async () => await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere?" });
 });
 
 test("pasting_an_image_makes_a_media_file", async ({ page }) => {
@@ -382,10 +382,12 @@ test("the_decks_code_language_starts_new_code_blocks", async ({ page }) => {
   await openDeck(page);
   await top(page).getByRole("button", { name: "Deck settings" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+  // Settled before Back is pressed: pressed as the page lands, the press was lost on WebKit.
+  await still(page);
   await top(page).getByLabel("New code blocks").selectOption("rust");
   await expect.poll(() => page.evaluate(async (deck) => {
-    const fake = (window as unknown as { kataFake: { decks(day: number): Promise<{ id: string; codeLanguage: string }[]> } }).kataFake;
-    return (await fake.decks(Date.now())).find((d) => d.id === deck)?.codeLanguage;
+    const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; codeLanguage: string }[] }> } }).kataFake;
+    return (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.id === deck)?.codeLanguage;
   }, deck)).toBe("rust");
   await top(page).getByRole("button", { name: "Back" }).click();
   await still(page);
@@ -714,7 +716,7 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   const id = ids[0] ?? "";
   await editCard(page, id);
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type(" (mine)");
   await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
@@ -723,7 +725,7 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   const held = top(page).locator("[data-leave-held]");
   await expect(held).toContainText("isn't saved");
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
-  await expect(field(page, "front")).toHaveText("France (mine)");
+  await expect(field(page, "back")).toHaveText("Paris (mine)");
   await held.getByRole("button", { name: "Leave without saving" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
   expect(await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere" });
@@ -735,7 +737,7 @@ test("a_deck_from_the_sidebar_waits_while_an_edit_is_held", async ({ page }) => 
   const id = ids[0] ?? "";
   await editCard(page, id);
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
-  await field(page, "front").click();
+  await field(page, "back").click();
   await page.keyboard.press("End");
   await page.keyboard.type(" (mine)");
   await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
@@ -966,4 +968,28 @@ test("leaving_waits_for_an_image_still_being_kept", async ({ page }) => {
   await top(page).getByRole("button", { name: "Back" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
   await expect.poll(async () => (await stored(page, id))?.back, { timeout: 5000 }).toMatch(/^See:!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+});
+
+test("try_again_while_answers_still_cant_be_saved_keeps_focus_on_it", async ({ page }) => {
+  const { ids } = await library(page, [["Capital of Peru?", "Lima"]]);
+  const id = ids[0] ?? "";
+  await page.evaluate(async (card) => {
+    const fake = (window as unknown as { kataFake: { failWrites(f: boolean): void; review(p: { card: string; key: string }, g: string, m: string, ms: number): Promise<unknown> } }).kataFake;
+    fake.failWrites(true);
+    await fake.review({ card, key: "front" }, "good", "flip", 1_000);
+  }, id);
+  await editCard(page, id);
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(300);
+  });
+  const again = top(page).getByRole("button", { name: "Try again" });
+  await again.focus();
+  await page.keyboard.press("Enter");
+  // While it saves it says so, still able to hold focus.
+  await expect(again).toHaveAttribute("aria-disabled", "true");
+  await expect(again).toBeEnabled();
+  // Failed again, frames later: focus stays on Try again, never falls to the page.
+  await expect(again).not.toHaveAttribute("aria-disabled");
+  await expect(top(page)).toContainText("1 answer isn't saved yet.");
+  await expect(again).toBeFocused();
 });

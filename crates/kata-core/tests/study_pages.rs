@@ -7,10 +7,11 @@ use common::{HOUR_MS, T0, device_at, send};
 use kata_core::CoreError;
 use kata_core::answer::{Accents, Answer, typed_matches};
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{CardState, Library, NEW_PER_DAY, Scope, StudyPrompt, StudyQuery};
+use kata_core::store::{Ask, CardState, Library, NEW_PER_DAY, Scope, StudyPrompt, StudyQuery};
 use proptest::prelude::*;
 
 const DAY_START: i64 = T0 - HOUR_MS;
@@ -24,7 +25,7 @@ fn basic(n: usize) -> Vec<NewCard> {
 }
 
 fn query(scope: Scope, mode: StudyMode) -> StudyQuery {
-    StudyQuery { scope, mode, day_start_ms: DAY_START, cards: None }
+    StudyQuery { scope, mode, day: Day::utc(DAY_START), cards: None, ask: Ask::Today }
 }
 
 /// Every prompt the query asks, in pages of `size`.
@@ -70,7 +71,7 @@ fn flip_asks_the_most_overdue_first() {
     }
     clock.set(T0 + 365 * 24 * HOUR_MS);
     let mut q = query(Scope::Deck(deck), StudyMode::Flip);
-    q.day_start_ms = T0 + 364 * 24 * HOUR_MS;
+    q.day = Day::utc(T0 + 364 * 24 * HOUR_MS);
     let asked = walk(&lib, &q, 50);
     assert_eq!(cards_of(&asked), [ids[2], ids[0], ids[1], ids[3]], "due ones by due, then new");
     assert_eq!(asked[0].state, CardState::Due);
@@ -93,7 +94,7 @@ fn flip_adds_new_cards_up_to_the_days_limit() {
     assert!(walk(&lib, &q, 7).is_empty(), "the day's new cards are used up");
     assert_eq!(lib.study(&q, None, 7).unwrap().total, Some(0));
     // A new day: twenty more.
-    let next_day = StudyQuery { day_start_ms: T0 + 30_000, ..q };
+    let next_day = StudyQuery { day: Day::utc(T0 + 24 * HOUR_MS), ..q };
     assert_eq!(cards_of(&walk(&lib, &next_day, 7)), ids[20..40]);
 }
 
@@ -142,7 +143,7 @@ fn a_due_card_with_a_new_side_takes_one_slot() {
     let ids = lib.add_cards(deck, basic(25)).unwrap();
     lib.review(front(both), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 90 * 24 * HOUR_MS);
-    let q = StudyQuery { day_start_ms: T0 + 89 * 24 * HOUR_MS, ..query(Scope::All, StudyMode::Flip) };
+    let q = StudyQuery { day: Day::utc(T0 + 89 * 24 * HOUR_MS), ..query(Scope::All, StudyMode::Flip) };
     let asked = walk(&lib, &q, 9);
     let cards = distinct_cards(&asked);
     // The due card with both its sides, its new side in one of the day's
@@ -156,13 +157,13 @@ fn a_due_card_with_a_new_side_takes_one_slot() {
 /// What the deck list says Review due asks in `deck`: its due cards, its
 /// cards begun today with a side still new, and the new cards it begins.
 fn ready_in(lib: &Library, day_start: i64, deck: DeckId) -> usize {
-    let d = lib.decks(day_start).unwrap().into_iter().find(|d| d.id == deck).unwrap();
+    let d = lib.decks(&Day::utc(day_start)).unwrap().into_iter().find(|d| d.id == deck).unwrap();
     (d.due_cards + d.started_cards + d.new_cards) as usize
 }
 
 /// What the deck list says Review all asks, deck by deck.
 fn ready_all(lib: &Library, day_start: i64) -> Vec<(DeckId, usize)> {
-    lib.decks(day_start)
+    lib.decks(&Day::utc(day_start))
         .unwrap()
         .into_iter()
         .map(|d| (d.id, (d.due_cards + d.started_cards + d.new_taken) as usize))
@@ -183,17 +184,25 @@ fn the_deck_list_counts_what_review_due_asks() {
     lib.add_cards(other, basic(5)).unwrap();
     lib.review(front(due), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 90 * 24 * HOUR_MS);
-    let day = T0 + 89 * 24 * HOUR_MS;
+    // The UTC day the reviews below are written on: T0 falls late in its UTC day.
+    let day = T0 + 90 * 24 * HOUR_MS;
     // Begun today and missed, so due again within the day, with a side still new.
     let begun = lib.add_cards(deck, vec![qa(CardKind::Reversed, "Begun", "B")]).unwrap()[0];
     lib.review(front(begun), Grade::Again, StudyMode::Flip, 1_000).unwrap();
     lib.review(front(passed), Grade::Good, StudyMode::Flip, 1_000).unwrap();
     clock.set(T0 + 90 * 24 * HOUR_MS + HOUR_MS);
+    // Begun today with a side still new: missed, so due, in one deck; passed,
+    // so begun and not due, in the other. The comparisons below then cover
+    // begun cards, not only due and new ones.
+    for (d, due_and_begun) in [(deck, (1, 0)), (other, (1, 1))] {
+        let listed = lib.decks(&Day::utc(day)).unwrap().into_iter().find(|l| l.id == d).unwrap();
+        assert_eq!((listed.due_cards, listed.started_cards), due_and_begun, "deck {d:?}");
+    }
     for (scope, d) in [(Scope::Deck(deck), deck), (Scope::Deck(other), other)] {
-        let asked = walk(&lib, &StudyQuery { day_start_ms: day, ..query(scope, StudyMode::Flip) }, 9);
+        let asked = walk(&lib, &StudyQuery { day: Day::utc(day), ..query(scope, StudyMode::Flip) }, 9);
         assert_eq!(ready_in(&lib, day, d), distinct_cards(&asked).len(), "deck {d:?}");
     }
-    let asked = walk(&lib, &StudyQuery { day_start_ms: day, ..query(Scope::All, StudyMode::Flip) }, 9);
+    let asked = walk(&lib, &StudyQuery { day: Day::utc(day), ..query(Scope::All, StudyMode::Flip) }, 9);
     let cards = distinct_cards(&asked);
     let all = ready_all(&lib, day);
     assert_eq!(all.iter().map(|(_, n)| n).sum::<usize>(), cards.len());
@@ -226,7 +235,7 @@ fn a_page_after_the_day_turns_follows_the_new_day() {
     let first = lib.study(&q, None, 2).unwrap();
     assert_eq!(first.total, Some(5));
     assert_eq!(cards_of(&first.prompts), ids[15..17]);
-    let midnight = StudyQuery { day_start_ms: T0 + 1, ..q };
+    let midnight = StudyQuery { day: Day::utc(T0 + 24 * HOUR_MS), ..q };
     let rest = lib.study(&midnight, first.next.as_deref(), 50).unwrap();
     assert_eq!(cards_of(&rest.prompts), ids[17..30], "a new day's twenty, less the two already asked");
 }

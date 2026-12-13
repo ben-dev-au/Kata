@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU16;
 
 use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -13,6 +13,7 @@ use super::Library;
 use super::apply::{DECK_IS_LIVE, NOT_RETRACTED};
 use super::codec::{kind_from_text, list_from_json};
 use super::render::{self, CardHtml, CardText};
+use crate::day::Day;
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::CardKind;
@@ -64,7 +65,7 @@ pub struct DeckSummary {
     pub mastered: u32,
     pub learning: u32,
     pub unreviewed: u32,
-    /// Reviews of the deck's cards since the day began, less any undone.
+    /// Reviews of the deck's cards on the day, less any undone.
     pub reviewed_today: u32,
     /// New cards Review due on this deck begins today: its first cards with
     /// a prompt never reviewed (oldest first, none begun today), as many as
@@ -77,10 +78,14 @@ pub struct DeckSummary {
     /// library's oldest cards, so this is the deck's share of them.
     pub new_taken: u32,
     /// New cards Review due may still begin today, across the library
-    /// (the same for every deck): `NEW_PER_DAY` less those begun today.
+    /// (the same for every deck): the new cards a day less those begun today.
     pub new_left: u32,
     /// The language new code blocks start in, or empty for none.
     pub code_language: String,
+    /// Assessment dates, `YYYY-MM-DD`, in order.
+    pub assessments: Vec<String>,
+    /// Every card in the deck is nice to learn.
+    pub nice: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -248,14 +253,13 @@ impl Library {
 
     /// Live decks by name (ASCII case ignored, the order card lists use),
     /// with due, new and total counts, how far along
-    /// their cards are, and how many reviews they had since `day_start_ms`
-    /// (the start of the user's day, which only they know).
+    /// their cards are, and how many reviews they had on the user's `day`.
     ///
     /// # Errors
     /// Database errors.
-    pub fn decks(&self, day_start_ms: i64) -> Result<Vec<DeckSummary>> {
+    pub fn decks(&self, day: &Day) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
-        let begun = super::study::begun_today(2);
+        let begun = super::study::begun_today(2, 4);
         // A card that takes a slot but is due counts as due, not as new.
         // Checked card by card: only the few cards in the slots are checked.
         let not_due = |card: &str| {
@@ -280,7 +284,7 @@ impl Library {
              today AS (
                SELECT k.deck AS deck, COUNT(*) AS reviews
                FROM reviews r JOIN cards k ON k.id = r.card
-               WHERE r.at >= ?2 AND {NOT_RETRACTED} GROUP BY k.deck
+               WHERE r.at >= ?2 AND r.at < ?4 AND {NOT_RETRACTED} GROUP BY k.deck
              ),
              begun AS MATERIALIZED ({begun}),
              -- New cards the library may still begin today.
@@ -307,7 +311,7 @@ impl Library {
                   ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
                COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language
+               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language, d.assessments, d.nice
              FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
@@ -317,7 +321,8 @@ impl Library {
              ORDER BY COALESCE(kata_sort_key(d.name), ''), d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![now, day_start_ms, super::NEW_PER_DAY], |r| {
+        let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
+        let rows = stmt.query_map(params![now, day.start_ms(), new_per_day, day.end_ms()], |r| {
             Ok(DeckSummary {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,
@@ -335,6 +340,10 @@ impl Library {
                 reviewed_today: r.get(13)?,
                 new_left: r.get(14)?,
                 code_language: r.get(15)?,
+                assessments: serde_json::from_str(&r.get::<_, String>(16)?).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(16, rusqlite::types::Type::Text, Box::new(e))
+                })?,
+                nice: r.get(17)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -454,12 +463,17 @@ impl Library {
 
     /// A prompt's stored schedule.
     pub(super) fn schedule(&self, prompt: PromptRef) -> Result<Option<PromptSchedule>> {
-        Ok(self
-            .conn
-            .prepare_cached(&format!("SELECT {SCHEDULE_COLUMNS} FROM prompts WHERE card = ?1 AND key = ?2"))?
-            .query_row(params![prompt.card.as_uuid(), prompt.key.to_string()], |r| schedule_from_row(r, 0))
-            .optional()?)
+        schedule_in(&self.conn, prompt)
     }
+}
+
+/// A prompt's stored schedule, as `conn` reads it: inside a write not yet
+/// committed, what that write leaves.
+pub(super) fn schedule_in(conn: &Connection, prompt: PromptRef) -> Result<Option<PromptSchedule>> {
+    Ok(conn
+        .prepare_cached(&format!("SELECT {SCHEDULE_COLUMNS} FROM prompts WHERE card = ?1 AND key = ?2"))?
+        .query_row(params![prompt.card.as_uuid(), prompt.key.to_string()], |r| schedule_from_row(r, 0))
+        .optional()?)
 }
 
 const SCHEDULE_COLUMNS: &str = "due, last_review, reps, lapses, stability, difficulty, stability_fast";

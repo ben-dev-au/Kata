@@ -48,7 +48,7 @@
 {:else if view}
   <PageHead title="Card" back />
   <div class="actions">
-    <button class="edit" onclick={(e) => router.push("editor", { id }, e.currentTarget)}>Edit</button>
+    <button class="edit" data-edit-card onclick={(e) => router.push("editor", { id }, e.currentTarget)}>Edit</button>
   </div>
   <p class="about">
     <span class="state"><StateMark state={view.state} /><span data-card-state>{STATE_NAMES[view.state]}</span></span>

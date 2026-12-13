@@ -1,0 +1,8 @@
+[env]
+# Build SQLite without memory statistics, one of SQLite's recommended
+# compile-time options (https://sqlite.org/compile.html). With them on, every
+# allocation takes one process-wide lock, so threads that each hold their own
+# library wait on each other. Nothing in Kata reads them. The first line is
+# the bundled SQLite of native builds, the second the web build's.
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+SQLITE_WASM_RS_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

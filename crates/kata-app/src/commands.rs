@@ -10,14 +10,18 @@ pub use editing::{
     CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
     add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
 };
+pub(crate) use editing::{checked_edit, write_edit};
 
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
+use kata_core::day::Day;
 use kata_core::event::DeckField;
 use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
-    BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, Library, Scope, StudyPage, StudyQuery,
+    Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, Library, Scope, StudyPage,
+    StudyQuery, Today,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,9 +29,9 @@ pub use crate::names::NameProblem;
 use crate::names::checked_name;
 use crate::state::OpenFailed;
 
-/// How far the start of the user's day may be from the library's clock:
-/// a day and a half either way covers every time zone, and anything else
-/// is a mistake.
+/// How far the instant that names the user's day may be from the library's
+/// clock: a session keeps the day it began on for a day and a half, and
+/// anything further is a mistake.
 pub const DAY_WINDOW_MS: i64 = 36 * 3_600_000;
 
 /// The longest typed answer checked, in characters: far past any answer a
@@ -47,6 +51,8 @@ pub enum CommandError {
     /// Something else the webview sent that can't be used (a list position,
     /// a page size, a day), in words for the log.
     BadInput { message: String },
+    /// A time zone name the time zone database doesn't hold, as sent.
+    UnknownZone { zone: String },
     /// The card, review, deck or collection asked about is gone (deleted,
     /// or no longer asks that prompt) since it was shown. The study and
     /// naming commands say this.
@@ -57,6 +63,13 @@ pub enum CommandError {
     NotAnImage,
     /// Anything else, in words for the log; the screen shows its own.
     Failed { message: String },
+    /// A read that offers cards, refused while `answers` given can't be
+    /// written yet (a write failed, or the writes kept from last time
+    /// stopped): it would offer them again. Saving them first answers it.
+    /// `elsewhere` when those kept wait because another Kata holds the
+    /// data folder; `unlocked`, how many of them wait because this Kata
+    /// holds no lock on it.
+    AnswersWaiting { answers: u32, elsewhere: bool, unlocked: u32 },
 }
 
 impl CommandError {
@@ -74,6 +87,7 @@ impl From<CoreError> for CommandError {
     fn from(e: CoreError) -> Self {
         match e {
             CoreError::BadCursor | CoreError::InvalidInput(_) => Self::BadInput { message: e.to_string() },
+            CoreError::UnknownZone(zone) => Self::UnknownZone { zone: zone.chars().take(64).collect() },
             _ => Self::Failed { message: e.to_string() },
         }
     }
@@ -102,16 +116,33 @@ pub enum ScopeInput {
     Deck { deck: String },
 }
 
-/// What a study session asks, as the webview sends it: `day_start` is the
-/// start of the user's day, in ms; `cards` the most cards it asks, or
-/// `None` for all.
+/// The user's day, as the webview sends it: the device's time zone, by its
+/// IANA name, and an instant in the day (ms), now or when a session began.
+/// The core works out the day's date and edges.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DayInput {
+    pub zone: String,
+    pub now: i64,
+}
+
+/// What a study session asks, as the webview sends it: `day` is the user's
+/// day; `cards` the most cards it asks, or `None` for all.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudyInput {
     pub scope: ScopeInput,
     pub mode: StudyMode,
-    pub day_start: i64,
+    pub day: DayInput,
     pub cards: Option<u32>,
+    /// What Flip asks: today's offer unless told otherwise.
+    #[serde(default)]
+    pub ask: Ask,
+    /// Every prompt the session has been given, answered or not; every page
+    /// leaves them out, and counts without them, and a later page of today's
+    /// offer is refused with fewer than it gave.
+    #[serde(default)]
+    pub holding: Vec<PromptInput>,
 }
 
 /// One prompt, as the webview sends it: the card's id and the prompt's key
@@ -171,14 +202,20 @@ pub fn app_info() -> AppInfo {
     }
 }
 
-/// Every live deck with its counts, reviews counted from `day_start`
-/// (the start of the user's day, in ms).
+/// Every live deck with its counts, today's on the user's day.
 ///
 /// # Errors
-/// `BadInput` for a day start more than [`DAY_WINDOW_MS`] from the
-/// library's clock; the library's own errors.
-pub fn decks(lib: &Library, day_start: i64) -> Result<Vec<DeckSummary>, CommandError> {
-    Ok(lib.decks(checked_day(lib, day_start)?)?)
+/// As [`checked_day`]; the library's own errors.
+pub fn decks(lib: &Library, day: &DayInput) -> Result<DeckList, CommandError> {
+    let day = checked_day(lib, day)?;
+    Ok(DeckList { decks: lib.decks(&day)?, day })
+}
+
+/// Every deck with its counts, and the day they were counted for.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct DeckList {
+    pub day: Day,
+    pub decks: Vec<DeckSummary>,
 }
 
 /// Every live collection.
@@ -285,23 +322,101 @@ pub fn move_deck(lib: &mut Library, id: &str, collection: Option<&str>) -> Resul
 /// `next`).
 ///
 /// # Errors
-/// `BadId` for a deck that isn't an id; `BadInput` for a day start more
-/// than [`DAY_WINDOW_MS`] from the library's clock, a session of 0 cards, a
-/// list position no page gave, or a limit outside 1 to 500; the library's
-/// own errors.
+/// `BadId` for a deck that isn't an id; a day [`checked_day`] refuses;
+/// `BadInput` for a session of 0 cards, a list position no page gave, or a
+/// limit outside 1 to 500; the library's own errors.
 pub fn study(
     lib: &Library,
-    query: &StudyInput,
+    input: &StudyInput,
     after: Option<&str>,
     limit: u32,
 ) -> Result<StudyPage, CommandError> {
     let query = StudyQuery {
-        scope: scope(&query.scope)?,
-        mode: query.mode,
-        day_start_ms: checked_day(lib, query.day_start)?,
-        cards: query.cards,
+        scope: scope(&input.scope)?,
+        mode: input.mode,
+        day: checked_day(lib, &input.day)?,
+        cards: input.cards,
+        ask: input.ask,
     };
-    Ok(lib.study(&query, after, limit)?)
+    let holding = input.holding.iter().map(prompt_ref).collect::<Result<Vec<_>, _>>()?;
+    Ok(lib.study_holding(&query, after, limit, &holding)?)
+}
+
+/// The workload settings, each its value or its default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkloadView {
+    pub daily_minutes: Option<u32>,
+    pub easy_days: Vec<u8>,
+    pub holidays: Vec<Holiday>,
+    pub new_per_day: u32,
+    pub early_days: u32,
+    pub current_share: u32,
+    pub current_days: u32,
+    pub near_days: u32,
+    pub final_days: u32,
+    /// `"likely_forget"` or `"every_card"`.
+    pub final_cards: &'static str,
+}
+
+/// The workload settings as they stand.
+///
+/// # Errors
+/// The library's own errors.
+pub fn workload(lib: &Library) -> Result<WorkloadView, CommandError> {
+    let w = lib.workload()?;
+    Ok(WorkloadView {
+        daily_minutes: w.daily_minutes,
+        easy_days: w.easy_days,
+        holidays: w.holidays,
+        new_per_day: w.new_per_day,
+        early_days: w.early_days,
+        current_share: w.current_share,
+        current_days: w.current_days,
+        near_days: w.near_days,
+        final_days: w.final_days,
+        final_cards: match w.final_cards {
+            FinalCards::LikelyForget => "likely_forget",
+            FinalCards::EveryCard => "every_card",
+        },
+    })
+}
+
+/// Set the setting `name` (as `docs/data-model.md` names it) to `value`,
+/// JSON text.
+///
+/// # Errors
+/// `BadInput` for a name no setting has or a value it doesn't take; the
+/// library's own errors.
+pub fn set_setting(lib: &mut Library, name: &str, value: &str) -> Result<(), CommandError> {
+    let setting: Setting = name.parse()?;
+    Ok(lib.set_setting(setting, value)?)
+}
+
+/// Set a deck's assessment dates (`YYYY-MM-DD`), its nice-to-learn mark,
+/// or both; one left out is left as it is.
+///
+/// # Errors
+/// `BadId`; `BadInput` for a date that isn't one; `Gone` for a deck
+/// deleted since it was shown; the library's own errors.
+pub fn set_deck_course(
+    lib: &mut Library,
+    deck: &str,
+    assessments: Option<Vec<String>>,
+    nice: Option<bool>,
+) -> Result<(), CommandError> {
+    let deck = deck_id(deck)?;
+    let mut fields = Vec::new();
+    if let Some(dates) = assessments {
+        fields.push(DeckField::Assessments(dates));
+    }
+    if let Some(nice) = nice {
+        fields.push(DeckField::Nice(nice));
+    }
+    if fields.is_empty() {
+        return Ok(());
+    }
+    lib.set_deck(deck, fields).map_err(CommandError::or_gone)
 }
 
 /// Record an answer to a prompt, timed by the library's clock.
@@ -322,6 +437,23 @@ pub fn review(
     Ok(Reviewed { review: reviewed.review.to_string(), due_ms: reviewed.schedule.due_ms })
 }
 
+/// Record an answer given at `at_ms` (it waited in the write queue); the
+/// review, to undo it by.
+///
+/// # Errors
+/// `Gone` when the card is deleted or no longer asks the prompt; the
+/// library's own errors.
+pub(crate) fn review_at(
+    lib: &mut Library,
+    prompt: PromptRef,
+    grade: Grade,
+    mode: StudyMode,
+    duration_ms: u32,
+    at_ms: i64,
+) -> Result<EventId, CommandError> {
+    Ok(lib.review_at(prompt, grade, mode, duration_ms, at_ms).map_err(CommandError::or_gone)?.review)
+}
+
 /// Undo an answer on every device. Undoing one already undone does
 /// nothing.
 ///
@@ -329,7 +461,14 @@ pub fn review(
 /// `BadId` for a review that isn't one as `review` writes it; `Gone` when
 /// no such review is stored; the library's own errors.
 pub fn retract(lib: &mut Library, review: &str) -> Result<(), CommandError> {
-    let review: EventId = parse_id(review)?;
+    retract_event(lib, parse_id(review)?)
+}
+
+/// Undo the answer `review` on every device.
+///
+/// # Errors
+/// `Gone` when no such review is stored; the library's own errors.
+pub(crate) fn retract_event(lib: &mut Library, review: EventId) -> Result<(), CommandError> {
     lib.retract(review).map_err(CommandError::or_gone)?;
     Ok(())
 }
@@ -362,20 +501,60 @@ pub fn check_typed(
     Ok(TypedVerdict { right: typed_matches(&expected, given, accents), expected: expected.text })
 }
 
-/// The earliest time after now that a prompt in `scope` falls due.
+/// The earliest time after now that a prompt in `scope` falls due, with
+/// the date it falls on in the user's time zone (`day`'s).
 ///
 /// # Errors
-/// `BadId` for a deck that isn't an id; the library's own errors.
-pub fn next_due(lib: &Library, scope_input: &ScopeInput) -> Result<Option<i64>, CommandError> {
-    Ok(lib.next_due(scope(scope_input)?)?)
+/// `BadId` for a deck that isn't an id; as [`checked_day`]; the library's
+/// own errors.
+pub fn next_due(
+    lib: &Library,
+    scope_input: &ScopeInput,
+    day: &DayInput,
+) -> Result<Option<NextDue>, CommandError> {
+    checked_day(lib, day)?;
+    let Some(at) = lib.next_due(scope(scope_input)?)? else { return Ok(None) };
+    Ok(Some(NextDue { at, local_day: Day::in_zone(&day.zone, at)?.local_day() }))
 }
 
-/// A day start within [`DAY_WINDOW_MS`] of the library's clock.
-fn checked_day(lib: &Library, day_start: i64) -> Result<i64, CommandError> {
-    if day_start.abs_diff(lib.now_ms()) > DAY_WINDOW_MS.unsigned_abs() {
-        return Err(CommandError::BadInput { message: format!("the day can't start at {day_start}") });
+/// When the next review falls due, and on which of the user's dates.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextDue {
+    /// The instant (ms).
+    pub at: i64,
+    /// The date the core counts it on, as days since 1970-01-01.
+    pub local_day: i32,
+}
+
+/// What today offers on the user's day.
+///
+/// # Errors
+/// A day [`checked_day`] refuses; the library's own errors.
+pub fn today(lib: &Library, day: &DayInput) -> Result<Today, CommandError> {
+    Ok(lib.today(&checked_day(lib, day)?)?)
+}
+
+/// Catching up on the user's day: the days the due work waiting today
+/// takes, or `None`. Home asks for it after [`today`]'s counts.
+///
+/// # Errors
+/// A day [`checked_day`] refuses; the library's own errors.
+pub fn catching_up(lib: &Library, day: &DayInput) -> Result<Option<u32>, CommandError> {
+    Ok(lib.catching_up(&checked_day(lib, day)?)?)
+}
+
+/// The user's day, worked out from its time zone and instant.
+///
+/// # Errors
+/// `UnknownZone` for a zone the time zone database doesn't hold;
+/// `BadInput` for an instant more than [`DAY_WINDOW_MS`] from the library's
+/// clock.
+pub fn checked_day(lib: &Library, day: &DayInput) -> Result<Day, CommandError> {
+    if day.now.abs_diff(lib.now_ms()) > DAY_WINDOW_MS.unsigned_abs() {
+        return Err(CommandError::BadInput { message: format!("no day is near the instant {}", day.now) });
     }
-    Ok(day_start)
+    Ok(Day::in_zone(&day.zone, day.now)?)
 }
 
 fn scope(input: &ScopeInput) -> Result<Scope, CommandError> {
@@ -385,7 +564,7 @@ fn scope(input: &ScopeInput) -> Result<Scope, CommandError> {
     })
 }
 
-fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
+pub(crate) fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
     let key: PromptKey = input.key.parse().map_err(|_| CommandError::BadInput {
         message: format!("not a prompt key: {:?}", input.key.chars().take(16).collect::<String>()),
     })?;

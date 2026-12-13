@@ -75,10 +75,11 @@ export class LeaveGuard {
     return this.#allow(retry);
   }
 
-  /** Leave without saving: nothing more is written. */
+  /** Leave without saving: nothing more is written, and what the core still holds is dropped. */
   leaveAnyway(): void {
     const retry = this.#asked?.retry;
     this.#asked = null;
+    void this.#saver?.discard();
     this.release();
     retry?.();
   }

@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// "Your time": the daily time, easy days, holidays and the study settings
+// that sync. They sync with the library, so each change is saved as it's
+// made, one after another so the last one chosen lands last. A save that
+// fails reads the library again.
+import type { CoreApi, FinalCards, Holiday, SettingName, Workload } from "../core/api";
+
+const COULD_NOT_SAVE = "Kata couldn't save that. Try again.";
+
+/** The study settings that are a whole number, by the name each syncs under. */
+const NUMBER_SETTINGS = {
+  newPerDay: "new_per_day",
+  earlyDays: "early_days",
+  currentShare: "current_share",
+  currentDays: "current_days",
+  nearDays: "near_days",
+  finalDays: "final_days",
+} as const satisfies Partial<Record<keyof Workload, SettingName>>;
+
+export type NumberSetting = keyof typeof NUMBER_SETTINGS;
+
+function sameHoliday(a: Holiday, b: Holiday): boolean {
+  return a.from === b.from && a.to === b.to;
+}
+
+export class WorkloadSettings {
+  readonly #core: CoreApi;
+  /** The settings as last saved or chosen; `null` until read. */
+  workload = $state<Workload | null>(null);
+  problem = $state("");
+  #saves: Promise<void> = Promise.resolve();
+  /** Saves chosen and not yet finished. */
+  #waiting = 0;
+  /** A save among those waiting failed. */
+  #failed = false;
+  /** Changes chosen and not yet saved, in the order chosen: shown over what a read finds. */
+  #unsaved: Partial<Workload>[] = [];
+
+  /** Called once no save is left waiting: what the library shows (each deck's new cards) may have changed. */
+  readonly #saved: () => Promise<void>;
+
+  constructor(core: CoreApi, saved: () => Promise<void> = () => Promise.resolve()) {
+    this.#core = core;
+    this.#saved = saved;
+  }
+
+  async load(): Promise<void> {
+    const read = await this.#core.workload();
+    this.workload = this.#unsaved.reduce<Workload>((shown, change) => ({ ...shown, ...change }), read);
+  }
+
+  setDailyMinutes(minutes: number | null): Promise<void> {
+    return this.#save({ dailyMinutes: minutes }, "daily_minutes", JSON.stringify(minutes));
+  }
+
+  setFinalCards(cards: FinalCards): Promise<void> {
+    return this.#save({ finalCards: cards }, "final_cards", JSON.stringify(cards));
+  }
+
+  toggleEasyDay(day: number): Promise<void> {
+    const days = this.workload?.easyDays ?? [];
+    const next = days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b);
+    return this.#save({ easyDays: next }, "easy_days", JSON.stringify(next));
+  }
+
+  /** Add days off, `from` to `to` (`YYYY-MM-DD`); `false`, and nothing saved, when they end before they start. */
+  async addHoliday(from: string, to: string): Promise<boolean> {
+    if (to < from) {
+      return false;
+    }
+    const holidays = this.workload?.holidays ?? [];
+    const added = { from, to };
+    const next = holidays.some((h) => sameHoliday(h, added)) ? holidays : [...holidays, added].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+    await this.#save({ holidays: next }, "holidays", JSON.stringify(next));
+    return true;
+  }
+
+  /** Set one of the study settings that are a whole number. */
+  setNumber(key: NumberSetting, value: number): Promise<void> {
+    return this.#save({ [key]: value }, NUMBER_SETTINGS[key], JSON.stringify(value));
+  }
+
+  removeHoliday(holiday: Holiday): Promise<void> {
+    const next = (this.workload?.holidays ?? []).filter((h) => !sameHoliday(h, holiday));
+    return this.#save({ holidays: next }, "holidays", JSON.stringify(next));
+  }
+
+  /**
+   * Show `change` now, and save it after the saves before it. After a save
+   * fails, the library is read again once no save is left waiting, so what
+   * is shown ends as what is saved, choices made meanwhile included; one
+   * made while that read runs is shown over what it finds, and saved after.
+   */
+  #save(change: Partial<Workload>, name: string, value: string): Promise<void> {
+    if (this.workload) {
+      this.workload = { ...this.workload, ...change };
+    }
+    this.#waiting += 1;
+    this.#unsaved.push(change);
+    this.#saves = this.#saves.then(async () => {
+      try {
+        await this.#core.setSetting(name, value);
+        if (!this.#failed) {
+          this.problem = "";
+        }
+      } catch {
+        this.problem = COULD_NOT_SAVE;
+        this.#failed = true;
+      }
+      this.#unsaved = this.#unsaved.filter((c) => c !== change);
+      this.#waiting -= 1;
+      if (this.#waiting > 0) {
+        return;
+      }
+      if (this.#failed) {
+        this.#failed = false;
+        await this.load().catch(() => undefined);
+      }
+      await this.#saved();
+    });
+    return this.#saves;
+  }
+}

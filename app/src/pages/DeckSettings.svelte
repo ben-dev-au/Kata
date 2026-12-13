@@ -1,13 +1,33 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- A deck's settings: its name, its collection (decision 43), and the
-     language its new code blocks start in. -->
+<!-- A deck's settings: its name, its collection (decision 43), the
+     language its new code blocks start in, and its course: assessment dates
+     and whether its cards are nice to learn (decisions 82 and 83). -->
 <script module lang="ts">
+  import { SvelteMap } from "svelte/reactivity";
+
   /**
    * The moves asked for, from every settings page, saved one after another
    * so the last one chosen lands last: a page that closes sends its choice
    * as it goes, and the next page's must wait for it.
    */
   let moves = Promise.resolve();
+
+  /** Course saves from every settings page, one after another, so the last one chosen lands last. */
+  let courseSaves = Promise.resolve();
+
+  /**
+   * Each deck's course as chosen and not yet read back, kept past its page:
+   * a page opened meanwhile shows it and builds on it. Each choice is its
+   * own object, so a save clears only its own choice, never a later one
+   * that happens to be equal.
+   */
+  const chosenCourse = new SvelteMap<string, { dates: { value: string[] } | undefined; nice: { value: boolean } | undefined }>();
+
+  /** For tests: start afresh, so a save one test left waiting never holds up or shows in the next. */
+  export function forgetCourseSaves(): void {
+    courseSaves = Promise.resolve();
+    chosenCourse.clear();
+  }
 </script>
 
 <script lang="ts">
@@ -17,6 +37,7 @@
   import NameDialog from "../names/NameDialog.svelte";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
+  import { longDate } from "../settings/time";
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
@@ -54,6 +75,48 @@
   }
 
   const DECK_GONE = "This deck has been deleted, perhaps on another device.";
+
+  // The course as chosen and not yet read back, so a save landing meanwhile doesn't flick it back.
+  const course = $derived(chosenCourse.get(id));
+  const dates = $derived(course?.dates?.value ?? deck?.assessments ?? []);
+  const nice = $derived(course?.nice?.value ?? deck?.nice ?? false);
+  let newDate = $state("");
+  let courseProblem = $state("");
+
+  function saveCourse(change: { assessments?: string[]; nice?: boolean }) {
+    courseProblem = "";
+    const mine = {
+      dates: change.assessments ? { value: change.assessments } : undefined,
+      nice: change.nice === undefined ? undefined : { value: change.nice },
+    };
+    const before = chosenCourse.get(id);
+    chosenCourse.set(id, { dates: mine.dates ?? before?.dates, nice: mine.nice ?? before?.nice });
+    courseSaves = courseSaves.then(async () => {
+      try {
+        await library.core.setDeckCourse(id, change);
+      } catch (error) {
+        courseProblem = isGone(error) ? DECK_GONE : "Kata couldn't save that. Try again.";
+      }
+      await library.settle();
+      // Shown from the library once the last choice has been read back.
+      const now = chosenCourse.get(id);
+      const left = { dates: now?.dates === mine.dates ? undefined : now?.dates, nice: now?.nice === mine.nice ? undefined : now?.nice };
+      if (left.dates || left.nice) {
+        chosenCourse.set(id, left);
+      } else {
+        chosenCourse.delete(id);
+      }
+    });
+  }
+
+  function addDate() {
+    if (newDate === "") {
+      courseProblem = "Choose a date first.";
+      return;
+    }
+    saveCourse({ assessments: [...new Set([...dates, newDate])].sort() });
+    newDate = "";
+  }
 
   /**
    * What a move that found something deleted says, after reading again. A
@@ -191,6 +254,37 @@
       >{/key}
     {#if languageProblem}<p class="problem" role="alert">{languageProblem}</p>{/if}
   </section>
+  <section data-course aria-labelledby="course-{id}">
+    <h2 class="head" id="course-{id}">Course</h2>
+    <div class="panel course">
+      <p class="label" id="dates-{id}">Assessment dates</p>
+      {#if dates.length > 0}
+        <ul class="dates" aria-labelledby="dates-{id}">
+          {#each dates as date (date)}
+            <li data-assessment>
+              <span>{longDate(date)}</span>
+              <button class="btn small" aria-label="Remove {longDate(date)}" onclick={() => saveCourse({ assessments: dates.filter((d) => d !== date) })}>Remove</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <form
+        class="add-date"
+        onsubmit={(e) => {
+          e.preventDefault();
+          addDate();
+        }}
+      >
+        <label>Assessment date <input type="date" bind:value={newDate} /></label>
+        <button class="btn small" type="submit">Add date</button>
+      </form>
+      <div class="nice">
+        <button class="btn toggle" aria-pressed={nice} onclick={() => saveCourse({ nice: !nice })}>Nice to learn</button>
+        <p class="note">Cards in this deck can wait when your day is full.</p>
+      </div>
+    </div>
+    {#if courseProblem}<p class="problem" role="alert">{courseProblem}</p>{/if}
+  </section>
   {#if renaming}
     <NameDialog
       title="Rename deck"
@@ -290,6 +384,82 @@
     height: 1.125rem;
     margin: 0;
     accent-color: var(--action);
+  }
+
+  .course {
+    gap: 0.5rem;
+    padding: 0.75rem 0.875rem;
+  }
+
+  .label {
+    margin: 0;
+    font-weight: 600;
+  }
+
+  .dates {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .dates li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .add-date {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .add-date label {
+    display: grid;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .add-date input {
+    min-height: 2.25rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+  }
+
+  .small {
+    min-height: 2.25rem;
+    padding: 0 0.875rem;
+    font-size: 0.875rem;
+  }
+
+  .nice {
+    display: grid;
+    justify-items: start;
+    gap: 0.25rem;
+    padding-top: 0.5rem;
+    box-shadow: inset 0 1px 0 var(--rule);
+  }
+
+  .toggle[aria-pressed="true"] {
+    background: var(--action);
+    box-shadow: none;
+    color: var(--action-ink);
+  }
+
+  .note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.8125rem;
   }
 
   .problem {

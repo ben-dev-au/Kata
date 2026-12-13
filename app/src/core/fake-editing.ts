@@ -33,17 +33,41 @@ export function checkEdit(edit: CardEdit): void {
   fits("choices", edit.choices);
 }
 
-/** The stamp for change number `n`, spelled as the core spells a clock reading. */
-export function seenOf(n: number): string {
-  return n.toString(16).padStart(56, "0");
+/** The fields a stamp covers, in the order the core's stamp holds their clocks. */
+export const STAMPED = ["deck", "kind", "front", "back", "extra", "choices", "nice"] as const;
+
+/** The fields of a card's text, which its kind says how to read. */
+const TEXT: readonly string[] = ["front", "back", "extra", "choices"];
+
+/** Each stamped field's last change number, in `STAMPED` order. */
+export type Changes = readonly number[];
+
+/** A card no edit has changed. */
+export const UNCHANGED: Changes = STAMPED.map(() => 0);
+
+/** The stamp for each field's last change number, as long as the core's. */
+export function seenOf(changes: Changes): string {
+  return changes.map((n) => n.toString(16).padStart(8, "0")).join("");
 }
 
-/** The change number a stamp names, or `badInput`. */
-export function parsedSeen(text: string): number {
+/** Each field's change number a stamp names, or `badInput`. */
+export function parsedSeen(text: string): number[] {
   if (!SEEN.test(text)) {
     throw new CoreError({ kind: "badInput", message: "not a clock reading" });
   }
-  return Number.parseInt(text, 16);
+  return STAMPED.map((_, i) => Number.parseInt(text.slice(i * 8, i * 8 + 8), 16));
+}
+
+/**
+ * Where in a stamp the fields are whose change since a read stops an edit
+ * setting `fields`, as the core's: those, and, as the kind says how the
+ * text reads, the kind for any text and the text for the kind.
+ */
+export function metBy(fields: readonly string[]): number[] {
+  const met = new Set(fields);
+  if (met.has("kind")) TEXT.forEach((field) => met.add(field));
+  if (fields.some((field) => TEXT.includes(field))) met.add("kind");
+  return STAMPED.flatMap((field, i) => (met.has(field) ? [i] : []));
 }
 
 /** Refuse anything but a short lower-case language name, or none. */

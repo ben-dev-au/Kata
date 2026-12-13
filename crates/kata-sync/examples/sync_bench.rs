@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kata_core::clock::ManualClock;
+use kata_core::day::Day;
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
@@ -88,7 +89,7 @@ fn build(lib: &mut Library, clock: &ManualClock) -> Vec<CardId> {
         lib.add_cards(deck, (0..per_deck).map(|i| card(d * per_deck + i)).collect()).unwrap();
     }
     let cards: Vec<CardId> = lib
-        .decks(0)
+        .decks(&Day::utc(0))
         .unwrap()
         .iter()
         .flat_map(|deck| lib.cards_page(deck.id, None, u32::MAX).unwrap())

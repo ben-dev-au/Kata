@@ -1,0 +1,14 @@
+{
+  "about": "A deck's assessment dates are kept sorted and once; its nice-to-learn mark and a card's own are kept apart. Neither changes what Flip asks.",
+  "steps": [
+    { "deck": "Course" },
+    { "add": { "deck": "Course", "kind": "basic", "count": 2 } },
+    { "decks": { "Course": { "assessments": [], "nice": false } } },
+    { "deckField": { "deck": "Course", "assessments": ["2027-03-01", "2026-12-20", "2027-03-01"], "nice": true } },
+    { "decks": { "Course": { "assessments": ["2026-12-20", "2027-03-01"], "nice": true } } },
+    { "nice": { "card": 0, "value": true } },
+    { "deckField": { "deck": "Course", "nice": false } },
+    { "decks": { "Course": { "assessments": ["2026-12-20", "2027-03-01"], "nice": false, "newCards": 2 } } },
+    { "study": { "deck": "Course", "mode": "flip", "cards": null, "asks": 2, "cardsAsked": [0, 1] } }
+  ]
+}

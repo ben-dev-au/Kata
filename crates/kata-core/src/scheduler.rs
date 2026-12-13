@@ -54,6 +54,17 @@ pub struct ReviewEntry {
     pub reviewed_at_ms: i64,
 }
 
+/// What one answer leads to, from [`Scheduler::outcomes`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Outcomes {
+    /// The chance of recalling the prompt at the answer.
+    pub recall: f32,
+    /// The memory and interval in days after a Good.
+    pub good: (Memory, f32),
+    /// The memory and interval in days after an Again.
+    pub again: (Memory, f32),
+}
+
 /// FSRS with a desired retention.
 pub struct Scheduler {
     fsrs: fsrs::FSRS,
@@ -73,6 +84,42 @@ impl Scheduler {
         }
         let fsrs = fsrs::FSRS::new(&fsrs::DEFAULT_PARAMETERS).map_err(scheduler_error)?;
         Ok(Self { fsrs, retention })
+    }
+
+    /// The chance of recalling a prompt with `memory`, last reviewed at
+    /// `last_ms`, at `now_ms`: FSRS's forgetting curve.
+    #[must_use]
+    pub fn recall(&self, memory: Memory, last_ms: i64, now_ms: i64) -> f32 {
+        self.fsrs.current_retrievability(memory.into(), days_between(last_ms, now_ms))
+    }
+
+    /// The chance of recalling a prompt with `memory` `elapsed_days` after
+    /// its last answer.
+    #[must_use]
+    pub fn recall_after(&self, memory: Memory, elapsed_days: f32) -> f32 {
+        self.fsrs.current_retrievability(memory.into(), elapsed_days.max(0.0))
+    }
+
+    /// What answering a prompt with `memory` (`None` for one never
+    /// answered) `elapsed_days` after its last answer leads to: the chance
+    /// it is recalled then (1 for one never answered, as a first answer
+    /// learns it), and the memory and interval in days a Good and an Again
+    /// would give.
+    ///
+    /// # Errors
+    /// `Scheduler` if FSRS rejects the step.
+    pub fn outcomes(&self, memory: Option<Memory>, elapsed_days: f32) -> Result<Outcomes> {
+        let elapsed = elapsed_days.max(0.0);
+        let next = self
+            .fsrs
+            .next_states_with_elapsed_days(memory.map(Into::into), self.retention, elapsed)
+            .map_err(scheduler_error)?;
+        let recall = memory.map_or(1.0, |m| self.fsrs.current_retrievability(m.into(), elapsed));
+        Ok(Outcomes {
+            recall,
+            good: (next.good.memory.into(), next.good.interval),
+            again: (next.again.memory.into(), next.again.interval),
+        })
     }
 
     /// The schedule that results from these reviews, in any order.
