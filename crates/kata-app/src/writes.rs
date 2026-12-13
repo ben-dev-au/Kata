@@ -539,14 +539,14 @@ fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) ->
                 if record.ours.len() > STAMPS_KEPT {
                     record.ours.pop_front();
                 }
-            } else if let Ok(EditOutcomeView::ChangedElsewhere { .. }) = &outcome {
-                // Refusing it wrote nothing, so the queue's own writes still
-                // go on from their stamps. Those move on only for the fields
-                // each wrote, so a change made elsewhere since, to any
-                // field, is still met (decision 101).
-            } else {
+            } else if let Ok(EditOutcomeView::Gone) = &outcome {
+                // The card is deleted: every edit of it is refused from now on.
                 record.ours.clear();
             }
+            // Any other outcome wrote nothing, so the queue's own writes still
+            // go on from their stamps. Those move on only for the fields each
+            // wrote, so a change made elsewhere since, to any field, is still
+            // met (decision 101).
             let result = match outcome {
                 Ok(outcome) => Settled::Outcome(outcome),
                 Err(e) => Settled::Refused(e),

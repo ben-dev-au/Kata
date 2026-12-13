@@ -762,3 +762,20 @@ test("keeping waits for a write under way, so nothing it keeps is written too", 
   expect(written).toEqual(["first:good"]);
   expect(kept.map((write) => (write.kind === "review" ? write.prompt.card : write.kind))).toEqual(["second"]);
 });
+
+test("an editor's own save still goes on after another editor's edit is refused", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const old = await core.createDeck("Old", null);
+  core.deleteDeck(old);
+  const seen = await seenOf(core, card);
+  await core.editCardLater(card, A, seen, { front: "A1" });
+  expect(outcomeOf(await core.flushEdit(card, A))?.kind).toBe("saved");
+  // B moves the card to a deck deleted since: refused, nothing written.
+  await core.editCardLater(card, B, seen, { deck: old });
+  expect(await core.flushEdit(card, B)).toMatchObject({ refused: { kind: "gone" } });
+  // A's page hasn't heard of its own save yet, so it still sends from the read.
+  await core.editCardLater(card, A, seen, { front: "A2" });
+  expect(outcomeOf(await core.flushEdit(card, A))?.kind).toBe("saved");
+  expect((await core.cardForEdit(card))?.front).toBe("A2");
+});

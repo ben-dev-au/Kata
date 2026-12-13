@@ -976,3 +976,45 @@ fn an_editors_edit_kept_after_another_editors_refusal_goes_from_its_own_save() {
     let kept = shared.unsaved_items();
     assert!(matches!(&kept[..], [Kept::Edit { seen: s, .. }] if *s == now), "{kept:?}");
 }
+
+#[test]
+fn an_editors_own_save_still_goes_on_after_another_editors_edit_is_refused() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let gone = deleted_deck(&shared);
+    shared.edit_card_later(card, A, &seen, edit_front("A1")).unwrap();
+    assert!(matches!(written(shared.flush_edit(card, A).unwrap()).1, EditOutcomeView::Saved { .. }));
+    // B moves the card to a deck deleted since: refused, nothing written.
+    let moved = CardEdit { deck: Some(gone), front: None, ..edit_front("") };
+    shared.edit_card_later(card, B, &seen, moved).unwrap();
+    assert!(matches!(
+        shared.flush_edit(card, B).unwrap(),
+        Some(SettledEdit { result: Settled::Refused(_), .. })
+    ));
+    // A's page hasn't heard of its own save yet, so it still sends from the read.
+    shared.edit_card_later(card, A, &seen, edit_front("A2")).unwrap();
+    let (_, later) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(later, EditOutcomeView::Saved { .. }), "{later:?}");
+    assert_eq!(sides(&shared, card).0, "A2");
+}
+
+#[test]
+fn an_editors_own_save_still_goes_on_after_its_own_edit_is_refused() {
+    let (shared, _, cards) = shared_with(1);
+    let card = &cards[0];
+    let seen = shared.after_writes(|lib| commands::card_for_edit(lib, card)).unwrap().unwrap().seen;
+    let gone = deleted_deck(&shared);
+    shared.edit_card_later(card, A, &seen, edit_front("A1")).unwrap();
+    written(shared.flush_edit(card, A).unwrap());
+    let moved = CardEdit { deck: Some(gone), ..edit_front("A1") };
+    shared.edit_card_later(card, A, &seen, moved).unwrap();
+    assert!(matches!(
+        shared.flush_edit(card, A).unwrap(),
+        Some(SettledEdit { result: Settled::Refused(_), .. })
+    ));
+    shared.edit_card_later(card, A, &seen, edit_front("A2")).unwrap();
+    let (_, later) = written(shared.flush_edit(card, A).unwrap());
+    assert!(matches!(later, EditOutcomeView::Saved { .. }), "{later:?}");
+    assert_eq!(sides(&shared, card).0, "A2");
+}
