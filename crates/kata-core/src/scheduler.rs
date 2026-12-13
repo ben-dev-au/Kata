@@ -130,6 +130,7 @@ impl Scheduler {
     /// # Errors
     /// `Scheduler` if FSRS rejects a step.
     pub fn fold(&self, reviews: &[ReviewEntry]) -> Result<PromptSchedule> {
+        folds::count();
         let mut sorted = reviews.to_vec();
         sorted.sort_by_key(|r| (r.reviewed_at_ms, r.id));
 
@@ -288,4 +289,31 @@ mod tests {
             assert!(Scheduler::new(r).is_err(), "accepted {r}");
         }
     }
+}
+
+/// How many folds this thread has run, for tests that check a batch folds
+/// each prompt once. Counted always (a thread-local add); read only with
+/// the `fold-count` feature.
+mod folds {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FOLDS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        FOLDS.set(FOLDS.get() + 1);
+    }
+
+    #[cfg(feature = "fold-count")]
+    pub fn read() -> u64 {
+        FOLDS.get()
+    }
+}
+
+/// How many folds this thread has run so far.
+#[cfg(feature = "fold-count")]
+#[must_use]
+pub fn fold_count() -> u64 {
+    folds::read()
 }

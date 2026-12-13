@@ -17,7 +17,7 @@ use super::codec::{
 use super::tree;
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
-use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review};
+use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review, SourceMark};
 use crate::ids::{CardId, DeviceId, EventId, PromptKey};
 use crate::prompts::prompt_keys;
 use crate::scheduler::{PromptSchedule, ReviewEntry, Scheduler};
@@ -77,7 +77,44 @@ pub(crate) fn entity_clock(conn: &Connection, table: Table, id: Uuid) -> Result<
     latest.flatten().map(|key| hlc_from_key(&key)).transpose()
 }
 
-pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Event) -> Result<()> {
+/// The prompts and cards a batch's answers touched, folded and refreshed
+/// once each when the batch ends ([`finish`]), however many answers each
+/// had: a fold reads every stored answer, so folding after each one costs
+/// the square of a long history.
+#[derive(Default)]
+pub(crate) struct Pending {
+    folds: HashSet<(Uuid, PromptKey)>,
+    cards: HashSet<Uuid>,
+}
+
+impl Pending {
+    fn answered(&mut self, card: Uuid, key: PromptKey) {
+        self.folds.insert((card, key));
+        self.cards.insert(card);
+    }
+}
+
+/// Folds each prompt the batch answered, then brings each card it
+/// answered up to date: when it was last answered, the copies on its
+/// prompts, and its deck.
+pub(crate) fn finish(conn: &Connection, scheduler: &Scheduler, pending: Pending) -> Result<()> {
+    let mut folds: Vec<_> = pending.folds.into_iter().collect();
+    folds.sort_unstable();
+    for (card, key) in folds {
+        refold(conn, scheduler, CardId::from_uuid(card), key)?;
+    }
+    let mut cards: Vec<_> = pending.cards.into_iter().collect();
+    cards.sort_unstable();
+    for card in cards {
+        mark_studied(conn, card)?;
+        copy_card_to_prompts(conn, card)?;
+        tree::settle_card_deck(conn, card, None)?;
+    }
+    Ok(())
+}
+
+/// Applies one event. An answer's fold waits in `pending` for [`finish`].
+pub(crate) fn apply_event(conn: &Connection, event: &Event, pending: &mut Pending) -> Result<()> {
     let hlc = hlc_key(&event.hlc);
     match &event.op {
         Op::SetCollection { id, fields } => set_collection(conn, id.as_uuid(), fields, &hlc),
@@ -93,7 +130,13 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             };
             touch(conn, Table::Cards, id, &hlc)?;
             for field in fields {
-                set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?;
+                match field {
+                    CardField::Source(mark) => set_source(conn, id, mark, &hlc)?,
+                    CardField::Added(at) => {
+                        set_field(conn, Table::Cards, id, "added", &Value::Integer((*at).max(1)), &hlc)?;
+                    }
+                    _ => set_field(conn, Table::Cards, id, field.name(), &card_field_value(field)?, &hlc)?,
+                }
             }
             mark_card_times(conn, id, event.hlc.wall_ms)?;
             refresh_live(conn, Table::Cards, id)?;
@@ -125,10 +168,8 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             insert_review(conn, event.id, review)?;
             touch(conn, Table::Cards, card, &hlc)?;
             refresh_live(conn, Table::Cards, card)?;
-            refold(conn, scheduler, review.prompt.card, review.prompt.key)?;
-            mark_studied(conn, card)?;
-            copy_card_to_prompts(conn, card)?;
-            tree::settle_card_deck(conn, card, None)
+            pending.answered(card, review.prompt.key);
+            Ok(())
         }
         Op::Setting { name, value } => {
             if claim(conn, SETTING_ENTITY, name, &hlc)? {
@@ -154,9 +195,8 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             let Some((card, key)) = reviewed else { return Ok(()) };
             let key =
                 key.parse().map_err(|_| CoreError::InvalidInput(format!("stored prompt key {key:?}")))?;
-            refold(conn, scheduler, CardId::from_uuid(card), key)?;
-            mark_studied(conn, card)?;
-            copy_card_to_prompts(conn, card)
+            pending.answered(card, key);
+            Ok(())
         }
     }
 }
@@ -432,14 +472,27 @@ fn mark_added(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
 }
 
 /// [`mark_added`] and [`mark_edited`] for a card in one write, as every
-/// change to a card needs both.
+/// change to a card needs both. A card whose source said when it was made
+/// (`CardField::Added`) keeps that time.
 fn mark_card_times(conn: &Connection, card: Uuid, wall_ms: i64) -> Result<()> {
     conn.prepare_cached(
-        "UPDATE cards SET added = CASE WHEN added = 0 OR added > ?2 THEN ?2 ELSE added END,
+        "UPDATE cards SET added = CASE WHEN (added = 0 OR added > ?2) AND NOT EXISTS
+                                         (SELECT 1 FROM field_clocks WHERE entity = ?1 AND field = 'added')
+                                       THEN ?2 ELSE added END,
                           edited = MAX(edited, ?3)
          WHERE id = ?1 AND (added = 0 OR added > ?2 OR edited < ?3)",
     )?
     .execute(params![card, wall_ms.max(1), wall_ms])?;
+    Ok(())
+}
+
+/// An imported card's source and the version of it the card took, as one
+/// last-write-wins field.
+fn set_source(conn: &Connection, card: Uuid, mark: &SourceMark, hlc: &[u8]) -> Result<()> {
+    if claim(conn, card.as_bytes(), "source", hlc)? {
+        conn.prepare_cached("UPDATE cards SET source = ?2, source_version = ?3 WHERE id = ?1")?
+            .execute(params![card, mark.id, mark.version])?;
+    }
     Ok(())
 }
 

@@ -18,3 +18,5 @@ pub mod untrusted;
 pub mod version_vector;
 
 pub use error::{CoreError, Result};
+#[cfg(feature = "fold-count")]
+pub use scheduler::fold_count;

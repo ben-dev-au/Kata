@@ -1954,6 +1954,7 @@ dependencies = [
  "fsrs",
  "getrandom 0.4.3",
  "jiff 1.1.0",
+ "kata-core",
  "kata-render",
  "memchr",
  "peak_alloc",

@@ -105,6 +105,8 @@ pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
         CardField::Front(text) | CardField::Back(text) | CardField::Extra(text) => Value::Text(text.clone()),
         CardField::Tags(items) | CardField::Choices(items) => json_list(items)?,
         CardField::Suspended(on) | CardField::Nice(on) => Value::Integer(i64::from(*on)),
+        CardField::Source(mark) => Value::Text(mark.id.clone()),
+        CardField::SourceAnswers(at) | CardField::Added(at) => Value::Integer(*at),
     })
 }
 

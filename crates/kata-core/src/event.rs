@@ -122,6 +122,23 @@ pub enum CardField {
     /// The card is nice to learn, not must-learn (as is every card in a
     /// deck marked so).
     Nice(bool),
+    /// Where an imported card came from, and the version of it the card
+    /// last took, so the same file can come in again.
+    Source(SourceMark),
+    /// The latest of the source's own answer times the card has taken in.
+    SourceAnswers(i64),
+    /// When the card was first made, as its source says: set by a first
+    /// import only, and then the card's added time.
+    Added(i64),
+}
+
+/// A card's source: `anki:<guid>` or `mochi:<id>` (at most 200 bytes), and
+/// the source's own modified time for it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceMark {
+    pub id: String,
+    pub version: i64,
 }
 
 impl Op {
@@ -197,7 +214,13 @@ impl CardField {
         match self {
             Self::Front(s) | Self::Back(s) | Self::Extra(s) => s.len(),
             Self::Tags(items) | Self::Choices(items) => list_bytes(items),
-            Self::Deck(_) | Self::Kind(_) | Self::Suspended(_) | Self::Nice(_) => 0,
+            Self::Source(mark) => mark.id.len(),
+            Self::Deck(_)
+            | Self::Kind(_)
+            | Self::Suspended(_)
+            | Self::Nice(_)
+            | Self::SourceAnswers(_)
+            | Self::Added(_) => 0,
         }
     }
 
@@ -214,6 +237,9 @@ impl CardField {
             Self::Suspended(_) => "suspended",
             Self::Choices(_) => "choices",
             Self::Nice(_) => "nice",
+            Self::Source(_) => "source",
+            Self::SourceAnswers(_) => "source_answers",
+            Self::Added(_) => "added",
         }
     }
 }

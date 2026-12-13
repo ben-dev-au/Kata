@@ -34,7 +34,7 @@ use std::time::Duration;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use self::apply::{DECK_IS_LIVE, Table, apply_event, entity_clock, seq_value, target};
+use self::apply::{DECK_IS_LIVE, Pending, Table, apply_event, entity_clock, finish, seq_value, target};
 use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
@@ -686,6 +686,7 @@ impl Library {
         let (mut hlc, _) = position(&tx, self.device)?;
         let mut report = ApplyReport::default();
         let mut applied = Vec::with_capacity(events.len());
+        let mut pending = Pending::default();
         for event in events {
             if event.id.seq == 0 || event.hlc.device != event.id.device {
                 return Err(CoreError::InvalidInput(format!(
@@ -701,11 +702,12 @@ impl Library {
                 continue;
             }
             hlc.observe(event.hlc, now);
-            apply_event(&tx, &self.scheduler, event)?;
+            apply_event(&tx, event, &mut pending)?;
             insert_event(&tx, event, Made::Elsewhere)?;
             report.applied += 1;
             applied.push(event);
         }
+        finish(&tx, &self.scheduler, pending)?;
         // Render each changed card once, however many of its edits arrived.
         let changed = render::cards_to_render(applied);
         render::invalidate(&tx, &changed)?;
@@ -728,11 +730,13 @@ impl Library {
         }
         tx.execute("DELETE FROM rendered", [])?;
         {
+            let mut pending = Pending::default();
             let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;
             for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 let event: Event = serde_json::from_str(&body?)?;
-                apply_event(&tx, &self.scheduler, &event)?;
+                apply_event(&tx, &event, &mut pending)?;
             }
+            finish(&tx, &self.scheduler, pending)?;
         }
         tx.commit()?;
         // Every render is gone, so a card held back as timed out renders
@@ -822,6 +826,7 @@ impl Library {
         };
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
+        let mut pending = Pending::default();
         // One write is one change: its deletes are one delete.
         let first = EventId { device: self.device, seq };
         for mut op in ops {
@@ -838,11 +843,12 @@ impl Library {
                 None => hlc.tick(now),
             };
             let event = Event { id: EventId { device: self.device, seq }, hlc: reading, op };
-            apply_event(&tx, &self.scheduler, &event)?;
+            apply_event(&tx, &event, &mut pending)?;
             insert_event(&tx, &event, Made::Here)?;
             seq += 1;
             events.push(event);
         }
+        finish(&tx, &self.scheduler, pending)?;
         let changed = render::cards_to_render(&events);
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;
