@@ -242,6 +242,15 @@ async fn set_archived(
 }
 
 #[tauri::command]
+async fn delete_counts(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+) -> Result<DeleteCounts, CommandError> {
+    on_library(shared, timing, move |lib| commands::delete_counts(lib, &id)).await
+}
+
+#[tauri::command]
 async fn delete_tree(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
@@ -545,6 +554,7 @@ pub fn run() {
             rename_deck,
             move_deck,
             set_archived,
+            delete_counts,
             delete_tree,
             archived,
             recently_deleted,

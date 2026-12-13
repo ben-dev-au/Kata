@@ -563,6 +563,8 @@ export interface CoreApi {
   moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
   /** Archive or restore a deck or collection; each keeps its own flag (decision 118). */
   setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
+  /** What deleting the deck would take, archived decks inside included; changes nothing. */
+  deleteCounts(id: string): Promise<DeleteCounts>;
   /** Delete a deck with every deck inside it and all their cards; how much it took. */
   deleteTree(id: string): Promise<DeleteCounts>;
   /** The decks and collections archived themselves, by name. */

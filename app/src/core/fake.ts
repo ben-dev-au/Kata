@@ -858,6 +858,15 @@ export class FakeCore implements CoreApi {
     });
   }
 
+  deleteCounts(deckId: string): Promise<DeleteCounts> {
+    return this.#answer(() => {
+      parsedId(deckId);
+      const deck = this.#liveDeck(deckId, true);
+      const decks = subtree(this.#places(), deck.id);
+      return { decks: decks.length, cards: decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), 0) };
+    });
+  }
+
   deleteTree(deckId: string): Promise<DeleteCounts> {
     return this.#answer(() => {
       parsedId(deckId);

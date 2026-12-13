@@ -347,6 +347,15 @@ pub fn set_archived(lib: &mut Library, kind: &str, id: &str, archived: bool) -> 
     lib.set_archived(target, archived).map_err(CommandError::or_gone)
 }
 
+/// What deleting a deck would take, for the question before it.
+///
+/// # Errors
+/// `BadId`; the library's own errors (a deleted deck).
+pub fn delete_counts(lib: &Library, id: &str) -> Result<DeleteCounts, CommandError> {
+    let id = deck_id(id)?;
+    lib.delete_counts(id).map_err(CommandError::or_gone)
+}
+
 /// Delete a deck with everything inside it; says how much it took.
 ///
 /// # Errors

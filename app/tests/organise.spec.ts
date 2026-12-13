@@ -5,8 +5,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 interface Fake {
+  createDeck(name: string, collection: string | null): Promise<string>;
   deckNamed(name: string): string;
   moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
+  setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
 }
 
 const BREAKPOINT = 760;
@@ -38,6 +40,30 @@ async function nest(page: Page): Promise<void> {
   });
   await expect(deck(home(page), "Five due")).toHaveCount(0);
 }
+
+test("review_due_on_a_deck_of_decks_asks_what_they_have_due", async ({ page }) => {
+  // A course holding only topics: nothing of its own, 14 due inside.
+  await page.goto("/?library=stacks");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const course = await fake.createDeck("Course", null);
+    await fake.moveDeck(fake.deckNamed("Five due"), course, null);
+    await fake.moveDeck(fake.deckNamed("Nine due"), course, null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await deck(home(page), "Course").click();
+  const page_ = top(page);
+  await expect(page_).toHaveAttribute("data-page", "deck");
+  await expect(page_.locator("[data-figure=due] b")).toHaveText("14");
+  const review = page_.locator("[data-mode=review]");
+  await expect(review).toContainText("14 cards");
+  // Every practice mode is open: the cards inside can be studied.
+  await expect(page_.locator("[data-mode=typed]")).toBeEnabled();
+  await review.click();
+  await expect(page.locator("[data-review]")).toBeVisible();
+  await expect(page.locator("[data-review] [data-review-what]")).toHaveText("Course");
+});
 
 test("expanding_a_stack_shows_its_decks_under_it", async ({ page }) => {
   await nest(page);
@@ -152,6 +178,21 @@ test("deleting_a_parent_says_what_goes_with_it", async ({ page }) => {
   await ask.getByRole("button", { name: "Cancel" }).click();
   await expect(ask).toHaveCount(0);
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("None due");
+});
+
+test("deleting_counts_archived_decks_inside_too", async ({ page }) => {
+  await nest(page);
+  // "Nine due", three levels down, is archived: Home leaves it out, but Delete takes it.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("Nine due"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await deck(home(page), "None due").click();
+  await expect(top(page).locator("[data-figure=cards] b")).toHaveText("100");
+  await top(page).locator("[data-delete-deck]").click();
+  const ask = page.getByRole("dialog", { name: "Delete None due and everything in it?" });
+  await expect(ask).toContainText("2 decks inside, 150 cards and their history.");
 });
 
 test("recently_deleted_lists_a_delete_and_restore_brings_it_all_back", async ({ page }) => {

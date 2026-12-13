@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { DeckSummary } from "../core/api";
-import { buildTree, decksInside, findNode, sortTree } from "./tree";
+import { buildTree, decksInside, findNode, sortTree, wholeDeck } from "./tree";
 
 const deck = (id: string, parent: string | null, more: Partial<DeckSummary> = {}): DeckSummary => ({
   id,
@@ -72,4 +72,30 @@ test("a_deck_is_found_with_its_path_from_the_top", () => {
   const tree = buildTree([deck("uni", null), deck("bio", "uni"), deck("week", "bio")], TODAY);
   expect(findNode(tree, "week")?.path.map((n) => n.deck.id)).toEqual(["uni", "bio", "week"]);
   expect(findNode(tree, "nope")).toBeNull();
+});
+
+test("new_cards_through_a_stack_never_pass_the_days_slots", () => {
+  // Twenty new a day, ten topics each offering twenty: studying the course gives twenty, not 200.
+  const topics = Array.from({ length: 10 }, (_, i) => deck(`t${String(i)}`, "course", { newCards: 20, newLeft: 20, startedCards: i === 0 ? 3 : 0, unreviewed: 30, total: 30 }));
+  const [course] = buildTree([deck("course", null, { newLeft: 20 }), ...topics], TODAY);
+  // Cards begun today ask their new side without a slot.
+  expect(course?.totals.fresh).toBe(23);
+});
+
+test("the_whole_deck_counts_everything_inside_for_studying_it", () => {
+  const [course] = buildTree(
+    [
+      deck("course", null, { newLeft: 20 }),
+      deck("bio", "course", { due: 6, dueCards: 5, new: 30, newCards: 15, newLeft: 20, total: 40, unreviewed: 30, learning: 5, mastered: 5, nextDue: null }),
+      deck("chem", "bio", { due: 9, dueCards: 9, new: 10, newCards: 10, newLeft: 20, total: 20, unreviewed: 10, mastered: 10, startedCards: 2 }),
+    ],
+    TODAY,
+  );
+  if (!course) throw new Error("no course");
+  const whole = wholeDeck(course);
+  expect(whole.id).toBe("course");
+  expect(whole.name).toBe("course");
+  expect([whole.due, whole.dueCards, whole.new, whole.total, whole.unreviewed, whole.learning, whole.mastered]).toEqual([15, 14, 40, 60, 40, 5, 15]);
+  // The day's slots are shared: 25 offered across the tree, 20 can begin.
+  expect([whole.newCards, whole.startedCards]).toEqual([20, 2]);
 });

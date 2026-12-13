@@ -4,7 +4,7 @@ import type { DeckSummary } from "../core/api";
 import { readSort, sortDecks, writeSort, type Sortable, type SortKey } from "./sort";
 import type { Totals } from "./totals";
 
-const TOTALS: Totals = { dueCards: 0, due: 0, fresh: 0, reviewedToday: 0, total: 10, mastered: 0, learning: 0, unreviewed: 10, lastStudied: null, changed: 0, learnBy: null, nextDue: null };
+const TOTALS: Totals = { dueCards: 0, due: 0, fresh: 0, started: 0, newCards: 0, newLeft: 0, reviewedToday: 0, total: 10, mastered: 0, learning: 0, unreviewed: 10, lastStudied: null, changed: 0, learnBy: null, nextDue: null };
 
 function node(name: string, more: Partial<Totals>): Sortable {
   return { deck: { id: name, name } as DeckSummary, totals: { ...TOTALS, ...more } };

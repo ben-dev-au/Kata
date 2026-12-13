@@ -15,6 +15,7 @@ pub const COMMANDS: &[&str] = &[
     "rename_deck",
     "move_deck",
     "set_archived",
+    "delete_counts",
     "delete_tree",
     "archived",
     "recently_deleted",

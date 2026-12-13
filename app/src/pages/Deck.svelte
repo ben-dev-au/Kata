@@ -17,7 +17,7 @@
   import MoveDialog from "../names/MoveDialog.svelte";
   import { dayText } from "../home/card";
   import StackTree from "../home/StackTree.svelte";
-  import { buildTree, decksInside, findNode, sortTree } from "../home/tree";
+  import { buildTree, decksInside, findNode, idsIn, sortTree, wholeDeck } from "../home/tree";
   import { longDate } from "../settings/time";
   import { dayStamp } from "../home/stamp";
 
@@ -39,6 +39,8 @@
   const totals = $derived(found?.node.totals ?? null);
   /** What the deck and everything inside it hold; nothing while it isn't shown. */
   const held = $derived(totals ?? { dueCards: 0, total: 0, mastered: 0, learning: 0, unreviewed: 0 });
+  /** The deck as studying it sees it: everything inside it counts (decision 112). */
+  const whole = $derived(found ? wholeDeck(found.node) : deck);
   const above = $derived(found ? found.path.slice(0, -1).map((n) => n.deck) : []);
   const inside = $derived(found ? sortTree(found.node.children, home.sort) : []);
   const collection = $derived(deck?.collection ? (library.collection(deck.collection) ?? null) : null);
@@ -52,8 +54,15 @@
     return { decks, cards, words: decks > 0 ? `${plural(decks, "deck")} inside and ${plural(cards, "card")}` : plural(cards, "card") };
   });
 
-  function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
+  /** What Delete takes, archived decks inside included, read as the question opens; Home's count until then. */
+  let deleting = $state<{ decks: number; cards: number } | null>(null);
+  const goes = $derived(deleting ? { decks: deleting.decks - 1, cards: deleting.cards } : takes);
+
+  async function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
     asker = from;
+    if (what === "delete") {
+      deleting = await library.core.deleteCounts(id).catch(() => null);
+    }
     asking = what;
   }
 
@@ -126,7 +135,8 @@
     if (!today || today.budgetMs === null || today.holidayUntil !== null) {
       return null;
     }
-    return today.byDeck.find(([deckId]) => deckId === id)?.[1] ?? 0;
+    const ids = found ? idsIn(found.node) : new Set([id]);
+    return today.byDeck.reduce((sum, [deckId, count]) => (ids.has(deckId) ? sum + count : sum), 0);
   });
 
   /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
@@ -157,7 +167,7 @@
 
   $effect(() => {
     void library.changes;
-    const cards = deck?.total ?? 0;
+    const cards = held.total;
     started += 1;
     const n = started;
     if (cards === 0) {
@@ -196,7 +206,7 @@
 
   /** Why `mode` can't open, as far as is known now. */
   function why(mode: StudyMode): string | undefined {
-    return deck && allSuspended(deck) ? ALL_SUSPENDED : reasons?.[mode];
+    return whole && allSuspended(whole) ? ALL_SUSPENDED : reasons?.[mode];
   }
 
   /** Read the library again, which reads the cards on screen again too. */
@@ -205,14 +215,14 @@
   }
 
   const resting = $derived.by(() => {
-    if (!deck || held.total === 0) {
+    if (!whole || held.total === 0) {
       return "Add cards to start.";
     }
-    if (allSuspended(deck)) {
+    if (allSuspended(whole)) {
       return ALL_SUSPENDED;
     }
     // New prompts the day's slots left out: tomorrow brings more.
-    if (deck.new > 0) {
+    if (whole.new > 0) {
       return "Nothing due. More new cards tomorrow.";
     }
     return "Nothing due. Your deck is resting.";
@@ -251,7 +261,7 @@
     if (router.current.key !== entryKey || review.isOpen || !from.isConnected) {
       return;
     }
-    if (why(mode) !== undefined || (deck?.total ?? 0) === 0) {
+    if (why(mode) !== undefined || held.total === 0) {
       shrug(from);
       return;
     }
@@ -273,6 +283,7 @@
 </script>
 
 {#if deck}
+  {@const all = whole ?? deck}
   <PageHead title={deck.name} back />
   <DeckPath
     name={deck.name}
@@ -312,21 +323,21 @@
             <span class="start">Start</span>
           </button>
           <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
-            <span><b>{n(held.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <span><b>{n(held.dueCards)} due in all</b><span>{reviewDueLine(all)}.</span></span>
             <Icon name="chevron" />
           </button>
-        {:else if share !== null && readyIn(deck) > 0}
+        {:else if share !== null && readyIn(all) > 0}
           <button class="mode" data-mode="review" onclick={(e) => shrug(e.currentTarget)}>
             <span><b>Review today's</b><span>This deck's part of today is done.</span></span>
           </button>
           <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
-            <span><b>{n(held.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <span><b>{n(held.dueCards)} due in all</b><span>{reviewDueLine(all)}.</span></span>
             <Icon name="chevron" />
           </button>
-        {:else if readyIn(deck) > 0}
+        {:else if readyIn(all) > 0}
           <!-- On a holiday the day offers nothing; a deck opened anyway asks what it has due. -->
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget, (today?.holidayUntil ?? null) === null ? "today" : "allDue")}>
-            <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(deck)}.</span></span>
+            <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(all)}.</span></span>
             <span class="start">Start</span>
           </button>
         {:else}
@@ -372,9 +383,9 @@
             <span><b>Deck settings</b></span>
             <Icon name="chevron" />
           </button>
-          <button class="mode" data-move-deck onclick={(e) => ask("move", e.currentTarget)}><span><b>Move to</b></span></button>
-          <button class="mode" data-archive-deck onclick={(e) => ask("archive", e.currentTarget)}><span><b>Archive</b></span></button>
-          <button class="mode" data-delete-deck onclick={(e) => ask("delete", e.currentTarget)}><span><b>Delete</b></span></button>
+          <button class="mode" data-move-deck onclick={(e) => void ask("move", e.currentTarget)}><span><b>Move to</b></span></button>
+          <button class="mode" data-archive-deck onclick={(e) => void ask("archive", e.currentTarget)}><span><b>Archive</b></span></button>
+          <button class="mode" data-delete-deck onclick={(e) => void ask("delete", e.currentTarget)}><span><b>Delete</b></span></button>
         </div>
       </section>
     </aside>
@@ -432,8 +443,8 @@
     <AskDialog title="Archive {deck.name}?" body="It leaves Home and today's reviews. Its {takes.words} are kept, with their history. Restore it any time from Archived." answers={archiveAnswers} onclose={asked} />
   {:else if asking === "delete"}
     <AskDialog
-      title={takes.decks > 0 ? `Delete ${deck.name} and everything in it?` : `Delete ${deck.name}?`}
-      body="{takes.decks > 0 ? `${plural(takes.decks, "deck")} inside, ${plural(takes.cards, "card")}` : plural(takes.cards, "card")} and their history. It stays in Recently deleted for 30 days.{takes.decks > 0 ? ' To keep a deck inside, move it out first.' : ''}"
+      title={goes.decks > 0 ? `Delete ${deck.name} and everything in it?` : `Delete ${deck.name}?`}
+      body="{goes.decks > 0 ? `${plural(goes.decks, "deck")} inside, ${plural(goes.cards, "card")}` : plural(goes.cards, "card")} and their history. It stays in Recently deleted for 30 days.{goes.decks > 0 ? ' To keep a deck inside, move it out first.' : ''}"
       answers={deleteAnswers}
       onclose={asked}
     />

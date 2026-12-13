@@ -86,6 +86,23 @@ fn deleting_a_parent_deletes_everything_inside_and_says_how_much() {
     assert_eq!(listed(&lib), ["Other"]);
 }
 
+/// The question before deleting counts what Delete takes, archived decks
+/// inside included, and changes nothing.
+#[test]
+fn delete_counts_say_what_delete_would_take_without_taking_it() {
+    let (mut lib, _) = device_at(T0);
+    let course = lib.create_deck("Course", None).unwrap();
+    let old = lib.create_deck("Old topic", None).unwrap();
+    lib.move_deck(old, Some(course), None).unwrap();
+    lib.add_card(course, card(CardKind::Basic, "Q")).unwrap();
+    lib.add_card(old, card(CardKind::Basic, "Q")).unwrap();
+    lib.set_deck(old, vec![kata_core::event::DeckField::Archived(true)]).unwrap();
+    let counts = lib.delete_counts(course).unwrap();
+    assert_eq!(counts, DeleteCounts { decks: 2, cards: 2 });
+    assert_eq!(listed(&lib), ["Course"]);
+    assert_eq!(lib.delete_tree(course).unwrap(), counts);
+}
+
 #[test]
 fn restoring_a_delete_brings_back_all_it_took() {
     let (mut lib, clock) = device_at(T0);
@@ -156,6 +173,57 @@ fn a_delete_made_elsewhere_lists_and_restores_the_same() {
     exchange(&mut phone, &mut mac);
     assert_eq!(listed(&phone), ["Course", "Topic"]);
     assert_eq!(phone.recently_deleted(now).unwrap(), []);
+}
+
+/// A card added elsewhere to a deck deleted here keeps the deck on Home;
+/// the deck's other cards stay restorable from Recently deleted.
+#[test]
+fn a_deck_kept_by_a_card_added_elsewhere_still_offers_the_rest_of_its_delete() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut mac, mac_clock) = device_at(T0);
+    let deck = phone.create_deck("Verbs", None).unwrap();
+    let first = phone.add_card(deck, card(CardKind::Basic, "one")).unwrap();
+    let second = phone.add_card(deck, card(CardKind::Basic, "two")).unwrap();
+    exchange(&mut phone, &mut mac);
+    phone.delete_tree(deck).unwrap();
+    mac_clock.advance(HOUR_MS);
+    mac.add_card(deck, card(CardKind::Basic, "three")).unwrap();
+    exchange(&mut phone, &mut mac);
+    assert_eq!(listed(&phone), ["Verbs"], "kept by the card added elsewhere");
+    let deleted = phone.recently_deleted(clock.now_ms() + HOUR_MS).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!((deleted[0].what, deleted[0].cards), (EntityRef::Deck(deck), 2));
+    phone.restore_deleted(deleted[0].what).unwrap();
+    assert!(
+        phone.is_live(EntityRef::Card(first)).unwrap() && phone.is_live(EntityRef::Card(second)).unwrap()
+    );
+}
+
+/// A deck deleted with its parent but changed meanwhile on another device
+/// comes back at the top; its cards, deleted with the tree, stay one delete
+/// to restore, not a list of single cards.
+#[test]
+fn a_deck_brought_back_by_an_edit_lists_its_cards_with_the_delete() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut mac, mac_clock) = device_at(T0);
+    let course = phone.create_deck("Course", None).unwrap();
+    let topic = phone.create_deck("Topic", None).unwrap();
+    phone.move_deck(topic, Some(course), None).unwrap();
+    let cards: Vec<_> =
+        ["one", "two"].iter().map(|f| phone.add_card(topic, card(CardKind::Basic, f)).unwrap()).collect();
+    exchange(&mut phone, &mut mac);
+    phone.delete_tree(course).unwrap();
+    mac_clock.advance(HOUR_MS);
+    mac.set_deck(topic, vec![kata_core::event::DeckField::Name("Topic 1".into())]).unwrap();
+    exchange(&mut phone, &mut mac);
+    assert_eq!(listed(&phone), ["Topic 1"], "at the top, its parent gone");
+    let now = clock.now_ms() + HOUR_MS;
+    let deleted = phone.recently_deleted(now).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!((deleted[0].what, deleted[0].cards), (EntityRef::Deck(course), 2));
+    assert_eq!(mac.recently_deleted(now).unwrap(), deleted);
+    phone.restore_deleted(deleted[0].what).unwrap();
+    assert!(cards.iter().all(|c| phone.is_live(EntityRef::Card(*c)).unwrap()));
 }
 
 /// The Archived view lists what was archived itself, by name, with how much

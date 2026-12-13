@@ -17,6 +17,7 @@
     "allow-rename-deck",
     "allow-move-deck",
     "allow-set-archived",
+    "allow-delete-counts",
     "allow-delete-tree",
     "allow-archived",
     "allow-recently-deleted",

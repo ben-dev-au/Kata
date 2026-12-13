@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import { cardWords, comesRound, dayText, mainNumber, readMain } from "./card";
 import type { Totals } from "./totals";
 
-const TOTALS: Totals = { dueCards: 0, due: 0, fresh: 0, reviewedToday: 0, total: 10, mastered: 4, learning: 2, unreviewed: 4, lastStudied: null, changed: 0, learnBy: null, nextDue: null };
+const TOTALS: Totals = { dueCards: 0, due: 0, fresh: 0, started: 0, newCards: 0, newLeft: 0, reviewedToday: 0, total: 10, mastered: 4, learning: 2, unreviewed: 4, lastStudied: null, changed: 0, learnBy: null, nextDue: null };
 
 test("the_main_number_is_cards_left_or_about_how_many_minutes", () => {
   const totals = { ...TOTALS, dueCards: 4, due: 7, fresh: 2 };

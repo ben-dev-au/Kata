@@ -67,8 +67,23 @@ export type OnToday = <T>(ask: (day: Day) => Promise<T>) => Promise<T>;
 /** Today in the device's zone, asked once: for a session with no library behind it. */
 const here: OnToday = (ask) => ask(todayHere());
 
+/** Cards mastered in `scope`: a deck's own and every deck's inside it (decision 112). */
 function mastered(decks: readonly DeckSummary[], scope: Scope): number {
-  return decks.filter((d) => scope.kind === "all" || d.id === scope.deck).reduce((sum, d) => sum + d.mastered, 0);
+  if (scope.kind === "all") {
+    return decks.reduce((sum, d) => sum + d.mastered, 0);
+  }
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- lives for this count, never shown
+  const inside = new Map<string, DeckSummary[]>();
+  for (const d of decks) {
+    if (d.parent !== null) inside.set(d.parent, [...(inside.get(d.parent) ?? []), d]);
+  }
+  let sum = 0;
+  const stack = decks.filter((d) => d.id === scope.deck);
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    sum += next.mastered;
+    stack.push(...(inside.get(next.id) ?? []));
+  }
+  return sum;
 }
 
 /**

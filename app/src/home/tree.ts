@@ -50,3 +50,46 @@ export function findNode(nodes: readonly TreeNode[], id: string): { node: TreeNo
   }
   return null;
 }
+
+/** Everything in `node`'s deck and the decks inside it, at every level. */
+function allDecks(node: TreeNode): DeckSummary[] {
+  const out: DeckSummary[] = [];
+  const stack = [node];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    out.push(next.deck);
+    stack.push(...next.children);
+  }
+  return out;
+}
+
+/** The ids of `node`'s deck and every deck inside it. */
+export function idsIn(node: TreeNode): Set<string> {
+  return new Set(allDecks(node).map((d) => d.id));
+}
+
+/**
+ * `node`'s deck as studying it sees it: its own cards and every deck's inside
+ * (decision 112), its counts added up and its new cards held to the day's
+ * slots, which every deck shares. Its name, settings and dates stay its own.
+ */
+export function wholeDeck(node: TreeNode): DeckSummary {
+  const decks = allDecks(node);
+  const sum = (pick: (d: DeckSummary) => number) => decks.reduce((total, d) => total + pick(d), 0);
+  const newLeft = Math.max(...decks.map((d) => Math.max(d.newLeft, d.newCards)));
+  return {
+    ...node.deck,
+    due: sum((d) => d.due),
+    dueCards: sum((d) => d.dueCards),
+    new: sum((d) => d.new),
+    total: sum((d) => d.total),
+    mastered: sum((d) => d.mastered),
+    learning: sum((d) => d.learning),
+    unreviewed: sum((d) => d.unreviewed),
+    reviewedToday: sum((d) => d.reviewedToday),
+    newCards: Math.min(sum((d) => d.newCards), newLeft),
+    startedCards: sum((d) => d.startedCards),
+    newTaken: sum((d) => d.newTaken),
+    nextDue: node.totals.nextDue,
+    lastStudied: node.totals.lastStudied,
+  };
+}

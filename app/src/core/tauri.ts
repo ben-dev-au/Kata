@@ -103,6 +103,10 @@ export class TauriCore implements CoreApi {
     return call("set_archived", { kind, id, archived });
   }
 
+  deleteCounts(id: string): Promise<DeleteCounts> {
+    return call("delete_counts", { id });
+  }
+
   deleteTree(id: string): Promise<DeleteCounts> {
     return call("delete_tree", { id });
   }
