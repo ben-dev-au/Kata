@@ -399,8 +399,12 @@ fn todays_view_reads_its_day_and_refuses_a_bad_one() {
     assert_eq!(json["budgetMs"], serde_json::Value::Null, "names cross in camelCase: {json}");
     assert_eq!(json["byDeck"][0][1], 4);
     assert_eq!(json["offered"][0]["key"], "front");
+    assert_eq!(json["dueLeftOut"], false);
+    // No daily time: nothing to catch up on, read on its own.
+    assert_eq!(commands::catching_up(&lib, &day(start)).unwrap(), None);
     let far = day(start - 3 * 24 * HOUR_MS);
     assert!(matches!(commands::today(&lib, &far), Err(CommandError::BadInput { .. })), "{far:?}");
+    assert!(matches!(commands::catching_up(&lib, &far), Err(CommandError::BadInput { .. })), "{far:?}");
     let parsed: DayInput =
         serde_json::from_value(serde_json::json!({ "zone": "Australia/Sydney", "now": 3 })).unwrap();
     assert_eq!(parsed, DayInput { zone: "Australia/Sydney".into(), now: 3 });
@@ -416,6 +420,7 @@ fn an_unknown_time_zone_is_refused_by_name() {
     let unknown = DayInput { zone: "Mars/Olympus_Mons".into(), now: clock.now_ms() };
     let refused = CommandError::UnknownZone { zone: "Mars/Olympus_Mons".into() };
     assert_eq!(commands::today(&lib, &unknown).unwrap_err(), refused);
+    assert_eq!(commands::catching_up(&lib, &unknown).unwrap_err(), refused);
     assert_eq!(commands::decks(&lib, &unknown).unwrap_err(), refused);
     let study = StudyInput { day: unknown, ..flip(clock.now_ms()) };
     assert_eq!(commands::study(&lib, &study, None, 10).unwrap_err(), refused);

@@ -19,7 +19,7 @@ use kata_core::settings::Setting;
 use kata_core::store::{Ask, Library, Scope, StudyQuery};
 
 const CARDS: usize = 35_000;
-const DECKS: usize = 20;
+const DECKS: usize = 50;
 const REVIEWED: usize = 5_000;
 const RUNS: usize = 200;
 const T0: i64 = 1_764_800_000_000;
@@ -140,6 +140,17 @@ fn today_view(lib: &mut Library, clock: &ManualClock, decks: &[DeckId], day_star
     gate.check("today() no limit", median(|| assert_ne!(lib.today(&day()).unwrap().offered.len(), 0)), 5.0);
     lib.set_setting(Setting::DailyMinutes, "60").unwrap();
     gate.check("today() 60 minutes", median(|| assert_ne!(lib.today(&day()).unwrap().offered.len(), 0)), 5.0);
+    let days = lib.catching_up(&day()).unwrap().expect("due work waits");
+    println!("{:<34} {days} days to catch up", "");
+    // Read on its own after today's counts (decision 107): it reads the
+    // offer again, asks about prompts spread through all that is due, and
+    // follows the days ahead. It measured 5.6 to 6.0 ms here; 7 ms leaves
+    // room for run-to-run noise and still catches a slower estimate.
+    gate.check(
+        "catching_up() 60 minutes",
+        median(|| assert!(lib.catching_up(&day()).unwrap().is_some())),
+        7.0,
+    );
     // A year's holiday from tomorrow: what falls due in it is listed to study
     // early, up to the list's most.
     let holiday = format!(r#"[{{"from":"{}","to":"{}"}}]"#, date(1), date(366));
@@ -200,6 +211,28 @@ fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
         median(|| assert_eq!(lib.study(&flip, after.as_deref(), 50).unwrap().prompts.len(), 50)),
         3.0,
     );
+    // A session sends every prompt it holds with each later page, so a page
+    // deep into "Keep going" or Cram is read holding all those before it:
+    // each is looked up to leave it out of what's left, a few microseconds
+    // each. 2,000 held measured 3.9 to 5.6 ms here with another job
+    // running; 8 ms leaves room for that and still catches a slower count.
+    for (name, mode) in [("Flip, all due", StudyMode::Flip), ("Cram", StudyMode::Cram)] {
+        let query = StudyQuery { mode, ask: Ask::AllDue, ..flip.clone() };
+        let mut held: Vec<PromptRef> = Vec::new();
+        let mut after = None;
+        for _ in 0..4 {
+            let page = lib.study_holding(&query, after.as_deref(), 500, &held).unwrap();
+            held.extend(page.prompts.iter().map(|p| p.view.prompt));
+            after = page.next;
+        }
+        gate.check(
+            &format!("study({name}) page 2,000 in, held"),
+            median(|| {
+                assert_eq!(lib.study_holding(&query, after.as_deref(), 50, &held).unwrap().prompts.len(), 50);
+            }),
+            8.0,
+        );
+    }
     for mode in [StudyMode::Typed, StudyMode::MultipleChoice, StudyMode::Match] {
         let practice = StudyQuery {
             scope: Scope::Deck(decks[7]),
@@ -277,7 +310,7 @@ fn main() -> ExitCode {
         1.0,
     );
     study(&lib, &decks, day_start, &mut gate);
-    let middle = lib.cards_page(decks[3], None, 800).unwrap().last().unwrap().id;
+    let middle = lib.cards_page(decks[3], None, 300).unwrap().last().unwrap().id;
     gate.check(
         "cards_page(100)",
         median(|| assert_eq!(lib.cards_page(decks[3], Some(middle), 100).unwrap().len(), 100)),

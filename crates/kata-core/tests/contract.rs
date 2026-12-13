@@ -237,6 +237,12 @@ impl Story {
                     plan["deck"] = serde_json::to_value(self.deck(&name)).unwrap();
                 }
                 assert_eq!(today["plans"], expected, "{at}: plans");
+            } else if field == "catchingUpDays" {
+                // Read on its own after the counts (decision 107); the
+                // counts say whether it has days to say.
+                let days = self.lib.catching_up(&self.day()).unwrap();
+                assert_eq!(&serde_json::to_value(days).unwrap(), value, "{at}: {field}");
+                assert_eq!(today["dueLeftOut"], days.is_some(), "{at}: dueLeftOut");
             } else if field != "offered" && field != "early" {
                 assert_eq!(&today[field], value, "{at}: {field}");
             }
@@ -246,7 +252,7 @@ impl Story {
     fn study(&self, arg: &Value, at: &str) {
         for key in arg.as_object().unwrap().keys() {
             assert!(
-                ["deck", "mode", "cards", "ask", "asks", "cardsAsked"].contains(&key.as_str()),
+                ["deck", "mode", "cards", "ask", "asks", "cardsAsked", "holding"].contains(&key.as_str()),
                 "{at}: no study key {key}"
             );
         }
@@ -256,11 +262,20 @@ impl Story {
         let ask: Ask = arg.get("ask").map_or(Ask::Today, |a| serde_json::from_value(a.clone()).unwrap());
         let query = StudyQuery { scope, mode, day: self.day(), cards, ask };
         let asks = u32::try_from(arg["asks"].as_u64().unwrap()).unwrap();
-        let mut page = self.lib.study(&query, None, PAGE).unwrap();
+        // Prompts the session already holds (front sides, by card number): no page asks them.
+        let mut held: Vec<PromptRef> = arg.get("holding").map_or_else(Vec::new, |numbers| {
+            numbers
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| PromptRef { card: self.card(n), key: "front".parse().unwrap() })
+                .collect()
+        });
+        let mut page = self.lib.study_holding(&query, None, PAGE, &held).unwrap();
         assert_eq!(page.total, Some(asks), "{at}: the first page's count");
         let mut seen = u32::try_from(page.prompts.len()).unwrap();
         // Nothing is answered, so the session holds every prompt read.
-        let mut held: Vec<PromptRef> = page.prompts.iter().map(|p| p.view.prompt).collect();
+        held.extend(page.prompts.iter().map(|p| p.view.prompt));
         let mut asked: Vec<CardId> = page.prompts.iter().map(|p| p.view.prompt.card).collect();
         let counted = matches!(mode, StudyMode::Flip | StudyMode::Cram) || cards.is_some();
         for _ in 0..1_000 {

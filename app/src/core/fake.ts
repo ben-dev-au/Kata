@@ -51,6 +51,7 @@ import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seen
 import { fold, sortKey } from "./fake-fold";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
+import { INTERVAL_MS } from "./fake-catching-up";
 import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
 import { normalisedSetting, workloadOf } from "./fake-workload";
 import { counted, dayIn, isZone, type ZonedDay } from "./zoned";
@@ -161,8 +162,6 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KEY = /^(front|back|c[1-9]\d*)$/;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/** How far each grade puts a prompt off, before doubling for each review it has had. */
-const INTERVAL_MS: Readonly<Record<Grade, number>> = { again: 10 * 60_000, hard: DAY_MS, good: 3 * DAY_MS, easy: 8 * DAY_MS };
 const MASTERED_MS = 21 * DAY_MS;
 const DAY_WINDOW_MS = 36 * 3_600_000;
 const MAX_SEARCH_CHARS = 200;
@@ -528,6 +527,8 @@ export class FakeCore implements CoreApi {
   readonly #heldWaiters = new Set<(left: Unsaved) => void>();
   /** Deleted cards' fronts as they last read, as the core keeps them, to name them by. */
   readonly #lastFronts = new Map<string, string>();
+  /** A deleted card's deck: the core keeps its prompts' deck for pricing their answers. */
+  readonly #lastDecks = new Map<string, string>();
   /** What opening found of the writes kept last time, not yet told. */
   #notices: OpeningNotice[] = [];
   /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
@@ -826,6 +827,15 @@ export class FakeCore implements CoreApi {
       this.#answer(() => {
         const day = checkDay(asked);
         return offer(this.#todaySource(day), day, Date.now()).today;
+      }),
+    );
+  }
+
+  catchingUp(asked: Day): Promise<number | null> {
+    return this.#afterWrites(() =>
+      this.#answer(() => {
+        const day = checkDay(asked);
+        return offer(this.#todaySource(day), day, Date.now(), "catchingUp").catchingUpDays;
       }),
     );
   }
@@ -1335,6 +1345,7 @@ export class FakeCore implements CoreApi {
     }
     this.#cardsById.delete(cardId);
     this.#lastFronts.set(cardId, card.front);
+    this.#lastDecks.set(cardId, card.deck);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
   }
@@ -1354,6 +1365,7 @@ export class FakeCore implements CoreApi {
     for (const card of this.#cards.get(deckId) ?? []) {
       this.#cardsById.delete(card.id);
       this.#lastFronts.set(card.id, card.front);
+      this.#lastDecks.set(card.id, card.deck);
     }
     this.#cards.delete(deckId);
   }
@@ -1427,11 +1439,22 @@ export class FakeCore implements CoreApi {
       if (card.suspended || !deck) continue;
       let ord = 0;
       for (const [key, schedule] of card.prompts) {
-        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, added: card.added, nice: Boolean(card.nice) || deck.nice });
+        prompts.push({ card: card.id, key, ord, deck: card.deck, due: schedule.due, last: schedule.last, reps: schedule.reps, added: card.added, nice: Boolean(card.nice) || deck.nice });
         ord += 1;
       }
     }
-    const answers = [...this.#reviews.values()].map((r) => ({ card: r.card, key: r.key, at: r.at, durationMs: r.durationMs, live: r.live }));
+    const deckOf = (card: string) => this.#cardsById.get(card)?.deck ?? this.#lastDecks.get(card) ?? null;
+    const seeded = this.#seeded();
+    const answers = [...this.#reviews.values()].map((r) => ({
+      card: r.card,
+      key: r.key,
+      at: r.at,
+      durationMs: r.durationMs,
+      again: r.grade === "again",
+      live: r.live,
+      deck: deckOf(r.card),
+      seeded: seeded.has(`${r.card}/${r.key}`),
+    }));
     const assessments = new Map(this.#decks.map((d) => [d.id, d.assessments]));
     return { prompts, answers, assessments, begun: this.#begun(day), workload: this.#workload() };
   }
@@ -1516,25 +1539,30 @@ export class FakeCore implements CoreApi {
   }
 
   /**
-   * Cards with a prompt whose first answer not undone came on `day`.
-   * A prompt reviewed before the library was made (its very first answer
-   * here, undone or not, found a last review) was begun then, not today.
+   * Prompts reviewed before the library was made, as `card/key`: the very
+   * first answer here, undone or not, found a last review.
    */
-  #begun(day: ZonedDay): Set<string> {
-    const prompts = new Map<string, { card: string; liveAt: number; firstAt: number; seeded: boolean }>();
+  #seeded(): Set<string> {
+    const earliest = new Map<string, { at: number; seeded: boolean }>();
     for (const r of this.#reviews.values()) {
       const key = `${r.card}/${r.key}`;
-      const p = prompts.get(key) ?? { card: r.card, liveAt: Infinity, firstAt: Infinity, seeded: false };
-      if (r.at < p.firstAt) {
-        p.firstAt = r.at;
-        p.seeded = r.before.last !== null;
-      }
-      if (r.live) {
-        p.liveAt = Math.min(p.liveAt, r.at);
-      }
-      prompts.set(key, p);
+      if (r.at < (earliest.get(key)?.at ?? Infinity)) earliest.set(key, { at: r.at, seeded: r.before.last !== null });
     }
-    return new Set([...prompts.values()].filter((p) => !p.seeded && p.liveAt !== Infinity && p.liveAt >= day.start && p.liveAt < day.end).map((p) => p.card));
+    return new Set([...earliest].filter(([, p]) => p.seeded).map(([key]) => key));
+  }
+
+  /**
+   * Cards with a prompt whose first answer not undone came on `day`.
+   * A prompt reviewed before the library was made was begun then, not today.
+   */
+  #begun(day: ZonedDay): Set<string> {
+    const seeded = this.#seeded();
+    const liveAt = new Map<string, { card: string; at: number }>();
+    for (const r of this.#reviews.values()) {
+      const key = `${r.card}/${r.key}`;
+      if (r.live && !seeded.has(key) && r.at < (liveAt.get(key)?.at ?? Infinity)) liveAt.set(key, { card: r.card, at: r.at });
+    }
+    return new Set([...liveAt.values()].filter((p) => p.at >= day.start && p.at < day.end).map((p) => p.card));
   }
 
   /** The live card and its schedule for `prompt`, checked as the core checks it. */

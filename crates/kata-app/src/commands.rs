@@ -138,9 +138,9 @@ pub struct StudyInput {
     /// What Flip asks: today's offer unless told otherwise.
     #[serde(default)]
     pub ask: Ask,
-    /// Every prompt the session has been given, answered or not; a later
-    /// page of today's offer leaves them out, and is refused with fewer than
-    /// it gave.
+    /// Every prompt the session has been given, answered or not; every page
+    /// leaves them out, and counts without them, and a later page of today's
+    /// offer is refused with fewer than it gave.
     #[serde(default)]
     pub holding: Vec<PromptInput>,
 }
@@ -533,6 +533,15 @@ pub struct NextDue {
 /// A day [`checked_day`] refuses; the library's own errors.
 pub fn today(lib: &Library, day: &DayInput) -> Result<Today, CommandError> {
     Ok(lib.today(&checked_day(lib, day)?)?)
+}
+
+/// Catching up on the user's day: the days the due work waiting today
+/// takes, or `None`. Home asks for it after [`today`]'s counts.
+///
+/// # Errors
+/// A day [`checked_day`] refuses; the library's own errors.
+pub fn catching_up(lib: &Library, day: &DayInput) -> Result<Option<u32>, CommandError> {
+    Ok(lib.catching_up(&checked_day(lib, day)?)?)
 }
 
 /// The user's day, worked out from its time zone and instant.

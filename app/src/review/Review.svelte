@@ -27,6 +27,8 @@
 
   const { review, motion, library, study } = useApp();
   const session = new Session(library.core, (ask) => library.askToday(ask));
+  // An answer's time leaves out time with Kata out of sight.
+  $effect(() => session.watchSight());
   const scope = review.scope;
   const mode = review.mode;
   /** Modes graded by the buttons, a key or a drag; the others by what was typed or picked. */
@@ -581,7 +583,7 @@
           <button class="btn" aria-disabled={retrying || undefined} onclick={readAgain}>Try again</button>
         </div>
       {:else if opened === "open" && session.done && session.summary.answered > 0}
-        <Done {practice} everyDeck={scope.kind === "all"} name={what} summary={session.summary} {minutes} {next} date={finishedOn} reduced={motion.reduced} />
+        <Done {practice} everyDeck={scope.kind === "all"} early={session.endedEarly !== null} name={what} summary={session.summary} {minutes} {next} date={finishedOn} reduced={motion.reduced} />
       {:else if opened === "open" && session.done}
         <div class="note">
           <p class="done">Nothing to study here</p>

@@ -6,6 +6,7 @@
 //! through the same path remote events take.
 
 mod apply;
+mod catching_up;
 mod codec;
 mod edit;
 mod export;

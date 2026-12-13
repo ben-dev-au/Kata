@@ -386,3 +386,13 @@ test("the next review comes with the date it falls on in the zone asked, as in t
     vi.useRealTimers();
   }
 });
+
+test("a seeded due prompt's first answer here is timed as a seen prompt's, as a reviewed prompt's is in the core", async () => {
+  const core = new FakeCore({ specs: [{ name: "Due", collection: null, cards: 3, due: 3, mastered: 0, reviewedToday: 0 }] });
+  const [prompt] = (await core.today(today())).offered;
+  if (!prompt) throw new Error("a due prompt");
+  // Over a minute and five times the seen prompts' usual 10 s, so distracted and counted as 10 s; beside a new
+  // prompt's usual 25 s it would count in full.
+  await core.review(prompt, "good", "flip", 100_000);
+  expect((await core.today(today())).usedMs).toBe(10_000);
+});

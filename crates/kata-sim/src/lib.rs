@@ -5,20 +5,21 @@
 
 pub mod learner;
 pub mod scenario;
+pub mod workers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::date::LocalDate;
 use kata_core::day::Day as LocalDay;
 use kata_core::event::{CardField, DeckField};
-use kata_core::ids::{DeckId, PromptKey, PromptRef};
+use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::{DAY_MS, PromptSchedule};
 use kata_core::settings::Setting;
 use kata_core::store::{Library, ORDER, Order};
 
-use crate::learner::Learner;
+use crate::learner::{Asked, Learner};
 use crate::scenario::{Course, Scenario};
 
 /// Day 0, a Monday. Days run midnight to midnight, UTC.
@@ -46,6 +47,12 @@ pub struct Day {
     pub early_answered: u32,
     /// What the day said catching up would take, if anything.
     pub catching_up_days: Option<u32>,
+    /// With [`Options::whole_offer`], the minutes the offer's answers were
+    /// expected to take: each at the learner's mean time, recall in
+    /// expectation.
+    pub expected_minutes: f64,
+    /// With [`Options::whole_offer`], each answer as it was asked.
+    pub asked: Vec<Asked>,
 }
 
 /// One topic's assessment: the mean predicted recall of its must-learn
@@ -61,6 +68,32 @@ pub struct Assessed {
 pub struct Outcome {
     pub per_day: Vec<Day>,
     pub assessments: Vec<Assessed>,
+    /// With [`Options::watch_from`], the first day from it on whose first
+    /// offer held every prompt that waited (was due) that day and is still
+    /// to answer: not answered since, or come back due. `None` if no day did.
+    pub caught_up: Option<u32>,
+}
+
+/// How a run is watched and studied, past its scenario.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Options {
+    /// The day whose waiting prompts [`Outcome::caught_up`] follows.
+    pub watch_from: Option<u32>,
+    /// The learner answers the whole of each day's first offer and stops,
+    /// so a day's minutes are the time its offer took.
+    pub whole_offer: bool,
+    /// How many times as long the learner takes over each topic's answers,
+    /// topic by topic in turn (the first topic the first, and round again),
+    /// or `None` for the same over every topic.
+    pub topic_speed: Option<&'static [f64]>,
+}
+
+/// What waited on the watched day, and which of it has been answered since.
+struct Watch {
+    from: u32,
+    waited: Option<Vec<PromptRef>>,
+    answered: HashSet<PromptRef>,
+    done: Option<u32>,
 }
 
 /// A course topic: its deck and must-learn prompts.
@@ -77,6 +110,10 @@ struct Run {
     /// library's only device, so its answers are every change.
     known: HashMap<PromptRef, PromptSchedule>,
     topics: Vec<Topic>,
+    /// Each course card's topic.
+    topic_of: HashMap<CardId, u32>,
+    watch: Option<Watch>,
+    options: Options,
 }
 
 /// Runs `scenario` for a learner `seed` makes, with today's order. The same
@@ -95,14 +132,44 @@ pub fn run(scenario: &Scenario, seed: u64) -> Outcome {
 /// As [`run`].
 #[must_use]
 pub fn run_with(scenario: &Scenario, seed: u64, order: Order) -> Outcome {
+    run_by(scenario, Learner::new(seed), order)
+}
+
+/// [`run_with`] for this `learner`, seeded as its own seed.
+///
+/// # Panics
+/// As [`run`].
+#[must_use]
+pub fn run_by(scenario: &Scenario, learner: Learner, order: Order) -> Outcome {
+    run_watched(scenario, learner, order, Options::default())
+}
+
+/// [`run_by`] watched and studied as `options` says.
+///
+/// # Panics
+/// As [`run`].
+#[must_use]
+pub fn run_watched(scenario: &Scenario, learner: Learner, order: Order, options: Options) -> Outcome {
+    let seed = learner.seed();
     kata_core::ids::seed_ids(seed);
     let first: LocalDate = FIRST_DAY.parse().expect("a date");
     let midnight = first.days_since_1970() * DAY_MS;
     let clock = ManualClock::new(midnight);
     let lib = Library::open_in_memory(Box::new(clock.clone())).expect("an in-memory library opens");
-    let mut run = Run { lib, clock, learner: Learner::new(seed), known: HashMap::new(), topics: Vec::new() };
+    let watch =
+        options.watch_from.map(|from| Watch { from, waited: None, answered: HashSet::new(), done: None });
+    let mut run = Run {
+        lib,
+        clock,
+        learner,
+        known: HashMap::new(),
+        topics: Vec::new(),
+        topic_of: HashMap::new(),
+        watch,
+        options,
+    };
     run.settings(scenario, first);
-    let mut outcome = Outcome { per_day: Vec::new(), assessments: Vec::new() };
+    let mut outcome = Outcome { per_day: Vec::new(), assessments: Vec::new(), caught_up: None };
     for day in 0..scenario.days {
         let day_start = midnight + i64::from(day) * DAY_MS;
         run.clock.set(day_start + STUDY_AT_MS);
@@ -116,9 +183,10 @@ pub fn run_with(scenario: &Scenario, seed: u64, order: Order) -> Outcome {
         outcome.per_day.push(if away {
             Day::default()
         } else {
-            run.study(&info, order, scenario.study_early)
+            run.study(day, &info, order, scenario.study_early)
         });
     }
+    outcome.caught_up = run.watch.and_then(|w| w.done);
     outcome
 }
 
@@ -154,6 +222,7 @@ impl Run {
             })
             .collect();
         let ids = self.lib.add_cards(deck, cards).expect("the topic's cards");
+        self.topic_of.extend(ids.iter().map(|&id| (id, topic)));
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -179,7 +248,7 @@ impl Run {
         let topics = self.topics.iter().zip(0u32..).filter(|(t, _)| t.assessed_on == Some(day));
         topics
             .map(|(t, topic)| {
-                let total: f64 = t.must.iter().map(|p| self.learner.recall(self.known.get(p), now)).sum();
+                let total: f64 = t.must.iter().map(|p| self.learner.recall(*p, self.known.get(p), now)).sum();
                 #[allow(clippy::cast_precision_loss, reason = "a count of cards")]
                 let must_recall = if t.must.is_empty() { 0.0 } else { total / t.must.len() as f64 };
                 Assessed { topic, day, must_recall }
@@ -189,7 +258,7 @@ impl Run {
 
     /// A day's study as the app asks it: today's offer, a page at a time,
     /// read again after each page, until it offers nothing.
-    fn study(&mut self, day: &LocalDay, order: Order, study_early: bool) -> Day {
+    fn study(&mut self, n: u32, day: &LocalDay, order: Order, study_early: bool) -> Day {
         let mut result = Day::default();
         let mut spent_ms: u64 = 0;
         let mut first_read = true;
@@ -197,8 +266,27 @@ impl Run {
             let today = self.lib.today_with(day, order).expect("today's view");
             if first_read {
                 result.offered = u32::try_from(today.offered.len()).unwrap_or(u32::MAX);
-                result.catching_up_days = today.catching_up_days;
+                // As Home reads it: on its own, after the counts.
+                result.catching_up_days = if today.due_left_out {
+                    self.lib.catching_up_with(day, order).expect("catching up")
+                } else {
+                    None
+                };
                 first_read = false;
+                self.watch_offer(n, &today.offered);
+                if self.options.whole_offer {
+                    for prompt in today.offered {
+                        let new = !self.known.contains_key(&prompt);
+                        let asked = self.asked(prompt);
+                        let expected = self.learner.expected_ms(asked) * self.speed(prompt) / 60_000.0;
+                        result.expected_minutes += expected;
+                        result.asked.push(asked);
+                        spent_ms += u64::from(self.answer(prompt));
+                        result.answered += 1;
+                        result.new_answered += u32::from(new);
+                    }
+                    break;
+                }
             }
             if today.offered.is_empty() {
                 // What's left of the day's time can go to studying early.
@@ -232,13 +320,55 @@ impl Run {
         result
     }
 
+    /// On day `n`'s first read: notes what waits on the watched day, and
+    /// whether this offer holds all of it still to answer.
+    fn watch_offer(&mut self, n: u32, offered: &[PromptRef]) {
+        let now = self.clock.now_ms();
+        let Some(watch) = &mut self.watch else { return };
+        if n < watch.from || watch.done.is_some() {
+            return;
+        }
+        let due = |p: &PromptRef| self.known.get(p).and_then(|s| s.due_ms).is_some_and(|due| due <= now);
+        let waited =
+            watch.waited.get_or_insert_with(|| self.known.keys().filter(|p| due(p)).copied().collect());
+        let offered: HashSet<&PromptRef> = offered.iter().collect();
+        let open = waited.iter().filter(|p| !watch.answered.contains(p) || due(p));
+        if open.into_iter().all(|p| offered.contains(p)) {
+            watch.done = Some(n);
+        }
+    }
+
+    /// How many times as long the learner takes over `prompt`'s topic.
+    fn speed(&self, prompt: PromptRef) -> f64 {
+        self.options
+            .topic_speed
+            .zip(self.topic_of.get(&prompt.card))
+            .and_then(|(speeds, &topic)| speeds.get(topic as usize % speeds.len().max(1)).copied())
+            .unwrap_or(1.0)
+    }
+
+    /// `prompt` as it is asked now.
+    fn asked(&self, prompt: PromptRef) -> Asked {
+        let schedule = self.known.get(&prompt);
+        let new = schedule.is_none_or(|s| s.memory.is_none());
+        Asked { new, recall: self.learner.recall(prompt, schedule, self.clock.now_ms()) }
+    }
+
     /// The learner answers one prompt; gives the time it took.
     fn answer(&mut self, prompt: PromptRef) -> u32 {
         let now = self.clock.now_ms();
+        if let Some(watch) = &mut self.watch
+            && watch.waited.is_some()
+        {
+            watch.answered.insert(prompt);
+        }
         let schedule = self.known.get(&prompt);
         let new = schedule.is_none_or(|s| s.memory.is_none());
-        let again = !self.learner.remembers(schedule, now);
-        let ms = Learner::time_ms(new, again);
+        let again = !self.learner.remembers(prompt, schedule, now);
+        let ms = self.learner.time_ms(new, again);
+        let speed = self.speed(prompt);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "an answer's ms")]
+        let ms = (f64::from(ms) * speed).round() as u32;
         self.clock.advance(i64::from(ms));
         let grade = if again { Grade::Again } else { Grade::Good };
         let done = self.lib.review(prompt, grade, StudyMode::Flip, ms).expect("an answer");

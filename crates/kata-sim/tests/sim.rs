@@ -2,8 +2,8 @@
 //! The simulator itself (runs repeat exactly), and the day it runs: within
 //! the time, back to normal when it said, must-learn kept near the research.
 
-use kata_sim::run;
 use kata_sim::scenario::{self, Scenario};
+use kata_sim::{run, workers};
 
 #[test]
 fn the_same_seed_gives_the_same_run() {
@@ -89,17 +89,7 @@ fn current_new_cards_keep_coming_while_older_catch_up() {
 #[cfg_attr(debug_assertions, ignore = "slow in debug; run with --release")]
 fn the_course_keeps_must_learn_near_the_research_figure() {
     let course = scenario::course_150_away_10();
-    let outcomes: Vec<kata_sim::Outcome> = std::thread::scope(|s| {
-        let runs: Vec<_> = (1..=20)
-            .map(|seed| {
-                s.spawn({
-                    let course = &course;
-                    move || run(course, seed)
-                })
-            })
-            .collect();
-        runs.into_iter().map(|r| r.join().unwrap()).collect()
-    });
+    let outcomes = workers::each(20, |n| run(&course, u64::from(n) + 1));
     let recall: Vec<f64> =
         outcomes.iter().flat_map(|o| o.assessments.iter().map(|a| a.must_recall)).collect();
     #[allow(clippy::cast_precision_loss, reason = "a few hundred assessments")]

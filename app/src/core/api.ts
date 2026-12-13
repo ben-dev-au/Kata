@@ -139,7 +139,7 @@ export interface StudyQuery {
   cards: number | null;
   /** What Flip asks; today's offer when left out. */
   ask?: Ask;
-  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): a later page of today's offer leaves them out, and is refused with fewer than it gave. */
+  /** Every prompt the session has been given, whether waiting, skipped, set aside or answered (an answer may not have reached the core yet): every page leaves them out, and counts without them; a later page of today's offer is refused with fewer than it gave. */
   holding?: PromptRef[];
 }
 
@@ -189,7 +189,7 @@ export interface Today {
   day: CountedDay;
   /** The day's time (ms), or `null` with no daily time set. */
   budgetMs: number | null;
-  /** Time today's answers took, every device's, undone ones left out. */
+  /** Time today's answers took, every device's, undone ones left out, each 2 s at least, and a distracted one (over a minute and five times its deck's usual) counted as a usual answer in its deck. */
   usedMs: number;
   /** The prompts to ask, in order. */
   offered: PromptRef[];
@@ -197,8 +197,8 @@ export interface Today {
   byDeck: [string, number][];
   /** Whole minutes left, rounded up; `null` with no daily time. */
   minutesLeft: number | null;
-  /** When due prompts are left out: the days, today first, their work takes. */
-  catchingUpDays: number | null;
+  /** Whether due prompts are left out: then `catchingUp` says the days their work takes, and Home keeps a line for it. */
+  dueLeftOut: boolean;
   /** Nice-to-learn cards with a prompt, due or new, that today leaves out. */
   niceWaiting: number;
   /** On a holiday, its last local day (days since 1970); holidays that overlap or follow on count as one. */
@@ -515,6 +515,11 @@ export interface CoreApi {
   study(query: StudyQuery, after: string | null, limit: number): Promise<StudyPage>;
   /** What today offers on the user's day, once queued writes have landed. */
   today(day: Day): Promise<Today>;
+  /**
+   * The days, today first, the due work waiting today takes at each day's time, or `null` when nothing due is left
+   * out, with no daily time, or on a holiday. Read on its own after `today`, which it takes longer than (decision 107).
+   */
+  catchingUp(day: Day): Promise<number | null>;
   /** The workload settings, once queued writes have landed. */
   workload(): Promise<Workload>;
   /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */

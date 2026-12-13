@@ -370,8 +370,39 @@ test("with_a_daily_time_the_ready_bar_says_about_how_long_and_what_waits", async
   await expect(home(page).locator("[data-ready] .more")).toHaveText(/^About \d+ min, from/);
   await elsewhere(page, { dailyMinutes: 5, niceFirst: true });
   await expect(home(page).locator("[data-ready-time]")).toHaveText(/^About [1-5] minutes?, from \d+ decks?$/);
-  await expect(home(page).locator("[data-catching-up-line]")).toHaveText(/^Catching up: about \d+ days? at 5 minutes$/);
+  await expect(home(page).locator("[data-catching-up-line]")).toHaveText(/^Catching up on what's waiting: about \d+ days? at 5 minutes$/);
   await expect(home(page).locator("[data-nice-waiting]")).toHaveText(/^\d+ nice-to-learn cards? (is|are) waiting$/);
+});
+
+test("the_catching_up_line_comes_after_the_counts_and_nothing_moves", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => "kataFake" in window);
+  // Hold the catching-up read back until let go, as a slow estimate would be.
+  await page.evaluate(() => {
+    const held = window as unknown as { kataFake: { catchingUp(day: unknown): Promise<number | null> }; kataLetGo?: () => void };
+    const fake = held.kataFake;
+    const read = fake.catchingUp.bind(fake);
+    fake.catchingUp = (day) =>
+      new Promise((done) => {
+        held.kataLetGo = () => {
+          done(read(day));
+        };
+      });
+  });
+  await elsewhere(page, { dailyMinutes: 5, niceFirst: true });
+  const nice = home(page).locator("[data-nice-waiting]");
+  await expect(nice).toBeVisible();
+  await page.waitForFunction(() => "kataLetGo" in window);
+  const line = home(page).locator("[data-catching-up-line]");
+  // The counts are shown and the line isn't yet.
+  expect((await line.allTextContents()).join("")).toBe("");
+  const first = home(page).locator("[data-deck]").first();
+  const before = [await nice.boundingBox(), await first.boundingBox()];
+  await page.evaluate(() => {
+    (window as unknown as { kataLetGo: () => void }).kataLetGo();
+  });
+  await expect(line).toHaveText(/^Catching up on what's waiting: about \d+ days? at 5 minutes$/);
+  expect([await nice.boundingBox(), await first.boundingBox()]).toEqual(before);
 });
 
 test("a_holiday_says_until_when_and_asks_nothing", async ({ page }) => {

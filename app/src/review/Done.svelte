@@ -17,6 +17,8 @@
     practice: boolean;
     /** The session took every deck, not one. */
     everyDeck: boolean;
+    /** It ended before the day was shown to be done (at Cards per session, or with the day unread). */
+    early: boolean;
     /** The deck's name, or "Today". */
     name: string;
     summary: SessionSummary;
@@ -28,7 +30,7 @@
     reduced: boolean;
   }
 
-  const { practice, everyDeck, name, summary, minutes, next, date, reduced }: Props = $props();
+  const { practice, everyDeck, early, name, summary, minutes, next, date, reduced }: Props = $props();
 
   /** How long after the card shows the stamp lands, once the sheets are squared. */
   const STAMP_DELAY = 620;
@@ -40,7 +42,8 @@
   ];
 
   const cards = (n: number) => `${n.toLocaleString("en-AU")} ${n === 1 ? "card" : "cards"}`;
-  const title = $derived(practice ? "Practice done" : everyDeck ? "Done for today" : "Done for now");
+  // Done for today only once the day is shown to be done; ended early, it is done for now: Home may offer more.
+  const title = $derived(practice ? "Practice done" : everyDeck && !early ? "Done for today" : "Done for now");
   const gain = $derived(summary.nowMastered - summary.startMastered);
   /**
    * The first date given, kept: a midnight passing while the card shows
