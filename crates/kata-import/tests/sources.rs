@@ -533,3 +533,70 @@ fn inline_strings_leave_out_phonetic_readings() {
     let file = write(dir.path(), "readings.xlsx", &workbook(sheet, "<sst/>"));
     assert_eq!(xlsx::read(&file, &Limits::DEFAULT).unwrap().rows, [["漢字", "kanji"]]);
 }
+
+#[test]
+fn a_code_span_starting_a_line_opens_no_fence() {
+    assert_eq!(
+        cards("```x``` :: y\n\nQ1 :: A1\n\nQ2 :: A2"),
+        [card("```x```", "y", Basic), card("Q1", "A1", Basic), card("Q2", "A2", Basic)]
+    );
+    // A fence's info string may hold no backtick, but a tilde fence's may.
+    assert_eq!(cards("~~~ `x`\na::b\n~~~\n\nQ::A"), [card("Q", "A", Basic)]);
+}
+
+#[test]
+fn equals_signs_with_spaces_inside_are_not_a_highlight() {
+    assert_eq!(cards("1 + 1 == 2 :: true == true"), [card("1 + 1 == 2", "true == true", Basic)]);
+    assert_eq!(cards("x == y and ==z== here"), [card("x == y and {{c1::z}} here", "", Cloze)]);
+}
+
+#[test]
+fn a_card_line_with_an_empty_side_keeps_the_paragraph_s_cloze() {
+    let source = notes::read("The ==mitochondria== makes energy.\nstatus::", "n.md");
+    assert_eq!(
+        source.cards,
+        [
+            notes::NoteCard { front: "status".into(), back: String::new(), kind: Basic },
+            notes::NoteCard {
+                front: "The {{c1::mitochondria}} makes energy.\nstatus::".into(),
+                back: String::new(),
+                kind: Cloze
+            },
+        ]
+    );
+    assert_eq!(source.skipped, 0);
+}
+
+#[test]
+fn unclosed_backtick_runs_are_read_in_one_pass() {
+    // Runs of 1, 2, 3 and more backticks, none closed: each once read
+    // the rest of the line looking for its partner.
+    let mut line = String::new();
+    let mut n = 1;
+    while line.len() < 4_000_000 {
+        line.push_str(&"`".repeat(n));
+        line.push('x');
+        n += 1;
+    }
+    line.push_str(" a::b");
+    let started = std::time::Instant::now();
+    let found = cards(&line);
+    let took = started.elapsed();
+    assert_eq!(found.len(), 1);
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn a_quote_inside_a_cell_quotes_nothing() {
+    let source = text::read(b"height\t5'11\"####weight\t80kg####age\t30", "quizlet.txt");
+    assert_eq!(source.rows, [["height", "5'11\""], ["weight", "80kg"], ["age", "30"]]);
+}
+
+#[test]
+fn a_lone_a_or_q_is_a_header_only_beside_another_name() {
+    let list = "a\tto, at\nabajo\tbelow\n";
+    assert!(!text::read(list.as_bytes(), "words.txt").header);
+    for header in ["q\ta\nx\ty\n", "a\tTags\nx\ty\n", "Front\ta\nx\ty\n"] {
+        assert!(text::read(header.as_bytes(), "words.txt").header, "{header}");
+    }
+}

@@ -238,7 +238,7 @@ impl Reader<'_> {
                         b'r' => out.push(b'\r'),
                         b'"' | b'\\' => out.push(e),
                         b'u' => {
-                            let code = self.hex4()?.map(|unit| self.after_surrogate(unit)).transpose()?;
+                            let code = self.hex4()?.map(|unit| self.after_surrogate(unit));
                             let c = code.and_then(char::from_u32).unwrap_or('\u{fffd}');
                             out.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
                         }
@@ -259,21 +259,22 @@ impl Reader<'_> {
     }
 
     /// The character an escaped UTF-16 `unit` starts: a character past
-    /// U+FFFF is written as a pair of escapes, which must come together.
-    fn after_surrogate(&mut self, unit: u32) -> Result<u32, ImportError> {
-        let half = || unsupported("half of a surrogate pair");
-        match unit {
-            0xD800..=0xDBFF => {
-                if self.s.get(self.at..self.at + 2) != Some(&b"\\u"[..]) {
-                    return Err(half());
-                }
-                self.at += 2;
-                let low = self.hex4()?.filter(|low| (0xDC00..=0xDFFF).contains(low)).ok_or_else(half)?;
-                Ok(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
-            }
-            0xDC00..=0xDFFF => Err(half()),
-            _ => Ok(unit),
+    /// U+FFFF is written as a pair of escapes. Half a pair is left as it is,
+    /// which reads as the replacement character, as a browser reads it.
+    fn after_surrogate(&mut self, unit: u32) -> u32 {
+        if !(0xD800..=0xDBFF).contains(&unit) {
+            return unit;
         }
+        let low = self
+            .s
+            .get(self.at..self.at + 6)
+            .and_then(|escape| escape.strip_prefix(b"\\u"))
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .filter(|low| (0xDC00..=0xDFFF).contains(low));
+        let Some(low) = low else { return unit };
+        self.at += 6;
+        0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
     }
 }
 
@@ -365,8 +366,9 @@ mod tests {
     fn an_escaped_surrogate_pair_reads_as_one_character() {
         assert_eq!(parse(r#""\uD83D\uDE00 x""#).unwrap(), Value::Str("\u{1F600} x".into()));
         assert_eq!(parse(r#""\u00e9""#).unwrap(), Value::Str("\u{e9}".into()));
-        for half in [r#""\uD83D x""#, r#""\uDE00""#, r#""\uD83D\u0041""#] {
-            assert!(matches!(parse(half), Err(ImportError::Unsupported(_))), "{half}");
-        }
+        // Half a pair reads as the replacement character, as a browser reads it.
+        assert_eq!(parse(r#""\uD83D x""#).unwrap(), Value::Str("\u{fffd} x".into()));
+        assert_eq!(parse(r#""\uDE00""#).unwrap(), Value::Str("\u{fffd}".into()));
+        assert_eq!(parse(r#""\uD83D\u0041""#).unwrap(), Value::Str("\u{fffd}A".into()));
     }
 }

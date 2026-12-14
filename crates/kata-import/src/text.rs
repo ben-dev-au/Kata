@@ -65,7 +65,7 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     let framed = ext == "csv" || ext == "tsv";
     let row_sep = if framed {
         "\n"
-    } else if unquoted(&text).any(|part| part.contains("####")) {
+    } else if marks_rows(&text) {
         "####"
     } else if lines.len() == 1 && text.matches(';').count() > 1 {
         ";"
@@ -128,9 +128,32 @@ fn windows_1252(b: u8) -> char {
     if (0x80..0xa0).contains(&b) { HIGH[usize::from(b - 0x80)] } else { char::from(b) }
 }
 
-/// The parts of `text` outside double quotes.
-fn unquoted(text: &str) -> impl Iterator<Item = &str> {
-    text.split('"').step_by(2)
+/// Whether `text` holds Quizlet's `####` row marker outside a quoted cell.
+/// A quote opens one only at a cell's start, as `parse_rows` reads it, so
+/// the quote in `5'11"` quotes nothing.
+fn marks_rows(text: &str) -> bool {
+    let mut quoted = false;
+    let mut cell_start = true;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if quoted {
+            if let Some(after) = rest.strip_prefix("\"\"") {
+                rest = after;
+                continue;
+            }
+            quoted = c != '"';
+        } else if rest.starts_with("####") {
+            return true;
+        } else if c == '"' && cell_start {
+            quoted = true;
+        } else if matches!(c, '\t' | ',' | ';' | '\n') {
+            cell_start = true;
+        } else if !c.is_whitespace() {
+            cell_start = false;
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    false
 }
 
 /// Rows of cells. A cell that starts with `"` runs to its closing quote,
@@ -236,11 +259,15 @@ fn names_extra(h: &str) -> bool {
 }
 
 /// Whether the first row reads as column names: short, and one of them a
-/// name Kata knows.
+/// name Kata knows. A lone `q` or `a` names a column only beside another
+/// name, since a word list may well start with the word "a".
 pub(crate) fn has_header(rows: &[Vec<String>]) -> bool {
     let Some(first) = rows.first() else { return false };
+    let names = |c: &&String| names_front(c) || names_back(c) || names_tags(c) || names_extra(c);
+    let lone = |c: &&String| matches!(lower(c).as_str(), "q" | "q." | "a" | "a.");
+    let known = first.iter().filter(names).count();
     rows.len() > 1
-        && first.iter().any(|c| names_front(c) || names_back(c) || names_tags(c) || names_extra(c))
+        && (known > 1 || first.iter().filter(names).any(|c| !lone(&c)))
         && first.iter().all(|c| c.chars().count() < 40)
 }
 
