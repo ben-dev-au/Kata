@@ -5,6 +5,7 @@
   import type { CardPreview, ImportPlan } from "../core/api";
   import CardHtml from "../card/CardHtml.svelte";
   import { useApp } from "../nav/context";
+  import { Latest } from "./latest";
   import { EXAMPLE_WORDS } from "./words";
 
   const { examples, source }: { examples: ImportPlan["examples"]; source: string } = $props();
@@ -18,11 +19,18 @@
   const set = $derived(examples[Math.min(kind, examples.length - 1)]);
   const card = $derived(set?.cards[Math.min(at, set.cards.length - 1)]);
 
+  // Stepping on before a preview comes back shows only the card stepped to.
+  const asking = new Latest();
   $effect(() => {
     const after = card?.after;
-    if (!after) return;
+    preview = null;
     failed = false;
-    library.core.previewCard({ kind: after.kind, front: after.front, back: after.back, extra: after.extra, choices: [] }).then(
+    if (!after) {
+      asking.cancel();
+      return;
+    }
+    asking.run(
+      library.core.previewCard({ kind: after.kind, front: after.front, back: after.back, extra: after.extra, choices: [] }),
       (shown) => (preview = shown),
       () => (failed = true),
     );

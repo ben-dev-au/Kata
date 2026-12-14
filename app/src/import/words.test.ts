@@ -39,6 +39,13 @@ test("the_import_button_says_what_it_writes", () => {
   expect(importLabel(plan(0, { ...AGAIN, added: 0 }, "addNewOnly"))).toBeNull();
 });
 
+test("an_import_of_only_new_reviews_still_offers_its_button", () => {
+  const answersOnly = { ...AGAIN, added: 0, changed: 0, newAnswers: 4 };
+  expect(importLabel(plan(2, answersOnly))).toBe("Bring in 4 reviews");
+  expect(importLabel(plan(1, { ...answersOnly, newAnswers: 1 }, "replace"))).toBe("Bring in 1 review");
+  expect(importLabel(plan(0, { ...answersOnly, newAnswers: 0 }))).toBeNull();
+});
+
 test("counts_and_sizes_read_as_words", () => {
   expect(plural(1, "row")).toBe("1 row");
   expect(plural(2_500, "row")).toBe("2,500 rows");

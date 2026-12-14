@@ -32,6 +32,8 @@ export function importLabel(plan: ImportPlan): string | null {
   if (add > 0 && update > 0) return `Add ${n(add)}, update ${n(update)}`;
   if (add > 0) return `Add ${plural(add, "card")}`;
   if (update > 0) return `Update ${plural(update, "card")}`;
+  // Cards already here that bring only the reviews done in the file since.
+  if (plan.again.newAnswers > 0) return `Bring in ${plural(plan.again.newAnswers, "review")}`;
   return null;
 }
 

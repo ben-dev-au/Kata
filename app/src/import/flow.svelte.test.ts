@@ -106,3 +106,37 @@ test("leaving mid-import lets it finish, and the library hears when it does", as
   await vi.waitFor(() => expect(written).toHaveBeenCalled(), { timeout: 5_000 });
   await vi.waitFor(() => expect(forget).toHaveBeenCalled());
 });
+
+test("leaving while Import is still being started lets the import finish, and the library hears", async () => {
+  const core = new FakeCore();
+  const written = vi.fn(() => Promise.resolve());
+  const flow = new ImportFlow(core, written);
+  await flow.pasteText(TEXT);
+  const real = core.importStart.bind(core);
+  const reply = held<undefined>();
+  core.importStart = (id: ImportId, version: number) => real(id, version).then(() => reply.promise);
+  const forget = vi.spyOn(core, "importForget");
+  const starting = flow.start();
+  const leaving = flow.leave();
+  reply.resolve(undefined);
+  await starting;
+  await leaving;
+  await vi.waitFor(() => expect(written).toHaveBeenCalled(), { timeout: 5_000 });
+  await vi.waitFor(() => expect(forget).toHaveBeenCalled());
+  // It was let go only once it had finished.
+  expect(written.mock.invocationCallOrder[0]).toBeLessThan(forget.mock.invocationCallOrder[0] ?? 0);
+});
+
+test("leaving while a start that fails is pending lets the import go", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const reply = held<undefined>();
+  core.importStart = () => reply.promise.then(() => Promise.reject(new Error("made-up failure")));
+  const forget = vi.spyOn(core, "importForget");
+  const starting = flow.start();
+  const leaving = flow.leave();
+  reply.resolve(undefined);
+  await starting;
+  await leaving;
+  expect(forget).toHaveBeenCalled();
+});

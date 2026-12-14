@@ -15,7 +15,7 @@
     <h2 id="{id}-again">Already here</h2>
     <p class="note">
       {plural(again.same, "card")} {again.same === 1 ? "is" : "are"} already here and {again.same === 1 ? "hasn't" : "haven't"} changed in {plan.source}.
-      {#if again.newAnswers > 0}{plural(again.newAnswers, "review")} done in {plan.source} since come in either way.{/if}
+      {#if again.newAnswers > 0}{plural(again.newAnswers, "review")} done in {plan.source} since come in too, unless you add new only.{/if}
     </p>
     <div class="ways" role="group" aria-labelledby="{id}-again">
       {#each AGAIN_WAYS as way (way.choice)}

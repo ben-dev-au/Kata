@@ -41,6 +41,8 @@ export class ImportFlow {
   planning = $state(false);
 
   #id: ImportId | null = null;
+  /** Import pressed and not yet answered: leaving waits for it. */
+  #starting: Promise<void> | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   /** Counts each let-go, so a reply for an import let go since is dropped. */
   #generation = 0;
@@ -159,7 +161,17 @@ export class ImportFlow {
     return this.choose({ kind });
   }
 
-  async start(): Promise<void> {
+  /** Writes the plan shown; pressed again while starting, the same start. */
+  start(): Promise<void> {
+    if (this.#starting !== null) return this.#starting;
+    const starting = this.#start().finally(() => {
+      this.#starting = null;
+    });
+    this.#starting = starting;
+    return starting;
+  }
+
+  async #start(): Promise<void> {
     const plan = this.plan;
     if (this.#id === null || this.stage !== "plan" || this.planning || plan === null) return;
     this.problem = "";
@@ -206,6 +218,9 @@ export class ImportFlow {
   /** Leaving the screen: an import running carries on to its end, then
    * the library reads again and the import goes; any other is let go. */
   async leave(): Promise<void> {
+    // An import being started is either running once it answers, and
+    // carries on, or never started, and goes.
+    if (this.#starting !== null) await this.#starting;
     const id = this.#id;
     if (id === null || this.stage !== "importing") {
       await this.forget();
