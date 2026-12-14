@@ -798,9 +798,9 @@ fn a_hint_of_the_back_on_the_first_card_keeps_it_on_the_back() {
 fn more_elements_bare_attributes_and_spaced_tags_are_html() {
     let plan = plan_rows(&rows(&[
         ["<ruby>漢字<rt>かんじ</rt></ruby>", "kanji"],
-        ["<td nowrap>z", "a cell"],
-        ["<p >spaced", "a paragraph"],
-        ["<td nowrap colspan=2>wide", "two attributes"],
+        ["<td nowrap>z</td>", "a cell"],
+        ["<p >spaced</p>", "a paragraph"],
+        ["<td nowrap colspan=2>wide</td>", "two attributes"],
         ["if a<b then x and p<q", "plain"],
     ]));
     let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
@@ -809,4 +809,20 @@ fn more_elements_bare_attributes_and_spaced_tags_are_html() {
         assert!(!front.contains("nowrap") && !front.contains("ruby") && !front.contains("<p"), "{front}");
     }
     assert_eq!(fronts[4], "if a\\<b then x and p\\<q");
+}
+
+#[test]
+fn generics_and_maths_with_angle_brackets_stay_plain() {
+    let cells = [
+        ("a<b and b>c", "a\\<b and b>c"),
+        ("p<q or q>r", "p\\<q or q>r"),
+        ("Option<Header>", "Option\\<Header>"),
+        ("List<Section>", "List\\<Section>"),
+        ("Vec<Source>", "Vec\\<Source>"),
+        ("Option<Span>", "Option\\<Span>"),
+        ("The <summary> tag", "The \\<summary> tag"),
+    ];
+    let plan = plan_rows(&rows(&cells.map(|(cell, _)| [cell, "back"])));
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    assert_eq!(fronts, cells.map(|(_, front)| front));
 }

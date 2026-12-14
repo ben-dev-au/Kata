@@ -226,32 +226,61 @@ fn hashed(images: &[Vec<u8>]) -> u64 {
 }
 
 /// The HTML elements a card's text is written with; any other `<word` is
-/// plain text, as `Vec<String>` or `a<b` are.
+/// plain text.
 const ELEMENTS: &str = "a abbr article audio b big blockquote br caption center cite code dd del details div dl \
      dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd label li mark nobr ol p pre q rp \
      rt ruby s samp section small source span strike strong sub summary sup table tbody td th thead tr tt u ul var \
      video wbr";
 
-/// The most of a tag read, so a cell of many `<` is read in time linear in its length.
-const TAG_CHARS: usize = 1_024;
+/// Elements written with no close tag.
+const VOID: [&str; 4] = ["br", "hr", "img", "wbr"];
 
-/// A cell holding an HTML tag: a known element, opened (`<b>`, `<br/>`,
-/// `<p >`, `<td nowrap>`, `<img src=..>`) or closed (`</b>`).
+/// The longest name in [`ELEMENTS`].
+const NAME_BYTES: usize = 10;
+
+/// The most of a tag read past its name, in bytes, so a cell of many `<`
+/// is read in time linear in its length.
+const TAG_BYTES: usize = 1_024;
+
+/// A cell holding HTML: a known element's tag, its name in lower case or
+/// all upper case, either one written with no close tag (`<br>`,
+/// `<img src=..>`) or one opened (`<b>`, `<p >`, `<td nowrap>`) and closed
+/// later in the cell (`</b>`). `a<b and b>c`, `Option<Header>` and
+/// `The <summary> tag` stay plain text.
 fn looks_like_html(cell: &str) -> bool {
+    // Names, as written, with no close tag after where they were last looked
+    // for, so each is looked for once.
+    let mut unclosed: HashSet<&str> = HashSet::new();
     cell.match_indices('<').any(|(i, _)| {
         let rest = &cell[i + 1..];
-        let rest = &rest[..rest.char_indices().nth(TAG_CHARS).map_or(rest.len(), |(end, _)| end)];
-        let (closing, rest) = rest.strip_prefix('/').map_or((false, rest), |r| (true, r));
         let name_len = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
-        let name = rest[..name_len].to_ascii_lowercase();
-        if name.is_empty() || !ELEMENTS.split_ascii_whitespace().any(|e| e == name) {
+        if name_len == 0 || name_len > NAME_BYTES {
             return false;
         }
-        let after = &rest[name_len..];
-        if closing {
-            return after.trim_start().starts_with('>');
+        let name = &rest[..name_len];
+        let lower = name.to_ascii_lowercase();
+        let one_case = name == lower || name == name.to_ascii_uppercase();
+        if !one_case || !ELEMENTS.split_ascii_whitespace().any(|e| e == lower) {
+            return false;
         }
-        tag_ends(after)
+        let mut end = rest.len().min(name_len + TAG_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        if !tag_ends(&rest[name_len..end]) {
+            return false;
+        }
+        if VOID.contains(&lower.as_str()) {
+            return true;
+        }
+        if unclosed.contains(name) {
+            return false;
+        }
+        let closed = rest[name_len..].contains(&format!("</{name}>"));
+        if !closed {
+            unclosed.insert(name);
+        }
+        closed
     })
 }
 
@@ -304,4 +333,18 @@ fn has_cloze(front: &str) -> bool {
         let digits = rest.chars().take_while(char::is_ascii_digit).count();
         digits > 0 && rest[digits..].starts_with("::")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_of_many_angle_brackets_is_read_quickly() {
+        // 200 KB: reading 1,024 characters on from every `<` took seconds.
+        let cell = "<&".repeat(100 * 1024);
+        let started = std::time::Instant::now();
+        assert!(!looks_like_html(&cell));
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+    }
 }
