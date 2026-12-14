@@ -23,6 +23,7 @@ mod queue_test;
 pub mod quitting;
 pub mod rustfmt;
 pub mod state;
+pub mod sync;
 pub mod unsaved;
 pub mod writes;
 
