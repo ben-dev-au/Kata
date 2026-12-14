@@ -183,6 +183,11 @@ impl<'a> Walker<'a> {
 
     /// An inline element's Markdown, given its children's.
     fn formatted(&mut self, n: Id, tag: Option<&str>, inner: String) -> String {
+        // A fence or table row can't take a marker, which would leave the
+        // fence open: blocks below formatting are kept, unformatted.
+        if holds_block_lines(&inner) {
+            return inner;
+        }
         let mono = matches!(tag, Some("span" | "font")) && self.mono(n);
         match tag {
             Some("b" | "strong") => wrap(&inner, "**", "**"),
@@ -533,6 +538,15 @@ impl<'a> Walker<'a> {
         }
         out.join("\n")
     }
+}
+
+/// Whether Markdown holds a code fence or a table row: a line starting
+/// with ```` ``` ````, `~~~` or `|` (inside any quote marks).
+fn holds_block_lines(md: &str) -> bool {
+    md.lines().any(|line| {
+        let line = line.trim_start_matches([' ', '>']);
+        line.starts_with("```") || line.starts_with("~~~") || line.starts_with('|')
+    })
 }
 
 /// The language an element's `class` or `data-lang` states.

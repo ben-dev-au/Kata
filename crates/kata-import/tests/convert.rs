@@ -433,3 +433,22 @@ fn code_or_a_table_inside_bold_or_a_link_never_opens_a_fence() {
         }
     }
 }
+
+#[test]
+fn code_inside_a_div_inside_bold_never_opens_a_fence() {
+    for html in [
+        "<b><div><pre>x = 1</pre></div></b><div>After text</div>",
+        "<a href=\"https://x.org\"><div><table><tr><td>a</td><td>b</td></tr></table></div></a><div>After text</div>",
+    ] {
+        let got = convert(html);
+        // Fence and table lines stand alone, with no marker on them.
+        for line in got.markdown.lines() {
+            let alone = (line.starts_with("```") && !line.contains('*'))
+                || (line.starts_with('|') && line.ends_with('|'))
+                || !line.contains(['`', '|']);
+            assert!(alone, "{html}: {:?}", got.markdown);
+        }
+        assert_eq!(got.markdown.matches("```").count() % 2, 0, "{html}: {:?}", got.markdown);
+        assert!(got.markdown.ends_with("\n\nAfter text"), "{html}: {:?}", got.markdown);
+    }
+}
