@@ -378,6 +378,8 @@ impl<'a> Walker<'a> {
             }
             match self.dom.tag(n) {
                 Some("br") => return Some(('\n', n)),
+                // A web link is written `[words](address)`, words or not.
+                Some("a") if self.web_link(n).is_some() => return Some((if first { '[' } else { ')' }, n)),
                 Some("img") if !self.image_shows(n) => {}
                 Some("img") => return Some((if first { '!' } else { ')' }, n)),
                 Some(t) if is_block(t) => return Some(('\n', n)),

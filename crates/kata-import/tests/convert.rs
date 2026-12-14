@@ -758,3 +758,12 @@ fn images_in_a_table_kept_as_html_are_stored_and_listed() {
     assert!(got.markdown.contains("src=\"inline:0\""), "{}", got.markdown);
     assert!(!got.markdown.contains("data:"), "{}", got.markdown);
 }
+
+#[test]
+fn many_empty_links_in_formatting_convert_quickly() {
+    let html = r#"<b><a href="https://x.org"></a></b>"#.repeat(4_000);
+    let started = std::time::Instant::now();
+    let got = convert(&html).markdown;
+    assert!(got.starts_with("**[https://x.org](https://x.org)**"), "{}", &got[..80]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+}
