@@ -737,3 +737,9 @@ fn an_image_that_writes_nothing_leaves_formatting_side_by_side() {
     let got = convert(r#"<b>a</b><img src="data:image/png;base64,!!!!"><b>b</b>"#).markdown;
     assert_eq!(got, "**a**<b>b</b>");
 }
+
+#[test]
+fn formatting_with_very_deep_nesting_inside_still_keeps_markers_apart() {
+    let html = format!("<b>{}a{}</b><b>c</b>", "<span>".repeat(200), "</span>".repeat(200));
+    assert_eq!(convert(&html).markdown, "**a**<b>c</b>");
+}

@@ -337,8 +337,9 @@ impl<'a> Walker<'a> {
             return false;
         }
         // Formatting ends there if any element from that character out to
-        // the neighbour is formatting: each ends with that character.
-        for _ in 0..=MAX_DEPTH {
+        // the neighbour is formatting: each ends with that character. The
+        // character is inside the neighbour, so the climb ends there.
+        loop {
             match self.dom.tag(at) {
                 Some("b" | "strong" | "i" | "em" | "s" | "strike" | "del" | "mark") => return true,
                 Some("span" | "font") if self.dom.has_attr(at, "style") || self.dom.has_attr(at, "color") => {
@@ -354,7 +355,6 @@ impl<'a> Walker<'a> {
                 None => return false,
             }
         }
-        false
     }
 
     /// The first character `id` shows (or, with `first` false, the last).
@@ -389,8 +389,8 @@ impl<'a> Walker<'a> {
     }
 
     /// Whether `image` writes anything for this image: it has an address,
-    /// and an inline one can be read and isn't too large. Each image is
-    /// read once.
+    /// and an inline one can be read and isn't too large. The answer is kept,
+    /// so each is checked once.
     fn image_shows(&self, n: Id) -> bool {
         let src = self.dom.attr(n, "src").unwrap_or("");
         let Some(data) = src.strip_prefix("data:") else { return !src.is_empty() };
