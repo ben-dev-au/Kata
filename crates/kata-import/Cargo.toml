@@ -26,5 +26,10 @@ flate2.workspace = true
 peak_alloc = "=0.3.0"
 tempfile.workspace = true
 
+# Fuzzing on the stable toolchain: see fuzz/main.rs.
+[[example]]
+name = "fuzz"
+path = "fuzz/main.rs"
+
 [lints]
 workspace = true

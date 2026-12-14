@@ -1,0 +1,100 @@
+# Importing
+
+Kata reads other apps' flashcard files on the device. Nothing is uploaded. You choose a file (or drop one on the window, or paste text), Kata shows a plan of what importing it would do, and nothing is written until you press Import.
+
+The code is in `crates/kata-import` (reading and planning) and `crates/kata-app/src/import_*.rs` (the commands and the session that holds an import between screens). The screens are in `app/src/import/`.
+
+## Formats
+
+| File | From | What comes in |
+|---|---|---|
+| `.apkg`, `.colpkg` | Anki, modern and legacy | Cards, decks (with `::` sub-decks as decks inside decks), images, review history, suspended cards |
+| `.mochi` | Mochi, `data.json` (Transit) or `data.edn` | Cards, decks, attachments, review history |
+| `.csv`, `.tsv`, `.txt` | Quizlet's "Copy text", Brainscape, Noji, StudySmarter, any spreadsheet | One card per row |
+| `.xlsx` | Excel and anything that saves it | The first sheet's cells, one card per row |
+| `.md` | Obsidian's flashcard plugins | `Question::Answer`, `Term:::Meaning` (both ways), a paragraph then `?` (or `??`) then the answer, and `==highlighted==` text as a cloze |
+| Pasted text | Anywhere | As a `.txt` file |
+
+For rows of text, Kata works out the separator from the text itself and guesses which column is the front, the back, extra text and tags from a header row when there is one. The plan screen shows the first rows and lets you change each column's role and the kind of card.
+
+## The plan
+
+Planning writes nothing. It is built again whenever a choice changes. It shows:
+
+- where the cards go: a new collection named after the file (with " 2" when that name is taken), or the collection the file's cards are already in;
+- each source deck and how many cards it holds;
+- what each card type becomes (Basic, Reversed, Typed, Cloze);
+- what the content needed (code blocks and their languages, maths, colour, kept HTML), with before-and-after examples;
+- progress: new, learning, review and suspended cards, and how many answers come with them;
+- images and sounds, and what won't be kept;
+- what's left out, and why.
+
+## What's kept and what isn't
+
+**Kept:**
+
+- Every field, converted from HTML to Kata's Markdown. HTML is parsed as a browser parses it, but nothing in it runs: scripts, styles and event attributes never reach a card.
+- Code blocks, with their language taken from the field, the deck's name, or a guess, in that order.
+- Maths: `\( \)` and `\[ \]` become `$ $` and `$$ $$`.
+- Images (PNG, JPEG, GIF and WebP, up to 20 MB each), stored by their hash. An image written into a field as a `data:` address is stored the same way.
+- A field over 256 KB is kept whole as a text file beside the card. The card shows its opening and a "Show all" link, which opens the whole text as plain text.
+- Review history: each Anki answer graded 1 to 4, with its own time and duration. Kata works out each card's schedule from its answers with its own FSRS; Anki's scheduling settings aren't carried over. Answers dated after the import starts move back to it, in order, and the summary says how many.
+- Suspended cards: a Kata card is suspended when all its Anki cards are. A card suspended on one side only comes in unsuspended and is listed.
+
+**Not kept, and listed in the summary:**
+
+- Anki's image occlusion notes (Kata has no such card yet). Import the file again with "Add new only" once it does.
+- Sounds, SVG and video, and images over 20 MB.
+- Images a card shows but the file doesn't hold.
+- A custom card template's layout and styling. Its fields come in; its look doesn't.
+- Anki's manual reschedules and resets (answers with no grade).
+
+**Left out, and counted on the plan:** notes over the field limit, notes with no cards, cloze notes with no cloze, empty fronts or backs, repeated rows, and rows whose front and back are already in the deck.
+
+## Importing again
+
+Anki and Mochi cards are matched by the file's own ids, kept on each imported card. A first import never asks anything. When a file matches cards already here, the plan asks how to bring it in:
+
+- **Update** (chosen at first): new cards are added; cards the file changed take its changes, unless you've edited them here since, which keep your edit and are listed.
+- **Replace:** new cards are added; every matched card takes the file's version, including ones you edited.
+- **Add new only:** matched cards are left as they are.
+
+In all three, progress and history stay. A matched card takes only the answers the file gained since the last import. A card you deleted in Kata stays deleted, and a card the file no longer has is never deleted.
+
+Text has no ids, so rows never match. Instead the plan skips rows whose front and back a card in the deck already has, and puts the cards in the collection that holds that deck.
+
+## Stop, quitting and crashes
+
+Cards are written 500 at a time, each batch with its images, text files and answers in one transaction. Stop finishes the batch in hand and leaves the rest; the summary says how many came in. Quitting mid-import or a crash leaves the same whole batches. Importing the file again with Add new only finishes the job.
+
+The library is held one batch at a time, never across a whole import, so the app stays usable while it runs.
+
+## Limits
+
+An untrusted file is read within these limits, each checked as bytes are read or rows counted, never taken from a header. Past a limit, the import stops with a plain message and nothing is written.
+
+| Limit | Value |
+|---|---|
+| The file | 4 GB |
+| Everything unpacked from it | 8 GB |
+| One entry, unpacked | 100 times its packed size |
+| Notes | 1,000,000 |
+| Cards | 10,000,000 |
+| Answers | 10,000,000 |
+| All the notes' text | 1 GB |
+| One note's fields | 20 MB (a larger note is skipped and listed) |
+| One query on the file's database | 60 s |
+
+The SQLite database inside an Anki package is unpacked to a scratch folder and opened read-only, and checked before it's read. Media is read by its numbered entry and stored by its hash, so nothing in a file names a place on the device. Each import has its own scratch folder, removed when it's done and on the next launch.
+
+## Files never reach the page
+
+A chosen file reaches the app in 8 MB chunks; a dropped file's path stays in Rust. The page only knows an import by its number, and sees the plan and its examples, never a path or the file's bytes.
+
+## Speed
+
+A package the size of a big medical deck (35,000 notes, 70,000 cards, 600,000 answers) is read and planned in about 1.7 s (budget 3 s) and imported in about 23.5 s (budget 25 s). See `docs/architecture.md`, Performance, and `cargo run --release -p kata-import --example plan_bench`.
+
+## Fuzzing
+
+`cargo run --release -p kata-import --example fuzz -- <target> <seconds>` mutates the test fixtures where their structure lives (rows and cells of the SQLite tables inside a package, the XML inside a sheet, the JSON inside a Mochi file, and their raw bytes) and reads and plans each result. The targets are `anki`, `mochi`, `text`, `xlsx`, `notes` and `convert` (one field's HTML to Markdown), or `all`. A panic, a read slower than 5 s, or more than 512 MB held is a finding: its input is saved under `target/fuzz-findings/<target>/` to become a test. It runs on the stable toolchain; `cargo fuzz` (coverage-guided, nightly) can be added beside it.
