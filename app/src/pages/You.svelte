@@ -160,21 +160,6 @@
     {#if time.problem}<p class="note" role="alert">{time.problem}</p>{/if}
   {/if}
 </section>
-<section aria-labelledby="appearance">
-  <h2 id="appearance" class="section">Appearance</h2>
-  <div class="choices" role="group" aria-labelledby="appearance">
-    {#each CHOICES as [value, label] (value)}
-      <button aria-pressed={scheme === value} data-scheme-choice={value} onclick={() => choose(value)}>{label}</button>
-    {/each}
-  </div>
-  <p class="label" id="main-number">Each deck's ring shows</p>
-  <div class="choices" role="group" aria-labelledby="main-number">
-    {#each [["cards", "Cards to do"], ["minutes", "Minutes"]] as const as [value, label] (value)}
-      <button aria-pressed={home.main === value} data-main-number={value} onclick={() => (home.main = value)}>{label}</button>
-    {/each}
-  </div>
-  <p class="note">What's left today, in the ring on Home.</p>
-</section>
 <section aria-labelledby="study">
   <h2 id="study" class="section">Study</h2>
   {@render numbers("new-per-day", "New cards a day", "newPerDay", NEW_PER_DAY, "With no daily time. With one, your minutes set how many.")}
@@ -230,6 +215,21 @@
   </div>
   <p class="note">Characters a line. 60 fits a phone without scrolling sideways.</p>
 </section>
+<section aria-labelledby="appearance">
+  <h2 id="appearance" class="section">Appearance</h2>
+  <div class="choices" role="group" aria-labelledby="appearance">
+    {#each CHOICES as [value, label] (value)}
+      <button aria-pressed={scheme === value} data-scheme-choice={value} onclick={() => choose(value)}>{label}</button>
+    {/each}
+  </div>
+  <p class="label" id="main-number">Each deck's ring shows</p>
+  <div class="choices" role="group" aria-labelledby="main-number">
+    {#each [["cards", "Cards to do"], ["minutes", "Minutes"]] as const as [value, label] (value)}
+      <button aria-pressed={home.main === value} data-main-number={value} onclick={() => (home.main = value)}>{label}</button>
+    {/each}
+  </div>
+  <p class="note">What's left today, in the ring on Home.</p>
+</section>
 <section aria-labelledby="motion">
   <h2 id="motion" class="section">Motion</h2>
   <button class="toggle" aria-pressed={motion.own} data-reduce-motion onclick={() => (motion.own = !motion.own)}>Reduce motion</button>
@@ -242,6 +242,11 @@
       <span class="sync"><b>Sync and backups</b><small data-sync-summary>{syncLine}</small></span><Icon name="chevron" />
     </button>
   </div>
+</section>
+<section aria-labelledby="about">
+  <h2 id="about" class="section">About</h2>
+  <p data-version>Kata {__KATA_VERSION__}</p>
+  <p class="note">Free software under the GNU Affero General Public License, version 3 or later. Your library is kept on your devices, and exports to an open format any program can read.</p>
 </section>
 
 <style>
