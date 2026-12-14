@@ -40,7 +40,8 @@ test("stacks_or_table_and_what_is_expanded_stay_after_a_restart", () => {
   before.toggle("a");
   before.toggle("b");
   before.toggle("a");
-  before.reveal(["c", "d"]);
+  before.reveal(["c", "d"], "e");
+  expect([...before.revealed]).toEqual(["c", "d", "e"]);
   const after = new HomeView(storage);
   expect(after.layout).toBe("table");
   expect(["a", "b", "c", "d"].filter((id) => after.isExpanded(id))).toEqual(["b", "c", "d"]);

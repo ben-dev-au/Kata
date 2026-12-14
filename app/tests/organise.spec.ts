@@ -9,6 +9,11 @@ interface Fake {
   deckNamed(name: string): string;
   moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
   setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
+  slowWrites(ms: number): void;
+  deleteTree(id: string): Promise<unknown>;
+  failDeleteCounts(fail: boolean): void;
+  failWrites(fail: boolean): void;
+  archived(): Promise<unknown[]>;
 }
 
 const BREAKPOINT = 760;
@@ -176,6 +181,147 @@ test("move_to_puts_a_deck_under_another", async ({ page }) => {
   await expect(home(page).locator("[data-node] [data-expand]").first()).toHaveAttribute("aria-expanded", "true");
 });
 
+/** "Parent" holding "A1" to "A8", Home sorted by name, so a ninth deck inside starts hidden. */
+async function crowd(page: Page, ninth: boolean): Promise<void> {
+  await page.addInitScript(() => {
+    localStorage.setItem("kata.home.sort", "name");
+  });
+  await page.goto("/?library=stacks");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async (ninth) => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const parent = await fake.createDeck("Parent", null);
+    for (let i = 1; i <= 8; i += 1) await fake.moveDeck(await fake.createDeck(`A${String(i)}`, null), parent, null);
+    if (ninth) await fake.moveDeck(fake.deckNamed("One due"), parent, null);
+    window.dispatchEvent(new Event("focus"));
+  }, ninth);
+  await expect(deck(home(page), "A1")).toHaveCount(0);
+}
+
+test("a_deck_moved_past_a_levels_first_eight_still_shows", async ({ page }) => {
+  await crowd(page, false);
+  await deck(home(page), "One due").click();
+  await top(page).locator("[data-move-deck]").click();
+  const dialog = page.getByRole("dialog", { name: "Move One due" });
+  await dialog.getByRole("searchbox", { name: "Find a deck" }).fill("Parent");
+  await dialog.locator("[data-pick]", { hasText: /^Parent/ }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.locator("[data-place=home]").first().click();
+  await expect(deck(home(page), "A8")).toBeVisible();
+  await expect(deck(home(page), "One due")).toBeVisible();
+});
+
+test("a_deck_moved_under_a_parent_past_its_levels_first_eight_still_shows", async ({ page }) => {
+  await crowd(page, false);
+  // "Zed" is the ninth deck in "Parent", hidden behind Show more.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.moveDeck(await fake.createDeck("Zed", null), fake.deckNamed("Parent"), null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await deck(home(page), "One due").click();
+  await top(page).locator("[data-move-deck]").click();
+  const dialog = page.getByRole("dialog", { name: "Move One due" });
+  await dialog.getByRole("searchbox", { name: "Find a deck" }).fill("Zed");
+  await dialog.locator("[data-pick]", { hasText: /^Zed/ }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.locator("[data-place=home]").first().click();
+  await expect(deck(home(page), "Zed")).toBeVisible();
+  await expect(deck(home(page), "One due")).toBeVisible();
+});
+
+test("show_more_moves_focus_to_the_first_deck_it_shows", async ({ page }) => {
+  await crowd(page, true);
+  await home(page).getByRole("button", { name: "Parent: 9 decks inside" }).click();
+  const more = home(page).getByRole("button", { name: "Show 1 more in Parent" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveCount(0);
+  await expect(deck(home(page), "One due")).toBeFocused();
+});
+
+test("move_to_keeps_cancel_inside_the_dialog_with_a_long_list", async ({ page }) => {
+  await page.goto("/?library=wide");
+  await home(page).locator("[data-deck]").first().click();
+  await top(page).locator("[data-move-deck]").click();
+  const dialog = page.locator("dialog[data-move-dialog]");
+  await expect(dialog.locator("[data-pick]").nth(100)).toBeAttached();
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  const [box, inner] = [await dialog.boundingBox(), await cancel.boundingBox()];
+  expect(inner !== null && box !== null && inner.y + inner.height <= box.y + box.height).toBe(true);
+});
+
+test("archiving_a_deck_put_back_with_its_place_goes_back_from_it", async ({ page }) => {
+  await nest(page);
+  await deck(home(page), "None due").click();
+  await deck(top(page), "Five due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Five due");
+  // To You and back: Home's pages are put back all at once.
+  await page.locator("[data-place=you]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "you");
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Five due");
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("None due");
+  await top(page).locator("[data-archive-deck]").click();
+  await page.getByRole("dialog", { name: "Archive None due?" }).getByRole("button", { name: "Archive" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+});
+
+test("a_collection_archive_finishing_after_its_page_was_left_leaves_the_next_page_open", async ({ page }) => {
+  await page.goto("/");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.locator("[data-place=browse]").first().click();
+  await top(page).locator("[data-collection]", { hasText: "Languages" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(1_500));
+  await top(page).locator("[data-archive-collection]").click();
+  await page.getByRole("dialog", { name: "Archive Languages?" }).getByRole("button", { name: "Archive", exact: true }).click();
+  await page.evaluate(() => document.querySelector<HTMLDialogElement>("dialog[data-ask]")?.close());
+  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).locator("[data-collection]", { hasText: "Medicine" }).click();
+  await expect(top(page).getByRole("heading", { name: "Medicine", level: 1 })).toBeVisible();
+  // Once the archive has finished, this page must still be open.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.archived().then((list) => list.length)), { timeout: 10_000 }).toBe(1);
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  await expect(top(page).getByRole("heading", { name: "Medicine", level: 1 })).toBeVisible();
+});
+
+test("an_archive_waiting_on_the_core_keeps_its_question_open", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await deck(home(page), "One due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(1_500));
+  await top(page).locator("[data-archive-deck]").click();
+  const ask = page.getByRole("dialog", { name: "Archive One due?" });
+  await ask.getByRole("button", { name: "Archive" }).click();
+  await expect(ask.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeVisible();
+  await expect(ask).toHaveCount(0, { timeout: 10_000 });
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+});
+
+test("an_archive_finishing_after_its_page_was_left_leaves_the_next_page_open", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await deck(home(page), "One due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(1_500));
+  await top(page).locator("[data-archive-deck]").click();
+  const ask = page.getByRole("dialog", { name: "Archive One due?" });
+  await ask.getByRole("button", { name: "Archive" }).click();
+  // A browser may close a modal dialog anyway, on a second Escape.
+  await page.evaluate(() => document.querySelector<HTMLDialogElement>("dialog[data-ask]")?.close());
+  await expect(ask).toHaveCount(0);
+  await page.locator("[data-place=home]").first().click();
+  await deck(home(page), "Five due").click();
+  await expect(top(page).getByRole("heading", { name: "Five due", level: 1 })).toBeVisible();
+  // Long enough for the archive to finish: it must not close this page.
+  await expect(deck(home(page), "One due")).toHaveCount(0, { timeout: 10_000 });
+  await expect(top(page).getByRole("heading", { name: "Five due", level: 1 })).toBeVisible();
+});
+
 test("an_archived_deck_leaves_home_and_restore_brings_it_back", async ({ page }) => {
   await nest(page);
   await deck(home(page), "None due").click();
@@ -207,6 +353,19 @@ test("deleting_a_parent_says_what_goes_with_it", async ({ page }) => {
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("None due");
 });
 
+test("delete_waits_for_a_count_it_can_trust", async ({ page }) => {
+  await nest(page);
+  await deck(home(page), "None due").click();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failDeleteCounts(true));
+  await top(page).locator("[data-delete-deck]").click();
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't count what deleting None due takes, so it hasn't asked. Try again.");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failDeleteCounts(false));
+  await top(page).locator("[data-delete-deck]").click();
+  await expect(page.getByRole("dialog", { name: "Delete None due and everything in it?" })).toContainText("2 decks inside, 150 cards");
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+});
+
 test("deleting_counts_archived_decks_inside_too", async ({ page }) => {
   await nest(page);
   // "Nine due", three levels down, is archived: Home leaves it out, but Delete takes it.
@@ -220,6 +379,20 @@ test("deleting_counts_archived_decks_inside_too", async ({ page }) => {
   await top(page).locator("[data-delete-deck]").click();
   const ask = page.getByRole("dialog", { name: "Delete None due and everything in it?" });
   await expect(ask).toContainText("2 decks inside, 150 cards and their history.");
+});
+
+test("all_counts_the_cards_its_list_shows_archived_decks_inside_too", async ({ page }) => {
+  await nest(page);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("Nine due"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await deck(home(page), "None due").click();
+  // Studying leaves the archived deck out; the list, like Browse, shows its cards.
+  await expect(top(page).locator("[data-figure=cards] b")).toHaveText("100");
+  await expect(top(page).locator("[data-scope=all]")).toHaveText("All 150");
+  await expect(top(page).locator(".row-head", { has: page.getByRole("heading", { name: "Cards", exact: true }) }).locator("span")).toHaveText("150");
 });
 
 test("a_deck_inside_another_moves_with_it_not_from_its_settings", async ({ page }) => {
@@ -265,6 +438,33 @@ test("archived_and_recently_deleted_sit_at_the_sidebar_s_foot_and_under_you_on_a
   }
 });
 
+test("recently_deleted_says_how_long_a_delete_is_listed", async ({ page }) => {
+  await page.goto("/");
+  await openKept(page, "deleted");
+  // Decision 122: after 30 days a delete leaves the list; nothing promises more.
+  await expect(top(page)).toContainText("Each delete is listed here for 30 days.");
+  await expect(top(page)).not.toContainText("gone for good");
+});
+
+test("restoring_a_row_moves_focus_to_the_next_rows_restore", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.deleteTree(fake.deckNamed("One due"));
+    await fake.deleteTree(fake.deckNamed("Five due"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await openKept(page, "deleted");
+  const restores = top(page).locator("[data-restore]");
+  await expect(restores).toHaveCount(2);
+  const second = await restores.nth(1).getAttribute("aria-label");
+  await restores.first().focus();
+  await page.keyboard.press("Enter");
+  await expect(restores).toHaveCount(1);
+  await expect(top(page).getByRole("button", { name: second ?? "" })).toBeFocused();
+});
+
 /** Archived or Recently deleted: from the sidebar's foot on the Mac, from You on a phone. */
 async function openKept(page: Page, kind: "archived" | "deleted"): Promise<void> {
   if (!wide(page)) await page.locator("[data-place=you]").first().click();
@@ -286,6 +486,25 @@ test("a_deck_archived_elsewhere_says_so_on_its_page_and_restores", async ({ page
   await expect(banner).toHaveCount(0);
   await page.locator("[data-place=home]").first().click();
   await expect(deck(home(page), "One due")).toBeVisible();
+});
+
+test("a_restore_that_fails_says_so_and_can_be_tried_again", async ({ page }) => {
+  await nest(page);
+  await deck(home(page), "One due").click();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("One due"), true);
+    fake.failWrites(true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  const banner = top(page).locator("[data-archived-banner]");
+  await banner.getByRole("button", { name: "Restore" }).click();
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't restore it. Try again.");
+  await expect(banner).toBeVisible();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(false));
+  await banner.getByRole("button", { name: "Restore" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
 });
 
 test("a_deck_inside_an_archived_one_says_why_it_is_hidden", async ({ page }) => {

@@ -239,6 +239,30 @@ fn a_deleted_loop_of_decks_is_listed_once() {
     assert_eq!(listed(&phone).len(), 2);
 }
 
+/// A deleted deck whose parent loop runs back to it through a deck brought
+/// back since by an edit is still listed: the walk stops at the deck itself.
+#[test]
+fn a_deleted_deck_in_a_loop_through_a_deck_brought_back_stays_listed() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut mac, mac_clock) = device_at(T0);
+    let a = phone.create_deck("A", None).unwrap();
+    let b = phone.create_deck("B", None).unwrap();
+    exchange(&mut phone, &mut mac);
+    phone.move_deck(a, Some(b), None).unwrap();
+    mac.move_deck(b, Some(a), None).unwrap();
+    exchange(&mut phone, &mut mac);
+    let (top, other) = if summary(&phone, a).parent.is_none() { (a, b) } else { (b, a) };
+    phone.delete_tree(top).unwrap();
+    mac_clock.advance(HOUR_MS);
+    mac.set_deck(other, vec![kata_core::event::DeckField::Name("Brought back".into())]).unwrap();
+    exchange(&mut phone, &mut mac);
+    assert!(phone.is_live(EntityRef::Deck(other)).unwrap(), "brought back by the edit");
+    assert!(!phone.is_live(EntityRef::Deck(top)).unwrap());
+    let deleted = phone.recently_deleted(clock.now_ms() + HOUR_MS).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].what, EntityRef::Deck(top));
+}
+
 /// Recently deleted is worked out from what synced, so another device lists
 /// the same delete and can restore it.
 #[test]

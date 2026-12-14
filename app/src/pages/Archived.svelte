@@ -15,15 +15,21 @@
   const { library } = useApp();
   let list = $state.raw<readonly Archived[] | null>(null);
   let failed = $state(false);
+  /** Reads started: only the latest may land, so one from before a restore can't bring its row back. */
+  let reads = 0;
 
   $effect(() => {
     void library.changes;
+    const read = ++reads;
     library.core.archived().then(
       (found) => {
+        if (read !== reads) return;
         list = found;
         failed = false;
       },
-      () => (failed = true),
+      () => {
+        if (read === reads) failed = true;
+      },
     );
   });
 

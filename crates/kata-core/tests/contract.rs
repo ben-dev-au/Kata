@@ -158,7 +158,8 @@ impl Story {
                 let expected: Vec<String> = serde_json::from_value(arg.clone()).unwrap();
                 assert_eq!(names, expected, "{at}: the deck list's order");
             }
-            "decks" => self.decks(arg, at),
+            "decks" => self.decks(arg, at, false),
+            "hiddenDecks" => self.decks(arg, at, true),
             "study" => self.study(arg, at),
             other => panic!("{at}: no step {other}"),
         }
@@ -226,9 +227,11 @@ impl Story {
         self.lib.set_deck(deck, fields).unwrap();
     }
 
-    /// The deck list says what `arg` says, deck by deck.
-    fn decks(&self, arg: &Value, at: &str) {
-        let rows = self.lib.decks(&self.day()).unwrap();
+    /// The deck list (or with `hidden` the archived decks' list) says what
+    /// `arg` says, deck by deck.
+    fn decks(&self, arg: &Value, at: &str, hidden: bool) {
+        let rows =
+            if hidden { self.lib.hidden_decks(&self.day()) } else { self.lib.decks(&self.day()) }.unwrap();
         for (name, expected) in arg.as_object().unwrap() {
             let row = rows.iter().find(|r| r.name == *name);
             // `null`: the deck is left off the list (hidden).

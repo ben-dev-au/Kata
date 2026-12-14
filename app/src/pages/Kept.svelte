@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+  import { tick } from "svelte";
   import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
   interface Props {
@@ -28,16 +29,24 @@
     if (busy !== null) return;
     busy = row.key;
     failed = null;
+    // The row that takes its place: by key, as the list may not have dropped it yet.
+    const after = rows[index + 1]?.key ?? rows[index - 1]?.key ?? null;
     try {
       await row.restore();
-      // The row is gone: on to the next one's Restore, or the title.
-      const next = document.querySelectorAll<HTMLElement>("[data-kept] [data-restore]")[index];
-      focusIfLost(next ?? pageTitle());
     } catch {
       failed = row.key;
+      return;
     } finally {
       busy = null;
     }
+    // Once the buttons are enabled again: on to the next row's Restore, or the
+    // title, if focus was lost or is still on the row restored, about to go.
+    await tick();
+    const next = after === null ? null : document.querySelector<HTMLElement>(`[data-kept-row="${CSS.escape(after)}"] [data-restore]`);
+    const restored = document.querySelector(`[data-kept-row="${CSS.escape(row.key)}"]`);
+    const on = document.activeElement;
+    if (restored !== null && on !== null && restored.contains(on)) (next ?? pageTitle())?.focus();
+    else focusIfLost(next ?? pageTitle());
   }
 </script>
 

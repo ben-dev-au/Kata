@@ -11,7 +11,7 @@
   import AskDialog, { type Answer } from "../names/AskDialog.svelte";
   import Icon from "../nav/Icon.svelte";
 
-  const { params }: { params: Params } = $props();
+  const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { router, library, home, motion } = useApp();
   const id = $derived(params["id"] ?? "none");
   const name = $derived(id === "none" ? "No collection" : (library.collection(id)?.name ?? "Collection"));
@@ -39,7 +39,8 @@
       act: async () => {
         await library.core.setArchived("collection", id, true);
         await library.settle();
-        router.back();
+        // Unless this page was left while it saved: then nothing else is closed.
+        if (router.current.key === entryKey) router.back();
       },
     },
   ];

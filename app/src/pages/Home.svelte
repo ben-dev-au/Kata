@@ -198,6 +198,7 @@
           ontoggle={(id) => home.toggle(id)}
           onopen={(id, from) => router.push("deck", { id }, from)}
           reduced={motion.reduced}
+          revealed={home.revealed}
         />
       {/if}
     </section>

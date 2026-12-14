@@ -514,6 +514,7 @@ export class FakeCore implements CoreApi {
   #listsFail = false;
   /** How long each answer takes to save, in ms, as on a busy library. */
   #writeDelay = 0;
+  #deleteCountsFail = false;
   #checkDelay = 0;
   #studyDelay = 0;
   #readsFail = false;
@@ -687,8 +688,10 @@ export class FakeCore implements CoreApi {
       const begun = this.#begun(day);
       const places = this.#places();
       const studied = this.#lastStudied();
-      // Hidden decks give no new cards today, so none of the day's slots.
-      return this.#decks.filter((d) => places.get(d.id)?.hidden).map((d) => this.#summary(d, { day, begun, slots: 0, taken: new Map() }, places.get(d.id), studied));
+      // Hidden decks offer nothing to study and take none of the day's slots;
+      // the slots left are the library's, as for every deck.
+      const slots = Math.max(0, this.#workload().newPerDay - begun.size);
+      return this.#decks.filter((d) => places.get(d.id)?.hidden).map((d) => this.#summary(d, { day, begun, slots, taken: new Map() }, places.get(d.id), studied));
     });
   }
 
@@ -872,7 +875,16 @@ export class FakeCore implements CoreApi {
   }
 
   setArchived(kind: "deck" | "collection", targetId: string, archived: boolean): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setArchived(kind, targetId, archived));
+    }
+    return this.#setArchived(kind, targetId, archived);
+  }
+
+  #setArchived(kind: "deck" | "collection", targetId: string, archived: boolean): Promise<void> {
     return this.#answer(() => {
+      this.#writable();
       if (kind !== "deck" && kind !== "collection") throw new CoreError({ kind: "badId", id: [...String(kind)].slice(0, 64).join("") });
       parsedId(targetId);
       if (kind === "deck") {
@@ -889,6 +901,7 @@ export class FakeCore implements CoreApi {
 
   deleteCounts(deckId: string): Promise<DeleteCounts> {
     return this.#answer(() => {
+      if (this.#deleteCountsFail) throw new CoreError({ kind: "failed", message: "database is locked" });
       parsedId(deckId);
       const deck = this.#liveDeck(deckId, true);
       const decks = subtree(this.#places(), deck.id);
@@ -1516,12 +1529,17 @@ export class FakeCore implements CoreApi {
     }
   }
 
-  /** For tests: make answers and card changes fail to save (as a locked library would), or save again. */
+  /** For tests: make answers, card changes and archiving fail to save (as a locked library would), or save again. */
   failWrites(fail: boolean): void {
     this.#writesFail = fail;
   }
 
-  /** For tests: make each answer, each Add, each image, each deck move and each deck language take `ms` to save (or fail to). */
+  /** For tests: make counting what deleting a deck takes fail, or work again. */
+  failDeleteCounts(fail: boolean): void {
+    this.#deleteCountsFail = fail;
+  }
+
+  /** For tests: make each answer, each Add, each image, each deck move, each archive and each deck language take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
   }
@@ -1723,10 +1741,13 @@ export class FakeCore implements CoreApi {
     const all = this.#cards.get(deck.id) ?? [];
     // Counts leave suspended cards out; the total keeps them.
     const cards = all.filter((c) => !c.suspended);
+    // An archived deck offers nothing to study, as the core's counts take
+    // only prompts that can be studied; what it holds still counts.
+    const askable = place?.hidden ? [] : cards;
     const { day: today, begun } = day;
     const now = Date.now();
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
-    const prompts = (keep: (s: Schedule) => boolean) => cards.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
+    const prompts = (keep: (s: Schedule) => boolean) => askable.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
     let reviewedToday = deck.reviewedToday;
     for (const r of this.#reviews.values()) {
       reviewedToday += r.live && r.deck === deck.id && r.at >= today.start && r.at < today.end ? 1 : 0;
@@ -1741,7 +1762,7 @@ export class FakeCore implements CoreApi {
     const due = prompts((s) => s.due !== null && s.due <= now);
     // A resting deck's next review: its soonest prompt, once none is due.
     let soonest: number | null = null;
-    for (const c of cards) {
+    for (const c of askable) {
       for (const s of c.prompts.values()) {
         if (s.due !== null && (soonest === null || s.due < soonest)) soonest = s.due;
       }
@@ -1757,15 +1778,15 @@ export class FakeCore implements CoreApi {
       changed,
       nextDue: due === 0 ? soonest : null,
       due,
-      dueCards: count((c) => this.#state(c) === "due"),
+      dueCards: askable.filter((c) => this.#state(c) === "due").length,
       new: prompts((s) => s.due === null),
       total: all.length,
       mastered: count((c) => progressOf(c) === "mastered"),
       learning: count((c) => progressOf(c) === "learning"),
       unreviewed: count((c) => progressOf(c) === "new"),
       reviewedToday,
-      newCards: this.#slotted(cards, begun, day.slots).length,
-      startedCards: count((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due"),
+      newCards: this.#slotted(askable, begun, day.slots).length,
+      startedCards: askable.filter((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due").length,
       newTaken: day.taken.get(deck.id) ?? 0,
       newLeft: day.slots,
       codeLanguage: deck.codeLanguage,

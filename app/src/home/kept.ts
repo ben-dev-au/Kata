@@ -3,6 +3,7 @@
 // (decisions 113, 117 and 122): what it holds, and when it was deleted and how
 // long it stays.
 import type { EntityRef } from "../core/api";
+import { daysAgo } from "./ago";
 
 const n = (count: number) => count.toLocaleString("en-AU");
 const plural = (count: number, one: string) => `${n(count)} ${one}${count === 1 ? "" : "s"}`;
@@ -17,16 +18,9 @@ export function holds(what: EntityRef, decks: number, cards: number): string {
   return words.join(", ").replace(/^./, (c) => c.toUpperCase());
 }
 
-/** Local midnight before `at`. */
-function midnight(at: number): number {
-  const d = new Date(at);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-}
-
 /** When it was deleted, and how long Recently deleted keeps it: "Deleted today, kept 30 more days". */
 export function deletedWhen(at: number, now: number, keptDays: number): string {
-  const days = Math.max(0, Math.round((midnight(now) - midnight(at)) / DAY_MS));
+  const days = daysAgo(at, now);
   const when = days === 0 ? "today" : days === 1 ? "yesterday" : `${n(days)} days ago`;
   const left = Math.max(0, Math.ceil((at + keptDays * DAY_MS - now) / DAY_MS));
   return `Deleted ${when}, kept ${left === 1 ? "1 more day" : `${n(left)} more days`}`;

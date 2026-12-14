@@ -5,6 +5,7 @@
      Each column's head sorts by it. -->
 <script lang="ts">
   import Icon from "../nav/Icon.svelte";
+  import { agoWords } from "./ago";
   import ProgressBar from "./ProgressBar.svelte";
   import { SORT_KEYS, type SortChoice, type SortKey } from "./sort";
   import type { TreeNode } from "./tree";
@@ -92,16 +93,7 @@
   const step = (level: number) => Math.max(0.5, 1.25 - 0.25 * (level - 1));
   const indent = (depth: number) => Array.from({ length: depth }, (_, j) => step(j + 1)).reduce((a, b) => a + b, 0);
   const rising = $derived(SORT_KEYS[sort.key].rising === (sort.way === "usual"));
-  const DAY_MS = 86_400_000;
-
-  function ago(at: number | null): string {
-    if (at === null) return "Never";
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- lives for this call, never shown
-    const start = new Date(now);
-    start.setHours(0, 0, 0, 0);
-    const days = Math.max(0, Math.ceil((start.getTime() - at) / DAY_MS));
-    return days === 0 ? "Today" : days === 1 ? "Yesterday" : `${n(days)} days ago`;
-  }
+  const ago = (at: number | null) => agoWords(at, now);
 
   function cell(node: TreeNode, key: Column): string {
     const t = node.totals;

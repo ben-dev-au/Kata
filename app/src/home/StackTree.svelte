@@ -4,6 +4,7 @@
      its decks out from under it, each level a little further in; a long
      level shows its first few and a button for the rest. -->
 <script lang="ts">
+  import { tick } from "svelte";
   import type { MainNumber } from "./card";
   import DeckCard from "./DeckCard.svelte";
   import StackTree from "./StackTree.svelte";
@@ -20,9 +21,11 @@
     onopen: (id: string, from: HTMLElement) => void;
     /** No sliding, for reduced motion. */
     reduced: boolean;
+    /** Decks to show even past their level's first few: one just moved and those above it. */
+    revealed?: ReadonlySet<string>;
   }
 
-  const { nodes, main, now, depth = 0, isExpanded, ontoggle, onopen, reduced }: Props = $props();
+  const { nodes, main, now, depth = 0, isExpanded, ontoggle, onopen, reduced, revealed = new Set() }: Props = $props();
   /** A level shows this many at first. */
   const SHOWN_AT_FIRST = 8;
   /** The indent narrows with depth, so eight levels still fit a phone. */
@@ -30,6 +33,15 @@
   /** Levels showing everything, by their deck. */
   let more = $state.raw<ReadonlySet<string>>(new Set());
   const n = (count: number) => count.toLocaleString("en-AU");
+
+  /** Show all of `node`'s level, focus on the first deck that wasn't showing. */
+  async function showMore(node: TreeNode, event: MouseEvent) {
+    const level = (event.currentTarget as HTMLElement).parentElement;
+    more = new Set([...more, node.deck.id]);
+    await tick();
+    const first = node.children[SHOWN_AT_FIRST];
+    if (first) level?.querySelector<HTMLElement>(`[data-deck="${CSS.escape(first.deck.id)}"]`)?.focus();
+  }
 </script>
 
 {#each nodes as node (node.deck.id)}
@@ -47,13 +59,14 @@
       onopen={(from) => onopen(node.deck.id, from)}
     />
     {#if kids.length > 0}
-      {@const shown = more.has(node.deck.id) ? kids : kids.slice(0, SHOWN_AT_FIRST)}
+      {@const all = more.has(node.deck.id) || kids.slice(SHOWN_AT_FIRST).some((k) => revealed.has(k.deck.id))}
+      {@const shown = all ? kids : kids.slice(0, SHOWN_AT_FIRST)}
       <div class="wrap">
         <div class="kids" role="group" aria-label="Decks in {node.deck.name}" style:--step="{step(depth + 1)}rem" inert={!open}>
           {#if open}
-            <StackTree nodes={shown} {main} {now} depth={depth + 1} {isExpanded} {ontoggle} {onopen} {reduced} />
+            <StackTree nodes={shown} {main} {now} depth={depth + 1} {isExpanded} {ontoggle} {onopen} {reduced} {revealed} />
             {#if kids.length > shown.length}
-              <button class="showmore" data-more={node.deck.id} onclick={() => (more = new Set([...more, node.deck.id]))}>Show {n(kids.length - shown.length)} more in {node.deck.name}</button>
+              <button class="showmore" data-more={node.deck.id} onclick={(event) => showMore(node, event)}>Show {n(kids.length - shown.length)} more in {node.deck.name}</button>
             {/if}
           {/if}
         </div>

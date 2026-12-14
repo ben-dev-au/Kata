@@ -47,12 +47,13 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="{id}-title" aria-describedby="{id}-body" onclose={onclose} data-ask>
+<!-- While an answer is being written it can't be dismissed: what it does next belongs to this question. -->
+<dialog bind:this={dialog} aria-labelledby="{id}-title" aria-describedby="{id}-body" onclose={onclose} oncancel={(event) => busy && event.preventDefault()} data-ask>
   <h2 id="{id}-title">{title}</h2>
   <p id="{id}-body">{body}</p>
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   <div class="acts">
-    <button type="button" class="btn" onclick={() => dialog.close()}>Cancel</button>
+    <button type="button" class="btn" disabled={busy} onclick={() => dialog.close()}>Cancel</button>
     {#each answers as a (a.label)}
       <button type="button" class="btn {a.kind}" disabled={busy} onclick={() => answer(a)}>{a.label}</button>
     {/each}

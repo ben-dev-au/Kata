@@ -28,6 +28,9 @@ export class HomeView {
   #layout = $state<Layout>("stacks");
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
   #expanded = $state.raw<ReadonlySet<string>>(new Set());
+  /** The deck a move last revealed and the decks above it, shown even past their levels' first few. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
+  #revealed = $state.raw<ReadonlySet<string>>(new Set());
   readonly #storage: Storage | undefined;
 
   constructor(storage?: Storage) {
@@ -59,10 +62,17 @@ export class HomeView {
     this.#keep(next);
   }
 
-  /** Expand every deck on the way to one, so it shows (after a move). */
-  reveal(ids: readonly string[]): void {
+  /** Expand every deck on the way to `deck` (`ids`), so it shows (after a move). */
+  reveal(ids: readonly string[], deck: string): void {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
     this.#keep(new Set([...this.#expanded, ...ids]));
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
+    this.#revealed = new Set([...ids, deck]);
+  }
+
+  /** The deck a move last revealed and the decks above it. */
+  get revealed(): ReadonlySet<string> {
+    return this.#revealed;
   }
 
   /** Forget decks that are gone, so the kept list doesn't grow for ever. */

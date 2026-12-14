@@ -49,21 +49,28 @@
   let asking = $state<"move" | "archive" | "delete" | null>(null);
   let asker: HTMLElement | null = null;
   const plural = (count: number, one: string) => `${n(count)} ${one}${count === 1 ? "" : "s"}`;
-  /** What archiving or deleting this deck takes with it. */
+  /** What archiving this deck takes with it. */
   const takes = $derived.by(() => {
     const decks = found ? decksInside(found.node) : 0;
     const cards = held.total;
     return { decks, cards, words: decks > 0 ? `${plural(decks, "deck")} inside and ${plural(cards, "card")}` : plural(cards, "card") };
   });
 
-  /** What Delete takes, archived decks inside included, read as the question opens; Home's count until then. */
-  let deleting = $state<{ decks: number; cards: number } | null>(null);
-  const goes = $derived(deleting ? { decks: deleting.decks - 1, cards: deleting.cards } : takes);
+  /** What Delete takes, archived decks inside included, read as the question opens. */
+  let deleting = $state<{ decks: number; cards: number }>({ decks: 1, cards: 0 });
+  const goes = $derived({ decks: deleting.decks - 1, cards: deleting.cards });
+  /** The count failed: Delete doesn't ask on a guess, which could leave archived decks out. */
+  let countFailed = $state(false);
 
   async function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
     asker = from;
+    countFailed = false;
+    restoreFailed = false;
     if (what === "delete") {
-      deleting = await library.core.deleteCounts(id).catch(() => null);
+      const counted = await library.core.deleteCounts(id).catch(() => null);
+      countFailed = counted === null;
+      if (counted === null) return;
+      deleting = counted;
     }
     asking = what;
   }
@@ -74,10 +81,15 @@
     if (asker?.isConnected) asker.focus();
   }
 
+  /** Back from this page, unless it was left while a write was saving: then nothing else is closed. */
+  const leave = () => {
+    if (router.current.key === entryKey) router.back();
+  };
+
   async function archive() {
     await library.core.setArchived("deck", id, true);
     await library.settle();
-    router.back();
+    leave();
   }
 
   const archiveAnswers: Answer[] = [{ label: "Archive", kind: "go", act: archive }];
@@ -89,7 +101,7 @@
       act: async () => {
         await library.core.deleteTree(id);
         await library.settle();
-        router.back();
+        leave();
       },
     },
   ];
@@ -99,11 +111,26 @@
   const source = $derived(listOf(library.core, { text: "", state: null, deck: id, own }));
   /** The deck's own cards, as its own counts give them. */
   const ownTotal = $derived(deck?.total ?? 0);
-  const listed = $derived(own ? ownTotal : held.total);
+  /** Every card its list shows: archived decks inside too, as Browse shows them. Studying counts `held`. */
+  const browsed = $derived(findNode(buildTree([...library.decks, ...library.hiddenDecks], learnDay), id)?.node.totals.total ?? held.total);
+  const listed = $derived(own ? ownTotal : browsed);
+
+  /** Restore from the banner: busy while it saves, and saying so if it can't. */
+  let restoring = $state(false);
+  let restoreFailed = $state(false);
 
   async function restore() {
-    await library.core.setArchived("deck", id, false);
-    await library.settle();
+    if (restoring) return;
+    restoring = true;
+    restoreFailed = false;
+    try {
+      await library.core.setArchived("deck", id, false);
+      await library.settle();
+    } catch {
+      restoreFailed = true;
+    } finally {
+      restoring = false;
+    }
   }
   let failed = $state(false);
   /** Why a practice mode can't open on this deck, read again whenever the library changes; `null` until first known. */
@@ -308,8 +335,9 @@
     <!-- Kept, but out of Home and review until restored (decision 126). -->
     <div class="banner" data-archived-banner role="status">
       <span class="say"><Icon name="archive" />{deck.archived ? "Archived" : "Inside something archived"}: not offered for review</span>
-      {#if deck.archived}<button class="restore" onclick={() => void restore()}>Restore</button>{/if}
+      {#if deck.archived}<button class="restore" disabled={restoring} onclick={() => void restore()}>Restore</button>{/if}
     </div>
+    {#if restoreFailed && deck.archived}<p class="problem" role="alert">Kata couldn't restore it. Try again.</p>{/if}
   {/if}
   <div class="layout">
     <div class="figures">
@@ -407,6 +435,7 @@
           {#if !deck.archived}<button class="mode" data-archive-deck onclick={(e) => void ask("archive", e.currentTarget)}><span><b>Archive</b></span></button>{/if}
           <button class="mode" data-delete-deck onclick={(e) => void ask("delete", e.currentTarget)}><span><b>Delete</b></span></button>
         </div>
+        {#if countFailed}<p class="problem" data-count-failed role="alert">Kata couldn't count what deleting {deck.name} takes, so it hasn't asked. Try again.</p>{/if}
       </section>
     </aside>
 
@@ -427,18 +456,18 @@
     {/if}
 
     <section class="cards" aria-labelledby="cards-{id}">
-      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{held.total === 0 ? "none yet" : n(held.total)}</span></div>
+      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{browsed === 0 ? "none yet" : n(browsed)}</span></div>
       <div class="tools">
         <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
-        {#if held.total > 0}
+        {#if browsed > 0}
           <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
         {/if}
       </div>
-      {#if held.total > 0}
+      {#if browsed > 0}
         {#if inside.length > 0}
           <!-- With decks inside: everything, or this deck's own cards (decision 126). -->
           <div class="scope" role="group" aria-label="Which cards">
-            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(held.total)} cards" onclick={() => (own = false)}><Icon name="stack" />All {n(held.total)}</button>
+            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => (own = false)}><Icon name="stack" />All {n(browsed)}</button>
             <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => (own = true)}
               ><Icon name="one" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
             >
@@ -468,7 +497,7 @@
       move={async (parent, into) => {
         await library.core.moveDeck(id, parent, into);
         await library.settle();
-        home.reveal(parent === null ? [] : (findNode(buildTree(library.decks, learnDay), parent)?.path.map((p) => p.deck.id) ?? []));
+        home.reveal(parent === null ? [] : (findNode(buildTree(library.decks, learnDay), parent)?.path.map((p) => p.deck.id) ?? []), id);
       }}
       onclose={asked}
     />
@@ -576,6 +605,12 @@
 
   .figures .due {
     color: var(--danger);
+  }
+
+  .problem {
+    margin: 0.5rem 0 0;
+    color: var(--danger);
+    font-size: 0.875rem;
   }
 
   .figures .mastered {

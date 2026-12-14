@@ -84,6 +84,8 @@
     box-shadow: var(--shadow-raised);
   }
 
+  /* The list scrolls in the flexible row and Cancel stays below it, with or
+     without a problem shown: an empty problem row takes no height. */
   dialog[open] {
     display: grid;
     grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
@@ -127,12 +129,14 @@
   }
 
   .problem {
+    grid-row: 4;
     margin: 0.5rem 0 0;
     color: var(--danger);
     font-size: 0.875rem;
   }
 
   .picks {
+    grid-row: 5;
     display: grid;
     align-content: start;
     min-height: 0;
@@ -199,6 +203,7 @@
   }
 
   .acts {
+    grid-row: 6;
     display: flex;
     justify-content: flex-end;
     margin-top: 1rem;

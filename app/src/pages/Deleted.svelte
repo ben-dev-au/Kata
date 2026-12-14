@@ -16,16 +16,22 @@
   let list = $state.raw<readonly Deleted[] | null>(null);
   let failed = $state(false);
   let now = $state(Date.now());
+  /** Reads started: only the latest may land, so one from before a restore can't bring its row back. */
+  let reads = 0;
 
   $effect(() => {
     void library.changes;
+    const read = ++reads;
     library.core.recentlyDeleted().then(
       (found) => {
+        if (read !== reads) return;
         list = found;
         now = Date.now();
         failed = false;
       },
-      () => (failed = true),
+      () => {
+        if (read === reads) failed = true;
+      },
     );
   });
 
@@ -43,7 +49,7 @@
   );
 </script>
 
-<PageHead title="Recently deleted" sub="Kept for {KEPT_DAYS} days, then gone for good." back />
+<PageHead title="Recently deleted" sub="Each delete is listed here for {KEPT_DAYS} days." back />
 {#if failed}
   <p class="problem" role="alert">Kata couldn't read what was deleted. Try again soon.</p>
 {:else if list !== null}
