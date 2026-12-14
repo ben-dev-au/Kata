@@ -441,6 +441,30 @@ fn upgrading_passes_over_a_change_of_only_ignored_fields() {
     assert_eq!(lib.snapshot().unwrap(), upgraded, "as a rebuild works it out");
 }
 
+/// A version 8 file whose deck times were stamped by a change of only
+/// ignored fields, as builds before that was fixed did, is put right.
+#[test]
+fn upgrading_a_version_8_file_works_its_times_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        let deck = lib.create_deck("Course", None).unwrap();
+        lib.apply_remote(&[dates_from(0xfeed, 3, &["soon"], deck)]).unwrap();
+    }
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE decks SET edited = {}; {UNDO_V9} PRAGMA user_version = 8;",
+            T0 + 3 * HOUR_MS
+        ))
+        .unwrap();
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let upgraded = lib.snapshot().unwrap();
+    lib.rebuild_projection().unwrap();
+    assert_eq!(lib.snapshot().unwrap(), upgraded, "as a rebuild works it out");
+}
+
 /// The older files' undo steps still chain: version 7 back to 4.
 #[test]
 fn the_undo_steps_chain() {

@@ -860,6 +860,15 @@ impl Library {
     /// what it writes is committed: another program on the file waits.
     /// A `commit` inside joins this transaction; nothing is kept if `f` fails.
     fn in_write<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        // Inside another write, join it: its commit or rollback decides.
+        if !self.conn.is_autocommit() {
+            self.conn.execute_batch("SAVEPOINT in_write")?;
+            let done = f(self);
+            let end =
+                if done.is_ok() { "RELEASE in_write" } else { "ROLLBACK TO in_write; RELEASE in_write" };
+            self.conn.execute_batch(end)?;
+            return done;
+        }
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let done = f(self).and_then(|value| {
             self.conn.execute_batch("COMMIT")?;
@@ -1047,4 +1056,27 @@ fn insert_event(conn: &Connection, event: &Event, made: Made) -> Result<()> {
     conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?
         .execute(params![event.id.device.as_uuid(), seq_value(event.id.seq)?, hlc_key(&event.hlc), body])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+
+    /// A write that holds the lock can call another that takes it: the inner
+    /// one joins, and its changes stand or fall with the outer one.
+    #[test]
+    fn a_write_under_the_lock_can_call_another() {
+        let mut lib = Library::open_in_memory(Box::new(ManualClock::new(1_764_800_000_000))).unwrap();
+        let kept = lib.create_deck("Kept", None).unwrap();
+        let undone = lib.create_deck("Undone", None).unwrap();
+        lib.in_write(|lib| lib.delete(EntityRef::Deck(kept))).unwrap();
+        assert!(!lib.is_live(EntityRef::Deck(kept)).unwrap());
+        let failed: Result<()> = lib.in_write(|lib| {
+            lib.delete_tree(undone)?;
+            Err(CoreError::InvalidInput("stop".into()))
+        });
+        assert!(failed.is_err());
+        assert!(lib.is_live(EntityRef::Deck(undone)).unwrap(), "the outer write failed, so nothing stands");
+    }
 }
