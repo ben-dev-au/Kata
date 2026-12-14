@@ -376,8 +376,11 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     if found < 9 {
         tx.execute_batch(V9)?;
         if found == 8 {
-            // Tree-order keys past their size limit now carry their depth.
+            // Tree-order keys past their size limit now carry their depth,
+            // and a change of only ignored fields no longer counts as one.
             super::tree::settle_all(&tx)?;
+            tx.execute_batch("UPDATE decks SET edited = 0")?;
+            super::apply::work_out_times(&tx)?;
         }
     }
     // Last, on the whole schema: refreshing prompts writes every column a
