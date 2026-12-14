@@ -80,6 +80,8 @@
     "allow-sync-status",
     "allow-sync-choose",
     "allow-sync-device-only",
+    "allow-sync-icloud",
+    "allow-first-launch",
     "allow-sync-now",
     "allow-sync-use-folder",
     "allow-media-text",

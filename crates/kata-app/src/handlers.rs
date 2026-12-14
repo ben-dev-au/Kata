@@ -92,6 +92,8 @@ pub fn handlers<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool +
         sync_commands::sync_status,
         sync_commands::sync_choose,
         sync_commands::sync_device_only,
+        sync_commands::sync_icloud,
+        sync_commands::first_launch,
         sync_commands::sync_now,
         sync_commands::sync_use_folder
     ]

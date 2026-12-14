@@ -102,6 +102,8 @@ export interface DeckSpec {
 }
 
 export interface FakeOptions {
+  /** A new install: nothing chosen for sync, so the first launch asks where the cards live. */
+  firstLaunch?: boolean;
   /** How many decks. */
   decks?: number;
   /** Cards spread over the decks. */
@@ -149,6 +151,8 @@ const spec = (name: string, collection: number | null, cards: number, due: numbe
 export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   large: LARGE,
   empty: { specs: [] },
+  /** A new install, before anything is chosen or made. */
+  new: { specs: [], collections: [], firstLaunch: true },
   /** Nothing to study (nothing due, no new cards); one deck reviewed today, one empty, one collection with no decks. */
   resting: {
     collections: ["Languages", "Medicine", "Music", "Programming"],
@@ -656,6 +660,7 @@ export class FakeCore implements CoreApi {
   readonly #rewinds = new FakeRewinds<FakeState>(() => this.#captured());
 
   constructor(options: FakeOptions = SCREENSHOT) {
+    this.#syncChosen = options.firstLaunch !== true;
     const decks = options.decks ?? 0;
     const cards = options.cards ?? 0;
     this.#failure = options.failure;
@@ -1771,6 +1776,10 @@ export class FakeCore implements CoreApi {
   #exportCancelled = false;
   #exports = 0;
   readonly #libraries = new FakeLibraries();
+  /** A folder or this device only has been chosen (decision 70). */
+  #syncChosen: boolean;
+  #pickerCancels = false;
+  #icloudOff = false;
 
   syncStatus(): Promise<SyncStatus> {
     // The line is as of when it is asked for, as the app's is.
@@ -1778,14 +1787,39 @@ export class FakeCore implements CoreApi {
   }
 
   syncChoose(): Promise<SyncStatus> {
+    if (this.#pickerCancels) return this.syncStatus();
+    this.#syncChosen = true;
     this.#sync = { ...this.#sync, folder: "Kata sync" };
     this.#synced();
     return this.syncStatus();
   }
 
+  syncIcloud(): Promise<SyncStatus | null> {
+    if (this.#icloudOff) return Promise.resolve(null);
+    this.#syncChosen = true;
+    this.#sync = { ...this.#sync, folder: "iCloud Drive" };
+    this.#synced();
+    return this.syncStatus();
+  }
+
+  firstLaunch(): Promise<boolean> {
+    return this.#answer(() => !this.#syncChosen && this.#decks.length === 0 && this.#collections.length === 0);
+  }
+
   syncDeviceOnly(): Promise<SyncStatus> {
+    this.#syncChosen = true;
     this.#sync = { ...this.#sync, folder: null, state: { kind: "off" }, line: SYNC_OFF, lastOkMs: null };
     return this.syncStatus();
+  }
+
+  /** Tests: the folder picker cancelled, as the person closing it would. */
+  cancelPicker(cancel: boolean): void {
+    this.#pickerCancels = cancel;
+  }
+
+  /** Tests: iCloud Drive turned off on this device. */
+  icloudOff(off: boolean): void {
+    this.#icloudOff = off;
   }
 
   syncNow(): Promise<void> {

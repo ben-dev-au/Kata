@@ -78,6 +78,8 @@ pub const COMMANDS: &[&str] = &[
     "sync_status",
     "sync_choose",
     "sync_device_only",
+    "sync_icloud",
+    "first_launch",
     "sync_now",
     "sync_use_folder",
     "media_text",

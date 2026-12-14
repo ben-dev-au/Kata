@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use kata_core::store::Library;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -72,10 +73,35 @@ impl SyncSettings {
     }
 }
 
-/// A folder's display name, never its path: its last part.
+/// iCloud Drive's own folder, inside the home folder's `Library`.
+const ICLOUD_DRIVE: &str = "Library/Mobile Documents/com~apple~CloudDocs";
+
+/// A folder's display name, never its path: its last part, or "iCloud
+/// Drive" for iCloud Drive's own folder.
 #[must_use]
 pub fn display_name(path: &Path) -> String {
+    if path.ends_with(ICLOUD_DRIVE) {
+        return "iCloud Drive".to_string();
+    }
     path.file_name().map_or_else(|| "the sync folder".to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// iCloud Drive's own folder on this Mac, under `home`; `None` when
+/// iCloud Drive is off.
+#[must_use]
+pub fn icloud_drive(home: &Path) -> Option<PathBuf> {
+    let drive = home.join(ICLOUD_DRIVE);
+    drive.is_dir().then_some(drive)
+}
+
+/// Decision 70: the first launch asks where the cards live, once: while
+/// no choice is kept (a folder, or this device only) and the library has
+/// never held a change.
+///
+/// # Errors
+/// The library couldn't be read.
+pub fn first_launch(settings: &SyncSettings, library: &Library) -> kata_core::Result<bool> {
+    Ok(settings.choice.is_none() && library.change_mark()? == 0)
 }
 
 #[cfg(test)]
@@ -114,5 +140,22 @@ mod tests {
     #[test]
     fn only_the_folders_name_is_shown() {
         assert_eq!(display_name(Path::new("/Users/someone/Library/Kata sync")), "Kata sync");
+    }
+
+    #[test]
+    fn icloud_drives_own_folder_is_named_icloud_drive() {
+        assert_eq!(
+            display_name(Path::new("/Users/someone/Library/Mobile Documents/com~apple~CloudDocs")),
+            "iCloud Drive"
+        );
+    }
+
+    #[test]
+    fn icloud_drive_is_found_only_when_it_is_on() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(icloud_drive(home.path()), None);
+        let drive = home.path().join("Library/Mobile Documents/com~apple~CloudDocs");
+        fs::create_dir_all(&drive).unwrap();
+        assert_eq!(icloud_drive(home.path()), Some(drive));
     }
 }

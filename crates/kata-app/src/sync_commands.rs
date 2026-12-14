@@ -7,7 +7,9 @@ use std::sync::Arc;
 use tauri::{Manager, Runtime, WindowEvent};
 
 use crate::commands::CommandError;
+use crate::state::Shared;
 use crate::sync::app::{SyncHandle, pick_folder};
+use crate::sync::folder_choice::{SyncSettings, first_launch as is_first_launch, icloud_drive};
 use crate::sync::status::SyncStatus;
 
 /// Run blocking work (stopping a round, the picker) off the command thread.
@@ -33,6 +35,37 @@ pub async fn sync_choose<R: Runtime>(
             sync.choose(&folder);
         }
         sync.status()
+    })
+    .await
+}
+
+/// Decision 70: whether to ask where the cards live (no choice kept and
+/// nothing in the library yet).
+#[tauri::command]
+pub async fn first_launch(
+    shared: tauri::State<'_, Arc<Shared>>,
+    sync: tauri::State<'_, Arc<SyncHandle>>,
+) -> Result<bool, CommandError> {
+    // No data folder: a test library, which never asks.
+    let Some(data_dir) = sync.data_dir() else { return Ok(false) };
+    let settings = SyncSettings::load(&data_dir)
+        .map_err(|e| CommandError::Failed { message: format!("the sync settings couldn't be read: {e}") })?;
+    shared.with(|lib| is_first_launch(&settings, lib).map_err(CommandError::from))
+}
+
+/// Sync through iCloud Drive, in a folder called Kata inside it. `None`
+/// when iCloud Drive is off on this Mac.
+#[tauri::command]
+pub async fn sync_icloud<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    sync: tauri::State<'_, Arc<SyncHandle>>,
+) -> Result<Option<SyncStatus>, CommandError> {
+    let home = app.path().home_dir().ok();
+    let sync = Arc::clone(&sync);
+    blocking(move || {
+        let drive = home.as_deref().and_then(icloud_drive)?;
+        sync.choose(&drive);
+        Some(sync.status())
     })
     .await
 }

@@ -25,10 +25,12 @@
     children?: Snippet;
     /** Cards or minutes in the ring (decision 128). */
     main?: MainNumber;
+    /** With no decks: a joining device's cards coming in, said in place of "No decks yet". */
+    joining?: string | null;
   }
 
 
-  const { decks, today, waiting = null, onretry, children, main = "cards" }: Props = $props();
+  const { decks, today, waiting = null, onretry, children, main = "cards", joining = null }: Props = $props();
   const { review } = useApp();
   const n = (count: number) => count.toLocaleString("en-AU");
   // Cards due (as Browse's due filter counts them) and the new cards
@@ -81,7 +83,10 @@
 {/snippet}
 
 <section class="bar" class:day={showDay} data-ready aria-label={showDay ? words : undefined}>
-  {#if decks.length === 0}
+  {#if decks.length === 0 && joining !== null}
+    <p class="big" data-joining>{joining}</p>
+    {@render children?.()}
+  {:else if decks.length === 0}
     <p class="big">No decks yet. Add one to start.</p>
     {@render children?.()}
   {:else if waiting !== null}

@@ -582,6 +582,9 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     let replaying = Arc::clone(shared);
     let sync = (!testing).then(|| Arc::clone(app.state::<Arc<sync::app::SyncHandle>>().inner()));
     let data_dir = folder.clone();
+    if let (Some(sync), Some(data_dir)) = (&sync, &data_dir) {
+        sync.will_open(data_dir);
+    }
     std::thread::spawn(move || {
         // A `kata` command begun with Kata closed finishes first.
         if holds && let Some(folder) = folder.as_deref() {

@@ -5,6 +5,7 @@
   import { answersWaiting, isGone, type DeckSummary, type Today, type Waiting } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
   import DateStamp from "../home/DateStamp.svelte";
+  import Joining from "../home/Joining.svelte";
   import { dayText } from "../home/card";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
   import ReadyBar from "../home/ReadyBar.svelte";
@@ -108,6 +109,9 @@
     }
   }
 
+  /** A joining device's cards coming in, while Home has no decks. */
+  let joining = $state<string | null>(null);
+
   let making = $state<Exclude<NewKind, "import"> | null>(null);
   let opener: HTMLElement | null = null;
 
@@ -163,7 +167,9 @@
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
-<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} main={home.main}>{@render newMenu()}</ReadyBar>
+{#if library.decks.length === 0}<Joining bind:line={joining} />{/if}
+
+<ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} main={home.main} {joining}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} days={catchingUp} />
 
 {#if library.decks.length > 1}

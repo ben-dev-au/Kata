@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kata_app::sync::folder_choice::{FolderChoice, SyncSettings, first_launch};
 use kata_app::sync::schedule::Timing;
 
 const WATCHING: Timing = Timing::WATCHING;
@@ -73,7 +74,7 @@ struct Device {
     study: Library,
     sync: SyncService,
     knobs: Knobs,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn device(root: &Path, clock: &ManualClock, timing: Timing) -> Device {
@@ -96,7 +97,7 @@ fn device_writing_at(root: &Path, clock: &ManualClock, writes: &ManualClock, tim
         timing,
         clock: SharedClock(Arc::new(clock.clone())),
     });
-    Device { study, sync, knobs, _dir: dir }
+    Device { study, sync, knobs, dir }
 }
 
 /// A shared folder's `Kata` root inside a made-up provider folder.
@@ -600,4 +601,97 @@ fn the_folder_chosen_is_kept_and_resumed_on_opening() {
     assert_eq!(again.status().state, SyncState::Off);
     let kept = SyncSettings::load(data.path()).unwrap();
     assert_eq!(kept.choice, Some(FolderChoice::DeviceOnly));
+}
+
+#[test]
+fn joining_a_folder_fills_the_library_with_progress() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    add(&mut a.study, 40);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    let b = device(&root, &clock, WATCHING);
+    let fresh = Library::open_in_memory(Box::new(clock.clone())).unwrap();
+    assert!(
+        first_launch(&SyncSettings::load(b.dir.path()).unwrap(), &fresh).unwrap(),
+        "a new device asks where cards live"
+    );
+    b.knobs.slow_ms.store(30, Ordering::SeqCst);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while b.sync.rounds() == 0 && Instant::now() < until {
+                if let SyncState::Syncing { applied, claimed } = b.sync.status().state {
+                    seen.lock().unwrap().push((applied, claimed));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    });
+    b.sync.settle();
+    assert!(seen.lock().unwrap().iter().any(|&(applied, claimed)| claimed > 0 && applied <= claimed));
+    assert_eq!(cards(&b.study), 40);
+    assert!(
+        !first_launch(&SyncSettings::load(b.dir.path()).unwrap(), &b.study).unwrap(),
+        "a filled library never asks again"
+    );
+}
+
+#[test]
+fn a_device_that_was_in_a_folder_before_keeps_its_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(PathBuf::from("/made/up/Shared")));
+    settings.save(dir.path()).unwrap();
+    // Its library is still empty: the folder hadn't reached it yet.
+    let empty = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let back = SyncSettings::load(dir.path()).unwrap();
+    assert!(!first_launch(&back, &empty).unwrap());
+    assert_eq!(back.choice, Some(FolderChoice::Path(PathBuf::from("/made/up/Shared"))));
+    let mut only_here = back;
+    only_here.choose(FolderChoice::DeviceOnly);
+    assert!(!first_launch(&only_here, &empty).unwrap());
+}
+
+#[test]
+fn no_network_still_reaches_home() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    add(&mut a.study, 5);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    // iCloud offline: every change file is still a placeholder on this device.
+    let mut placed = 0;
+    for entry in walk(&root) {
+        let name = entry.file_name().unwrap().to_string_lossy().into_owned();
+        if entry.is_file() && name != "format.json" && !name.starts_with('.') {
+            std::fs::rename(&entry, entry.with_file_name(format!(".{name}.icloud"))).unwrap();
+            placed += 1;
+        }
+    }
+    assert!(placed > 0);
+    let b = device(&root, &clock, WATCHING);
+    b.sync.settle();
+    let status = b.sync.status();
+    assert_eq!(status.state, SyncState::Waiting, "{}", status.line);
+    assert_eq!(status.line, "Waiting for changes from your other devices to arrive");
+    assert_eq!(cards(&b.study), 0);
+    assert!(b.study.decks(&Day::utc(T0)).is_ok(), "the library opens for Home");
+}
+
+/// Every file under `dir`, folders walked.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
 }

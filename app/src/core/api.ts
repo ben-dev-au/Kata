@@ -1046,6 +1046,10 @@ export interface CoreApi {
   syncStatus(): Promise<SyncStatus>;
   /** Choose a folder to sync through, in the system's own picker; the status after. */
   syncChoose(): Promise<SyncStatus>;
+  /** Sync through iCloud Drive; null when iCloud Drive is off on this device. */
+  syncIcloud(): Promise<SyncStatus | null>;
+  /** Decision 70: ask where the cards live (nothing chosen, and nothing in the library yet). */
+  firstLaunch(): Promise<boolean>;
   /** Keep this library on this device only. */
   syncDeviceOnly(): Promise<SyncStatus>;
   /** A round now. */

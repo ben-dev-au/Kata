@@ -45,6 +45,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SyncHandle {
+    /// Before the library opens: where it lives, so a command asking about
+    /// sync (the first launch's, say) never finds it unknown.
+    pub fn will_open(&self, data_dir: &Path) {
+        *lock(&self.data_dir) = Some(data_dir.to_path_buf());
+    }
+
     /// Once the library is open: remember where it lives and which writer
     /// study uses, and start syncing if a folder was chosen before.
     pub fn opened(&self, data_dir: &Path, study_writer: DeviceId) {

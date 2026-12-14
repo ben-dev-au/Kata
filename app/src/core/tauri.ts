@@ -345,6 +345,14 @@ export class TauriCore implements CoreApi {
     return call("sync_choose");
   }
 
+  syncIcloud(): Promise<SyncStatus | null> {
+    return call("sync_icloud");
+  }
+
+  firstLaunch(): Promise<boolean> {
+    return call("first_launch");
+  }
+
   syncDeviceOnly(): Promise<SyncStatus> {
     return call("sync_device_only");
   }
