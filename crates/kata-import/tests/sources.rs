@@ -650,3 +650,49 @@ fn a_row_of_column_names_including_a_language_is_a_header() {
         assert!(!text::read(list.as_bytes(), "words.csv").header, "{list}");
     }
 }
+
+#[test]
+fn anki_s_plain_text_export_reads_its_header_lines() {
+    let file =
+        "#separator:tab\n#html:true\n#columns:Front\tBack\nTom &amp; Jerry\tcartoon\nif x &lt; 5\tsmall\n";
+    let source = text::read(file.as_bytes(), "notes.txt");
+    assert!(source.header);
+    assert_eq!(source.rows, [["Front", "Back"], ["Tom &amp; Jerry", "cartoon"], ["if x &lt; 5", "small"]]);
+}
+
+#[test]
+fn a_language_column_takes_the_back_when_none_is_named_back() {
+    let roles = |csv: &str| {
+        let source = text::read(csv.as_bytes(), "words.csv");
+        assert!(source.header, "{csv}");
+        text::guess_roles(&source.rows, source.header)
+    };
+    use text::Role::{Back, Extra, Front};
+    assert_eq!(roles("Word,Gender,English\nHaus,das,house\n"), [Front, Extra, Back]);
+    assert_eq!(roles("Word,Part of speech,English\nHaus,noun,house\n"), [Front, Extra, Back]);
+    assert_eq!(roles("English,French\nhello,bonjour\n"), [Front, Back]);
+}
+
+#[test]
+fn more_column_names_make_a_header() {
+    for header in [
+        "Verb,Meaning\nx,y\n",
+        "Concept,Explanation\nx,y\n",
+        "Character,Pinyin,Meaning\nx,y,z\n",
+        "Hanzi,Pinyin,English\nx,y,z\n",
+        "Infinitive,English\nx,y\n",
+    ] {
+        assert!(text::read(header.as_bytes(), "words.csv").header, "{header}");
+    }
+}
+
+#[test]
+fn anki_s_column_lines_give_each_column_its_role() {
+    use text::Role::{Back, Front, Skip, Tags};
+    let file = "#separator:tab\n#html:true\n#notetype column:1\n#deck column:2\n#tags column:5\nBasic\tFrench\tchien\tdog\tanimals\n";
+    let source = text::read(file.as_bytes(), "notes.txt");
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Skip, Skip, Front, Back, Tags]);
+    let file = "#separator:tab\n#tags column:3\nchien\tdog\tanimals\n";
+    let source = text::read(file.as_bytes(), "notes.txt");
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Front, Back, Tags]);
+}

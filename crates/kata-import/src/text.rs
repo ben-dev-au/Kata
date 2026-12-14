@@ -41,6 +41,65 @@ pub struct TextSource {
     pub header: bool,
 }
 
+/// What the `#key:value` lines at the top of Anki's "Notes in Plain Text"
+/// export say about the rows below them.
+#[derive(Default)]
+struct AnkiHeader<'a> {
+    separator: Option<Separator>,
+    /// `#columns:`, the columns' names.
+    columns: Option<&'a str>,
+    /// Columns named by `#tags column:3` and the like (counted from 1).
+    named: Vec<(usize, &'static str)>,
+}
+
+impl AnkiHeader<'_> {
+    /// The header row these lines give, if they name any column.
+    fn header(&self, separator: Separator, rows: &[Vec<String>]) -> Option<Vec<String>> {
+        if let Some(columns) = self.columns {
+            return Some(columns.split(separator.text()).map(|c| c.trim().to_string()).collect());
+        }
+        let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let width = self.named.iter().map(|&(at, _)| at).max()?.max(widest);
+        let mut names = vec![String::new(); width];
+        for &(at, name) in &self.named {
+            names[at - 1] = name.to_string();
+        }
+        Some(names)
+    }
+}
+
+/// Anki's `#key:value` lines at the text's start, and the text after them.
+/// A line with another key ends them: it is a row.
+fn anki_header(text: &str) -> (AnkiHeader<'_>, &str) {
+    let mut header = AnkiHeader::default();
+    let mut rest = text;
+    while let Some(line) = rest.strip_prefix('#') {
+        let (line, after) = line.split_once('\n').unwrap_or((line, ""));
+        let Some((key, value)) = line.split_once(':') else { break };
+        // Columns past the 1,000th are a damaged line, not a real export.
+        let column = || value.trim().parse::<usize>().ok().filter(|&at| (1..=1000).contains(&at));
+        match key.trim().to_ascii_lowercase().as_str() {
+            "separator" => {
+                header.separator = match value.trim().to_ascii_lowercase().as_str() {
+                    "tab" | "\t" => Some(Separator::Tab),
+                    "comma" | "," => Some(Separator::Comma),
+                    "semicolon" | ";" => Some(Separator::Semicolon),
+                    _ => None,
+                };
+            }
+            "columns" => header.columns = Some(value),
+            "tags column" => header.named.extend(column().map(|at| (at, "Tags"))),
+            "notetype column" => header.named.extend(column().map(|at| (at, "Notetype"))),
+            "deck column" => header.named.extend(column().map(|at| (at, "Deck"))),
+            "guid column" => header.named.extend(column().map(|at| (at, "GUID"))),
+            "html" | "tags" | "deck" | "notetype" | "if matches" => {}
+            _ => break,
+        }
+        rest = after;
+    }
+    (header, rest)
+}
+
 /// What a column becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -56,7 +115,8 @@ pub enum Role {
 pub fn read(bytes: &[u8], name: &str) -> TextSource {
     let text = decode(bytes);
     // Not trimmed: a first row's leading tab is its empty first cell.
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let whole = text.replace("\r\n", "\n").replace('\r', "\n");
+    let (anki, text) = anki_header(&whole);
     let ext = extension(name);
     let lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
     let share =
@@ -72,7 +132,9 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     } else {
         "\n"
     };
-    let separator = if ext == "csv" {
+    let separator = if let Some(separator) = anki.separator {
+        separator
+    } else if ext == "csv" {
         Separator::Comma
     } else if ext == "tsv" || share("\t") > 0.6 {
         Separator::Tab
@@ -85,8 +147,13 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     } else {
         Separator::Tab
     };
-    let rows = parse_rows(&text, separator.text(), row_sep);
-    let header = has_header(&rows);
+    let mut rows = parse_rows(text, separator.text(), row_sep);
+    let header = if let Some(names) = anki.header(separator, &rows) {
+        rows.insert(0, names);
+        true
+    } else {
+        has_header(&rows)
+    };
     let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
     let source = if ext == "csv" || ext == "tsv" || separator == Separator::Comma {
         "Spreadsheet"
@@ -240,7 +307,12 @@ fn names_front(h: &str) -> bool {
         "vocab",
         "vocabulary",
         "kanji",
+        "hanzi",
+        "character",
         "expression",
+        "verb",
+        "infinitive",
+        "concept",
     ]
     .contains(&h.as_str())
         || lettered(&h, 'q')
@@ -271,6 +343,12 @@ fn names_tags(h: &str) -> bool {
     matches!(lower(h).as_str(), "tag" | "tags")
 }
 
+/// Columns that hold no part of a card: which note type or deck it came
+/// from, and its id, as Anki's export can add.
+fn names_skip(h: &str) -> bool {
+    matches!(lower(h).as_str(), "notetype" | "note type" | "deck" | "guid")
+}
+
 fn names_extra(h: &str) -> bool {
     [
         "extra",
@@ -289,6 +367,8 @@ fn names_extra(h: &str) -> bool {
         "plural",
         "pronunciation",
         "ipa",
+        "pinyin",
+        "romaji",
     ]
     .contains(&lower(h).as_str())
 }
@@ -337,8 +417,14 @@ fn names_language(h: &str) -> bool {
 /// `a` needs another name beside it.
 pub(crate) fn has_header(rows: &[Vec<String>]) -> bool {
     let Some(first) = rows.first() else { return false };
-    let names =
-        |c: &&String| names_front(c) || names_back(c) || names_tags(c) || names_extra(c) || names_language(c);
+    let names = |c: &&String| {
+        names_front(c)
+            || names_back(c)
+            || names_tags(c)
+            || names_extra(c)
+            || names_skip(c)
+            || names_language(c)
+    };
     let lone = |c: &&String| matches!(lower(c).as_str(), "q" | "q." | "a" | "a.");
     let known: Vec<&String> = first.iter().filter(names).collect();
     let beside_unnamed = known.len() == 1 && !lone(&known[0]) && first.iter().any(String::is_empty);
@@ -364,17 +450,28 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
                 *role = Role::Back;
             } else if names_tags(name) {
                 *role = Role::Tags;
+            } else if names_skip(name) {
+                *role = Role::Skip;
             } else {
                 // A column the header doesn't name (an index, say) is extra.
                 *role = Role::Extra;
             }
         }
+        let unnamed = |i: usize| first.get(i).is_none_or(|n| n.trim().is_empty());
         if !roles.contains(&Role::Front) && width > 0 {
-            roles[0] = Role::Front;
+            // The first column left unnamed, or else the first.
+            roles[(0..width).find(|&i| unnamed(i)).unwrap_or(0)] = Role::Front;
         }
         if !roles.contains(&Role::Back) && width > 1 {
-            // Back goes second, unless Front is there already.
-            let at = usize::from(roles.iter().position(|r| *r == Role::Front) != Some(1));
+            // A column named for a language (`Word,Gender,English`), then
+            // one left unnamed; else Back goes second, unless Front is there.
+            let front = roles.iter().position(|r| *r == Role::Front);
+            let free = |i: &usize| Some(*i) != front && roles[*i] != Role::Tags;
+            let at = (0..width)
+                .filter(free)
+                .find(|&i| first.get(i).is_some_and(|n| names_language(n)))
+                .or_else(|| (0..width).filter(free).find(|&i| unnamed(i)))
+                .unwrap_or(usize::from(front != Some(1)));
             roles[at] = Role::Back;
         }
     }

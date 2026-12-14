@@ -56,13 +56,18 @@ pub(crate) fn wrap(s: &str, open: &str, close: &str) -> String {
 }
 
 /// Text escaped so Markdown shows it as written: backslashes, `*`, `` ` ``,
-/// `<` and `[` (so no link or footnote begins); an `_` that could open or
-/// close emphasis; a `$` that could open maths; and a list, heading or quote
-/// marker starting a line.
+/// `<` and `[` (so no link or footnote begins); every `~` but the last, so
+/// none strikes through; an `_` that could open or close emphasis; a `$`
+/// that could open maths; and a list, heading or quote marker starting a
+/// line.
 pub(crate) fn escape(text: &str) -> String {
     let mut first = String::with_capacity(text.len() + 8);
+    let last_tilde = text.rfind('~');
     for (i, c) in text.char_indices() {
-        if matches!(c, '\\' | '*' | '`' | '<' | '[') || (c == '&' && entity_like(&text[i + 1..])) {
+        if matches!(c, '\\' | '*' | '`' | '<' | '[')
+            || (c == '&' && entity_like(&text[i + 1..]))
+            || (c == '~' && Some(i) != last_tilde)
+        {
             first.push('\\');
         }
         first.push(c);
@@ -72,13 +77,10 @@ pub(crate) fn escape(text: &str) -> String {
     let mut i = 0;
     while i < s.len() {
         let c = s[i];
-        if i == 0 && c == '_' {
-            second.push_str("\\_");
-        } else if (space(c) || c == '(') && s.get(i + 1) == Some(&'_') {
-            second.push(c);
-            second.push_str("\\_");
-            i += 1;
-        } else if c == '_' && s.get(i + 1).is_none_or(|&n| space(n) || ").,;:!?".contains(n)) {
+        // Inside a word (`snake_case`) an `_` can't open or close emphasis;
+        // anywhere else (`__init__`) it might.
+        let in_word = |at: Option<usize>| at.and_then(|k| s.get(k)).is_some_and(|x| x.is_alphanumeric());
+        if c == '_' && !(in_word(i.checked_sub(1)) && in_word(Some(i + 1))) {
             second.push_str("\\_");
         } else if c == '$' && s.get(i + 1).is_some_and(|&n| !space(n)) {
             second.push_str("\\$");
@@ -92,7 +94,7 @@ pub(crate) fn escape(text: &str) -> String {
 
 /// Whether text after an `&` reads as a character reference (`lt;`,
 /// `#60;`, `#x3c;`), which Markdown would turn into its character.
-fn entity_like(after: &str) -> bool {
+pub(crate) fn entity_like(after: &str) -> bool {
     let b = after.as_bytes();
     let (digits, start): (fn(&u8) -> bool, usize) = match b {
         [b'#', b'x' | b'X', ..] => (u8::is_ascii_hexdigit, 2),
@@ -121,27 +123,13 @@ fn escape_markers(s: &str) -> String {
             j += 1;
         }
         // A line of only `-` or `=` would underline the line above into a
-        // heading, and `~~~` would open a code block.
+        // heading. (A `~~~` fence can't open: its tildes are escaped.)
         let line_end_at = c[j..].iter().position(|&x| line_end(x)).map_or(c.len(), |p| j + p);
         let only = |m: char| c[j..line_end_at].iter().all(|&x| x == m || space(x));
-        if j < line_end_at
-            && ((c[j] == '-' && only('-'))
-                || (c[j] == '=' && only('='))
-                || c[j..line_end_at].starts_with(&['~', '~', '~']))
-        {
+        if j < line_end_at && ((c[j] == '-' && only('-')) || (c[j] == '=' && only('='))) {
             out.extend(&c[i..j]);
-            // Every tilde of a run is escaped, so none can strike through
-            // the text after it.
-            let tildes = c[j..line_end_at].iter().take_while(|&&x| x == '~').count();
-            if tildes >= 3 {
-                for _ in 0..tildes {
-                    out.push_str("\\~");
-                }
-                i = j + tildes;
-            } else {
-                out.push('\\');
-                i = j;
-            }
+            out.push('\\');
+            i = j;
             line_start = false;
             continue;
         }

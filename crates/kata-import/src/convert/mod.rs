@@ -8,6 +8,7 @@ mod code;
 mod dom;
 pub(crate) mod escape;
 mod maths;
+pub(crate) use maths::decode_entities;
 mod walk;
 
 use std::collections::BTreeSet;

@@ -6,7 +6,7 @@
 
 use super::code::{alias, fence, guess_language, language_from_class, longest_run};
 use super::dom::{Dom, Id};
-use super::escape::{collapse, decode_uri_component, encode_uri, escape, space, trim, wrap};
+use super::escape::{collapse, decode_uri_component, encode_uri, escape, space, split_space, trim, wrap};
 use super::maths::as_written;
 use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
 
@@ -157,13 +157,17 @@ impl<'a> Walker<'a> {
                         out.push_str(&inner);
                     } else if inner.contains("\n\n") {
                         // Paragraphs each take the formatting, since a marker
-                        // can't span a paragraph break.
-                        let parts: Vec<String> = inner
+                        // can't span a paragraph break; breaks at either end
+                        // stay outside it.
+                        let (lead, mid, trail) = split_space(&inner);
+                        let parts: Vec<String> = mid
                             .split("\n\n")
                             .filter(|p| !trim(p).is_empty())
                             .map(|p| self.formatted(n, tag, p.to_string()))
                             .collect();
+                        out.push_str(lead);
                         out.push_str(&parts.join("\n\n"));
+                        out.push_str(trail);
                     } else {
                         out.push_str(&self.formatted(n, tag, inner));
                     }
@@ -394,9 +398,12 @@ impl<'a> Walker<'a> {
                     inner.split('\n').map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n"),
                 ));
             } else if t == "div" && !self.dom.elements(n).any(|c| self.dom.tag(c).is_some_and(is_block)) {
-                let text = self.inline_of(n);
-                if !trim(&text).is_empty() {
-                    parts.push(Part::Soft(trim(&text).to_string()));
+                let before = self.structures;
+                let text = trim(&self.inline_of(n)).to_string();
+                if !text.is_empty() {
+                    // A line holding a list, quote or table (inside
+                    // formatting) stands apart, or the next line joins it.
+                    parts.push(if self.structures == before { Part::Soft(text) } else { Part::Hard(text) });
                 }
             } else {
                 parts.push(Part::Hard(self.block(n)));

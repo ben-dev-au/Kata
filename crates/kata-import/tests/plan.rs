@@ -858,3 +858,14 @@ fn prose_about_html_tags_stays_text() {
         assert_eq!(front.replace('\\', ""), cell, "read as HTML");
     }
 }
+
+#[test]
+fn a_cell_holding_a_character_reference_is_html() {
+    let plan = plan_rows(&rows(&[
+        ["Tom &amp; Jerry", "cartoon"],
+        ["if x &lt; 5", "small"],
+        ["salt&nbsp;and pepper", "x"],
+    ]));
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    assert_eq!(fronts, ["Tom & Jerry", "if x \\< 5", "salt and pepper"]);
+}

@@ -481,17 +481,17 @@ fn text_after_a_block_inside_formatting_stays_out_of_it() {
 fn formatting_on_text_that_starts_like_a_table_or_fence_is_kept() {
     assert_eq!(convert("<i>|x| = 3</i>").markdown, "*|x| = 3*");
     assert_eq!(convert("<b>|x|</b>").markdown, "**|x|**");
-    assert_eq!(convert("<b>~~~</b>").markdown, "**\\~\\~\\~**");
+    assert_eq!(convert("<b>~~~</b>").markdown, "**\\~\\~~**");
     // A run of tildes is escaped whole, so what follows never strikes through.
-    assert_eq!(convert("<b>a</b>~~~b~~").markdown, "**a**\\~\\~\\~b~~");
+    assert_eq!(convert("<b>a</b>~~~b~~").markdown, "**a**\\~\\~\\~b\\~~");
 }
 
 #[test]
 fn lines_that_only_look_like_markdown_stay_text() {
     assert_eq!(convert("<div>a</div><div>---</div>").markdown, "a\n\\---");
     assert_eq!(convert("<div>a</div><div>===</div>").markdown, "a\n\\===");
-    assert_eq!(convert("<div>~~~</div><div>b</div>").markdown, "\\~\\~\\~\nb");
-    assert_eq!(convert("<div>~~~ python</div><div>b</div>").markdown, "\\~\\~\\~ python\nb");
+    assert_eq!(convert("<div>~~~</div><div>b</div>").markdown, "\\~\\~~\nb");
+    assert_eq!(convert("<div>~~~ python</div><div>b</div>").markdown, "\\~\\~~ python\nb");
     assert_eq!(convert("a &amp;lt; b &amp;#60; c").markdown, "a \\&lt; b \\&#60; c");
     assert_eq!(convert("Tom &amp; Jerry &amp;co").markdown, "Tom & Jerry &co");
 }
@@ -513,4 +513,36 @@ fn code_inside_a_div_inside_bold_never_opens_a_fence() {
         assert_eq!(got.markdown.matches("```").count() % 2, 0, "{html}: {:?}", got.markdown);
         assert!(got.markdown.ends_with("\n\nAfter text"), "{html}: {:?}", got.markdown);
     }
+}
+
+#[test]
+fn breaks_at_the_edge_of_formatting_are_kept() {
+    assert_eq!(convert("<b>Word<br><br></b>definition").markdown, "**Word**\n\ndefinition");
+    assert_eq!(convert("Intro<b><br><br>Key point</b>").markdown, "Intro\n\n**Key point**");
+    assert_eq!(convert("<b>a</b><b><br><br></b><b>b</b>").markdown, "**a**\n\n**b**");
+    assert_eq!(
+        convert("<a href=\"https://x.org\">Cat<br><br></a>more").markdown,
+        "[Cat](https://x.org)\n\nmore"
+    );
+}
+
+#[test]
+fn a_line_holding_a_list_quote_or_table_stands_apart_from_the_next() {
+    let got =
+        convert("<div><font color=#00f><ul><li>one</li><li>two</li></ul></font></div><div>Note after</div>")
+            .markdown;
+    assert!(got.ends_with("- two\n\nNote after"), "{got:?}");
+    let got = convert("<div><i><blockquote>quoted</blockquote></i></div><div>author</div>").markdown;
+    assert_eq!(got, "> quoted\n\nauthor");
+    let got = convert("<div>text</div><div><span><hr></span></div>").markdown;
+    assert_eq!(got, "text\n\n---");
+}
+
+#[test]
+fn underscores_and_tildes_never_format_text() {
+    assert_eq!(convert("__init__").markdown, "\\_\\_init\\_\\_");
+    assert_eq!(convert("self.__dict__").markdown, "self.\\_\\_dict\\_\\_");
+    assert_eq!(convert("snake_case_name").markdown, "snake_case_name");
+    assert_eq!(convert("5~10 or 20~30").markdown, "5\\~10 or 20~30");
+    assert_eq!(convert("3~5").markdown, "3~5");
 }
