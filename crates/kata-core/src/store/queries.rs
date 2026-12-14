@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Read models.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::num::NonZeroU16;
 
@@ -65,6 +66,10 @@ pub struct DeckSummary {
     pub last_studied: Option<i64>,
     /// When it or one of its cards was last changed.
     pub changed: i64,
+    /// When the deck's next prompt comes due, once none is due now: a
+    /// resting deck says when it comes round again. `None` while something
+    /// is due, or with nothing scheduled.
+    pub next_due: Option<i64>,
     /// Active prompts due now: the reviews waiting.
     pub due: u32,
     /// Cards with a prompt due now, as Browse's due filter counts them.
@@ -90,6 +95,12 @@ pub struct DeckSummary {
     /// As `new_cards`, when every deck is reviewed: the slots go to the
     /// library's oldest cards, so this is the deck's share of them.
     pub new_taken: u32,
+    /// As `new_cards`, for Review due on this deck and every deck inside it
+    /// (decision 112): the first cards across them all, oldest first, as
+    /// many as the day's slots left, less any that are due. Not the sum of
+    /// their own counts, as a card due in one deck can take the slot a
+    /// card in another would have had.
+    pub tree_new_cards: u32,
     /// New cards Review due may still begin today, across the library
     /// (the same for every deck): the new cards a day less those begun today.
     pub new_left: u32,
@@ -172,6 +183,84 @@ impl StoredCard {
 /// SQL for "prompt `p` can be asked": the card asks it now, and the card is
 /// live and not suspended (copied onto the prompt by apply).
 pub(super) const ASKABLE: &str = "p.active = 1 AND p.studyable = 1";
+
+/// A deck's first new cards today, by card: each with whether it is due too.
+type FirstNew = Vec<(Uuid, bool)>;
+
+/// The first new cards as the deck list's query writes them: each card's id
+/// in hex, `!` after one that is due too, comma separated.
+fn first_new_cards(text: Option<&str>) -> std::result::Result<FirstNew, uuid::Error> {
+    text.map_or(Ok(Vec::new()), |text| {
+        text.split(',')
+            .map(|one| {
+                let (id, due) = one.strip_suffix('!').map_or((one, false), |id| (id, true));
+                Ok((Uuid::parse_str(id)?, due))
+            })
+            .collect()
+    })
+}
+
+/// A row of the deck list's query, with the deck's first new cards.
+fn summary_of(r: &Row<'_>) -> rusqlite::Result<(DeckSummary, FirstNew)> {
+    let first = first_new_cards(r.get::<_, Option<String>>(11)?.as_deref()).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    let new_cards = u32::try_from(first.iter().filter(|(_, due)| !due).count()).unwrap_or(u32::MAX);
+    let summary = DeckSummary {
+        id: DeckId::from_uuid(r.get(0)?),
+        name: r.get(1)?,
+        collection: r.get::<_, Option<Uuid>>(2)?.map(CollectionId::from_uuid),
+        parent: r.get::<_, Option<Uuid>>(3)?.map(DeckId::from_uuid),
+        archived: r.get(4)?,
+        hidden: r.get(5)?,
+        last_studied: r.get(6)?,
+        changed: r.get(7)?,
+        next_due: if r.get::<_, u32>(8)? == 0 { r.get(23)? } else { None },
+        due: r.get(8)?,
+        due_cards: r.get(9)?,
+        new: r.get(10)?,
+        new_cards,
+        started_cards: r.get(12)?,
+        new_taken: r.get(13)?,
+        tree_new_cards: 0,
+        total: r.get(14)?,
+        mastered: r.get(15)?,
+        learning: r.get(16)?,
+        unreviewed: r.get(17)?,
+        reviewed_today: r.get(18)?,
+        new_left: r.get(19)?,
+        code_language: r.get(20)?,
+        assessments: serde_json::from_str(&r.get::<_, String>(21)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(21, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+        nice: r.get(22)?,
+    };
+    Ok((summary, first))
+}
+
+/// Each deck's `tree_new_cards`, from each deck's first new cards: merged
+/// from the deepest decks up, each tree's first cards are as many as the
+/// slots left, and those not due count.
+fn tree_new_cards(rows: &mut [DeckSummary], firsts: Vec<FirstNew>) {
+    let slots = rows.first().map_or(0, |r| r.new_left) as usize;
+    let index: HashMap<DeckId, usize> = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+    let mut firsts = firsts;
+    // Listed by path, so each deck comes after the decks above it: from the
+    // end, a deck's tree is complete before it joins its parent's.
+    for i in (0..rows.len()).rev() {
+        let cards = &firsts[i];
+        rows[i].tree_new_cards =
+            u32::try_from(cards.iter().filter(|(_, due)| !due).count()).unwrap_or(u32::MAX);
+        if let Some(&above) = rows[i].parent.and_then(|p| index.get(&p)) {
+            debug_assert!(above < i, "a deck listed before the deck above it");
+            let cards = std::mem::take(&mut firsts[i]);
+            let tree = &mut firsts[above];
+            tree.extend(cards);
+            tree.sort_unstable_by_key(|(card, _)| *card);
+            tree.truncate(slots);
+        }
+    }
+}
 
 impl Library {
     /// Begin a read that sees one moment of the file: until the snapshot is
@@ -271,6 +360,20 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn decks(&self, day: &Day) -> Result<Vec<DeckSummary>> {
+        self.deck_summaries(day, false)
+    }
+
+    /// The live decks [`Library::decks`] leaves out: archived, inside an
+    /// archived deck, or in an archived collection; in tree order. For a
+    /// deck page and Browse to name and mark them.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn hidden_decks(&self, day: &Day) -> Result<Vec<DeckSummary>> {
+        self.deck_summaries(day, true)
+    }
+
+    fn deck_summaries(&self, day: &Day, hidden: bool) -> Result<Vec<DeckSummary>> {
         let now = self.wall.now_ms();
         let begun = super::study::begun_today(2, 4);
         // A card that takes a slot but is due counts as due, not as new.
@@ -321,61 +424,41 @@ impl Library {
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
-               (SELECT COUNT(*) FROM (SELECT DISTINCT p.card AS card FROM prompts p INDEXED BY prompts_to_study_by_deck
+               (SELECT group_concat(hex(c.card) || CASE WHEN {due_c} THEN '' ELSE '!' END, ',')
+                  FROM (SELECT DISTINCT p.card AS card FROM prompts p INDEXED BY prompts_to_study_by_deck
                   WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL AND p.card NOT IN begun
-                  ORDER BY p.card LIMIT (SELECT n FROM slots)) c WHERE {due_c}),
+                  ORDER BY p.card LIMIT (SELECT n FROM slots)) c),
                COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
-               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language, d.assessments, d.nice
+               COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language, d.assessments, d.nice,
+               (SELECT MIN(p.due) FROM prompts p INDEXED BY prompts_to_study_by_deck
+                  WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NOT NULL)
              FROM decks d LEFT JOIN collections c ON c.id = d.tree_collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
                LEFT JOIN started s ON s.deck = d.id
                LEFT JOIN taken n ON n.deck = d.id
-             WHERE {DECK_IS_LIVE} AND d.hidden = 0
+             WHERE {DECK_IS_LIVE} AND d.hidden = ?5
              ORDER BY d.path_key, d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
-        let rows = stmt.query_map(params![now, day.start_ms(), new_per_day, day.end_ms()], |r| {
-            Ok(DeckSummary {
-                id: DeckId::from_uuid(r.get(0)?),
-                name: r.get(1)?,
-                collection: r.get::<_, Option<Uuid>>(2)?.map(CollectionId::from_uuid),
-                parent: r.get::<_, Option<Uuid>>(3)?.map(DeckId::from_uuid),
-                archived: r.get(4)?,
-                hidden: r.get(5)?,
-                last_studied: r.get(6)?,
-                changed: r.get(7)?,
-                due: r.get(8)?,
-                due_cards: r.get(9)?,
-                new: r.get(10)?,
-                new_cards: r.get(11)?,
-                started_cards: r.get(12)?,
-                new_taken: r.get(13)?,
-                total: r.get(14)?,
-                mastered: r.get(15)?,
-                learning: r.get(16)?,
-                unreviewed: r.get(17)?,
-                reviewed_today: r.get(18)?,
-                new_left: r.get(19)?,
-                code_language: r.get(20)?,
-                assessments: serde_json::from_str(&r.get::<_, String>(21)?).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(21, rusqlite::types::Type::Text, Box::new(e))
-                })?,
-                nice: r.get(22)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows =
+            stmt.query_map(params![now, day.start_ms(), new_per_day, day.end_ms(), hidden], summary_of)?;
+        let (mut rows, firsts): (Vec<DeckSummary>, Vec<FirstNew>) =
+            rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().unzip();
+        tree_new_cards(&mut rows, firsts);
+        Ok(rows)
     }
 
-    /// Live collections by name, ignoring case as decks do.
+    /// Live collections that aren't archived, by name, ignoring case as
+    /// decks do. An archived one is listed by [`Library::archived`].
     ///
     /// # Errors
     /// Database errors.
     pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, name FROM collections WHERE live = 1 ORDER BY kata_sort_key(name), id",
+            "SELECT id, name FROM collections WHERE live = 1 AND archived = 0 ORDER BY kata_sort_key(name), id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(CollectionSummary { id: CollectionId::from_uuid(r.get(0)?), name: r.get(1)? })
@@ -559,5 +642,76 @@ mod tests {
         assert_eq!(front(&snapshot), "old", "the other program's commit shows inside the snapshot");
         drop(snapshot);
         assert_eq!(front(&lib.conn), "new");
+    }
+}
+
+#[cfg(test)]
+mod tree_new_cards_tests {
+    use super::{DeckSummary, FirstNew, tree_new_cards};
+    use crate::ids::DeckId;
+    use uuid::Uuid;
+
+    fn deck(id: u128, parent: Option<u128>, slots: u32) -> DeckSummary {
+        DeckSummary {
+            id: DeckId::from_uuid(Uuid::from_u128(id)),
+            name: String::new(),
+            collection: None,
+            parent: parent.map(|p| DeckId::from_uuid(Uuid::from_u128(p))),
+            archived: false,
+            hidden: false,
+            last_studied: None,
+            changed: 0,
+            next_due: None,
+            due: 0,
+            due_cards: 0,
+            new: 0,
+            new_cards: 0,
+            started_cards: 0,
+            new_taken: 0,
+            tree_new_cards: 0,
+            total: 0,
+            mastered: 0,
+            learning: 0,
+            unreviewed: 0,
+            reviewed_today: 0,
+            new_left: slots,
+            code_language: String::new(),
+            assessments: Vec::new(),
+            nice: false,
+        }
+    }
+
+    /// Cards by number, `due` for those due too.
+    fn cards(ids: &[u128], due: &[u128]) -> FirstNew {
+        ids.iter().map(|&c| (Uuid::from_u128(c), due.contains(&c))).collect()
+    }
+
+    fn counts(rows: &[DeckSummary]) -> Vec<u32> {
+        rows.iter().map(|r| r.tree_new_cards).collect()
+    }
+
+    #[test]
+    fn a_tree_takes_its_first_cards_across_every_level() {
+        // Top > Middle > Low, and Side under Top; two slots. Low's card 1 is
+        // first in every tree it is in, and due.
+        let mut rows = vec![deck(1, None, 2), deck(2, Some(1), 2), deck(3, Some(2), 2), deck(4, Some(1), 2)];
+        let firsts = vec![cards(&[9], &[]), cards(&[5, 8], &[]), cards(&[1, 6], &[1]), cards(&[2, 3], &[])];
+        tree_new_cards(&mut rows, firsts);
+        // Low: 1 (due), 6. Middle: 1, 5. Top: 1, 2. Side: 2, 3.
+        assert_eq!(counts(&rows), [1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn siblings_each_filling_the_slots_share_them() {
+        let mut rows = vec![deck(1, None, 2), deck(2, Some(1), 2), deck(3, Some(1), 2)];
+        tree_new_cards(&mut rows, vec![Vec::new(), cards(&[1, 3], &[]), cards(&[2, 4], &[])]);
+        assert_eq!(counts(&rows), [2, 2, 2]);
+    }
+
+    #[test]
+    fn no_slots_left_offers_no_new_cards() {
+        let mut rows = vec![deck(1, None, 0), deck(2, Some(1), 0)];
+        tree_new_cards(&mut rows, vec![Vec::new(), Vec::new()]);
+        assert_eq!(counts(&rows), [0, 0]);
     }
 }

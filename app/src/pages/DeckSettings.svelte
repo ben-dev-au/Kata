@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck's settings: its name, its collection (decision 43), the
-     language its new code blocks start in, and its course: assessment dates
+     language its new code blocks start in, and its course: learn-by dates
      and whether its cards are nice to learn (decisions 82 and 83). -->
 <script module lang="ts">
   import { SvelteMap } from "svelte/reactivity";
@@ -234,6 +234,13 @@
       <button class="btn" bind:this={renameButton} onclick={() => (renaming = true)}>Rename</button>
     </div>
   </section>
+  {#if deck.parent !== null}
+    <!-- A deck inside another is in its top deck's collection (decision 116): Move to moves it. -->
+    <section aria-labelledby="collection-{id}">
+      <h2 class="head" id="collection-{id}">Collection</h2>
+      <p class="panel note" data-collection-from>Inside {library.deck(deck.parent)?.name ?? "another deck"}, so it's in that deck's collection. Use Move to on the deck to move it.</p>
+    </section>
+  {:else}
   <fieldset class="collections" onfocusout={leaving}>
     <legend class="head">Collection</legend>
     {#key attempt}<div class="panel">
@@ -244,6 +251,7 @@
     </div>{/key}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   </fieldset>
+  {/if}
   <section aria-labelledby="code-{id}">
     <h2 class="head" id="code-{id}">Code</h2>
     {#key attempt}<label class="panel name language"
@@ -257,12 +265,12 @@
   <section data-course aria-labelledby="course-{id}">
     <h2 class="head" id="course-{id}">Course</h2>
     <div class="panel course">
-      <p class="label" id="dates-{id}">Assessment dates</p>
+      <p class="label" id="dates-{id}">Learn-by dates</p>
       {#if dates.length > 0}
         <ul class="dates" aria-labelledby="dates-{id}">
           {#each dates as date (date)}
             <li data-assessment>
-              <span>{longDate(date)}</span>
+              <span>Learn by {longDate(date)}</span>
               <button class="btn small" aria-label="Remove {longDate(date)}" onclick={() => saveCourse({ assessments: dates.filter((d) => d !== date) })}>Remove</button>
             </li>
           {/each}
@@ -275,7 +283,7 @@
           addDate();
         }}
       >
-        <label>Assessment date <input type="date" bind:value={newDate} /></label>
+        <label>Learn by <input type="date" bind:value={newDate} /></label>
         <button class="btn small" type="submit">Add date</button>
       </form>
       <div class="nice">

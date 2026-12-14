@@ -3,7 +3,7 @@
 // from the right over the one beneath, which drifts a little left and dims,
 // and leaves the same way. On the desktop the new page rises into place.
 // Transforms and opacity only.
-import { DURATION, SPRING_EASING } from "./spring";
+import { DURATION, SPRING_EASING, whenOver } from "./spring";
 
 /** Where the page beneath rests while another is over it. */
 const BENEATH: Keyframe = { transform: "translateX(-24%)", opacity: 0.6 };
@@ -21,8 +21,7 @@ export function slideIn(page: HTMLElement): Animation {
 /** A page slides out to the right; `gone` runs once it is out of sight (or stopped). */
 export function slideOut(page: HTMLElement, gone: () => void): Animation {
   const animation = page.animate([{ transform: "none" }, OFF_RIGHT], { duration: DURATION, easing: SPRING_EASING, fill: "forwards" });
-  animation.addEventListener("finish", gone, { once: true });
-  animation.addEventListener("cancel", gone, { once: true });
+  whenOver(animation, gone);
   return animation;
 }
 

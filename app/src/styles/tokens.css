@@ -39,6 +39,12 @@
   --stamp: light-dark(#4A46A6, #ABA8F2);
   --pen: light-dark(#26314D, #DCE3F4);
   --danger: light-dark(#DD5470, #E7798D);
+  /* New cards, everywhere (decisions 132 and 133). */
+  --fresh: light-dark(#2F8CE6, #79B4F0);
+  /* Due in the day's ring: the danger red, softened by the card under it. */
+  --due-soft: color-mix(in srgb, var(--danger) 60%, var(--surface));
+  /* A resting deck's 0, fainter than muted text. */
+  --new-faint: light-dark(rgba(28,31,36,.32), rgba(255,255,255,.32));
 
   /* Highlighter. */
   --highlight: light-dark(#FFE04A, rgba(255,212,51,.34));

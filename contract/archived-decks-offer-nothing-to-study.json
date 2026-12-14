@@ -1,0 +1,23 @@
+{
+  "about": "An archived deck lists what it holds but offers nothing to study: no prompts due or new, no cards begun, and no next review, until it is restored. The day's new cards left stay the library's.",
+  "steps": [
+    { "deck": "Old" },
+    { "add": { "deck": "Old", "kind": "basic", "count": 1 } },
+    { "add": { "deck": "Old", "kind": "reversed", "count": 1 } },
+    { "deck": "Rested" },
+    { "add": { "deck": "Rested", "kind": "basic", "count": 1 } },
+    { "answer": { "card": 0, "key": "front", "grade": "again" } },
+    { "answer": { "card": 1, "key": "front", "grade": "good" } },
+    { "answer": { "card": 2, "key": "front", "grade": "good" } },
+    { "wait": 3600000 },
+    { "decks": { "Old": { "due": 1, "dueCards": 1, "new": 1, "startedCards": 1 }, "Rested": { "due": 0, "new": 0 } } },
+    { "deckField": { "deck": "Old", "archived": true } },
+    { "deckField": { "deck": "Rested", "archived": true } },
+    { "hiddenDecks": {
+      "Old": { "due": 0, "dueCards": 0, "new": 0, "newCards": 0, "startedCards": 0, "nextDue": null, "total": 2, "newLeft": 17 },
+      "Rested": { "due": 0, "nextDue": null, "total": 1, "newLeft": 17 }
+    } },
+    { "deckField": { "deck": "Old", "archived": false } },
+    { "decks": { "Old": { "due": 1, "dueCards": 1, "new": 1, "startedCards": 1 } } }
+  ]
+}

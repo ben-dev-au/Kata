@@ -2,7 +2,7 @@
 // A full page that grows out of the button pressed and shrinks back into
 // it (FLIP: the layer is laid out full size, then drawn first at the
 // button's place and scaled to its own). Transforms and opacity only.
-import { DURATION, SPRING_EASING } from "./spring";
+import { DURATION, SPRING_EASING, whenOver } from "./spring";
 
 interface Box {
   readonly left: number;
@@ -34,8 +34,5 @@ export function shrinkInto(layer: HTMLElement, content: HTMLElement, to: Box | n
     ? layer.animate([{ transform: "none" }, { transform: boxTransform(to, layer.getBoundingClientRect()) }], fill)
     : layer.animate([{ opacity: 1 }, { opacity: 0 }], fill);
   content.animate([{ opacity: 1 }, { opacity: 0 }], { duration: Math.round(DURATION / 2), fill: "forwards" });
-  return new Promise((resolve) => {
-    moves.addEventListener("finish", () => resolve(), { once: true });
-    moves.addEventListener("cancel", () => resolve(), { once: true });
-  });
+  return new Promise((resolve) => whenOver(moves, resolve));
 }

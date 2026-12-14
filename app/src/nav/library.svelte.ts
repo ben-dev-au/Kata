@@ -18,6 +18,8 @@ interface DecksRead {
 export class Library {
   readonly core: CoreApi;
   decks = $state.raw<readonly DeckSummary[]>([]);
+  /** The decks `decks` leaves out (archived, or under or in something archived), for a deck page and Browse to name. */
+  hiddenDecks = $state.raw<readonly DeckSummary[]>([]);
   collections = $state.raw<readonly CollectionSummary[]>([]);
   /** The day the decks were asked for: the zone in use and the instant of the read. */
   day = $state.raw<Day>(dayNow(zoneInUse(null)));
@@ -39,6 +41,7 @@ export class Library {
   /** Whether the latest read failed, so what is shown may be out of date. */
   unread = $state(false);
   #decksById = $derived(byId(this.decks));
+  #hiddenById = $derived(byId(this.hiddenDecks));
   #collectionsById = $derived(byId(this.collections));
   /** The decks in each collection (`null` for none), grouped once per read. */
   #decksByCollection = $derived(groupedBy(this.decks, (d) => d.collection));
@@ -161,9 +164,14 @@ export class Library {
   /** Reads on `asked`; `refused` is the device's zone when the core is known to refuse it and `asked` is already UTC. */
   async #read(read: number, asked: Day, refused: string | null = null): Promise<void> {
     let found: DecksRead;
+    let hidden: readonly DeckSummary[];
     let collections: readonly CollectionSummary[];
     try {
-      [found, collections] = await Promise.all([this.#decksOn(asked), this.core.collections()]);
+      [{ found, hidden }, collections] = await Promise.all([
+        // The hidden decks on the day the shown ones were counted, so both agree.
+        this.#decksOn(asked).then(async (found) => ({ found, hidden: await this.core.hiddenDecks(found.day) })),
+        this.core.collections(),
+      ]);
     } catch (error) {
       if (read !== this.#reads) {
         return this.#latest;
@@ -179,6 +187,7 @@ export class Library {
     this.unknownZone = found.refused ?? refused;
     this.#zoneRead = refused ?? asked.zone;
     this.decks = found.read.decks;
+    this.hiddenDecks = hidden;
     this.collections = collections;
     this.unread = false;
     this.#onRead?.();
@@ -252,8 +261,9 @@ export class Library {
     };
   }
 
+  /** A live deck by id, shown or hidden; `deck.hidden` says which. */
   deck(id: string): DeckSummary | undefined {
-    return this.#decksById.get(id);
+    return this.#decksById.get(id) ?? this.#hiddenById.get(id);
   }
 
   collection(id: string): CollectionSummary | undefined {

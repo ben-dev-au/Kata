@@ -43,3 +43,26 @@ export function spring(progress: number): number {
   const b = SAMPLES[i + 1] ?? 1;
   return a + (b - a) * (at - i);
 }
+
+/** How long past its length an animation may go unheard before it counts as over. */
+const GRACE_MS = 120;
+
+/**
+ * Runs `then` once, when `animation` finishes or is cancelled, or once it
+ * has had its length and a little more: a busy browser can drop either
+ * event, and a close that waits on it would leave its layer on screen.
+ */
+export function whenOver(animation: Animation, then: () => void, ms: number = DURATION): void {
+  let over = false;
+  const end = () => {
+    if (over) return;
+    over = true;
+    clearTimeout(timer);
+    animation.removeEventListener("finish", end);
+    animation.removeEventListener("cancel", end);
+    then();
+  };
+  const timer = setTimeout(end, ms + GRACE_MS);
+  animation.addEventListener("finish", end, { once: true });
+  animation.addEventListener("cancel", end, { once: true });
+}

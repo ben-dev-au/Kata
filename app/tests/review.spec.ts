@@ -350,7 +350,7 @@ test("home_shows_the_tick_after_a_finished_deck", async ({ page }) => {
   await top(page).getByRole("button", { name: "Back" }).click();
   const item = page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("One due") }) });
   await expect(item.locator("[data-tick]")).toBeVisible();
-  await expect(item).toContainText("done today");
+  await expect(item).toHaveAccessibleName(/^One due, done today/);
 });
 
 test("reduce_motion_the_stamp_is_simply_there", async ({ page }) => {
@@ -480,8 +480,8 @@ test("a_deck_of_new_cards_can_be_reviewed", async ({ page }) => {
   });
   // Home: 20 new cards are ready today, not "Nothing due".
   const ready = page.locator("[data-ready]");
-  await expect(ready).toContainText("Ready to review");
-  await expect(ready).toContainText("20 cards");
+  await expect(ready.locator("[data-ready-day]")).toHaveAttribute("data-cards", "20");
+  await expect(ready.locator("[data-key=new] b")).toHaveText("20");
   await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Fresh") }) }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Fresh");
   await still(page);
@@ -1325,7 +1325,7 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
     window.dispatchEvent(new Event("focus"));
     return ids;
   });
-  await expect(page.locator("[data-page=home] [data-ready-time]")).toHaveText(/^About 1 minute/);
+  await expect(page.locator("[data-page=home] [data-ready-time]")).toHaveText("1 min");
   await page.locator("[data-page=home] [data-review-open]").click();
   await expect(card(page)).toBeVisible();
   await still(page);

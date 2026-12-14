@@ -117,6 +117,17 @@ impl Library {
         }
     }
 
+    /// What [`Library::delete_tree`] would take: the deck, every deck inside
+    /// it (archived ones too) and their live cards. Changes nothing.
+    ///
+    /// # Errors
+    /// `NotFound` if the deck isn't live.
+    pub fn delete_counts(&self, id: DeckId) -> Result<DeleteCounts> {
+        self.require_live(Table::Decks, id.as_uuid(), "deck")?;
+        let decks = self.live_subtree(id.as_uuid())?;
+        Ok(DeleteCounts { decks: count(decks.len()), cards: self.live_cards_in(&decks)? })
+    }
+
     /// Deletes a deck with every deck inside it and all their cards, in one
     /// go, and says how many of each it took (counted first).
     ///
@@ -185,10 +196,14 @@ impl Library {
                     _ => EntityRef::Card(CardId::from_uuid(id)),
                 };
                 // Part of a bigger delete: listed under that one.
-                if self.taken_with_another(target, &batch)? || self.live(table, id)? {
+                if self.taken_with_another(target, &batch)? {
                     continue;
                 }
                 let (decks, cards) = self.taken(target, &batch)?;
+                // A deck a card kept on Home, with nothing else of its delete left to bring back.
+                if self.live(table, id)? && decks.len() <= 1 && cards.is_empty() {
+                    continue;
+                }
                 found.push(Deleted {
                     at,
                     what: target,
@@ -327,9 +342,13 @@ impl Library {
     }
 
     /// Whether a bigger delete in the same batch took this one: a deck whose
-    /// parent went with it, or a card whose deck did.
+    /// parent went with it, or a card whose deck did. Decks are followed up
+    /// by the parent as written, past any brought back since by an edit, so
+    /// what one delete took stays one entry. Two devices can leave a loop as
+    /// written: a deleted loop back to this deck is listed once, under its
+    /// smallest id.
     fn taken_with_another(&self, target: EntityRef, batch: &Batch) -> Result<bool> {
-        let holder: Option<Uuid> = match target {
+        let mut holder: Option<Uuid> = match target {
             EntityRef::Deck(deck) => self
                 .conn
                 .prepare_cached("SELECT parent FROM decks WHERE id = ?1")?
@@ -344,35 +363,29 @@ impl Library {
                 .flatten(),
             EntityRef::Collection(_) => None,
         };
-        let EntityRef::Deck(deck) = target else {
-            return match holder {
-                Some(deck) => self.deleted_in(Table::Decks, deck, batch),
-                None => Ok(false),
-            };
+        let me = match target {
+            EntityRef::Deck(deck) => Some(deck.as_uuid()),
+            _ => None,
         };
-        // Up the parents as written while this delete took them. Two devices
-        // can leave a loop as written: one back to this deck is listed once,
-        // under its smallest id.
-        let deck = deck.as_uuid();
         let mut parent = self.conn.prepare_cached("SELECT parent FROM decks WHERE id = ?1")?;
-        let mut seen = std::collections::HashSet::from([deck]);
+        let mut seen: std::collections::HashSet<Uuid> = me.into_iter().collect();
+        let mut taken = false;
         let mut smaller_in_loop = false;
-        let mut at = holder;
-        while let Some(up) = at {
-            if !self.deleted_in(Table::Decks, up, batch)? {
-                break;
-            }
-            if up == deck {
+        while let Some(deck) = holder {
+            if Some(deck) == me {
                 return Ok(smaller_in_loop);
             }
-            if !seen.insert(up) {
-                // A loop above this deck, listed there.
-                return Ok(true);
+            if !seen.insert(deck) {
+                // A loop above, not through this deck.
+                return Ok(taken);
             }
-            smaller_in_loop |= up < deck;
-            at = parent.query_row(params![up], |r| r.get(0)).optional()?.flatten();
+            if self.deleted_in(Table::Decks, deck, batch)? {
+                taken = true;
+                smaller_in_loop |= me.is_some_and(|me| deck < me);
+            }
+            holder = parent.query_row(params![deck], |r| r.get(0)).optional()?.flatten();
         }
-        Ok(seen.len() > 1)
+        Ok(taken)
     }
 
     /// The decks (each before what it holds) and cards one delete took.
@@ -386,24 +399,40 @@ impl Library {
                     self.conn.prepare_cached("SELECT id FROM decks WHERE parent = ?1 ORDER BY id")?;
                 let mut seen = std::collections::HashSet::new();
                 let mut queue = std::collections::VecDeque::from([deck.as_uuid()]);
+                // A deck brought back since by an edit is passed through: its
+                // cards and decks deleted with the tree are still this delete's.
+                let mut through = Vec::new();
                 while let Some(at) = queue.pop_front() {
-                    if !seen.insert(at) || !self.deleted_in(Table::Decks, at, batch)? {
+                    if !seen.insert(at) {
                         continue;
                     }
-                    decks.push(at);
+                    if self.deleted_in(Table::Decks, at, batch)? {
+                        decks.push(at);
+                    } else if at == deck.as_uuid() {
+                        continue;
+                    } else {
+                        through.push(at);
+                    }
                     for kid in kids.query_map(params![at], |r| r.get(0))? {
                         queue.push_back(kid?);
                     }
                 }
+                let mut cards = self.cards_deleted_in(&decks, batch)?;
+                cards.extend(self.cards_deleted_in(&through, batch)?);
+                Ok((decks, cards))
             }
-            EntityRef::Card(card) => return Ok((decks, vec![card.as_uuid()])),
-            EntityRef::Collection(_) => return Ok((decks, Vec::new())),
+            EntityRef::Card(card) => Ok((decks, vec![card.as_uuid()])),
+            EntityRef::Collection(_) => Ok((decks, Vec::new())),
         }
+    }
+
+    /// The cards in `decks` that `batch` deleted.
+    fn cards_deleted_in(&self, decks: &[Uuid], batch: &Batch) -> Result<Vec<Uuid>> {
         let mut cards = Vec::new();
         let mut in_deck = self.conn.prepare_cached(
             "SELECT id, deleted, delete_batch FROM cards WHERE deck = ?1 AND live = 0 ORDER BY id",
         )?;
-        for &deck in &decks {
+        for &deck in decks {
             let rows = in_deck.query_map(params![deck], |r| {
                 Ok((r.get::<_, Uuid>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?))
             })?;
@@ -416,7 +445,7 @@ impl Library {
                 }
             }
         }
-        Ok((decks, cards))
+        Ok(cards)
     }
 
     /// A deck's or collection's name, or a card's front's first line.

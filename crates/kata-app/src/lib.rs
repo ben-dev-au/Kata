@@ -140,6 +140,15 @@ fn app_info() -> AppInfo {
 }
 
 #[tauri::command]
+async fn hidden_decks(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<Vec<kata_core::store::DeckSummary>, CommandError> {
+    after_own_writes(shared, timing, move |lib| commands::hidden_decks(lib, &day)).await
+}
+
+#[tauri::command]
 async fn decks(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
@@ -239,6 +248,15 @@ async fn set_archived(
     archived: bool,
 ) -> Result<(), CommandError> {
     on_library(shared, timing, move |lib| commands::set_archived(lib, &kind, &id, archived)).await
+}
+
+#[tauri::command]
+async fn delete_counts(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+) -> Result<DeleteCounts, CommandError> {
+    on_library(shared, timing, move |lib| commands::delete_counts(lib, &id)).await
 }
 
 #[tauri::command]
@@ -545,6 +563,8 @@ pub fn run() {
             rename_deck,
             move_deck,
             set_archived,
+            delete_counts,
+            hidden_decks,
             delete_tree,
             archived,
             recently_deleted,

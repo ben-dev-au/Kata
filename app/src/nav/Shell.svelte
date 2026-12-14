@@ -6,6 +6,7 @@
   import { Motion, settleAll } from "../motion/motion.svelte";
   import { driftBeneath, returnFromBeneath, rise, slideIn, slideOut } from "../motion/page";
   import Review from "../review/Review.svelte";
+  import { HomeView } from "../home/view.svelte";
   import { StudySettings } from "../review/settings.svelte";
   import { BrowseFilter } from "./browse-filter.svelte";
   import { provideApp } from "./context";
@@ -31,9 +32,10 @@
   const browse = new BrowseFilter();
   const study = new StudySettings();
   const editor = new EditorSettings();
+  const home = new HomeView();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library, motion, review, browse, study, editor });
+  provideApp({ router, library, motion, review, browse, study, editor, home });
 
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);

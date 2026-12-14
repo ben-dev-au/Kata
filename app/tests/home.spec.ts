@@ -19,9 +19,9 @@ function deck(page: Page, name: string | RegExp): Locator {
   return home(page).locator("[data-deck]").filter({ has: page.locator("[data-name]", { hasText: named }) });
 }
 
-/** The sheets under a deck: beside its button, in the same item. */
+/** The sheets under a deck: beside its card, in the same item. */
 function sheets(page: Page, name: string): Locator {
-  return deck(page, name).locator("xpath=..").locator("[data-sheet]");
+  return deck(page, name).locator("xpath=../..").locator("[data-sheet]");
 }
 
 async function numbers(items: Locator, attribute: string): Promise<number[]> {
@@ -63,18 +63,16 @@ test("the_ready_bar_counts_what_is_due", async ({ page }) => {
       return {
         cards: decks.reduce((sum, d) => sum + d.dueCards, 0) + fresh,
         prompts: decks.reduce((sum, d) => sum + d.due, 0) + fresh,
-        from: decks.filter((d) => d.dueCards + d.startedCards + d.newTaken > 0).length,
       };
     });
     const due = await numbers(items, "data-due");
     expect(due.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
     const total = ready.cards;
-    const from = ready.from;
-    const prompts = ready.prompts;
+    const minutes = String(Math.max(1, Math.round(ready.prompts / 3)));
     const bar = home(page).locator("[data-ready]");
-    await expect(bar).toContainText("Ready to review");
-    await expect(bar).toContainText(`${total.toLocaleString("en-AU")} cards`);
-    await expect(bar).toContainText(`About ${String(Math.max(1, Math.round(prompts / 3)))} min, from ${String(from)} decks`);
+    await expect(bar.locator("[data-ready-day]")).toHaveAttribute("data-cards", String(total));
+    await expect(bar.locator("[data-ready-time]")).toHaveText(`${minutes} min`);
+    await expect(bar).toHaveAttribute("aria-label", new RegExp(`^${total.toLocaleString("en-AU")} to do today: .*, about ${minutes} min, `));
     await expect(bar.locator("[data-review-open]")).toHaveText("Review all");
   }
 });
@@ -86,7 +84,7 @@ test("nothing_due_says_so", async ({ page }) => {
   const mastered = (await numbers(home(page).locator("[data-deck]"), "data-mastered")).reduce((a, b) => a + b, 0);
   await expect(bar).toContainText(`Your decks are resting. ${mastered.toLocaleString("en-AU")} mastered so far.`);
   await expect(bar.locator("[data-review-open]")).toHaveCount(0);
-  await expect(deck(page, "Spanish verbs")).toContainText("60 of 60 mastered. Resting.");
+  await expect(deck(page, "Spanish verbs")).toHaveAccessibleName(/^Spanish verbs, resting, .*60 of 60 mastered/);
   await expect(deck(page, "Rust")).toContainText("No cards yet");
 });
 
@@ -119,7 +117,7 @@ test("a_stack_grows_with_what_is_due", async ({ page }) => {
   await expect(sheets(page, "None due")).toHaveCount(0);
   // How far the sheets reach below the deck: a thicker stack for more due.
   const reach = (name: string) =>
-    deck(page, name).evaluate((el) => Math.max(...[...(el.parentElement?.querySelectorAll("[data-sheet]") ?? [])].map((s) => s.getBoundingClientRect().bottom)) - el.getBoundingClientRect().bottom);
+    deck(page, name).evaluate((el) => Math.max(...[...(el.parentElement?.parentElement?.querySelectorAll("[data-sheet]") ?? [])].map((s) => s.getBoundingClientRect().bottom)) - el.getBoundingClientRect().bottom);
   expect(await reach("Forty due")).toBeGreaterThan(await reach("One due"));
 });
 
@@ -139,10 +137,12 @@ test("done_today_shows_a_tick", async ({ page }) => {
   await page.goto("/?library=resting");
   const done = deck(page, "Anatomy");
   await expect(done.locator("[data-tick]")).toBeVisible();
-  await expect(done).toContainText("done today");
+  await expect(done).toHaveAccessibleName(/^Anatomy, done today/);
+  // Resting: a faint, empty ring, no tick (decision 129).
   const resting = deck(page, "Spanish verbs");
   await expect(resting.locator("[data-tick]")).toHaveCount(0);
-  await expect(resting.locator("[data-mastered-mark]")).toBeVisible();
+  await expect(resting.locator("[data-left]")).toHaveText("0");
+  await expect(resting).toHaveAccessibleName(/, resting/);
 });
 
 test("a_deck_with_cards_left_for_today_is_not_done_today", async ({ page }) => {
@@ -156,7 +156,7 @@ test("a_deck_with_cards_left_for_today_is_not_done_today", async ({ page }) => {
     window.dispatchEvent(new Event("focus"));
   });
   await expect(done.locator("[data-tick]")).toHaveCount(0);
-  await expect(done).not.toContainText("done today");
+  await expect(done).not.toHaveAccessibleName(/^Anatomy, done today/);
 });
 
 test("a_new_deck_appears_in_its_collection", async ({ page }) => {
@@ -367,9 +367,11 @@ async function elsewhere(page: Page, change: Change): Promise<void> {
 
 test("with_a_daily_time_the_ready_bar_says_about_how_long_and_what_waits", async ({ page }) => {
   await page.goto("/");
-  await expect(home(page).locator("[data-ready] .more")).toHaveText(/^About \d+ min, from/);
+  await expect(home(page).locator("[data-ready-time]")).toHaveText(/^\d+ min$/);
+  await expect(home(page).locator("[data-ready-day]")).not.toHaveAttribute("data-limited");
   await elsewhere(page, { dailyMinutes: 5, niceFirst: true });
-  await expect(home(page).locator("[data-ready-time]")).toHaveText(/^About [1-5] minutes?, from \d+ decks?$/);
+  await expect(home(page).locator("[data-ready-day]")).toHaveAttribute("data-limited", "true");
+  await expect(home(page).locator("[data-ready-time]")).toHaveText(/^[1-5] min$/);
   await expect(home(page).locator("[data-catching-up-line]")).toHaveText(/^Catching up on what's waiting: about \d+ days? at 5 minutes$/);
   await expect(home(page).locator("[data-nice-waiting]")).toHaveText(/^\d+ nice-to-learn cards? (is|are) waiting$/);
 });

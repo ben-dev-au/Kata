@@ -12,11 +12,17 @@
   import { useApp } from "../nav/context";
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
+  import AskDialog, { type Answer } from "../names/AskDialog.svelte";
+  import DeckPath from "../names/DeckPath.svelte";
+  import MoveDialog from "../names/MoveDialog.svelte";
+  import { dayText } from "../home/card";
+  import StackTree from "../home/StackTree.svelte";
+  import { buildTree, decksInside, findNode, idsIn, sortTree, wholeDeck } from "../home/tree";
   import { longDate } from "../settings/time";
   import { dayStamp } from "../home/stamp";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
-  const { library, router, review, motion, browse } = useApp();
+  const { library, router, review, motion, browse, home } = useApp();
 
   const OTHER_MODES = [
     { key: "typed", label: "Typed answer", says: "Type it, then check." },
@@ -27,9 +33,105 @@
 
   const id = (() => params["id"] ?? "")();
   const deck = $derived(library.deck(id));
-  const collection = $derived(deck?.collection ? (library.collection(deck.collection)?.name ?? "No collection") : "No collection");
+  const learnDay = $derived(library.date === null ? new Date().toISOString().slice(0, 10) : dayText(library.date));
+  /** The decks its tree is drawn from: a hidden deck's are hidden too, so it takes them in. */
+  const pool = $derived(deck?.hidden ? [...library.decks, ...library.hiddenDecks] : library.decks);
+  /** The deck in the tree: what it and everything inside it hold, and the decks above it. */
+  const found = $derived(findNode(buildTree(pool, learnDay), id));
+  const totals = $derived(found?.node.totals ?? null);
+  /** What the deck and everything inside it hold; nothing while it isn't shown. */
+  const held = $derived(totals ?? { dueCards: 0, total: 0, mastered: 0, learning: 0, unreviewed: 0 });
+  /** The deck as studying it sees it: everything inside it counts (decision 112). */
+  const whole = $derived(found ? wholeDeck(found.node) : deck);
+  const above = $derived(found ? found.path.slice(0, -1).map((n) => n.deck) : []);
+  const inside = $derived(found ? sortTree(found.node.children, home.sort) : []);
+  const collection = $derived(deck?.collection ? (library.collection(deck.collection) ?? null) : null);
+  let asking = $state<"move" | "archive" | "delete" | null>(null);
+  let asker: HTMLElement | null = null;
+  const plural = (count: number, one: string) => `${n(count)} ${one}${count === 1 ? "" : "s"}`;
+  /** What archiving this deck takes with it. */
+  const takes = $derived.by(() => {
+    const decks = found ? decksInside(found.node) : 0;
+    const cards = held.total;
+    return { decks, cards, words: decks > 0 ? `${plural(decks, "deck")} inside and ${plural(cards, "card")}` : plural(cards, "card") };
+  });
+
+  /** What Delete takes, archived decks inside included, read as the question opens. */
+  let deleting = $state<{ decks: number; cards: number }>({ decks: 1, cards: 0 });
+  const goes = $derived({ decks: deleting.decks - 1, cards: deleting.cards });
+  /** The count failed: Delete doesn't ask on a guess, which could leave archived decks out. */
+  let countFailed = $state(false);
+
+  async function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
+    asker = from;
+    countFailed = false;
+    restoreFailed = false;
+    if (what === "delete") {
+      const counted = await library.core.deleteCounts(id).catch(() => null);
+      countFailed = counted === null;
+      if (counted === null) return;
+      deleting = counted;
+    }
+    asking = what;
+  }
+
+  function asked() {
+    asking = null;
+    // The deck may be gone: focus then goes to the page Back leads to.
+    if (asker?.isConnected) asker.focus();
+  }
+
+  /** Back from this page, unless it was left while a write was saving: then nothing else is closed. */
+  const leave = () => {
+    if (router.current.key === entryKey) router.back();
+  };
+
+  async function archive() {
+    await library.core.setArchived("deck", id, true);
+    await library.settle();
+    leave();
+  }
+
+  const archiveAnswers: Answer[] = [{ label: "Archive", kind: "go", act: archive }];
+  const deleteAnswers: Answer[] = [
+    { label: "Archive instead", kind: "quiet", act: archive },
+    {
+      label: "Delete",
+      kind: "danger",
+      act: async () => {
+        await library.core.deleteTree(id);
+        await library.settle();
+        leave();
+      },
+    },
+  ];
   const n = (count: number) => count.toLocaleString("en-AU");
-  const source = listOf(library.core, { text: "", state: null, deck: id });
+  /** Whether the card list shows the deck's own cards, not everything inside it (decision 126). */
+  let own = $state(false);
+  const source = $derived(listOf(library.core, { text: "", state: null, deck: id, own }));
+  /** The deck's own cards, as its own counts give them. */
+  const ownTotal = $derived(deck?.total ?? 0);
+  /** Every card its list shows: archived decks inside too, as Browse shows them. Studying counts `held`. */
+  const browsed = $derived(findNode(buildTree([...library.decks, ...library.hiddenDecks], learnDay), id)?.node.totals.total ?? held.total);
+  const listed = $derived(own ? ownTotal : browsed);
+
+  /** Restore from the banner: busy while it saves, and saying so if it can't. */
+  let restoring = $state(false);
+  let restoreFailed = $state(false);
+
+  async function restore() {
+    if (restoring) return;
+    restoring = true;
+    restoreFailed = false;
+    try {
+      await library.core.setArchived("deck", id, false);
+      await library.settle();
+    } catch {
+      restoreFailed = true;
+    } finally {
+      restoring = false;
+    }
+  }
   let failed = $state(false);
   /** Why a practice mode can't open on this deck, read again whenever the library changes; `null` until first known. */
   let reasons = $state<Reasons | null>(null);
@@ -72,10 +174,11 @@
     if (!today || today.budgetMs === null || today.holidayUntil !== null) {
       return null;
     }
-    return today.byDeck.find(([deckId]) => deckId === id)?.[1] ?? 0;
+    const ids = found ? idsIn(found.node) : new Set([id]);
+    return today.byDeck.reduce((sum, [deckId, count]) => (ids.has(deckId) ? sum + count : sum), 0);
   });
 
-  /** With a daily time and an assessment coming, this deck's new cards spread over the days before its last days (decision 96). */
+  /** With a daily time and a learn-by date coming, this deck's new cards spread over the days before its last days (decision 96). */
   const plan = $derived(today?.plans.find((p) => p.deck === id) ?? null);
 
   // Review due is drawn afresh as its state changes (the saving note, the
@@ -103,7 +206,7 @@
 
   $effect(() => {
     void library.changes;
-    const cards = deck?.total ?? 0;
+    const cards = held.total;
     started += 1;
     const n = started;
     if (cards === 0) {
@@ -142,7 +245,7 @@
 
   /** Why `mode` can't open, as far as is known now. */
   function why(mode: StudyMode): string | undefined {
-    return deck && allSuspended(deck) ? ALL_SUSPENDED : reasons?.[mode];
+    return whole && allSuspended(whole) ? ALL_SUSPENDED : reasons?.[mode];
   }
 
   /** Read the library again, which reads the cards on screen again too. */
@@ -151,14 +254,14 @@
   }
 
   const resting = $derived.by(() => {
-    if (!deck || deck.total === 0) {
+    if (!whole || held.total === 0) {
       return "Add cards to start.";
     }
-    if (allSuspended(deck)) {
+    if (allSuspended(whole)) {
       return ALL_SUSPENDED;
     }
     // New prompts the day's slots left out: tomorrow brings more.
-    if (deck.new > 0) {
+    if (whole.new > 0) {
       return "Nothing due. More new cards tomorrow.";
     }
     return "Nothing due. Your deck is resting.";
@@ -197,7 +300,7 @@
     if (router.current.key !== entryKey || review.isOpen || !from.isConnected) {
       return;
     }
-    if (why(mode) !== undefined || (deck?.total ?? 0) === 0) {
+    if (why(mode) !== undefined || held.total === 0) {
       shrug(from);
       return;
     }
@@ -219,14 +322,29 @@
 </script>
 
 {#if deck}
+  {@const all = whole ?? deck}
   <PageHead title={deck.name} back />
-  <p class="collection" data-deck-collection dir="auto">{collection}</p>
+  <DeckPath
+    name={deck.name}
+    {collection}
+    {above}
+    onopencollection={(c, from) => router.push("collection", { id: c ?? "none" }, from)}
+    onopendeck={(d, from) => router.push("deck", { id: d }, from)}
+  />
+  {#if deck.hidden}
+    <!-- Kept, but out of Home and review until restored (decision 126). -->
+    <div class="banner" data-archived-banner role="status">
+      <span class="say"><Icon name="archive" />{deck.archived ? "Archived" : "Inside something archived"}: not offered for review</span>
+      {#if deck.archived}<button class="restore" disabled={restoring} onclick={() => void restore()}>Restore</button>{/if}
+    </div>
+    {#if restoreFailed && deck.archived}<p class="problem" role="alert">Kata couldn't restore it. Try again.</p>{/if}
+  {/if}
   <div class="layout">
     <div class="figures">
       <!-- Colour at the summary (decision 125): red asks for attention, green is mastered; a zero is no signal. -->
-      <div data-figure="due"><b class:due={deck.dueCards > 0}>{n(deck.dueCards)}</b><span>due today</span></div>
-      <div data-figure="mastered"><b class="mastered">{n(deck.mastered)}</b><span>mastered</span></div>
-      <div data-figure="cards"><b>{n(deck.total)}</b><span>cards</span></div>
+      <div data-figure="due"><b class:due={held.dueCards > 0}>{n(held.dueCards)}</b><span>due today</span></div>
+      <div data-figure="mastered"><b class="mastered">{n(held.mastered)}</b><span>mastered</span></div>
+      <div data-figure="cards"><b>{n(held.total)}</b><span>cards</span></div>
     </div>
 
     <section class="study" data-study aria-labelledby="study-{id}">
@@ -253,25 +371,25 @@
             <span class="start">Start</span>
           </button>
           <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
-            <span><b>{n(deck.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <span><b>{n(held.dueCards)} due in all</b><span>{reviewDueLine(all)}.</span></span>
             <Icon name="chevron" />
           </button>
-        {:else if share !== null && readyIn(deck) > 0}
+        {:else if share !== null && readyIn(all) > 0}
           <button class="mode" data-mode="review" onclick={(e) => shrug(e.currentTarget)}>
             <span><b>Review today's</b><span>This deck's part of today is done.</span></span>
           </button>
           <button class="mode" data-mode="review-all" onclick={(e) => study("flip", e.currentTarget, "allDue")}>
-            <span><b>{n(deck.dueCards)} due in all</b><span>{reviewDueLine(deck)}.</span></span>
+            <span><b>{n(held.dueCards)} due in all</b><span>{reviewDueLine(all)}.</span></span>
             <Icon name="chevron" />
           </button>
-        {:else if readyIn(deck) > 0}
+        {:else if readyIn(all) > 0}
           <!-- On a holiday the day offers nothing; a deck opened anyway asks what it has due. -->
           <button class="mode" data-mode="review" onclick={(e) => study("flip", e.currentTarget, (today?.holidayUntil ?? null) === null ? "today" : "allDue")}>
-            <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(deck)}.</span></span>
+            <span><b>Review due</b><span>Spaced repetition. {reviewDueLine(all)}.</span></span>
             <span class="start">Start</span>
           </button>
         {:else}
-          <button class="mode" data-mode="review" disabled={deck.total === 0} onclick={(e) => shrug(e.currentTarget)}>
+          <button class="mode" data-mode="review" disabled={held.total === 0} onclick={(e) => shrug(e.currentTarget)}>
             <span><b>Review due</b><span>{resting}</span></span>
           </button>
         {/if}
@@ -280,7 +398,7 @@
           <button
             class="mode"
             data-mode={mode.key}
-            disabled={deck.total === 0 || reason !== undefined || reasons === null}
+            disabled={held.total === 0 || reason !== undefined || reasons === null}
             onclick={(e) => void practise(mode.key, e.currentTarget)}
           >
             <span><b>{mode.label}</b><span>{reason ?? mode.says}</span></span>
@@ -292,17 +410,17 @@
 
     <aside class="side">
       <section data-progress aria-labelledby="progress-{id}">
-        <div class="head row-head"><h2 id="progress-{id}">Progress</h2><span>{n(deck.total)} cards</span></div>
+        <div class="head row-head"><h2 id="progress-{id}">Progress</h2><span>{n(held.total)} cards</span></div>
         <div class="panel">
           <div class="bar" data-bar aria-hidden="true">
-            <i data-part class="mastered" style:width={part(deck.mastered, deck.total)}></i>
-            <i data-part class="learning" style:width={part(deck.learning, deck.total)}></i>
-            <i data-part class="new" style:width={part(deck.unreviewed, deck.total)}></i>
+            <i data-part class="mastered" style:width={part(held.mastered, held.total)}></i>
+            <i data-part class="learning" style:width={part(held.learning, held.total)}></i>
+            <i data-part class="new" style:width={part(held.unreviewed, held.total)}></i>
           </div>
           <dl>
-            <div><dt><i data-key class="key mastered"></i>Mastered</dt><dd data-count={deck.mastered}>{n(deck.mastered)}</dd></div>
-            <div><dt><i data-key class="key learning"></i>Learning</dt><dd data-count={deck.learning}>{n(deck.learning)}</dd></div>
-            <div><dt><i data-key class="key new"></i>New</dt><dd data-count={deck.unreviewed}>{n(deck.unreviewed)}</dd></div>
+            <div><dt><i data-key class="key mastered"></i>Mastered</dt><dd data-count={held.mastered}>{n(held.mastered)}</dd></div>
+            <div><dt><i data-key class="key learning"></i>Learning</dt><dd data-count={held.learning}>{n(held.learning)}</dd></div>
+            <div><dt><i data-key class="key new"></i>New</dt><dd data-count={held.unreviewed}>{n(held.unreviewed)}</dd></div>
           </dl>
         </div>
       </section>
@@ -313,42 +431,91 @@
             <span><b>Deck settings</b></span>
             <Icon name="chevron" />
           </button>
+          <button class="mode" data-move-deck onclick={(e) => void ask("move", e.currentTarget)}><span><b>Move to</b></span></button>
+          {#if !deck.archived}<button class="mode" data-archive-deck onclick={(e) => void ask("archive", e.currentTarget)}><span><b>Archive</b></span></button>{/if}
+          <button class="mode" data-delete-deck onclick={(e) => void ask("delete", e.currentTarget)}><span><b>Delete</b></span></button>
         </div>
+        {#if countFailed}<p class="problem" data-count-failed role="alert">Kata couldn't count what deleting {deck.name} takes, so it hasn't asked. Try again.</p>{/if}
       </section>
     </aside>
 
+    {#if inside.length > 0}
+      <section class="inside" data-decks-inside aria-labelledby="inside-{id}">
+        <div class="head row-head"><h2 id="inside-{id}">Decks inside</h2><span>{n(inside.length)}</span></div>
+        <StackTree
+          nodes={inside}
+          main={home.main}
+          now={Date.now()}
+          depth={0}
+          isExpanded={(d) => home.isExpanded(d)}
+          ontoggle={(d) => home.toggle(d)}
+          onopen={(d, from) => router.push("deck", { id: d }, from)}
+          reduced={motion.reduced}
+        />
+      </section>
+    {/if}
+
     <section class="cards" aria-labelledby="cards-{id}">
-      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{deck.total === 0 ? "none yet" : n(deck.total)}</span></div>
+      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{browsed === 0 ? "none yet" : n(browsed)}</span></div>
       <div class="tools">
         <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
-        {#if deck.total > 0}
+        {#if browsed > 0}
           <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
         {/if}
       </div>
-      {#if deck.total > 0}
+      {#if browsed > 0}
+        {#if inside.length > 0}
+          <!-- With decks inside: everything, or this deck's own cards (decision 126). -->
+          <div class="scope" role="group" aria-label="Which cards">
+            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => (own = false)}><Icon name="stack" />All {n(browsed)}</button>
+            <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => (own = true)}
+              ><Icon name="one" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
+            >
+          </div>
+        {/if}
         {#if failed}
           <div class="failed">
             <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
             <button class="again" onclick={retry}>Try again</button>
           </div>
         {/if}
-        <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:failed />
+        {#if listed > 0}
+          <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:failed />
+        {:else}
+          <p class="empty">{deck.name} holds no cards of its own; they're in the decks inside it.</p>
+        {/if}
       {:else}
         <p class="empty">This deck is empty. Cards you add will show here.</p>
       {/if}
     </section>
   </div>
+  {#if asking === "move"}
+    <MoveDialog
+      moving={deck}
+      decks={library.decks}
+      collections={library.collections}
+      move={async (parent, into) => {
+        await library.core.moveDeck(id, parent, into);
+        await library.settle();
+        home.reveal(parent === null ? [] : (findNode(buildTree(library.decks, learnDay), parent)?.path.map((p) => p.deck.id) ?? []), id);
+      }}
+      onclose={asked}
+    />
+  {:else if asking === "archive"}
+    <AskDialog title="Archive {deck.name}?" body="It leaves Home and today's reviews. Its {takes.words} are kept, with their history. Restore it any time from Archived." answers={archiveAnswers} onclose={asked} />
+  {:else if asking === "delete"}
+    <AskDialog
+      title={goes.decks > 0 ? `Delete ${deck.name} and everything in it?` : `Delete ${deck.name}?`}
+      body="{goes.decks > 0 ? `${plural(goes.decks, "deck")} inside, ${plural(goes.cards, "card")}` : plural(goes.cards, "card")} and their history. It stays in Recently deleted for 30 days.{goes.decks > 0 ? ' To keep a deck inside, move it out first.' : ''}"
+      answers={deleteAnswers}
+      onclose={asked}
+    />
+  {/if}
 {:else}
   <PageHead title="Deck not found" sub="It may have been deleted on another device." back />
 {/if}
 
 <style>
-  .collection {
-    margin: -1rem 0 1rem;
-    color: var(--muted);
-    font-size: 0.90625rem;
-    overflow-wrap: anywhere;
-  }
 
   .plan {
     display: flex;
@@ -395,13 +562,13 @@
   .layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "figures" "study" "side" "cards";
+    grid-template-areas: "figures" "study" "inside" "side" "cards";
     align-items: start;
   }
 
   :global(.wide) .layout {
     grid-template-columns: minmax(0, 1fr) 18rem;
-    grid-template-areas: "figures side" "study side" "cards side";
+    grid-template-areas: "figures side" "study side" "inside side" "cards side";
     column-gap: 2rem;
   }
 
@@ -440,6 +607,12 @@
     color: var(--danger);
   }
 
+  .problem {
+    margin: 0.5rem 0 0;
+    color: var(--danger);
+    font-size: 0.875rem;
+  }
+
   .figures .mastered {
     color: var(--done);
   }
@@ -452,8 +625,104 @@
     grid-area: side;
   }
 
+  .banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    margin: 0 0 1rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius);
+    background: var(--sunk);
+    font-size: 0.875rem;
+  }
+
+  .banner .say {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .banner .say :global(.icon) {
+    color: var(--muted);
+  }
+
+  .restore {
+    min-height: 2.5rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .scope {
+    display: inline-flex;
+    max-width: 100%;
+    margin: 0 0 0.75rem;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--sunk);
+  }
+
+  .scope button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+    min-height: 1.875rem;
+    padding: 0 0.7rem;
+    border: 0;
+    border-radius: 999px;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+
+  /* A taller target than it looks. */
+  .scope button::after {
+    content: "";
+    position: absolute;
+    inset: -0.4375rem 0;
+  }
+
+  .scope button[aria-pressed="true"] {
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .scope :global(.icon) {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .scope-label {
+    display: inline-flex;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .scope-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .cards {
     grid-area: cards;
+  }
+
+  .inside {
+    grid-area: inside;
   }
 
   .head {
@@ -575,9 +844,10 @@
     background: var(--learn);
   }
 
+  /* Blue is new wherever a bar shows it (decision 132). */
   .bar .new,
   .key.new {
-    background: var(--line);
+    background: var(--fresh);
   }
 
   .key {

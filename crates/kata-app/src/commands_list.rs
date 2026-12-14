@@ -6,6 +6,7 @@
 pub const COMMANDS: &[&str] = &[
     "app_info",
     "decks",
+    "hidden_decks",
     "collections",
     "browse",
     "browse_at",
@@ -15,6 +16,7 @@ pub const COMMANDS: &[&str] = &[
     "rename_deck",
     "move_deck",
     "set_archived",
+    "delete_counts",
     "delete_tree",
     "archived",
     "recently_deleted",

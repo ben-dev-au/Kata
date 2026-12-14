@@ -328,12 +328,13 @@
     for (const animation of layer.getAnimations({ subtree: true })) {
       animation.finish();
     }
-    // Read the library again once the answers are written, so every count is true.
-    void session.settled().then(() => library.settle());
     const from = review.from;
     if (!motion.reduced) {
       await shrinkInto(layer, content, from?.isConnected ? from.getBoundingClientRect() : null);
     }
+    // Read the library again once the answers are written, so every count is
+    // true: after the shrink, so the screen it lands on isn't redrawn under it.
+    void session.settled().then(() => library.settle());
     review.closed();
   }
 

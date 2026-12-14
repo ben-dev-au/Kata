@@ -213,8 +213,9 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         expect(names, `${at}: the deck list's order`).toEqual(arg);
         break;
       }
-      case "decks": {
-        const rows = (await core.decks(day())).decks;
+      case "decks":
+      case "hiddenDecks": {
+        const rows = verb === "decks" ? (await core.decks(day())).decks : await core.hiddenDecks(day());
         for (const [deck, expected] of Object.entries(arg)) {
           const row = rows.find((r) => r.name === deck);
           // `null`: the deck is left off the list (hidden).

@@ -20,6 +20,21 @@
     close: { paths: ["M5.5 5.5l9 9M14.5 5.5l-9 9"] },
     more: { paths: [], circles: [[5, 10, 1.3], [10, 10, 1.3], [15, 10, 1.3]] },
     clock: { paths: ["M10 6.2V10l2.6 1.6"], circles: [[10, 10, 6.4]] },
+    // A deck with decks inside it.
+    stack: { paths: ["M4 7.5h12v8H4z", "M5.5 5.2h9", "M7 3h6"] },
+    one: { paths: ["M5 5h10v10.5H5z"] },
+    // Comes round again: the next review.
+    again: { paths: ["M15.6 8.4A6 6 0 1 0 16 11", "M16.2 4.6v3.9h-3.9"] },
+    tick: { paths: ["M5 10.5l3.2 3.2L15 6.5"] },
+    archive: { paths: ["M3.5 5h13v3.2h-13z", "M4.6 8.2V15a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1V8.2", "M8.2 11h3.6"] },
+    bin: { paths: ["M4 6h12", "M8 6V4.4h4V6", "M5.6 6l.7 9.6a1 1 0 0 0 1 .9h5.4a1 1 0 0 0 1-.9l.7-9.6"] },
+    up: { paths: ["M10 16V4.5M5.5 9 10 4.5 14.5 9"] },
+    down: { paths: ["M10 4v11.5M5.5 11 10 15.5l4.5-4.5"] },
+    // What a sort key's values are: counts, a share, dates, or text.
+    count: { paths: ["M7.6 3.8 6 16.2M14 3.8l-1.6 12.4M3.8 7.6h12.6M3.6 12.4h12.6"] },
+    share: { paths: ["M15.5 4.5l-11 11"], circles: [[6, 6, 2], [14, 14, 2]] },
+    date: { paths: ["M4 5.6h12v10.6H4z", "M4 9h12", "M7.4 3.6v3.4M12.6 3.6v3.4"] },
+    text: { paths: ["M3 15.5 6.6 4.5l3.6 11M4.2 12h4.8", "M12.4 9.5h4.2l-4.2 6h4.2"] },
   } satisfies Record<string, Shape>;
 
   export type IconName = keyof typeof ICONS;

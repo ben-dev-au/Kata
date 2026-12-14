@@ -116,9 +116,9 @@ test("the_study_settings_that_sync_are_saved", async ({ page }) => {
   await time.getByText("More", { exact: true }).click();
   await pick("Current topics' share", "75%");
   await pick("Cards count as current for", "7 days");
-  await pick("Assessment window", "10 days before");
+  await pick("Learn-by window", "10 days before");
   await expect(time.getByRole("group", { name: "In those last days", exact: true }).getByRole("button", { name: "Cards you'd likely forget", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await pick("Last days before an assessment", "3 days");
+  await pick("Last days before a learn-by date", "3 days");
   await pick("In those last days", "Every card");
   await expect.poll(async () => await workload(page)).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10, finalDays: 3, finalCards: "every_card" });
 });
@@ -133,17 +133,17 @@ test("a_holiday_that_ends_before_it_starts_is_not_added", async ({ page }) => {
   expect((await workload(page)).holidays).toEqual([]);
 });
 
-test("a_decks_assessment_dates_and_nice_mark_are_saved", async ({ page }) => {
+test("a_decks_learn_by_dates_and_nice_mark_are_saved", async ({ page }) => {
   const { deck } = await library(page);
   await openDeck(page);
   await top(page).getByRole("button", { name: "Deck settings" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
   const course = top(page).locator("section[data-course]");
-  await course.getByLabel("Assessment date", { exact: true }).fill("2027-03-01");
+  await course.getByLabel("Learn by", { exact: true }).fill("2027-03-01");
   await course.getByRole("button", { name: "Add date" }).click();
-  await course.getByLabel("Assessment date", { exact: true }).fill("2027-02-01");
+  await course.getByLabel("Learn by", { exact: true }).fill("2027-02-01");
   await course.getByRole("button", { name: "Add date" }).click();
-  await expect(course.locator("[data-assessment]")).toHaveText([/^1 February 2027/, /^1 March 2027/]);
+  await expect(course.locator("[data-assessment]")).toHaveText([/^Learn by 1 February 2027/, /^Learn by 1 March 2027/]);
   const saved = () =>
     page.evaluate(async (deck) => {
       const found = (await (window as unknown as { kataFake: Fake }).kataFake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.id === deck);

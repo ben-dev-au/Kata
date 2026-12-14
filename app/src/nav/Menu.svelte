@@ -13,9 +13,11 @@
     word?: string;
     /** The items: each a `role="menuitem"` button. `hide` closes the menu; `button` is the one that opened it. */
     items: Snippet<[hide: (refocus: boolean) => void, button: HTMLButtonElement]>;
+    /** In place of the round icon button: what the button shows, unstyled, and the menu opens from its start edge. */
+    trigger?: Snippet;
   }
 
-  const { label, icon, word, items }: Props = $props();
+  const { label, icon, word, items, trigger }: Props = $props();
   let open = $state(false);
   let button = $state<HTMLButtonElement>();
   let menu: HTMLDivElement | undefined = $state();
@@ -59,7 +61,7 @@
 <div class="wrap" bind:this={wrapper} {onfocusout}>
   <button
     bind:this={button}
-    class="open"
+    class={trigger ? "plain" : "open"}
     aria-label={label}
     aria-haspopup="menu"
     aria-expanded={open}
@@ -72,10 +74,10 @@
     }}
     onclick={() => (open ? hide(true) : void show())}
   >
-    <Icon name={icon} />{#if word}<span class="word">{word}</span>{/if}
+    {#if trigger}{@render trigger()}{:else}<Icon name={icon} />{#if word}<span class="word">{word}</span>{/if}{/if}
   </button>
   {#if open && button}
-    <div class="menu" id="{id}-menu" role="menu" tabindex="-1" bind:this={menu} {onkeydown}>
+    <div class="menu" class:from-start={trigger !== undefined} id="{id}-menu" role="menu" tabindex="-1" bind:this={menu} {onkeydown}>
       {@render items(hide, button)}
     </div>
   {/if}
@@ -106,6 +108,20 @@
     cursor: pointer;
   }
 
+  .plain {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-height: inherit;
+    padding: inherit;
+    border: 0;
+    border-radius: inherit;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
   .word {
     display: none;
   }
@@ -129,6 +145,10 @@
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow-raised);
+  }
+
+  .menu.from-start {
+    inset-inline: 0 auto;
   }
 
   .menu :global(button) {

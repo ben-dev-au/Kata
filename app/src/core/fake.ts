@@ -514,6 +514,7 @@ export class FakeCore implements CoreApi {
   #listsFail = false;
   /** How long each answer takes to save, in ms, as on a busy library. */
   #writeDelay = 0;
+  #deleteCountsFail = false;
   #checkDelay = 0;
   #studyDelay = 0;
   #readsFail = false;
@@ -669,17 +670,43 @@ export class FakeCore implements CoreApi {
       }
       const places = this.#places();
       const studied = this.#lastStudied();
+      // A deck's tree: its first new cards across every deck inside it, as Review due on it takes them.
+      const treeNew = (deck: string) => {
+        const cards = subtree(places, deck).flatMap((d) => (places.get(d)?.hidden ? [] : (this.#cards.get(d) ?? []).filter((c) => !c.suspended)));
+        return this.#slotted(cards, begun, slots).length;
+      };
       return {
         day: counted(day),
-        decks: this.#decks.filter((d) => !places.get(d.id)?.hidden).map((d) => this.#summary(d, { day, begun, slots, taken }, places.get(d.id), studied)),
+        decks: this.#decks
+          .filter((d) => !places.get(d.id)?.hidden)
+          .map((d) => ({ ...this.#summary(d, { day, begun, slots, taken }, places.get(d.id), studied), treeNewCards: treeNew(d.id) })),
       };
+    });
+  }
+
+  hiddenDecks(day: Day): Promise<DeckSummary[]> {
+    return this.#afterOwnWrites(() => this.#hiddenRead(day));
+  }
+
+  #hiddenRead(asked: Day): Promise<DeckSummary[]> {
+    return this.#answer(() => {
+      const day = checkDay(asked);
+      this.#listsReadable();
+      const begun = this.#begun(day);
+      const places = this.#places();
+      const studied = this.#lastStudied();
+      // Hidden decks offer nothing to study and take none of the day's slots;
+      // the slots left are the library's, as for every deck.
+      const slots = Math.max(0, this.#workload().newPerDay - begun.size);
+      return this.#decks.filter((d) => places.get(d.id)?.hidden).map((d) => this.#summary(d, { day, begun, slots, taken: new Map() }, places.get(d.id), studied));
     });
   }
 
   collections(): Promise<CollectionSummary[]> {
     return this.#answer(() => {
       this.#listsReadable();
-      return this.#collections.map((c) => ({ ...c }));
+      // An archived collection is listed by Archived, not offered as a place.
+      return this.#collections.filter((c) => !this.#archivedCollections.has(c.id)).map((c) => ({ ...c }));
     });
   }
 
@@ -712,8 +739,8 @@ export class FakeCore implements CoreApi {
     if ([...query.text].length > MAX_SEARCH_CHARS) {
       throw badInput("the search text is too long");
     }
-    // In one deck: its cards and those of every deck inside it.
-    const within = query.deck === null ? null : new Set(subtree(this.#places(), parsedId(query.deck)));
+    // In one deck: its cards and those of every deck inside it, or its own only.
+    const within = query.deck === null ? null : new Set(query.own === true ? [parsedId(query.deck)] : subtree(this.#places(), parsedId(query.deck)));
     const cursor = after === null ? null : decodeCursor(after);
     if (after !== null && cursor === null) {
       throw badInput("that list position is not one a page gave");
@@ -855,7 +882,16 @@ export class FakeCore implements CoreApi {
   }
 
   setArchived(kind: "deck" | "collection", targetId: string, archived: boolean): Promise<void> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setArchived(kind, targetId, archived));
+    }
+    return this.#setArchived(kind, targetId, archived);
+  }
+
+  #setArchived(kind: "deck" | "collection", targetId: string, archived: boolean): Promise<void> {
     return this.#answer(() => {
+      this.#writable();
       if (kind !== "deck" && kind !== "collection") throw new CoreError({ kind: "badId", id: [...String(kind)].slice(0, 64).join("") });
       parsedId(targetId);
       if (kind === "deck") {
@@ -867,6 +903,16 @@ export class FakeCore implements CoreApi {
         if (archived) this.#archivedCollections.add(collection);
         else this.#archivedCollections.delete(collection);
       }
+    });
+  }
+
+  deleteCounts(deckId: string): Promise<DeleteCounts> {
+    return this.#answer(() => {
+      if (this.#deleteCountsFail) throw new CoreError({ kind: "failed", message: "database is locked" });
+      parsedId(deckId);
+      const deck = this.#liveDeck(deckId, true);
+      const decks = subtree(this.#places(), deck.id);
+      return { decks: decks.length, cards: decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), 0) };
     });
   }
 
@@ -1490,12 +1536,17 @@ export class FakeCore implements CoreApi {
     }
   }
 
-  /** For tests: make answers and card changes fail to save (as a locked library would), or save again. */
+  /** For tests: make answers, card changes and archiving fail to save (as a locked library would), or save again. */
   failWrites(fail: boolean): void {
     this.#writesFail = fail;
   }
 
-  /** For tests: make each answer, each Add, each image, each deck move and each deck language take `ms` to save (or fail to). */
+  /** For tests: make counting what deleting a deck takes fail, or work again. */
+  failDeleteCounts(fail: boolean): void {
+    this.#deleteCountsFail = fail;
+  }
+
+  /** For tests: make each answer, each Add, each image, each deck move, each archive and each deck language take `ms` to save (or fail to). */
   slowWrites(ms: number): void {
     this.#writeDelay = ms;
   }
@@ -1697,10 +1748,13 @@ export class FakeCore implements CoreApi {
     const all = this.#cards.get(deck.id) ?? [];
     // Counts leave suspended cards out; the total keeps them.
     const cards = all.filter((c) => !c.suspended);
+    // An archived deck offers nothing to study, as the core's counts take
+    // only prompts that can be studied; what it holds still counts.
+    const askable = place?.hidden ? [] : cards;
     const { day: today, begun } = day;
     const now = Date.now();
     const count = (keep: (c: FakeCard) => boolean) => cards.filter(keep).length;
-    const prompts = (keep: (s: Schedule) => boolean) => cards.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
+    const prompts = (keep: (s: Schedule) => boolean) => askable.reduce((sum, c) => sum + [...c.prompts.values()].filter(keep).length, 0);
     let reviewedToday = deck.reviewedToday;
     for (const r of this.#reviews.values()) {
       reviewedToday += r.live && r.deck === deck.id && r.at >= today.start && r.at < today.end ? 1 : 0;
@@ -1712,6 +1766,14 @@ export class FakeCore implements CoreApi {
       if (at !== undefined && (lastStudied === null || at > lastStudied)) lastStudied = at;
       changed = Math.max(changed, c.edited ?? c.added);
     }
+    const due = prompts((s) => s.due !== null && s.due <= now);
+    // A resting deck's next review: its soonest prompt, once none is due.
+    let soonest: number | null = null;
+    for (const c of askable) {
+      for (const s of c.prompts.values()) {
+        if (s.due !== null && (soonest === null || s.due < soonest)) soonest = s.due;
+      }
+    }
     return {
       id: deck.id,
       name: deck.name,
@@ -1721,17 +1783,20 @@ export class FakeCore implements CoreApi {
       hidden: place?.hidden ?? false,
       lastStudied,
       changed,
-      due: prompts((s) => s.due !== null && s.due <= now),
-      dueCards: count((c) => this.#state(c) === "due"),
+      nextDue: due === 0 ? soonest : null,
+      due,
+      dueCards: askable.filter((c) => this.#state(c) === "due").length,
       new: prompts((s) => s.due === null),
       total: all.length,
       mastered: count((c) => progressOf(c) === "mastered"),
       learning: count((c) => progressOf(c) === "learning"),
       unreviewed: count((c) => progressOf(c) === "new"),
       reviewedToday,
-      newCards: this.#slotted(cards, begun, day.slots).length,
-      startedCards: count((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due"),
+      newCards: this.#slotted(askable, begun, day.slots).length,
+      startedCards: askable.filter((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due").length,
       newTaken: day.taken.get(deck.id) ?? 0,
+      // Its own count; the deck list works out a tree's.
+      treeNewCards: this.#slotted(askable, begun, day.slots).length,
       newLeft: day.slots,
       codeLanguage: deck.codeLanguage,
       assessments: [...deck.assessments],

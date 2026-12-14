@@ -7,6 +7,8 @@
   import { CARD_CHOICES } from "../review/settings.svelte";
   import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, FINAL_CARDS, FINAL_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, holidayDates, type NumberChoice } from "../settings/time";
   import { WorkloadSettings, type NumberSetting } from "../settings/workload.svelte";
+  import Icon from "../nav/Icon.svelte";
+  import { LIBRARY_PAGES } from "../nav/library-pages";
   import PageHead from "./PageHead.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
@@ -15,7 +17,7 @@
     ["dark", "Dark"],
   ];
 
-  const { motion, study, editor, library, router } = useApp();
+  const { motion, study, editor, library, router, home } = useApp();
   const time = new WorkloadSettings(library.core, () => library.settle());
   let readFailed = $state(false);
   void time.load().catch(() => (readFailed = true));
@@ -75,6 +77,15 @@
 {/snippet}
 
 <PageHead title="You" back={router.previous !== null} onback={() => router.returnToPrevious()} />
+<!-- On a phone, the place the Mac's sidebar foot holds. -->
+<section class="library" aria-labelledby="library">
+  <h2 id="library" class="section">Library</h2>
+  <div class="links">
+    {#each LIBRARY_PAGES as { page, label, icon, open } (page)}
+      <button class="link" data-page-link={page} onclick={(e) => open(router, e.currentTarget)}><span><Icon name={icon} /><b>{label}</b></span><Icon name="chevron" /></button>
+    {/each}
+  </div>
+</section>
 <section aria-labelledby="your-time">
   <h2 id="your-time" class="section">Your time</h2>
   {#if readFailed}
@@ -122,10 +133,10 @@
     <p class="note">Nothing is asked on a holiday.</p>
     <details class="more">
       <summary>More</summary>
-      {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with an assessment coming. Older cards get the rest.")}
+      {@render numbers("share", "Current topics' share", "currentShare", CURRENT_SHARE, "Of your daily time, for cards added lately and decks with a learn-by date coming. Older cards get the rest.")}
       {@render numbers("current", "Cards count as current for", "currentDays", CURRENT_DAYS, "Days after a card is added.")}
-      {@render numbers("near", "Assessment window", "nearDays", NEAR_DAYS, "Days before an assessment when current topics get three quarters of the day, while its deck has new cards to learn.")}
-      {@render numbers("final", "Last days before an assessment", "finalDays", FINAL_DAYS, "Kept for review: the deck's new cards are spread over the days before them. With a daily time.")}
+      {@render numbers("near", "Learn-by window", "nearDays", NEAR_DAYS, "Days before a learn-by date when current topics get three quarters of the day, while its deck has new cards to learn.")}
+      {@render numbers("final", "Last days before a learn-by date", "finalDays", FINAL_DAYS, "Kept for review: the deck's new cards are spread over the days before them. With a daily time.")}
       {#if time.workload}
         {@const now = time.workload.finalCards}
         <p class="label" id="final-cards">In those last days</p>
@@ -147,6 +158,13 @@
       <button aria-pressed={scheme === value} data-scheme-choice={value} onclick={() => choose(value)}>{label}</button>
     {/each}
   </div>
+  <p class="label" id="main-number">Each deck's ring shows</p>
+  <div class="choices" role="group" aria-labelledby="main-number">
+    {#each [["cards", "Cards to do"], ["minutes", "Minutes"]] as const as [value, label] (value)}
+      <button aria-pressed={home.main === value} data-main-number={value} onclick={() => (home.main = value)}>{label}</button>
+    {/each}
+  </div>
+  <p class="note">What's left today, in the ring on Home.</p>
 </section>
 <section aria-labelledby="study">
   <h2 id="study" class="section">Study</h2>
@@ -230,6 +248,48 @@
   .modes {
     display: grid;
     gap: 0.375rem;
+  }
+
+  /* The Mac's sidebar foot holds these. */
+  :global(.wide) .library {
+    display: none;
+  }
+
+  .links {
+    display: grid;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+
+  .link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 3rem;
+    padding: 0 0.875rem 0 1rem;
+    border: 0;
+    background: none;
+    box-shadow: inset 0 -1px 0 var(--rule);
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .link:last-child {
+    box-shadow: none;
+  }
+
+  .link span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+  }
+
+  .link b {
+    font-weight: 500;
   }
 
   .mode {

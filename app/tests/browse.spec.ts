@@ -271,7 +271,7 @@ test("home_and_browse_agree_on_what_is_due", async ({ page }) => {
     const { decks } = await (window as unknown as { kataFake: Fake }).kataFake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
     return decks.reduce((sum, d) => sum + d.startedCards + d.newTaken, 0);
   });
-  await expect(page.locator("[data-ready]")).toContainText(cards(listed + fresh));
+  await expect(page.locator("[data-ready] [data-ready-day]")).toHaveAttribute("data-cards", String(listed + fresh));
   // A deck's own figure, and Browse filtered to it.
   await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
   const id = await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.deckNamed("Anatomy"));

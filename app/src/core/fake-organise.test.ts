@@ -5,7 +5,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import { todayHere } from "../nav/day";
 import type { CardInput } from "./api";
 import { FakeCore } from "./fake";
-import { inheritedDates, KEPT_DAYS, recent, subtree } from "./fake-organise";
+import { KEPT_DAYS } from "./api";
+import { inheritedDates, recent, subtree } from "./fake-organise";
 import { placeDecks } from "./fake-tree";
 
 const EMPTY = { decks: 0, cards: 0 };

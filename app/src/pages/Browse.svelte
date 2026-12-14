@@ -59,7 +59,11 @@
   const searching = $derived(browse.text.trim() !== "" || browse.state !== null || browse.deck !== null);
   // The note describes the list shown, so it follows the search, not the typing.
   const filtered = $derived(browse.state !== null || browse.deck !== null);
-  const deckName = (id: string) => library.deck(id)?.name ?? "";
+  /** A row's deck by name; an archived one (or one inside it) says so, as Home doesn't show it. */
+  const deckName = (id: string) => {
+    const deck = library.deck(id);
+    return deck === undefined ? "" : deck.hidden ? `${deck.name} (archived)` : deck.name;
+  };
   const filterDeck = $derived(browse.deck === null ? null : (library.deck(browse.deck)?.name ?? "Deleted deck"));
 
   /** `none` stands for the decks in no collection. */

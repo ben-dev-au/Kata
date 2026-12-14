@@ -23,6 +23,8 @@ export interface DeckSummary {
   lastStudied: number | null;
   /** When the deck or a card in it last changed. */
   changed: number;
+  /** When the deck's next prompt comes due, once none is due now: when a resting deck comes round again. `null` while something is due, or with nothing scheduled. */
+  nextDue: number | null;
   /** Prompts due now that can be studied; new prompts count in `new`, not here. */
   due: number;
   /** Cards with a prompt due now, as Browse's due filter counts them. */
@@ -42,6 +44,12 @@ export interface DeckSummary {
   startedCards: number;
   /** As `newCards`, when every deck is reviewed: the slots go to the library's oldest cards, so this is the deck's share. */
   newTaken: number;
+  /**
+   * As `newCards`, for Review due on this deck and every deck inside it: the
+   * first cards across them all, as many as the day's slots left, less any
+   * that are due. Not the sum of their own counts (decision 112).
+   */
+  treeNewCards: number;
   /** New cards Review due may still begin today, across the library (the same for every deck). */
   newLeft: number;
   /** The language new code blocks in the deck start in, as a short lower-case name; empty for none. */
@@ -57,11 +65,12 @@ export type CardState = "new" | "learning" | "mastered" | "due";
 
 export type CardKind = "basic" | "reversed" | "cloze" | "typed" | "multiple_choice";
 
-/** What a list shows: cards holding every word of `text` (case and accents ignored), in `state`, in `deck`. */
+/** What a list shows: cards holding every word of `text` (case and accents ignored), in `state`, in `deck` or a deck inside it (only `deck` itself when `own`). */
 export interface BrowseQuery {
   text: string;
   state: CardState | null;
   deck: string | null;
+  own?: boolean;
 }
 
 export interface BrowseRow {
@@ -205,6 +214,8 @@ export interface Today {
   offered: PromptRef[];
   /** How many of the offered each deck has: deck id and count, by deck id. */
   byDeck: [string, number][];
+  /** The offered cards asked only for new prompts: the rest are due. A card with a prompt due counts as due. */
+  offeredNewCards: number;
   /** Whole minutes left, rounded up; `null` with no daily time. */
   minutesLeft: number | null;
   /** Whether due prompts are left out: then `catchingUp` says the days their work takes, and Home keeps a line for it. */
@@ -444,6 +455,9 @@ export interface DeleteCounts {
   cards: number;
 }
 
+/** How many days Recently deleted keeps a delete (decision 122). */
+export const KEPT_DAYS = 30;
+
 /** One delete in Recently deleted. */
 export interface Deleted {
   /** The delete's time (ms). */
@@ -534,6 +548,8 @@ export interface CoreApi {
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
   decks(day: Day): Promise<DeckList>;
+  /** The decks `decks` leaves out (archived, inside an archived deck, or in an archived collection), for a deck page and Browse to name them. */
+  hiddenDecks(day: Day): Promise<DeckSummary[]>;
   collections(): Promise<CollectionSummary[]>;
   /** A page of the cards `query` matches, after `after` (a page's `next`), `limit` rows at most (1 to 500). */
   browse(query: BrowseQuery, after: string | null, limit: number): Promise<BrowsePage>;
@@ -556,6 +572,8 @@ export interface CoreApi {
   moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
   /** Archive or restore a deck or collection; each keeps its own flag (decision 118). */
   setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
+  /** What deleting the deck would take, archived decks inside included; changes nothing. */
+  deleteCounts(id: string): Promise<DeleteCounts>;
   /** Delete a deck with every deck inside it and all their cards; how much it took. */
   deleteTree(id: string): Promise<DeleteCounts>;
   /** The decks and collections archived themselves, by name. */

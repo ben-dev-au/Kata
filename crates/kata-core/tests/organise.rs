@@ -86,6 +86,23 @@ fn deleting_a_parent_deletes_everything_inside_and_says_how_much() {
     assert_eq!(listed(&lib), ["Other"]);
 }
 
+/// The question before deleting counts what Delete takes, archived decks
+/// inside included, and changes nothing.
+#[test]
+fn delete_counts_say_what_delete_would_take_without_taking_it() {
+    let (mut lib, _) = device_at(T0);
+    let course = lib.create_deck("Course", None).unwrap();
+    let old = lib.create_deck("Old topic", None).unwrap();
+    lib.move_deck(old, Some(course), None).unwrap();
+    lib.add_card(course, card(CardKind::Basic, "Q")).unwrap();
+    lib.add_card(old, card(CardKind::Basic, "Q")).unwrap();
+    lib.set_deck(old, vec![kata_core::event::DeckField::Archived(true)]).unwrap();
+    let counts = lib.delete_counts(course).unwrap();
+    assert_eq!(counts, DeleteCounts { decks: 2, cards: 2 });
+    assert_eq!(listed(&lib), ["Course"]);
+    assert_eq!(lib.delete_tree(course).unwrap(), counts);
+}
+
 #[test]
 fn restoring_a_delete_brings_back_all_it_took() {
     let (mut lib, clock) = device_at(T0);
@@ -222,6 +239,30 @@ fn a_deleted_loop_of_decks_is_listed_once() {
     assert_eq!(listed(&phone).len(), 2);
 }
 
+/// A deleted deck whose parent loop runs back to it through a deck brought
+/// back since by an edit is still listed: the walk stops at the deck itself.
+#[test]
+fn a_deleted_deck_in_a_loop_through_a_deck_brought_back_stays_listed() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut mac, mac_clock) = device_at(T0);
+    let a = phone.create_deck("A", None).unwrap();
+    let b = phone.create_deck("B", None).unwrap();
+    exchange(&mut phone, &mut mac);
+    phone.move_deck(a, Some(b), None).unwrap();
+    mac.move_deck(b, Some(a), None).unwrap();
+    exchange(&mut phone, &mut mac);
+    let (top, other) = if summary(&phone, a).parent.is_none() { (a, b) } else { (b, a) };
+    phone.delete_tree(top).unwrap();
+    mac_clock.advance(HOUR_MS);
+    mac.set_deck(other, vec![kata_core::event::DeckField::Name("Brought back".into())]).unwrap();
+    exchange(&mut phone, &mut mac);
+    assert!(phone.is_live(EntityRef::Deck(other)).unwrap(), "brought back by the edit");
+    assert!(!phone.is_live(EntityRef::Deck(top)).unwrap());
+    let deleted = phone.recently_deleted(clock.now_ms() + HOUR_MS).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].what, EntityRef::Deck(top));
+}
+
 /// Recently deleted is worked out from what synced, so another device lists
 /// the same delete and can restore it.
 #[test]
@@ -243,6 +284,57 @@ fn a_delete_made_elsewhere_lists_and_restores_the_same() {
     assert_eq!(phone.recently_deleted(now).unwrap(), []);
 }
 
+/// A card added elsewhere to a deck deleted here keeps the deck on Home;
+/// the deck's other cards stay restorable from Recently deleted.
+#[test]
+fn a_deck_kept_by_a_card_added_elsewhere_still_offers_the_rest_of_its_delete() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut mac, mac_clock) = device_at(T0);
+    let deck = phone.create_deck("Verbs", None).unwrap();
+    let first = phone.add_card(deck, card(CardKind::Basic, "one")).unwrap();
+    let second = phone.add_card(deck, card(CardKind::Basic, "two")).unwrap();
+    exchange(&mut phone, &mut mac);
+    phone.delete_tree(deck).unwrap();
+    mac_clock.advance(HOUR_MS);
+    mac.add_card(deck, card(CardKind::Basic, "three")).unwrap();
+    exchange(&mut phone, &mut mac);
+    assert_eq!(listed(&phone), ["Verbs"], "kept by the card added elsewhere");
+    let deleted = phone.recently_deleted(clock.now_ms() + HOUR_MS).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!((deleted[0].what, deleted[0].cards), (EntityRef::Deck(deck), 2));
+    phone.restore_deleted(deleted[0].what).unwrap();
+    assert!(
+        phone.is_live(EntityRef::Card(first)).unwrap() && phone.is_live(EntityRef::Card(second)).unwrap()
+    );
+}
+
+/// A deck deleted with its parent but changed meanwhile on another device
+/// comes back at the top; its cards, deleted with the tree, stay one delete
+/// to restore, not a list of single cards.
+#[test]
+fn a_deck_brought_back_by_an_edit_lists_its_cards_with_the_delete() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut mac, mac_clock) = device_at(T0);
+    let course = phone.create_deck("Course", None).unwrap();
+    let topic = phone.create_deck("Topic", None).unwrap();
+    phone.move_deck(topic, Some(course), None).unwrap();
+    let cards: Vec<_> =
+        ["one", "two"].iter().map(|f| phone.add_card(topic, card(CardKind::Basic, f)).unwrap()).collect();
+    exchange(&mut phone, &mut mac);
+    phone.delete_tree(course).unwrap();
+    mac_clock.advance(HOUR_MS);
+    mac.set_deck(topic, vec![kata_core::event::DeckField::Name("Topic 1".into())]).unwrap();
+    exchange(&mut phone, &mut mac);
+    assert_eq!(listed(&phone), ["Topic 1"], "at the top, its parent gone");
+    let now = clock.now_ms() + HOUR_MS;
+    let deleted = phone.recently_deleted(now).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!((deleted[0].what, deleted[0].cards), (EntityRef::Deck(course), 2));
+    assert_eq!(mac.recently_deleted(now).unwrap(), deleted);
+    phone.restore_deleted(deleted[0].what).unwrap();
+    assert!(cards.iter().all(|c| phone.is_live(EntityRef::Card(*c)).unwrap()));
+}
+
 /// The Archived view lists what was archived itself, by name, with how much
 /// each holds; a deck hidden only by its parent isn't listed on its own.
 #[test]
@@ -261,4 +353,80 @@ fn archived_lists_what_was_archived_and_how_much_it_holds() {
     assert_eq!(rows, [("Course".to_owned(), 2, 1), ("Uni".to_owned(), 1, 0)]);
     lib.set_archived(EntityRef::Deck(course), false).unwrap();
     assert_eq!(lib.archived().unwrap().len(), 1);
+}
+
+/// A deck's card list can show everything inside it or its own cards only
+/// (decision 126 e).
+#[test]
+fn browse_lists_a_decks_own_cards_or_everything_inside() {
+    let (mut lib, _) = device_at(T0);
+    let course = lib.create_deck("Course", None).unwrap();
+    let topic = lib.create_deck("Topic", None).unwrap();
+    lib.move_deck(topic, Some(course), None).unwrap();
+    lib.add_card(course, card(CardKind::Basic, "own")).unwrap();
+    lib.add_card(topic, card(CardKind::Basic, "inside")).unwrap();
+    let fronts = |own: bool| -> Vec<String> {
+        let query = kata_core::store::BrowseQuery { deck: Some(course), own, ..Default::default() };
+        let mut rows: Vec<String> =
+            lib.browse(&query, None, 50).unwrap().rows.into_iter().map(|r| r.front).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(fronts(false), ["inside", "own"]);
+    assert_eq!(fronts(true), ["own"]);
+}
+
+/// The decks Home leaves out, for a deck page and Browse to name them.
+#[test]
+fn hidden_decks_are_the_ones_home_leaves_out() {
+    let (mut lib, _) = device_at(T0);
+    let shown = lib.create_deck("Shown", None).unwrap();
+    let old = lib.create_deck("Old", None).unwrap();
+    let under = lib.create_deck("Under", None).unwrap();
+    lib.move_deck(under, Some(old), None).unwrap();
+    lib.set_deck(old, vec![kata_core::event::DeckField::Archived(true)]).unwrap();
+    let hidden = lib.hidden_decks(&Day::utc(T0)).unwrap();
+    let names: Vec<(&str, bool, bool)> =
+        hidden.iter().map(|d| (d.name.as_str(), d.archived, d.hidden)).collect();
+    assert_eq!(names, [("Old", true, true), ("Under", false, true)]);
+    assert!(lib.decks(&Day::utc(T0)).unwrap().iter().all(|d| d.id == shown));
+}
+
+/// An archived collection leaves the collection list, so nothing offers it
+/// as a place for a deck; Archived still lists it to restore (decision 113).
+#[test]
+fn an_archived_collection_leaves_the_collection_list() {
+    let (mut lib, _) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    lib.create_collection("Work").unwrap();
+    lib.set_archived(EntityRef::Collection(uni), true).unwrap();
+    let names: Vec<String> = lib.collections().unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["Work"]);
+    assert_eq!(lib.archived().unwrap().len(), 1);
+}
+
+/// Restoring a card deleted on its own brings its deleted deck back to Home;
+/// the rest of the deck's delete (its other cards, a deck inside) stays
+/// listed and can still be restored.
+#[test]
+fn restoring_a_card_leaves_the_rest_of_its_decks_delete_listed() {
+    let (mut lib, clock) = device_at(T0);
+    let course = lib.create_deck("Course", None).unwrap();
+    let topic = lib.create_deck("Topic", None).unwrap();
+    lib.move_deck(topic, Some(course), None).unwrap();
+    let apart = lib.add_card(course, card(CardKind::Basic, "apart")).unwrap();
+    let with_deck = lib.add_card(course, card(CardKind::Basic, "with the deck")).unwrap();
+    lib.add_card(topic, card(CardKind::Basic, "inside")).unwrap();
+    lib.delete(EntityRef::Card(apart)).unwrap();
+    clock.advance(HOUR_MS);
+    lib.delete_tree(course).unwrap();
+    lib.restore_deleted(EntityRef::Card(apart)).unwrap();
+    assert!(listed(&lib).contains(&"Course".to_owned()), "the card brings its deck back");
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].what, EntityRef::Deck(course));
+    assert_eq!(deleted[0].cards, 2, "the deck's other card and the one inside");
+    lib.restore_deleted(deleted[0].what).unwrap();
+    assert!(lib.is_live(EntityRef::Card(with_deck)).unwrap());
+    assert_eq!(listed(&lib), ["Course", "Topic"]);
 }

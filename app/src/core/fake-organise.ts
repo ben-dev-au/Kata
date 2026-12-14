@@ -2,11 +2,9 @@
 // The made-up core's organising, as the real one in Rust: the decks inside
 // a deck, the dates a topic takes from its course, and Recently deleted
 // (decisions 115 to 119 and 122).
-import type { Deleted, EntityRef } from "./api";
+import { KEPT_DAYS, type Deleted, type EntityRef } from "./api";
 import { compareKeys, type Place } from "./fake-tree";
 
-/** How long Recently deleted keeps a delete (decision 122). */
-export const KEPT_DAYS = 30;
 const DAY_MS = 86_400_000;
 
 /** The deck and every deck inside it, each before what it holds, in tree order. */
