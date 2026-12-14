@@ -99,13 +99,26 @@ fn the_scratch_folder_goes_when_done() {
     assert!(!folder.exists(), "forgetting removes its folder");
     assert!(imports.progress(id).is_err(), "and the import");
 
-    // A folder left by an import cut short goes when the app next opens.
+    // A folder left by an import cut short goes once the next Kata holds
+    // the library; one that can't (a second Kata) leaves it alone.
     let left = imports.begin("again.csv", 4).unwrap();
     let left = imports.scratch_of(left).unwrap();
+    let second = Imports::new(scratch, Limits::DEFAULT);
+    assert!(left.is_dir(), "a second Kata starting clears nothing");
     drop(imports);
-    assert!(left.is_dir());
-    let _imports = Imports::new(scratch, Limits::DEFAULT);
+    second.clear_left();
     assert!(!left.exists());
+}
+
+#[test]
+fn a_long_file_name_keeps_its_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let name = format!("{}.csv", "a".repeat(250));
+    let id = imports.begin(&name, 4).unwrap();
+    imports.chunk(id, b"a,b\n").unwrap();
+    let library = Mutex::new(open(dir.path()));
+    assert_eq!(imports.plan(id, &PlanOptions::default(), &library).unwrap().cards, 1);
 }
 
 /// The library as an app killed mid-import leaves it: `left` more steps

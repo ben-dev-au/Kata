@@ -503,6 +503,13 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     // locks still keeps a second Kata here out.
     let local = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir());
     let held = folder.as_deref().map(|folder| shared.hold_folder(folder, &local)).transpose();
+    // Only the Kata holding the library clears what an import cut short
+    // left; a second one would clear the first's files mid-import.
+    if matches!(held, Ok(Some(())))
+        && let Some(imports) = app.try_state::<Arc<import_session::Imports>>()
+    {
+        imports.clear_left();
+    }
     let replaying = Arc::clone(shared);
     std::thread::spawn(move || {
         let library = held.and_then(|_| state::open_in(folder.as_deref(), logs.as_deref())).map(|mut lib| {

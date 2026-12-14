@@ -120,6 +120,9 @@ struct Session {
     versions: AtomicU32,
     run: Mutex<Run>,
     stop: AtomicBool,
+    /// Set, under the run lock, once the import is chosen to be let go, so
+    /// it never starts after that.
+    let_go: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -137,11 +140,11 @@ pub struct Imports {
 }
 
 impl Imports {
-    /// Imports kept in `scratch`. Anything left there (an import cut short
-    /// by a quit) is cleared first.
+    /// Imports kept in `scratch`. What an import cut short left there is
+    /// cleared by [`Imports::clear_left`], once this Kata holds the library
+    /// (a second Kata, which can't, never clears the first's).
     #[must_use]
     pub fn new(scratch: PathBuf, limits: Limits) -> Imports {
-        let _ = fs::remove_dir_all(&scratch);
         Imports {
             scratch,
             limits,
@@ -149,6 +152,11 @@ impl Imports {
             sessions: Mutex::new(HashMap::new()),
             dropped: Mutex::new(None),
         }
+    }
+
+    /// Clears what an import cut short by a quit left in the scratch folder.
+    pub fn clear_left(&self) {
+        let _ = fs::remove_dir_all(&self.scratch);
     }
 
     fn add(
@@ -178,6 +186,7 @@ impl Imports {
             versions: AtomicU32::new(0),
             run: Mutex::new(Run::Waiting),
             stop: AtomicBool::new(false),
+            let_go: AtomicBool::new(false),
         };
         lock(&self.sessions).insert(id, Arc::new(session));
         Ok(id)
@@ -192,17 +201,30 @@ impl Imports {
                 if sessions.len() < MAX_OPEN {
                     return Ok(());
                 }
-                sessions
-                    .iter()
-                    .filter(|(_, s)| !matches!(*lock(&s.run), Run::Running(_)))
-                    .map(|(id, _)| *id)
-                    .min()
+                Self::claim_oldest_idle(&sessions)
             };
             let Some(oldest) = oldest else {
                 return Err(CommandError::BadInput { message: TOO_MANY.into() });
             };
             self.forget(oldest);
         }
+    }
+
+    /// The oldest import that isn't running, marked to be let go while its
+    /// run is locked, so a Start racing this is refused rather than run
+    /// unseen once the import has gone.
+    fn claim_oldest_idle(sessions: &HashMap<ImportId, Arc<Session>>) -> Option<ImportId> {
+        let mut ids: Vec<ImportId> = sessions.keys().copied().collect();
+        ids.sort_unstable();
+        ids.into_iter().find(|id| {
+            let session = &sessions[id];
+            let run = lock(&session.run);
+            let idle = !matches!(*run, Run::Running(_));
+            if idle {
+                session.let_go.store(true, Ordering::SeqCst);
+            }
+            idle
+        })
     }
 
     fn largest(&self, format: Format) -> u64 {
@@ -263,7 +285,7 @@ impl Imports {
         if !meta.file_type().is_file() {
             return None;
         }
-        let name = path.file_name()?.to_str()?.to_string();
+        let name = file_name(path.file_name()?.to_str()?);
         let format = format_of(&name)?;
         if meta.len() > self.largest(format) {
             return None;
@@ -442,6 +464,9 @@ impl Imports {
         }
         {
             let mut run = lock(&session.run);
+            if session.let_go.load(Ordering::SeqCst) {
+                return Err(CommandError::BadId { id: id.to_string() });
+            }
             if !matches!(*run, Run::Waiting) {
                 return Err(CommandError::BadInput { message: "already started".into() });
             }
@@ -503,6 +528,7 @@ impl Imports {
     pub fn forget(&self, id: ImportId) {
         let session = lock(&self.sessions).remove(&id);
         if let Some(session) = session {
+            session.let_go.store(true, Ordering::SeqCst);
             session.stop.store(true, Ordering::SeqCst);
             let _ = fs::remove_dir_all(&session.dir);
         }
@@ -520,11 +546,24 @@ impl Imports {
 }
 
 /// The last part of a name as the page gave it, so a name can't reach
-/// outside the scratch folder.
+/// outside the scratch folder, cut to [`NAME_CHARS`] with its extension
+/// (which says what kind of file it is) kept.
 fn file_name(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
-    last.chars().filter(|c| !c.is_control()).take(200).collect()
+    let last: String =
+        name.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    if last.chars().count() <= NAME_CHARS {
+        return last;
+    }
+    let ext = Path::new(&last)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| e.chars().count() < NAME_CHARS / 2)
+        .map_or_else(String::new, |e| format!(".{e}"));
+    last.chars().take(NAME_CHARS - ext.chars().count()).chain(ext.chars()).collect()
 }
+
+/// The longest file name kept, in characters.
+const NAME_CHARS: usize = 200;
 
 fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, CommandError> {
     let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;
@@ -605,4 +644,26 @@ fn known_rows<L: LibraryAccess>(
         }
     }
     Ok((known, here))
+}
+
+#[cfg(test)]
+mod tests {
+    use kata_core::clock::ManualClock;
+    use kata_core::store::Library;
+
+    use super::*;
+
+    #[test]
+    fn an_import_let_go_to_make_room_never_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+        let library = Arc::new(Mutex::new(
+            Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(0))).unwrap(),
+        ));
+        let id = imports.text("front,back\n".into()).unwrap();
+        let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+        // Chosen to be let go, then started before it has gone.
+        assert_eq!(Imports::claim_oldest_idle(&lock(&imports.sessions)), Some(id));
+        assert!(imports.start(id, plan.version, library).is_err());
+    }
 }
