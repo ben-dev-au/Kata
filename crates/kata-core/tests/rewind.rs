@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Rewind (decision 71): the library put back as it was at a point, by new
+//! changes, compared row by row with a copy of the file taken at the point.
+
+mod common;
+
+use std::cell::Cell as Counter;
+use std::path::{Path, PathBuf};
+
+use common::{HOUR_MS, T0, UNDO_V12, card, exchange};
+use kata_core::clock::ManualClock;
+use kata_core::day::Day;
+use kata_core::event::{CardField, DeckField, EntityRef};
+use kata_core::ids::{CardId, DeckId, EventId, PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::settings::Setting;
+use kata_core::store::{ImportBatch, ImportCard, ImportCollection, ImportReview, Library, RewindPoint};
+use rusqlite::{Connection, params};
+
+const DAY_MS: i64 = 24 * HOUR_MS;
+/// The first hour's start after `T0`.
+const H0: i64 = (T0 / HOUR_MS + 1) * HOUR_MS;
+const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
+
+/// A library kept in its own folder, so it can be copied and has a media folder.
+struct Kept {
+    lib: Library,
+    clock: ManualClock,
+    path: PathBuf,
+    dir: tempfile::TempDir,
+}
+
+fn open() -> Kept {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let clock = ManualClock::new(T0);
+    let lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    Kept { lib, clock, path, dir }
+}
+
+impl Kept {
+    /// A copy of the file as it stands, named `name`.
+    fn copy(&self, name: &str) -> PathBuf {
+        let to = self.dir.path().join(name);
+        let conn = Connection::open(&self.path).unwrap();
+        conn.execute("VACUUM INTO ?1", params![to.to_str().unwrap()]).unwrap();
+        to
+    }
+
+    /// The point just after the latest change.
+    fn now_point(&self) -> String {
+        self.lib.rewind_points().unwrap()[0].key.clone()
+    }
+
+    fn rewind(&mut self, point: &str) -> kata_core::store::RewindReport {
+        self.lib.rewind(point, &|_, _| {}).unwrap()
+    }
+
+    fn at(&self, ms: i64) {
+        self.clock.set(ms);
+    }
+
+    fn answer(&mut self, card: CardId, grade: Grade) -> EventId {
+        let key = self.lib.card(card).unwrap().unwrap().prompts[0].0;
+        self.lib.review(PromptRef { card, key }, grade, StudyMode::Flip, 3_000).unwrap().review
+    }
+}
+
+/// The rows that tell the library apart from the copy at `copy`, by what.
+fn differences(library: &Path, copy: &Path) -> Vec<(&'static str, i64)> {
+    let conn = Connection::open(library).unwrap();
+    conn.execute("ATTACH DATABASE ?1 AS o", params![copy.to_str().unwrap()]).unwrap();
+    let checks: [(&str, &str); 6] = [
+        ("collections", "SELECT id, name, archived FROM {s}collections WHERE live = 1"),
+        (
+            "decks",
+            "SELECT d.id, d.name, d.collection, d.code_language, d.assessments, d.nice, d.parent, d.archived, \
+             d.tree_parent, d.tree_collection, d.hidden FROM {s}decks d \
+             WHERE (d.live = 1 OR EXISTS (SELECT 1 FROM {s}cards c WHERE c.deck = d.id AND c.live = 1))",
+        ),
+        (
+            "cards",
+            "SELECT id, deck, kind, front, back, extra, tags, suspended, choices, nice, added, asked, reviewed, \
+             strong, progress FROM {s}cards WHERE live = 1",
+        ),
+        (
+            "prompts",
+            "SELECT p.card, p.key, p.ord, p.deck, p.studyable, p.due, p.last_review, p.reps, p.lapses, \
+             p.stability, p.difficulty, p.stability_fast, p.nice FROM {s}prompts p \
+             JOIN {s}cards c ON c.id = p.card WHERE p.active = 1 AND c.live = 1",
+        ),
+        (
+            "answers counted",
+            "SELECT r.card, r.key, r.grade, r.mode, r.at, r.duration FROM {s}reviews r \
+             JOIN {s}cards c ON c.id = r.card WHERE c.live = 1 \
+             AND NOT EXISTS (SELECT 1 FROM {s}retracted x WHERE x.device = r.device AND x.seq = r.seq)",
+        ),
+        // Known settings are compared by meaning in `same_as`: a default
+        // written back reads as no row.
+        ("other settings", "SELECT name, value FROM {s}settings WHERE name NOT IN ({known})"),
+    ];
+    let known: Vec<String> =
+        Setting::ALL.iter().map(|s| format!("'{}'", s.name())).chain(["'rewinds'".to_owned()]).collect();
+    let mut out = Vec::new();
+    for (what, sql) in checks {
+        let sql = sql.replace("{known}", &known.join(", "));
+        let (here, there) = (sql.replace("{s}", "main."), sql.replace("{s}", "o."));
+        let count = |a: &str, b: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM ({a} EXCEPT {b})"), [], |r| r.get(0)).unwrap()
+        };
+        let n = count(&here, &there) + count(&there, &here);
+        if n > 0 {
+            out.push((what, n));
+        }
+    }
+    out
+}
+
+fn same_as(lib: &Kept, copy: &Path) {
+    assert_eq!(differences(&lib.path, copy), [], "differences from the copy");
+    let then = Library::open(copy, Box::new(ManualClock::new(T0))).unwrap();
+    assert_eq!(lib.lib.workload().unwrap(), then.workload().unwrap(), "settings");
+}
+
+/// 120 cards in 4 decks, a third answered a few times over the days before.
+fn built(lib: &mut Kept) -> (Vec<DeckId>, Vec<CardId>, Vec<EventId>) {
+    let decks: Vec<DeckId> =
+        (0..4).map(|d| lib.lib.create_deck(&format!("Deck {d}"), None).unwrap()).collect();
+    let mut cards = Vec::new();
+    for (d, deck) in decks.iter().enumerate() {
+        let made = (0..30)
+            .map(|i| {
+                let n = d * 30 + i;
+                if n % 7 == 0 {
+                    card(CardKind::Cloze, &format!("Term {n} means {{{{c1::meaning}}}} and {{{{c2::use}}}}"))
+                } else if n % 5 == 0 {
+                    card(CardKind::Reversed, &format!("Word {n}"))
+                } else {
+                    card(CardKind::Basic, &format!("Question {n}?"))
+                }
+            })
+            .collect();
+        cards.extend(lib.lib.add_cards(*deck, made).unwrap());
+    }
+    let mut answers = Vec::new();
+    for (n, id) in cards.iter().enumerate().step_by(3) {
+        for r in 0..=(n % 4) {
+            lib.at(T0 + i64::try_from(r).unwrap() * 3 * DAY_MS + i64::try_from(n).unwrap() * 1_000);
+            answers.push(lib.answer(*id, GRADES[(n + r) % 4]));
+        }
+    }
+    (decks, cards, answers)
+}
+
+/// A day's work after the point, of every kind of change.
+fn a_days_work(lib: &mut Kept, decks: &[DeckId], cards: &[CardId], old: &[EventId]) {
+    let start = T0 + 20 * DAY_MS;
+    lib.at(start);
+    for n in 0..20 {
+        lib.lib.edit_card(cards[n * 3], vec![CardField::Back(format!("Edited {n}"))]).unwrap();
+    }
+    for n in 0..5 {
+        lib.lib.edit_card(cards[n * 3], vec![CardField::Extra(format!("Edited twice {n}"))]).unwrap();
+    }
+    let mut given = Vec::new();
+    for n in 0..40 {
+        lib.at(start + HOUR_MS + n * 60_000);
+        given.push(
+            lib.answer(cards[usize::try_from(n).unwrap() * 2], GRADES[usize::try_from(n).unwrap() % 4]),
+        );
+    }
+    for id in given.iter().step_by(5) {
+        lib.lib.retract(*id).unwrap();
+    }
+    for id in old.iter().step_by(7) {
+        lib.lib.retract(*id).unwrap();
+    }
+    for n in 0..5 {
+        lib.lib.delete(EntityRef::Card(cards[100 + n])).unwrap();
+    }
+    lib.lib.delete(EntityRef::Deck(decks[3])).unwrap();
+    let fresh = lib.lib.create_deck("New deck", None).unwrap();
+    let added = lib
+        .lib
+        .add_cards(fresh, (0..10).map(|i| card(CardKind::Basic, &format!("New {i}"))).collect())
+        .unwrap();
+    for id in added.iter().take(4) {
+        lib.answer(*id, Grade::Good);
+    }
+    lib.lib.set_deck(decks[0], vec![DeckField::Name("Renamed".into())]).unwrap();
+    lib.lib.set_deck(decks[0], vec![DeckField::CodeLanguage("rust".into())]).unwrap();
+    lib.lib.set_deck(decks[1], vec![DeckField::Parent(Some(decks[2]))]).unwrap();
+    lib.lib.set_deck(decks[2], vec![DeckField::Archived(true)]).unwrap();
+    for n in 0..4 {
+        lib.lib.edit_card(cards[60 + n], vec![CardField::Suspended(true)]).unwrap();
+        lib.lib.edit_card(cards[64 + n], vec![CardField::Kind(CardKind::Reversed)]).unwrap();
+    }
+    // A cloze card answered before: c1 dropped, c3 added and answered.
+    let cloze = cards[0];
+    lib.lib.edit_card(cloze, vec![CardField::Front("Now {{c2::two}} and {{c3::three}}".into())]).unwrap();
+    let c3 = PromptRef { card: cloze, key: PromptKey::Cloze(std::num::NonZeroU16::new(3).unwrap()) };
+    lib.lib.review(c3, Grade::Good, StudyMode::Flip, 2_000).unwrap();
+    let later = lib.lib.create_collection("Later").unwrap();
+    lib.lib.set_deck(decks[1], vec![DeckField::Collection(Some(later))]).unwrap();
+    lib.lib.set_setting(Setting::NewPerDay, "35").unwrap();
+}
+
+#[test]
+fn rewind_a_days_work() {
+    let mut lib = open();
+    let (decks, cards, old) = built(&mut lib);
+    let point = lib.now_point();
+    let copy = lib.copy("at-point.kata");
+    a_days_work(&mut lib, &decks, &cards, &old);
+    assert_ne!(differences(&lib.path, &copy), []);
+    lib.at(T0 + 22 * DAY_MS);
+    let report = lib.rewind(&point);
+    same_as(&lib, &copy);
+    assert!(
+        report.set > 0 && report.deleted > 0 && report.undone > 0 && report.restored_answers > 0,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn rewind_the_rewind() {
+    let mut lib = open();
+    let (decks, cards, old) = built(&mut lib);
+    let point = lib.now_point();
+    a_days_work(&mut lib, &decks, &cards, &old);
+    let before = lib.copy("before.kata");
+    lib.at(T0 + 22 * DAY_MS);
+    lib.rewind(&point);
+    let record = lib.lib.rewinds().unwrap().pop().unwrap();
+    assert_eq!(record.point, point);
+    lib.at(T0 + 23 * DAY_MS);
+    let undo = lib.lib.undo_point(&record).unwrap();
+    lib.rewind(&undo);
+    same_as(&lib, &before);
+}
+
+#[test]
+fn rewind_past_a_big_import() {
+    let mut lib = open();
+    lib.lib.create_deck("Before", None).unwrap();
+    let point = lib.now_point();
+    let copy = lib.copy("empty.kata");
+    lib.at(T0 + DAY_MS);
+    let cards = (0..600)
+        .map(|i| ImportCard {
+            matched: None,
+            take_fields: true,
+            keep_edits: false,
+            deck: vec!["Imported".into(), format!("Part {}", i % 3)],
+            new: card(CardKind::Basic, &format!("Imported {i}")),
+            source: None,
+            added: None,
+            suspended: false,
+            reviews: (0..i % 4)
+                .map(|r| ImportReview {
+                    key: PromptKey::Front,
+                    grade: Grade::Good,
+                    at_ms: T0 - DAY_MS + r * HOUR_MS,
+                    duration_ms: 4_000,
+                })
+                .collect(),
+        })
+        .collect();
+    let batch =
+        ImportBatch { collection: ImportCollection::New("Imported".into()), cards, started_ms: T0 + DAY_MS };
+    lib.lib.import_batch(&batch).unwrap();
+    lib.at(T0 + 2 * DAY_MS);
+    let report = lib.rewind(&point);
+    same_as(&lib, &copy);
+    assert!(report.deleted >= 600, "{report:?}");
+}
+
+#[test]
+fn rewind_to_before_a_deck_was_made() {
+    let mut lib = open();
+    lib.lib.create_deck("Kept", None).unwrap();
+    let point = lib.now_point();
+    let copy = lib.copy("point.kata");
+    lib.at(T0 + HOUR_MS);
+    let deck = lib.lib.create_deck("Made later", None).unwrap();
+    let id = lib.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    lib.answer(id, Grade::Good);
+    lib.rewind(&point);
+    same_as(&lib, &copy);
+    let names: Vec<String> = lib.lib.decks(&Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, ["Kept"]);
+}
+
+#[test]
+fn rewind_past_a_settings_change() {
+    let mut lib = open();
+    lib.lib.set_setting(Setting::EarlyDays, "4").unwrap();
+    let point = lib.now_point();
+    let copy = lib.copy("point.kata");
+    lib.at(T0 + HOUR_MS);
+    lib.lib.set_setting(Setting::EarlyDays, "7").unwrap();
+    lib.lib.set_setting(Setting::NewPerDay, "50").unwrap();
+    lib.lib.set_setting(Setting::EasyDays, "[6, 7]").unwrap();
+    lib.rewind(&point);
+    same_as(&lib, &copy);
+    let workload = lib.lib.workload().unwrap();
+    assert_eq!((workload.early_days, workload.new_per_day), (4, 20));
+    assert_eq!(workload.easy_days, [0_u8; 0]);
+}
+
+#[test]
+fn rewind_restores_an_answer_undone_after_the_point() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let id = lib.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = lib.answer(id, Grade::Good);
+    let point = lib.now_point();
+    let copy = lib.copy("point.kata");
+    lib.at(T0 + HOUR_MS);
+    lib.lib.retract(given).unwrap();
+    let report = lib.rewind(&point);
+    assert_eq!(report.restored_answers, 1);
+    same_as(&lib, &copy);
+}
+
+#[test]
+fn cards_the_rewind_deletes_keep_their_answers() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let before = lib.now_point();
+    lib.at(T0 + HOUR_MS);
+    let id = lib.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    lib.answer(id, Grade::Good);
+    let with_card = lib.copy("with-card.kata");
+    lib.at(T0 + 2 * HOUR_MS);
+    let report = lib.rewind(&before);
+    assert_eq!((report.deleted, report.undone), (1, 0), "the answer isn't undone: its card goes");
+    assert!(lib.lib.card(id).unwrap().is_none());
+    // Rewinding the rewind brings the card back with its answer.
+    lib.at(T0 + 3 * HOUR_MS);
+    let record = lib.lib.rewinds().unwrap().pop().unwrap();
+    let undo = lib.lib.undo_point(&record).unwrap();
+    lib.rewind(&undo);
+    same_as(&lib, &with_card);
+}
+
+#[test]
+fn the_preview_counts_only_changes_after_the_point() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let ids =
+        lib.lib.add_cards(deck, (0..5).map(|i| card(CardKind::Basic, &format!("Q{i}"))).collect()).unwrap();
+    lib.answer(ids[0], Grade::Good);
+    let point = lib.now_point();
+    lib.at(T0 + HOUR_MS);
+    lib.answer(ids[1], Grade::Good);
+    lib.answer(ids[2], Grade::Again);
+    lib.lib.edit_card(ids[3], vec![CardField::Back("Changed".into())]).unwrap();
+    lib.lib.delete(EntityRef::Card(ids[4])).unwrap();
+    let other = lib.lib.create_deck("New", None).unwrap();
+    lib.lib.add_card(other, card(CardKind::Basic, "New")).unwrap();
+    lib.lib.set_setting(Setting::NewPerDay, "40").unwrap();
+    let preview = lib.lib.rewind_preview(&point).unwrap();
+    assert_eq!(
+        (preview.answers, preview.edits, preview.added, preview.deleted, preview.settings),
+        (2, 1, 2, 1, 1),
+        "{preview:?}"
+    );
+    assert_eq!(preview.missing_images, [""; 0]);
+}
+
+#[test]
+fn points_are_hours_with_changes_newest_first() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    lib.at(H0 + 5 * HOUR_MS + 10);
+    lib.lib.add_card(deck, card(CardKind::Basic, "Q1")).unwrap();
+    lib.at(H0 + 5 * HOUR_MS + 50 * 60_000);
+    lib.lib.add_card(deck, card(CardKind::Basic, "Q2")).unwrap();
+    lib.at(H0 + 9 * HOUR_MS + 1);
+    lib.lib.add_card(deck, card(CardKind::Basic, "Q3")).unwrap();
+    let hours: Vec<i64> = lib.lib.rewind_points().unwrap().iter().map(|p| p.hour_ms).collect();
+    assert_eq!(hours, [H0 + 9 * HOUR_MS, H0 + 5 * HOUR_MS, H0 - HOUR_MS]);
+    let keys: Vec<RewindPoint> = lib.lib.rewind_points().unwrap();
+    assert!(keys.windows(2).all(|w| w[0].key > w[1].key));
+}
+
+#[test]
+fn a_rewind_keeps_the_points_own_hour_whole() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    lib.at(H0 + 5 * HOUR_MS + 10);
+    lib.lib.add_card(deck, card(CardKind::Basic, "Early in the hour")).unwrap();
+    lib.at(H0 + 5 * HOUR_MS + 59 * 60_000);
+    lib.lib.add_card(deck, card(CardKind::Basic, "Late in the hour")).unwrap();
+    lib.at(H0 + 6 * HOUR_MS + 1);
+    lib.lib.add_card(deck, card(CardKind::Basic, "The next hour")).unwrap();
+    let points = lib.lib.rewind_points().unwrap();
+    let five = points.iter().find(|p| p.hour_ms == H0 + 5 * HOUR_MS).unwrap();
+    lib.at(H0 + 7 * HOUR_MS);
+    lib.rewind(&five.key.clone());
+    let total: u32 = lib.lib.decks(&Day::utc(T0)).unwrap().iter().map(|d| d.total).sum();
+    assert_eq!(total, 2, "both of the hour's cards stay");
+}
+
+#[test]
+fn undo_this_rewind_works_after_a_restart_and_on_another_device() {
+    let mut a = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let before = a.copy("before.kata");
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    // After a restart, the record is still there.
+    drop(a.lib);
+    a.lib = Library::open(&a.path, Box::new(a.clock.clone())).unwrap();
+    assert_eq!(a.lib.rewinds().unwrap().len(), 1);
+    // On another device, which takes everything in, the same.
+    let mut b = open();
+    exchange(&mut a.lib, &mut b.lib);
+    let record = b.lib.rewinds().unwrap().pop().unwrap();
+    b.at(T0 + 3 * HOUR_MS);
+    let undo = b.lib.undo_point(&record).unwrap();
+    b.rewind(&undo);
+    exchange(&mut a.lib, &mut b.lib);
+    same_as(&a, &before);
+    same_as(&b, &before);
+}
+
+#[test]
+fn the_preview_lists_images_it_cant_bring_back() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let png = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13];
+    let kept = lib.lib.add_media(&png).unwrap();
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend([1, 2, 3]);
+    let lost = lib.lib.add_media(&gif).unwrap();
+    let id = lib.lib.add_card(deck, card(CardKind::Basic, &format!("![]({kept}) and ![]({lost})"))).unwrap();
+    let point = lib.now_point();
+    lib.at(T0 + HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("No images now".into())]).unwrap();
+    let name = lost.trim_start_matches("media/");
+    std::fs::remove_file(lib.dir.path().join("media").join(name)).unwrap();
+    let preview = lib.lib.rewind_preview(&point).unwrap();
+    assert_eq!(preview.missing_images, [name.to_owned()]);
+}
+
+/// Decision 92: changes a device made offline, after the point, come in on
+/// top of the rewind, on both devices alike.
+#[test]
+fn an_offline_devices_changes_come_in_on_top() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let ids = a.lib.add_cards(deck, vec![card(CardKind::Basic, "Q1"), card(CardKind::Basic, "Q2")]).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.edit_card(ids[0], vec![CardField::Front("Changed on a".into())]).unwrap();
+    // b, offline, changes a field the rewind won't set, and answers.
+    b.at(T0 + HOUR_MS + 5);
+    b.lib.edit_card(ids[1], vec![CardField::Extra("Note from b".into())]).unwrap();
+    b.answer(ids[1], Grade::Good);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    exchange(&mut a.lib, &mut b.lib);
+    for lib in [&a.lib, &b.lib] {
+        assert_eq!(lib.card(ids[0]).unwrap().unwrap().front, "Q1");
+        let second = lib.card(ids[1]).unwrap().unwrap();
+        assert_eq!(second.extra, "Note from b");
+        let reviewed: u32 =
+            lib.decks(&Day::utc(T0 + HOUR_MS)).unwrap().iter().map(|d| d.reviewed_today).sum();
+        assert_eq!(reviewed, 1);
+    }
+}
+
+#[test]
+fn a_rewind_on_one_of_three_devices_converges() {
+    let (mut a, mut b, mut c) = (open(), open(), open());
+    let (decks, cards, old) = built(&mut a);
+    exchange(&mut a.lib, &mut b.lib);
+    exchange(&mut b.lib, &mut c.lib);
+    let point = a.now_point();
+    a_days_work(&mut a, &decks, &cards, &old);
+    c.at(T0 + 20 * DAY_MS);
+    c.lib.edit_card(cards[1], vec![CardField::Tags(vec!["from-c".into()])]).unwrap();
+    exchange(&mut a.lib, &mut c.lib);
+    a.at(T0 + 22 * DAY_MS);
+    a.rewind(&point);
+    for _ in 0..2 {
+        exchange(&mut a.lib, &mut b.lib);
+        exchange(&mut b.lib, &mut c.lib);
+        exchange(&mut a.lib, &mut c.lib);
+    }
+    let copy = a.copy("a.kata");
+    same_as(&b, &copy);
+    same_as(&c, &copy);
+}
+
+#[test]
+fn progress_counts_up_to_what_the_rewind_touched() {
+    let mut lib = open();
+    let (decks, cards, old) = built(&mut lib);
+    let point = lib.now_point();
+    a_days_work(&mut lib, &decks, &cards, &old);
+    let last = Counter::new((0, 0));
+    lib.lib.rewind(&point, &|done, of| last.set((done, of))).unwrap();
+    let (done, of) = last.get();
+    assert!(of > 0 && done == of, "{done} of {of}");
+}
+
+#[test]
+fn a_point_that_isnt_one_is_refused() {
+    let mut lib = open();
+    assert!(lib.lib.rewind_preview("00ff").is_err());
+    assert!(lib.lib.rewind("not a point", &|_, _| {}).is_err());
+}
+
+#[test]
+fn a_version_9_file_gains_the_indexes_and_rewinds() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let point = lib.now_point();
+    let copy = lib.copy("point.kata");
+    lib.at(T0 + HOUR_MS);
+    lib.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    drop(std::mem::replace(&mut lib.lib, Library::open_in_memory(Box::new(lib.clock.clone())).unwrap()));
+    Connection::open(&lib.path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V12} PRAGMA user_version = 11;"))
+        .unwrap();
+    lib.lib = Library::open(&lib.path, Box::new(lib.clock.clone())).unwrap();
+    let indexes: i64 = Connection::open(&lib.path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('events_by_clock', 'events_by_target')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexes, 2);
+    lib.rewind(&point);
+    same_as(&lib, &copy);
+}

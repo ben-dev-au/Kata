@@ -99,6 +99,10 @@ struct Inbox {
     in_front: Option<bool>,
     use_folder: bool,
     stop: bool,
+    /// Pauses held: no round starts while any is.
+    paused: u32,
+    /// A round is under way on the thread.
+    in_round: bool,
     /// Asks to settle, and the last the thread has taken in.
     asked: u64,
     settled: u64,
@@ -208,6 +212,18 @@ impl SyncService {
         }
     }
 
+    /// Once the round in hand (if any) finishes, no round starts until the
+    /// pause is dropped: for a rewind, whose writes no round may wait on.
+    /// What is asked meanwhile runs once it is.
+    pub fn pause(&self) -> Paused<'_> {
+        let mut inbox = lock(&self.shared.inbox);
+        inbox.paused += 1;
+        while inbox.in_round {
+            inbox = self.shared.idle.wait(inbox).unwrap_or_else(PoisonError::into_inner);
+        }
+        Paused { service: self }
+    }
+
     /// Rounds run so far.
     #[must_use]
     pub fn rounds(&self) -> u64 {
@@ -239,6 +255,18 @@ impl SyncService {
         if let Some(thread) = lock(&self.thread).take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// Sync paused until this is dropped.
+#[must_use = "sync resumes as soon as this is dropped"]
+pub struct Paused<'a> {
+    service: &'a SyncService,
+}
+
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        self.service.tell(|i| i.paused -= 1);
     }
 }
 
@@ -313,7 +341,7 @@ impl Worker {
                 self.shared.idle.notify_all();
                 return;
             }
-            if self.transport.is_none() || !self.schedule.due(now) {
+            if self.transport.is_none() || inbox.paused > 0 || !self.schedule.due(now) {
                 inbox.settled = inbox.asked;
                 self.shared.idle.notify_all();
                 let wait = u64::try_from(self.schedule.next_ms().saturating_sub(now)).unwrap_or(0).max(1);
@@ -323,10 +351,14 @@ impl Worker {
                 drop(inbox);
                 continue;
             }
+            inbox.in_round = true;
             drop(inbox);
             self.round(now);
             self.schedule.ran(now);
-            lock(&self.shared.inbox).rounds += 1;
+            let mut inbox = lock(&self.shared.inbox);
+            inbox.rounds += 1;
+            inbox.in_round = false;
+            self.shared.idle.notify_all();
         }
     }
 

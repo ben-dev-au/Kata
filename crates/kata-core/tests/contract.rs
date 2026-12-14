@@ -71,6 +71,8 @@ struct Story {
     zone: String,
     /// The editor's reads kept by name, each a stamp to save from.
     reads: HashMap<String, EditStamp>,
+    /// Rewind points kept by name: the latest change when marked.
+    marks: HashMap<String, String>,
 }
 
 impl Story {
@@ -203,6 +205,14 @@ impl Story {
             "move" | "archive" | "deleteTree" | "deleted" | "restore" => self.organise(verb, arg, at),
             "wait" => self.clock.advance(arg.as_i64().unwrap()),
             "zone" => arg.as_str().unwrap().clone_into(&mut self.zone),
+            "mark" => {
+                let point = self.lib.rewind_points().unwrap().remove(0).key;
+                self.marks.insert(arg.as_str().unwrap().to_owned(), point);
+            }
+            "rewindTo" => {
+                let point = &self.marks[arg.as_str().unwrap()];
+                self.lib.rewind(point, &|_, _| {}).unwrap();
+            }
             "deckOrder" => {
                 let names: Vec<String> =
                     self.lib.decks(&self.day()).unwrap().into_iter().map(|d| d.name).collect();
@@ -501,6 +511,7 @@ fn the_core_keeps_every_contract_scenario() {
             elsewhere: None,
             zone: scenario["zone"].as_str().unwrap_or("UTC").to_owned(),
             reads: HashMap::new(),
+            marks: HashMap::new(),
         };
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             story.step(step, &format!("{name} step {i}"));

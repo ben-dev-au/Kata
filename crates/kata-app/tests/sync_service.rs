@@ -400,6 +400,23 @@ fn stop_finishes_the_round_in_hand() {
     assert_eq!(a.sync.rounds(), before + 1, "the round in hand finished");
 }
 
+/// A rewind pauses sync so no round's writer waits on it.
+#[test]
+fn pausing_finishes_the_round_in_hand_and_runs_none_until_resumed() {
+    let (_keep, clock, mut a) = slowed();
+    let before = a.sync.rounds();
+    let paused = a.sync.pause();
+    assert_eq!(a.sync.rounds(), before + 1, "the round in hand finished");
+    add(&mut a.study, 1);
+    a.sync.poke();
+    a.sync.now();
+    after(&clock, 120_000, &[&a]);
+    assert_eq!(a.sync.rounds(), before + 1, "none while paused");
+    drop(paused);
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.rounds(), before + 2, "what was asked runs once resumed");
+}
+
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 #[test]

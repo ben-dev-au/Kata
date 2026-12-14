@@ -149,6 +149,7 @@ Settings that sync are kept by name in the `settings` table, each value JSON tex
 | `final_cards` | What those days offer besides what's due: `"likely_forget"` or `"every_card"` | `"likely_forget"` |
 | `assistant_cards` | How cards from assistants (through MCP) arrive: `"drafts"` (kept by you before they're studied; an edit is a suggested change) or `"straight"` | `"drafts"` |
 | `tool_cards` | How cards from other apps (through the AnkiConnect door) arrive: `"straight"` or `"drafts"` | `"straight"` |
+| `rewinds` | The last 20 rewinds, oldest first: `[{ "point", "first_change", "at_ms" }]`, each clock as the hex of its stored key (see "Rewind") | `[]` |
 
 A value this device can't hold is refused when set here. From another device, a name this Kata doesn't know is kept and ignored, and a known name's value that doesn't read counts as its default.
 
@@ -175,7 +176,7 @@ More is worked out from the cards and their prompts, and kept as those change, b
 - **Each prompt's first answer** (`reviews.first`): its earliest review not undone, by time then id, as folding orders them. How long new prompts take is read from these.
 - **The search index** (`card_text`, an SQLite FTS5 table): the front, back and extra of every live card, cut into three-character pieces (case and accents ignored), so any part of a word, or of code, finds its card. Each word searched for must appear in one of a card's fields; FTS5's own syntax is never read from what the user types. A word under three characters (counted with accents removed) is looked for by scanning the cards, with case and accents ignored the same way. The index points at `cards` rows by rowid, which `VACUUM` keeps for that table.
 
-The database schema version is **11** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest. Opening a version 5 file gives every deck an empty `code_language`. Opening a version 6 file gives every deck no assessment dates, marks nothing nice to learn, and works out each card's added time from its stored changes. Opening a version 7 file puts every deck at the top of its collection, archives nothing, works out where each deck sits, and works out when each deck and card last changed (from the stored changes, passing over changes of only ignored fields as a live change does) and each card was last answered. Opening a version 8 file gives every deleted row no `delete_batch`, so its delete is told apart by device and time, and works out again the tree-order keys and when each deck last changed (a version 8 file may have counted a change of only ignored fields). Opening a version 9 file adds the empty source columns and their index. Opening a version 10 file adds the empty draft and suggestion columns and gives every row its number for AnkiConnect tools.
+The database schema version is **12** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest. Opening a version 5 file gives every deck an empty `code_language`. Opening a version 6 file gives every deck no assessment dates, marks nothing nice to learn, and works out each card's added time from its stored changes. Opening a version 7 file puts every deck at the top of its collection, archives nothing, works out where each deck sits, and works out when each deck and card last changed (from the stored changes, passing over changes of only ignored fields as a live change does) and each card was last answered. Opening a version 8 file gives every deleted row no `delete_batch`, so its delete is told apart by device and time, and works out again the tree-order keys and when each deck last changed (a version 8 file may have counted a change of only ignored fields). Opening a version 9 file adds the empty source columns and their index. Opening a version 10 file adds the empty draft and suggestion columns and gives every row its number for AnkiConnect tools. Opening a version 11 file indexes the stored changes by clock and by what each is about (see "Rewind").
 
 ## Images and text files
 
@@ -221,6 +222,26 @@ Two devices can disagree: one deletes a card while the other, not yet synced, ed
 **Archiving** sets the deck's or collection's own `archived` flag (decision 118). Restoring clears only that flag: a deck archived on its own inside an archived collection stays archived. `Library::archived()` lists what was archived itself, with the decks and cards each holds.
 
 **Collections only group decks.** Deleting a collection never deletes its decks; they show as not in any collection.
+
+## Rewind
+
+Rewind (decision 71) puts the library back as it was at an earlier point by writing new changes, so every device ends the same and a rewind can itself be rewound. Nothing stored is removed.
+
+**Points** are the hours with changes, newest first. Each is the clock reading of its hour's last change, so rewinding to it keeps that hour's changes whole.
+
+**What is set back** comes from the changes after the point only:
+- Each collection, deck and card they touched is worked out twice from its own changes: up to the point, and in all. Each field takes its latest change by clock, as merging does.
+- What was live at the point gets every field that now differs set back to its value then (or its starting value, if unset then). Something deleted since comes back that way, as a change later than its delete.
+- What wasn't live at the point and is now is deleted: cards first, then decks, then collections.
+- Answers given after the point are undone. Answers from before it, undone since, are given again as new answers with the same prompt, grade, mode, time and duration, so they land where they were. A card the rewind deletes keeps its answers, so rewinding the rewind brings it back as it was.
+- A setting changed since is set back by name to its value then, or its default.
+- Import marks (`source`, `source_answers`) are left as they are, so importing a file again finds the cards it made.
+
+**Rewinds are kept** in the `rewinds` setting, which syncs and is never set back. Undoing one rewinds to just before its first change, on any device.
+
+**Changes made elsewhere and synced later** (decision 92) come in on top, as any change does: a field the rewind didn't set keeps the other device's value, and that device's answers count.
+
+The stored changes are indexed by clock (`events_by_clock`) and by what each is about (`events_by_target`: the entity's id, or `setting:` and the setting's name, read from the change), so finding points, previewing and rewinding read only the changes after the point and the touched things' own changes.
 
 ## Merging
 

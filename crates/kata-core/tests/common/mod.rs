@@ -22,6 +22,7 @@ pub const UNDO_V11: &str = "DROP INDEX cards_waiting;
     ALTER TABLE cards DROP COLUMN api_id;
     ALTER TABLE decks DROP COLUMN api_id;
     ALTER TABLE collections DROP COLUMN api_id;";
+pub const UNDO_V12: &str = "DROP INDEX events_by_clock; DROP INDEX events_by_target;";
 
 /// SQL that takes away what schema version 10 added, so a test can make the
 /// file an older build left. Run it before `UNDO_V9`.

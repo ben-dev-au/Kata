@@ -54,6 +54,8 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
   const answers: string[] = [];
   /** The editor's reads kept by name, each a stamp to save from. */
   const reads = new Map<string, string>();
+  /** Rewind points kept by name: the newest when marked. */
+  const marks = new Map<string, string>();
   let zone = scenario.zone ?? "UTC";
   const day = (): Day => ({ zone, now: Date.now() });
   const deckId = (deck: unknown) => {
@@ -238,6 +240,18 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
       }
       case "zone": {
         zone = String(arg);
+        break;
+      }
+      case "mark": {
+        const [newest] = core.rewindPoints();
+        if (newest === undefined) throw new Error(`${at}: nothing to mark`);
+        marks.set(String(arg), newest.key);
+        break;
+      }
+      case "rewindTo": {
+        const point = marks.get(String(arg));
+        if (point === undefined) throw new Error(`${at}: no mark ${String(arg)}`);
+        core.rewind(point);
         break;
       }
       case "deckOrder": {

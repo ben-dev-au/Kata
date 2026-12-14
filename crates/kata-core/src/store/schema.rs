@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -258,6 +258,18 @@ DROP INDEX cards_by_progress;
 CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1 AND draft IS NULL;
 ";
 
+/// Version 12, for Rewind: changes indexed by clock (the stored keys sort
+/// in clock order), so the points, a preview and the changes after a point
+/// never read the whole log; and by what each is about, read from its body
+/// (`rewind::TARGET`), so one entity's or setting's changes are read alone.
+fn v12() -> String {
+    format!(
+        "CREATE INDEX events_by_clock ON events (hlc);
+         CREATE INDEX events_by_target ON events ({}, hlc);",
+        super::rewind::TARGET
+    )
+}
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -428,6 +440,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
         if found >= 1 {
             super::apply::fill_api_ids(&tx)?;
         }
+    }
+    if found < 12 {
+        tx.execute_batch(&v12())?;
     }
     // Last, on the whole schema: refreshing prompts writes every column a
     // prompt carries now.
