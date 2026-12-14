@@ -280,7 +280,9 @@ fn relink(field: &mut String, links: &HashMap<String, String>, dropped: &HashSet
                 }
                 return Rewrite::Drop;
             }
-            links.get(target).map_or(Rewrite::Keep, |to| Rewrite::To(to.clone()))
+            // A title after the name (`name "Title"`) stays as it is.
+            let (name, title) = target.split_at(target.find([' ', '\t']).unwrap_or(target.len()));
+            links.get(name).map_or(Rewrite::Keep, |to| Rewrite::To(format!("{to}{title}")))
         });
     }
     if field.contains("src=\"") {
@@ -385,6 +387,14 @@ mod tests {
         let mut field = field.to_string();
         relink(&mut field, &links(), &dropped.iter().copied().collect());
         field
+    }
+
+    #[test]
+    fn an_image_keeps_its_title_when_relinked() {
+        assert_eq!(
+            relinked(r#"![h](heart.png "A heart") ![](a%20b.png 'b')"#, &[]),
+            r#"![h](media/aa.png "A heart") ![](media/bb.png 'b')"#
+        );
     }
 
     #[test]

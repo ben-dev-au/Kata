@@ -17,7 +17,15 @@ pub fn to_markdown(markdown: &str, options: &ConvertOptions) -> (String, Changes
     let text = attachments(&text, options, &mut changes);
     let text = card_links(&text, &mut changes);
     count_code_and_maths(&text, &mut changes);
-    (text.trim().to_string(), changes)
+    (trim_blank_lines(&text).to_string(), changes)
+}
+
+/// `text` without blank lines at either end; the first line keeps its
+/// indent, which may make it code.
+fn trim_blank_lines(text: &str) -> &str {
+    let first = text.len() - text.trim_start().len();
+    let start = text[..first].rfind('\n').map_or(0, |i| i + 1);
+    text[start..].trim_end()
 }
 
 /// `{{1::x}}` hides with group 1; `{{x}}` hides with the others like it, in
@@ -97,6 +105,8 @@ fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> S
     let mut from = 0;
     let mut close = Next::new(|c| c == ']');
     let mut stop = Next::new(|c| c == ')' || c.is_whitespace());
+    let mut quote = Next::new(|c| c == '"');
+    let mut apostrophe = Next::new(|c| c == '\'');
     while let Some(bang) = text[from..].find("![").map(|i| from + i) {
         // Every `![` before the next `]` ends its words there.
         let Some(alt_end) = close.after(text, bang + 2) else { break };
@@ -104,7 +114,17 @@ fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> S
         let target_start = alt_end + 2;
         let target_end =
             if text[alt_end + 1..].starts_with('(') { stop.after(text, target_start) } else { None };
-        let Some(target_end) = target_end.filter(|&e| e > target_start && text[e..].starts_with(')')) else {
+        let Some(target_end) = target_end.filter(|&e| e > target_start) else {
+            from = alt_end + 1;
+            continue;
+        };
+        // Then `)`, or a title in quotes and then `)`.
+        let title = if text[target_end..].starts_with(')') {
+            Some((target_end, target_end))
+        } else {
+            title_after(text, target_end, &mut quote, &mut apostrophe)
+        };
+        let Some((title_start, close)) = title else {
             from = alt_end + 1;
             continue;
         };
@@ -124,13 +144,32 @@ fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> S
                     changes.missing.push(name.clone());
                 }
             }
-            let _ = write!(out, "![{alt}]({})", encode_uri(&name));
+            let title = &text[title_start..close];
+            let _ = write!(out, "![{alt}]({}{title})", encode_uri(&name));
         }
-        at = target_end + 1;
+        at = close + 1;
         from = at;
     }
     out.push_str(&text[at..]);
     out
+}
+
+/// After an image's address, white space then a title in quotes then `)`:
+/// where the title's space starts and where its `)` is.
+fn title_after<F: Fn(char) -> bool, G: Fn(char) -> bool>(
+    text: &str,
+    at: usize,
+    quote: &mut Next<F>,
+    apostrophe: &mut Next<G>,
+) -> Option<(usize, usize)> {
+    let open = at + (text[at..].len() - text[at..].trim_start_matches([' ', '\t']).len());
+    let shut = match text[open..].chars().next()? {
+        '"' => quote.after(text, open + 1)?,
+        '\'' => apostrophe.after(text, open + 1)?,
+        _ => return None,
+    };
+    let after = shut + 1 + (text[shut + 1..].len() - text[shut + 1..].trim_start_matches([' ', '\t']).len());
+    (open > at && text[after..].starts_with(')')).then_some((at, after))
 }
 
 /// Where the next character matching a test is, remembered: asked from
@@ -195,11 +234,17 @@ fn count_code_and_maths(text: &str, changes: &mut Changes) {
             open = !open;
         }
     }
-    let maths = text.lines().any(|line| {
-        let mut parts = line.split('$');
-        parts.next();
-        parts.next().is_some_and(|inner| !inner.is_empty()) && parts.next().is_some()
+    // `$$...$$` may run over lines; `$...$` sits on one.
+    let display = text.find("$$").is_some_and(|i| {
+        let rest = &text[i + 2..];
+        rest.find("$$").is_some_and(|j| !rest[..j].trim().is_empty())
     });
+    let maths = display
+        || text.lines().any(|line| {
+            let mut parts = line.split('$');
+            parts.next();
+            parts.next().is_some_and(|inner| !inner.is_empty()) && parts.next().is_some()
+        });
     if maths {
         changes.maths += 1;
     }
@@ -235,6 +280,33 @@ mod tests {
         assert_eq!((changes.images, changes.sounds), (3, 1));
         assert_eq!(convert("![web](https://example.com/a.png)").1.missing, Vec::<String>::new());
         assert_eq!(convert("not ![an image] here").0, "not ![an image] here");
+    }
+
+    #[test]
+    fn an_image_with_a_title_is_linked_with_it() {
+        let (md, changes) = convert(r#"![Cell](cell.png "A cell") and ![x](gone.png 'gone')"#);
+        assert_eq!(md, r#"![Cell](cell.png "A cell") and ![x](gone.png 'gone')"#);
+        assert_eq!(
+            (changes.linked, changes.missing),
+            (vec!["cell.png".to_string()], vec!["gone.png".to_string()])
+        );
+        // Many unclosed titles still read in one pass.
+        let text = "![a](b.png \"".repeat(20_000);
+        let started = std::time::Instant::now();
+        let _ = convert(&text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn display_maths_is_counted() {
+        assert_eq!(convert("$$x^2$$").1.maths, 1);
+        assert_eq!(convert("$$\nx^2\n$$").1.maths, 1);
+        assert_eq!(convert("no maths here").1.maths, 0);
+    }
+
+    #[test]
+    fn indented_code_keeps_its_first_line() {
+        assert_eq!(convert("\n\n    let x = 1;\n    let y = 2;\n").0, "    let x = 1;\n    let y = 2;");
     }
 
     #[test]
