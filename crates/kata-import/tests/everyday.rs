@@ -33,12 +33,13 @@ fn reading(item: &Value) -> String {
                 .collect();
             format!("header={}\n{}", source.header, cards.join("\n"))
         }
-        _ => {
+        "notes" => {
             let source = notes::read(input, "n.md");
             let cards: Vec<String> =
                 source.cards.iter().map(|c| format!("{:?}: [{}] / [{}]", c.kind, c.front, c.back)).collect();
             format!("skipped={}\n{}", source.skipped, cards.join("\n"))
         }
+        other => panic!("no reader for the kind {other}"),
     }
 }
 
@@ -56,7 +57,7 @@ fn everyday_inputs_read_as_they_did() {
             case["expected"] = Value::String(now);
         }
     }
-    if std::env::var_os("KATA_UPDATE_EVERYDAY").is_some() {
+    if std::env::var("KATA_UPDATE_EVERYDAY").as_deref() == Ok("1") {
         let mut json = escape_invisibles(&serde_json::to_string_pretty(&cases).unwrap());
         json.push('\n');
         std::fs::write(CASES, json).unwrap();

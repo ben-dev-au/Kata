@@ -498,20 +498,16 @@ fn lines_that_only_look_like_markdown_stay_text() {
 
 #[test]
 fn code_inside_a_div_inside_bold_never_opens_a_fence() {
-    for html in [
-        "<b><div><pre>x = 1</pre></div></b><div>After text</div>",
-        "<a href=\"https://x.org\"><div><table><tr><td>a</td><td>b</td></tr></table></div></a><div>After text</div>",
+    // Fence and table lines stand alone, with no marker on them, and
+    // nothing of either is lost.
+    for (html, markdown) in [
+        ("<b><div><pre>x = 1</pre></div></b><div>After text</div>", "```\nx = 1\n```\n\nAfter text"),
+        (
+            "<a href=\"https://x.org\"><div><table><tr><td>a</td><td>b</td></tr></table></div></a><div>After text</div>",
+            "| a | b |\n| --- | --- |\n\nAfter text",
+        ),
     ] {
-        let got = convert(html);
-        // Fence and table lines stand alone, with no marker on them.
-        for line in got.markdown.lines() {
-            let alone = (line.starts_with("```") && !line.contains('*'))
-                || (line.starts_with('|') && line.ends_with('|'))
-                || !line.contains(['`', '|']);
-            assert!(alone, "{html}: {:?}", got.markdown);
-        }
-        assert_eq!(got.markdown.matches("```").count() % 2, 0, "{html}: {:?}", got.markdown);
-        assert!(got.markdown.ends_with("\n\nAfter text"), "{html}: {:?}", got.markdown);
+        assert_eq!(convert(html).markdown, markdown, "{html}");
     }
 }
 
