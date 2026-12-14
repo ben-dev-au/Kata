@@ -39,9 +39,14 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
     let answers: Vec<&str> = t.templates.iter().map(|x| x.back.as_str()).collect();
     let (q, a) = (questions.join("\n"), answers.join("\n"));
     let typed: HashSet<String> = refs(&q).filter(|r| r.typed).map(|r| r.field).collect();
+    // A field named only by a section (`{{#Add Reverse}}`) is a switch, never shown.
     let on_question: HashSet<String> =
-        refs(&q).filter(|r| !typed.contains(&r.field)).map(|r| r.field).collect();
-    let on_answer: HashSet<String> = refs(&a).map(|r| r.field).collect();
+        refs(&q).filter(|r| !r.section && !typed.contains(&r.field)).map(|r| r.field).collect();
+    let on_answer: HashSet<String> = refs(&a).filter(|r| !r.section).map(|r| r.field).collect();
+    // What the first card asks from: a reversed card's front.
+    let first_question: HashSet<String> = questions
+        .first()
+        .map_or_else(HashSet::new, |q| refs(q).filter(|r| !r.section).map(|r| r.field).collect());
     let cloze_fields: HashSet<String> = refs(&q).filter(|r| r.cloze).map(|r| r.field).collect();
 
     let io = t.name.to_lowercase().contains("image occlusion")
@@ -78,17 +83,19 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
                         Side::Out
                     }
                 }
-                TypeKind::Card(CardKind::Reversed) if t.fields.len() == 2 => {
-                    if i == 0 {
+                TypeKind::Card(CardKind::Reversed) => {
+                    if first_question.contains(f) {
                         Side::Front
-                    } else {
+                    } else if shown || t.fields.len() == 2 {
                         Side::Back
+                    } else {
+                        Side::Out
                     }
                 }
-                TypeKind::Card(k) => {
+                TypeKind::Card(_) => {
                     if typed.contains(f) {
                         Side::Back
-                    } else if on_question.contains(f) && k != CardKind::Reversed || shown && i == 0 {
+                    } else if on_question.contains(f) || shown && i == 0 {
                         Side::Front
                     } else if shown {
                         Side::Back
@@ -126,6 +133,8 @@ struct Ref {
     typed: bool,
     /// Named as `{{cloze:..}}`.
     cloze: bool,
+    /// Named by a section's opening or closing (`{{#..}}`, `{{^..}}`, `{{/..}}`).
+    section: bool,
 }
 
 /// The fields a template names, as `{{Field}}`, `{{#Field}}`, `{{/Field}}`,
@@ -133,6 +142,7 @@ struct Ref {
 fn refs(template: &str) -> impl Iterator<Item = Ref> + '_ {
     template.split("{{").skip(1).filter_map(|piece| {
         let inner = &piece[..piece.find("}}")?];
+        let section = inner.starts_with(['#', '^', '/']);
         let inner = inner.strip_prefix(['#', '^', '/']).unwrap_or(inner);
         let (filters, field) = split_filters(inner);
         let field = field.trim();
@@ -140,6 +150,7 @@ fn refs(template: &str) -> impl Iterator<Item = Ref> + '_ {
             field: field.to_string(),
             typed: filters.first().is_some_and(|f| f.eq_ignore_ascii_case("type")),
             cloze: filters == ["cloze"],
+            section,
         })
     })
 }

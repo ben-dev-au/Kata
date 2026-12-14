@@ -511,3 +511,200 @@ fn only_answers_the_file_gained_come_in_and_not_under_add_new_only() {
         assert!(plan.cards.iter().all(|c| !c.card.take_fields), "the file's note is unchanged");
     }
 }
+
+#[test]
+fn replace_takes_an_older_export() {
+    let mut lib = library();
+    let newer = read_bytes(&one_note_package("g1", 9, 7), &Limits::DEFAULT).unwrap();
+    import(&mut lib, &plan::build(&newer, &HashMap::new(), Again::Update, NOW));
+    let older = read_bytes(&one_note_package("g1", 5, 7), &Limits::DEFAULT).unwrap();
+
+    let plan = plan::build(&older, &known(&lib), Again::Update, NOW);
+    assert!(plan.cards.is_empty(), "Update never takes an older version");
+
+    let plan = plan::build(&older, &known(&lib), Again::Replace, NOW);
+    assert_eq!(plan.cards.iter().map(|c| c.card.take_fields).collect::<Vec<_>>(), [true]);
+    import(&mut lib, &plan);
+    assert_eq!(known(&lib)["anki:g1"].version, 5, "the card holds the file's version");
+}
+
+#[test]
+fn distinct_guids_stay_distinct() {
+    let package = package_of(
+        "INSERT INTO notes VALUES (1, 'abc', 7, 5, '', 'one' || char(31) || '1');
+         INSERT INTO cards VALUES (10, 1, 1, 0, 0, 0);
+         INSERT INTO notes VALUES (2, 'anki:abc', 7, 5, '', 'two' || char(31) || '2');
+         INSERT INTO cards VALUES (20, 2, 1, 0, 0, 0);",
+    );
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let ids: Vec<&str> = plan.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.as_str()).collect();
+    assert_eq!(ids, ["anki:abc", "anki:anki:abc"]);
+    assert_eq!(skipped(&plan, SkipWhy::Repeat), 0);
+}
+
+#[test]
+fn a_cloze_ordinal_past_u16_is_ignored() {
+    let package = package_of(
+        "INSERT INTO notes VALUES (1, 'g1', 9, 5, '', '{{c1::Paris}} is in France' || char(31) || '');
+         INSERT INTO cards VALUES (10, 1, 1, 0, 2, 0);
+         INSERT INTO cards VALUES (11, 1, 1, 4294967295, 2, 0);
+         INSERT INTO revlog VALUES (1700000100000, 10, 3, 4000, 1);
+         INSERT INTO revlog VALUES (1700000200000, 11, 3, 4000, 1);",
+    );
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let keys: Vec<_> = plan.cards[0].card.reviews.iter().map(|r| r.key).collect();
+    assert_eq!(keys, [kata_core::ids::PromptKey::Cloze(1.try_into().unwrap())]);
+}
+
+fn template(front: &str, back: &str) -> kata_import::Template {
+    kata_import::Template { name: "Card".into(), front: front.into(), back: back.into() }
+}
+
+/// A made-up package of one note type and one note with two cards, the
+/// first answered once.
+fn two_card_note(
+    name: &str,
+    fields: &[&str],
+    templates: Vec<kata_import::Template>,
+    values: &[&str],
+) -> Package {
+    let strings = |s: &[&str]| s.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let card = |id, ord| kata_import::SourceCard {
+        id,
+        note: 1,
+        deck: 1,
+        ord,
+        state: kata_import::SourceState::Review,
+        suspended: false,
+    };
+    Package {
+        source: kata_import::SourceKind::Anki,
+        name: "made-up".into(),
+        decks: [(1, vec!["Words".to_string()])].into(),
+        types: [(
+            8,
+            kata_import::NoteType {
+                name: name.into(),
+                fields: strings(fields),
+                templates,
+                css: String::new(),
+                cloze: false,
+            },
+        )]
+        .into(),
+        notes: vec![kata_import::Note {
+            id: 1,
+            guid: "g1".into(),
+            mid: 8,
+            modified_s: 5,
+            fields: strings(values),
+            tags: Vec::new(),
+        }],
+        cards: vec![card(10, 0), card(11, 1)],
+        reviews: vec![kata_import::SourceReview {
+            card: 10,
+            at_ms: 1_700_000_100_000,
+            grade: 1,
+            duration_ms: 4_000,
+            kind: 1,
+        }],
+        media: std::collections::BTreeMap::new(),
+        skipped: Vec::new(),
+    }
+}
+
+#[test]
+fn reversed_sides_follow_the_first_template() {
+    // The fields are in the other order from what the first card asks.
+    let package = two_card_note(
+        "Vocab",
+        &["Answer", "Question"],
+        vec![template("{{Question}}", "{{FrontSide}}<hr>{{Answer}}"), template("{{Answer}}", "{{Question}}")],
+        &["cat", "chat"],
+    );
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let card = &plan.cards[0].card;
+    assert_eq!(card.new.kind, CardKind::Reversed);
+    assert_eq!((card.new.front.as_str(), card.new.back.as_str()), ("chat", "cat"));
+    let keys: Vec<_> = card.reviews.iter().map(|r| r.key).collect();
+    assert_eq!(keys, [kata_core::ids::PromptKey::Front], "the first card's answer asks from chat");
+    assert_eq!(
+        plan.types[0].fields,
+        [("Answer".to_string(), Side::Back), ("Question".to_string(), Side::Front)]
+    );
+}
+
+#[test]
+fn the_add_reverse_switch_is_left_out() {
+    let package = two_card_note(
+        "Basic (optional reversed card)",
+        &["Front", "Back", "Add Reverse"],
+        vec![
+            template("{{Front}}", "{{FrontSide}}<hr id=answer>{{Back}}"),
+            template("{{#Add Reverse}}{{Back}}{{/Add Reverse}}", "{{FrontSide}}<hr id=answer>{{Front}}"),
+        ],
+        &["chat", "cat", "y"],
+    );
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let card = &plan.cards[0].card;
+    assert_eq!(
+        (card.new.kind, card.new.back.as_str(), card.new.extra.as_str()),
+        (CardKind::Reversed, "cat", "")
+    );
+    assert_eq!(plan.types[0].fields[2], ("Add Reverse".to_string(), Side::Out));
+}
+
+/// Rows of two cells, front and back, as pasted text.
+fn rows(rows: &[[&str; 2]]) -> text::TextSource {
+    text::TextSource {
+        source: "Text",
+        name: "made-up".into(),
+        rows: rows.iter().map(|r| r.iter().map(ToString::to_string).collect()).collect(),
+        separator: Some(text::Separator::Tab),
+        header: false,
+    }
+}
+
+fn plan_rows(source: &text::TextSource) -> ImportPlan {
+    plan::build_text(source, &[text::Role::Front, text::Role::Back], CardKind::Basic, &HashSet::new())
+}
+
+#[test]
+fn a_row_whose_cloze_makes_no_prompt_is_skipped() {
+    let plan = plan_rows(&rows(&[
+        ["{{c0::x}} is numbered 0", ""],
+        ["{{c1::never closed", ""],
+        ["{{c1::Paris}}", ""],
+    ]));
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    assert_eq!(fronts, ["{{c1::Paris}}"]);
+    assert_eq!(skipped(&plan, SkipWhy::NoCloze), 2);
+}
+
+#[test]
+fn rows_differing_only_by_an_inline_image_both_come_in() {
+    let plan = plan_rows(&rows(&[
+        ["Flag", "<img src=\"data:image/png;base64,AAAAAAAA\">"],
+        ["Flag", "<img src=\"data:image/png;base64,BBBBBBBB\">"],
+        ["Flag", "<img src=\"data:image/png;base64,AAAAAAAA\">"],
+    ]));
+    assert_eq!(plan.cards.len(), 2);
+    assert_eq!(skipped(&plan, SkipWhy::Repeat), 1, "the same image again is a repeat");
+}
+
+#[test]
+fn a_plain_cell_with_angle_brackets_keeps_them() {
+    let plan = plan_rows(&rows(&[
+        ["Vec<String>", "a growable list"],
+        ["if a<b then", "x"],
+        ["a <b>bold</b> word", "y"],
+        ["one<br>two", "z"],
+        ["<img src=\"data:image/png;base64,AAAAAAAA\" alt=\"i\">", "w"],
+    ]));
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    assert_eq!(fronts[0], "Vec\\<String>");
+    assert_eq!(fronts[1], "if a\\<b then");
+    assert_eq!(fronts[2], "a **bold** word");
+    assert!(!fronts[3].contains("br"), "{}", fronts[3]);
+    assert_eq!(fronts[4], "![i](inline:0)");
+}
