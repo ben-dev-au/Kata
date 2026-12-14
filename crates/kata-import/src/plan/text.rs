@@ -4,8 +4,10 @@
 //! matches cards already here; rows a deck already holds are skipped.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kata_core::model::{CardKind, NewCard};
+use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportCollection};
 
 use super::{
@@ -109,7 +111,9 @@ struct TextPlan<'a> {
     source: &'static str,
     name: String,
     skip_known: &'a HashSet<(String, String)>,
-    seen: HashSet<(String, String)>,
+    /// Each card's front and back, lower-cased, and its written-in images,
+    /// hashed: the same text with another image isn't a repeat.
+    seen: HashSet<(String, String, u64)>,
     skips: Skips,
     content: Changes,
     /// The changes of the cell being read, until its card is planned.
@@ -155,7 +159,9 @@ impl<'a> TextPlan<'a> {
             Some(SkipWhy::EmptyFront)
         } else if new.back.is_empty() && new.kind != CardKind::Cloze {
             Some(SkipWhy::EmptyBack)
-        } else if !self.seen.insert((key.0.to_lowercase(), key.1.to_lowercase())) {
+        } else if new.kind == CardKind::Cloze && prompt_keys(new.kind, &new.front).is_empty() {
+            Some(SkipWhy::NoCloze)
+        } else if !self.seen.insert((key.0.to_lowercase(), key.1.to_lowercase(), hashed(&inline))) {
             Some(SkipWhy::Repeat)
         } else if self.skip_known.contains(&key) {
             Some(SkipWhy::AlreadyHere)
@@ -173,6 +179,7 @@ impl<'a> TextPlan<'a> {
         let card = ImportCard {
             matched: None,
             take_fields: true,
+            keep_edits: false,
             deck: vec![self.name.clone()],
             new,
             source: None,
@@ -211,11 +218,41 @@ impl<'a> TextPlan<'a> {
     }
 }
 
-/// A cell holding an HTML tag (an opening or closing one, by letter).
+/// A row's written-in images as one number, to tell rows apart by.
+fn hashed(images: &[Vec<u8>]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    images.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The HTML elements a card's text is written with; any other `<word` is
+/// plain text, as `Vec<String>` or `a<b` are.
+const ELEMENTS: &str = "a b big blockquote br center code dd del div dl dt em font h1 h2 h3 h4 h5 h6 hr i img \
+     ins kbd li mark ol p pre s small span strike strong sub sup table tbody td th thead tr tt u ul";
+
+/// A cell holding an HTML tag: a known element, opened (`<b>`, `<br/>`,
+/// `<img src=..>`) or closed (`</b>`).
 fn looks_like_html(cell: &str) -> bool {
     cell.match_indices('<').any(|(i, _)| {
         let rest = &cell[i + 1..];
-        rest.strip_prefix('/').unwrap_or(rest).starts_with(|c: char| c.is_ascii_alphabetic())
+        let (closing, rest) = rest.strip_prefix('/').map_or((false, rest), |r| (true, r));
+        let name_len = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+        let name = rest[..name_len].to_ascii_lowercase();
+        if name.is_empty() || !ELEMENTS.split_ascii_whitespace().any(|e| e == name) {
+            return false;
+        }
+        let after = &rest[name_len..];
+        if after.starts_with('>') || after.starts_with("/>") {
+            return true;
+        }
+        let spaced = after.trim_start();
+        if closing || spaced.len() == after.len() {
+            return closing && spaced.starts_with('>');
+        }
+        // An attribute: a name and `=`, as in `<img src="..">`.
+        let attribute =
+            spaced.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(spaced.len());
+        spaced.starts_with("/>") || attribute > 0 && spaced[attribute..].trim_start().starts_with('=')
     })
 }
 

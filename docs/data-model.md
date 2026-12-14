@@ -233,7 +233,7 @@ Each device applies the events it gets from other devices. Every device that has
 
 **Reviews are only added.** Every review from every device is kept. A prompt's schedule is worked out from all of its reviews, in the order they happened. A batch of events (a sync, an import, a rebuild) works out each prompt it touches once, after the batch, not once per answer.
 
-**An imported card's answer mark only rises.** `source_answers` takes the largest value any change gives it, not the latest change, so two devices importing the same file can't lower it and bring an answer in twice.
+**An imported card's answer mark only rises.** `source_answers` takes the largest value any change gives it, not the latest change, so a device importing a file after another's import has reached it can't lower the mark and bring an answer in again. Two devices that import the same file before either has synced the other's import both write its new answers, each as its own review, and after syncing those answers count twice (and new cards come in twice). So import a file on one device and let sync carry it to the others.
 
 **Undoing a review always wins.** A `retract` adds its review to a set of undone reviews that only grows; a prompt's schedule leaves out every review in it. So devices agree whatever order a review and its undoing arrive in: one that arrives first is kept, and takes effect when its review comes. An undone review stays stored and can't be redone (a new answer is a new review). Undoing changes no card, so it never brings back a deleted one. A prompt the card no longer asks, with every review of it undone, is left with no schedule, as if never asked.
 

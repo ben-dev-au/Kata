@@ -71,7 +71,8 @@ pub struct ImportSummary {
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
     pub not_kept: Vec<(String, Why)>,
-    /// Cards left out while writing (a cloze too long to cut).
+    /// Cards left out while writing (a cloze too long to cut, or a field
+    /// too long even for a text file).
     pub skipped: Vec<(SkipWhy, u32)>,
     /// Cards written when Stop was pressed; none when the import finished.
     pub stopped_at: Option<u32>,
@@ -140,7 +141,8 @@ pub fn apply<L: LibraryAccess>(
 /// A card made ready to write, or why not.
 enum Ready {
     Card(Box<ImportCard>),
-    /// A cloze whose text can't be cut without losing a cloze.
+    /// A cloze whose text can't be cut without losing a cloze, or a field
+    /// past what a text file holds.
     TooLarge,
     Stopped,
 }
@@ -189,7 +191,9 @@ impl<L: LibraryAccess> Store<'_, L> {
         for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
             relink(field, &links, &dropped);
         }
-        if card.new.kind == CardKind::Cloze && card.new.front.len() > MAX_FIELD_BYTES {
+        if card.new.kind == CardKind::Cloze && card.new.front.len() > MAX_FIELD_BYTES
+            || [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MEDIA_BYTES)
+        {
             return Ok(Ready::TooLarge);
         }
         for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
@@ -197,7 +201,11 @@ impl<L: LibraryAccess> Store<'_, L> {
                 if self.stop.load(Ordering::SeqCst) {
                     return Ok(Ready::Stopped);
                 }
-                let link = self.library.with(|lib| lib.add_text(field)).map_err(core_error)?;
+                let link = match self.library.with(|lib| lib.add_text(field)) {
+                    Ok(link) => link,
+                    Err(CoreError::FieldTooLarge { .. }) => return Ok(Ready::TooLarge),
+                    Err(e) => return Err(core_error(e)),
+                };
                 *field = format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string();
             }
         }

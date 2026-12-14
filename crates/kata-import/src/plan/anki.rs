@@ -238,6 +238,7 @@ impl<'a> Planner<'a> {
         let card = ImportCard {
             matched: None,
             take_fields: true,
+            keep_edits: false,
             deck: from.path.clone(),
             new: fields.new,
             source: Some(source),
@@ -266,7 +267,8 @@ impl<'a> Planner<'a> {
         let take_fields = match self.again {
             Again::AddNewOnly => return,
             Again::Update => changed && !state.edited_since,
-            Again::Replace => changed || state.edited_since,
+            // The file's version, older or newer, whenever the card holds another.
+            Again::Replace => from.note.modified_s != state.version || state.edited_since,
         };
         let listed = match self.again {
             Again::Update => changed && state.edited_since,
@@ -298,6 +300,8 @@ impl<'a> Planner<'a> {
         let card = ImportCard {
             matched: Some(state.card),
             take_fields,
+            // An edit made after this plan is kept under Update too.
+            keep_edits: self.again == Again::Update,
             deck: Vec::new(),
             new,
             source: Some(source),
@@ -460,10 +464,15 @@ fn due_times(histories: &[(Vec<String>, Vec<ReviewEntry>)]) -> Vec<Option<i64>> 
     })
 }
 
-/// A note's source id: the kind's prefix and the source's own note id.
+/// A note's source id: the kind's prefix and the source's own note id. An
+/// Anki guid is always prefixed, so `abc` and `anki:abc` stay apart; the
+/// Mochi reader already writes its ids prefixed.
 fn source_id(kind: SourceKind, guid: &str) -> String {
     let prefix = source_prefix(kind);
-    if guid.starts_with(prefix) { guid.to_string() } else { format!("{prefix}{guid}") }
+    match kind {
+        SourceKind::Mochi if guid.starts_with(prefix) => guid.to_string(),
+        _ => format!("{prefix}{guid}"),
+    }
 }
 
 /// The Kata prompt a source card answers: its template number, by kind.
@@ -471,7 +480,11 @@ fn prompt_for(kind: CardKind, ord: u32) -> Option<PromptKey> {
     match (kind, ord) {
         (CardKind::Basic | CardKind::Typed | CardKind::Reversed, 0) => Some(PromptKey::Front),
         (CardKind::Reversed, 1) => Some(PromptKey::Back),
-        (CardKind::Cloze, n) => u16::try_from(n + 1).ok().and_then(NonZeroU16::new).map(PromptKey::Cloze),
+        (CardKind::Cloze, n) => n
+            .checked_add(1)
+            .and_then(|n| u16::try_from(n).ok())
+            .and_then(NonZeroU16::new)
+            .map(PromptKey::Cloze),
         _ => None,
     }
 }

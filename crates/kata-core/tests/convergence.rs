@@ -427,6 +427,7 @@ impl Device {
         let card = ImportCard {
             matched: state.map(|s| s.card),
             take_fields: take,
+            keep_edits: false,
             deck: vec!["File".into(), ["a", "b"][source % 2].into()],
             new: kata_core::model::NewCard {
                 kind: CardKind::Basic,

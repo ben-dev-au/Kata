@@ -73,6 +73,7 @@ fn from_file(front: &str, guid: &str, version: i64) -> ImportCard {
     ImportCard {
         matched: None,
         take_fields: true,
+        keep_edits: false,
         deck: vec!["Spanish".into()],
         new: card(CardKind::Basic, front),
         source: Some(SourceMark { id: format!("anki:{guid}"), version }),
@@ -452,4 +453,29 @@ fn a_card_from_text_has_no_source() {
     let report = first(&mut lib, vec![c]);
     assert_eq!(report.added, 1);
     assert_eq!(lib.sources("").unwrap().len(), 0, "nothing to match it by");
+}
+
+#[test]
+fn an_edit_made_after_planning_is_kept_under_update() {
+    let (mut lib, clock) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    first(&mut lib, vec![c.clone()]);
+    // Planned while the card was unedited: Update takes the file's newer fields.
+    c.new.back = "the file's newer back".into();
+    c.source.as_mut().unwrap().version = 2;
+    c.keep_edits = true;
+    // The person edits the card before its batch is written.
+    clock.advance(HOUR_MS);
+    lib.edit_card(only_card(&lib), vec![CardField::Back("my own words".into())]).unwrap();
+    let report = again(&mut lib, vec![c.clone()], T0 + 2 * HOUR_MS);
+    assert_eq!(report.updated, 0);
+    let state = source(&lib, "g1");
+    assert_eq!((state.version, state.edited_since), (1, true), "the card still holds its edit");
+    assert_eq!(lib.card(state.card).unwrap().unwrap().back, "my own words");
+
+    // Replace keeps no edit.
+    c.keep_edits = false;
+    let report = again(&mut lib, vec![c], T0 + 3 * HOUR_MS);
+    assert_eq!(report.updated, 1);
+    assert_eq!(lib.card(state.card).unwrap().unwrap().back, "the file's newer back");
 }
