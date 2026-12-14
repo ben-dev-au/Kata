@@ -636,3 +636,23 @@ fn only_the_archived_decks_a_card_goes_through_are_restored() {
     lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
     assert_eq!(archived_names(&lib), ["Nouns"]);
 }
+
+#[test]
+fn a_card_keeping_its_edit_leaves_its_archived_deck_alone() {
+    let (mut lib, clock) = device_at(T0);
+    first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    clock.advance(HOUR_MS);
+    lib.edit_card(only_card(&lib), vec![CardField::Back("my own words".into())]).unwrap();
+    let spanish = deck_named(&lib, "Spanish");
+    lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
+    // Update: the file's newer fields don't replace an edit made here.
+    let mut changed = from_file("hola !", "g1", 2);
+    changed.matched = Some(source(&lib, "g1").card);
+    changed.keep_edits = true;
+    let collection = ImportCollection::Existing(source(&lib, "g1").collection.unwrap());
+    let cards = vec![changed];
+    assert_eq!(lib.import_puts_back(&collection, &cards).unwrap(), []);
+    let report = lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 + 2 * HOUR_MS }).unwrap();
+    assert_eq!(report.updated, 0);
+    assert_eq!(archived_names(&lib), ["Spanish"]);
+}

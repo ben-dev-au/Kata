@@ -150,15 +150,12 @@ impl Library {
     /// Database errors.
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live,
-                    EXISTS (SELECT 1 FROM field_clocks f
-                            WHERE f.entity = c.id AND f.field IN ({CONTENT_FIELDS})
-                              AND f.hlc > (SELECT s.hlc FROM field_clocks s
-                                           WHERE s.entity = c.id AND s.field = 'source'))
+            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
-             ORDER BY c.id"
+             ORDER BY c.id",
+            edited_since_sql("c.id")
         ))?;
         let mut found = HashMap::new();
         let rows = stmt.query_map(params![prefix, format!("{prefix}\u{10FFFF}")], |r| {
@@ -217,7 +214,7 @@ impl Library {
                     continue;
                 }
                 let mut fields = Vec::new();
-                if c.take_fields && !(c.keep_edits && self.edited_since_import(id)?) {
+                if self.takes_fields(c, id)? {
                     fields = content(&c.new);
                     fields.extend(c.source.clone().map(CardField::Source));
                     report.updated += 1;
@@ -286,13 +283,14 @@ impl Library {
     fn edited_since_import(&self, id: CardId) -> Result<bool> {
         Ok(self
             .conn
-            .prepare_cached(&format!(
-                "SELECT EXISTS (SELECT 1 FROM field_clocks f
-                                WHERE f.entity = ?1 AND f.field IN ({CONTENT_FIELDS})
-                                  AND f.hlc > (SELECT s.hlc FROM field_clocks s
-                                               WHERE s.entity = ?1 AND s.field = 'source'))"
-            ))?
+            .prepare_cached(&format!("SELECT {}", edited_since_sql("?1")))?
             .query_row(params![id.as_uuid()], |r| r.get(0))?)
+    }
+
+    /// Whether matched card `id` takes the file's fields: asked to, and,
+    /// with `keep_edits`, not edited here since it last took them.
+    fn takes_fields(&self, c: &ImportCard, id: CardId) -> Result<bool> {
+        Ok(c.take_fields && !(c.keep_edits && self.edited_since_import(id)?))
     }
 
     /// `name`, or `name 2`, `name 3`... if a live collection has it.
@@ -366,8 +364,8 @@ impl Library {
     /// first, each once. A new card restores `collection` and each archived
     /// deck on its path; a matched card the file changes (its fields, or
     /// answers past its mark) restores its own collection and each archived
-    /// deck holding it, wherever it is. A matched card with nothing new
-    /// restores nothing. The import puts each back.
+    /// deck holding it, wherever it is. A matched card with nothing new,
+    /// or keeping its own edit, restores nothing. The import puts each back.
     ///
     /// # Errors
     /// Database errors.
@@ -388,7 +386,8 @@ impl Library {
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
-                let changes = c.take_fields || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m));
+                let changes =
+                    self.takes_fields(c, card)? || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m));
                 if !(live && changes) {
                     continue;
                 }
@@ -476,4 +475,16 @@ fn content(card: &NewCard) -> Vec<CardField> {
         CardField::Extra(card.extra.clone()),
         CardField::Tags(card.tags.clone()),
     ]
+}
+
+/// SQL for whether the card `entity` (a column or parameter) had a content
+/// field set after its source mark: an edit made here since it last took
+/// the file's fields.
+fn edited_since_sql(entity: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM field_clocks f
+                 WHERE f.entity = {entity} AND f.field IN ({CONTENT_FIELDS})
+                   AND f.hlc > (SELECT s.hlc FROM field_clocks s
+                                WHERE s.entity = {entity} AND s.field = 'source'))"
+    )
 }
