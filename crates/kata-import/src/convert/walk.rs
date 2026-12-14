@@ -7,6 +7,7 @@
 use super::code::{alias, fence, guess_language, language_from_class, longest_run};
 use super::dom::{Dom, Id};
 use super::escape::{collapse, decode_uri_component, encode_uri, escape, space, trim, wrap};
+use super::maths::as_written;
 use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
 
 /// Elements that start a block of their own.
@@ -186,7 +187,7 @@ impl<'a> Walker<'a> {
 
     /// An element's text as inline code.
     fn code_span(&self, n: Id) -> String {
-        let text = self.dom.text_content(n, false);
+        let text = as_written(&self.dom.text_content(n, false));
         if trim(&text).is_empty() {
             return String::new();
         }
@@ -296,7 +297,7 @@ impl<'a> Walker<'a> {
                 let mut lines = Vec::new();
                 while let Some(&m) = kids.get(k) {
                     if matches!(self.dom.tag(m), Some("div" | "p")) && self.mono(m) {
-                        lines.push(self.dom.text_content(m, false).replace('\u{a0}', " "));
+                        lines.push(as_written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
                     } else if !self.dom.text(m).is_some_and(|t| trim(t).is_empty()) {
                         break;
                     }
@@ -381,7 +382,7 @@ impl<'a> Walker<'a> {
                 .or_else(|| self.find(el, |d| self.dom.tag(d) == Some("pre")))
                 .unwrap_or(el)
         };
-        let text = self.dom.text_content(pre, true).replace('\u{a0}', " ");
+        let text = as_written(&self.dom.text_content(pre, true)).replace('\u{a0}', " ");
         let code = text.strip_prefix('\n').unwrap_or(&text).trim_end_matches(space).to_string();
         self.changes.code_blocks += 1;
         let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
@@ -420,7 +421,7 @@ impl<'a> Walker<'a> {
         for c in self.dom.elements(el) {
             match self.dom.tag(c) {
                 Some("tr") => rows.push(c),
-                Some("tbody" | "thead") => {
+                Some("tbody" | "thead" | "tfoot") => {
                     rows.extend(self.dom.elements(c).filter(|&r| self.dom.tag(r) == Some("tr")));
                 }
                 _ => {}
@@ -588,16 +589,31 @@ fn inline_image(data: &str) -> Inline {
     if estimate > INLINE_IMAGE_BYTES {
         return Inline::TooLarge;
     }
-    let bytes = if base64 {
-        decode_base64(body)
-    } else {
-        decode_uri_component(body).map(String::into_bytes).or_else(|| Some(body.as_bytes().to_vec()))
-    };
+    let bytes = if base64 { decode_base64(body) } else { Some(decode_percent(body)) };
     match bytes {
         Some(b) if b.len() > INLINE_IMAGE_BYTES => Inline::TooLarge,
         Some(b) if !b.is_empty() => Inline::Bytes(b),
         _ => Inline::Unreadable,
     }
+}
+
+/// Percent escapes read as the bytes they stand for; a `%` that starts no
+/// escape stays as it is.
+fn decode_percent(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = s.get(i + 1..i + 3).filter(|h| b[i] == b'%' && h.bytes().all(|c| c.is_ascii_hexdigit()));
+        if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Standard base64, white space ignored and padding optional.

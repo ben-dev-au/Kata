@@ -322,3 +322,75 @@ fn a_code_field_keeps_its_stated_language() {
     assert_eq!(got.markdown, "```rust\nprint(1)\n```");
     assert_eq!(got.changes.code_from_deck, 1);
 }
+
+#[test]
+fn bracketed_text_stays_text() {
+    assert_eq!(convert("[Chapter 1](/notes)").markdown, "\\[Chapter 1](/notes)");
+    // A link the HTML makes is still a link.
+    assert_eq!(convert("<a href=\"https://e.com\">[1]</a>").markdown, "[\\[1]](https://e.com)");
+}
+
+#[test]
+fn private_use_text_never_becomes_a_formula() {
+    for html in ["&#xe000;0&#xe001; and \\(x\\)", "\u{e000}0\u{e001} and \\(x\\)"] {
+        let got = convert(html);
+        assert_eq!(got.markdown, "\u{e000}0\u{e001} and $x$", "{html}");
+        assert_eq!(got.changes.maths, 1);
+    }
+    // Characters the converter keeps for itself, written into a field, are
+    // read as unknown characters.
+    for html in ["&#xFDD0;0&#64977; and \\(x\\)", "\u{fdd0}0\u{fdd1} and \\(x\\)"] {
+        let got = convert(html);
+        assert_eq!(got.markdown, "\u{fffd}0\u{fffd} and $x$", "{html}");
+        assert_eq!(got.changes.maths, 1);
+    }
+}
+
+#[test]
+fn a_less_than_in_maths_is_kept() {
+    assert_eq!(convert("\\(a < b > d\\)").markdown, "$a < b > d$");
+    assert_eq!(convert("\\(1 <2\\)").markdown, "$1 <2$");
+    assert_eq!(convert("\\(x<sup>2</sup>\\)").markdown, "$x2$");
+}
+
+#[test]
+fn maths_in_code_stays_as_written() {
+    let got = convert("<pre>re.match(r\"\\(\\d+\\)\", s)</pre>and \\(x\\)");
+    assert!(got.markdown.contains("\nre.match(r\"\\(\\d+\\)\", s)\n```"), "{:?}", got.markdown);
+    assert!(got.markdown.ends_with("\n\nand $x$"), "{:?}", got.markdown);
+    assert_eq!(got.changes.maths, 1);
+    let got = convert_code("re.match(r\"\\(\\d+\\)\", s)", true, None);
+    assert_eq!(got.markdown, "```\nre.match(r\"\\(\\d+\\)\", s)\n```");
+    assert_eq!(got.changes.maths, 0);
+    assert_eq!(convert("<code>\\(a &lt; b\\)</code>").markdown, "`\\(a < b\\)`");
+    // Anki plays a sound wherever it is written, so it goes from code too.
+    let got = convert("<pre>x[sound:a.mp3]</pre>");
+    assert_eq!((got.markdown.as_str(), got.changes.sounds), ("```\nx\n```", 1));
+}
+
+#[test]
+fn a_package_image_named_like_an_inline_one_keeps_its_own_link() {
+    let media = BTreeSet::from(["inline:0".to_string()]);
+    let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+    let got = to_markdown("<img src=\"inline:0\"> <img src=\"data:image/png;base64,aGVsbG8=\">", &options);
+    assert_eq!(got.markdown, "![](inline%3A0) ![](inline:0)");
+    assert_eq!(got.changes.linked, ["inline:0"]);
+}
+
+#[test]
+fn table_footer_rows_are_kept() {
+    let got = convert(
+        "<table><thead><tr><th>Item</th><th>Cost</th></tr></thead><tbody><tr><td>a</td><td>1</td></tr></tbody>\
+         <tfoot><tr><td>Total</td><td>1</td></tr></tfoot></table>",
+    );
+    assert_eq!(got.markdown, "| Item | Cost |\n| --- | --- |\n| a | 1 |\n| Total | 1 |");
+}
+
+#[test]
+fn a_percent_encoded_inline_image_decodes_to_its_bytes() {
+    let got = convert("<img src=\"data:image/png,%89PNG%0D%0A%1A%0A\">");
+    assert_eq!(got.inline_images, [b"\x89PNG\r\n\x1a\n".to_vec()]);
+    // A `%` that starts no escape stays as written.
+    let got = convert("<img src=\"data:image/svg+xml,<svg width='100%'/>\">");
+    assert_eq!(got.inline_images, [b"<svg width='100%'/>".to_vec()]);
+}
