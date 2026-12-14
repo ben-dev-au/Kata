@@ -394,3 +394,19 @@ fn a_percent_encoded_inline_image_decodes_to_its_bytes() {
     let got = convert("<img src=\"data:image/svg+xml,<svg width='100%'/>\">");
     assert_eq!(got.inline_images, [b"<svg width='100%'/>".to_vec()]);
 }
+
+#[test]
+fn code_inside_a_list_item_keeps_its_lines() {
+    let code = "def a():\n    return 1";
+    let got = convert(&format!("<ul><li>Example<pre>{code}</pre></li><li>next</li></ul>"));
+    assert_eq!(got.markdown, "- Example\n  ```python\n  def a():\n      return 1\n  ```\n- next");
+    // Under a numbered item, the code sits under the item's text.
+    let got = convert(&format!("<ol><li><pre>{code}</pre></li></ol>"));
+    assert_eq!(got.markdown, "1. ```python\n   def a():\n       return 1\n   ```");
+}
+
+#[test]
+fn a_sign_after_a_percent_is_no_escape() {
+    let got = convert("<img src=\"a%+1.png\">");
+    assert_eq!(got.changes.missing, ["a%+1.png"]);
+}

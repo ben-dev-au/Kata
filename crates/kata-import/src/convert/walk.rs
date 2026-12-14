@@ -130,8 +130,10 @@ impl<'a> Walker<'a> {
                     }
                 }
                 Some(t) if is_block(t) => {
+                    // A `pre` is code, as it would be among blocks.
+                    let block = if t == "pre" { self.code_block(n) } else { self.block(n) };
                     out.push('\n');
-                    out.push_str(trim(&self.block(n)));
+                    out.push_str(trim(&block));
                     out.push('\n');
                 }
                 tag => {
@@ -493,7 +495,10 @@ impl<'a> Walker<'a> {
             };
             let marker = if ordered { format!("{i}. ") } else { "- ".to_string() };
             let indent = "  ".repeat(depth);
-            let body = trim(&text).replace('\n', &format!("\n{}", "  ".repeat(depth + 1)));
+            // Later lines are indented two spaces, as the prototype did; code
+            // goes past the marker, or a numbered item's fence would end the list.
+            let width = if text.contains("\n```") { marker.len() } else { 2 };
+            let body = trim(&text).replace('\n', &format!("\n{indent}{}", " ".repeat(width)));
             out.push(format!("{indent}{marker}{body}"));
             for c in nested {
                 if self.depth >= MAX_DEPTH {
