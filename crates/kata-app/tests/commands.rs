@@ -187,14 +187,14 @@ fn each_new_command_matches_the_library() {
     assert_eq!(deck_named(&lib, "Kanji").id.to_string(), deck);
     let collection = commands::create_collection(&mut lib, "Japanese").unwrap();
     assert_eq!(lib.collections().unwrap().iter().filter(|c| c.id.to_string() == collection).count(), 1);
-    commands::move_deck(&mut lib, &deck, Some(&collection)).unwrap();
+    commands::move_deck(&mut lib, &deck, None, Some(&collection)).unwrap();
     commands::rename_deck(&mut lib, &deck, "Kana").unwrap();
     let kana = deck_named(&lib, "Kana");
     assert_eq!(
         (kana.id.to_string(), kana.collection.map(|c| c.to_string())),
         (deck.clone(), Some(collection.clone()))
     );
-    commands::move_deck(&mut lib, &deck, None).unwrap();
+    commands::move_deck(&mut lib, &deck, None, None).unwrap();
     assert_eq!(deck_named(&lib, "Kana").collection, None);
     let filed = commands::create_deck(&mut lib, "Kanji 2", Some(&collection)).unwrap();
     assert_eq!(deck_named(&lib, "Kanji 2").collection.map(|c| c.to_string()), Some(collection));
@@ -210,11 +210,11 @@ fn naming_or_moving_a_deleted_deck_is_gone() {
     let collection = commands::create_collection(&mut lib, "Japanese").unwrap();
     let gone = |r: Result<_, CommandError>| matches!(r, Err(CommandError::Gone));
     lib.delete(EntityRef::Collection(collection.parse().unwrap())).unwrap();
-    assert!(gone(commands::move_deck(&mut lib, &deck, Some(&collection))));
+    assert!(gone(commands::move_deck(&mut lib, &deck, None, Some(&collection))));
     assert!(gone(commands::create_deck(&mut lib, "Kana", Some(&collection)).map(|_| ())));
     lib.delete(EntityRef::Deck(deck.parse().unwrap())).unwrap();
     assert!(gone(commands::rename_deck(&mut lib, &deck, "Kana")));
-    assert!(gone(commands::move_deck(&mut lib, &deck, None)));
+    assert!(gone(commands::move_deck(&mut lib, &deck, None, None)));
     assert!(gone(commands::set_deck_language(&mut lib, &deck, "rust")));
 }
 
@@ -256,8 +256,8 @@ fn bad_ids_cursors_and_days_are_errors() {
     let bad_id = |r: Result<_, CommandError>| matches!(r, Err(CommandError::BadId { .. }));
     assert!(bad_id(commands::card(&lib, "x").map(|_| ())));
     assert!(bad_id(commands::rename_deck(&mut lib, "x", "Name")));
-    assert!(bad_id(commands::move_deck(&mut lib, "x", None)));
-    assert!(bad_id(commands::move_deck(&mut lib, &deck, Some("x"))));
+    assert!(bad_id(commands::move_deck(&mut lib, "x", None, None)));
+    assert!(bad_id(commands::move_deck(&mut lib, &deck, None, Some("x"))));
     assert!(bad_id(commands::create_deck(&mut lib, "Name", Some("x")).map(|_| ())));
     assert!(bad_id(
         commands::browse(&lib, BrowseInput { deck: Some("x".into()), ..all_cards() }, None, 10).map(|_| ())
@@ -816,4 +816,37 @@ fn the_next_review_comes_with_the_date_it_falls_on() {
         commands::next_due(&lib, &ScopeInput::All, &unknown),
         Err(CommandError::UnknownZone { .. })
     ));
+}
+
+/// Moving inside a deck, archiving, deleting a tree and restoring it, as
+/// the webview asks (Phase 8b).
+#[test]
+fn organising_commands_move_archive_delete_and_restore() {
+    let mut lib = library();
+    let course = commands::create_deck(&mut lib, "Course", None).unwrap();
+    let topic = commands::create_deck(&mut lib, "Topic", None).unwrap();
+    commands::move_deck(&mut lib, &topic, Some(&course), None).unwrap();
+    assert_eq!(deck_named(&lib, "Topic").parent.map(|p| p.to_string()), Some(course.clone()));
+    assert!(matches!(
+        commands::move_deck(&mut lib, &course, Some(&topic), None),
+        Err(CommandError::BadInput { .. })
+    ));
+    commands::set_archived(&mut lib, "deck", &course, true).unwrap();
+    let names: Vec<String> = lib.decks(&Day::utc(0)).unwrap().into_iter().map(|d| d.name).collect();
+    let archived = serde_json::to_value(commands::archived(&lib).unwrap()).unwrap();
+    assert_eq!(archived[0]["what"], serde_json::json!({ "kind": "deck", "id": course }));
+    assert!(!names.iter().any(|n| n == "Course" || n == "Topic"), "{names:?}");
+    commands::set_archived(&mut lib, "deck", &course, false).unwrap();
+    assert!(matches!(
+        commands::set_archived(&mut lib, "card", &course, true),
+        Err(CommandError::BadId { .. })
+    ));
+    let counts = commands::delete_tree(&mut lib, &course).unwrap();
+    assert_eq!((counts.decks, counts.cards), (2, 0));
+    let deleted = commands::recently_deleted(&lib).unwrap();
+    assert_eq!(deleted.len(), 1);
+    let json = serde_json::to_value(&deleted[0]).unwrap();
+    assert_eq!(json["what"], serde_json::json!({ "kind": "deck", "id": course }));
+    commands::restore_deleted(&mut lib, "deck", &course).unwrap();
+    assert_eq!(deck_named(&lib, "Topic").parent.map(|p| p.to_string()), Some(course));
 }

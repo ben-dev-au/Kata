@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use common::{device_at, send};
+use kata_core::CoreError;
+use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
@@ -71,7 +73,6 @@ struct Story {
 impl Story {
     /// Today in the story's zone, as the clock says now.
     fn day(&self) -> Day {
-        use kata_core::clock::WallClock as _;
         Day::in_zone(&self.zone, self.clock.now_ms()).unwrap()
     }
 
@@ -138,17 +139,7 @@ impl Story {
             }
             "editFrom" => self.edit_from(arg, at),
             "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
-            "deckField" => {
-                let deck = self.deck(arg["deck"].as_str().unwrap());
-                let mut fields = Vec::new();
-                if let Some(dates) = arg.get("assessments") {
-                    fields.push(DeckField::Assessments(serde_json::from_value(dates.clone()).unwrap()));
-                }
-                if let Some(nice) = arg.get("nice") {
-                    fields.push(DeckField::Nice(nice.as_bool().unwrap()));
-                }
-                self.lib.set_deck(deck, fields).unwrap();
-            }
+            "deckField" => self.deck_field(arg),
             "setting" => {
                 let setting = arg["name"].as_str().unwrap().parse().unwrap();
                 self.lib.set_setting(setting, &arg["value"].to_string()).unwrap();
@@ -158,23 +149,101 @@ impl Story {
                 self.lib.edit_card(self.card(&arg["card"]), vec![CardField::Nice(value)]).unwrap();
             }
             "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),
+            "move" | "archive" | "deleteTree" | "deleted" | "restore" => self.organise(verb, arg, at),
             "wait" => self.clock.advance(arg.as_i64().unwrap()),
             "zone" => arg.as_str().unwrap().clone_into(&mut self.zone),
-            "decks" => {
-                let rows = self.lib.decks(&self.day()).unwrap();
-                for (name, expected) in arg.as_object().unwrap() {
-                    let row = rows
-                        .iter()
-                        .find(|r| r.name == *name)
-                        .unwrap_or_else(|| panic!("{at}: no deck {name}"));
-                    let row = serde_json::to_value(row).unwrap();
-                    for (field, value) in expected.as_object().unwrap() {
-                        assert_eq!(&row[field], value, "{at}: {name}.{field}");
-                    }
-                }
+            "deckOrder" => {
+                let names: Vec<String> =
+                    self.lib.decks(&self.day()).unwrap().into_iter().map(|d| d.name).collect();
+                let expected: Vec<String> = serde_json::from_value(arg.clone()).unwrap();
+                assert_eq!(names, expected, "{at}: the deck list's order");
             }
+            "decks" => self.decks(arg, at),
             "study" => self.study(arg, at),
             other => panic!("{at}: no step {other}"),
+        }
+    }
+
+    /// Moving, archiving, deleting a tree and Recently deleted, by deck name.
+    fn organise(&mut self, verb: &str, arg: &Value, at: &str) {
+        let named = |this: &Self, key: &str| this.deck(arg[key].as_str().unwrap());
+        match verb {
+            "move" => {
+                let parent = arg["parent"].as_str().map(|name| self.deck(name));
+                let moved = self.lib.move_deck(named(self, "deck"), parent, None);
+                let refused = arg["refused"].as_bool().unwrap_or(false);
+                assert_eq!(matches!(moved, Err(CoreError::InvalidInput(_))), refused, "{at}: {moved:?}");
+                if !refused {
+                    moved.unwrap();
+                }
+            }
+            "archive" => {
+                let deck = EntityRef::Deck(named(self, "deck"));
+                self.lib.set_archived(deck, arg["archived"].as_bool().unwrap()).unwrap();
+            }
+            "deleteTree" => {
+                let counts = self.lib.delete_tree(named(self, "deck")).unwrap();
+                assert_eq!(
+                    serde_json::json!({ "decks": counts.decks, "cards": counts.cards }),
+                    serde_json::json!({ "decks": arg["decks"], "cards": arg["cards"] }),
+                    "{at}: what it took"
+                );
+            }
+            "deleted" => {
+                let listed: Vec<Value> = self
+                    .lib
+                    .recently_deleted(self.clock.now_ms())
+                    .unwrap()
+                    .into_iter()
+                    .map(|d| serde_json::json!({ "name": d.name, "decks": d.decks, "cards": d.cards }))
+                    .collect();
+                assert_eq!(&Value::Array(listed), arg, "{at}: Recently deleted");
+            }
+            _ => {
+                let deck = self.deck(arg.as_str().unwrap());
+                self.lib.restore_deleted(EntityRef::Deck(deck)).unwrap();
+            }
+        }
+    }
+
+    /// Sets the deck fields `arg` names: course dates, nice, parent (by
+    /// deck name, or `null` for the top) and archived.
+    fn deck_field(&mut self, arg: &Value) {
+        let deck = self.deck(arg["deck"].as_str().unwrap());
+        let mut fields = Vec::new();
+        if let Some(dates) = arg.get("assessments") {
+            fields.push(DeckField::Assessments(serde_json::from_value(dates.clone()).unwrap()));
+        }
+        if let Some(nice) = arg.get("nice") {
+            fields.push(DeckField::Nice(nice.as_bool().unwrap()));
+        }
+        if let Some(parent) = arg.get("parent") {
+            fields.push(DeckField::Parent(parent.as_str().map(|name| self.deck(name))));
+        }
+        if let Some(archived) = arg.get("archived") {
+            fields.push(DeckField::Archived(archived.as_bool().unwrap()));
+        }
+        self.lib.set_deck(deck, fields).unwrap();
+    }
+
+    /// The deck list says what `arg` says, deck by deck.
+    fn decks(&self, arg: &Value, at: &str) {
+        let rows = self.lib.decks(&self.day()).unwrap();
+        for (name, expected) in arg.as_object().unwrap() {
+            let row = rows.iter().find(|r| r.name == *name);
+            // `null`: the deck is left off the list (hidden).
+            if expected.is_null() {
+                assert!(row.is_none(), "{at}: {name} is listed");
+                continue;
+            }
+            let row = row.unwrap_or_else(|| panic!("{at}: no deck {name}"));
+            let parent = row.parent.map(|p| rows.iter().find(|r| r.id == p).map_or("?", |r| r.name.as_str()));
+            let mut row = serde_json::to_value(row).unwrap();
+            // A parent is named by its deck's name.
+            row["parent"] = serde_json::json!(parent);
+            for (field, value) in expected.as_object().unwrap() {
+                assert_eq!(&row[field], value, "{at}: {name}.{field}");
+            }
         }
     }
 
@@ -197,7 +266,6 @@ impl Story {
 
     /// An answer from a second device, `at` ms from now, synced each way.
     fn answer_elsewhere(&mut self, arg: &Value) {
-        use kata_core::clock::WallClock as _;
         let grade: Grade = serde_json::from_value(arg["grade"].clone()).unwrap();
         let key = arg["key"].as_str().unwrap_or("front").parse().unwrap();
         let prompt = PromptRef { card: self.card(&arg["card"]), key };
@@ -216,8 +284,10 @@ impl Story {
         let numbers = |prompts: &[PromptRef]| -> Vec<usize> {
             prompts.iter().map(|p| self.cards.iter().position(|c| *c == p.card).unwrap()).collect()
         };
-        let expected: Vec<usize> = serde_json::from_value(arg["offered"].clone()).unwrap();
-        assert_eq!(numbers(&today.offered), expected, "{at}: offered");
+        if let Some(offered) = arg.get("offered") {
+            let expected: Vec<usize> = serde_json::from_value(offered.clone()).unwrap();
+            assert_eq!(numbers(&today.offered), expected, "{at}: offered");
+        }
         if let Some(early) = arg.get("early") {
             let expected: Vec<usize> = serde_json::from_value(early.clone()).unwrap();
             assert_eq!(numbers(&today.early), expected, "{at}: early");

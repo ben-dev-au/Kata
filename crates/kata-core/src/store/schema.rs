@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 9;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -195,6 +195,37 @@ ALTER TABLE reviews ADD COLUMN first INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX first_answers ON reviews (at) WHERE first = 1;
 ";
 
+/// Version 8: decks inside decks (decisions 112 to 118). A deck's parent and
+/// archived flag as written, and a collection's archived flag; then where
+/// each deck really sits, worked out from them by `tree::settle`: its
+/// parent after the loop rule, its top deck's collection, its key in tree
+/// order, and whether it is hidden. And when each deck and card was last
+/// changed, and each card last answered, to sort decks by (decision 120).
+const V8: &str = "
+ALTER TABLE decks ADD COLUMN parent BLOB;
+ALTER TABLE decks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE decks ADD COLUMN tree_parent BLOB;
+ALTER TABLE decks ADD COLUMN tree_collection BLOB;
+ALTER TABLE decks ADD COLUMN path_key BLOB NOT NULL DEFAULT x'';
+ALTER TABLE decks ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE collections ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX decks_by_parent ON decks (parent) WHERE parent IS NOT NULL;
+CREATE INDEX decks_by_tree_parent ON decks (tree_parent) WHERE tree_parent IS NOT NULL;
+ALTER TABLE decks ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cards ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cards ADD COLUMN studied INTEGER;
+CREATE INDEX cards_by_deck_edited ON cards (deck, edited);
+CREATE INDEX cards_by_deck_studied ON cards (deck, studied) WHERE studied IS NOT NULL;
+";
+
+/// Version 9: the delete each deleted row was last part of, so Recently
+/// deleted groups what one delete took exactly. Rows deleted before have
+/// none and are grouped by device and time, as they were. And tree-order
+/// keys are worked out again, as very deep ones now keep their order.
+const V9: &str = "ALTER TABLE collections ADD COLUMN delete_batch TEXT;
+    ALTER TABLE decks ADD COLUMN delete_batch TEXT;
+    ALTER TABLE cards ADD COLUMN delete_batch TEXT;";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -333,6 +364,23 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
         if found >= 1 {
             super::apply::work_out_added(&tx)?;
             super::apply::mark_first_answers(&tx)?;
+        }
+    }
+    if found < 8 {
+        tx.execute_batch(V8)?;
+        if found >= 1 {
+            super::tree::settle_all(&tx)?;
+            super::apply::work_out_times(&tx)?;
+        }
+    }
+    if found < 9 {
+        tx.execute_batch(V9)?;
+        if found == 8 {
+            // Tree-order keys past their size limit now carry their depth,
+            // and a change of only ignored fields no longer counts as one.
+            super::tree::settle_all(&tx)?;
+            tx.execute_batch("UPDATE decks SET edited = 0")?;
+            super::apply::work_out_times(&tx)?;
         }
     }
     // Last, on the whole schema: refreshing prompts writes every column a

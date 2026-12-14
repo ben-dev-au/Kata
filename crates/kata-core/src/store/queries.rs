@@ -44,14 +44,27 @@ pub struct CardDetail {
     pub prompts: Vec<(PromptKey, PromptSchedule)>,
 }
 
-/// A live deck with its counts. Counts leave out suspended cards.
+/// A live deck with its counts. Counts leave out suspended cards, and are
+/// the deck's own: the decks inside it are counted on their own lines.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckSummary {
     pub id: DeckId,
     pub name: String,
-    /// `None` when the deck has no collection, or its collection is deleted.
+    /// Its top deck's collection (decision 116); `None` for none, or one
+    /// deleted.
     pub collection: Option<CollectionId>,
+    /// The deck it sits inside, as worked out (decision 115); `None` at the top.
+    pub parent: Option<DeckId>,
+    /// Archived itself (a deck above it may be archived too).
+    pub archived: bool,
+    /// Archived itself, under an archived deck, or in an archived collection.
+    pub hidden: bool,
+    /// When one of its cards was last answered (an answer undone aside), or
+    /// `None` if never.
+    pub last_studied: Option<i64>,
+    /// When it or one of its cards was last changed.
+    pub changed: i64,
     /// Active prompts due now: the reviews waiting.
     pub due: u32,
     /// Cards with a prompt due now, as Browse's due filter counts them.
@@ -251,8 +264,8 @@ impl Library {
         }))
     }
 
-    /// Live decks by name (ASCII case ignored, the order card lists use),
-    /// with due, new and total counts, how far along
+    /// Live decks that aren't hidden, in tree order (each before the decks
+    /// inside it, the order card lists use), with due, new and total counts, how far along
     /// their cards are, and how many reviews they had on the user's `day`.
     ///
     /// # Errors
@@ -302,7 +315,9 @@ impl Library {
                WHERE {ASKABLE} AND p.due IS NULL AND {due_p}
                GROUP BY p.deck
              )
-             SELECT d.id, d.name, c.id,
+             SELECT d.id, d.name, c.id, d.tree_parent, d.archived, d.hidden,
+               (SELECT MAX(k.studied) FROM cards k INDEXED BY cards_by_deck_studied WHERE k.deck = d.id AND k.studied IS NOT NULL),
+               MAX(d.edited, COALESCE((SELECT MAX(k.edited) FROM cards k INDEXED BY cards_by_deck_edited WHERE k.deck = d.id), 0)),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(DISTINCT p.card) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due <= ?1),
                (SELECT COUNT(*) FROM prompts p WHERE p.deck = d.id AND {ASKABLE} AND p.due IS NULL),
@@ -312,13 +327,13 @@ impl Library {
                COALESCE(s.n, 0), COALESCE(n.n, 0),
                COALESCE(g.total, 0), COALESCE(g.mastered, 0), COALESCE(g.learning, 0), COALESCE(g.unreviewed, 0),
                COALESCE(t.reviews, 0), (SELECT n FROM slots), d.code_language, d.assessments, d.nice
-             FROM decks d LEFT JOIN collections c ON c.id = d.collection AND c.live = 1
+             FROM decks d LEFT JOIN collections c ON c.id = d.tree_collection AND c.live = 1
                LEFT JOIN progress g ON g.deck = d.id
                LEFT JOIN today t ON t.deck = d.id
                LEFT JOIN started s ON s.deck = d.id
                LEFT JOIN taken n ON n.deck = d.id
-             WHERE {DECK_IS_LIVE}
-             ORDER BY COALESCE(kata_sort_key(d.name), ''), d.id"
+             WHERE {DECK_IS_LIVE} AND d.hidden = 0
+             ORDER BY d.path_key, d.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let new_per_day = super::settings::workload_of(&self.conn)?.new_per_day;
@@ -327,23 +342,28 @@ impl Library {
                 id: DeckId::from_uuid(r.get(0)?),
                 name: r.get(1)?,
                 collection: r.get::<_, Option<Uuid>>(2)?.map(CollectionId::from_uuid),
-                due: r.get(3)?,
-                due_cards: r.get(4)?,
-                new: r.get(5)?,
-                new_cards: r.get(6)?,
-                started_cards: r.get(7)?,
-                new_taken: r.get(8)?,
-                total: r.get(9)?,
-                mastered: r.get(10)?,
-                learning: r.get(11)?,
-                unreviewed: r.get(12)?,
-                reviewed_today: r.get(13)?,
-                new_left: r.get(14)?,
-                code_language: r.get(15)?,
-                assessments: serde_json::from_str(&r.get::<_, String>(16)?).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(16, rusqlite::types::Type::Text, Box::new(e))
+                parent: r.get::<_, Option<Uuid>>(3)?.map(DeckId::from_uuid),
+                archived: r.get(4)?,
+                hidden: r.get(5)?,
+                last_studied: r.get(6)?,
+                changed: r.get(7)?,
+                due: r.get(8)?,
+                due_cards: r.get(9)?,
+                new: r.get(10)?,
+                new_cards: r.get(11)?,
+                started_cards: r.get(12)?,
+                new_taken: r.get(13)?,
+                total: r.get(14)?,
+                mastered: r.get(15)?,
+                learning: r.get(16)?,
+                unreviewed: r.get(17)?,
+                reviewed_today: r.get(18)?,
+                new_left: r.get(19)?,
+                code_language: r.get(20)?,
+                assessments: serde_json::from_str(&r.get::<_, String>(21)?).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(21, rusqlite::types::Type::Text, Box::new(e))
                 })?,
-                nice: r.get(17)?,
+                nice: r.get(22)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -378,7 +398,8 @@ impl Library {
             let mut sql = format!("SELECT p.card, p.key FROM prompts p WHERE {ASKABLE}");
             if let Scope::Deck(deck) = scope {
                 args.push(Value::Blob(deck.as_uuid().as_bytes().to_vec()));
-                let _ = write!(sql, " AND p.deck = ?{}", args.len());
+                let _ =
+                    write!(sql, " AND p.deck IN ({})", super::tree::subtree_sql(&format!("?{}", args.len())));
             }
             if due {
                 args.push(Value::Integer(now));

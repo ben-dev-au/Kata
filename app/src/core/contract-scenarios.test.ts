@@ -2,7 +2,7 @@
 // The contract scenarios in `contract/`, told to the made-up library. The
 // core's tests tell the same stories to the Rust core, so the two count alike.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Ask, CardEdit, CardKind, Day, Grade, Scope, StudyMode, StudyQuery } from "./api";
+import type { Ask, CardEdit, CardKind, CoreError, Day, Grade, Scope, StudyMode, StudyQuery } from "./api";
 import { FakeCore } from "./fake";
 
 /** When a story starts unless it says, as the core's runner starts it: an hour into a UTC day. */
@@ -97,8 +97,10 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
       }
       case "today": {
         const today = await core.today(day());
-        const offered = today.offered.map((p) => cards.indexOf(p.card));
-        expect(offered, `${at}: offered`).toEqual(arg["offered"]);
+        if ("offered" in arg) {
+          const offered = today.offered.map((p) => cards.indexOf(p.card));
+          expect(offered, `${at}: offered`).toEqual(arg["offered"]);
+        }
         if ("budgetMs" in arg) expect(today.budgetMs, `${at}: budget`).toBe(arg["budgetMs"]);
         if ("catchingUpDays" in arg) {
           // Read on its own after the counts (decision 107); the counts say whether it has days to say.
@@ -153,7 +155,9 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         const change: { assessments?: string[]; nice?: boolean } = {};
         if ("assessments" in arg) change.assessments = arg["assessments"] as string[];
         if ("nice" in arg) change.nice = Boolean(arg["nice"]);
-        await core.setDeckCourse(deckId(arg["deck"]), change);
+        if (Object.keys(change).length > 0) await core.setDeckCourse(deckId(arg["deck"]), change);
+        if ("parent" in arg) await core.moveDeck(deckId(arg["deck"]), arg["parent"] === null ? null : deckId(arg["parent"]), null);
+        if ("archived" in arg) await core.setArchived("deck", deckId(arg["deck"]), Boolean(arg["archived"]));
         break;
       }
       case "setting": {
@@ -168,6 +172,34 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         core.deleteCard(cardId(arg));
         break;
       }
+      case "move": {
+        const moved = core.moveDeck(deckId(arg["deck"]), typeof arg["parent"] === "string" ? deckId(arg["parent"]) : null, null);
+        if (arg["refused"] === true) {
+          const error: unknown = await moved.then(() => null, (e: unknown) => e);
+          expect((error as CoreError | null)?.detail.kind, `${at}: refused`).toBe("badInput");
+        } else {
+          await moved;
+        }
+        break;
+      }
+      case "archive": {
+        await core.setArchived("deck", deckId(arg["deck"]), Boolean(arg["archived"]));
+        break;
+      }
+      case "deleteTree": {
+        const counts = await core.deleteTree(deckId(arg["deck"]));
+        expect(counts, `${at}: what it took`).toEqual({ decks: arg["decks"], cards: arg["cards"] });
+        break;
+      }
+      case "deleted": {
+        const listed = (await core.recentlyDeleted()).map((d) => ({ name: d.name, decks: d.decks, cards: d.cards }));
+        expect(listed, `${at}: Recently deleted`).toEqual(arg);
+        break;
+      }
+      case "restore": {
+        await core.restoreDeleted({ kind: "deck", id: deckId(arg) });
+        break;
+      }
       case "wait": {
         vi.setSystemTime(Date.now() + Number(arg));
         break;
@@ -176,10 +208,23 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         zone = String(arg);
         break;
       }
+      case "deckOrder": {
+        const names = (await core.decks(day())).decks.map((d) => d.name);
+        expect(names, `${at}: the deck list's order`).toEqual(arg);
+        break;
+      }
       case "decks": {
         const rows = (await core.decks(day())).decks;
         for (const [deck, expected] of Object.entries(arg)) {
-          expect(rows.find((r) => r.name === deck), `${at}: ${deck}`).toMatchObject(expected as object);
+          const row = rows.find((r) => r.name === deck);
+          // `null`: the deck is left off the list (hidden).
+          if (expected === null) {
+            expect(row, `${at}: ${deck} is listed`).toBeUndefined();
+            continue;
+          }
+          // A parent is named by its deck's name.
+          const parent = row?.parent === null || row?.parent === undefined ? null : (rows.find((r) => r.id === row.parent)?.name ?? "?");
+          expect(row === undefined ? undefined : { ...row, parent }, `${at}: ${deck}`).toMatchObject(expected as object);
         }
         break;
       }

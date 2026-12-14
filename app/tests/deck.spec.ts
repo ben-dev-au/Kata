@@ -188,12 +188,12 @@ test("arrowing_through_collections_moves_the_deck_once", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);
   await page.evaluate(() => {
-    const fake = (window as unknown as { kataFake: { moveDeck(id: string, c: string | null): Promise<void>; moves?: number } }).kataFake;
+    const fake = (window as unknown as { kataFake: { moveDeck(id: string, parent: string | null, c: string | null): Promise<void>; moves?: number } }).kataFake;
     const real = fake.moveDeck.bind(fake);
     fake.moves = 0;
-    fake.moveDeck = (id, c) => {
+    fake.moveDeck = (id, parent, c) => {
       fake.moves = (fake.moves ?? 0) + 1;
-      return real(id, c);
+      return real(id, parent, c);
     };
   });
   await top(page).getByRole("radio", { name: "Medicine" }).focus();
@@ -545,16 +545,16 @@ test("quick_moves_land_in_the_order_chosen", async ({ page }) => {
   await openSettings(page);
   // The first move takes a while to save; the second is quick.
   await page.evaluate(() => {
-    type Move = (id: string, collection: string | null) => Promise<void>;
+    type Move = (id: string, parent: string | null, collection: string | null) => Promise<void>;
     const fake = (window as unknown as { kataFake: { moveDeck: Move } }).kataFake;
     const real = fake.moveDeck.bind(fake);
     let calls = 0;
-    fake.moveDeck = async (id, collection) => {
+    fake.moveDeck = async (id, parent, collection) => {
       calls += 1;
       if (calls === 1) {
         await new Promise((resolve) => setTimeout(resolve, 300));
       }
-      return real(id, collection);
+      return real(id, parent, collection);
     };
   });
   await top(page).getByRole("radio", { name: "Programming" }).click();

@@ -13,6 +13,7 @@
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
   import { longDate } from "../settings/time";
+  import { dayStamp } from "../home/stamp";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { library, router, review, motion, browse } = useApp();
@@ -222,16 +223,21 @@
   <p class="collection" data-deck-collection dir="auto">{collection}</p>
   <div class="layout">
     <div class="figures">
-      <div data-figure="due"><b>{n(deck.dueCards)}</b><span>due today</span></div>
-      <div data-figure="mastered"><b>{n(deck.mastered)}</b><span>mastered</span></div>
+      <!-- Colour at the summary (decision 125): red asks for attention, green is mastered; a zero is no signal. -->
+      <div data-figure="due"><b class:due={deck.dueCards > 0}>{n(deck.dueCards)}</b><span>due today</span></div>
+      <div data-figure="mastered"><b class="mastered">{n(deck.mastered)}</b><span>mastered</span></div>
       <div data-figure="cards"><b>{n(deck.total)}</b><span>cards</span></div>
     </div>
 
     <section class="study" data-study aria-labelledby="study-{id}">
       <h2 class="head" id="study-{id}">Study</h2>
       {#if plan}
+        <!-- Minutes a day and a date stamp (decision 126 b); the sentence is what a screen reader reads. -->
         <p class="plan" data-plan>
-          About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}
+          <span class="sr">About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}</span>
+          <span class="chip" aria-hidden="true"><Icon name="clock" />{n(plan.minutesADay)} min a day</span>
+          <span class="chip" aria-hidden="true">learns its new cards by <span class="datestamp" data-plan-date>{dayStamp(plan.until)}</span></span>
+          {#if over}<span class="over" aria-hidden="true">More than your daily time.</span>{/if}
         </p>
       {/if}
       <div class="modes" bind:this={modes}>
@@ -294,9 +300,9 @@
             <i data-part class="new" style:width={part(deck.unreviewed, deck.total)}></i>
           </div>
           <dl>
-            <div><dt>Mastered</dt><dd data-count={deck.mastered}>{n(deck.mastered)}</dd></div>
-            <div><dt>Learning</dt><dd data-count={deck.learning}>{n(deck.learning)}</dd></div>
-            <div><dt>New</dt><dd data-count={deck.unreviewed}>{n(deck.unreviewed)}</dd></div>
+            <div><dt><i data-key class="key mastered"></i>Mastered</dt><dd data-count={deck.mastered}>{n(deck.mastered)}</dd></div>
+            <div><dt><i data-key class="key learning"></i>Learning</dt><dd data-count={deck.learning}>{n(deck.learning)}</dd></div>
+            <div><dt><i data-key class="key new"></i>New</dt><dd data-count={deck.unreviewed}>{n(deck.unreviewed)}</dd></div>
           </dl>
         </div>
       </section>
@@ -345,9 +351,45 @@
   }
 
   .plan {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
     margin: 0 0 0.75rem;
+    font-size: 0.84375rem;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 1.875rem;
+    padding: 0 0.75rem;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .chip :global(.icon) {
+    width: 1rem;
+    height: 1rem;
     color: var(--muted);
-    font-size: 0.90625rem;
+  }
+
+  /* A date is reference, not a signal: muted ink (decision 125). */
+  .datestamp {
+    padding: 0 0.375rem;
+    border: 1.5px solid currentColor;
+    border-radius: 4px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-weight: 500;
+    font-size: 0.75rem;
+    letter-spacing: 0.06em;
+  }
+
+  .over {
+    color: var(--muted);
   }
 
   .layout {
@@ -392,6 +434,14 @@
   .figures span {
     color: var(--muted);
     font-size: 0.8125rem;
+  }
+
+  .figures .due {
+    color: var(--danger);
+  }
+
+  .figures .mastered {
+    color: var(--done);
   }
 
   .study {
@@ -525,8 +575,26 @@
     background: var(--learn);
   }
 
-  .bar .new {
+  .bar .new,
+  .key.new {
     background: var(--line);
+  }
+
+  .key {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: 0.4375rem;
+    border-radius: 999px;
+    vertical-align: 0.0625rem;
+  }
+
+  .key.mastered {
+    background: var(--done);
+  }
+
+  .key.learning {
+    background: var(--learn);
   }
 
   dl {
@@ -622,5 +690,14 @@
     box-shadow: inset 0 0 0 1.5px var(--rule);
     color: var(--muted);
     font-size: 0.875rem;
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 </style>

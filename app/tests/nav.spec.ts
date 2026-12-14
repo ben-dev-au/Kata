@@ -220,10 +220,10 @@ test("long_names_in_the_sidebar_show_two_lines_at_most", async ({ page }) => {
   await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
   const long = "Gross and microscopic anatomy of the upper limb ".repeat(3).slice(0, 120).trim();
   await page.evaluate(async (name) => {
-    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; renameDeck(id: string, n: string): Promise<void>; createCollection(n: string): Promise<string>; moveDeck(id: string, c: string | null): Promise<void> } }).kataFake;
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; renameDeck(id: string, n: string): Promise<void>; createCollection(n: string): Promise<string>; moveDeck(id: string, parent: string | null, c: string | null): Promise<void> } }).kataFake;
     const deck = fake.deckNamed("Anatomy");
     await fake.renameDeck(deck, name);
-    await fake.moveDeck(deck, await fake.createCollection(name));
+    await fake.moveDeck(deck, null, await fake.createCollection(name));
     window.dispatchEvent(new Event("focus"));
   }, long);
   const sidebar = page.locator("[data-sidebar]");

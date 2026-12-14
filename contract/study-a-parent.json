@@ -1,0 +1,13 @@
+{
+  "about": "Studying a deck asks the cards of every deck inside it too.",
+  "steps": [
+    { "deck": "Course" },
+    { "deck": "Topic" },
+    { "deck": "Other" },
+    { "deckField": { "deck": "Topic", "parent": "Course" } },
+    { "add": { "deck": "Topic", "kind": "basic", "count": 2 } },
+    { "add": { "deck": "Other", "kind": "basic", "count": 1 } },
+    { "study": { "deck": "Course", "mode": "flip", "cards": null, "asks": 2, "cardsAsked": [0, 1] } },
+    { "study": { "deck": "Topic", "mode": "flip", "cards": null, "asks": 2, "cardsAsked": [0, 1] } }
+  ]
+}

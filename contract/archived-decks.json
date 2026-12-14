@@ -1,0 +1,15 @@
+{
+  "about": "Archiving (decision 118): an archived deck and everything inside it leave the deck list and today's cards; restoring brings them back, due as before.",
+  "steps": [
+    { "deck": "Course" },
+    { "deck": "Topic" },
+    { "deckField": { "deck": "Topic", "parent": "Course" } },
+    { "add": { "deck": "Topic", "kind": "basic", "count": 2 } },
+    { "deckField": { "deck": "Course", "archived": true } },
+    { "decks": { "Course": null, "Topic": null } },
+    { "study": { "deck": null, "mode": "flip", "cards": null, "asks": 0 } },
+    { "deckField": { "deck": "Course", "archived": false } },
+    { "decks": { "Course": { "archived": false }, "Topic": { "parent": "Course", "new": 2 } } },
+    { "study": { "deck": "Course", "mode": "flip", "cards": null, "asks": 2, "cardsAsked": [0, 1] } }
+  ]
+}

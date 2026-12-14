@@ -12,10 +12,14 @@ use kata_app::rustfmt::{self, Rustfmt};
 const LIMIT: Duration = Duration::from_millis(300);
 
 /// A stand-in program: a script with `body`, which ignores its arguments.
+/// It is run once before use: macOS checks a new program the first time it
+/// runs, which can take longer than the time limit under test.
 fn program(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::write(&path, format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n{body}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let warm = std::process::Command::new(&path).arg("--warm").status().unwrap();
+    assert!(warm.success(), "{name} runs");
     path
 }
 

@@ -7,7 +7,7 @@ mod common;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7};
+use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9};
 use kata_core::clock::{ManualClock, WallClock};
 use kata_core::day::Day;
 use kata_core::event::CardField;
@@ -194,7 +194,9 @@ fn a_version_three_file_gains_progress() {
     // What a Phase 4 build left: no progress on cards, schema version 3.
     Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"))
+        .execute_batch(&format!(
+            "{UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
+        ))
         .unwrap();
     let lib = open(&path, &clock);
     let d = summary(&lib, deck);

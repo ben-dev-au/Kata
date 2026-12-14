@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A card's state as a small mark: an open ring (new), half filled
-     (learning), solid (due), a tick (mastered). -->
+     (learning), solid red (due: red asks for attention), a tick (mastered). -->
 <script lang="ts">
   import type { CardState } from "../core/api";
 
@@ -55,7 +55,7 @@
   }
 
   .due {
-    color: var(--ink);
+    color: var(--danger);
   }
 
   .mastered {

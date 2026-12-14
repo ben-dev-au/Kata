@@ -40,7 +40,8 @@ const ROW_CHARS: usize = 200;
 const ROW_READ_CHARS: u32 = 2_000;
 
 /// What to list: cards holding every word of `text` (case and accents
-/// ignored), in `state`, in `deck`. Empty text and `None` match all.
+/// ignored), in `state`, in `deck` or a deck inside it. Empty text and
+/// `None` match all.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct BrowseQuery {
     pub text: String,
@@ -72,22 +73,22 @@ pub struct BrowsePage {
     pub next: Option<String>,
 }
 
-/// Where a page ends: the last row's place in the order (its deck's name,
-/// case-folded, the deck, the card). Cards are ordered by id within a deck,
+/// Where a page ends: the last row's place in the order (its deck's place
+/// in tree order, the deck, the card). Cards are ordered by id within a deck,
 /// and ids grow with time, so a card added during a scroll lands after the
 /// cards of its deck already there.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Cursor {
-    name: String,
+    path: Vec<u8>,
     deck: Uuid,
     card: Uuid,
 }
 
 impl Cursor {
-    /// Hex of the deck, the card, then the name's bytes: opaque to callers,
+    /// Hex of the deck, the card, then the deck's tree-order key: opaque to callers,
     /// and decoded strictly.
     fn encode(&self) -> String {
-        to_hex(self.deck.as_bytes().iter().chain(self.card.as_bytes()).chain(self.name.as_bytes()).copied())
+        to_hex(self.deck.as_bytes().iter().chain(self.card.as_bytes()).chain(self.path.iter()).copied())
     }
 
     fn decode(text: &str) -> Result<Self> {
@@ -95,13 +96,12 @@ impl Cursor {
         if bytes.len() < 32 {
             return Err(CoreError::BadCursor);
         }
-        let (ids, name) = bytes.split_at(32);
+        let (ids, path) = bytes.split_at(32);
         let uuid = |b: &[u8]| Uuid::from_slice(b).map_err(|_| CoreError::BadCursor);
-        Ok(Self {
-            deck: uuid(&ids[..16])?,
-            card: uuid(&ids[16..])?,
-            name: String::from_utf8(name.to_vec()).map_err(|_| CoreError::BadCursor)?,
-        })
+        if !super::tree::looks_like_key(path) {
+            return Err(CoreError::BadCursor);
+        }
+        Ok(Self { deck: uuid(&ids[..16])?, card: uuid(&ids[16..])?, path: path.to_vec() })
     }
 }
 
@@ -145,7 +145,7 @@ impl Filter {
         let mut filter = Self { sql: String::new(), values: vec![Value::Integer(now_ms)], due_only: false };
         if let Some(deck) = query.deck {
             let deck = filter.value(Value::Blob(deck.as_uuid().as_bytes().to_vec()));
-            let _ = write!(filter.sql, " AND k.deck = {deck}");
+            let _ = write!(filter.sql, " AND k.deck IN ({})", super::tree::subtree_sql(&deck));
         }
         filter.text(&query.text);
         if let Some(state) = query.state {
@@ -227,8 +227,8 @@ fn first_line(front: &str) -> String {
 }
 
 impl Library {
-    /// A page of the cards `query` matches, in deck order (name case-folded,
-    /// then deck, then card creation), starting after `after` (a page's
+    /// A page of the cards `query` matches, in tree order (each deck's place
+    /// in the deck list, then deck, then card id), starting after `after` (a page's
     /// `next`), `limit` rows at most. Suspended cards are listed; deleted
     /// ones are not.
     ///
@@ -284,8 +284,8 @@ impl Library {
         }
         let next = if rows.len() > limit as usize {
             rows.truncate(limit as usize);
-            rows.last().map(|(row, name)| {
-                Cursor { name: name.clone(), deck: row.deck.as_uuid(), card: row.id.as_uuid() }.encode()
+            rows.last().map(|(row, path)| {
+                Cursor { path: path.clone(), deck: row.deck.as_uuid(), card: row.id.as_uuid() }.encode()
             })
         } else {
             None
@@ -323,9 +323,9 @@ fn rest_of_deck(
     filter: &Filter,
     cursor: &Cursor,
     fetch: u32,
-) -> Result<Vec<(BrowseRow, String)>> {
+) -> Result<Vec<(BrowseRow, Vec<u8>)>> {
     let mut filter = filter.clone();
-    let name = filter.value(Value::Text(cursor.name.clone()));
+    let name = filter.value(Value::Blob(cursor.path.clone()));
     let deck = filter.value(Value::Blob(cursor.deck.as_bytes().to_vec()));
     let card = filter.value(Value::Blob(cursor.card.as_bytes().to_vec()));
     let fetch = filter.value(Value::Integer(fetch.into()));
@@ -340,20 +340,20 @@ fn rest_of_deck(
 }
 
 /// The cards of the decks after the cursor's deck (or of every deck), in
-/// order: deck name as the deck list sorts it, deck, card.
+/// order: the deck's place in tree order, deck, card.
 fn later_decks(
     snapshot: &Transaction<'_>,
     filter: &Filter,
     cursor: Option<&Cursor>,
     fetch: u32,
-) -> Result<Vec<(BrowseRow, String)>> {
+) -> Result<Vec<(BrowseRow, Vec<u8>)>> {
     let mut filter = filter.clone();
     let after = match cursor {
         None => String::new(),
         Some(c) => {
-            let name = filter.value(Value::Text(c.name.clone()));
+            let name = filter.value(Value::Blob(c.path.clone()));
             let deck = filter.value(Value::Blob(c.deck.as_bytes().to_vec()));
-            format!("WHERE (COALESCE(kata_sort_key(name), ''), id) > ({name}, {deck})")
+            format!("WHERE (path_key, id) > ({name}, {deck})")
         }
     };
     let fetch = filter.value(Value::Integer(fetch.into()));
@@ -366,7 +366,7 @@ fn later_decks(
     // deck of 35,000 cards).
     let sql = format!(
         "WITH dk AS MATERIALIZED (
-           SELECT id, COALESCE(kata_sort_key(name), '') AS fname FROM decks {after} ORDER BY 2, 1
+           SELECT id, path_key AS fname FROM decks {after} ORDER BY 2, 1
          ),
          page AS MATERIALIZED (
            SELECT k.id AS card, dk.id AS deck, dk.fname AS fname
@@ -398,7 +398,7 @@ fn key_of_row(snapshot: &Transaction<'_>, filter: &Filter, index: u32) -> Result
     };
     let sql = format!(
         "WITH dk AS MATERIALIZED (
-           SELECT id, COALESCE(kata_sort_key(name), '') AS fname FROM decks ORDER BY 2, 1
+           SELECT id, path_key AS fname FROM decks ORDER BY 2, 1
          )
          SELECT dk.fname, dk.id, k.id
          FROM {join}
@@ -410,13 +410,13 @@ fn key_of_row(snapshot: &Transaction<'_>, filter: &Filter, index: u32) -> Result
     let values = filter.used_by(&stmt);
     let key = stmt
         .query_row(params_from_iter(values), |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Uuid>(1)?, r.get::<_, Uuid>(2)?))
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Uuid>(1)?, r.get::<_, Uuid>(2)?))
         })
         .optional()?;
-    Ok(key.map(|(name, deck, card)| Cursor { name, deck, card }))
+    Ok(key.map(|(path, deck, card)| Cursor { path, deck, card }))
 }
 
-fn page_rows(snapshot: &Transaction<'_>, filter: &Filter, sql: &str) -> Result<Vec<(BrowseRow, String)>> {
+fn page_rows(snapshot: &Transaction<'_>, filter: &Filter, sql: &str) -> Result<Vec<(BrowseRow, Vec<u8>)>> {
     let mut stmt = snapshot.prepare_cached(sql)?;
     let values = filter.used_by(&stmt);
     stmt.query_map(params_from_iter(values), StoredRow::read)?
@@ -433,8 +433,8 @@ struct StoredRow {
     kind: String,
     front: String,
     state: String,
-    /// The deck's folded name, for the cursor.
-    deck_name: String,
+    /// The deck's tree-order key, for the cursor.
+    deck_path: Vec<u8>,
 }
 
 impl StoredRow {
@@ -445,12 +445,12 @@ impl StoredRow {
             kind: r.get(2)?,
             front: r.get(3)?,
             state: r.get(4)?,
-            deck_name: r.get(5)?,
+            deck_path: r.get(5)?,
         })
     }
 
-    /// The row, and the deck's folded name.
-    fn decode(self) -> Result<(BrowseRow, String)> {
+    /// The row, and the deck's tree-order key.
+    fn decode(self) -> Result<(BrowseRow, Vec<u8>)> {
         let state = CardState::from_text(&self.state)
             .ok_or_else(|| CoreError::InvalidInput(format!("unknown card state {:?}", self.state)))?;
         let row = BrowseRow {
@@ -460,7 +460,7 @@ impl StoredRow {
             front: first_line(&self.front),
             state,
         };
-        Ok((row, self.deck_name))
+        Ok((row, self.deck_path))
     }
 }
 
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_cursor_reads_back() {
         let cursor = Cursor {
-            name: "Ünïcode deck".into(),
+            path: [&[0x77, 0x01][..], &[0; 17]].concat(),
             deck: Uuid::from_u128(1),
             card: Uuid::from_u128(u128::MAX),
         };

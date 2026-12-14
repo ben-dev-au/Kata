@@ -130,7 +130,8 @@
           <StateMark state={row.state} />
           <span class="text">
             <span class="front" data-front dir="auto">{row.front || "(empty front)"}</span>
-            <span class="detail">{STATE_NAMES[row.state]}{#if deckName}, <span data-row-deck dir="auto">{deckName(row.deck)}</span>{/if}</span>
+            <span class="sr">{STATE_NAMES[row.state]}. </span>
+            {#if deckName}<span class="detail" data-row-detail><span data-row-deck dir="auto">{deckName(row.deck)}</span></span>{/if}
           </span>
         </button>
       {/if}
@@ -187,5 +188,14 @@
   .detail {
     color: var(--muted);
     font-size: 0.78125rem;
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 </style>

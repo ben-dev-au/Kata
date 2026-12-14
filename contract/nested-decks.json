@@ -1,0 +1,16 @@
+{
+  "about": "Decks inside decks (decisions 115, 116 and 120): the deck list goes in tree order, each deck before what is inside it, and names its parent; a deck moved to the top keeps its place in name order.",
+  "steps": [
+    { "deck": "Zoology" },
+    { "deck": "Course" },
+    { "deck": "Topic" },
+    { "deck": "anatomy" },
+    { "deckField": { "deck": "Topic", "parent": "Course" } },
+    { "deckField": { "deck": "anatomy", "parent": "Course" } },
+    { "deckOrder": ["Course", "anatomy", "Topic", "Zoology"] },
+    { "decks": { "Topic": { "parent": "Course" }, "Course": { "parent": null }, "Zoology": { "parent": null } } },
+    { "deckField": { "deck": "Topic", "parent": null } },
+    { "deckOrder": ["Course", "anatomy", "Topic", "Zoology"] },
+    { "decks": { "Topic": { "parent": null } } }
+  ]
+}

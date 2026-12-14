@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use kata_core::answer::Accents;
 use kata_core::model::{Grade, StudyMode};
-use kata_core::store::{BrowsePage, CollectionSummary, StudyPage};
+use kata_core::store::{Archived, BrowsePage, CollectionSummary, DeleteCounts, Deleted, StudyPage};
 use tauri::Manager;
 
 use crate::commands::{
@@ -221,9 +221,59 @@ async fn move_deck(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     id: String,
+    parent: Option<String>,
     collection: Option<String>,
 ) -> Result<(), CommandError> {
-    on_library(shared, timing, move |lib| commands::move_deck(lib, &id, collection.as_deref())).await
+    on_library(shared, timing, move |lib| {
+        commands::move_deck(lib, &id, parent.as_deref(), collection.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_archived(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    kind: String,
+    id: String,
+    archived: bool,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::set_archived(lib, &kind, &id, archived)).await
+}
+
+#[tauri::command]
+async fn delete_tree(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+) -> Result<DeleteCounts, CommandError> {
+    on_library(shared, timing, move |lib| commands::delete_tree(lib, &id)).await
+}
+
+#[tauri::command]
+async fn archived(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<Vec<Archived>, CommandError> {
+    on_library(shared, timing, move |lib| commands::archived(lib)).await
+}
+
+#[tauri::command]
+async fn recently_deleted(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<Vec<Deleted>, CommandError> {
+    on_library(shared, timing, move |lib| commands::recently_deleted(lib)).await
+}
+
+#[tauri::command]
+async fn restore_deleted(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    kind: String,
+    id: String,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::restore_deleted(lib, &kind, &id)).await
 }
 
 #[tauri::command]
@@ -494,6 +544,11 @@ pub fn run() {
             create_collection,
             rename_deck,
             move_deck,
+            set_archived,
+            delete_tree,
+            archived,
+            recently_deleted,
+            restore_deleted,
             study,
             today,
             catching_up,

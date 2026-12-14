@@ -12,6 +12,7 @@ mod edit;
 mod export;
 pub(crate) mod fold;
 pub mod media;
+mod organise;
 mod queries;
 mod render;
 mod schema;
@@ -23,6 +24,7 @@ mod study;
 mod sync_counts;
 mod times;
 mod today;
+mod tree;
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
@@ -47,6 +49,7 @@ use crate::version_vector::VersionVector;
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::media::{ImageKind, MEDIA_BYTES};
+pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
 pub use self::schema::SCHEMA_VERSION;
@@ -281,6 +284,9 @@ impl Library {
             if let DeckField::Collection(Some(c)) = field {
                 self.require_live(Table::Collections, c.as_uuid(), "collection")?;
             }
+            if let DeckField::Parent(Some(d)) = field {
+                self.require_live(Table::Decks, d.as_uuid(), "deck")?;
+            }
         }
         self.commit(vec![Op::SetDeck { id, fields }]).map(drop)
     }
@@ -360,23 +366,26 @@ impl Library {
     /// # Errors
     /// `NotFound` if it isn't live.
     pub fn delete(&mut self, target: EntityRef) -> Result<()> {
-        let (table, id) = Table::of(target);
-        self.require_live(table, id, "entity")?;
-        let mut ops = Vec::new();
-        if let EntityRef::Deck(deck) = target {
-            let mut stmt =
-                // Every card with activity since its last delete, complete or not:
-                // one known here only from a move into this deck goes too.
-                self.conn.prepare_cached(
-                    "SELECT id FROM cards WHERE deck = ?1 AND touch IS NOT NULL
-                     AND (deleted IS NULL OR touch > deleted) ORDER BY id",
-                )?;
-            for card in stmt.query_map(params![deck.as_uuid()], |r| r.get::<_, uuid::Uuid>(0))? {
-                ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card?)) });
+        // Under the write lock, so the cards chosen are still the deck's when written.
+        self.in_write(|lib| {
+            let (table, id) = Table::of(target);
+            lib.require_live(table, id, "entity")?;
+            let mut ops = Vec::new();
+            if let EntityRef::Deck(deck) = target {
+                let mut stmt =
+                    // Every card with activity since its last delete, complete or not:
+                    // one known here only from a move into this deck goes too.
+                    lib.conn.prepare_cached(
+                        "SELECT id FROM cards WHERE deck = ?1 AND touch IS NOT NULL
+                         AND (deleted IS NULL OR touch > deleted) ORDER BY id",
+                    )?;
+                for card in stmt.query_map(params![deck.as_uuid()], |r| r.get::<_, uuid::Uuid>(0))? {
+                    ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card?)), batch: None });
+                }
             }
-        }
-        ops.push(Op::Delete { target });
-        self.commit(ops).map(drop)
+            ops.push(Op::Delete { target, batch: None });
+            lib.commit(ops).map(drop)
+        })
     }
 
     /// Whether an entity is live: not deleted, or changed since it was.
@@ -813,7 +822,12 @@ impl Library {
         };
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
-        for op in ops {
+        // One write is one change: its deletes are one delete.
+        let first = EventId { device: self.device, seq };
+        for mut op in ops {
+            if let Op::Delete { batch: batch @ None, .. } = &mut op {
+                *batch = Some(first);
+            }
             let latest = match (&op, target(&op)) {
                 (_, Some((table, id))) => entity_clock(&tx, table, id)?,
                 (Op::Setting { name, .. }, None) => apply::setting_clock(&tx, name)?,
@@ -846,6 +860,15 @@ impl Library {
     /// what it writes is committed: another program on the file waits.
     /// A `commit` inside joins this transaction; nothing is kept if `f` fails.
     fn in_write<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        // Inside another write, join it: its commit or rollback decides.
+        if !self.conn.is_autocommit() {
+            self.conn.execute_batch("SAVEPOINT in_write")?;
+            let done = f(self);
+            let end =
+                if done.is_ok() { "RELEASE in_write" } else { "ROLLBACK TO in_write; RELEASE in_write" };
+            self.conn.execute_batch(end)?;
+            return done;
+        }
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let done = f(self).and_then(|value| {
             self.conn.execute_batch("COMMIT")?;
@@ -1033,4 +1056,27 @@ fn insert_event(conn: &Connection, event: &Event, made: Made) -> Result<()> {
     conn.prepare_cached("INSERT INTO events (device, seq, hlc, body) VALUES (?1, ?2, ?3, ?4)")?
         .execute(params![event.id.device.as_uuid(), seq_value(event.id.seq)?, hlc_key(&event.hlc), body])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+
+    /// A write that holds the lock can call another that takes it: the inner
+    /// one joins, and its changes stand or fall with the outer one.
+    #[test]
+    fn a_write_under_the_lock_can_call_another() {
+        let mut lib = Library::open_in_memory(Box::new(ManualClock::new(1_764_800_000_000))).unwrap();
+        let kept = lib.create_deck("Kept", None).unwrap();
+        let undone = lib.create_deck("Undone", None).unwrap();
+        lib.in_write(|lib| lib.delete(EntityRef::Deck(kept))).unwrap();
+        assert!(!lib.is_live(EntityRef::Deck(kept)).unwrap());
+        let failed: Result<()> = lib.in_write(|lib| {
+            lib.delete_tree(undone)?;
+            Err(CoreError::InvalidInput("stop".into()))
+        });
+        assert!(failed.is_err());
+        assert!(lib.is_live(EntityRef::Deck(undone)).unwrap(), "the outer write failed, so nothing stands");
+    }
 }

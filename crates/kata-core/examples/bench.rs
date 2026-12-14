@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
-use kata_core::event::{CardField, DeckField};
+use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
@@ -186,6 +186,56 @@ fn many_clozes(clock: &ManualClock, gate: &mut Gate) {
 
 /// Study pages: the first of a session with thousands due, a page deep
 /// into it, practice pages, and when the next review falls due.
+/// Decks inside decks (Phase 8b): 450 more, nested 6 deep under the first
+/// 9 (500 in all), then the deck list and studying a deck that holds 200.
+/// The nesting is undone after, so later reads see the library as built.
+fn trees(lib: &mut Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
+    let mut made = Vec::new();
+    for (top, &top_deck) in decks.iter().enumerate().take(9) {
+        let mut parent = top_deck;
+        for level in 0..50 {
+            let deck = lib.create_deck(&format!("Topic {top}.{level}"), None).unwrap();
+            // Six deep, then start again under the top deck.
+            let above = if level % 6 == 0 { top_deck } else { parent };
+            lib.set_deck(deck, vec![DeckField::Parent(Some(above))]).unwrap();
+            parent = deck;
+            made.push(deck);
+        }
+    }
+    // 200 of them, and 4 of the built decks with their cards, under one.
+    for &deck in made.iter().skip(9).take(200).chain(&decks[10..14]) {
+        lib.set_deck(deck, vec![DeckField::Parent(Some(decks[9]))]).unwrap();
+    }
+    gate.check(
+        "decks(), 500 decks 6 deep",
+        median(|| assert_eq!(lib.decks(&Day::utc(day_start)).unwrap().len(), DECKS + made.len())),
+        7.0,
+    );
+    gate.check(
+        "next_prompt(a deck holding 200)",
+        median(|| assert!(lib.next_prompt(Scope::Deck(decks[9])).unwrap().is_some())),
+        1.0,
+    );
+    let flip = StudyQuery {
+        scope: Scope::Deck(decks[9]),
+        mode: StudyMode::Flip,
+        day: Day::in_zone(ZONE, day_start).unwrap(),
+        cards: None,
+        ask: Ask::Today,
+    };
+    gate.check(
+        "study(a deck holding 200) page",
+        median(|| assert_ne!(lib.study(&flip, None, 50).unwrap().prompts.len(), 0)),
+        30.0,
+    );
+    for deck in made {
+        lib.delete(EntityRef::Deck(deck)).unwrap();
+    }
+    for &deck in &decks[10..14] {
+        lib.set_deck(deck, vec![DeckField::Parent(None)]).unwrap();
+    }
+}
+
 fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
     let day = Day::in_zone(ZONE, day_start).unwrap();
     let flip = StudyQuery {
@@ -310,6 +360,7 @@ fn main() -> ExitCode {
         1.0,
     );
     study(&lib, &decks, day_start, &mut gate);
+    trees(&mut lib, &decks, day_start, &mut gate);
     let middle = lib.cards_page(decks[3], None, 300).unwrap().last().unwrap().id;
     gate.check(
         "cards_page(100)",

@@ -213,10 +213,15 @@ test("a_deck_with_an_assessment_says_the_minutes_a_day_its_new_cards_take", asyn
   await openDeck(page);
   // 100 new cards over the 5 days before the last 2: 20 a day at 25 s each.
   const plan = top(page).locator("[data-plan]");
-  await expect(plan).toHaveText(`About 9 minutes a day learns its new cards by ${until}.`);
+  // Shown as minutes a day and a date stamp (decision 126 b); said as the sentence, read as text.
+  await expect(plan).toMatchAriaSnapshot(`- paragraph: About 9 minutes a day learns its new cards by ${until}.`);
+  await expect(plan).toContainText("9 min a day");
   await page.evaluate(async () => {
     await (window as unknown as { kataFake: { setSetting(n: string, v: string): Promise<void> } }).kataFake.setSetting("daily_minutes", "5");
     window.dispatchEvent(new Event("focus"));
   });
-  await expect(plan).toHaveText(`About 9 minutes a day learns its new cards by ${until}. That's more than your daily time.`);
+  await expect(plan).toMatchAriaSnapshot(
+    `- paragraph: About 9 minutes a day learns its new cards by ${until}. That's more than your daily time.`,
+  );
+  await expect(plan).toContainText("More than your daily time.");
 });

@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use kata_core::clock::{ManualClock, WallClock};
 use kata_core::day::Day;
-use kata_core::event::{CardField, EntityRef};
+use kata_core::event::{CardField, DeckField, EntityRef};
 use kata_core::ids::{CardId, DeckId, EventId, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::Library;
@@ -61,6 +61,21 @@ enum Step {
         prompt: usize,
         grade: usize,
     },
+    /// Make a deck, so there are decks to put inside others.
+    NewDeck {
+        device: usize,
+    },
+    /// Put a deck inside another, or at the top when `parent` is `None`.
+    Nest {
+        device: usize,
+        deck: usize,
+        parent: Option<usize>,
+    },
+    Archive {
+        device: usize,
+        deck: usize,
+        on: bool,
+    },
     /// Add an image, as a card's picture would be.
     Image {
         device: usize,
@@ -96,6 +111,9 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (d(), i()).prop_map(|(device, card)| Step::Delete { device, card }),
         3 => (d(), i(), 0..GRADES.len()).prop_map(|(device, prompt, grade)| Step::Review { device, prompt, grade }),
         1 => (d(), 0..IMAGES).prop_map(|(device, which)| Step::Image { device, which }),
+        1 => d().prop_map(|device| Step::NewDeck { device }),
+        2 => (d(), i(), prop::option::of(i())).prop_map(|(device, deck, parent)| Step::Nest { device, deck, parent }),
+        1 => (d(), i(), any::<bool>()).prop_map(|(device, deck, on)| Step::Archive { device, deck, on }),
         6 => d().prop_map(|device| Step::Sync { device }),
         4 => Just(Step::Tick),
         1 => d().prop_map(|device| Step::Restart { device }),
@@ -290,6 +308,25 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) -> BTreeSet<String> {
                     d.lib
                         .edit_card(cards[card % cards.len()], vec![CardField::Front(FRONTS[front].into())])
                         .unwrap();
+                }
+            }
+            Step::NewDeck { device } => {
+                let d = &mut devices[device % n];
+                d.lib.create_deck("Topic", None).unwrap();
+            }
+            Step::Nest { device, deck, parent } => {
+                let d = &mut devices[device % n];
+                let decks = d.decks();
+                if !decks.is_empty() {
+                    let parent = parent.map(|p| decks[p % decks.len()]);
+                    d.lib.set_deck(decks[deck % decks.len()], vec![DeckField::Parent(parent)]).unwrap();
+                }
+            }
+            Step::Archive { device, deck, on } => {
+                let d = &mut devices[device % n];
+                let decks = d.decks();
+                if !decks.is_empty() {
+                    d.lib.set_deck(decks[deck % decks.len()], vec![DeckField::Archived(on)]).unwrap();
                 }
             }
             Step::Delete { device, card } => {

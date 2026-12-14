@@ -383,3 +383,52 @@ fn a_waiting_card_is_offered_once_its_deck_arrives_by_a_delete() {
     local.apply_remote(&deleted).unwrap();
     assert!(local.next_prompt(Scope::All).unwrap().is_some());
 }
+
+/// Studying a deck asks the cards of every deck inside it too (Phase 8b).
+#[test]
+fn studying_a_parent_asks_its_sub_decks_cards() {
+    let (mut lib, _clock) = library();
+    let course = lib.create_deck("Course", None).unwrap();
+    let topic = lib.create_deck("Topic", None).unwrap();
+    let deeper = lib.create_deck("Deeper", None).unwrap();
+    lib.set_deck(topic, vec![kata_core::event::DeckField::Parent(Some(course))]).unwrap();
+    lib.set_deck(deeper, vec![kata_core::event::DeckField::Parent(Some(topic))]).unwrap();
+    let id = lib.add_card(deeper, card(CardKind::Basic, "deep")).unwrap();
+    assert_eq!(lib.next_prompt(Scope::Deck(course)).unwrap().unwrap().prompt, front(id));
+    assert_eq!(lib.next_prompt(Scope::Deck(topic)).unwrap().unwrap().prompt, front(id));
+    let other = lib.create_deck("Other", None).unwrap();
+    assert_eq!(lib.next_prompt(Scope::Deck(other)).unwrap(), None);
+}
+
+/// A card added on another device to a deck archived here stays hidden.
+#[test]
+fn a_card_added_elsewhere_to_an_archived_deck_stays_hidden() {
+    let (mut here, _a) = library();
+    let (mut there, _b) = library();
+    let deck = here.create_deck("Deck", None).unwrap();
+    there.apply_remote(&here.events_since(&there.version_vector().unwrap()).unwrap()).unwrap();
+    here.set_deck(deck, vec![kata_core::event::DeckField::Archived(true)]).unwrap();
+    there.add_card(deck, card(CardKind::Basic, "late")).unwrap();
+    here.apply_remote(&there.events_since(&here.version_vector().unwrap()).unwrap()).unwrap();
+    assert_eq!(here.next_prompt(Scope::All).unwrap(), None);
+    assert!(here.decks(&Day::utc(0)).unwrap().iter().all(|d| d.id != deck), "left off the deck list");
+}
+
+/// The deck list says when a deck was last studied (an answer undone aside)
+/// and last changed, to sort by (decision 120).
+#[test]
+fn a_deck_says_when_it_was_last_studied_and_changed() {
+    let (mut lib, clock) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    assert_eq!((summary(&lib, "D").last_studied, summary(&lib, "D").changed), (None, T0));
+    clock.advance(1_000);
+    let first = lib.review(front(id), Grade::Good, StudyMode::Flip, 0).unwrap().review;
+    assert_eq!(summary(&lib, "D").last_studied, Some(T0 + 1_000));
+    assert_eq!(summary(&lib, "D").changed, T0, "an answer is no change");
+    lib.retract(first).unwrap();
+    assert_eq!(summary(&lib, "D").last_studied, None, "undone");
+    clock.advance(1_000);
+    lib.edit_card(id, vec![CardField::Back("B".into())]).unwrap();
+    assert_eq!(summary(&lib, "D").changed, T0 + 2_000);
+}

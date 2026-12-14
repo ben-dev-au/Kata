@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashSet;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7};
+use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
@@ -228,7 +228,9 @@ fn rebuild_and_upgrade_fill_the_index() {
     // What a Phase 4 build left: no search index, schema version 3.
     Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"))
+        .execute_batch(&format!(
+            "{UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
+        ))
         .unwrap();
     let mut lib = open(&path, &clock);
     assert_eq!(found(&lib, "shared"), live);
@@ -730,4 +732,33 @@ fn a_short_word_finds_what_a_longer_one_does_in_variant_forms() {
     assert_eq!(found(&lib, "\u{393}\u{39F}\u{3A3}"), set(&ids[..1]));
     assert_eq!(found(&lib, "\u{39F}\u{3A3}"), set(&ids[..1]));
     assert_eq!(found(&lib, "\u{B5}g"), set(&ids[1..]));
+}
+
+/// Browse in a deck lists the cards of every deck inside it, a deck's own
+/// cards before those of the decks inside it (decision 120).
+#[test]
+fn browse_in_a_parent_lists_its_sub_decks_cards_in_tree_order() {
+    let (mut lib, _clock) = library();
+    let course = lib.create_deck("Course", None).unwrap();
+    let zoo = lib.create_deck("Zoo", None).unwrap();
+    let anatomy = lib.create_deck("anatomy", None).unwrap();
+    let elsewhere = lib.create_deck("Elsewhere", None).unwrap();
+    for (deck, parent) in [(zoo, course), (anatomy, course)] {
+        lib.set_deck(deck, vec![kata_core::event::DeckField::Parent(Some(parent))]).unwrap();
+    }
+    let z = lib.add_card(zoo, note("z", "", "")).unwrap();
+    let a = lib.add_card(anatomy, note("a", "", "")).unwrap();
+    let c = lib.add_card(course, note("c", "", "")).unwrap();
+    lib.add_card(elsewhere, note("e", "", "")).unwrap();
+    let query = BrowseQuery { text: String::new(), state: None, deck: Some(course) };
+    let ids = |page: &BrowsePage| page.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let all = lib.browse(&query, None, 10).unwrap();
+    assert_eq!(ids(&all), [c, a, z]);
+    assert_eq!(all.total, Some(3));
+    // Page by page gives the same order.
+    let first = lib.browse(&query, None, 1).unwrap();
+    let second = lib.browse(&query, first.next.as_deref(), 1).unwrap();
+    let third = lib.browse(&query, second.next.as_deref(), 1).unwrap();
+    assert_eq!([ids(&first), ids(&second), ids(&third)].concat(), [c, a, z]);
+    assert_eq!(ids(&lib.browse_at(&query, 2, 5).unwrap()), [z]);
 }
