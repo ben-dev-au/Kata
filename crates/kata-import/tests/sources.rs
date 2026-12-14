@@ -410,3 +410,42 @@ fn a_long_cache_code_is_damaged_not_a_panic() {
         assert!(matches!(mochi_with("data.json", &json), Err(ImportError::Damaged(_))), "{code}");
     }
 }
+
+#[test]
+fn a_leading_empty_cell_keeps_its_column() {
+    let source = text::read(b"\tcat\tpet\nchien\tdog\tpet\n", "words.tsv");
+    assert_eq!(source.rows, [["", "cat", "pet"], ["chien", "dog", "pet"]]);
+    // A spreadsheet's index column, whose header cell is empty.
+    let source = text::read(b"\tfront\tback\n0\tchien\tdog\n1\tchat\tcat\n", "words.tsv");
+    assert!(source.header);
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Extra, Role::Front, Role::Back]);
+}
+
+#[test]
+fn a_csv_cell_holding_hashes_keeps_its_rows() {
+    let source = text::read(b"x,\"literal #### marker\"\ny,z\n", "words.csv");
+    assert_eq!(source.rows, [["x", "literal #### marker"], ["y", "z"]]);
+    let source = text::read(b"a,b\nc,#### heading text\ne,f\n", "words.csv");
+    assert_eq!(source.rows, [["a", "b"], ["c", "#### heading text"], ["e", "f"]]);
+    let source = text::read(b"x,one; two; three", "words.csv");
+    assert_eq!(source.rows, [["x", "one; two; three"]]);
+    let source = text::read(b"x\t\"literal #### marker\"\ny\tz\n", "words.txt");
+    assert_eq!(source.rows, [["x", "literal #### marker"], ["y", "z"]]);
+    // Quizlet's custom export still splits its rows at the marker.
+    let source = text::read(b"uno\tone####dos\ttwo####tres\tthree", "words.txt");
+    assert_eq!(source.rows, [["uno", "one"], ["dos", "two"], ["tres", "three"]]);
+}
+
+#[test]
+fn a_first_row_starting_with_a_or_q_is_a_card_not_a_header() {
+    for list in [
+        "apple\tfruit\npear\tfruit\n",
+        "la maison\ta house\nle chien\tthe dog\n",
+        "quick\tschnell\nslow\tlangsam\n",
+    ] {
+        assert!(!text::read(list.as_bytes(), "words.txt").header, "{list}");
+    }
+    for header in ["Q\tA\nx\ty\n", "Q1\tA1\nx\ty\n", "q.\ta.\nx\ty\n", "Q 1\tA 1\nx\ty\n"] {
+        assert!(text::read(header.as_bytes(), "words.txt").header, "{header}");
+    }
+}

@@ -55,13 +55,17 @@ pub enum Role {
 #[allow(clippy::cast_precision_loss, reason = "a share of lines, compared with 0.6")]
 pub fn read(bytes: &[u8], name: &str) -> TextSource {
     let text = decode(bytes);
+    // Not trimmed: a first row's leading tab is its empty first cell.
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let text = text.trim();
     let ext = extension(name);
     let lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
     let share =
         |sep: &str| lines.iter().filter(|l| l.contains(sep)).count() as f64 / lines.len().max(1) as f64;
-    let row_sep = if text.contains("####") {
+    // Quizlet's custom export marks its rows; a CSV or TSV file's rows are lines.
+    let framed = ext == "csv" || ext == "tsv";
+    let row_sep = if framed {
+        "\n"
+    } else if unquoted(&text).any(|part| part.contains("####")) {
         "####"
     } else if lines.len() == 1 && text.matches(';').count() > 1 {
         ";"
@@ -81,7 +85,7 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     } else {
         Separator::Tab
     };
-    let rows = parse_rows(text, separator.text(), row_sep);
+    let rows = parse_rows(&text, separator.text(), row_sep);
     let header = has_header(&rows);
     let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
     let source = if ext == "csv" || ext == "tsv" || separator == Separator::Comma {
@@ -122,6 +126,11 @@ fn windows_1252(b: u8) -> char {
         '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
     ];
     if (0x80..0xa0).contains(&b) { HIGH[usize::from(b - 0x80)] } else { char::from(b) }
+}
+
+/// The parts of `text` outside double quotes.
+fn unquoted(text: &str) -> impl Iterator<Item = &str> {
+    text.split('"').step_by(2)
 }
 
 /// Rows of cells. A cell that starts with `"` runs to its closing quote,
@@ -183,11 +192,12 @@ fn lower(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
-/// `q`, `q.` or `q` then a word (`Q1`, `Question`), and the same for `a`.
+/// `q`, `q.` or `q` then a number (`Q1`, `Q 2`), and the same for `a`;
+/// never a word that happens to start with the letter, such as `apple`.
 fn lettered(s: &str, letter: char) -> bool {
     let Some(rest) = s.strip_prefix(letter) else { return false };
     let rest = rest.strip_prefix('.').unwrap_or(rest).trim_start();
-    rest.chars().all(|c| c.is_alphanumeric() || c == '_')
+    rest.chars().all(|c| c.is_ascii_digit())
 }
 
 fn names_front(h: &str) -> bool {
@@ -253,7 +263,8 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
                 *role = Role::Back;
             } else if names_tags(name) {
                 *role = Role::Tags;
-            } else if names_extra(name) {
+            } else {
+                // A column the header doesn't name (an index, say) is extra.
                 *role = Role::Extra;
             }
         }
