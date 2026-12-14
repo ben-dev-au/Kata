@@ -7,7 +7,7 @@ mod common;
 use std::cell::Cell as Counter;
 use std::path::{Path, PathBuf};
 
-use common::{HOUR_MS, T0, UNDO_V12, card, exchange};
+use common::{HOUR_MS, T0, UNDO_V12, UNDO_V13, card, exchange};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef};
@@ -530,7 +530,7 @@ fn a_version_9_file_gains_the_indexes_and_rewinds() {
     drop(std::mem::replace(&mut lib.lib, Library::open_in_memory(Box::new(lib.clock.clone())).unwrap()));
     Connection::open(&lib.path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V12} PRAGMA user_version = 11;"))
+        .execute_batch(&format!("{UNDO_V13} {UNDO_V12} PRAGMA user_version = 11;"))
         .unwrap();
     lib.lib = Library::open(&lib.path, Box::new(lib.clock.clone())).unwrap();
     let indexes: i64 = Connection::open(&lib.path)

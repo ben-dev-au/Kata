@@ -4,7 +4,8 @@
 mod common;
 
 use common::{
-    HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11, UNDO_V12, card, device_at, send,
+    HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, card, device_at,
+    send,
 };
 use kata_core::CoreError;
 use kata_core::day::Day;
@@ -154,7 +155,7 @@ fn a_version_4_file_gains_the_retraction_table() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V12} {UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"
+            "{UNDO_V13} {UNDO_V12} {UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"
         ))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(clock)).unwrap();

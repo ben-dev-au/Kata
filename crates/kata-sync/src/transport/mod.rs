@@ -7,6 +7,7 @@
 mod compact;
 mod coverage;
 mod media;
+pub mod media_use;
 mod requests;
 mod survey;
 
@@ -643,6 +644,7 @@ impl<F: Folder> Transport for FolderTransport<F> {
             self.push(library, &survey, &coverage, &mut report)?;
             self.ask(me, &known, &wants, &survey, &coverage, &mut report)?;
             self.answer(library, &survey, &mut report)?;
+            self.media_use(library, &mut report)?;
             // A backup that can't be made (a junk entry where `backups/`
             // goes, say) is skipped, and one failing for a moment waited
             // on: it never stops sync.

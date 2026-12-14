@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Images through the folder's `media/`. Each is named by its content, so a
 //! copy is checked against its name before it is taken, and two devices
-//! writing the same image write the same file. Nothing here deletes one: an
-//! image no card uses stays until the person cleans up (Phase 11).
+//! writing the same image write the same file. Only a name some card uses
+//! (live, or deleted in the last 30 days) is taken or given, so an image
+//! removed here isn't fetched again, nor given back once gone from the
+//! folder (see `media_use`).
 
 use std::collections::HashSet;
 use std::fs;
@@ -15,7 +17,8 @@ use crate::folder::{Folder, Listed};
 
 impl<F: Folder> FolderTransport<F> {
     /// Take in the folder's images this library lacks and, when `write`,
-    /// copy in this library's images the folder lacks. A copy that doesn't
+    /// copy in this library's images the folder lacks: each only if a card
+    /// uses it. A copy that doesn't
     /// match its name (still arriving, or damaged) is waited on for a few
     /// rounds, then skipped every round and left where it is.
     ///
@@ -40,18 +43,24 @@ impl<F: Folder> FolderTransport<F> {
                 return Ok(());
             }
         };
-        let mut there = HashSet::with_capacity(listed.len());
-        for entry in &listed {
-            if !is_media_name(&entry.name) {
-                continue;
-            }
-            there.insert(entry.name.as_str());
-            if !local.contains(&entry.name) {
-                self.take_media(library, entry, report, round);
-            }
+        let there: HashSet<&str> =
+            listed.iter().map(|e| e.name.as_str()).filter(|name| is_media_name(name)).collect();
+        let lacking: Vec<&Listed> =
+            listed.iter().filter(|e| there.contains(e.name.as_str()) && !local.contains(&e.name)).collect();
+        let extra: Vec<&String> = local.iter().filter(|name| !there.contains(name.as_str())).collect();
+        if lacking.is_empty() && (extra.is_empty() || !write) {
+            return Ok(());
+        }
+        // Read only when something differs: it reads every card.
+        let Ok(used) = library.media_in_use() else {
+            report.skipped += 1;
+            return Ok(());
+        };
+        for entry in lacking.into_iter().filter(|e| used.contains(&e.name)) {
+            self.take_media(library, entry, report, round);
         }
         if write {
-            for name in local.iter().filter(|name| !there.contains(name.as_str())) {
+            for name in extra.into_iter().filter(|name| used.contains(*name)) {
                 give_media(&self.folder, library, name, report)?;
             }
         }

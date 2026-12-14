@@ -340,7 +340,7 @@ fn v10_libraries_gain_api_ids() {
         (deck, lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap())
     };
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(&format!("{} {} PRAGMA user_version = 10;", common::UNDO_V12, common::UNDO_V11)).unwrap();
+    conn.execute_batch(&format!("{} {} {} PRAGMA user_version = 10;", common::UNDO_V13, common::UNDO_V12, common::UNDO_V11)).unwrap();
     drop(conn);
     let lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
     assert_eq!(lib.by_api_id(ApiTable::Cards, api_id(&id.as_uuid())).unwrap(), [id.as_uuid()]);

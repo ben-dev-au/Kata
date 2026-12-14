@@ -78,6 +78,35 @@ const MINUTE_MS: i64 = 60 * 1000;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Day(i64);
 
+impl Day {
+    /// The day `date` names, written `yyyy-mm-dd` exactly.
+    pub(crate) fn parse(date: &str) -> Option<Self> {
+        let mut parts = date.split('-');
+        let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some()
+            || y.len() != 4
+            || m.len() != 2
+            || d.len() != 2
+            || !date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        {
+            return None;
+        }
+        let (y, m, d) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+        let day = days_from_civil(y, m, d)?;
+        (civil(day) == (y, m, d)).then_some(Self(day))
+    }
+
+    /// The days from `earlier` to this one.
+    pub(crate) const fn since(self, earlier: Self) -> i64 {
+        self.0 - earlier.0
+    }
+
+    /// The day `n` days after 1 January 1970.
+    pub(crate) const fn from_number(n: i64) -> Self {
+        Self(n)
+    }
+}
+
 impl fmt::Display for Day {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (y, m, d) = civil(self.0);
@@ -478,15 +507,7 @@ fn backup_day(name: &str) -> Option<Day> {
     if ![copy, last_copy].iter().all(|c| c.is_empty() || crate::format::is_copy_mark(c)) {
         return None;
     }
-    let mut parts = date.split('-');
-    let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
-    if y.len() != 4 || m.len() != 2 || d.len() != 2 || !date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-    {
-        return None;
-    }
-    let (y, m, d) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
-    let day = days_from_civil(y, m, d)?;
-    (civil(day) == (y, m, d)).then_some(Day(day))
+    Day::parse(date)
 }
 
 /// Write today's backup unless one exists, then keep the backups

@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -270,6 +270,15 @@ fn v12() -> String {
     )
 }
 
+/// Version 13: when each stored file no card names was first seen unused
+/// here, and which were removed here and wait for sync to mark them in the
+/// folder. This device's own, like `sync_counts`: never synced or exported.
+const V13: &str = "CREATE TABLE media_unused_since (
+    name TEXT PRIMARY KEY,
+    day INTEGER NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -443,6 +452,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 12 {
         tx.execute_batch(&v12())?;
+    }
+    if found < 13 {
+        tx.execute_batch(V13)?;
     }
     // Last, on the whole schema: refreshing prompts writes every column a
     // prompt carries now.
