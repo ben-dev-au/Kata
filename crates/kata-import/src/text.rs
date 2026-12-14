@@ -142,6 +142,8 @@ fn marks_rows(text: &str) -> bool {
                 continue;
             }
             quoted = c != '"';
+            // What follows a closing quote joins its cell, as in `parse_rows`.
+            cell_start = false;
         } else if rest.starts_with("####") {
             return true;
         } else if c == '"' && cell_start {
@@ -258,17 +260,17 @@ fn names_extra(h: &str) -> bool {
     .contains(&lower(h).as_str())
 }
 
-/// Whether the first row reads as column names: short, and one of them a
-/// name Kata knows. A lone `q` or `a` names a column only beside another
-/// name, since a word list may well start with the word "a".
+/// Whether the first row reads as column names: short, and two of them
+/// names Kata knows, or one beside a column left unnamed. A word list may
+/// well start with "front" or "a", so one name on its own isn't enough; a
+/// lone `q` or `a` needs another name beside it.
 pub(crate) fn has_header(rows: &[Vec<String>]) -> bool {
     let Some(first) = rows.first() else { return false };
     let names = |c: &&String| names_front(c) || names_back(c) || names_tags(c) || names_extra(c);
     let lone = |c: &&String| matches!(lower(c).as_str(), "q" | "q." | "a" | "a.");
-    let known = first.iter().filter(names).count();
-    rows.len() > 1
-        && (known > 1 || first.iter().filter(names).any(|c| !lone(&c)))
-        && first.iter().all(|c| c.chars().count() < 40)
+    let known: Vec<&String> = first.iter().filter(names).collect();
+    let beside_unnamed = known.len() == 1 && !lone(&known[0]) && first.iter().any(String::is_empty);
+    rows.len() > 1 && (known.len() > 1 || beside_unnamed) && first.iter().all(|c| c.chars().count() < 40)
 }
 
 /// Which column does what: the first two are front and back and the rest

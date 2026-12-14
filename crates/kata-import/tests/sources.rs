@@ -600,3 +600,25 @@ fn a_lone_a_or_q_is_a_header_only_beside_another_name() {
         assert!(text::read(header.as_bytes(), "words.txt").header, "{header}");
     }
 }
+
+#[test]
+fn a_first_row_with_one_known_word_is_a_card() {
+    for list in [
+        "front\tthe forward part\nback\tthe rear\n",
+        "answer\tla réponse\nquestion\tla question\n",
+        "note\tune note\nsource\tune source\n",
+        "word\tle mot\nexample\tl'exemple\n",
+    ] {
+        assert!(!text::read(list.as_bytes(), "words.txt").header, "{list}");
+    }
+    // Two names, or one beside a column the header leaves unnamed.
+    for header in ["Front\tBack\nx\ty\n", "Term\tDefinition\nx\ty\n", "Q1\tA2\nx\ty\n", "Word\t\nx\ty\n"] {
+        assert!(text::read(header.as_bytes(), "words.txt").header, "{header}");
+    }
+}
+
+#[test]
+fn a_closed_quote_reopens_nothing() {
+    let source = text::read(b"\"a\" \"b####x\ty####z\tw", "words.txt");
+    assert_eq!(source.rows.len(), 3);
+}
