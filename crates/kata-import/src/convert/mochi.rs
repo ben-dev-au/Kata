@@ -24,7 +24,7 @@ pub fn to_markdown(markdown: &str, options: &ConvertOptions) -> (String, Changes
 /// the first group no numbered one uses. Already-Kata `{{c1::x}}` stays.
 fn clozes(text: &str) -> String {
     let spans = hidden(text);
-    let plain = spans.iter().filter_map(|s| s.group).max().map_or(1, |g| g.saturating_add(1));
+    let plain = plain_group(&spans);
     let mut out = String::with_capacity(text.len() + spans.len() * 4);
     let mut at = 0;
     for span in spans {
@@ -35,6 +35,22 @@ fn clozes(text: &str) -> String {
     }
     out.push_str(&text[at..]);
     out
+}
+
+/// The cloze groups `to_markdown` writes for `text`'s hidden text, lowest
+/// first, each once: one card each.
+#[must_use]
+pub fn groups(text: &str) -> Vec<u32> {
+    let spans = hidden(text);
+    let plain = plain_group(&spans);
+    let groups: std::collections::BTreeSet<u32> = spans.iter().map(|s| s.group.unwrap_or(plain)).collect();
+    groups.into_iter().collect()
+}
+
+/// The group for text hidden without a number: the one after the highest
+/// numbered group.
+fn plain_group(spans: &[Hidden]) -> u32 {
+    spans.iter().filter_map(|s| s.group).max().map_or(1, |g| g.saturating_add(1))
 }
 
 struct Hidden {

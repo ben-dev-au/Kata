@@ -924,3 +924,26 @@ fn a_file_imported_again_after_its_collection_was_deleted_comes_in() {
     lib.import_batch(&ImportBatch { collection: again.collection.clone(), cards, started_ms: NOW })
         .expect("the import writes");
 }
+
+#[test]
+fn mochi_history_stays_when_hidden_groups_start_above_one() {
+    let data = r#"{:cards [{:id "m1" :content "{{2::a}} and {{5::b}}\n---\nback"
+                            :reviews [{:date #inst "2026-01-02T00:00:00Z" :remembered? true :duration 4}]}]}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let file = common::write(
+        dir.path(),
+        "made-up.mochi",
+        &common::zip(&[common::Entry::stored("data.edn", data.as_bytes().to_vec())]),
+    );
+    let package = kata_import::mochi::read(&file, &Limits::DEFAULT).unwrap();
+    let ords: Vec<u32> = package.cards.iter().map(|c| c.ord).collect();
+    assert_eq!(ords, [1, 4], "one card for each group the Markdown holds");
+    let plan = plan::build(&package, &HashMap::new(), Again::AddNewOnly, NOW);
+    let keys: Vec<_> = plan.cards[0].card.reviews.iter().map(|r| r.key).collect();
+    assert_eq!(
+        keys,
+        [kata_core::ids::PromptKey::Cloze(2.try_into().unwrap())],
+        "{}",
+        plan.cards[0].card.new.front
+    );
+}

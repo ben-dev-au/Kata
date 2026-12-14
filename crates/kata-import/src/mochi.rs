@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::convert::mochi::groups;
 use crate::edn::{self, Value};
 use crate::{
     ImportError, Limits, MediaEntry, Note, NoteType, Package, PackageFiles, SourceCard, SourceKind,
@@ -279,9 +280,18 @@ impl<'a> Builder<'a> {
             let mut sides = content.split("\n---\n");
             let front = sides.next().unwrap_or("").to_string();
             let back = sides.collect::<Vec<_>>().join("\n\n---\n\n");
-            (if has_hidden(&front) { HIDDEN } else { PLAIN }, vec![front, back])
+            (if groups(&front).is_empty() { PLAIN } else { HIDDEN }, vec![front, back])
         };
-        let count = if mid == HIDDEN { hidden_cards(&fields[0]) } else { 1 };
+        // One card for each group the Markdown holds, numbered as its cloze.
+        let mut ords: Vec<u32> = if mid == HIDDEN {
+            groups(&fields[0]).into_iter().filter_map(|g| g.checked_sub(1)).collect()
+        } else {
+            Vec::new()
+        };
+        if ords.is_empty() {
+            ords.push(0);
+        }
+        let count = u32::try_from(ords.len()).unwrap_or(u32::MAX);
         if self.package.notes.len() >= self.limits.notes as usize {
             return Err(ImportError::TooLarge { what: "too many notes" });
         }
@@ -323,9 +333,9 @@ impl<'a> Builder<'a> {
             .filter(|r| r.get("date").and_then(Value::as_ms).is_some())
             .collect();
         let first = i64::try_from(self.package.cards.len()).unwrap_or(i64::MAX) + 1;
-        for ord in 0..count {
+        for (at, &ord) in (0..).zip(&ords) {
             self.package.cards.push(SourceCard {
-                id: first + i64::from(ord),
+                id: first + at,
                 note,
                 deck,
                 ord,
@@ -333,7 +343,8 @@ impl<'a> Builder<'a> {
                 suspended: archived,
             });
         }
-        // Mochi keeps one history per note: it goes to the note's first card.
+        // Mochi keeps one history per note: it goes to the note's first card,
+        // its lowest group.
         if self.package.reviews.len() + answers.len() > self.limits.reviews as usize {
             return Err(ImportError::TooLarge { what: "too many answers" });
         }
@@ -392,47 +403,6 @@ fn mentions(side: &str, name: &str) -> bool {
     mentioned(side).contains(name)
 }
 
-/// Each `{{...}}` in `s`: whether it starts with a group number (`{{1::`),
-/// and that number. Anki's own `{{c1::` isn't Mochi's hidden text.
-fn hidden_spans(s: &str) -> Vec<Option<u32>> {
-    let mut spans = Vec::new();
-    let mut rest = s;
-    while let Some(at) = rest.find("{{") {
-        let inner = &rest[at + 2..];
-        let Some(end) = inner.find("}}") else { break };
-        let body = &inner[..end];
-        rest = &inner[end + 2..];
-        if body.is_empty() || body.contains('}') {
-            continue;
-        }
-        if body.strip_prefix('c').and_then(group).is_some() {
-            continue;
-        }
-        spans.push(group(body));
-    }
-    spans
-}
-
-/// The group number `body` starts with, as `12::`.
-fn group(body: &str) -> Option<u32> {
-    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0 && body[digits..].starts_with("::") { body[..digits].parse().ok() } else { None }
-}
-
-fn has_hidden(s: &str) -> bool {
-    !hidden_spans(s).is_empty()
-}
-
-/// How many cards a note with hidden text makes: one per numbered group,
-/// and one more for the text hidden without a number, when there are groups.
-fn hidden_cards(s: &str) -> u32 {
-    let spans = hidden_spans(s);
-    let groups: HashSet<u32> = spans.iter().flatten().copied().collect();
-    let plain = spans.iter().any(Option::is_none);
-    let n = u32::try_from(groups.len()).unwrap_or(u32::MAX) + u32::from(plain && !groups.is_empty());
-    n.max(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,11 +411,12 @@ mod tests {
 
     #[test]
     fn hidden_text_counts_its_cards() {
-        assert_eq!(hidden_cards("A `{{1::goroutine}}` and a `{{2::channel}}`."), 2);
-        assert_eq!(hidden_cards("Close with {{close(ch)}} and {{range}}."), 1);
-        assert_eq!(hidden_cards("{{1::a}} and {{b}}"), 2);
-        assert!(!has_hidden("Anki's {{c1::cloze}} isn't Mochi's"));
-        assert!(!has_hidden("no braces"));
+        assert_eq!(groups("A `{{1::goroutine}}` and a `{{2::channel}}`."), [1, 2]);
+        assert_eq!(groups("Close with {{close(ch)}} and {{range}}."), [1]);
+        assert_eq!(groups("{{1::a}} and {{b}}"), [1, 2]);
+        assert_eq!(groups("{{2::a}} and {{5::b}}"), [2, 5]);
+        assert_eq!(groups("Anki's {{c1::cloze}} isn't Mochi's"), Vec::<u32>::new());
+        assert_eq!(groups("no braces"), Vec::<u32>::new());
     }
 
     #[test]
