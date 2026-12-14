@@ -91,7 +91,7 @@ pub fn build_notes(notes: &NotesSource, skip_known: &HashSet<(String, String)>) 
         };
         plan.card(new, Vec::new());
     }
-    plan.skips.add(SkipWhy::EmptyFront, notes.skipped);
+    // Paragraphs that held no card are prose, not cards left out.
     plan.finish()
 }
 

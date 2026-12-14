@@ -513,6 +513,14 @@ fn only_answers_the_file_gained_come_in_and_not_under_add_new_only() {
 }
 
 #[test]
+fn prose_paragraphs_are_not_called_empty_fronts() {
+    let source = notes::read("Q::\n\nJust some prose here.", "n.md");
+    assert_eq!(source.skipped, 1, "the prose");
+    let plan = plan::build_notes(&source, &HashSet::new());
+    assert_eq!(plan.skipped, [(SkipWhy::EmptyBack, 1)]);
+}
+
+#[test]
 fn a_mochi_card_without_an_id_is_never_matched_by_place() {
     let data =
         r#"{:cards [{:content "a\n---\nb"} {:id " " :content "c\n---\nd"} {:id "e1" :content "e\n---\nf"}]}"#;

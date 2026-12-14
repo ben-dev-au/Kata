@@ -7,6 +7,7 @@
 //! - a paragraph with `==highlighted==` text, which becomes a cloze.
 //!
 //! Headings are passed over; other paragraphs are counted, not imported.
+//! Fenced code is part of its paragraph but never holds a card's marker.
 
 /// A card found in the notes, its sides still Markdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub enum NoteKind {
 pub struct NotesSource {
     /// The file's name without its extension.
     pub name: String,
+    /// The cards found, an empty side included, for the plan to list.
     pub cards: Vec<NoteCard>,
     /// Paragraphs that held no card.
     pub skipped: u32,
@@ -37,6 +39,17 @@ fn heading(line: &str) -> bool {
     (1..=6).contains(&hashes) && line[hashes..].starts_with([' ', '\t'])
 }
 
+/// One line of a paragraph, and whether it sits in fenced code.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    text: &'a str,
+    code: bool,
+}
+
+fn join(lines: &[Line<'_>]) -> String {
+    lines.iter().map(|l| l.text).collect::<Vec<_>>().join("\n")
+}
+
 /// The cards in `markdown`, from a file named `name`.
 #[must_use]
 pub fn read(markdown: &str, name: &str) -> NotesSource {
@@ -44,90 +57,168 @@ pub fn read(markdown: &str, name: &str) -> NotesSource {
     let mut cards = Vec::new();
     let mut skipped: u32 = 0;
     for block in paragraphs(&text) {
-        let lines: Vec<&str> = block.split('\n').collect();
-        if lines.len() == 1 && heading(lines[0]) {
-            continue;
-        }
-        if let Some(at) = lines.iter().position(|l| matches!(l.trim(), "?" | "??")).filter(|at| *at > 0) {
+        let asks = block.iter().position(|l| !l.code && matches!(l.text.trim(), "?" | "??"));
+        if let Some(at) = asks.filter(|at| *at > 0) {
             cards.push(NoteCard {
-                front: lines[..at].join("\n"),
-                back: lines[at + 1..].join("\n"),
-                kind: if lines[at].trim() == "??" { NoteKind::Reversed } else { NoteKind::Basic },
+                front: join(&block[..at]),
+                back: join(&block[at + 1..]),
+                kind: if block[at].text.trim() == "??" { NoteKind::Reversed } else { NoteKind::Basic },
             });
             continue;
         }
-        let mut any = false;
-        for line in &lines {
-            if let Some(card) = inline(line) {
-                cards.push(card);
-                any = true;
-            }
-        }
-        if any {
+        let before = cards.len();
+        cards.extend(block.iter().filter(|l| !l.code).filter_map(|l| inline(l.text)));
+        if cards.len() > before {
             continue;
         }
-        if let Some(front) = highlights_to_cloze(block) {
+        if let Some(front) = highlights_to_cloze(&block) {
             cards.push(NoteCard { front, back: String::new(), kind: NoteKind::Cloze });
             continue;
         }
-        if !block.trim().is_empty() && !heading(block.trim()) {
-            skipped += 1;
-        }
+        skipped += 1;
     }
     NotesSource { name: crate::text::stem(name), cards, skipped }
 }
 
-/// Blocks separated by one or more blank lines.
-fn paragraphs(text: &str) -> Vec<&str> {
+/// A fence's character and length, if `line` opens or closes one.
+fn fence(line: &str) -> Option<(u8, usize)> {
+    let line = line.trim_start();
+    let mark = *line.as_bytes().first().filter(|b| matches!(b, b'`' | b'~'))?;
+    let len = line.bytes().take_while(|b| *b == mark).count();
+    (len >= 3).then_some((mark, len))
+}
+
+/// Paragraphs: lines between blank lines and headings. Fenced code stays
+/// whole in the paragraph it starts in, blank lines and all; a fence
+/// closes at a line of its own character, at least as long, and nothing else.
+fn paragraphs(text: &str) -> Vec<Vec<Line<'_>>> {
     let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("\n\n") {
-        out.push(&rest[..at]);
-        rest = rest[at..].trim_start_matches('\n');
+    let mut block = Vec::new();
+    let mut open: Option<(u8, usize)> = None;
+    for text in text.split('\n') {
+        if let Some((mark, len)) = open {
+            let closes = fence(text).is_some_and(|(m, n)| m == mark && n >= len && n == text.trim().len());
+            if closes {
+                open = None;
+            }
+            block.push(Line { text, code: true });
+        } else if let Some(opens) = fence(text) {
+            open = Some(opens);
+            block.push(Line { text, code: true });
+        } else if text.trim().is_empty() || heading(text) {
+            if !block.is_empty() {
+                out.push(std::mem::take(&mut block));
+            }
+        } else {
+            block.push(Line { text, code: false });
+        }
     }
-    out.push(rest);
+    if !block.is_empty() {
+        out.push(block);
+    }
     out
 }
 
-/// `Front:::Back` (both ways) or `Front::Back` on one line.
+/// `Front:::Back` (both ways) or `Front::Back` on one line, split at its
+/// first separator; a side may be empty, for the plan to list.
 fn inline(line: &str) -> Option<NoteCard> {
-    let (at, len, kind) = if let Some(at) = line.find(":::").filter(|at| *at > 0) {
-        (at, 3, NoteKind::Reversed)
-    } else {
-        (line.find("::").filter(|at| *at > 0)?, 2, NoteKind::Basic)
-    };
+    let at = separator(line).filter(|at| *at > 0)?;
+    let (len, kind) =
+        if line[at..].starts_with(":::") { (3, NoteKind::Reversed) } else { (2, NoteKind::Basic) };
     let (front, back) = (line[..at].trim(), line[at + len..].trim());
-    (!front.is_empty() && !back.is_empty()).then(|| NoteCard {
+    (!front.is_empty() || !back.is_empty()).then(|| NoteCard {
         front: front.to_string(),
         back: back.to_string(),
         kind,
     })
 }
 
-/// The block with each `==text==` as a numbered cloze, if it has any.
-fn highlights_to_cloze(block: &str) -> Option<String> {
+/// Where the first `::` outside inline code and highlights starts.
+fn separator(line: &str) -> Option<usize> {
+    let mut at = 0;
+    while let Some(i) = line[at..].find(['`', '=', ':']).map(|i| at + i) {
+        let rest = &line[i..];
+        if rest.starts_with("::") {
+            return Some(i);
+        }
+        at = if rest.starts_with('`') {
+            // A code span closes at the next run of as many backticks.
+            let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+            code_span_end(&rest[ticks..], ticks).map_or(i + ticks, |end| i + ticks + end)
+        } else if let Some(inner) = rest.strip_prefix("==") {
+            highlight(inner).map_or(i + 2, |end| i + 2 + end + 2)
+        } else {
+            i + 1
+        };
+    }
+    None
+}
+
+/// The end of a code span opened by `ticks` backticks, after its closing run.
+fn code_span_end(after: &str, ticks: usize) -> Option<usize> {
+    let mut at = 0;
+    while let Some(i) = after[at..].find('`').map(|i| at + i) {
+        let run = after[i..].bytes().take_while(|b| *b == b'`').count();
+        if run == ticks {
+            return Some(i + run);
+        }
+        at = i + run;
+    }
+    None
+}
+
+/// The length of a highlight's text, given what follows its opening `==`:
+/// text up to the next `==`, not empty and not starting or ending with `=`.
+fn highlight(inner: &str) -> Option<usize> {
+    let end = inner.find("==")?;
+    (end > 0 && !inner.starts_with('=') && !inner[..end].ends_with('=')).then_some(end)
+}
+
+/// The block with each `==text==` outside fenced code as a numbered cloze,
+/// if it has any.
+fn highlights_to_cloze(block: &[Line<'_>]) -> Option<String> {
     let mut out = String::new();
-    let mut rest = block;
     let mut n = 0;
+    let mut at = 0;
+    while at < block.len() {
+        if at > 0 {
+            out.push('\n');
+        }
+        if block[at].code {
+            out.push_str(block[at].text);
+            at += 1;
+            continue;
+        }
+        let end = block[at..].iter().position(|l| l.code).map_or(block.len(), |i| at + i);
+        clozes(&join(&block[at..end]), &mut n, &mut out);
+        at = end;
+    }
+    (n > 0).then_some(out)
+}
+
+/// `text` onto `out` with each highlight a cloze, numbered on from `n`.
+fn clozes(text: &str, n: &mut u32, out: &mut String) {
+    let mut rest = text;
     while let Some(at) = rest.find("==") {
         let inner = &rest[at + 2..];
-        match inner.find("==") {
-            Some(end) if end > 0 && !inner[..end].contains('=') => {
-                n += 1;
-                out.push_str(&rest[..at]);
-                out.push_str("{{c");
-                out.push_str(&n.to_string());
+        if let Some(end) = highlight(inner) {
+            *n += 1;
+            out.push_str(&rest[..at]);
+            out.push_str("{{c");
+            out.push_str(&n.to_string());
+            out.push_str("::");
+            out.push_str(&inner[..end]);
+            // A cloze's last `::` starts its hint: an empty one keeps each
+            // `::` in the highlight part of the answer.
+            if inner[..end].contains("::") {
                 out.push_str("::");
-                out.push_str(&inner[..end]);
-                out.push_str("}}");
-                rest = &inner[end + 2..];
             }
-            _ => {
-                out.push_str(&rest[..at + 2]);
-                rest = inner;
-            }
+            out.push_str("}}");
+            rest = &inner[end + 2..];
+        } else {
+            out.push_str(&rest[..at + 2]);
+            rest = inner;
         }
     }
     out.push_str(rest);
-    (n > 0).then_some(out)
 }

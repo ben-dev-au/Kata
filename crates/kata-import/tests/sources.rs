@@ -449,3 +449,59 @@ fn a_first_row_starting_with_a_or_q_is_a_card_not_a_header() {
         assert!(text::read(header.as_bytes(), "words.txt").header, "{header}");
     }
 }
+
+fn cards(markdown: &str) -> Vec<(String, String, notes::NoteKind)> {
+    notes::read(markdown, "n.md").cards.into_iter().map(|c| (c.front, c.back, c.kind)).collect()
+}
+
+fn card(front: &str, back: &str, kind: notes::NoteKind) -> (String, String, notes::NoteKind) {
+    (front.to_string(), back.to_string(), kind)
+}
+
+#[test]
+fn a_separator_inside_a_code_fence_makes_no_card() {
+    assert_eq!(cards("Intro\n\n```rust\nuse std::collections::HashMap;\n\nlet a = b::c();\n```\n").len(), 0);
+    assert_eq!(cards("~~~~\nx::y\n~~~\nstill::code\n~~~~\n").len(), 0);
+    assert_eq!(cards("Call `std::mem::take` to move out.").len(), 0);
+    // Code that is part of a card stays in it, blank lines and all.
+    assert_eq!(
+        cards("How do you print?\n?\n```\nprint(1)\n\nprint(2)\n```"),
+        [card("How do you print?", "```\nprint(1)\n\nprint(2)\n```", Basic)]
+    );
+    // A highlight in code is code, not a cloze.
+    assert_eq!(cards("```\nif a == b && c == d {}\n```").len(), 0);
+}
+
+#[test]
+fn a_heading_just_above_a_question_stays_off_the_card() {
+    assert_eq!(cards("# Topic\nWhat is it?\n?\nThe answer"), [card("What is it?", "The answer", Basic)]);
+    assert_eq!(cards("Intro\n## Words\nchat::cat"), [card("chat", "cat", Basic)]);
+}
+
+#[test]
+fn colons_inside_a_highlight_stay_in_the_cloze() {
+    assert_eq!(cards("Use ==std::vector== here."), [card("Use {{c1::std::vector::}} here.", "", Cloze)]);
+    assert_eq!(cards("Use ==this== for::that"), [card("Use ==this== for", "that", Basic)]);
+}
+
+#[test]
+fn a_line_of_spaces_ends_a_paragraph() {
+    let source = notes::read("Question\n?\nAnswer\n   \t\nNext paragraph of prose.", "n.md");
+    assert_eq!(
+        source.cards,
+        [notes::NoteCard { front: "Question".into(), back: "Answer".into(), kind: Basic }]
+    );
+    assert_eq!(source.skipped, 1);
+}
+
+#[test]
+fn the_first_separator_on_a_line_decides_the_card() {
+    assert_eq!(cards("Q:: A ::: B"), [card("Q", "A ::: B", Basic)]);
+    assert_eq!(cards("Term:::Meaning::more"), [card("Term", "Meaning::more", Reversed)]);
+}
+
+#[test]
+fn a_highlight_holding_an_equals_sign_is_a_cloze() {
+    assert_eq!(cards("Use ==a=b== here."), [card("Use {{c1::a=b}} here.", "", Cloze)]);
+    assert_eq!(cards("x === y").len(), 0);
+}
