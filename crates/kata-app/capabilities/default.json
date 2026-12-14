@@ -23,6 +23,7 @@
     "allow-archived",
     "allow-recently-deleted",
     "allow-restore-deleted",
+    "allow-stats",
     "allow-study",
     "allow-today",
     "allow-catching-up",

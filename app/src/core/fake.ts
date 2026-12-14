@@ -59,6 +59,7 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type Stats,
   type Workload,
 } from "./api";
 import { clozeNumbers } from "../editor/cloze";
@@ -72,7 +73,8 @@ import { FakeImports } from "./fake-import";
 import { FakeRewinds, type FakePoint } from "./fake-rewind";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { INTERVAL_MS } from "./fake-catching-up";
-import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
+import { statsOf, type StatsPrompt } from "./fake-stats";
+import { answerTimes, holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
 import { normalisedSetting, workloadOf } from "./fake-workload";
 import { counted, dayIn, isZone, type ZonedDay } from "./zoned";
 import { nameProblem, trimmedName } from "./names";
@@ -596,6 +598,8 @@ export class FakeCore implements CoreApi {
   #deleteCountsFail = false;
   #checkDelay = 0;
   #studyDelay = 0;
+  #statsDelay = 0;
+  #statsFail = false;
   #readsFail = false;
   #workloadFails = false;
   /** Every answer recorded, by review id. */
@@ -1955,6 +1959,46 @@ export class FakeCore implements CoreApi {
     );
   }
 
+  stats(asked: Day): Promise<Stats> {
+    const ms = this.#statsDelay;
+    const waited = ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+    return waited.then(() =>
+      this.#afterOwnWrites(() =>
+        this.#answer(() => {
+          if (this.#statsFail) throw new CoreError({ kind: "failed", message: "database is locked" });
+          const day = checkDay(asked);
+        const source = this.#todaySource(day);
+        const due = source.prompts.flatMap((p) => (p.due === null ? [] : [p.due]));
+        return statsOf(
+          { answers: [...this.#reviews.values()], prompts: this.#statsPrompts(), due, seenMs: answerTimes(source.answers).seenMs, dailyMinutes: this.#workload().dailyMinutes },
+          day,
+        );
+      }),
+      ),
+    );
+  }
+
+  /** Every prompt every live card asks, with its live answers in time order and whether each left it strong. */
+  #statsPrompts(): StatsPrompt[] {
+    const answered = new Map<string, FakeReview[]>();
+    for (const r of this.#reviews.values()) {
+      if (!r.live) continue;
+      const key = `${r.card}/${r.key}`;
+      answered.set(key, [...(answered.get(key) ?? []), r]);
+    }
+    const prompts: StatsPrompt[] = [];
+    for (const card of this.#cardsById.values()) {
+      for (const [key, schedule] of card.prompts) {
+        const reviews = (answered.get(`${card.id}/${key}`) ?? []).sort((a, b) => a.at - b.at);
+        // An answer left its prompt as the next answer found it; the last, as it is now.
+        const answers = reviews.map((r, i) => ({ at: r.at, strong: (reviews[i + 1]?.before ?? schedule).strong }));
+        const before = reviews[0]?.before ?? schedule;
+        prompts.push({ card: card.id, answers, drawnStrong: before.strong ? { since: before.last ?? card.added } : null });
+      }
+    }
+    return prompts;
+  }
+
   workload(): Promise<Workload> {
     return this.#afterOwnWrites(() =>
       this.#answer(() => {
@@ -2118,6 +2162,16 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests: make each study page take `ms` to read. */
+  /** For tests: make Stats take `ms` to answer. */
+  slowStats(ms: number): void {
+    this.#statsDelay = ms;
+  }
+
+  /** For tests: make Stats fail to read, or read again. */
+  failStats(fail: boolean): void {
+    this.#statsFail = fail;
+  }
+
   slowStudies(ms: number): void {
     this.#studyDelay = ms;
   }

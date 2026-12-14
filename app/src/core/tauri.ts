@@ -3,6 +3,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   CoreError,
   type SyncStatus,
+  type Stats,
   type Accents,
   type AppInfo,
   type Archived,
@@ -166,6 +167,10 @@ export class TauriCore implements CoreApi {
 
   workload(): Promise<Workload> {
     return call("workload", {});
+  }
+
+  stats(day: Day): Promise<Stats> {
+    return call("stats", { day });
   }
 
   setSetting(name: string, value: string): Promise<void> {

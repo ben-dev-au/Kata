@@ -25,6 +25,7 @@ pub const COMMANDS: &[&str] = &[
     "today",
     "catching_up",
     "workload",
+    "stats",
     "set_setting",
     "set_deck_course",
     "review",

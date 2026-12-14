@@ -781,6 +781,30 @@ export interface SyncStatus {
   clockAhead: ClockAhead | null;
 }
 
+/** One of the next 7 days' load. */
+export interface NextDay {
+  /** Days since 1970, in the zone asked in. */
+  localDay: number;
+  /** Prompts due that day; today's with every one overdue. */
+  prompts: number;
+  /** The minutes they are expected to take, at your recent pace. */
+  minutes: number;
+  /** The daily time, if one is set. */
+  dailyMinutes: number | null;
+}
+
+/** What the Stats screen shows (decision 69): progress, never streaks or rankings. */
+export interface Stats {
+  /** Cards mastered over time: each day (days since 1970) the count changed on, with the count at its end, oldest first. */
+  mastered: readonly (readonly [number, number])[];
+  /** Cards answered on each of the last 30 days, today last. */
+  studied: readonly number[];
+  /** Of each card's first answer on each of those days, the share Good or Easy; null with no answers. */
+  rightFirstTime: number | null;
+  /** Today and the 6 days after. */
+  nextWeek: readonly NextDay[];
+}
+
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
@@ -833,6 +857,8 @@ export interface CoreApi {
   catchingUp(day: Day): Promise<number | null>;
   /** The workload settings, once queued writes have landed. */
   workload(): Promise<Workload>;
+  /** What the Stats screen shows on `day`, once queued writes have landed. */
+  stats(day: Day): Promise<Stats>;
   /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */
   setSetting(name: string, value: string): Promise<void>;
   /** Set a deck's assessment dates (`YYYY-MM-DD`), its nice-to-learn mark, or both; one left out is left as it is. */

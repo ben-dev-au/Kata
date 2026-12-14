@@ -259,6 +259,21 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         expect(names, `${at}: the deck list's order`).toEqual(arg);
         break;
       }
+      case "stats": {
+        // Cards studied today and yesterday, right first time, and the prompts due on each of the next 7 days.
+        const stats = await core.stats(day());
+        const got: Record<string, unknown> = {
+          studiedToday: stats.studied.at(-1),
+          studiedYesterday: stats.studied.at(-2),
+          rightFirstTime: stats.rightFirstTime,
+          nextWeekPrompts: stats.nextWeek.map((d) => d.prompts),
+        };
+        for (const [field, expected] of Object.entries(arg)) {
+          expect(Object.keys(got), `${at}: no stats field ${field}`).toContain(field);
+          expect(got[field], `${at}: ${field}`).toEqual(expected);
+        }
+        break;
+      }
       case "decks":
       case "hiddenDecks": {
         const rows = verb === "decks" ? (await core.decks(day())).decks : await core.hiddenDecks(day());

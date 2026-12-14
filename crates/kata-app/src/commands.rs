@@ -227,6 +227,15 @@ pub fn decks(lib: &Library, day: &DayInput) -> Result<DeckList, CommandError> {
     Ok(DeckList { decks: lib.decks(&day)?, day })
 }
 
+/// What the Stats screen shows, on the user's day.
+///
+/// # Errors
+/// As [`checked_day`]; the library's own errors.
+pub fn stats(lib: &Library, day: &DayInput) -> Result<kata_core::store::StatsView, CommandError> {
+    let day = checked_day(lib, day)?;
+    Ok(lib.stats(&day)?)
+}
+
 /// Every deck with its counts, and the day they were counted for.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct DeckList {

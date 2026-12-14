@@ -379,6 +379,17 @@ async fn catching_up(
     after_writes(shared, timing, move |lib| commands::catching_up(lib, &day)).await
 }
 
+/// What the Stats screen shows on the user's day, once this session's
+/// queued writes have landed.
+#[tauri::command]
+async fn stats(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<kata_core::store::StatsView, CommandError> {
+    after_own_writes(shared, timing, move |lib| commands::stats(lib, &day)).await
+}
+
 /// The workload settings, once this session's queued writes have landed.
 #[tauri::command]
 async fn workload(

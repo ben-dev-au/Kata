@@ -28,6 +28,7 @@ pub fn handlers<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool +
         today,
         catching_up,
         workload,
+        stats,
         set_setting,
         set_deck_course,
         review,

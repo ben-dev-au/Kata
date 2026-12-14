@@ -127,6 +127,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.setDeckLanguage(text("deck"), text("language"));
         case "today":
           return await fake.today(a["day"] as Day);
+        case "stats":
+          return await fake.stats(a["day"] as Day);
         case "workload":
           return await fake.workload();
         case "set_setting":
@@ -571,6 +573,7 @@ test("each argument reaches its command by name", async () => {
   await core.study(query, "c", 9);
   await core.today(query.day);
   await core.workload();
+  await core.stats(day);
   await core.setSetting("daily_minutes", "20");
   await core.setDeckCourse("d", { nice: true });
   await core.review(prompt, "good", "typed", 1_200);
@@ -616,6 +619,7 @@ test("each argument reaches its command by name", async () => {
     ["study", { query, after: "c", limit: 9 }],
     ["today", { day: query.day }],
     ["workload", {}],
+    ["stats", { day }],
     ["set_setting", { name: "daily_minutes", value: "20" }],
     ["set_deck_course", { deck: "d", assessments: null, nice: true }],
     ["review", { prompt, grade: "good", mode: "typed", durationMs: 1_200 }],
