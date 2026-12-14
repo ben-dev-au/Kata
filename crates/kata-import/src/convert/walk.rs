@@ -451,17 +451,25 @@ impl<'a> Walker<'a> {
     /// An image's Markdown: a file in the package, a web address, or
     /// image bytes written into the field itself.
     fn image(&mut self, n: Id) -> Option<String> {
+        let target = self.image_target(n)?;
+        let alt = escape_label(self.dom.attr(n, "alt").unwrap_or(""));
+        Some(format!("![{alt}]({target})"))
+    }
+
+    /// Where an image points once imported, counted and listed: a file in
+    /// the package (linked, or missing), a web address, or `inline:<n>` for
+    /// image bytes written into the field. `None` when it can't be kept.
+    fn image_target(&mut self, n: Id) -> Option<String> {
         let src = self.dom.attr(n, "src").unwrap_or("");
         if src.is_empty() {
             return None;
         }
         self.changes.images += 1;
-        let alt = escape_label(self.dom.attr(n, "alt").unwrap_or(""));
         if let Some(data) = src.strip_prefix("data:") {
             return match inline_image(data) {
                 Inline::Bytes(bytes) => {
                     self.images.push(bytes);
-                    Some(format!("![{alt}](inline:{})", self.images.len() - 1))
+                    Some(format!("inline:{}", self.images.len() - 1))
                 }
                 Inline::TooLarge => {
                     self.changes.inline_too_large += 1;
@@ -482,7 +490,7 @@ impl<'a> Walker<'a> {
                 self.changes.missing.push(name.clone());
             }
         }
-        Some(format!("![{alt}]({})", encode_uri(&name)))
+        Some(encode_uri(&name))
     }
 
     /// A block element's Markdown: its paragraphs, lists, tables and code.
@@ -698,7 +706,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Tables Markdown can't hold stay as plain HTML: structure only, no styles or scripts.
-    fn clean(&self, el: Id) -> String {
+    fn clean(&mut self, el: Id) -> String {
         let keep = |root: bool, name: &str| {
             if root {
                 matches!(name, "rowspan" | "colspan")
@@ -706,7 +714,23 @@ impl<'a> Walker<'a> {
                 matches!(name, "rowspan" | "colspan" | "src" | "href" | "alt")
             }
         };
-        let html = self.dom.outer_html(el, &keep, &|name| DROP.contains(&name.to_ascii_lowercase().as_str()));
+        // Its images are kept as the Markdown ones are: stored, listed, or
+        // left out, each pointing where it will once imported.
+        let images: HashMap<Id, Option<String>> = self
+            .dom
+            .descendants(el)
+            .into_iter()
+            .filter(|&d| self.dom.tag(d) == Some("img"))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|d| (d, self.image_target(d)))
+            .collect();
+        let html = self.dom.outer_html(
+            el,
+            &keep,
+            &|name| DROP.contains(&name.to_ascii_lowercase().as_str()),
+            &images,
+        );
         drop_line_breaks(&html)
     }
 

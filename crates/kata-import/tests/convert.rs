@@ -743,3 +743,18 @@ fn formatting_with_very_deep_nesting_inside_still_keeps_markers_apart() {
     let html = format!("<b>{}a{}</b><b>c</b>", "<span>".repeat(200), "</span>".repeat(200));
     assert_eq!(convert(&html).markdown, "**a**<b>c</b>");
 }
+
+#[test]
+fn images_in_a_table_kept_as_html_are_stored_and_listed() {
+    let got = convert(&format!(
+        "<table><tr><td colspan=\"2\"><img src=\"heart.png\" alt=\"a heart\"> <img src=\"gone.png\"> \
+         <img src=\"data:image/png;base64,{PNG}\"></td></tr></table>"
+    ));
+    assert_eq!(got.changes.kept_html, 1, "{}", got.markdown);
+    assert_eq!(got.changes.linked, ["heart.png"]);
+    assert_eq!(got.changes.missing, ["gone.png"]);
+    assert_eq!(got.inline_images.len(), 1);
+    assert!(got.markdown.contains("src=\"heart.png\""), "{}", got.markdown);
+    assert!(got.markdown.contains("src=\"inline:0\""), "{}", got.markdown);
+    assert!(!got.markdown.contains("data:"), "{}", got.markdown);
+}

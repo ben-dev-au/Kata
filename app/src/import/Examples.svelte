@@ -40,7 +40,7 @@
           at = 0;
         }}
       >
-        {#each examples as ex, i (ex.what)}
+        {#each examples as ex, i (i)}
           <option value={i}>{EXAMPLE_WORDS[ex.what] ?? ex.what} ({ex.cards.length})</option>
         {/each}
       </select>
@@ -56,7 +56,7 @@
       {#if card.before.length > 0}
         <section class="pane" aria-labelledby="{id}-before" data-before>
           <h3 id="{id}-before">In {source}</h3>
-          {#each card.before as field (field.name)}
+          {#each card.before as field, f (f)}
             <p class="field"><small>{field.name}</small><span dir="auto">{field.text}</span></p>
           {/each}
         </section>

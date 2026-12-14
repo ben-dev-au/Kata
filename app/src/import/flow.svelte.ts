@@ -37,9 +37,17 @@ export class ImportFlow {
   options: PlanOptions = $state.raw({});
   /** Asked to stop; it stops after the batch being written. */
   stopping = $state(false);
+  /** A plan is being built again; Import waits for it. */
+  planning = $state(false);
 
   #id: ImportId | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  /** Counts each let-go, so a reply for an import let go since is dropped. */
+  #generation = 0;
+  /** Counts each plan asked for, so only the latest reply is shown. */
+  #asked = 0;
+  /** The choices last asked for, which the next change builds on. */
+  #wanted: PlanOptions = {};
   readonly #core: CoreApi;
   readonly #written: () => Promise<void>;
 
@@ -68,41 +76,72 @@ export class ImportFlow {
   /** A file dropped on the window, if one was; `true` when it was taken. */
   async checkDropped(): Promise<boolean> {
     if (this.stage !== "choose") return false;
+    const generation = this.#generation;
     const id = await this.#core.importDropped();
     if (id === null) return false;
+    // Something else began while asking: the drop isn't wanted.
+    if (this.stage !== "choose" || generation !== this.#generation) {
+      await this.#core.importForget(id).catch(() => undefined);
+      return false;
+    }
     await this.#begin("", 0, () => Promise.resolve(id));
     return true;
   }
 
   async #begin(name: string, size: number, start: () => Promise<ImportId>): Promise<void> {
-    await this.forget();
+    const generation = ++this.#generation;
+    await this.#letGo();
+    const current = () => generation === this.#generation;
     this.problem = "";
     this.reading = name;
     this.size = size;
     this.sent = 0;
     this.options = {};
+    this.#wanted = {};
     this.stage = "reading";
+    let id: ImportId | null = null;
     try {
-      this.#id = await start();
-      this.plan = await this.#core.importPlan(this.#id, this.options);
+      id = await start();
+      if (!current()) {
+        // Let go while it was still being sent.
+        await this.#core.importForget(id).catch(() => undefined);
+        return;
+      }
+      this.#id = id;
+      const plan = await this.#core.importPlan(id, {});
+      if (!current()) return;
+      this.plan = plan;
       this.stage = "plan";
     } catch (error) {
+      if (!current()) {
+        if (id !== null) await this.#core.importForget(id).catch(() => undefined);
+        return;
+      }
       this.problem = problemOf(error);
       this.stage = "choose";
       await this.forget();
     }
   }
 
-  /** Build the plan again with a choice changed. */
+  /** Build the plan again with a choice changed; only the latest reply is shown. */
   async choose(change: PlanOptions): Promise<void> {
-    if (this.#id === null || this.stage !== "plan") return;
-    const options = { ...this.options, ...change };
+    const id = this.#id;
+    if (id === null || this.stage !== "plan") return;
+    const options = { ...this.#wanted, ...change };
+    this.#wanted = options;
+    const asked = ++this.#asked;
+    this.planning = true;
+    const latest = () => asked === this.#asked && id === this.#id && this.stage === "plan";
     try {
-      this.plan = await this.#core.importPlan(this.#id, options);
+      const plan = await this.#core.importPlan(id, options);
+      if (!latest()) return;
+      this.plan = plan;
       this.options = options;
       this.problem = "";
     } catch (error) {
-      this.problem = problemOf(error);
+      if (latest()) this.problem = problemOf(error);
+    } finally {
+      if (asked === this.#asked) this.planning = false;
     }
   }
 
@@ -111,7 +150,7 @@ export class ImportFlow {
   }
 
   role(column: number, role: ColumnRole): Promise<void> {
-    const roles = [...(this.plan?.columns?.roles ?? [])];
+    const roles = [...(this.#wanted.roles ?? this.plan?.columns?.roles ?? [])];
     roles[column] = role;
     return this.choose({ roles });
   }
@@ -121,11 +160,12 @@ export class ImportFlow {
   }
 
   async start(): Promise<void> {
-    if (this.#id === null || this.stage !== "plan") return;
+    const plan = this.plan;
+    if (this.#id === null || this.stage !== "plan" || this.planning || plan === null) return;
     this.problem = "";
     this.stopping = false;
     try {
-      await this.#core.importStart(this.#id);
+      await this.#core.importStart(this.#id, plan.version);
     } catch {
       this.problem = "Kata couldn't start the import. Try again.";
       return;
@@ -163,6 +203,40 @@ export class ImportFlow {
     }, POLL_MS);
   }
 
+  /** Leaving the screen: an import running carries on to its end, then
+   * the library reads again and the import goes; any other is let go. */
+  async leave(): Promise<void> {
+    const id = this.#id;
+    if (id === null || this.stage !== "importing") {
+      await this.forget();
+      return;
+    }
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#id = null;
+    this.#generation += 1;
+    const core = this.#core;
+    const written = this.#written;
+    const follow = (): void => {
+      setTimeout(() => {
+        void core.importProgress(id).then(
+          async (run) => {
+            if (run.state === "running" || run.state === "waiting") {
+              follow();
+              return;
+            }
+            await written();
+            await core.importForget(id).catch(() => undefined);
+          },
+          () => undefined,
+        );
+      }, POLL_MS);
+    };
+    follow();
+  }
+
   async stop(): Promise<void> {
     if (this.#id === null || this.stage !== "importing") return;
     this.stopping = true;
@@ -179,14 +253,20 @@ export class ImportFlow {
     this.stage = "choose";
   }
 
-  /** Let the import go (leaving the screen). */
+  /** Let the import go, stopping one that is running. */
   async forget(): Promise<void> {
+    this.#generation += 1;
+    await this.#letGo();
+  }
+
+  async #letGo(): Promise<void> {
     if (this.#timer !== null) {
       clearTimeout(this.#timer);
       this.#timer = null;
     }
     const id = this.#id;
     this.#id = null;
+    this.planning = false;
     if (id !== null) await this.#core.importForget(id).catch(() => undefined);
   }
 }

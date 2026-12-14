@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use kata_core::day::Day;
 use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
-use kata_core::store::{ImportCollection, Library};
+use kata_core::store::ImportCollection;
 use kata_import::apply::{self, LibraryAccess};
 use kata_import::notes::{self, NotesSource};
 use kata_import::plan::{self, ImportPlan};
@@ -34,8 +34,18 @@ pub const EXTENSIONS: &[&str] = &["apkg", "colpkg", "mochi", "csv", "tsv", "txt"
 /// Rows shown to choose columns by.
 const SAMPLE_ROWS: usize = 3;
 
-/// Cards of a deck read to find rows already there.
-const KNOWN_ROWS: u32 = 5_000;
+/// Cards of a deck read at a time to find rows already there, each page
+/// taking the library on its own, so study isn't held up meanwhile.
+const KNOWN_ROWS: u32 = 1_000;
+
+/// How many imports may be open at once; opening another lets go of the
+/// oldest that isn't running.
+pub const MAX_OPEN: usize = 8;
+
+const TOO_MANY: &str = "Too many imports are running. Wait for one to finish, then try again.";
+
+const PANICKED: &str =
+    "Something went wrong while importing. The cards that came in before it are kept; try the rest again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -104,7 +114,10 @@ struct Session {
     dir: PathBuf,
     input: Mutex<Input>,
     read: Mutex<Option<Read>>,
-    plan: Mutex<Option<Arc<ImportPlan>>>,
+    /// The latest plan built, with its version.
+    plan: Mutex<Option<(u32, Arc<ImportPlan>)>>,
+    /// The last version handed out; each plan asked for takes the next.
+    versions: AtomicU32,
     run: Mutex<Run>,
     stop: AtomicBool,
 }
@@ -144,6 +157,7 @@ impl Imports {
         format: Format,
         input: impl FnOnce(&Path) -> Result<Input, CommandError>,
     ) -> Result<ImportId, CommandError> {
+        self.make_room()?;
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let dir = self.scratch.join(id.to_string());
         fs::create_dir_all(&dir).map_err(|e| CommandError::Failed { message: e.to_string() })?;
@@ -161,11 +175,34 @@ impl Imports {
             input: Mutex::new(input),
             read: Mutex::new(None),
             plan: Mutex::new(None),
+            versions: AtomicU32::new(0),
             run: Mutex::new(Run::Waiting),
             stop: AtomicBool::new(false),
         };
         lock(&self.sessions).insert(id, Arc::new(session));
         Ok(id)
+    }
+
+    /// Lets go of the oldest import that isn't running while
+    /// [`MAX_OPEN`] are open.
+    fn make_room(&self) -> Result<(), CommandError> {
+        loop {
+            let oldest = {
+                let sessions = lock(&self.sessions);
+                if sessions.len() < MAX_OPEN {
+                    return Ok(());
+                }
+                sessions
+                    .iter()
+                    .filter(|(_, s)| !matches!(*lock(&s.run), Run::Running(_)))
+                    .map(|(id, _)| *id)
+                    .min()
+            };
+            let Some(oldest) = oldest else {
+                return Err(CommandError::BadInput { message: TOO_MANY.into() });
+            };
+            self.forget(oldest);
+        }
     }
 
     fn largest(&self, format: Format) -> u64 {
@@ -233,7 +270,11 @@ impl Imports {
         }
         let path = path.to_path_buf();
         let id = self.add(name, format, |_| Ok(Input::File(path))).ok()?;
-        *lock(&self.dropped) = Some(id);
+        // One the screen never took is let go: only the last drop is asked for.
+        let untaken = lock(&self.dropped).replace(id);
+        if let Some(untaken) = untaken {
+            self.forget(untaken);
+        }
         Some(id)
     }
 
@@ -269,6 +310,9 @@ impl Imports {
         library: &L,
     ) -> Result<PlanView, CommandError> {
         let session = self.session(id)?;
+        // Taken before waiting for the read, so a plan asked for later is
+        // never replaced by one asked for earlier that finishes after it.
+        let version = session.versions.fetch_add(1, Ordering::SeqCst) + 1;
         let mut read = lock(&session.read);
         if read.is_none() {
             *read = Some(self.read(&session)?);
@@ -291,8 +335,7 @@ impl Imports {
                     None => text::guess_roles(rows, header),
                 };
                 let kind = options.kind.unwrap_or(CardKind::Basic);
-                let (known, here) =
-                    library.with(|lib| known_rows(lib, &source.name)).map_err(CommandError::from)?;
+                let (known, here) = known_rows(library, &source.name).map_err(CommandError::from)?;
                 let mut plan = plan::build_text(source, &roles, kind, &known);
                 join(&mut plan, here);
                 let names = if header {
@@ -310,8 +353,7 @@ impl Imports {
                 (plan, Some(columns))
             }
             Read::Notes(source) => {
-                let (known, here) =
-                    library.with(|lib| known_rows(lib, &source.name)).map_err(CommandError::from)?;
+                let (known, here) = known_rows(library, &source.name).map_err(CommandError::from)?;
                 let mut plan = plan::build_notes(source, &known);
                 join(&mut plan, here);
                 (plan, None)
@@ -335,8 +377,11 @@ impl Imports {
             },
             columns,
         );
-        *lock(&session.plan) = Some(Arc::new(plan));
-        Ok(view)
+        let mut latest = lock(&session.plan);
+        if latest.as_ref().is_none_or(|(v, _)| *v < version) {
+            *latest = Some((version, Arc::new(plan)));
+        }
+        Ok(PlanView { version, ..view })
     }
 
     fn read(&self, session: &Session) -> Result<Read, CommandError> {
@@ -350,14 +395,20 @@ impl Imports {
         };
         drop(input);
         let limits = &self.limits;
+        // A chosen file is kept here under a name of Kata's own, so what it
+        // holds is named after the file the person chose.
+        let named = |mut package: Package| {
+            package.name = text::stem(&session.name);
+            Read::Package(Box::new(package))
+        };
         let read = match session.format {
-            Format::Anki => Read::Package(Box::new(
-                anki::read(&path, limits, &session.dir).map_err(|e| import_error(&e))?,
-            )),
-            Format::Mochi => {
-                Read::Package(Box::new(mochi::read(&path, limits).map_err(|e| import_error(&e))?))
+            Format::Anki => named(anki::read(&path, limits, &session.dir).map_err(|e| import_error(&e))?),
+            Format::Mochi => named(mochi::read(&path, limits).map_err(|e| import_error(&e))?),
+            Format::Excel => {
+                let mut source = xlsx::read(&path, limits).map_err(|e| import_error(&e))?;
+                source.name = text::stem(&session.name);
+                Read::Text(source)
             }
-            Format::Excel => Read::Text(xlsx::read(&path, limits).map_err(|e| import_error(&e))?),
             Format::Text => Read::Text(text::read(&read_capped(&path, limits.text_bytes)?, &session.name)),
             Format::Notes => {
                 let bytes = read_capped(&path, limits.text_bytes)?;
@@ -369,19 +420,26 @@ impl Imports {
         Ok(read)
     }
 
-    /// Start writing the import's last plan, on a thread of its own.
+    /// Start writing the import's plan `version`, on a thread of its own.
     ///
     /// # Errors
-    /// `BadId`; `BadInput` with no plan yet, or once started.
+    /// `BadId`; `BadInput` with no plan yet, for a version that isn't the
+    /// latest (the page shows a plan since built again), or once started.
     pub fn start<L: LibraryAccess + Send + Sync + 'static>(
         &self,
         id: ImportId,
+        version: u32,
         library: Arc<L>,
     ) -> Result<(), CommandError> {
         let session = self.session(id)?;
-        let plan = lock(&session.plan)
+        let (latest, plan) = lock(&session.plan)
             .clone()
             .ok_or_else(|| CommandError::BadInput { message: "no plan yet".into() })?;
+        if latest != version {
+            return Err(CommandError::BadInput {
+                message: "the plan has changed since; check it again".into(),
+            });
+        }
         {
             let mut run = lock(&session.run);
             if !matches!(*run, Run::Waiting) {
@@ -397,7 +455,10 @@ impl Imports {
         let limits = self.limits;
         std::thread::spawn(move || {
             let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
-            let result = (|| {
+            // A bug that panics ends the run as failed, never leaving it
+            // running for ever; each batch is one transaction, so what came
+            // in before it stays whole.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut files = match (session.format, &path) {
                     (Format::Anki, Some(path)) => Some(PackageFiles::open(path, &limits)?),
                     (Format::Mochi, Some(path)) => Some(PackageFiles::open_attachments(path, &limits)?),
@@ -405,10 +466,11 @@ impl Imports {
                 };
                 let progress = |p| *lock(&session.run) = Run::Running(import_view::running(p));
                 apply::apply(&plan, files.as_mut(), library.as_ref(), &progress, &session.stop)
-            })();
+            }));
             *lock(&session.run) = Run::Done(match result {
-                Ok(done) => RunView::Done { summary: import_view::summary(&done, total) },
-                Err(e) => RunView::Failed { message: e.to_string() },
+                Ok(Ok(done)) => RunView::Done { summary: import_view::summary(&done, total) },
+                Ok(Err(e)) => RunView::Failed { message: e.to_string() },
+                Err(_) => RunView::Failed { message: PANICKED.into() },
             });
         });
         Ok(())
@@ -487,19 +549,35 @@ fn join(plan: &mut ImportPlan, here: Option<CollectionId>) {
 /// The fronts and backs of the cards in top-level decks named `name`,
 /// which a text import's rows already here are matched against, and the
 /// collection of the first such deck that holds one.
-fn known_rows(lib: &Library, name: &str) -> kata_core::Result<(KnownRows, Option<CollectionId>)> {
+fn known_rows<L: LibraryAccess>(
+    library: &L,
+    name: &str,
+) -> kata_core::Result<(KnownRows, Option<CollectionId>)> {
     let mut known = HashSet::new();
     let mut here = None;
     if name.is_empty() {
         return Ok((known, here));
     }
-    let day = Day::utc(lib.now_ms());
-    let decks = lib.decks(&day)?;
+    let decks = library.with(|lib| lib.decks(&Day::utc(lib.now_ms())))?;
     for deck in decks.into_iter().filter(|d| d.parent.is_none() && d.name.eq_ignore_ascii_case(name)) {
         let before = known.len();
-        for row in lib.cards_page(deck.id, None, KNOWN_ROWS)? {
-            if let Some(card) = lib.card_for_edit(row.id)? {
-                known.insert((card.front, card.back));
+        let mut after = None;
+        loop {
+            let page = library.with(|lib| {
+                let rows = lib.cards_page(deck.id, after, KNOWN_ROWS)?;
+                let last = rows.last().map(|r| r.id);
+                let mut sides = Vec::with_capacity(rows.len());
+                for row in rows {
+                    if let Some(card) = lib.card_for_edit(row.id)? {
+                        sides.push((card.front, card.back));
+                    }
+                }
+                Ok((sides, last))
+            })?;
+            known.extend(page.0);
+            match page.1 {
+                Some(last) => after = Some(last),
+                None => break,
             }
         }
         if here.is_none() && known.len() > before {

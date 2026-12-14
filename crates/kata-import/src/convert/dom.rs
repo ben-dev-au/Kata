@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use html5ever::tendril::{StrTendril, TendrilSink};
@@ -270,6 +271,7 @@ impl Dom {
         id: Id,
         keep: &dyn Fn(bool, &str) -> bool,
         drop: &dyn Fn(&str) -> bool,
+        sources: &HashMap<Id, Option<String>>,
     ) -> String {
         let mut out = String::new();
         // Each step either opens a node or closes an element.
@@ -286,9 +288,19 @@ impl Dom {
                     if *html && n != id && drop(name) {
                         continue;
                     }
+                    // An element whose source is set here: left out with
+                    // none, else pointing at what it's given.
+                    let source = sources.get(&n);
+                    if source.is_some_and(Option::is_none) {
+                        continue;
+                    }
                     out.push('<');
                     out.push_str(name);
                     for (k, v) in attrs.iter().filter(|(k, _)| keep(n == id, k)) {
+                        let v = match source {
+                            Some(Some(src)) if k == "src" => src.as_str(),
+                            _ => v.as_str(),
+                        };
                         out.push(' ');
                         out.push_str(k);
                         out.push_str("=\"");

@@ -119,8 +119,9 @@ pub async fn import_start(
     imports: tauri::State<'_, Arc<Imports>>,
     shared: tauri::State<'_, Arc<Shared>>,
     id: ImportId,
+    version: u32,
 ) -> Result<(), CommandError> {
-    imports.start(id, Arc::new(AppLibrary(Arc::clone(&shared))))
+    imports.start(id, version, Arc::new(AppLibrary(Arc::clone(&shared))))
 }
 
 #[tauri::command]

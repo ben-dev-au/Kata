@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// One import's flow against the stand-in core: replies that arrive late or
+// out of order, and leaving the screen part way.
+import { expect, test, vi } from "vitest";
+import { FakeCore } from "../core/fake";
+import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
+import { ImportFlow } from "./flow.svelte";
+
+/** A reply held until the test lets it go. */
+function held<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const TEXT = "Term,Definition\nhola,hello\nadiós,goodbye\n";
+
+async function planned(core: FakeCore): Promise<ImportFlow> {
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  await flow.pasteText(TEXT);
+  expect(flow.stage).toBe("plan");
+  return flow;
+}
+
+test("a slower, older plan never replaces a newer one, and each change builds on the last asked for", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const real = core.importPlan.bind(core);
+  // Hold each reply: let the second through first.
+  const order: (() => void)[] = [];
+  core.importPlan = (id: ImportId, options: PlanOptions) => {
+    const reply = real(id, options);
+    return new Promise<ImportPlan>((resolve) => {
+      order.push(() => void reply.then(resolve));
+    });
+  };
+  const first = flow.role(0, "back");
+  const second = flow.role(1, "front");
+  expect(flow.planning).toBe(true);
+  // Import waits while a plan is being built.
+  await flow.start();
+  expect(flow.stage).toBe("plan");
+  order[1]?.();
+  await second;
+  order[0]?.();
+  await first;
+  expect(flow.planning).toBe(false);
+  expect(flow.plan?.columns?.roles).toEqual(["back", "front"]);
+  expect(flow.options.roles).toEqual(["back", "front"]);
+  await flow.start();
+  expect(flow.stage).toBe("importing");
+});
+
+test("Import names the plan shown, so a newer one built since is refused", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const start = vi.spyOn(core, "importStart");
+  await flow.start();
+  expect(start).toHaveBeenCalledWith(expect.any(Number), flow.plan?.version);
+});
+
+test("leaving while a file is still being sent lets it go once its id is known", async () => {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  const sent = held<ImportId>();
+  core.importFile = () => sent.promise;
+  const forget = vi.spyOn(core, "importForget");
+  const choosing = flow.chooseFile(new File(["a,b\n"], "words.csv"));
+  await flow.leave();
+  const id = core.dropFile("other.csv", "a,b\n");
+  void core.importDropped();
+  sent.resolve(id);
+  await choosing;
+  expect(forget).toHaveBeenCalledWith(id);
+  await expect(core.importProgress(id)).rejects.toThrow();
+});
+
+test("a file dropped while another is being sent doesn't take its place", async () => {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  const dropped = held<ImportId | null>();
+  core.importDropped = () => dropped.promise;
+  const checking = flow.checkDropped();
+  await flow.chooseFile(new File([TEXT], "words.csv"));
+  const other = core.dropFile("other.csv", TEXT);
+  dropped.resolve(other);
+  expect(await checking).toBe(false);
+  expect(flow.plan?.file).toBe("words.csv");
+  await expect(core.importProgress(other)).rejects.toThrow();
+});
+
+test("leaving mid-import lets it finish, and the library hears when it does", async () => {
+  const core = new FakeCore();
+  const written = vi.fn(() => Promise.resolve());
+  const flow = new ImportFlow(core, written);
+  const rows = Array.from({ length: 450 }, (_, i) => `term ${String(i)},meaning ${String(i)}`).join("\n");
+  await flow.pasteText(`Term,Definition\n${rows}\n`);
+  core.pauseImportAfter(1);
+  await flow.start();
+  expect(flow.stage).toBe("importing");
+  const stop = vi.spyOn(core, "importStop");
+  const forget = vi.spyOn(core, "importForget");
+  await flow.leave();
+  expect(stop).not.toHaveBeenCalled();
+  core.resumeImport();
+  await vi.waitFor(() => expect(written).toHaveBeenCalled(), { timeout: 5_000 });
+  await vi.waitFor(() => expect(forget).toHaveBeenCalled());
+});

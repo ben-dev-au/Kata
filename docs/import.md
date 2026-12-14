@@ -33,7 +33,8 @@ Planning writes nothing. It is built again whenever a choice changes. It shows:
 
 **Kept:**
 
-- Every field, converted from HTML to Kata's Markdown. HTML is parsed as a browser parses it, but nothing in it runs: scripts, styles and event attributes never reach a card.
+- Every Anki field, converted from HTML to Kata's Markdown. HTML is parsed as a browser parses it, but nothing in it runs: scripts, styles and event attributes never reach a card. A table too complex for Markdown is kept as plain HTML, and its images are stored and listed as any other.
+- Every Mochi field, already Markdown, kept as it is, except: hidden text `{{1::x}}` becomes Kata's `{{c1::x}}` and `{{x}}` takes the next number, attachments are linked to the stored files, sounds are left out and counted, and a link to another card (`[[id|text]]`) becomes its text.
 - Code blocks, with their language taken from the field, the deck's name, or a guess, in that order.
 - Maths: `\( \)` and `\[ \]` become `$ $` and `$$ $$`.
 - Images (PNG, JPEG, GIF and WebP, up to 20 MB each), stored by their hash. An image written into a field as a `data:` address is stored the same way.
@@ -67,7 +68,7 @@ Text has no ids, so rows never match. Instead the plan skips rows whose front an
 
 Cards are written 500 at a time, each batch with its images, text files and answers in one transaction. Stop finishes the batch in hand and leaves the rest; the summary says how many came in. Quitting mid-import or a crash leaves the same whole batches. Importing the file again with Add new only finishes the job.
 
-The library is held one batch at a time, never across a whole import, so the app stays usable while it runs.
+The library is held one batch at a time, never across a whole import, so the app stays usable while it runs. Leaving the Import screen mid-import lets it carry on to its end; the library shows its cards when it's done. A bug that stops the import part way ends it as failed, keeping the whole batches before it.
 
 ## Limits
 
@@ -81,11 +82,14 @@ An untrusted file is read within these limits, each checked as bytes are read or
 | Notes | 1,000,000 |
 | Cards | 10,000,000 |
 | Answers | 10,000,000 |
-| All the notes' text | 1 GB |
-| One note's fields | 20 MB (a larger note is skipped and listed) |
+| All the text: every note's fields, tags and id; a text, sheet or Markdown file; and what a Mochi file's or a sheet's short codes stand for | 1 GB |
+| One note's fields, tags and id | 20 MB (a larger note is skipped and listed) |
+| Cells a sheet makes, the empty ones before a far column included | one for each byte of the sheet |
+| Deck levels | 16 (a deck nested deeper sits at the 16th level, under its top 15) |
+| Imports open at once | 8 (opening another lets go of the oldest not running) |
 | One query on the file's database | 60 s |
 
-The SQLite database inside an Anki package is unpacked to a scratch folder and opened read-only, and checked before it's read. Media is read by its numbered entry and stored by its hash, so nothing in a file names a place on the device. Each import has its own scratch folder, removed when it's done and on the next launch.
+The SQLite database inside an Anki package is unpacked to a scratch folder and opened read-only, and checked before it's read. Anki media is read by its numbered entry, Mochi attachments by their name inside the file, and each is stored by its hash, so nothing in a file names a place on the device. Each import has its own scratch folder, removed when it's done and on the next launch.
 
 ## Files never reach the page
 

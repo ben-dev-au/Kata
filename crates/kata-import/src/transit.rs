@@ -14,9 +14,11 @@ use crate::edn::Value;
 const DIGITS: usize = 44;
 const CACHE_SIZE: usize = DIGITS * DIGITS;
 
-/// Decodes a parsed Transit JSON document.
-pub(crate) fn decode(json: &Json) -> Result<Value, ImportError> {
-    Decoder { cache: Vec::new(), next: 0 }.value(json, false)
+/// Decodes a parsed Transit JSON document. The strings its cache codes
+/// stand for may add up to `budget` bytes, so a short code repeated can't
+/// stand for more text than the file could reasonably hold.
+pub(crate) fn decode(json: &Json, budget: u64) -> Result<Value, ImportError> {
+    Decoder { cache: Vec::new(), next: 0, left: budget }.value(json, false)
 }
 
 fn damaged(what: &str) -> ImportError {
@@ -27,6 +29,8 @@ struct Decoder {
     cache: Vec<String>,
     /// Where the next cached string goes; the writer starts over when full.
     next: usize,
+    /// Bytes the cache codes may still stand for.
+    left: u64,
 }
 
 impl Decoder {
@@ -45,7 +49,12 @@ impl Decoder {
                     .ok_or_else(|| damaged("a bad cache code"))?;
                 n = n * DIGITS + digit;
             }
-            return self.cache.get(n).cloned().ok_or_else(|| damaged("a cache code for nothing"));
+            let found = self.cache.get(n).ok_or_else(|| damaged("a cache code for nothing"))?;
+            self.left = self
+                .left
+                .checked_sub(found.len() as u64)
+                .ok_or(ImportError::TooLarge { what: "the text its short codes stand for" })?;
+            return Ok(found.clone());
         }
         // The writer counts UTF-16 units, as JavaScript's strings do.
         if s.encode_utf16().nth(3).is_some()
@@ -162,16 +171,19 @@ mod tests {
             r#"["^ ","~:name","a","~:cards",[["^ ","^0","b"]],"~:tags",["~#set",["x"]]]"#,
         )
         .unwrap();
-        let v = decode(&json).unwrap();
+        let v = decode(&json, u64::MAX).unwrap();
         assert_eq!(v.get("name"), Some(&Value::Str("a".into())));
         assert_eq!(v.get("cards").unwrap().items()[0].get("name"), Some(&Value::Str("b".into())));
         assert_eq!(v.get("tags").unwrap().items(), [Value::Str("x".into())]);
-        assert!(decode(&serde_json::from_str(r#"["^ ","^9","a"]"#).unwrap()).is_err());
+        assert!(decode(&serde_json::from_str(r#"["^ ","^9","a"]"#).unwrap(), u64::MAX).is_err());
     }
 
     #[test]
     fn a_long_text_key_is_cached_too() {
         let json: Json = serde_json::from_str(r#"["^ ","title","a","sub",["^ ","^0","b"]]"#).unwrap();
-        assert_eq!(decode(&json).unwrap().get("sub").unwrap().get("title"), Some(&Value::Str("b".into())));
+        assert_eq!(
+            decode(&json, u64::MAX).unwrap().get("sub").unwrap().get("title"),
+            Some(&Value::Str("b".into()))
+        );
     }
 }

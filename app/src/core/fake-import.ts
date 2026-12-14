@@ -31,6 +31,8 @@ interface FakeImport {
   /** Text read, or `null` for a made-up package. */
   text: string | null;
   plan: ImportPlan | null;
+  /** The last plan version handed out. */
+  versions: number;
   rows: Row[];
   run: ImportRun;
   written: number;
@@ -111,6 +113,9 @@ const PACKAGE_NOT_KEPT: NotKept[] = [
 /** The cards each way in brings, of a file imported before: same, changed and added. */
 const AGAIN = { same: 19, changed: 3, added: 2, newAnswers: 5, editedInKata: 1, deletedInKata: 0 };
 
+/** How many imports may be open at once, as the core allows. */
+const MAX_OPEN = 8;
+
 export class FakeImports {
   #next = 1;
   readonly #imports = new Map<ImportId, FakeImport>();
@@ -122,8 +127,14 @@ export class FakeImports {
   #pauseAfter: number | null = null;
 
   #add(name: string, text: string | null): ImportId {
+    // As the core: at most MAX_OPEN, letting go of the oldest not running.
+    while (this.#imports.size >= MAX_OPEN) {
+      const oldest = [...this.#imports].find(([, i]) => i.run.state !== "running")?.[0];
+      if (oldest === undefined) throw new CoreError({ kind: "badInput", message: "Too many imports are running. Wait for one to finish, then try again." });
+      this.forget(oldest);
+    }
     const id = this.#next++;
-    this.#imports.set(id, { name, text, plan: null, rows: [], run: { state: "waiting" }, written: 0, stop: false, collection: null, decks: new Map(), summary: null });
+    this.#imports.set(id, { name, text, plan: null, versions: 0, rows: [], run: { state: "waiting" }, written: 0, stop: false, collection: null, decks: new Map(), summary: null });
     return id;
   }
 
@@ -146,6 +157,8 @@ export class FakeImports {
   /** As a file dropped on the window: the screen hears of it when it next asks. */
   drop(name: string, text: string | null = null): ImportId {
     const id = this.#add(name, text);
+    // One the screen never took is let go, as the core does.
+    if (this.#dropped !== null) this.forget(this.#dropped);
     this.#dropped = id;
     return id;
   }
@@ -163,18 +176,19 @@ export class FakeImports {
   plan(id: ImportId, options: PlanOptions): ImportPlan {
     const found = this.#get(id);
     const again: AgainChoice = options.again ?? "update";
+    const version = ++found.versions;
     if (found.text === null) {
       if (found.name.toLowerCase().includes("damaged")) {
         throw unreadable("This file is damaged and can't be read (the package's list of cards is cut short).");
       }
-      found.plan = this.#packagePlan(found, again);
+      found.plan = { ...this.#packagePlan(found, again), version };
     } else {
-      found.plan = this.#textPlan(found, options);
+      found.plan = { ...this.#textPlan(found, options), version };
     }
     return found.plan;
   }
 
-  #packagePlan(found: FakeImport, again: AgainChoice): ImportPlan {
+  #packagePlan(found: FakeImport, again: AgainChoice): Omit<ImportPlan, "version"> {
     const large = found.name.toLowerCase().includes("large");
     const matched = this.#imported.has(found.name);
     const count = large ? 1_200 : 24;
@@ -220,7 +234,7 @@ export class FakeImports {
     };
   }
 
-  #textPlan(found: FakeImport, options: PlanOptions): ImportPlan {
+  #textPlan(found: FakeImport, options: PlanOptions): Omit<ImportPlan, "version"> {
     const notes = extension(found.name) === "md";
     const all = notes ? (found.text ?? "").split(/\r?\n/).filter((l) => l.includes("::")).map((l) => l.split("::").map((c) => c.trim())) : rowsOf(found.text ?? "");
     const header = !notes && hasHeader(all);
@@ -267,9 +281,10 @@ export class FakeImports {
     };
   }
 
-  start(id: ImportId): void {
+  start(id: ImportId, version: number): void {
     const found = this.#get(id);
     if (found.plan === null) throw new CoreError({ kind: "badInput", message: "no plan yet" });
+    if (found.plan.version !== version) throw new CoreError({ kind: "badInput", message: "the plan has changed since; check it again" });
     if (found.run.state !== "waiting") throw new CoreError({ kind: "badInput", message: "already started" });
     found.run = { state: "running", done: 0, total: found.rows.length, stage: "cards" };
   }

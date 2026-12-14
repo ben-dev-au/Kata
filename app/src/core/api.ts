@@ -582,6 +582,8 @@ export interface AfterCard {
 
 /** What a file holds and what importing it would do. Building one writes nothing. */
 export interface ImportPlan {
+  /** Which plan this is: Import names it, so only the plan shown is written. */
+  version: number;
   /** The file's name, or empty for pasted text. */
   file: string;
   /** Where the cards come from, in words: "Anki", "Mochi", "Quizlet"… */
@@ -767,8 +769,8 @@ export interface CoreApi {
   importText(text: string): Promise<ImportId>;
   /** The import's plan for `options`, read from its file the first time; `unreadable` with words to show for a file that can't be read. */
   importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan>;
-  /** Start writing the import's last plan. */
-  importStart(id: ImportId): Promise<void>;
+  /** Start writing the import's plan `version`; `badInput` if a newer plan has been built since. */
+  importStart(id: ImportId, version: number): Promise<void>;
   /** How the import is going. */
   importProgress(id: ImportId): Promise<ImportRun>;
   /** Stop after the batch being written: only whole batches are kept. */

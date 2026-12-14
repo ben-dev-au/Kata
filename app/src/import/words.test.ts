@@ -6,6 +6,7 @@ import { importLabel, plural, size, skipWords } from "./words";
 /** A made-up plan of `cards`, with `again` counts when the file matched. */
 function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPlan["chosen"] = "update"): ImportPlan {
   return {
+    version: 1,
     file: "made-up.apkg",
     source: "Anki",
     collection: "made-up",

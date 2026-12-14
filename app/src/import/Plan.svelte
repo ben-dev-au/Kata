@@ -45,7 +45,7 @@
   {:else}
     <div class="acts">
       {#if label}
-        <button type="button" class="btn go" onclick={() => void flow.start()} data-import-go>{label}</button>
+        <button type="button" class="btn go" disabled={flow.planning} onclick={() => void flow.start()} data-import-go>{label}</button>
       {:else}
         <button type="button" class="btn" disabled data-import-go>Nothing new to import</button>
       {/if}
@@ -107,14 +107,14 @@
   <section class="panel" aria-labelledby="{id}-types" data-types>
     <h2 id="{id}-types">Card types</h2>
     <ul class="list">
-      {#each plan.types as type (type.name)}
+      {#each plan.types as type, i (i)}
         <li>
           <span><span dir="auto">{type.name}</span> becomes {kindWords(type.kind)}</span>
           <b>{plural(type.notes, "note")}</b>
         </li>
       {/each}
     </ul>
-    {#each custom as type (type.name)}
+    {#each custom as type, i (i)}
       <p class="note">
         {type.name}: {type.fields.filter((f) => f.side !== "out").map((f) => `${f.name} on the ${f.side}`).join(", ")}{type.fields.some((f) => f.side === "out")
           ? `. ${type.fields.filter((f) => f.side === "out").map((f) => f.name).join(", ")} isn't on your ${plan.source} card, so it's left out`
@@ -156,8 +156,8 @@
   <section class="panel" aria-labelledby="{id}-out" data-left-out>
     <h2 id="{id}-out">Left out</h2>
     <ul class="facts">
-      {#each plan.skipped as s (s.why)}<li data-skipped={s.why}>{skipWords(s.why, s.count)}</li>{/each}
-      {#each plan.media.notKept as item (item.name)}<li><code>{item.name}</code>: {notKeptWords(item)}.</li>{/each}
+      {#each plan.skipped as s, i (i)}<li data-skipped={s.why}>{skipWords(s.why, s.count)}</li>{/each}
+      {#each plan.media.notKept as item, i (i)}<li><code>{item.name}</code>: {notKeptWords(item)}.</li>{/each}
     </ul>
   </section>
 {/if}

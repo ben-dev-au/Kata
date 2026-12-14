@@ -178,7 +178,9 @@ pub(crate) fn extension(name: &str) -> String {
     name.rsplit_once('.').map_or_else(String::new, |(_, e)| e.to_ascii_lowercase())
 }
 
-pub(crate) fn stem(name: &str) -> String {
+/// A file name without its folders or its extension.
+#[must_use]
+pub fn stem(name: &str) -> String {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     file.rsplit_once('.').map_or(file, |(s, _)| s).to_string()
 }

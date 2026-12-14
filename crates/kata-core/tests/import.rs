@@ -479,3 +479,13 @@ fn an_edit_made_after_planning_is_kept_under_update() {
     assert_eq!(report.updated, 1);
     assert_eq!(lib.card(state.card).unwrap().unwrap().back, "the file's newer back");
 }
+
+#[test]
+fn a_deck_path_deeper_than_the_limit_is_refused() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.deck = (0..=kata_core::MAX_DECK_LEVELS).map(|i| format!("l{i}")).collect();
+    let batch = ImportBatch { collection: ImportCollection::New("L".into()), cards: vec![c], started_ms: T0 };
+    let err = lib.import_batch(&batch).unwrap_err();
+    assert!(matches!(err, kata_core::CoreError::InvalidInput(_)), "{err:?}");
+}

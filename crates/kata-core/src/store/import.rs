@@ -110,8 +110,8 @@ impl Library {
     /// after `started_ms`, which move back to it in order.
     ///
     /// # Errors
-    /// `InvalidInput` for a source id that is empty or over 200 bytes, or a
-    /// new card with no deck; `NotFound` for a matched card or collection
+    /// `InvalidInput` for a source id that is empty or over 200 bytes, a
+    /// new card with no deck, or a deck path over [`crate::MAX_DECK_LEVELS`]; `NotFound` for a matched card or collection
     /// that doesn't exist; `FieldTooLarge` past 256 KB.
     pub fn import_batch(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
         for c in &batch.cards {
@@ -123,23 +123,32 @@ impl Library {
             if c.matched.is_none() && c.deck.is_empty() {
                 return Err(CoreError::InvalidInput("a new card needs a deck".into()));
             }
+            if c.deck.len() > crate::MAX_DECK_LEVELS {
+                return Err(CoreError::InvalidInput(format!(
+                    "a deck path may have at most {} levels",
+                    crate::MAX_DECK_LEVELS
+                )));
+            }
         }
         self.in_write(|lib| lib.import_within(batch))
     }
 
     /// Every card whose source id starts with `prefix`, deleted ones
     /// included, by source id; where two share one, the lowest card id.
+    /// A card's collection is given only while that collection is live, so
+    /// a file whose collection was deleted comes in to a new one.
     ///
     /// # Errors
     /// Database errors.
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.id, d.tree_collection, c.source, c.source_version, c.source_answers, c.live,
+            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live,
                     EXISTS (SELECT 1 FROM field_clocks f
                             WHERE f.entity = c.id AND f.field IN ({CONTENT_FIELDS})
                               AND f.hlc > (SELECT s.hlc FROM field_clocks s
                                            WHERE s.entity = c.id AND s.field = 'source'))
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
+                  LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
              ORDER BY c.id"
         ))?;

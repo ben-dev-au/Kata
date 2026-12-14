@@ -21,6 +21,9 @@ use crate::{
 /// The largest single value SQLite will hand back: a backstop behind the
 /// field limit, which skips large notes before their text is read.
 const MAX_VALUE: i32 = 64 << 20;
+
+/// What a note's text costs, as SQL over the notes table.
+const NOTE_BYTES: &str = "(octet_length(flds) + octet_length(tags) + octet_length(guid))";
 /// Modern collections (schema 18 on) keep note types and decks in tables.
 const MODERN: i64 = 18;
 const TABLES: [&str; 4] = ["col", "notes", "cards", "revlog"];
@@ -44,14 +47,15 @@ pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError>
     count(&c, "cards", u64::from(limits.cards), "too many cards")?;
     count(&c, "revlog", u64::from(limits.reviews), "too many answers")?;
 
+    // A note's text is its fields, its tags and its id, all read in full.
     let skipped = rows(
         &c,
-        "SELECT id, octet_length(flds) FROM notes WHERE octet_length(flds) > ?1 ORDER BY id",
+        &format!("SELECT id, {NOTE_BYTES} FROM notes WHERE {NOTE_BYTES} > ?1 ORDER BY id"),
         limits.field_bytes,
         |r| Ok(SkippedNote { id: int(r, 0)?, bytes: u64::try_from(int(r, 1)?).unwrap_or(0) }),
     )?;
     let text_bytes: i64 = c.query_row(
-        "SELECT coalesce(sum(octet_length(flds)), 0) FROM notes WHERE octet_length(flds) <= ?1",
+        &format!("SELECT coalesce(sum({NOTE_BYTES}), 0) FROM notes WHERE {NOTE_BYTES} <= ?1"),
         [i64::try_from(limits.field_bytes).unwrap_or(i64::MAX)],
         |r| r.get(0),
     )?;
@@ -60,7 +64,7 @@ pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError>
     }
     let notes = rows(
         &c,
-        "SELECT id, guid, mid, mod, tags, flds FROM notes WHERE octet_length(flds) <= ?1 ORDER BY id",
+        &format!("SELECT id, guid, mid, mod, tags, flds FROM notes WHERE {NOTE_BYTES} <= ?1 ORDER BY id"),
         limits.field_bytes,
         |r| {
             Ok(Note {
@@ -78,7 +82,16 @@ pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError>
             "This file holds only a note asking for a newer version of Anki. Update Anki, export it again and import that file.".into(),
         ));
     }
-    let cards = rows(&c, "SELECT id, nid, did, ord, type, queue FROM cards WHERE ?1 ORDER BY id", 1, |r| {
+    // A card in a filtered deck (a custom study session) belongs to its
+    // home deck, `odid`; packages without the column hold none.
+    let has_home: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('cards') WHERE name = 'odid')",
+        [],
+        |r| r.get(0),
+    )?;
+    let deck = if has_home { "CASE WHEN odid != 0 THEN odid ELSE did END" } else { "did" };
+    let query = format!("SELECT id, nid, {deck}, ord, type, queue FROM cards WHERE ?1 ORDER BY id");
+    let cards = rows(&c, &query, 1, |r| {
         Ok(SourceCard {
             id: int(r, 0)?,
             note: int(r, 1)?,
@@ -235,8 +248,16 @@ fn modern_decks(c: &Connection) -> Result<BTreeMap<i64, Vec<String>>, ImportErro
         .collect())
 }
 
+/// A deck's path from its full name; one nested deeper than the library
+/// allows sits at the deepest level, under its top ancestors.
 fn path(name: &str, separator: &str) -> Vec<String> {
-    name.split(separator).map(str::to_string).collect()
+    let mut levels: Vec<&str> = name.split(separator).collect();
+    if levels.len() > kata_core::MAX_DECK_LEVELS {
+        let own = levels[levels.len() - 1];
+        levels.truncate(kata_core::MAX_DECK_LEVELS - 1);
+        levels.push(own);
+    }
+    levels.into_iter().map(str::to_string).collect()
 }
 
 type Object = serde_json::Map<String, serde_json::Value>;

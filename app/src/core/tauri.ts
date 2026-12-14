@@ -289,8 +289,8 @@ export class TauriCore implements CoreApi {
     return call("import_plan", { id, options });
   }
 
-  importStart(id: ImportId): Promise<void> {
-    return call("import_start", { id });
+  importStart(id: ImportId, version: number): Promise<void> {
+    return call("import_start", { id, version });
   }
 
   importProgress(id: ImportId): Promise<ImportRun> {

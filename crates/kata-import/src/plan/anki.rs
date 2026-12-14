@@ -334,7 +334,10 @@ impl<'a> Planner<'a> {
             }
             let options =
                 ConvertOptions { media: &self.index.media, code_field: t.code[i], language_hint: hint };
-            let (markdown, field_changes) = to_markdown_after(html, &options, &mut inline);
+            let (markdown, field_changes) = match self.package.source {
+                SourceKind::Mochi => crate::convert::mochi::to_markdown(html, &options),
+                SourceKind::Anki => to_markdown_after(html, &options, &mut inline),
+            };
             changes.add(field_changes);
             if !markdown.is_empty() {
                 sides[slot].push((field_names.get(i).map_or("", String::as_str), markdown));

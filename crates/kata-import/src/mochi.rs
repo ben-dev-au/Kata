@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::edn::{self, Value};
 use crate::{
@@ -42,7 +43,9 @@ pub fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError> {
     let data = if files.unpack("data.json", &mut bytes, limits.text_bytes)?.is_some() {
         let json: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| ImportError::Damaged(format!("its data isn't JSON: {e}")))?;
-        transit::decode(&json)?
+        // Its cache codes may stand for as much as an entry may unpack to.
+        let budget = (bytes.len() as u64).saturating_mul(limits.ratio).min(limits.text_bytes);
+        transit::decode(&json, budget)?
     } else if files.unpack("data.edn", &mut bytes, limits.text_bytes)?.is_some() {
         edn::parse(
             std::str::from_utf8(&bytes).map_err(|_| ImportError::Damaged("its data isn't UTF-8".into()))?,
@@ -156,34 +159,61 @@ impl<'a> Builder<'a> {
     }
 
     /// Each deck's path, through its parents; a loop stops where it repeats.
+    /// A deck nested deeper than the library allows sits at the deepest
+    /// level, under its top ancestors. Each deck's top levels are worked out
+    /// once and shared, so a long chain of decks reads in linear time.
     fn decks(&mut self, decks: &[Value]) {
-        let by_id: HashMap<String, &Value> = decks
+        let ids: Vec<String> = decks
             .iter()
             .enumerate()
-            .map(|(i, d)| (key(d.get("id")).unwrap_or_else(|| format!("#{i}")), d))
+            .map(|(i, d)| key(d.get("id")).unwrap_or_else(|| format!("#{i}")))
             .collect();
-        for (i, d) in decks.iter().enumerate() {
-            let mut path = Vec::new();
-            let mut seen = HashSet::new();
-            let mut at = Some(d);
-            while let Some(deck) = at {
-                let id = key(deck.get("id"));
-                if !seen.insert(id.clone()) {
+        let by_id: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+        let name = |i: usize| {
+            decks[i]
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or("Untitled")
+        };
+        let parent = |i: usize| key(decks[i].get("parent-id")).and_then(|p| by_id.get(p.as_str()).copied());
+        // Each deck's path cut to the levels a deck under it keeps.
+        let top = kata_core::MAX_DECK_LEVELS - 1;
+        let mut tops: Vec<Option<Rc<Vec<String>>>> = vec![None; decks.len()];
+        // The levels each deck sits under, once known.
+        let mut under: Vec<Option<Rc<Vec<String>>>> = vec![None; decks.len()];
+        let path_under = |above: Option<&Rc<Vec<String>>>, i: usize| {
+            let mut path = above.map_or_else(Vec::new, |a| a.as_ref().clone());
+            path.push(name(i).to_string());
+            path
+        };
+        for start in 0..decks.len() {
+            // Walk up to a deck already done, the top, or a repeat.
+            let mut chain = Vec::new();
+            let mut on_chain = HashSet::new();
+            let mut at = Some(start);
+            while let Some(i) = at {
+                if tops[i].is_some() || !on_chain.insert(i) {
                     break;
                 }
-                path.push(
-                    deck.get("name")
-                        .and_then(Value::as_str)
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or("Untitled")
-                        .to_string(),
-                );
-                at = key(deck.get("parent-id")).and_then(|p| by_id.get(&p).copied());
+                chain.push(i);
+                at = parent(i);
             }
-            path.reverse();
+            let mut above = at.and_then(|i| tops[i].clone());
+            for &i in chain.iter().rev() {
+                let kept = match &above {
+                    Some(a) if a.len() >= top => Rc::clone(a),
+                    _ => Rc::new(path_under(above.as_ref(), i)),
+                };
+                under[i] = above;
+                tops[i] = Some(Rc::clone(&kept));
+                above = Some(kept);
+            }
+        }
+        for (i, id) in ids.into_iter().enumerate() {
             let ours = i64::try_from(self.package.decks.len()).unwrap_or(i64::MAX) + 1;
-            self.package.decks.insert(ours, path);
-            self.decks.insert(key(d.get("id")).unwrap_or_else(|| format!("#{i}")), ours);
+            self.package.decks.insert(ours, path_under(under[i].as_ref(), i));
+            self.decks.insert(id, ours);
         }
     }
 
@@ -207,7 +237,8 @@ impl<'a> Builder<'a> {
         let content = t.get("content").and_then(Value::as_str).unwrap_or("");
         let (front, back) = content.split_once("\n---\n").unwrap_or((content, ""));
         let shows = |side: &str| {
-            fields.iter().filter(|f| mentions(side, &f.1)).fold(String::new(), |mut out, f| {
+            let named = mentioned(side);
+            fields.iter().filter(|f| named.contains(f.1.as_str())).fold(String::new(), |mut out, f| {
                 out.push_str("{{");
                 out.push_str(&f.1);
                 out.push_str("}}");
@@ -342,18 +373,23 @@ fn text(v: &Value) -> String {
 }
 
 /// Whether `side` names field `name` as `<< name >>`.
-fn mentions(side: &str, name: &str) -> bool {
-    let mut rest = side;
-    while let Some(at) = rest.find("<<") {
-        let inner = &rest[at + 2..];
-        if let Some(end) = inner.find(">>")
-            && inner[..end].trim() == name
-        {
-            return true;
+/// Each name a side shows as `<< name >>`, read in one pass: each `>>`
+/// closes the nearest `<<` before it.
+fn mentioned(side: &str) -> HashSet<&str> {
+    let mut names = HashSet::new();
+    let mut from = 0;
+    while let Some(end) = side[from..].find(">>").map(|i| from + i) {
+        if let Some(open) = side[from..end].rfind("<<") {
+            names.insert(side[from + open + 2..end].trim());
         }
-        rest = inner;
+        from = end + 2;
     }
-    false
+    names
+}
+
+#[cfg(test)]
+fn mentions(side: &str, name: &str) -> bool {
+    mentioned(side).contains(name)
 }
 
 /// Each `{{...}}` in `s`: whether it starts with a group number (`{{1::`),
@@ -401,6 +437,8 @@ fn hidden_cards(s: &str) -> u32 {
 mod tests {
     use super::*;
 
+    use std::fmt::Write as _;
+
     #[test]
     fn hidden_text_counts_its_cards() {
         assert_eq!(hidden_cards("A `{{1::goroutine}}` and a `{{2::channel}}`."), 2);
@@ -414,5 +452,23 @@ mod tests {
     fn a_side_names_its_fields() {
         assert!(mentions("# << Word >>", "Word"));
         assert!(!mentions("<< Meaning >>", "Word"));
+    }
+
+    #[test]
+    fn a_long_template_with_many_fields_is_read_in_one_pass() {
+        let mut fields = String::new();
+        for i in 0..5_000 {
+            let _ = write!(fields, "\"f{i}\" {{:id \"f{i}\" :name \"F{i}\" :pos \"{i:05}\"}} ");
+        }
+        let content = format!("{}<< F1 >>\n---\n<< F2 >>", "<<".repeat(100_000));
+        let edn = format!("{{:id \"t\" :name \"T\" :content \"{content}\" :fields {{{fields}}}}}");
+        let value = crate::edn::parse(&edn).unwrap();
+        let limits = Limits::DEFAULT;
+        let mut b = Builder::new(&limits);
+        let started = std::time::Instant::now();
+        b.template(&value);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+        let t = &b.package.types.values().last().unwrap().templates[0];
+        assert_eq!((t.front.as_str(), t.back.as_str()), ("{{F1}}", "{{F2}}"));
     }
 }

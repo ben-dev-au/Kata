@@ -20,3 +20,7 @@ pub mod version_vector;
 pub use error::{CoreError, Result};
 #[cfg(feature = "fold-count")]
 pub use scheduler::fold_count;
+
+/// How many levels an imported deck path may have: a deck inside 15 others.
+/// A reader puts a deeper deck at the last level, under its top ancestors.
+pub const MAX_DECK_LEVELS: usize = 16;

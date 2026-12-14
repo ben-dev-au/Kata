@@ -20,13 +20,18 @@
   <p class="row"><span>Cards added</span><b data-count="added">{n(summary.added)}</b></p>
   {#if summary.updated > 0}<p class="row"><span>Cards updated</span><b data-count="updated">{n(summary.updated)}</b></p>{/if}
   {#if summary.answers > 0}<p class="row"><span>Reviews</span><b data-count="answers">{n(summary.answers)}</b></p>{/if}
+  {#if summary.movedFromFuture > 0}
+    <p class="note" data-moved-from-future>
+      {plural(summary.movedFromFuture, "answer")} {summary.movedFromFuture === 1 ? "was" : "were"} dated in the future and now count as today's.
+    </p>
+  {/if}
   {#if plan && plan.decks.length > 0}<p class="note">In {plan.collection}.</p>{/if}
 
   {#if summary.notKept.length > 0 || summary.skipped.length > 0}
     <h3>Not kept</h3>
     <ul class="facts" data-not-kept>
-      {#each summary.skipped as s (s.why)}<li>{skipWords(s.why, s.count)}</li>{/each}
-      {#each summary.notKept as item (item.name)}<li><code>{item.name}</code>: {notKeptWords(item)}.</li>{/each}
+      {#each summary.skipped as s, i (i)}<li>{skipWords(s.why, s.count)}</li>{/each}
+      {#each summary.notKept as item, i (i)}<li><code>{item.name}</code>: {notKeptWords(item)}.</li>{/each}
     </ul>
   {/if}
 

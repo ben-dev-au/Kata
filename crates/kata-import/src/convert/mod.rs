@@ -8,6 +8,7 @@ mod code;
 mod dom;
 pub(crate) mod escape;
 mod maths;
+pub mod mochi;
 mod walk;
 
 use std::collections::BTreeSet;

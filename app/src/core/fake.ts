@@ -1432,7 +1432,11 @@ export class FakeCore implements CoreApi {
   }
 
   importText(text: string): Promise<ImportId> {
-    return Promise.resolve(this.#imports.text(text));
+    try {
+      return Promise.resolve(this.#imports.text(text));
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
   }
 
   importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan> {
@@ -1443,9 +1447,9 @@ export class FakeCore implements CoreApi {
     }
   }
 
-  importStart(id: ImportId): Promise<void> {
+  importStart(id: ImportId, version: number): Promise<void> {
     try {
-      this.#imports.start(id);
+      this.#imports.start(id, version);
       return Promise.resolve();
     } catch (error) {
       return Promise.reject(error as Error);

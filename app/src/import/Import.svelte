@@ -29,7 +29,8 @@
   });
   onDestroy(() => {
     if (dropTimer !== null) clearInterval(dropTimer);
-    void flow.forget();
+    // An import running carries on; anything else is let go.
+    void flow.leave();
   });
 
   function picked(event: Event) {

@@ -55,12 +55,18 @@ pub fn read(path: &Path, limits: &Limits) -> Result<TextSource, ImportError> {
         budget = budget.saturating_sub(n);
         String::from_utf8(bytes).map(Some).map_err(|_| damaged("it isn't UTF-8"))
     };
-    let strings = match part(&mut files, "xl/sharedStrings.xml")? {
-        Some(xml) => shared_strings(&xml)?,
-        None => Vec::new(),
+    let (strings, strings_bytes) = match part(&mut files, "xl/sharedStrings.xml")? {
+        Some(xml) => (shared_strings(&xml)?, xml.len()),
+        None => (Vec::new(), 0),
     };
     let xml = part(&mut files, &sheet)?.ok_or_else(not_excel)?;
-    let rows = text::tidy(cells(&xml, &strings)?);
+    // A cell may name any column and any shared string, so what the sheet
+    // makes is bounded by what it is: a cell for each of its bytes, and as
+    // much text as an entry may unpack to.
+    let read = (xml.len() + strings_bytes) as u64;
+    let mut room =
+        Room { cells: read + 1_000, bytes: read.saturating_mul(limits.ratio).min(limits.text_bytes) };
+    let rows = text::tidy(cells(&xml, &strings, &mut room)?);
     let header = text::has_header(&rows);
     Ok(TextSource {
         source: "Excel",
@@ -140,7 +146,7 @@ fn attribute(e: &BytesStart<'_>, name: &str) -> Result<Option<String>, ImportErr
 }
 
 /// The sheet's rows, each cell at its column.
-fn cells(xml: &str, strings: &[String]) -> Result<Vec<Vec<String>>, ImportError> {
+fn cells(xml: &str, strings: &[String], room: &mut Room) -> Result<Vec<Vec<String>>, ImportError> {
     let mut reader = Reader::from_str(xml);
     let mut rows = Vec::new();
     let mut row: Vec<String> = Vec::new();
@@ -161,7 +167,7 @@ fn cells(xml: &str, strings: &[String]) -> Result<Vec<Vec<String>>, ImportError>
                         let at = attribute(e, "r")?.and_then(|r| column(&r)).unwrap_or(row.len());
                         let kind = attribute(e, "t")?;
                         if empty {
-                            place(&mut row, at, String::new());
+                            place(&mut row, at, String::new(), room)?;
                         } else {
                             cell = Some((at, kind, String::new()));
                         }
@@ -185,7 +191,7 @@ fn cells(xml: &str, strings: &[String]) -> Result<Vec<Vec<String>>, ImportError>
                             Some("b") => if raw.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
                             _ => raw,
                         };
-                        place(&mut row, at, value);
+                        place(&mut row, at, value, room)?;
                     }
                 }
                 "v" | "t" => in_value = false,
@@ -202,10 +208,23 @@ fn cells(xml: &str, strings: &[String]) -> Result<Vec<Vec<String>>, ImportError>
     Ok(rows)
 }
 
+/// What a sheet may still make.
+struct Room {
+    /// Cells, the empty ones before a cell included.
+    cells: u64,
+    /// Text in them.
+    bytes: u64,
+}
+
 /// Puts `value` at column `at`, leaving any columns before it empty.
-fn place(row: &mut Vec<String>, at: usize, value: String) {
+fn place(row: &mut Vec<String>, at: usize, value: String, room: &mut Room) -> Result<(), ImportError> {
+    let full = || ImportError::TooLarge { what: "the sheet" };
+    let added = (at + 1).saturating_sub(row.len()) as u64;
+    room.cells = room.cells.checked_sub(added).ok_or_else(full)?;
+    room.bytes = room.bytes.checked_sub(value.len() as u64).ok_or_else(full)?;
     if row.len() <= at {
         row.resize(at + 1, String::new());
     }
     row[at] = value;
+    Ok(())
 }

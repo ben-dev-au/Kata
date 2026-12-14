@@ -82,6 +82,8 @@ pub struct PlanOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanView {
+    /// Which plan this is; Import names it, so only the plan shown is written.
+    pub version: u32,
     /// The file's name as chosen, or empty for pasted text.
     pub file: String,
     /// Where the cards come from, in words: "Anki", "Mochi", "Quizlet"…
@@ -406,6 +408,7 @@ pub fn plan_view(
     let notes = package.map_or_else(HashMap::new, |p| examples_notes(plan, p));
     let c = &plan.content;
     PlanView {
+        version: 0,
         file: file.to_string(),
         source: plan.source.clone(),
         collection,

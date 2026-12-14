@@ -874,3 +874,53 @@ fn entities_are_read_only_when_the_export_says_its_cells_are_html() {
     source.html = Some(false);
     assert_eq!(plan_rows(&source).cards[0].card.new.front, "\\<b>tag\\</b>");
 }
+
+#[test]
+fn mochi_markdown_keeps_its_shape_and_its_hidden_text() {
+    let package = kata_import::mochi::read(&fixture("sample.mochi"), &Limits::DEFAULT).unwrap();
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    assert!(
+        !plan.skipped.iter().any(|(why, _)| *why == SkipWhy::NoCloze),
+        "hidden text becomes clozes: {:?}",
+        plan.skipped
+    );
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    // `{{1::x}}` keeps its group; `{{x}}` hides with the next group free.
+    assert!(
+        fronts.iter().any(|f| f.contains("{{c1::goroutine}}") && f.contains("{{c2::channel}}")),
+        "{fronts:?}"
+    );
+    assert!(fronts.iter().any(|f| f.contains("{{c1::nucleus}}")), "{fronts:?}");
+    // Markdown stays Markdown: a code block keeps its lines, a heading its mark.
+    assert!(fronts.iter().any(|f| f.contains("```go\nfor i := range 3")), "{fronts:?}");
+    let all: Vec<String> =
+        plan.cards.iter().map(|c| format!("{}\n{}", c.card.new.front, c.card.new.back)).collect();
+    assert!(all.iter().any(|t| t.contains("# Defer")), "{all:?}");
+    assert!(!all.iter().any(|t| t.contains("\\#")), "{all:?}");
+    // Attachments, old and new, are linked for the import to store; a link
+    // to another Mochi card keeps its words.
+    assert!(all.iter().any(|t| t.contains("![Cell](cell.png)")), "{all:?}");
+    assert!(all.iter().any(|t| t.contains("](mito.png)")), "{all:?}");
+    assert!(!all.iter().any(|t| t.contains("@media") || t.contains("[[")), "{all:?}");
+    assert!(plan.cards.iter().any(|c| c.images.contains(&"mito.png".to_string())));
+}
+
+#[test]
+fn a_file_imported_again_after_its_collection_was_deleted_comes_in() {
+    let mut lib = library();
+    let modern = read("sample-modern.apkg");
+    let first = plan::build(&modern, &HashMap::new(), Again::Update, NOW);
+    import(&mut lib, &first);
+    let ImportCollection::Existing(collection) =
+        plan::build(&modern, &known(&lib), Again::Update, NOW).collection
+    else {
+        panic!("imported once, the file joins its collection");
+    };
+    lib.delete(EntityRef::Collection(collection)).unwrap();
+
+    let again = plan::build(&modern, &known(&lib), Again::Update, NOW);
+    assert!(matches!(again.collection, ImportCollection::New(_)), "{:?}", again.collection);
+    let cards = again.cards.iter().map(|c| c.card.clone()).collect();
+    lib.import_batch(&ImportBatch { collection: again.collection.clone(), cards, started_ms: NOW })
+        .expect("the import writes");
+}
