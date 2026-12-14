@@ -662,12 +662,12 @@ fn anki_s_plain_text_export_reads_its_header_lines() {
 
 #[test]
 fn a_language_column_takes_the_back_when_none_is_named_back() {
+    use text::Role::{Back, Extra, Front};
     let roles = |csv: &str| {
         let source = text::read(csv.as_bytes(), "words.csv");
         assert!(source.header, "{csv}");
         text::guess_roles(&source.rows, source.header)
     };
-    use text::Role::{Back, Extra, Front};
     assert_eq!(roles("Word,Gender,English\nHaus,das,house\n"), [Front, Extra, Back]);
     assert_eq!(roles("Word,Part of speech,English\nHaus,noun,house\n"), [Front, Extra, Back]);
     assert_eq!(roles("English,French\nhello,bonjour\n"), [Front, Back]);

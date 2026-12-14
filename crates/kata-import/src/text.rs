@@ -125,7 +125,7 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     let framed = ext == "csv" || ext == "tsv";
     let row_sep = if framed {
         "\n"
-    } else if marks_rows(&text) {
+    } else if marks_rows(text) {
         "####"
     } else if lines.len() == 1 && text.matches(';').count() > 1 {
         ";"
