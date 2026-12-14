@@ -251,6 +251,37 @@ test("move_to_keeps_cancel_inside_the_dialog_with_a_long_list", async ({ page })
   expect(inner !== null && box !== null && inner.y + inner.height <= box.y + box.height).toBe(true);
 });
 
+test("move_to_keeps_cancel_inside_the_dialog_with_a_long_list_and_a_problem_shown", async ({ page }) => {
+  await page.goto("/?library=wide");
+  const first = home(page).locator("[data-deck]").first();
+  const moving = await first.getAttribute("data-deck");
+  await first.click();
+  await top(page).locator("[data-move-deck]").click();
+  const dialog = page.locator("dialog[data-move-dialog]");
+  const picks = dialog.locator("[data-pick]:not([disabled])");
+  await expect(picks.nth(100)).toBeAttached();
+  // Deleted meanwhile, as on another device: the move is refused and says so.
+  await page.evaluate(async (id) => {
+    await (window as unknown as { kataFake: Fake }).kataFake.deleteTree(id ?? "");
+  }, moving);
+  await picks.nth(1).click();
+  await expect(dialog.getByRole("alert")).toHaveText("That deck has been deleted, perhaps on another device.");
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  const inside = async (what: typeof cancel) => {
+    const [box, inner] = [await dialog.boundingBox(), await what.boundingBox()];
+    return inner !== null && box !== null && inner.y >= box.y && inner.y + inner.height <= box.y + box.height;
+  };
+  expect(await inside(cancel)).toBe(true);
+  // The list scrolls within the dialog: its last place can be brought into view there.
+  const last = picks.last();
+  await last.scrollIntoViewIfNeeded();
+  // A fraction of a pixel can fall to rounding at the end of the scroll.
+  await expect(last).toBeInViewport({ ratio: 0.95 });
+  expect(await inside(last)).toBe(true);
+  expect(await inside(cancel)).toBe(true);
+});
+
 test("archiving_a_deck_put_back_with_its_place_goes_back_from_it", async ({ page }) => {
   await nest(page);
   await deck(home(page), "None due").click();
