@@ -159,8 +159,8 @@ impl<F: Fn(char) -> bool> Next<F> {
     }
 }
 
-/// `[[Card]]` and `[[Card|words]]`: links to other Mochi cards have nowhere
-/// to point here, so their words stay.
+/// `[[Card]]` and `[[words|card-id]]`: links to other Mochi cards have
+/// nowhere to point here, so their words stay.
 fn card_links(text: &str, changes: &mut Changes) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -172,7 +172,7 @@ fn card_links(text: &str, changes: &mut Changes) -> String {
             out.push_str(&text[open..close + 2]);
         } else {
             changes.links += 1;
-            out.push_str(body.split_once('|').map_or(body, |(_, words)| words));
+            out.push_str(body.split_once('|').map_or(body, |(words, _)| words));
         }
         at = close + 2;
     }
@@ -239,7 +239,8 @@ mod tests {
 
     #[test]
     fn links_to_mochi_cards_keep_their_words() {
-        let (md, changes) = convert("See [[Channels]] and [[Goroutines|how they run]].");
+        // Mochi writes the shown words first: `[[Title|card-id]]`.
+        let (md, changes) = convert("See [[Channels]] and [[how they run|abc12345]].");
         assert_eq!(md, "See Channels and how they run.");
         assert_eq!(changes.links, 2);
     }
