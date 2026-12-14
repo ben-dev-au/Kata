@@ -14,8 +14,7 @@ use super::{
     Example, ImportPlan, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, dedupe, example,
     examples_of,
 };
-use crate::convert::decode_entities;
-use crate::convert::escape::{entity_like, escape};
+use crate::convert::escape::escape;
 use crate::convert::{Changes, ConvertOptions, to_markdown_after};
 use crate::notes::{NoteKind, NotesSource};
 use crate::text::{Role, TextSource};
@@ -33,7 +32,7 @@ pub fn build_text(
 ) -> ImportPlan {
     let header = if text.header { text.rows.first() } else { None };
     let body = &text.rows[usize::from(text.header).min(text.rows.len())..];
-    let mut plan = TextPlan::new(text.source, &text.name, skip_known);
+    let mut plan = TextPlan::new(text.source, &text.name, text.html, skip_known);
     for row in body {
         let mut row_card = Row::default();
         for (i, cell) in row.iter().enumerate() {
@@ -78,7 +77,7 @@ pub fn build_text(
 #[must_use]
 #[allow(clippy::implicit_hasher, reason = "the app's lookups use the standard hasher")]
 pub fn build_notes(notes: &NotesSource, skip_known: &HashSet<(String, String)>) -> ImportPlan {
-    let mut plan = TextPlan::new("Markdown notes", &notes.name, skip_known);
+    let mut plan = TextPlan::new("Markdown notes", &notes.name, None, skip_known);
     for c in &notes.cards {
         let kind = match c.kind {
             NoteKind::Basic => CardKind::Basic,
@@ -111,6 +110,8 @@ struct Row {
 struct TextPlan<'a> {
     source: &'static str,
     name: String,
+    /// Every cell HTML, none, or (`None`) each judged by what it holds.
+    html: Option<bool>,
     skip_known: &'a HashSet<(String, String)>,
     /// Each card's front and back, lower-cased, and its written-in images,
     /// hashed: the same text with another image isn't a repeat.
@@ -125,10 +126,16 @@ struct TextPlan<'a> {
 }
 
 impl<'a> TextPlan<'a> {
-    fn new(source: &'static str, name: &str, skip_known: &'a HashSet<(String, String)>) -> Self {
+    fn new(
+        source: &'static str,
+        name: &str,
+        html: Option<bool>,
+        skip_known: &'a HashSet<(String, String)>,
+    ) -> Self {
         TextPlan {
             source,
             name: if name.is_empty() { source.to_string() } else { name.to_string() },
+            html,
             skip_known,
             seen: HashSet::new(),
             skips: Skips::default(),
@@ -142,7 +149,7 @@ impl<'a> TextPlan<'a> {
 
     /// A cell as Markdown: HTML converted, plain text kept as written.
     fn cell(&mut self, cell: &str, inline: &mut Vec<Vec<u8>>) -> String {
-        let html = if looks_like_html(cell) {
+        let html = if self.html.unwrap_or_else(|| looks_like_html(cell)) {
             cell.to_string()
         } else {
             cell.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br>")
@@ -252,30 +259,12 @@ const TAG_BYTES: usize = 1_024;
 /// - a second paragraph, or a second list item, left open in a cell that
 ///   starts with a tag (`<p>one<p>two`).
 ///
-/// - a character reference (`&amp;`, `&lt;`), as Anki's own text export
-///   writes its fields.
+///
+/// Anki's own text export says which it is (`#html:true`), and is taken at
+/// its word.
 ///
 /// `a<b and b>c`, `Option<Header>` and `The <summary> tag` stay plain text.
 fn looks_like_html(cell: &str) -> bool {
-    holds_reference(cell) || holds_tags(cell)
-}
-
-/// Whether the cell holds a character reference a browser would read
-/// (`&amp;`, `&lt;`, `&#233;`), as an export of HTML fields does; `AT&T;`
-/// names none. Only the first few are tried, so a long cell costs little.
-fn holds_reference(cell: &str) -> bool {
-    cell.match_indices('&')
-        .filter_map(|(i, _)| {
-            let end = cell.as_bytes()[i + 1..].iter().take(33).position(|&b| b == b';')?;
-            Some(&cell[i..i + end + 2])
-        })
-        .filter(|r| entity_like(&r[1..]))
-        .take(8)
-        .any(|r| decode_entities(r) != r)
-}
-
-/// Whether the cell holds tags as HTML writes them (see `looks_like_html`).
-fn holds_tags(cell: &str) -> bool {
     let lower_cell = cell.to_ascii_lowercase();
     // Names with no close tag after where they were last looked for, so
     // each is looked for once.

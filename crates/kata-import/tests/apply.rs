@@ -280,6 +280,7 @@ fn a_field_too_large_to_keep_is_skipped_and_the_rest_come_in() {
         rows: vec![vec!["stars".into(), stars], vec!["chat".into(), "cat".into()]],
         separator: Some(kata_import::text::Separator::Tab),
         header: false,
+        html: None,
     };
     let roles = [kata_import::text::Role::Front, kata_import::text::Role::Back];
     let plan = plan::build_text(

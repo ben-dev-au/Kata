@@ -155,16 +155,13 @@ impl<'a> Walker<'a> {
                         // Formatting around a structural block is left off:
                         // a marker on a fence line would leave the fence open.
                         out.push_str(&inner);
-                    } else if inner.contains("\n\n") {
+                    } else if inner.split('\n').skip(1).any(|line| trim(line).is_empty()) {
                         // Paragraphs each take the formatting, since a marker
-                        // can't span a paragraph break; breaks at either end
-                        // stay outside it.
+                        // can't span a blank line (even one of `&nbsp;`);
+                        // breaks at either end stay outside it.
                         let (lead, mid, trail) = split_space(&inner);
-                        let parts: Vec<String> = mid
-                            .split("\n\n")
-                            .filter(|p| !trim(p).is_empty())
-                            .map(|p| self.formatted(n, tag, p.to_string()))
-                            .collect();
+                        let parts: Vec<String> =
+                            paragraphs(mid).into_iter().map(|p| self.formatted(n, tag, p)).collect();
                         out.push_str(lead);
                         out.push_str(&parts.join("\n\n"));
                         out.push_str(trail);
@@ -713,6 +710,26 @@ fn decode_base64(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// `text` split at its blank lines (lines of only white space count), each
+/// paragraph's lines kept together.
+fn paragraphs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.split('\n') {
+        if trim(line).is_empty() {
+            open = false;
+        } else if open {
+            let last = out.last_mut().expect("an open paragraph");
+            last.push('\n');
+            last.push_str(line);
+        } else {
+            out.push(line.to_string());
+            open = true;
+        }
+    }
+    out
 }
 
 #[cfg(test)]

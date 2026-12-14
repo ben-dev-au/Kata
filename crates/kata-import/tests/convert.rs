@@ -481,17 +481,17 @@ fn text_after_a_block_inside_formatting_stays_out_of_it() {
 fn formatting_on_text_that_starts_like_a_table_or_fence_is_kept() {
     assert_eq!(convert("<i>|x| = 3</i>").markdown, "*|x| = 3*");
     assert_eq!(convert("<b>|x|</b>").markdown, "**|x|**");
-    assert_eq!(convert("<b>~~~</b>").markdown, "**\\~\\~~**");
+    assert_eq!(convert("<b>~~~</b>").markdown, "**\\~\\~\\~**");
     // A run of tildes is escaped whole, so what follows never strikes through.
-    assert_eq!(convert("<b>a</b>~~~b~~").markdown, "**a**\\~\\~\\~b\\~~");
+    assert_eq!(convert("<b>a</b>~~~b~~").markdown, "**a**\\~\\~\\~b\\~\\~");
 }
 
 #[test]
 fn lines_that_only_look_like_markdown_stay_text() {
     assert_eq!(convert("<div>a</div><div>---</div>").markdown, "a\n\\---");
     assert_eq!(convert("<div>a</div><div>===</div>").markdown, "a\n\\===");
-    assert_eq!(convert("<div>~~~</div><div>b</div>").markdown, "\\~\\~~\nb");
-    assert_eq!(convert("<div>~~~ python</div><div>b</div>").markdown, "\\~\\~~ python\nb");
+    assert_eq!(convert("<div>~~~</div><div>b</div>").markdown, "\\~\\~\\~\nb");
+    assert_eq!(convert("<div>~~~ python</div><div>b</div>").markdown, "\\~\\~\\~ python\nb");
     assert_eq!(convert("a &amp;lt; b &amp;#60; c").markdown, "a \\&lt; b \\&#60; c");
     assert_eq!(convert("Tom &amp; Jerry &amp;co").markdown, "Tom & Jerry &co");
 }
@@ -543,6 +543,30 @@ fn underscores_and_tildes_never_format_text() {
     assert_eq!(convert("__init__").markdown, "\\_\\_init\\_\\_");
     assert_eq!(convert("self.__dict__").markdown, "self.\\_\\_dict\\_\\_");
     assert_eq!(convert("snake_case_name").markdown, "snake_case_name");
-    assert_eq!(convert("5~10 or 20~30").markdown, "5\\~10 or 20~30");
-    assert_eq!(convert("3~5").markdown, "3~5");
+    assert_eq!(convert("5~10 or 20~30").markdown, "5\\~10 or 20\\~30");
+    assert_eq!(convert("3~5").markdown, "3\\~5");
+}
+
+#[test]
+fn urls_keep_their_underscores_and_tildes() {
+    for url in [
+        "https://en.wikipedia.org/wiki/C_(programming_language)",
+        "https://example.com/_private/x",
+        "www.example.com/_x_",
+    ] {
+        assert_eq!(convert(url).markdown, url);
+    }
+    assert_eq!(convert("see https://x.org/~alice/~bob now").markdown, "see https://x.org/~alice/~bob now");
+}
+
+#[test]
+fn tildes_in_separate_runs_of_text_never_strike_through() {
+    assert_eq!(convert("3~5日<br>10~20日").markdown, "3\\~5日\n10\\~20日");
+    assert_eq!(convert("5~10 <b>kg</b> 20~30").markdown, "5\\~10 **kg** 20\\~30");
+}
+
+#[test]
+fn a_blank_line_of_no_break_spaces_inside_formatting_splits_it() {
+    assert_eq!(convert("<b>a<br>&nbsp;<br>b</b>").markdown, "**a**\n\n**b**");
+    assert_eq!(convert("<i>x<br>&nbsp;<br>y</i>").markdown, "*x*\n\n*y*");
 }

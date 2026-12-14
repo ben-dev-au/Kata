@@ -39,6 +39,9 @@ pub struct TextSource {
     pub separator: Option<Separator>,
     /// Whether the first row names the columns.
     pub header: bool,
+    /// What an Anki export's `#html:` line says: every cell is HTML, or
+    /// none is. `None` judges each cell by what it holds.
+    pub html: Option<bool>,
 }
 
 /// What the `#key:value` lines at the top of Anki's "Notes in Plain Text"
@@ -46,6 +49,8 @@ pub struct TextSource {
 #[derive(Default)]
 struct AnkiHeader<'a> {
     separator: Option<Separator>,
+    /// `#html:true` or `#html:false`.
+    html: Option<bool>,
     /// `#columns:`, the columns' names.
     columns: Option<&'a str>,
     /// Columns named by `#tags column:3` and the like (counted from 1).
@@ -92,7 +97,8 @@ fn anki_header(text: &str) -> (AnkiHeader<'_>, &str) {
             "notetype column" => header.named.extend(column().map(|at| (at, "Notetype"))),
             "deck column" => header.named.extend(column().map(|at| (at, "Deck"))),
             "guid column" => header.named.extend(column().map(|at| (at, "GUID"))),
-            "html" | "tags" | "deck" | "notetype" | "if matches" => {}
+            "html" => header.html = value.trim().parse().ok(),
+            "tags" | "deck" | "notetype" | "if matches" => {}
             _ => break,
         }
         rest = after;
@@ -127,7 +133,11 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
         "\n"
     } else if marks_rows(text) {
         "####"
-    } else if lines.len() == 1 && text.matches(';').count() > 1 {
+    } else if lines.len() == 1
+        && anki.separator.is_none()
+        && !text.contains('\t')
+        && text.matches(';').count() > 1
+    {
         ";"
     } else {
         "\n"
@@ -162,7 +172,7 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     } else {
         "Text"
     };
-    TextSource { source, name: stem(name), rows, separator: Some(separator), header }
+    TextSource { source, name: stem(name), rows, separator: Some(separator), header, html: anki.html }
 }
 
 pub(crate) fn extension(name: &str) -> String {
@@ -457,22 +467,31 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
                 *role = Role::Extra;
             }
         }
+        // A column named for tags, or for none of a card, is never a side.
         let unnamed = |i: usize| first.get(i).is_none_or(|n| n.trim().is_empty());
-        if !roles.contains(&Role::Front) && width > 0 {
-            // The first column left unnamed, or else the first.
-            roles[(0..width).find(|&i| unnamed(i)).unwrap_or(0)] = Role::Front;
-        }
-        if !roles.contains(&Role::Back) && width > 1 {
-            // A column named for a language (`Word,Gender,English`), then
-            // one left unnamed; else Back goes second, unless Front is there.
-            let front = roles.iter().position(|r| *r == Role::Front);
-            let free = |i: &usize| Some(*i) != front && roles[*i] != Role::Tags;
+        let open = |roles: &[Role], i: usize| !matches!(roles[i], Role::Tags | Role::Skip);
+        if !roles.contains(&Role::Front) {
+            // The first column left unnamed, or else the first open one.
             let at = (0..width)
-                .filter(free)
-                .find(|&i| first.get(i).is_some_and(|n| names_language(n)))
-                .or_else(|| (0..width).filter(free).find(|&i| unnamed(i)))
-                .unwrap_or(usize::from(front != Some(1)));
-            roles[at] = Role::Back;
+                .find(|&i| open(&roles, i) && unnamed(i))
+                .or_else(|| (0..width).find(|&i| open(&roles, i)));
+            if let Some(at) = at {
+                roles[at] = Role::Front;
+            }
+        }
+        if !roles.contains(&Role::Back) {
+            // A column named for a language (`Word,Gender,English`), then
+            // one left unnamed, then the first open one after Front's.
+            let front = roles.iter().position(|r| *r == Role::Front);
+            let free: Vec<usize> = (0..width).filter(|&i| Some(i) != front && open(&roles, i)).collect();
+            let at = free
+                .iter()
+                .find(|&&i| first.get(i).is_some_and(|n| names_language(n)))
+                .or_else(|| free.iter().find(|&&i| unnamed(i)))
+                .or_else(|| free.first());
+            if let Some(&at) = at {
+                roles[at] = Role::Back;
+            }
         }
     }
     roles

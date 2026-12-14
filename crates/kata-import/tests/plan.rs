@@ -490,6 +490,7 @@ fn a_row_with_a_cloze_is_a_cloze_card_and_extras_keep_their_heading() {
         ],
         separator: Some(text::Separator::Comma),
         header: true,
+        html: None,
     };
     let roles = [text::Role::Front, text::Role::Back, text::Role::Extra];
     let plan = plan::build_text(&source, &roles, CardKind::Basic, &HashSet::new());
@@ -716,6 +717,7 @@ fn rows(rows: &[[&str; 2]]) -> text::TextSource {
         rows: rows.iter().map(|r| r.iter().map(ToString::to_string).collect()).collect(),
         separator: Some(text::Separator::Tab),
         header: false,
+        html: None,
     }
 }
 
@@ -860,12 +862,15 @@ fn prose_about_html_tags_stays_text() {
 }
 
 #[test]
-fn a_cell_holding_a_character_reference_is_html() {
-    let plan = plan_rows(&rows(&[
-        ["Tom &amp; Jerry", "cartoon"],
-        ["if x &lt; 5", "small"],
-        ["salt&nbsp;and pepper", "x"],
-    ]));
-    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
-    assert_eq!(fronts, ["Tom & Jerry", "if x \\< 5", "salt and pepper"]);
+fn entities_are_read_only_when_the_export_says_its_cells_are_html() {
+    let fronts = |html: Option<bool>| {
+        let mut source = rows(&[["Tom &amp; Jerry", "cartoon"], ["if x &lt; 5", "small"]]);
+        source.html = html;
+        plan_rows(&source).cards.iter().map(|c| c.card.new.front.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(fronts(Some(true)), ["Tom & Jerry", "if x \\< 5"]);
+    assert_eq!(fronts(None), ["Tom \\&amp; Jerry", "if x \\&lt; 5"]);
+    let mut source = rows(&[["<b>tag</b>", "x"]]);
+    source.html = Some(false);
+    assert_eq!(plan_rows(&source).cards[0].card.new.front, "\\<b>tag\\</b>");
 }

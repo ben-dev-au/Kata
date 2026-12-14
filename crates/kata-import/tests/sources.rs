@@ -658,6 +658,10 @@ fn anki_s_plain_text_export_reads_its_header_lines() {
     let source = text::read(file.as_bytes(), "notes.txt");
     assert!(source.header);
     assert_eq!(source.rows, [["Front", "Back"], ["Tom &amp; Jerry", "cartoon"], ["if x &lt; 5", "small"]]);
+    assert_eq!(source.html, Some(true));
+    let plain = text::read(b"#separator:tab\n#html:false\nx &lt; 5\tsmall\n", "notes.txt");
+    assert_eq!(plain.html, Some(false));
+    assert_eq!(text::read(b"x &lt; 5\tsmall\n", "notes.txt").html, None);
 }
 
 #[test]
@@ -695,4 +699,22 @@ fn anki_s_column_lines_give_each_column_its_role() {
     let file = "#separator:tab\n#tags column:3\nchien\tdog\tanimals\n";
     let source = text::read(file.as_bytes(), "notes.txt");
     assert_eq!(text::guess_roles(&source.rows, source.header), [Front, Back, Tags]);
+}
+
+#[test]
+fn a_one_line_anki_export_keeps_its_row() {
+    let source =
+        text::read(b"#separator:tab\n#html:true\nTom &amp; Jerry &amp; Spike\tcartoon\n", "notes.txt");
+    assert_eq!(source.rows, [["Tom &amp; Jerry &amp; Spike", "cartoon"]]);
+}
+
+#[test]
+fn a_tags_column_is_never_taken_for_the_front_or_back() {
+    use text::Role::{Back, Front, Tags};
+    let roles = |csv: &str| {
+        let source = text::read(csv.as_bytes(), "words.csv");
+        text::guess_roles(&source.rows, source.header)
+    };
+    assert_eq!(roles("Tags,Spanish,English\ngreet,hola,hello\n"), [Tags, Front, Back]);
+    assert_eq!(roles("Front,Tags\nx,t\n"), [Front, Tags]);
 }

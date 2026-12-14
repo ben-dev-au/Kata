@@ -56,23 +56,28 @@ pub(crate) fn wrap(s: &str, open: &str, close: &str) -> String {
 }
 
 /// Text escaped so Markdown shows it as written: backslashes, `*`, `` ` ``,
-/// `<` and `[` (so no link or footnote begins); every `~` but the last, so
-/// none strikes through; an `_` that could open or close emphasis; a `$`
-/// that could open maths; and a list, heading or quote marker starting a
-/// line.
+/// `<` and `[` (so no link or footnote begins); every `~`, so none strikes
+/// through; an `_` that could open or close emphasis; a `$` that could open
+/// maths; and a list, heading or quote marker starting a line. A web
+/// address keeps its `_` and `~` as written: Markdown links it whole, and
+/// a backslash there would show and break the link.
 pub(crate) fn escape(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let in_url = urls(&c);
     let mut first = String::with_capacity(text.len() + 8);
-    let last_tilde = text.rfind('~');
-    for (i, c) in text.char_indices() {
-        if matches!(c, '\\' | '*' | '`' | '<' | '[')
-            || (c == '&' && entity_like(&text[i + 1..]))
-            || (c == '~' && Some(i) != last_tilde)
+    let mut at = 0;
+    for (i, &ch) in c.iter().enumerate() {
+        if matches!(ch, '\\' | '*' | '`' | '<' | '[')
+            || (ch == '&' && entity_like(&text[at + 1..]))
+            || (ch == '~' && !in_url[i])
         {
             first.push('\\');
         }
-        first.push(c);
+        first.push(ch);
+        at += ch.len_utf8();
     }
     let s: Vec<char> = first.chars().collect();
+    let in_url = urls(&s);
     let mut second = String::with_capacity(first.len() + 8);
     let mut i = 0;
     while i < s.len() {
@@ -80,7 +85,7 @@ pub(crate) fn escape(text: &str) -> String {
         // Inside a word (`snake_case`) an `_` can't open or close emphasis;
         // anywhere else (`__init__`) it might.
         let in_word = |at: Option<usize>| at.and_then(|k| s.get(k)).is_some_and(|x| x.is_alphanumeric());
-        if c == '_' && !(in_word(i.checked_sub(1)) && in_word(Some(i + 1))) {
+        if c == '_' && !in_url[i] && !(in_word(i.checked_sub(1)) && in_word(Some(i + 1))) {
             second.push_str("\\_");
         } else if c == '$' && s.get(i + 1).is_some_and(|&n| !space(n)) {
             second.push_str("\\$");
@@ -92,9 +97,26 @@ pub(crate) fn escape(text: &str) -> String {
     escape_markers(&second)
 }
 
+/// Which characters are part of a web address Markdown links by itself:
+/// from `http://`, `https://` or `www.` at a word's start to the next space.
+fn urls(c: &[char]) -> Vec<bool> {
+    let mut marks = vec![false; c.len()];
+    let mut inside = false;
+    for i in 0..c.len() {
+        if space(c[i]) {
+            inside = false;
+        } else if !inside && (i == 0 || space(c[i - 1]) || c[i - 1] == '(') {
+            let starts = |p: &str| c[i..].iter().take(p.len()).copied().eq(p.chars());
+            inside = starts("http://") || starts("https://") || starts("www.");
+        }
+        marks[i] = inside;
+    }
+    marks
+}
+
 /// Whether text after an `&` reads as a character reference (`lt;`,
 /// `#60;`, `#x3c;`), which Markdown would turn into its character.
-pub(crate) fn entity_like(after: &str) -> bool {
+fn entity_like(after: &str) -> bool {
     let b = after.as_bytes();
     let (digits, start): (fn(&u8) -> bool, usize) = match b {
         [b'#', b'x' | b'X', ..] => (u8::is_ascii_hexdigit, 2),

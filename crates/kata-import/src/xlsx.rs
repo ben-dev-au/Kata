@@ -68,6 +68,7 @@ pub fn read(path: &Path, limits: &Limits) -> Result<TextSource, ImportError> {
         rows,
         separator: None,
         header,
+        html: None,
     })
 }
 

@@ -265,7 +265,7 @@
     "kind": "html"
   },
   {
-    "expected": "\\~\\~~",
+    "expected": "\\~\\~\\~",
     "input": "~~~",
     "kind": "html"
   },
@@ -435,7 +435,7 @@
     "kind": "html"
   },
   {
-    "expected": "**\\~\\~~**",
+    "expected": "**\\~\\~\\~**",
     "input": "<b>~~~</b>",
     "kind": "html"
   },
@@ -837,7 +837,7 @@
     "name": "words.tsv"
   },
   {
-    "expected": "header=false\n[Tom & Jerry] / [cartoon]\n[a\\<b] / [entity]",
+    "expected": "header=false\n[Tom & Jerry] / [cartoon]\n[a\\&lt;b] / [entity]",
     "input": "Tom & Jerry\tcartoon\na&lt;b\tentity\n",
     "kind": "text",
     "name": "words.tsv"
@@ -1188,7 +1188,7 @@
     "kind": "html"
   },
   {
-    "expected": "**a**\\~\\~\\~b\\~~",
+    "expected": "**a**\\~\\~\\~b\\~\\~",
     "input": "<b>a</b>~~~b~~",
     "kind": "html"
   },
@@ -1406,22 +1406,22 @@
     "kind": "html"
   },
   {
-    "expected": "5\\~10 or 20~30",
+    "expected": "5\\~10 or 20\\~30",
     "input": "5~10 or 20~30",
     "kind": "html"
   },
   {
-    "expected": "H\\~2~O",
+    "expected": "H\\~2\\~O",
     "input": "H~2~O",
     "kind": "html"
   },
   {
-    "expected": "3~5日",
+    "expected": "3\\~5日",
     "input": "3~5日",
     "kind": "html"
   },
   {
-    "expected": "\\~10 to ~20",
+    "expected": "\\~10 to \\~20",
     "input": "~10 to ~20",
     "kind": "html"
   },
@@ -1521,17 +1521,17 @@
     "kind": "html"
   },
   {
-    "expected": "a\n\\~\\~\\~~\nb",
+    "expected": "a\n\\~\\~\\~\\~\nb",
     "input": "a<br>~~~~<br>b",
     "kind": "html"
   },
   {
-    "expected": "\\~\\~~ not code",
+    "expected": "\\~\\~\\~ not code",
     "input": "~~~ not code",
     "kind": "html"
   },
   {
-    "expected": "- \\---\n- \\~\\~~\n- \\===",
+    "expected": "- \\---\n- \\~\\~\\~\n- \\===",
     "input": "<ul><li>---</li><li>~~~</li><li>===</li></ul>",
     "kind": "html"
   },
@@ -1620,7 +1620,7 @@
     "name": "notes.txt"
   },
   {
-    "expected": "header=false\n[salt and pepper] / [x]",
+    "expected": "header=false\n[salt\\&nbsp;and pepper] / [x]",
     "input": "salt&nbsp;and pepper\tx\n",
     "kind": "text",
     "name": "words.tsv"
@@ -1716,7 +1716,7 @@
     "name": "words.csv"
   },
   {
-    "expected": "header=false\n[\\---] / [dash]\n[\\===] / [equals]\n[\\~\\~~] / [tilde]",
+    "expected": "header=false\n[\\---] / [dash]\n[\\===] / [equals]\n[\\~\\~\\~] / [tilde]",
     "input": "---\tdash\n===\tequals\n~~~\ttilde\n",
     "kind": "text",
     "name": "words.tsv"
@@ -1750,5 +1750,199 @@
     "input": "Hund - dog\nKatze - cat\n",
     "kind": "text",
     "name": "words.txt"
+  },
+  {
+    "expected": "https://en.wikipedia.org/wiki/C_(programming_language)",
+    "input": "https://en.wikipedia.org/wiki/C_(programming_language)",
+    "kind": "html"
+  },
+  {
+    "expected": "https://example.com/_private/x",
+    "input": "https://example.com/_private/x",
+    "kind": "html"
+  },
+  {
+    "expected": "see https://x.org/~alice/~bob now",
+    "input": "see https://x.org/~alice/~bob now",
+    "kind": "html"
+  },
+  {
+    "expected": "www.example.com/_x_",
+    "input": "www.example.com/_x_",
+    "kind": "html"
+  },
+  {
+    "expected": "(see https://x.org/a_b)",
+    "input": "(see https://x.org/a_b)",
+    "kind": "html"
+  },
+  {
+    "expected": "[https://x.org/a_b](https://x.org/a_b)",
+    "input": "<a href=\"https://x.org/a_b\">https://x.org/a_b</a>",
+    "kind": "html"
+  },
+  {
+    "expected": "3\\~5日\n10\\~20日",
+    "input": "3~5日<br>10~20日",
+    "kind": "html"
+  },
+  {
+    "expected": "3\\~5\n6\\~8",
+    "input": "<div>3~5</div><div>6~8</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "5\\~10 **kg** 20\\~30",
+    "input": "5~10 <b>kg</b> 20~30",
+    "kind": "html"
+  },
+  {
+    "expected": "**a**\n\n**b**",
+    "input": "<b>a<br>&nbsp;<br>b</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "*x*\n\n*y*",
+    "input": "<i>x<br>&nbsp;<br>y</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "**a**\n\n**b**",
+    "input": "<span style=\"color: rgb(255, 0, 0);\">a<br>&nbsp;<br>b</span>",
+    "kind": "html"
+  },
+  {
+    "expected": "a_1",
+    "input": "a_1",
+    "kind": "html"
+  },
+  {
+    "expected": "x_1 + x_2",
+    "input": "x_1 + x_2",
+    "kind": "html"
+  },
+  {
+    "expected": "2_000",
+    "input": "2_000",
+    "kind": "html"
+  },
+  {
+    "expected": "file_name.txt",
+    "input": "file_name.txt",
+    "kind": "html"
+  },
+  {
+    "expected": "\\_private",
+    "input": "_private",
+    "kind": "html"
+  },
+  {
+    "expected": "x\\_",
+    "input": "x_",
+    "kind": "html"
+  },
+  {
+    "expected": "my_var\\_",
+    "input": "my_var_",
+    "kind": "html"
+  },
+  {
+    "expected": "\\_\\_",
+    "input": "__",
+    "kind": "html"
+  },
+  {
+    "expected": "\\_\\_init\\_\\_.py",
+    "input": "__init__.py",
+    "kind": "html"
+  },
+  {
+    "expected": "¯\\\\\\_(ツ)\\_/¯",
+    "input": "¯\\_(ツ)_/¯",
+    "kind": "html"
+  },
+  {
+    "expected": "fill in the \\_\\_\\_",
+    "input": "fill in the ___",
+    "kind": "html"
+  },
+  {
+    "expected": "\\~/bin",
+    "input": "~/bin",
+    "kind": "html"
+  },
+  {
+    "expected": "cd \\~/bin && ls \\~/src",
+    "input": "cd ~/bin && ls ~/src",
+    "kind": "html"
+  },
+  {
+    "expected": "約3\\~5人",
+    "input": "約3~5人",
+    "kind": "html"
+  },
+  {
+    "expected": "Q&A",
+    "input": "Q&amp;A",
+    "kind": "html"
+  },
+  {
+    "expected": "**Term**\n\n**Def**",
+    "input": "<b>Term</b><br><br><b><br>Def</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "header=false\n[Tom & Jerry & Spike] / [cartoon]",
+    "input": "#separator:tab\n#html:true\nTom &amp; Jerry &amp; Spike\tcartoon\n",
+    "kind": "text",
+    "name": "notes.txt"
+  },
+  {
+    "expected": "header=true\n[#include \\<stdio.h>] / [C header]",
+    "input": "#separator:tab\n#html:true\n#tags column:3\n#include &lt;stdio.h&gt;\tC header\tc\n",
+    "kind": "text",
+    "name": "notes.txt"
+  },
+  {
+    "expected": "header=false\n[x \\&lt; 5] / [small]\n[\\<b>tag\\</b>] / [bold]",
+    "input": "#separator:tab\n#html:false\nx &lt; 5\tsmall\n<b>tag</b>\tbold\n",
+    "kind": "text",
+    "name": "notes.txt"
+  },
+  {
+    "expected": "header=false\n[\\&amp;] / [ampersand entity]\n[\\&lt;] / [less than]",
+    "input": "&amp;,ampersand entity\n&lt;,less than\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[What does \\&nbsp; do?] / [a space that won't break]",
+    "input": "What does &nbsp; do?,a space that won't break\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[hola] / [hello]",
+    "input": "Tags,Spanish,English\ngreet,hola,hello\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n",
+    "input": "Front,Tags\nx,t\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[R&D] / [research]\n[Q&A] / [questions]\n[AT&T] / [a company]",
+    "input": "R&D,research\nQ&A,questions\nAT&T,a company\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[https://x.org/_a_/b] / [link]",
+    "input": "https://x.org/_a_/b\tlink\n",
+    "kind": "text",
+    "name": "words.tsv"
   }
 ]
