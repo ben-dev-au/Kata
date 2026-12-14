@@ -60,3 +60,16 @@ test("tree order folds marks and case as the deck list did", () => {
   expect(compareKeys(key(3), key(2))).toBeLessThan(0);
   expect(compareKeys(key(2), key(1))).toBeLessThan(0);
 });
+
+test("very_deep_decks_still_sort_after_their_parents", () => {
+  // Past the key's size limit, with each deck's id before its parent's.
+  let above: Uint8Array = new Uint8Array(0);
+  const keys: Uint8Array[] = [];
+  for (let level = 0; level < 16; level += 1) {
+    above = treeKey(above, `${String(level).padStart(2, "0")}${"n".repeat(62)}`, ID(100 - level));
+    keys.push(above);
+  }
+  for (let i = 1; i < keys.length; i += 1) {
+    expect(compareKeys(keys[i - 1] ?? new Uint8Array(0), keys[i] ?? new Uint8Array(0)), `level ${String(i)}`).toBeLessThan(0);
+  }
+});

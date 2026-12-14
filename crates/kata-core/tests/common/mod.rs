@@ -9,6 +9,11 @@ use kata_core::store::{ApplyReport, Library};
 pub const T0: i64 = 1_764_800_000_000;
 pub const HOUR_MS: i64 = 3_600_000;
 
+/// SQL that takes away what schema version 9 added. Run it before `UNDO_V8`.
+pub const UNDO_V9: &str = "ALTER TABLE collections DROP COLUMN delete_batch;
+    ALTER TABLE decks DROP COLUMN delete_batch;
+    ALTER TABLE cards DROP COLUMN delete_batch;";
+
 /// SQL that takes away what schema version 8 added, so a test can make the
 /// file an older build left. Run it before setting the older version.
 pub const UNDO_V8: &str = "DROP INDEX decks_by_parent;

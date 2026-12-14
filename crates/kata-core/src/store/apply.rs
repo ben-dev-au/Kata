@@ -60,7 +60,7 @@ pub(crate) fn target(op: &Op) -> Option<(Table, Uuid)> {
         Op::SetCollection { id, .. } => (Table::Collections, id.as_uuid()),
         Op::SetDeck { id, .. } => (Table::Decks, id.as_uuid()),
         Op::SetCard { id, .. } => (Table::Cards, id.as_uuid()),
-        Op::Delete { target } => Table::of(*target),
+        Op::Delete { target, .. } => Table::of(*target),
         Op::Review(review) => (Table::Cards, review.prompt.card.as_uuid()),
         Op::Retract { .. } | Op::Setting { .. } => return None,
     })
@@ -100,10 +100,10 @@ pub(crate) fn apply_event(conn: &Connection, scheduler: &Scheduler, event: &Even
             refresh_card_prompts(conn, id)?;
             tree::settle_card_deck(conn, id, old_deck)
         }
-        Op::Delete { target } => {
+        Op::Delete { target, batch } => {
             let (table, id) = Table::of(*target);
             let arrived = matches!(table, Table::Decks) && !has_row(conn, table, id)?;
-            mark_deleted(conn, table, id, &hlc)?;
+            mark_deleted(conn, table, id, &hlc, batch.as_ref())?;
             if !matches!(table, Table::Collections) {
                 mark_edited(conn, table, id, event.hlc.wall_ms)?;
             }
@@ -262,14 +262,22 @@ fn deck_arrived(conn: &Connection, deck: Uuid) -> Result<()> {
 }
 
 /// Makes sure the row exists and raises its latest-delete clock.
-fn mark_deleted(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
+/// Marks a row deleted at `hlc`, keeping the delete it was part of with the
+/// latest delete.
+fn mark_deleted(
+    conn: &Connection,
+    table: Table,
+    id: Uuid,
+    hlc: &[u8],
+    batch: Option<&EventId>,
+) -> Result<()> {
     let sql = format!(
-        "INSERT INTO {t} (id, deleted) VALUES (?1, ?2)
-         ON CONFLICT (id) DO UPDATE SET deleted = excluded.deleted
+        "INSERT INTO {t} (id, deleted, delete_batch) VALUES (?1, ?2, ?3)
+         ON CONFLICT (id) DO UPDATE SET deleted = excluded.deleted, delete_batch = excluded.delete_batch
          WHERE {t}.deleted IS NULL OR excluded.deleted > {t}.deleted",
         t = table.name()
     );
-    conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
+    conn.prepare_cached(&sql)?.execute(params![id, hlc, batch.map(ToString::to_string)])?;
     Ok(())
 }
 
@@ -463,10 +471,16 @@ pub(super) fn work_out_times(conn: &Connection) -> Result<()> {
         for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let event: Event = serde_json::from_str(&body?)?;
             let changed = match event.op {
-                Op::SetDeck { id, .. } | Op::Delete { target: EntityRef::Deck(id) } => {
+                // As `set_deck`: a change of only ignored fields is none.
+                Op::SetDeck { ref fields, .. }
+                    if !fields.is_empty() && fields.iter().all(ignored_deck_field) =>
+                {
+                    None
+                }
+                Op::SetDeck { id, .. } | Op::Delete { target: EntityRef::Deck(id), .. } => {
                     Some((true, id.as_uuid()))
                 }
-                Op::SetCard { id, .. } | Op::Delete { target: EntityRef::Card(id) } => {
+                Op::SetCard { id, .. } | Op::Delete { target: EntityRef::Card(id), .. } => {
                     Some((false, id.as_uuid()))
                 }
                 _ => None,

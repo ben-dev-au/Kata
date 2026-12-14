@@ -366,23 +366,26 @@ impl Library {
     /// # Errors
     /// `NotFound` if it isn't live.
     pub fn delete(&mut self, target: EntityRef) -> Result<()> {
-        let (table, id) = Table::of(target);
-        self.require_live(table, id, "entity")?;
-        let mut ops = Vec::new();
-        if let EntityRef::Deck(deck) = target {
-            let mut stmt =
-                // Every card with activity since its last delete, complete or not:
-                // one known here only from a move into this deck goes too.
-                self.conn.prepare_cached(
-                    "SELECT id FROM cards WHERE deck = ?1 AND touch IS NOT NULL
-                     AND (deleted IS NULL OR touch > deleted) ORDER BY id",
-                )?;
-            for card in stmt.query_map(params![deck.as_uuid()], |r| r.get::<_, uuid::Uuid>(0))? {
-                ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card?)) });
+        // Under the write lock, so the cards chosen are still the deck's when written.
+        self.in_write(|lib| {
+            let (table, id) = Table::of(target);
+            lib.require_live(table, id, "entity")?;
+            let mut ops = Vec::new();
+            if let EntityRef::Deck(deck) = target {
+                let mut stmt =
+                    // Every card with activity since its last delete, complete or not:
+                    // one known here only from a move into this deck goes too.
+                    lib.conn.prepare_cached(
+                        "SELECT id FROM cards WHERE deck = ?1 AND touch IS NOT NULL
+                         AND (deleted IS NULL OR touch > deleted) ORDER BY id",
+                    )?;
+                for card in stmt.query_map(params![deck.as_uuid()], |r| r.get::<_, uuid::Uuid>(0))? {
+                    ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card?)), batch: None });
+                }
             }
-        }
-        ops.push(Op::Delete { target });
-        self.commit(ops).map(drop)
+            ops.push(Op::Delete { target, batch: None });
+            lib.commit(ops).map(drop)
+        })
     }
 
     /// Whether an entity is live: not deleted, or changed since it was.
@@ -819,7 +822,12 @@ impl Library {
         };
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
-        for op in ops {
+        // One write is one change: its deletes are one delete.
+        let first = EventId { device: self.device, seq };
+        for mut op in ops {
+            if let Op::Delete { batch: batch @ None, .. } = &mut op {
+                *batch = Some(first);
+            }
             let latest = match (&op, target(&op)) {
                 (_, Some((table, id))) => entity_clock(&tx, table, id)?,
                 (Op::Setting { name, .. }, None) => apply::setting_clock(&tx, name)?,

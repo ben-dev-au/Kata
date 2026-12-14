@@ -4,11 +4,11 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, card, device_at, exchange};
+use common::{HOUR_MS, T0, UNDO_V9, card, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
-use kata_core::event::EntityRef;
+use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::DeckId;
 use kata_core::model::CardKind;
 use kata_core::scheduler::DAY_MS;
@@ -135,6 +135,91 @@ fn restoring_a_deck_whose_collection_is_gone_puts_it_in_no_collection() {
         .what;
     lib.restore_deleted(id).unwrap();
     assert_eq!(summary(&lib, deck).collection, None);
+}
+
+/// Two deletes stay two, even made in one millisecond.
+#[test]
+fn two_deletes_in_one_millisecond_stay_two() {
+    let (mut lib, clock) = device_at(T0);
+    let deck = lib.create_deck("Course", None).unwrap();
+    let apart = lib.add_card(deck, card(CardKind::Basic, "deleted first")).unwrap();
+    lib.add_card(deck, card(CardKind::Basic, "deleted with the deck")).unwrap();
+    lib.delete(EntityRef::Card(apart)).unwrap();
+    lib.delete_tree(deck).unwrap();
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    assert_eq!(deleted.len(), 2, "{deleted:?}");
+    let tree = deleted.iter().find(|d| d.what == EntityRef::Deck(deck)).expect("the tree's delete");
+    assert_eq!((tree.decks, tree.cards), (1, 1));
+    lib.restore_deleted(tree.what).unwrap();
+    assert!(!lib.is_live(EntityRef::Card(apart)).unwrap(), "deleted apart, so not brought back");
+}
+
+/// A card last changed on a device whose clock is far ahead is deleted at a
+/// reading after that change, later than the rest of the delete: it is still
+/// the same delete, and restoring brings it back.
+#[test]
+fn a_delete_over_a_change_from_a_clock_far_ahead_stays_whole() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut ahead, _) = device_at(T0 + 3 * HOUR_MS);
+    let deck = phone.create_deck("Course", None).unwrap();
+    let ids = phone.add_cards(deck, vec![card(CardKind::Basic, "Q1"), card(CardKind::Basic, "Q2")]).unwrap();
+    exchange(&mut phone, &mut ahead);
+    ahead.edit_card(ids[0], vec![CardField::Back("changed ahead".into())]).unwrap();
+    exchange(&mut phone, &mut ahead);
+    phone.delete_tree(deck).unwrap();
+    let deleted = phone.recently_deleted(clock.now_ms()).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].cards, 2);
+    phone.restore_deleted(deleted[0].what).unwrap();
+    for id in ids {
+        assert!(phone.is_live(EntityRef::Card(id)).unwrap());
+    }
+}
+
+/// A delete made before deletes carried their batch is still told apart by
+/// its device and time, after the file gains the column.
+#[test]
+fn a_version_8_files_deletes_still_list_and_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let (course, kept) = {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        let course = lib.create_deck("Course", None).unwrap();
+        let kept = lib.add_card(course, card(CardKind::Basic, "Q")).unwrap();
+        lib.delete_tree(course).unwrap();
+        (course, kept)
+    };
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V9} PRAGMA user_version = 8;"))
+        .unwrap();
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let deleted = lib.recently_deleted(T0).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!((deleted[0].decks, deleted[0].cards), (1, 1));
+    lib.restore_deleted(EntityRef::Deck(course)).unwrap();
+    assert!(lib.is_live(EntityRef::Card(kept)).unwrap());
+}
+
+/// Two devices that each moved one deck inside the other leave a loop as
+/// written. Deleting it lists one entry, and restoring it brings both back.
+#[test]
+fn a_deleted_loop_of_decks_is_listed_once() {
+    let (mut phone, clock) = device_at(T0);
+    let (mut mac, _) = device_at(T0);
+    let a = phone.create_deck("A", None).unwrap();
+    let b = phone.create_deck("B", None).unwrap();
+    exchange(&mut phone, &mut mac);
+    phone.move_deck(a, Some(b), None).unwrap();
+    mac.move_deck(b, Some(a), None).unwrap();
+    exchange(&mut phone, &mut mac);
+    let top = summary(&phone, a).parent.map_or(a, |_| b);
+    assert_eq!(phone.delete_tree(top).unwrap(), DeleteCounts { decks: 2, cards: 0 });
+    let deleted = phone.recently_deleted(clock.now_ms()).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].decks, 2);
+    phone.restore_deleted(deleted[0].what).unwrap();
+    assert_eq!(listed(&phone).len(), 2);
 }
 
 /// Recently deleted is worked out from what synced, so another device lists

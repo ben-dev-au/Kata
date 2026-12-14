@@ -1237,9 +1237,12 @@ impl Spread {
 /// Each deck shown with its learn-by dates: its own, or else its nearest
 /// dated parent's (decision 119). By id, so the plans come in a set order.
 fn dated_decks(conn: &Connection) -> Result<Vec<(Uuid, String)>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT d.id, d.tree_parent, d.assessments FROM decks d WHERE d.live = 1 AND d.hidden = 0",
-    )?;
+    // Live as Home has it: a deck a card brought back counts.
+    let sql = format!(
+        "SELECT d.id, d.tree_parent, d.assessments FROM decks d WHERE {} AND d.hidden = 0",
+        super::apply::DECK_IS_LIVE
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
     let decks: HashMap<Uuid, (Option<Uuid>, String)> = stmt
         .query_map([], |r| Ok((r.get::<_, Uuid>(0)?, (r.get(1)?, r.get(2)?))))?
         .collect::<rusqlite::Result<_>>()?;

@@ -232,8 +232,9 @@
     <section class="study" data-study aria-labelledby="study-{id}">
       <h2 class="head" id="study-{id}">Study</h2>
       {#if plan}
-        <!-- Minutes a day and a date stamp (decision 126 b); the sentence is what a screen reader hears. -->
-        <p class="plan" data-plan aria-label="About {n(plan.minutesADay)} {plan.minutesADay === 1 ? 'minute' : 'minutes'} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ''}">
+        <!-- Minutes a day and a date stamp (decision 126 b); the sentence is what a screen reader reads. -->
+        <p class="plan" data-plan>
+          <span class="sr">About {n(plan.minutesADay)} {plan.minutesADay === 1 ? "minute" : "minutes"} a day learns its new cards by {longDate(plan.until)}.{over ? " That's more than your daily time." : ""}</span>
           <span class="chip" aria-hidden="true"><Icon name="clock" />{n(plan.minutesADay)} min a day</span>
           <span class="chip" aria-hidden="true">learns its new cards by <span class="datestamp" data-plan-date>{dayStamp(plan.until)}</span></span>
           {#if over}<span class="over" aria-hidden="true">More than your daily time.</span>{/if}
@@ -689,5 +690,14 @@
     box-shadow: inset 0 0 0 1.5px var(--rule);
     color: var(--muted);
     font-size: 0.875rem;
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 </style>

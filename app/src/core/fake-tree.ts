@@ -28,6 +28,8 @@ export interface Place {
 
 const NAME_BYTES = 64;
 const PATH_BYTES = 1024;
+/** As the core: a longer key is cut here and followed by its depth below the cut. */
+const CUT_BYTES = PATH_BYTES - 4;
 const encoder = new TextEncoder();
 
 /** The core's id bytes for an id spelled `xxxxxxxx-xxxx-...`. */
@@ -40,14 +42,21 @@ function idBytes(id: string): Uint8Array {
 
 /** As the core's `tree_key`: the name folded as lists fold it (marks dropped, case ignored), each byte raised by one, a 0, then the id. */
 export function treeKey(above: Uint8Array, name: string, id: string): Uint8Array {
+  if (above.length === PATH_BYTES) {
+    // Under a cut key: the same cut, one level deeper.
+    const key = above.slice();
+    new DataView(key.buffer).setUint32(CUT_BYTES, Math.min(0xffff_ffff, new DataView(above.buffer, above.byteOffset).getUint32(CUT_BYTES) + 1));
+    return key;
+  }
   const own = encoder.encode(sortKey(name)).slice(0, NAME_BYTES).map((b) => b + 1);
-  const key = new Uint8Array(Math.min(PATH_BYTES, above.length + own.length + 17));
   const full = new Uint8Array(above.length + own.length + 17);
   full.set(above, 0);
   full.set(own, above.length);
   full[above.length + own.length] = 0;
   full.set(idBytes(id), above.length + own.length + 1);
-  key.set(full.subarray(0, key.length));
+  if (full.length <= CUT_BYTES) return full;
+  const key = new Uint8Array(PATH_BYTES);
+  key.set(full.subarray(0, CUT_BYTES));
   return key;
 }
 

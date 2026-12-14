@@ -415,9 +415,9 @@ fn target(op: &Op) -> Vec<u8> {
         Op::SetCollection { id, .. } => id.as_uuid(),
         Op::SetDeck { id, .. } => id.as_uuid(),
         Op::SetCard { id, .. } => id.as_uuid(),
-        Op::Delete { target: EntityRef::Collection(id) } => id.as_uuid(),
-        Op::Delete { target: EntityRef::Deck(id) } => id.as_uuid(),
-        Op::Delete { target: EntityRef::Card(id) } => id.as_uuid(),
+        Op::Delete { target: EntityRef::Collection(id), .. } => id.as_uuid(),
+        Op::Delete { target: EntityRef::Deck(id), .. } => id.as_uuid(),
+        Op::Delete { target: EntityRef::Card(id), .. } => id.as_uuid(),
         Op::Review(review) => review.prompt.card.as_uuid(),
         Op::Setting { name, .. } => return format!("setting {name}").into_bytes(),
     };

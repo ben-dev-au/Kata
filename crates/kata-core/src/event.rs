@@ -50,6 +50,13 @@ pub enum Op {
     },
     Delete {
         target: EntityRef,
+        /// The delete it is part of: the id of the first event that delete
+        /// wrote, carried by every event it wrote, so Recently deleted lists
+        /// and restores what one delete took, whole. Missing from deletes
+        /// written before it was added, which are told apart by device and
+        /// time instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<EventId>,
     },
     Review(Review),
     /// Undoes one review: it stays stored, and no schedule counts it. Every
@@ -297,9 +304,18 @@ mod tests {
 
     #[test]
     fn delete_json_is_stable() {
-        let e = event(9, Op::Delete { target: EntityRef::Deck(deck()) });
+        let e = event(9, Op::Delete { target: EntityRef::Deck(deck()), batch: None });
         let expected = r#"{"id":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":9},"hlc":{"wall_ms":1764800000000,"counter":0,"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"},"op":{"type":"delete","target":{"kind":"deck","id":"01938a6d-0000-7000-8000-000000000001"}}}"#;
         assert_eq!(serde_json::to_string(&e).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_deletes_batch_is_written_and_read() {
+        let batch = Some(EventId { device: device(), seq: 7 });
+        let e = event(9, Op::Delete { target: EntityRef::Deck(deck()), batch });
+        let expected = r#"{"id":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":9},"hlc":{"wall_ms":1764800000000,"counter":0,"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"},"op":{"type":"delete","target":{"kind":"deck","id":"01938a6d-0000-7000-8000-000000000001"},"batch":{"device":"6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b","seq":7}}}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), expected);
+        assert_eq!(serde_json::from_str::<Event>(expected).unwrap(), e);
     }
 
     #[test]
@@ -332,8 +348,9 @@ mod tests {
                     CardField::Choices(vec!["B".into(), "C".into()]),
                 ],
             },
-            Op::Delete { target: EntityRef::Collection(collection) },
-            Op::Delete { target: EntityRef::Card(card()) },
+            Op::Delete { target: EntityRef::Collection(collection), batch: None },
+            Op::Delete { target: EntityRef::Card(card()), batch: None },
+            Op::Delete { target: EntityRef::Deck(deck()), batch: Some(EventId { device: device(), seq: 3 }) },
             Op::Review(Review {
                 prompt: PromptRef { card: card(), key: PromptKey::Back },
                 grade: Grade::Again,
@@ -356,7 +373,9 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_rejected() {
-        let good = serde_json::to_value(event(1, Op::Delete { target: EntityRef::Card(card()) })).unwrap();
+        let good =
+            serde_json::to_value(event(1, Op::Delete { target: EntityRef::Card(card()), batch: None }))
+                .unwrap();
         for path in [&["future"][..], &["op", "future"][..], &["hlc", "future"][..]] {
             let mut bad = good.clone();
             let mut at = &mut bad;

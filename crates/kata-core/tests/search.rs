@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashSet;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8};
+use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
@@ -228,7 +228,9 @@ fn rebuild_and_upgrade_fill_the_index() {
     // What a Phase 4 build left: no search index, schema version 3.
     Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"))
+        .execute_batch(&format!(
+            "{UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
+        ))
         .unwrap();
     let mut lib = open(&path, &clock);
     assert_eq!(found(&lib, "shared"), live);

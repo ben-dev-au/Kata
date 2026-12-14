@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -218,6 +218,14 @@ CREATE INDEX cards_by_deck_edited ON cards (deck, edited);
 CREATE INDEX cards_by_deck_studied ON cards (deck, studied) WHERE studied IS NOT NULL;
 ";
 
+/// Version 9: the delete each deleted row was last part of, so Recently
+/// deleted groups what one delete took exactly. Rows deleted before have
+/// none and are grouped by device and time, as they were. And tree-order
+/// keys are worked out again, as very deep ones now keep their order.
+const V9: &str = "ALTER TABLE collections ADD COLUMN delete_batch TEXT;
+    ALTER TABLE decks ADD COLUMN delete_batch TEXT;
+    ALTER TABLE cards ADD COLUMN delete_batch TEXT;";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -363,6 +371,13 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
         if found >= 1 {
             super::tree::settle_all(&tx)?;
             super::apply::work_out_times(&tx)?;
+        }
+    }
+    if found < 9 {
+        tx.execute_batch(V9)?;
+        if found == 8 {
+            // Tree-order keys past their size limit now carry their depth.
+            super::tree::settle_all(&tx)?;
         }
     }
     // Last, on the whole schema: refreshing prompts writes every column a

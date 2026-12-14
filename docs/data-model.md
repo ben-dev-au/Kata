@@ -27,7 +27,7 @@ The `device` in an event's `id` names a **writer**: one opening of the library o
 | `op.type` | Meaning |
 |---|---|
 | `set_collection`, `set_deck`, `set_card` | Sets one or more fields. Creating something is a `set_*` with all its fields. |
-| `delete` | Deletes a collection, deck or card. |
+| `delete` | Deletes a collection, deck or card. `batch`, the id of the first event of the delete it is part of, is the same on every event one delete writes; deletes from before it was added have none. |
 | `review` | One answer to one prompt. Reviews are only ever added. |
 | `retract` | Undoes one review, named by its event id. The review stays stored; no schedule counts it. |
 | `setting` | Sets one setting that syncs: `name`, and `value` as JSON text (see "Settings"). |
@@ -90,7 +90,11 @@ Deleting a deck:
 {
   "id": { "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "seq": 9 },
   "hlc": { "wall_ms": 1764800000000, "counter": 0, "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b" },
-  "op": { "type": "delete", "target": { "kind": "deck", "id": "01938a6d-0000-7000-8000-000000000001" } }
+  "op": {
+    "type": "delete",
+    "target": { "kind": "deck", "id": "01938a6d-0000-7000-8000-000000000001" },
+    "batch": { "device": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "seq": 7 }
+  }
 }
 ```
 
@@ -160,13 +164,13 @@ More is worked out from the cards and their prompts, and kept as those change, b
 - **Where each deck sits** (`decks.tree_parent`, `tree_collection`, `path_key`, `hidden`), worked out from every deck's `parent`, `collection` and `archived` and each collection's `archived`, the same way on every device whatever order changes arrive in:
   - Its parent: the one written, unless that deck is gone, is itself, or would close a loop. A loop is cut at the deck whose `parent` was set last (by that field's clock, then by id), which sits at the top; its `parent` field keeps what was written.
   - Its collection: a deck at the top keeps its own; every other deck takes its top deck's.
-  - Its place in tree order (`path_key`): its parent's key, then its name without case, then its id, so a deck comes before what is inside it and that before its next sibling. Keys stop at 1 KB, so decks about 40 levels down share one.
+  - Its place in tree order (`path_key`): its parent's key, then its name without case, then its id, so a deck comes before what is inside it and that before its next sibling. A key longer than 1 KB (about 40 levels of short names) is cut short and followed by how many levels below the cut its deck sits, so it still comes after every deck above it; decks that deep side by side share a key, and their ids order them.
   - Hidden: archived itself, inside a hidden deck, or at the top of an archived collection. A hidden deck's prompts can't be studied; their schedules don't change.
 - **When things last changed and were studied** (`decks.edited`, `cards.edited`, `cards.studied`): the latest wall time of any change to the deck or card, and a card's latest answer not undone. A deck sorts by the latest of its own and its cards' (decision 120). The same whatever order changes arrive in.
 - **Each prompt's first answer** (`reviews.first`): its earliest review not undone, by time then id, as folding orders them. How long new prompts take is read from these.
 - **The search index** (`card_text`, an SQLite FTS5 table): the front, back and extra of every live card, cut into three-character pieces (case and accents ignored), so any part of a word, or of code, finds its card. Each word searched for must appear in one of a card's fields; FTS5's own syntax is never read from what the user types. A word under three characters (counted with accents removed) is looked for by scanning the cards, with case and accents ignored the same way. The index points at `cards` rows by rowid, which `VACUUM` keeps for that table.
 
-The database schema version is **8** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest. Opening a version 5 file gives every deck an empty `code_language`. Opening a version 6 file gives every deck no assessment dates, marks nothing nice to learn, and works out each card's added time from its stored changes. Opening a version 7 file puts every deck at the top of its collection, archives nothing, works out where each deck sits, and works out when each deck and card last changed (from the stored changes) and each card was last answered.
+The database schema version is **9** (separate from the event format version above, which stays at 1). Opening a version 1 file adds the empty `rendered` table; opening a version 1 or 2 file adds the empty `sync_counts` table, where sync keeps counts between sessions, each keyed by the folder it counts in (they are this device's alone: no events, never synced or exported). Opening a version 3 file or older works out every card's progress and fills the search index (measured on 35,000 cards: about 2 seconds, once). Opening a version 4 file adds the empty `retracted` table, the reviews undone (see "Merging"), which is projection like the rest. Opening a version 5 file gives every deck an empty `code_language`. Opening a version 6 file gives every deck no assessment dates, marks nothing nice to learn, and works out each card's added time from its stored changes. Opening a version 7 file puts every deck at the top of its collection, archives nothing, works out where each deck sits, and works out when each deck and card last changed (from the stored changes, passing over changes of only ignored fields as a live change does) and each card was last answered. Opening a version 8 file gives every deleted row no `delete_batch`, so its delete is told apart by device and time, and works out the tree-order keys again.
 
 ## Images
 
@@ -201,7 +205,8 @@ Two devices can disagree: one deletes a card while the other, not yet synced, ed
 **Deleting a deck with decks inside it** (`Library::delete_tree`) deletes every deck inside it and all their cards in one batch, and first says how many of each it takes (decision 117).
 
 **Recently deleted** (decision 122) is worked out from the stored rows, so every device lists the same deletes once they have synced:
-- One delete is every row whose `deleted` clock has the same device and wall time: a batch is written by one device from one reading of its clock.
+- One delete is every row whose latest delete carried the same `batch` (kept in `delete_batch`). A row deleted before deletes carried one is grouped by its `deleted` clock's device and wall time instead.
+- Decks are followed up by their parents as written. Two devices can leave a loop that way; a deleted loop is listed once, under its smallest id.
 - A deck taken with its deleted parent, or a card taken with its deleted deck, is listed under that bigger delete, not on its own.
 - A delete is kept for 30 days (`KEPT_DAYS`). Restoring it is an ordinary change to each row it took (its name, or a card's suspended flag, written again), so the later-change rule brings them back.
 - A deck whose collection is gone comes back in no collection; one whose parent is gone comes back at the top.

@@ -1774,3 +1774,25 @@ fn a_hidden_deck_is_not_in_today_s_offer_but_stays_scheduled() {
     };
     assert_eq!(due_of(&d.lib.snapshot().unwrap()), due_of(&before));
 }
+
+/// A deck deleted here but brought back by a card added to it elsewhere is
+/// on Home again, and so are its learn-by dates, for it and the decks inside.
+#[test]
+fn a_deck_a_card_brought_back_keeps_its_dates() {
+    let (mut a, _) = device_at(NOW);
+    let (mut b, _) = device_at(NOW);
+    let course = a.create_deck("Course", None).unwrap();
+    let topic = a.create_deck("Topic", None).unwrap();
+    a.move_deck(topic, Some(course), None).unwrap();
+    a.add_card(topic, card(CardKind::Basic, "Q1")).unwrap();
+    a.set_deck(course, vec![DeckField::Assessments(vec![date_in(30)])]).unwrap();
+    a.set_setting(Setting::DailyMinutes, "60").unwrap();
+    send(&a, &mut b);
+    a.delete(EntityRef::Deck(course)).unwrap();
+    b.add_card(course, card(CardKind::Basic, "Q2")).unwrap();
+    send(&b, &mut a);
+    let listed: Vec<DeckId> = a.decks(&day_of(NOW)).unwrap().into_iter().map(|d| d.id).collect();
+    assert!(listed.contains(&course), "{listed:?}");
+    let planned: Vec<DeckId> = a.today(&day_of(NOW)).unwrap().plans.into_iter().map(|p| p.deck).collect();
+    assert!(planned.contains(&course) && planned.contains(&topic), "{planned:?}");
+}
