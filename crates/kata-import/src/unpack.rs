@@ -37,8 +37,14 @@ pub(crate) fn maybe_zstd<'a>(mut reader: impl Read + 'a) -> Result<Box<dyn Read 
 }
 
 /// Copies `reader` into `out`, refusing at the first byte past `cap`.
+/// `unpacked` counts every byte unpacked, those before a failure too.
 /// A failure to read is damage; a failure to write is the disk's.
-pub(crate) fn capped_copy(reader: &mut dyn Read, out: &mut dyn Write, cap: u64) -> Result<u64, ImportError> {
+pub(crate) fn capped_copy(
+    reader: &mut dyn Read,
+    out: &mut dyn Write,
+    cap: u64,
+    unpacked: &mut u64,
+) -> Result<u64, ImportError> {
     let mut buf = vec![0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
@@ -49,6 +55,7 @@ pub(crate) fn capped_copy(reader: &mut dyn Read, out: &mut dyn Write, cap: u64) 
             Err(e) => return Err(ImportError::Damaged(e.to_string())),
         };
         total += n as u64;
+        *unpacked += n as u64;
         if total > cap {
             return Err(ImportError::TooLarge { what: "too much data once unpacked" });
         }

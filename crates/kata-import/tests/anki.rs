@@ -287,3 +287,22 @@ fn a_truncated_template_setting_is_damage() {
     let err = read_bytes(&package(&db), &Limits::DEFAULT).unwrap_err();
     assert!(matches!(err, ImportError::Damaged(_)), "{err:?}");
 }
+
+#[test]
+fn failed_media_reads_count_towards_the_package_total() {
+    // Five entries that each unpack past their cap, then a good one.
+    let mut all: Vec<Entry> =
+        (0..5).map(|i| Entry::stored(&i.to_string(), zeros_zstd(2 << 20, None))).collect();
+    all.push(Entry::stored("9", vec![7; 2 << 20]));
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "bombs.apkg", &zip(&all));
+    let limits = Limits { unpacked_bytes: 3 << 20, ..Limits::DEFAULT };
+    let mut files = PackageFiles::open(&path, &limits).unwrap();
+    for i in 0..5 {
+        let err = files.media(&i.to_string(), 20 << 20).unwrap_err();
+        assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+    }
+    // More than 5 MB has been unpacked, past the 3 MB the package may.
+    let err = files.media("9", 20 << 20).unwrap_err();
+    assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+}
