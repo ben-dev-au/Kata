@@ -227,15 +227,43 @@ fn lettered(s: &str, letter: char) -> bool {
 
 fn names_front(h: &str) -> bool {
     let h = lower(h);
-    ["front", "term", "terms", "question", "questions", "prompt", "word", "vocab", "kanji", "expression"]
-        .contains(&h.as_str())
+    [
+        "front",
+        "front side",
+        "term",
+        "terms",
+        "question",
+        "questions",
+        "prompt",
+        "word",
+        "words",
+        "vocab",
+        "vocabulary",
+        "kanji",
+        "expression",
+    ]
+    .contains(&h.as_str())
         || lettered(&h, 'q')
 }
 
 fn names_back(h: &str) -> bool {
     let h = lower(h);
-    ["back", "definition", "definitions", "answer", "answers", "meaning", "translation", "reading"]
-        .contains(&h.as_str())
+    [
+        "back",
+        "back side",
+        "definition",
+        "definitions",
+        "def",
+        "answer",
+        "answers",
+        "correct answer",
+        "meaning",
+        "meanings",
+        "translation",
+        "reading",
+        "response",
+    ]
+    .contains(&h.as_str())
         || lettered(&h, 'a')
 }
 
@@ -256,37 +284,65 @@ fn names_extra(h: &str) -> bool {
         "explanation",
         "source",
         "context",
+        "part of speech",
+        "gender",
+        "plural",
+        "pronunciation",
+        "ipa",
+    ]
+    .contains(&lower(h).as_str())
+}
+
+/// A language's name, as a column of a word list is often headed
+/// (`Word,English`). It names no role: the column keeps its place.
+fn names_language(h: &str) -> bool {
+    [
+        "english",
+        "french",
+        "german",
+        "spanish",
+        "italian",
+        "portuguese",
+        "dutch",
+        "russian",
+        "polish",
+        "swedish",
+        "norwegian",
+        "danish",
+        "finnish",
+        "greek",
+        "latin",
+        "turkish",
+        "arabic",
+        "hebrew",
+        "hindi",
+        "japanese",
+        "chinese",
+        "mandarin",
+        "cantonese",
+        "korean",
+        "vietnamese",
+        "thai",
+        "indonesian",
+        "malay",
     ]
     .contains(&lower(h).as_str())
 }
 
 /// Whether the first row reads as column names: short, and either two of
-/// them names Kata knows, or one known name beside a column left unnamed
-/// or among labels the next row doesn't look like (`Word,English` over
-/// `house,maison`). A word list may well start with "front" or "a", so one
-/// name on its own isn't enough; a lone `q` or `a` needs another name
-/// beside it.
+/// them names Kata knows (a language's name among them), or one beside a
+/// column left unnamed. A word list may well start with "front" or "a", so
+/// one name on its own isn't enough: guessing a header wrongly loses a card,
+/// where missing one only adds a card that can be deleted. A lone `q` or
+/// `a` needs another name beside it.
 pub(crate) fn has_header(rows: &[Vec<String>]) -> bool {
     let Some(first) = rows.first() else { return false };
-    let names = |c: &&String| names_front(c) || names_back(c) || names_tags(c) || names_extra(c);
+    let names =
+        |c: &&String| names_front(c) || names_back(c) || names_tags(c) || names_extra(c) || names_language(c);
     let lone = |c: &&String| matches!(lower(c).as_str(), "q" | "q." | "a" | "a.");
     let known: Vec<&String> = first.iter().filter(names).collect();
-    let one = known.len() == 1 && !lone(&known[0]);
-    let beside_unnamed = one && first.iter().any(String::is_empty);
-    let among_labels = one && labels(first) && rows.get(1).is_some_and(|next| !labels(next));
-    rows.len() > 1
-        && (known.len() > 1 || beside_unnamed || among_labels)
-        && first.iter().all(|c| c.chars().count() < 40)
-}
-
-/// Whether every cell in a row reads as a column label: a capital letter
-/// first, a few words, and no sentence's closing mark.
-fn labels(row: &[String]) -> bool {
-    row.iter().filter(|c| !c.is_empty()).all(|c| {
-        c.chars().next().is_some_and(char::is_uppercase)
-            && c.split_whitespace().count() <= 3
-            && !c.ends_with(['.', '?', '!'])
-    })
+    let beside_unnamed = known.len() == 1 && !lone(&known[0]) && first.iter().any(String::is_empty);
+    rows.len() > 1 && (known.len() > 1 || beside_unnamed) && first.iter().all(|c| c.chars().count() < 40)
 }
 
 /// Which column does what: the first two are front and back and the rest

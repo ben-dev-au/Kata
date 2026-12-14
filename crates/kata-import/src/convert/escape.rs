@@ -130,9 +130,19 @@ fn escape_markers(s: &str) -> String {
                 || c[j..line_end_at].starts_with(&['~', '~', '~']))
         {
             out.extend(&c[i..j]);
-            out.push('\\');
+            // Every tilde of a run is escaped, so none can strike through
+            // the text after it.
+            let tildes = c[j..line_end_at].iter().take_while(|&&x| x == '~').count();
+            if tildes >= 3 {
+                for _ in 0..tildes {
+                    out.push_str("\\~");
+                }
+                i = j + tildes;
+            } else {
+                out.push('\\');
+                i = j;
+            }
             line_start = false;
-            i = j;
             continue;
         }
         let mut digits = j;

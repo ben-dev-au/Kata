@@ -1,0 +1,1333 @@
+[
+  {
+    "expected": "cat",
+    "input": "cat",
+    "kind": "html"
+  },
+  {
+    "expected": "le chat",
+    "input": "le chat",
+    "kind": "html"
+  },
+  {
+    "expected": "**bold** text",
+    "input": "<b>bold</b> text",
+    "kind": "html"
+  },
+  {
+    "expected": "*it*",
+    "input": "<i>it</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "<u>u</u>",
+    "input": "<u>u</u>",
+    "kind": "html"
+  },
+  {
+    "expected": "a\nb",
+    "input": "a<br>b",
+    "kind": "html"
+  },
+  {
+    "expected": "a\nb\nc",
+    "input": "a<br/>b<br />c",
+    "kind": "html"
+  },
+  {
+    "expected": "line1\nline2",
+    "input": "<div>line1</div><div>line2</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "a\nb",
+    "input": "<div>a</div><div><br></div><div>b</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "x",
+    "input": "&nbsp;x&nbsp;",
+    "kind": "html"
+  },
+  {
+    "expected": "Tom & Jerry",
+    "input": "Tom &amp; Jerry",
+    "kind": "html"
+  },
+  {
+    "expected": "1 \\< 2",
+    "input": "1 &lt; 2",
+    "kind": "html"
+  },
+  {
+    "expected": "x > y",
+    "input": "x &gt; y",
+    "kind": "html"
+  },
+  {
+    "expected": "**red**",
+    "input": "<span style=\"color: rgb(255, 0, 0);\">red</span>",
+    "kind": "html"
+  },
+  {
+    "expected": "**red**",
+    "input": "<font color=\"#ff0000\">red</font>",
+    "kind": "html"
+  },
+  {
+    "expected": "**b**",
+    "input": "<span style=\"font-weight: bold;\">b</span>",
+    "kind": "html"
+  },
+  {
+    "expected": "![](heart.png)",
+    "input": "<img src=\"heart.png\">",
+    "kind": "html"
+  },
+  {
+    "expected": "![](missing.png)",
+    "input": "<img src=\"missing.png\">",
+    "kind": "html"
+  },
+  {
+    "expected": "",
+    "input": "[sound:a.mp3]",
+    "kind": "html"
+  },
+  {
+    "expected": "$x^2$",
+    "input": "\\(x^2\\)",
+    "kind": "html"
+  },
+  {
+    "expected": "$$\\frac{a}{b}$$",
+    "input": "\\[\\frac{a}{b}\\]",
+    "kind": "html"
+  },
+  {
+    "expected": "\\$5 and \\$6",
+    "input": "$5 and $6",
+    "kind": "html"
+  },
+  {
+    "expected": "- a\n- b",
+    "input": "<ul><li>a</li><li>b</li></ul>",
+    "kind": "html"
+  },
+  {
+    "expected": "1. one\n2. two",
+    "input": "<ol><li>one</li><li>two</li></ol>",
+    "kind": "html"
+  },
+  {
+    "expected": "- a\n  - b",
+    "input": "<ul><li>a<ul><li>b</li></ul></li></ul>",
+    "kind": "html"
+  },
+  {
+    "expected": "`x`",
+    "input": "<code>x</code>",
+    "kind": "html"
+  },
+  {
+    "expected": "```rust\nfn main() {}\n```",
+    "input": "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
+    "kind": "html"
+  },
+  {
+    "expected": "| a | b |\n| --- | --- |",
+    "input": "<table><tr><td>a</td><td>b</td></tr></table>",
+    "kind": "html"
+  },
+  {
+    "expected": "| h1 | h2 |\n| --- | --- |\n| 1 | 2 |",
+    "input": "<table><tr><th>h1</th><th>h2</th></tr><tr><td>1</td><td>2</td></tr></table>",
+    "kind": "html"
+  },
+  {
+    "expected": "[link](https://example.com)",
+    "input": "<a href=\"https://example.com\">link</a>",
+    "kind": "html"
+  },
+  {
+    "expected": "anchor",
+    "input": "<a href=\"#x\">anchor</a>",
+    "kind": "html"
+  },
+  {
+    "expected": "# Title\n\ntext",
+    "input": "<h1>Title</h1>text",
+    "kind": "html"
+  },
+  {
+    "expected": "> q",
+    "input": "<blockquote>q</blockquote>",
+    "kind": "html"
+  },
+  {
+    "expected": "---",
+    "input": "<hr>",
+    "kind": "html"
+  },
+  {
+    "expected": "H<sub>2</sub>O",
+    "input": "H<sub>2</sub>O",
+    "kind": "html"
+  },
+  {
+    "expected": "x<sup>2</sup>",
+    "input": "x<sup>2</sup>",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::Paris}} is the capital",
+    "input": "{{c1::Paris}} is the capital",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::a::hint}}",
+    "input": "{{c1::a::hint}}",
+    "kind": "html"
+  },
+  {
+    "expected": "```\nx = 1\ny = 2\n```",
+    "input": "<div style=\"font-family: monospace\">x = 1</div><div style=\"font-family: monospace\">y = 2</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "`code`",
+    "input": "<span style=\"font-family: Courier New\">code</span>",
+    "kind": "html"
+  },
+  {
+    "expected": "\\* not a list",
+    "input": "* not a list",
+    "kind": "html"
+  },
+  {
+    "expected": "\\- dash",
+    "input": "- dash",
+    "kind": "html"
+  },
+  {
+    "expected": "1\\. one",
+    "input": "1. one",
+    "kind": "html"
+  },
+  {
+    "expected": "\\# hash",
+    "input": "# hash",
+    "kind": "html"
+  },
+  {
+    "expected": "\\> quote",
+    "input": "> quote",
+    "kind": "html"
+  },
+  {
+    "expected": "\\_under\\_",
+    "input": "_under_",
+    "kind": "html"
+  },
+  {
+    "expected": "snake_case_name",
+    "input": "snake_case_name",
+    "kind": "html"
+  },
+  {
+    "expected": "a \\* b \\* c",
+    "input": "a * b * c",
+    "kind": "html"
+  },
+  {
+    "expected": "\\`tick\\`",
+    "input": "`tick`",
+    "kind": "html"
+  },
+  {
+    "expected": "\\[bracket]",
+    "input": "[bracket]",
+    "kind": "html"
+  },
+  {
+    "expected": "\\[Chapter 1](/notes)",
+    "input": "[Chapter 1](/notes)",
+    "kind": "html"
+  },
+  {
+    "expected": "\\---",
+    "input": "---",
+    "kind": "html"
+  },
+  {
+    "expected": "\\===",
+    "input": "===",
+    "kind": "html"
+  },
+  {
+    "expected": "\\~\\~\\~",
+    "input": "~~~",
+    "kind": "html"
+  },
+  {
+    "expected": "Question?\n\\---",
+    "input": "<div>Question?</div><div>---</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "a\n\\===",
+    "input": "<div>a</div><div>===</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "C:\\\\path\\\\file",
+    "input": "C:\\path\\file",
+    "kind": "html"
+  },
+  {
+    "expected": "50% off",
+    "input": "50% off",
+    "kind": "html"
+  },
+  {
+    "expected": "email@x.com",
+    "input": "email@x.com",
+    "kind": "html"
+  },
+  {
+    "expected": "http://x.com",
+    "input": "http://x.com",
+    "kind": "html"
+  },
+  {
+    "expected": "para1\n\npara2",
+    "input": "<p>para1</p><p>para2</p>",
+    "kind": "html"
+  },
+  {
+    "expected": "one\n\ntwo",
+    "input": "<p>one<p>two",
+    "kind": "html"
+  },
+  {
+    "expected": "***both***",
+    "input": "<b><i>both</i></b>",
+    "kind": "html"
+  },
+  {
+    "expected": "**spaced**",
+    "input": "<b> spaced </b>",
+    "kind": "html"
+  },
+  {
+    "expected": "",
+    "input": "<i></i>",
+    "kind": "html"
+  },
+  {
+    "expected": "**a****b**",
+    "input": "<b>a</b><b>b</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "日本語",
+    "input": "日本語",
+    "kind": "html"
+  },
+  {
+    "expected": "漢字かんじ",
+    "input": "<ruby>漢字<rt>かんじ</rt></ruby>",
+    "kind": "html"
+  },
+  {
+    "expected": "emoji 😀",
+    "input": "emoji 😀",
+    "kind": "html"
+  },
+  {
+    "expected": "c",
+    "input": "<center>c</center>",
+    "kind": "html"
+  },
+  {
+    "expected": "text",
+    "input": "<font face=\"Arial\">text</font>",
+    "kind": "html"
+  },
+  {
+    "expected": "Vec\\<String>",
+    "input": "Vec&lt;String&gt;",
+    "kind": "html"
+  },
+  {
+    "expected": "if a \\< b && c > d",
+    "input": "if a &lt; b &amp;&amp; c &gt; d",
+    "kind": "html"
+  },
+  {
+    "expected": "\\<div> is a tag",
+    "input": "<div>&lt;div&gt; is a tag</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "x == y",
+    "input": "x == y",
+    "kind": "html"
+  },
+  {
+    "expected": "==hl==",
+    "input": "==hl==",
+    "kind": "html"
+  },
+  {
+    "expected": "a::b",
+    "input": "a::b",
+    "kind": "html"
+  },
+  {
+    "expected": "sd",
+    "input": "<details><summary>s</summary>d</details>",
+    "kind": "html"
+  },
+  {
+    "expected": "ok",
+    "input": "<script>alert(1)</script>ok",
+    "kind": "html"
+  },
+  {
+    "expected": "ok",
+    "input": "<style>p{}</style>ok",
+    "kind": "html"
+  },
+  {
+    "expected": "ok",
+    "input": "<!-- c -->ok",
+    "kind": "html"
+  },
+  {
+    "expected": "loose",
+    "input": "<li>loose</li>",
+    "kind": "html"
+  },
+  {
+    "expected": "a**c**d",
+    "input": "a<b>c</b>d",
+    "kind": "html"
+  },
+  {
+    "expected": "",
+    "input": "<br>",
+    "kind": "html"
+  },
+  {
+    "expected": "",
+    "input": "",
+    "kind": "html"
+  },
+  {
+    "expected": "",
+    "input": "   ",
+    "kind": "html"
+  },
+  {
+    "expected": "`` a`b ``",
+    "input": "<code>a`b</code>",
+    "kind": "html"
+  },
+  {
+    "expected": "**\\~\\~\\~**",
+    "input": "<b>~~~</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "\\&lt; literal",
+    "input": "&amp;lt; literal",
+    "kind": "html"
+  },
+  {
+    "expected": "R&D",
+    "input": "R&amp;D",
+    "kind": "html"
+  },
+  {
+    "expected": "AT&T",
+    "input": "AT&amp;T",
+    "kind": "html"
+  },
+  {
+    "expected": "\\&copy; 2024",
+    "input": "&amp;copy; 2024",
+    "kind": "html"
+  },
+  {
+    "expected": "price: \\$10",
+    "input": "price: $10",
+    "kind": "html"
+  },
+  {
+    "expected": "100 USD & 5 EUR",
+    "input": "100 USD &amp; 5 EUR",
+    "kind": "html"
+  },
+  {
+    "expected": "**Note:** remember",
+    "input": "<b>Note:</b> remember",
+    "kind": "html"
+  },
+  {
+    "expected": "**Front**\ntext",
+    "input": "<div><b>Front</b></div><div>text</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "x",
+    "input": "<span class=\"cloze\">x</span>",
+    "kind": "html"
+  },
+  {
+    "expected": "```\nprint(1)\n```",
+    "input": "<div class=\"highlight\"><pre>print(1)</pre></div>",
+    "kind": "html"
+  },
+  {
+    "expected": "- Step 1\n  detail",
+    "input": "<ul><li>Step 1<br>detail</li></ul>",
+    "kind": "html"
+  },
+  {
+    "expected": "1. three",
+    "input": "<ol start=\"3\"><li>three</li></ol>",
+    "kind": "html"
+  },
+  {
+    "expected": "Line with trailing space",
+    "input": "<p>Line with trailing space </p>",
+    "kind": "html"
+  },
+  {
+    "expected": "a b c",
+    "input": "a  b   c",
+    "kind": "html"
+  },
+  {
+    "expected": "indented",
+    "input": "<div>  indented</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "*a*\\-*b*",
+    "input": "<i>a</i>-<i>b</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "well-known",
+    "input": "well-known",
+    "kind": "html"
+  },
+  {
+    "expected": "-5 degrees",
+    "input": "-5 degrees",
+    "kind": "html"
+  },
+  {
+    "expected": "2 - 1 = 1",
+    "input": "2 - 1 = 1",
+    "kind": "html"
+  },
+  {
+    "expected": "\\-",
+    "input": "- ",
+    "kind": "html"
+  },
+  {
+    "expected": "\\--",
+    "input": "--",
+    "kind": "html"
+  },
+  {
+    "expected": "\\-",
+    "input": "<div>-</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "a\n\\-",
+    "input": "<div>a</div><div>-</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "\\=",
+    "input": "<div>=</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "== not a heading",
+    "input": "== not a heading",
+    "kind": "html"
+  },
+  {
+    "expected": "**Q:** what?",
+    "input": "<b>Q:</b> what?",
+    "kind": "html"
+  },
+  {
+    "expected": "**hi**",
+    "input": "<span style=\"background-color: yellow\">hi</span>",
+    "kind": "html"
+  },
+  {
+    "expected": "**m**",
+    "input": "<mark>m</mark>",
+    "kind": "html"
+  },
+  {
+    "expected": "~~struck~~",
+    "input": "<s>struck</s>",
+    "kind": "html"
+  },
+  {
+    "expected": "~~d~~",
+    "input": "<del>d</del>",
+    "kind": "html"
+  },
+  {
+    "expected": "~~s~~",
+    "input": "<strike>s</strike>",
+    "kind": "html"
+  },
+  {
+    "expected": "`Ctrl`+`C`",
+    "input": "<kbd>Ctrl</kbd>+<kbd>C</kbd>",
+    "kind": "html"
+  },
+  {
+    "expected": "`tt`",
+    "input": "<tt>tt</tt>",
+    "kind": "html"
+  },
+  {
+    "expected": "```\nline1\n    line2\n```",
+    "input": "<pre>line1\n    line2</pre>",
+    "kind": "html"
+  },
+  {
+    "expected": "```python\ndef f():\n    return 1\n```",
+    "input": "<pre>def f():\n    return 1</pre>",
+    "kind": "html"
+  },
+  {
+    "expected": "```\na\n  b\n```",
+    "input": "<span><pre>a\n  b</pre></span>",
+    "kind": "html"
+  },
+  {
+    "expected": "```\na\n  b\n```",
+    "input": "<font face=\"Arial\"><pre>a\n  b</pre></font>",
+    "kind": "html"
+  },
+  {
+    "expected": "| a | b |\n| --- | --- |\n| 1 | 2 |",
+    "input": "<span style=\"font-size: 14px\"><table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table></span>",
+    "kind": "html"
+  },
+  {
+    "expected": "```\nx = 1\n```\n\nafter",
+    "input": "<b><pre>x = 1</pre></b><div>after</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "```\nx\n```\n\nafter",
+    "input": "<a href=\"https://x.org\"><pre>x</pre></a>after",
+    "kind": "html"
+  },
+  {
+    "expected": "- Example\n  ```python\n  def a():\n      return 1\n  ```",
+    "input": "<ul><li>Example<pre>def a():\n    return 1</pre></li></ul>",
+    "kind": "html"
+  },
+  {
+    "expected": "- Sizes\n\n  | a | b |\n  | --- | --- |\n  | 1 | 2 |\n\n  after",
+    "input": "<ul><li>Sizes<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>after</li></ul>",
+    "kind": "html"
+  },
+  {
+    "expected": "**l1**\n\n**l2**",
+    "input": "<b><div>l1</div><div>l2</div></b>",
+    "kind": "html"
+  },
+  {
+    "expected": "**bold line**\n*it line*",
+    "input": "<div><b>bold line</b></div><div><i>it line</i></div>",
+    "kind": "html"
+  },
+  {
+    "expected": "one\n\n```\nx = 1\ny = 2\n```",
+    "input": "<span style=\"font-family: Arial\"><div>one</div><pre>x = 1\ny = 2</pre></span>",
+    "kind": "html"
+  },
+  {
+    "expected": "> q1\n>\n> q2",
+    "input": "<blockquote><p>q1</p><p>q2</p></blockquote>",
+    "kind": "html"
+  },
+  {
+    "expected": "- a\n- b",
+    "input": "<span><ul><li>a</li><li>b</li></ul></span>",
+    "kind": "html"
+  },
+  {
+    "expected": "> q",
+    "input": "<span><blockquote>q</blockquote></span>",
+    "kind": "html"
+  },
+  {
+    "expected": "- a",
+    "input": "<b><ul><li>a</li></ul></b>",
+    "kind": "html"
+  },
+  {
+    "expected": "a | b | c",
+    "input": "a | b | c",
+    "kind": "html"
+  },
+  {
+    "expected": "**|x|**",
+    "input": "<b>|x|</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "*|x| = 3*",
+    "input": "<i>|x| = 3</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "|a|b|\n|-|-|",
+    "input": "<div>|a|b|</div><div>|-|-|</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "header=true\n[cat] / [chat]\n[dog] / [chien]",
+    "input": "front,back\ncat,chat\ndog,chien\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[cat] / [chat]\n[dog] / [chien]",
+    "input": "cat,chat\ndog,chien\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[cat] / [chat]",
+    "input": "Front,Back\ncat,chat\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[cat] / [chat]",
+    "input": "Term,Definition\ncat,chat\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[maison] / [house]",
+    "input": "Word,English\nmaison,house\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[apple] / [pomme]\n[banana] / [banane]",
+    "input": "apple,pomme\nbanana,banane\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[a] / [un]\n[the] / [le]",
+    "input": "a,un\nthe,le\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[quick] / [rapide]\n[slow] / [lent]",
+    "input": "quick,rapide\nslow,lent\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[a, b] / [c]\n[d] / [e]",
+    "input": "\"a, b\",c\nd,e\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[5'11\"] / [tall]\n[x] / [y]",
+    "input": "5'11\",tall\nx,y\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[x] / [line1\nline2]\n[y] / [z]",
+    "input": "x,\"line1\nline2\"\ny,z\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[chien] / [dog]\n[chat] / [cat]",
+    "input": "\tfront\tback\n0\tchien\tdog\n1\tchat\tcat\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=true\n[1+1] / [2]",
+    "input": "Q,A\n1+1,2\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[cat] / [chat]\n[dog] / [chien]",
+    "input": "cat\tchat\ndog\tchien\n",
+    "kind": "text",
+    "name": "quizlet.txt"
+  },
+  {
+    "expected": "header=false\n[cat] / [chat]\n[dog] / [chien]",
+    "input": "cat\tchat####dog\tchien####",
+    "kind": "text",
+    "name": "quizlet.txt"
+  },
+  {
+    "expected": "header=false\n[height] / [5'11\"]\n[weight] / [80kg]",
+    "input": "height\t5'11\"####weight\t80kg####",
+    "kind": "text",
+    "name": "quizlet.txt"
+  },
+  {
+    "expected": "header=false\n[cat] / [chat]\n[dog] / [chien]",
+    "input": "cat,chat;dog,chien;",
+    "kind": "text",
+    "name": "quizlet.txt"
+  },
+  {
+    "expected": "header=false\n[Vec\\<String>] / [a vector]\n[1 \\< 2] / [yes]",
+    "input": "Vec<String>\ta vector\n1 < 2\tyes\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[**bold**] / [x]\n[*it*] / [y]",
+    "input": "<b>bold</b>\tx\n<i>it</i>\ty\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[a\\<b and b>c] / [maths]\n[p\\<q] / [logic]",
+    "input": "a<b and b>c\tmaths\np<q\tlogic\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[Option\\<T>] / [type]\n[List\\<Header>] / [generic]",
+    "input": "Option<T>\ttype\nList<Header>\tgeneric\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[a] / [b]\n[x] / [y]",
+    "input": "<div>a</div>\tb\nx\t<br>y\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[Tom & Jerry] / [cartoon]\n[a\\&lt;b] / [entity]",
+    "input": "Tom & Jerry\tcartoon\na&lt;b\tentity\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[\\---] / [dash]\n[\\# heading] / [x]",
+    "input": "---\tdash\n# heading\tx\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[café] / [coffee]\n[naïve] / [naive]",
+    "input": "café\tcoffee\nnaïve\tnaive\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=true\n[maison] / [house]",
+    "input": "word,meaning,example\nmaison,house,la maison\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[maison] / [noun]",
+    "input": "Word,Part of speech,Gender\nmaison,noun,f\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[漢字] / [kanji]",
+    "input": "Kanji,English\n漢字,kanji\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[Apple] / [Pomme]\n[Banana] / [Banane]",
+    "input": "Apple,Pomme\nBanana,Banane\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[What is 2+2?] / [4]",
+    "input": "Question,Answer\nWhat is 2+2?,4\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[front] / [the forward part]\n[back] / [the rear]",
+    "input": "front,the forward part\nback,the rear\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[a] / [to, at]\n[abajo] / [below]",
+    "input": "a\tto, at\nabajo\tbelow\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[q] / [question mark]\n[r] / [are]",
+    "input": "q\tquestion mark\nr\tare\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[{{c1::Paris}} is the capital] / []",
+    "input": "{{c1::Paris}} is the capital,\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[hello] / [bonjour]",
+    "input": "English,French\nhello,bonjour\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[one\n\ntwo] / [x]\n[a\n\nb] / [y]",
+    "input": "<p>one<p>two\tx\n<li>a<li>b\ty\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[**x**] / [mixed]\n[**x**] / [spaced]",
+    "input": "<B>x</b>\tmixed\n<b>x</b >\tspaced\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[x == y] / [equal]\n[==hl==] / [highlight]",
+    "input": "x == y\tequal\n==hl==\thighlight\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[\\$5] / [price]\n[$x$] / [maths]",
+    "input": "$5\tprice\n\\(x\\)\tmaths\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[a | b] / [pipe]\n[|x|] / [abs]",
+    "input": "a | b\tpipe\n|x|\tabs\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=true\n[Q2] / [A2]",
+    "input": "Q1\tA1\nQ2\tA2\n",
+    "kind": "text",
+    "name": "notes.txt"
+  },
+  {
+    "expected": "header=true\n[x] / [y]",
+    "input": "Term,Def\nx,y\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[hi] / [hello]",
+    "input": "Prompt,Response\nhi,hello\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Q] / [A]",
+    "input": "Q :: A",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nReversed: [Q] / [A]",
+    "input": "Q ::: A",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Question] / [Answer]",
+    "input": "Question\n?\nAnswer",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nCloze: [Use {{c1::highlight}} here.] / []",
+    "input": "Use ==highlight== here.",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\nBasic: [Q] / [A]",
+    "input": "```rust\nuse std::io;\n```\n\nQ :: A",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\n",
+    "input": "Call `std::mem::take` here",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [What?] / [It]",
+    "input": "# Topic\nWhat?\n?\nIt",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [1 + 1 == 2] / [true]",
+    "input": "1 + 1 == 2 :: true",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [a] / [b]\nBasic: [c] / [d]",
+    "input": "a :: b\nc :: d",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [- list item] / [answer]",
+    "input": "- list item :: answer",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [> quote] / [x]",
+    "input": "> quote :: x",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [status] / []\nCloze: [status::\nThe {{c1::m}} x] / []",
+    "input": "status::\nThe ==m== x",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [$x$] / [maths]",
+    "input": "$x$ :: maths",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [![](img.png)] / [image]",
+    "input": "![](img.png) :: image",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Q] / [A ::: B]",
+    "input": "Q :: A ::: B",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nReversed: [Term] / [Meaning]",
+    "input": "Term:::Meaning",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nCloze: [{{c1::a=b}}] / []",
+    "input": "==a=b==",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\n",
+    "input": "x === y",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\n",
+    "input": "plain prose only",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\n",
+    "input": "```\n:: in code\n```",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\n",
+    "input": "~~~\nQ :: A\n~~~",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\n",
+    "input": "````\n```\nQ :: A\n```\n````",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [``x``] / [y]",
+    "input": "``x`` :: y",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [```x```] / [y]\nBasic: [Q1] / [A1]",
+    "input": "```x``` :: y\n\nQ1 :: A1",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Capital of France] / [Paris]\nBasic: [Capital of Spain] / [Madrid]",
+    "input": "Capital of France :: Paris\n\nCapital of Spain :: Madrid",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [What is it?] / [A thing\nwith two lines]\nBasic: [Next] / [one]",
+    "input": "What is it?\n?\nA thing\nwith two lines\n\nNext :: one",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nCloze: [The {{c1::mitochondria}} is the {{c2::powerhouse}}.] / []",
+    "input": "The ==mitochondria== is the ==powerhouse==.",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Q] / [A]",
+    "input": "## Heading\n\nQ :: A",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Q] / [A]",
+    "input": "Q::A",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Q] / []",
+    "input": "Q :: ",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\n",
+    "input": "::A",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [use std] / [collections::HashMap; is code]",
+    "input": "use std::collections::HashMap; is code",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [**bold**] / [back]",
+    "input": "**bold** :: back",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [- [ ] task] / [x]",
+    "input": "- [ ] task :: x",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nCloze: [Text with `code::path` and {{c1::hl}}] / []",
+    "input": "Text with `code::path` and ==hl==",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nBasic: [Line two] / [back]",
+    "input": "Line one\nLine two :: back",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=0\nCloze: [{{c1::std::vector::}} is a type] / []",
+    "input": "==std::vector== is a type",
+    "kind": "notes"
+  },
+  {
+    "expected": "skipped=1\nBasic: [b] / [c]",
+    "input": "a\n   \nb :: c",
+    "kind": "notes"
+  },
+  {
+    "expected": "**word**",
+    "input": "<b><div>word</div></b>",
+    "kind": "html"
+  },
+  {
+    "expected": "**important**",
+    "input": "<font color=\"red\"><div>important</div></font>",
+    "kind": "html"
+  },
+  {
+    "expected": "[Click](https://x.org)",
+    "input": "<a href=\"https://x.org\"><div>Click</div></a>",
+    "kind": "html"
+  },
+  {
+    "expected": "**Title**",
+    "input": "<b>Title<div></div></b>",
+    "kind": "html"
+  },
+  {
+    "expected": "text\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nmore",
+    "input": "<div>text<span><table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table></span>more</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "x\n\n> q\n\ny",
+    "input": "<i>x<blockquote>q</blockquote>y</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "x\n\n- a\n\ny",
+    "input": "<b>x<ul><li>a</li></ul>y</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "**a**\\~\\~\\~b~~",
+    "input": "<b>a</b>~~~b~~",
+    "kind": "html"
+  },
+  {
+    "expected": "**blue line**\n\n**second**",
+    "input": "<span style=\"color: rgb(0, 0, 255);\"><div>blue line</div><div>second</div></span>",
+    "kind": "html"
+  },
+  {
+    "expected": "**Heading**\nbody",
+    "input": "<div><span style=\"font-weight: bold;\">Heading</span></div><div>body</div>",
+    "kind": "html"
+  },
+  {
+    "expected": "## Head",
+    "input": "<b><h2>Head</h2></b>",
+    "kind": "html"
+  },
+  {
+    "expected": "---\n\nafter",
+    "input": "<i><hr></i>after",
+    "kind": "html"
+  },
+  {
+    "expected": "<u>under</u>",
+    "input": "<u><div>under</div></u>",
+    "kind": "html"
+  },
+  {
+    "expected": "**a\nb\nc**",
+    "input": "<b>a<div>b</div>c</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "**x**",
+    "input": "<div style=\"color: red\"><b>x</b></div>",
+    "kind": "html"
+  },
+  {
+    "expected": "**t**\nd",
+    "input": "<span style=\"font-family: Arial\"><b>t</b><div>d</div></span>",
+    "kind": "html"
+  },
+  {
+    "expected": "**one**\n\n**two**",
+    "input": "<b><p>one</p><p>two</p></b>",
+    "kind": "html"
+  },
+  {
+    "expected": "s\n\n```\nx\n y\n```",
+    "input": "<details><summary>s</summary><pre>x\n y</pre></details>",
+    "kind": "html"
+  },
+  {
+    "expected": "| c |\n| --- |",
+    "input": "<center><table><tr><td>c</td></tr></table></center>",
+    "kind": "html"
+  },
+  {
+    "expected": "1. a\n2. b",
+    "input": "<font size=\"4\"><ol><li>a</li><li>b</li></ol></font>",
+    "kind": "html"
+  },
+  {
+    "expected": "header=false\n[Word] / [Wort]\n[house] / [Haus]",
+    "input": "Word,Wort\nhouse,Haus\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[Question] / [Frage]\n[answer] / [Antwort]",
+    "input": "Question,Frage\nanswer,Antwort\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[Example] / [Beispiel]\n[to go] / [gehen]",
+    "input": "Example,Beispiel\nto go,gehen\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[Translation] / [Paris]\n[what is the capital of France?] / [Paris]",
+    "input": "Translation,Paris\nwhat is the capital of France?,Paris\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[Kanji] / [Japanese characters]\n[水] / [water]",
+    "input": "Kanji,Japanese characters\n水,water\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[Word] / [Palabra]\n[House] / [Casa]",
+    "input": "Word,Palabra\nHouse,Casa\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=false\n[Block elements: \\<p>, \\<li>, \\<div>] / [x]",
+    "input": "Block elements: <p>, <li>, <div>\tx\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[What is the difference between \\<p> and \\<P>?] / [case]",
+    "input": "What is the difference between <p> and <P>?\tcase\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[x\\<li>y\\<li>z] / [list]",
+    "input": "x<li>y<li>z\tlist\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[Use \\<Div> and close it with \\</div>] / [case]",
+    "input": "Use <Div> and close it with </div>\tcase\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=false\n[a] / [title]\n[one\n\ntwo] / [open]",
+    "input": "<Div>a</Div>\ttitle\n<p>one<p>two\topen\n",
+    "kind": "text",
+    "name": "words.tsv"
+  },
+  {
+    "expected": "header=true\n[hola] / [hello]",
+    "input": "Spanish,English\nhola,hello\n",
+    "kind": "text",
+    "name": "words.csv"
+  },
+  {
+    "expected": "header=true\n[x] / [y]",
+    "input": "Term,Meaning,Notes\nx,y,z\n",
+    "kind": "text",
+    "name": "words.csv"
+  }
+]

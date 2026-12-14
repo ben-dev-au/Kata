@@ -842,3 +842,19 @@ fn html_with_loose_close_tags_or_unclosed_paragraphs_is_html() {
         assert!(!front.contains('<'), "read as text: {front}");
     }
 }
+
+#[test]
+fn prose_about_html_tags_stays_text() {
+    let cells = [
+        "Block elements: <p>, <li>, <div>",
+        "What is the difference between <p> and <P>?",
+        "x<li>y<li>z",
+        "Use <Div> and close it with </div>",
+    ];
+    let plan = plan_rows(&rows(&cells.map(|cell| [cell, "back"])));
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    assert_eq!(fronts.len(), cells.len(), "{fronts:?}");
+    for (front, cell) in fronts.iter().zip(cells) {
+        assert_eq!(front.replace('\\', ""), cell, "read as HTML");
+    }
+}

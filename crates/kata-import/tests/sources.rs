@@ -624,10 +624,11 @@ fn a_closed_quote_reopens_nothing() {
 }
 
 #[test]
-fn a_row_of_labels_with_one_known_name_is_a_header() {
+fn a_row_of_column_names_including_a_language_is_a_header() {
     for header in [
         "Word,English\nhouse,maison\n",
         "Kanji,English\n漢字,kanji\n",
+        "English,French\nhello,bonjour\n",
         "Term,Def\nx,y\n",
         "Prompt,Response\nx,y\n",
         "Question,Correct answer\nwhat is it?,this\n",
@@ -636,9 +637,16 @@ fn a_row_of_labels_with_one_known_name_is_a_header() {
     ] {
         assert!(text::read(header.as_bytes(), "words.csv").header, "{header}");
     }
-    // A list whose rows are all capitalised words is a list, first row
-    // included.
-    for list in ["Word,Palabra\nHouse,Casa\n", "Front,the forward part\nBack,the rear\n"] {
+    // One known name beside words of the list is the list's first card.
+    for list in [
+        "Word,Wort\nhouse,Haus\n",
+        "Question,Frage\nanswer,Antwort\n",
+        "Example,Beispiel\nto go,gehen\n",
+        "Translation,Paris\nwhat is the capital of France?,Paris\n",
+        "Kanji,Japanese characters\n水,water\n",
+        "Word,Palabra\nHouse,Casa\n",
+        "Front,the forward part\nBack,the rear\n",
+    ] {
         assert!(!text::read(list.as_bytes(), "words.csv").header, "{list}");
     }
 }

@@ -246,8 +246,10 @@ const TAG_BYTES: usize = 1_024;
 /// - one written with no close tag (`<br>`, `<img src=..>`), its name in
 ///   lower case or all upper case;
 /// - one opened (`<b>`, `<p >`, `<td nowrap>`) and closed later in the
-///   cell, in any case and with space before the `>` (`</b>`, `</B >`);
-/// - a second paragraph or list item left open (`<p>one<p>two`).
+///   cell, with space allowed before the `>` (`</b>`, `</b >`); a name in
+///   one case closes in either (`<B>x</b>`), a mixed one only as written;
+/// - a second paragraph, or a second list item, left open in a cell that
+///   starts with a tag (`<p>one<p>two`).
 ///
 /// `a<b and b>c`, `Option<Header>` and `The <summary> tag` stay plain text.
 fn looks_like_html(cell: &str) -> bool {
@@ -255,8 +257,10 @@ fn looks_like_html(cell: &str) -> bool {
     // Names with no close tag after where they were last looked for, so
     // each is looked for once.
     let mut unclosed: HashSet<String> = HashSet::new();
-    // Paragraphs and list items left open, as older HTML leaves them.
-    let mut open_items = 0;
+    // Paragraphs and list items left open, as older HTML leaves them: a
+    // second of the same, in a cell that starts with a tag.
+    let starts_tagged = cell.trim_start().starts_with('<');
+    let (mut open_p, mut open_li) = (0, 0);
     cell.match_indices('<').any(|(i, _)| {
         let rest = &cell[i + 1..];
         let name_len = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
@@ -281,24 +285,35 @@ fn looks_like_html(cell: &str) -> bool {
         if VOID.contains(&lower.as_str()) {
             return one_case;
         }
-        if one_case && matches!(lower.as_str(), "p" | "li") {
-            open_items += 1;
-            if open_items >= 2 {
+        if one_case && starts_tagged {
+            let count = match lower.as_str() {
+                "p" => &mut open_p,
+                "li" => &mut open_li,
+                _ => &mut 0,
+            };
+            *count += 1;
+            if *count >= 2 {
                 return true;
             }
         }
-        if unclosed.contains(&lower) {
+        // A name in one case closes in any case (`<B>x</b>`); a mixed one
+        // only as written (`<Div>a</Div>`), so `<Div> ... </div>` in prose
+        // stays text.
+        let key = if one_case { lower.clone() } else { format!("={name}") };
+        if unclosed.contains(&key) {
             return false;
         }
-        let closed = closes(&lower_cell[i + 1 + name_len..], &lower);
+        let after = i + 1 + name_len;
+        let closed =
+            if one_case { closes(&lower_cell[after..], &lower) } else { closes(&cell[after..], name) };
         if !closed {
-            unclosed.insert(lower);
+            unclosed.insert(key);
         }
         closed
     })
 }
 
-/// Whether `after` (lower case) holds a close tag for `name`: `</name>`,
+/// Whether `after` holds a close tag for `name`, spelled as given: `</name>`,
 /// with white space allowed before the `>`.
 fn closes(after: &str, name: &str) -> bool {
     let open = format!("</{name}");

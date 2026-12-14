@@ -54,10 +54,11 @@ pub(crate) struct Walker<'a> {
     pub(crate) changes: &'a mut Changes,
     pub(crate) images: &'a mut Vec<Vec<u8>>,
     depth: usize,
-    /// Blocks written from inside inline content so far, so formatting
-    /// around one can tell it holds a block: a marker can't wrap a fence,
-    /// a table or a paragraph break.
-    blocks_inline: usize,
+    /// Structural blocks written so far (code, tables, lists, quotes,
+    /// headings, rules), so formatting around one can tell it holds one: a
+    /// marker can't wrap a fence or a table, and text after a table or quote
+    /// needs a blank line to stay out of it.
+    structures: usize,
 }
 
 fn is_block(tag: &str) -> bool {
@@ -71,7 +72,7 @@ impl<'a> Walker<'a> {
         changes: &'a mut Changes,
         images: &'a mut Vec<Vec<u8>>,
     ) -> Self {
-        Walker { dom, options, changes, images, depth: 0, blocks_inline: 0 }
+        Walker { dom, options, changes, images, depth: 0, structures: 0 }
     }
 
     /// Whether an element's style or `face` names a monospace font.
@@ -136,25 +137,35 @@ impl<'a> Walker<'a> {
                 Some(t) if is_block(t) => {
                     // The element itself is a block (a `pre` a fence, a
                     // table a table), not only its children.
-                    self.blocks_inline += 1;
+                    let before = self.structures;
                     let block = if self.depth >= MAX_DEPTH { self.flat(n) } else { self.blocks(&[n]) };
-                    out.push('\n');
+                    let apart = if self.structures == before { "\n" } else { "\n\n" };
+                    out.push_str(apart);
                     out.push_str(trim(&block));
-                    out.push('\n');
+                    out.push_str(apart);
                 }
                 tag => {
                     // Code shows its text alone, so what is below it is
                     // neither walked nor stored.
                     let code = matches!(tag, Some("code" | "kbd" | "tt"))
                         || (matches!(tag, Some("span" | "font")) && self.mono(n));
-                    let before = self.blocks_inline;
+                    let before = self.structures;
                     let inner = if code { String::new() } else { self.inline_of(n) };
-                    if self.blocks_inline == before {
-                        out.push_str(&self.formatted(n, tag, inner));
-                    } else {
-                        // Formatting around a block is left off: a marker
-                        // on a fence line would leave the fence open.
+                    if self.structures != before {
+                        // Formatting around a structural block is left off:
+                        // a marker on a fence line would leave the fence open.
                         out.push_str(&inner);
+                    } else if inner.contains("\n\n") {
+                        // Paragraphs each take the formatting, since a marker
+                        // can't span a paragraph break.
+                        let parts: Vec<String> = inner
+                            .split("\n\n")
+                            .filter(|p| !trim(p).is_empty())
+                            .map(|p| self.formatted(n, tag, p.to_string()))
+                            .collect();
+                        out.push_str(&parts.join("\n\n"));
+                    } else {
+                        out.push_str(&self.formatted(n, tag, inner));
                     }
                 }
             }
@@ -177,6 +188,7 @@ impl<'a> Walker<'a> {
                     continue;
                 }
             };
+            self.structures += 1;
             out.push_str(around);
             out.push_str(trim(&block));
             out.push_str(around);
@@ -347,6 +359,7 @@ impl<'a> Walker<'a> {
                 }
                 let code = lines.join("\n");
                 let language = self.language_from_deck_or_guess(&code);
+                self.structures += 1;
                 parts.push(Part::Hard(fence(&code, language.unwrap_or(""))));
                 continue;
             }
@@ -356,13 +369,21 @@ impl<'a> Walker<'a> {
                 || (t == "div"
                     && ["highlight", "codehilite", "sourceCode"].iter().any(|c| class.contains(c))
                     && self.find(n, |d| self.dom.tag(d) == Some("pre")).is_some());
+            let heading = t.strip_prefix('h').and_then(|l| l.parse::<usize>().ok());
+            if t == "pre"
+                || highlighted
+                || matches!(t, "table" | "ul" | "ol" | "hr" | "blockquote")
+                || heading.is_some()
+            {
+                self.structures += 1;
+            }
             if t == "pre" || highlighted {
                 parts.push(Part::Hard(self.code_block(n)));
             } else if t == "table" {
                 parts.push(Part::Hard(self.table(n)));
             } else if t == "ul" || t == "ol" {
                 parts.push(Part::Hard(self.list(n, 0)));
-            } else if let Some(level) = t.strip_prefix('h').and_then(|l| l.parse::<usize>().ok()) {
+            } else if let Some(level) = heading {
                 let text = self.inline_of(n);
                 parts.push(Part::Hard(format!("{} {}", "#".repeat(level), trim(&text))));
             } else if t == "hr" {

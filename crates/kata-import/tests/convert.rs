@@ -459,24 +459,39 @@ fn code_and_tables_inside_plain_wrappers_keep_their_shape() {
 }
 
 #[test]
-fn formatting_around_blocks_leaves_no_stray_markers() {
-    assert_eq!(convert("<b><div>line1</div><div>line2</div></b>").markdown, "line1\n\nline2");
-    assert_eq!(convert("<b><p>one</p><p>two</p></b>").markdown, "one\n\ntwo");
+fn formatting_around_text_blocks_wraps_each_paragraph() {
+    assert_eq!(convert("<b><div>word</div></b>").markdown, "**word**");
+    assert_eq!(convert("<b><p>one</p><p>two</p></b>").markdown, "**one**\n\n**two**");
+    assert_eq!(convert("<b>Title<div></div></b>").markdown, "**Title**");
+    assert_eq!(convert("<a href=\"https://x.org\"><div>Click</div></a>").markdown, "[Click](https://x.org)");
+    let got = convert("<font color=\"red\"><div>important</div></font>").markdown;
+    assert!(got.contains("important") && got != "important", "{got:?}");
+}
+
+#[test]
+fn text_after_a_block_inside_formatting_stays_out_of_it() {
+    let table = "<table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table>";
+    let got = convert(&format!("<div>text<span>{table}</span>more</div>")).markdown;
+    assert!(got.contains("| 1 | 2 |\n\nmore"), "{got:?}");
+    assert_eq!(convert("<i>x<blockquote>q</blockquote>y</i>").markdown, "x\n\n> q\n\ny");
+    assert_eq!(convert("<b>x<ul><li>a</li></ul>y</b>").markdown, "x\n\n- a\n\ny");
 }
 
 #[test]
 fn formatting_on_text_that_starts_like_a_table_or_fence_is_kept() {
     assert_eq!(convert("<i>|x| = 3</i>").markdown, "*|x| = 3*");
     assert_eq!(convert("<b>|x|</b>").markdown, "**|x|**");
-    assert_eq!(convert("<b>~~~</b>").markdown, "**\\~~~**");
+    assert_eq!(convert("<b>~~~</b>").markdown, "**\\~\\~\\~**");
+    // A run of tildes is escaped whole, so what follows never strikes through.
+    assert_eq!(convert("<b>a</b>~~~b~~").markdown, "**a**\\~\\~\\~b~~");
 }
 
 #[test]
 fn lines_that_only_look_like_markdown_stay_text() {
     assert_eq!(convert("<div>a</div><div>---</div>").markdown, "a\n\\---");
     assert_eq!(convert("<div>a</div><div>===</div>").markdown, "a\n\\===");
-    assert_eq!(convert("<div>~~~</div><div>b</div>").markdown, "\\~~~\nb");
-    assert_eq!(convert("<div>~~~ python</div><div>b</div>").markdown, "\\~~~ python\nb");
+    assert_eq!(convert("<div>~~~</div><div>b</div>").markdown, "\\~\\~\\~\nb");
+    assert_eq!(convert("<div>~~~ python</div><div>b</div>").markdown, "\\~\\~\\~ python\nb");
     assert_eq!(convert("a &amp;lt; b &amp;#60; c").markdown, "a \\&lt; b \\&#60; c");
     assert_eq!(convert("Tom &amp; Jerry &amp;co").markdown, "Tom & Jerry &co");
 }
