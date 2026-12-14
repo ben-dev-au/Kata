@@ -379,3 +379,21 @@ fn a_remote_event_too_long_once_stored_is_refused() {
     assert!(matches!(b.apply_remote(&[big]), Err(kata_core::CoreError::InvalidInput(_))));
     assert_eq!(all_events(&b), []);
 }
+
+/// Decision 97: the newest change another writer made, by its own clock,
+/// and who made it, leaving out the writers named as this device's own.
+#[test]
+fn the_newest_change_by_others_is_found() {
+    let (mut a, _) = device_at(T0);
+    assert_eq!(a.newest_change_by_others(&[a.device()]).unwrap(), None);
+    let (mut b, b_clock) = device_at(T0 + 3 * 24 * HOUR_MS);
+    b.create_deck("Made-up deck", None).unwrap();
+    b_clock.advance(HOUR_MS);
+    b.create_deck("Another made-up deck", None).unwrap();
+    a.create_deck("Here", None).unwrap();
+    send(&b, &mut a);
+    let newest = a.newest_change_by_others(&[a.device()]).unwrap().unwrap();
+    assert_eq!(newest.device, b.device());
+    assert_eq!(newest.wall_ms, T0 + 3 * 24 * HOUR_MS + HOUR_MS);
+    assert_eq!(a.newest_change_by_others(&[a.device(), b.device()]).unwrap(), None);
+}

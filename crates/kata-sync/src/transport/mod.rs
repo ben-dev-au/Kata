@@ -13,6 +13,7 @@ mod survey;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use kata_core::CoreError;
 use kata_core::clock::WallClock;
@@ -297,6 +298,19 @@ pub struct FolderTransport<F: Folder> {
     /// Another handle on the same library file, which this device studies
     /// through: its events are this device's own too.
     study_writer: Option<DeviceId>,
+    /// Told how far a round has got, as each file is applied.
+    progress: Option<Arc<dyn Fn(RoundProgress) + Send + Sync>>,
+}
+
+/// How far a round has got taking changes in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RoundProgress {
+    /// Events applied so far this round.
+    pub applied: u64,
+    /// Events the folder's files hold beyond what the library had when the
+    /// round began: for each writer, the furthest any file reaches. Files
+    /// that turn out unusable or already covered mean fewer arrive.
+    pub claimed: u64,
 }
 
 /// What taking in one file gave.
@@ -317,7 +331,15 @@ impl<F: Folder> FolderTransport<F> {
             memory: Memory::default(),
             thresholds: Thresholds::default(),
             study_writer: None,
+            progress: None,
         }
+    }
+
+    /// Tell `progress` how far each round has got, as each file is applied.
+    #[must_use]
+    pub fn with_progress(mut self, progress: impl Fn(RoundProgress) + Send + Sync + 'static) -> Self {
+        self.progress = Some(Arc::new(progress));
+        self
     }
 
     /// Answer requests for `writer`'s events at once, as their writer: the
@@ -412,6 +434,16 @@ impl<F: Folder> FolderTransport<F> {
         round: &mut Strikes,
     ) -> Result<(VersionVector, Vec<Range>), SyncError> {
         let mut known = library.version_vector()?;
+        let claimed = Self::claimed(found, &known);
+        let progress = self.progress.clone();
+        let tell = |report: &SyncReport| {
+            if let Some(progress) = &progress {
+                progress(RoundProgress { applied: report.applied, claimed });
+            }
+        };
+        if claimed > 0 {
+            tell(report);
+        }
         let mut order: Vec<&Found> = found.iter().collect();
         order.sort_by_key(|f| (f.cover.is_none(), f.ranges.first().map(|r| (r.writer, r.first))));
         let mut wants = Vec::new();
@@ -425,6 +457,7 @@ impl<F: Folder> FolderTransport<F> {
             // asked for, and one unusable counts as skipped.
             let wait_on = match self.take(library, file, report)? {
                 Taken::Applied => {
+                    tell(report);
                     self.memory.taken.insert(file.path.clone());
                     for range in &file.ranges {
                         if range.first <= known.get(range.writer) + 1 && range.last > known.get(range.writer)
@@ -452,6 +485,17 @@ impl<F: Folder> FolderTransport<F> {
             }
         }
         Ok((known, wants))
+    }
+
+    /// The events `found` holds beyond `known`: for each writer, the
+    /// furthest any file reaches past what is known.
+    fn claimed(found: &[Found], known: &VersionVector) -> u64 {
+        let mut furthest: HashMap<DeviceId, u64> = HashMap::new();
+        for range in found.iter().flat_map(|f| &f.ranges) {
+            let at = furthest.entry(range.writer).or_insert(0);
+            *at = (*at).max(range.last);
+        }
+        furthest.into_iter().map(|(writer, last)| last.saturating_sub(known.get(writer))).sum()
     }
 
     /// Read, check and apply one file. The caller counts a file it can't use.

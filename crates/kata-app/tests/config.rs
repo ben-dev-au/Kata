@@ -115,12 +115,12 @@ fn bundle_id_is_kata_s() {
     assert_eq!(read("tauri.conf.json")["identifier"], "au.ben-dev.kata");
 }
 
-/// Every command `lib.rs` registers has its permission, and nothing else
+/// Every command `handlers.rs` registers has its permission, and nothing else
 /// does: a command left out of `COMMANDS` is refused in the built app,
 /// which no page test (all on the made-up library) would see.
 #[test]
 fn every_registered_command_is_permitted() {
-    let path = format!("{}/src/lib.rs", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/src/handlers.rs", env!("CARGO_MANIFEST_DIR"));
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let start = source.find("generate_handler![").expect("the handler list") + "generate_handler![".len();
     let list = &source[start..start + source[start..].find(']').expect("the list's end")];

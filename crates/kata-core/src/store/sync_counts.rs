@@ -8,9 +8,35 @@ use std::collections::HashMap;
 use rusqlite::{TransactionBehavior, params};
 
 use super::Library;
+use super::codec::hlc_from_key;
+use crate::clock::Hlc;
 use crate::error::Result;
+use crate::ids::DeviceId;
 
 impl Library {
+    /// The newest change by any writer but those in `mine` (this device's
+    /// own handles), by that writer's own clock: so a clock set ahead
+    /// elsewhere can be named (decision 97). One look per writer, at its
+    /// last event, since each writer's clock only goes forward.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn newest_change_by_others(&self, mine: &[DeviceId]) -> Result<Option<Hlc>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT e.hlc FROM events e \
+             JOIN (SELECT device, max(seq) AS seq FROM events GROUP BY device) m \
+             ON e.device = m.device AND e.seq = m.seq",
+        )?;
+        let mut newest: Option<Hlc> = None;
+        for key in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+            let hlc = hlc_from_key(&key?)?;
+            if !mine.contains(&hlc.device) && newest.as_ref().is_none_or(|n| hlc.wall_ms > n.wall_ms) {
+                newest = Some(hlc);
+            }
+        }
+        Ok(newest)
+    }
+
     /// The counts last set, by key.
     ///
     /// # Errors

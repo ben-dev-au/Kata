@@ -22,12 +22,24 @@ kata-api = { workspace = true }
 # Reading other apps' files, planning and applying an import.
 kata-import = { workspace = true }
 kata-render = { workspace = true }
+# Sync through a shared folder, on its own thread.
+kata-sync = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
 rustix = { workspace = true, features = ["fs"] }
+
+# Watching the sync folder, so a change there starts a round.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
+
+# The Mac's own folder picker (AppKit, already in the build through Tauri).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow"] }
 
 [dev-dependencies]
 tauri = { version = "=2.13.0", features = ["test"] }

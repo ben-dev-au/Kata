@@ -100,6 +100,8 @@ pub struct Library {
     renderer: kata_render::Renderer,
     /// Where the app logs fields that fell back or were slow.
     render_log: Option<Box<dyn RenderLog>>,
+    /// Told after each write commits, so sync can follow.
+    on_write: Option<Box<dyn Fn() + Send>>,
     /// Where the next idle render batch starts: just after the last card the
     /// previous batch took. In memory only, so a new session starts again
     /// from the first card.
@@ -190,6 +192,7 @@ impl Library {
             scheduler: Scheduler::new(DEFAULT_RETENTION)?,
             renderer: kata_render::Renderer::new(),
             render_log: None,
+            on_write: None,
             render_from: None,
             render_skipped: HashSet::new(),
             render_later: HashSet::new(),
@@ -204,6 +207,12 @@ impl Library {
     /// again at the next launch.
     pub fn time_renders(&mut self, clock: Box<dyn kata_render::RenderClock>) {
         self.renderer = kata_render::Renderer::with_clock(clock);
+    }
+
+    /// Call `told` after each write commits (never after a read, or a
+    /// write that fails), so the app can sync once writes go quiet.
+    pub fn on_write(&mut self, told: Box<dyn Fn() + Send>) {
+        self.on_write = Some(told);
     }
 
     /// Tell `log` of every field rendered and stored from now on that fell
@@ -870,8 +879,16 @@ impl Library {
             self.render_after_write.extend(changed);
         } else {
             self.render_soon(&changed);
+            self.told_of_write();
         }
         Ok((events, read))
+    }
+
+    /// A write committed: tell whoever asked (sync).
+    fn told_of_write(&self) {
+        if let Some(told) = &self.on_write {
+            told();
+        }
     }
 
     /// Run `f` holding the write lock, so what it reads stays true until
@@ -898,6 +915,7 @@ impl Library {
         let changed = std::mem::take(&mut self.render_after_write);
         if done.is_ok() {
             self.render_soon(&changed);
+            self.told_of_write();
         }
         done
     }

@@ -742,6 +742,45 @@ export type ImportRun =
   | { state: "done"; summary: ImportSummary }
   | { state: "failed"; message: string };
 
+/** Where sync stands. */
+export type SyncState =
+  | { kind: "off" }
+  | { kind: "starting" }
+  | { kind: "waitingForIcloud" }
+  | { kind: "syncing"; applied: number; claimed: number }
+  | { kind: "synced" }
+  | { kind: "waiting" }
+  | { kind: "newerKata" }
+  | { kind: "damaged"; file: string }
+  | { kind: "notDownloaded"; file: string }
+  | { kind: "folderGone" }
+  | { kind: "diskFull" }
+  | { kind: "failed" };
+
+/** Decision 97: another device's newest change dated over a day ahead of this device's clock. */
+export interface ClockAhead {
+  /** The name that device gives itself, or "another device". */
+  device: string;
+  aheadMs: number;
+}
+
+/** How sync is going: never a path, only the folder's name. */
+export interface SyncStatus {
+  folder: string | null;
+  state: SyncState;
+  /** The state in words, as of when it was asked for. */
+  line: string;
+  lastOkMs: number | null;
+  /** Changes taken in by the last round. */
+  changed: number;
+  waiting: number;
+  asking: number;
+  /** A backup's date that says some device's clock looks wrong. */
+  clockDoubt: string | null;
+  offlineNote: boolean;
+  clockAhead: ClockAhead | null;
+}
+
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
@@ -898,4 +937,14 @@ export interface CoreApi {
   keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
   /** Discards drafts (to Recently deleted, together) and suggested changes (the card stays as it is). */
   discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
+  /** How sync is going. */
+  syncStatus(): Promise<SyncStatus>;
+  /** Choose a folder to sync through, in the system's own picker; the status after. */
+  syncChoose(): Promise<SyncStatus>;
+  /** Keep this library on this device only. */
+  syncDeviceOnly(): Promise<SyncStatus>;
+  /** A round now. */
+  syncNow(): Promise<void>;
+  /** Use the folder as it is, though it looks new. */
+  syncUseFolder(): Promise<void>;
 }

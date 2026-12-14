@@ -123,7 +123,12 @@ mod tests {
     const T0: i64 = 1_000_000;
 
     /// The times rounds start, from `start` to `end`, running each at once.
-    fn rounds(schedule: &mut Schedule, start: i64, end: i64, mut at: impl FnMut(&mut Schedule, i64)) -> Vec<i64> {
+    fn rounds(
+        schedule: &mut Schedule,
+        start: i64,
+        end: i64,
+        mut at: impl FnMut(&mut Schedule, i64),
+    ) -> Vec<i64> {
         let mut ran = Vec::new();
         for now in start..=end {
             at(schedule, now);

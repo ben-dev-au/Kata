@@ -8,6 +8,7 @@ import {
   MAX_EDITOR_LABEL,
   MAX_PAGE,
   MAX_TYPED,
+  type SyncStatus,
   type Accents,
   type AppInfo,
   type Archived,
@@ -523,6 +524,9 @@ function checkedCardAndEditor(cardId: string, editor: string): string {
   checkedEditor(editor);
   return id;
 }
+
+/** The line sync gives while off, as the app says it. */
+const SYNC_OFF = "Not syncing. This library is on this device only.";
 
 export class FakeCore implements CoreApi {
   readonly #decks: FakeDeck[] = [];
@@ -1684,6 +1688,48 @@ export class FakeCore implements CoreApi {
     } catch (error) {
       return Promise.reject(error as Error);
     }
+  }
+
+  /** Sync as the stand-in has it: off until a folder is chosen, then synced at once. */
+  #sync: SyncStatus = {
+    folder: null,
+    state: { kind: "off" },
+    line: SYNC_OFF,
+    lastOkMs: null,
+    changed: 0,
+    waiting: 0,
+    asking: 0,
+    clockDoubt: null,
+    offlineNote: false,
+    clockAhead: null,
+  };
+
+  #synced(): void {
+    this.#sync = { ...this.#sync, state: { kind: "synced" }, line: "Synced just now", lastOkMs: Date.now() };
+  }
+
+  syncStatus(): Promise<SyncStatus> {
+    return Promise.resolve(this.#sync);
+  }
+
+  syncChoose(): Promise<SyncStatus> {
+    this.#sync = { ...this.#sync, folder: "Kata sync" };
+    this.#synced();
+    return this.syncStatus();
+  }
+
+  syncDeviceOnly(): Promise<SyncStatus> {
+    this.#sync = { ...this.#sync, folder: null, state: { kind: "off" }, line: SYNC_OFF, lastOkMs: null };
+    return this.syncStatus();
+  }
+
+  syncNow(): Promise<void> {
+    if (this.#sync.folder !== null) this.#synced();
+    return Promise.resolve();
+  }
+
+  syncUseFolder(): Promise<void> {
+    return this.syncNow();
   }
 
   /** Tests: a file dropped on the window, named `name`; text files carry `text`. */

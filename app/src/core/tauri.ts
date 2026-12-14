@@ -2,6 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   CoreError,
+  type SyncStatus,
   type Accents,
   type AppInfo,
   type Archived,
@@ -320,6 +321,26 @@ export class TauriCore implements CoreApi {
 
   mediaText(name: string): Promise<string> {
     return call("media_text", { name });
+  }
+
+  syncStatus(): Promise<SyncStatus> {
+    return call("sync_status");
+  }
+
+  syncChoose(): Promise<SyncStatus> {
+    return call("sync_choose");
+  }
+
+  syncDeviceOnly(): Promise<SyncStatus> {
+    return call("sync_device_only");
+  }
+
+  syncNow(): Promise<void> {
+    return call("sync_now");
+  }
+
+  syncUseFolder(): Promise<void> {
+    return call("sync_use_folder");
   }
 
   rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome> {
