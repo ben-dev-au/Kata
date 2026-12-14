@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, card, device_at, exchange};
+use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, card, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField};
@@ -406,7 +406,7 @@ fn a_version_6_file_gains_course_data() {
     };
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V8} {UNDO_V7} PRAGMA user_version = 6;"))
+        .execute_batch(&format!("{UNDO_V9} {UNDO_V8} {UNDO_V7} PRAGMA user_version = 6;"))
         .unwrap();
     let mut lib =
         Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0 + 2 * HOUR_MS))).unwrap();
@@ -420,6 +420,27 @@ fn a_version_6_file_gains_course_data() {
     assert_eq!(assessments(&lib, deck), ["2027-01-10"]);
 }
 
+/// A file from before version 8 works out when each deck last changed as a
+/// live apply would: a change from elsewhere of only ignored fields isn't one.
+#[test]
+fn upgrading_passes_over_a_change_of_only_ignored_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        let deck = lib.create_deck("Course", None).unwrap();
+        lib.apply_remote(&[dates_from(0xfeed, 3, &["soon"], deck)]).unwrap();
+    }
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{UNDO_V9} {UNDO_V8} PRAGMA user_version = 7;"))
+        .unwrap();
+    let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    let upgraded = lib.snapshot().unwrap();
+    lib.rebuild_projection().unwrap();
+    assert_eq!(lib.snapshot().unwrap(), upgraded, "as a rebuild works it out");
+}
+
 /// The older files' undo steps still chain: version 7 back to 4.
 #[test]
 fn the_undo_steps_chain() {
@@ -428,7 +449,7 @@ fn the_undo_steps_chain() {
     drop(Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap());
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"))
+        .execute_batch(&format!("{UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"))
         .unwrap();
     drop(Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap());
 }

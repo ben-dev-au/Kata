@@ -350,22 +350,26 @@ function firstAfter(cards: readonly FakeCard[], id: string): number {
   return low;
 }
 
-/** A list position: the deck key and card id of the last row given. */
-function encodeCursor(deckKey: string, card: string): string {
-  return `${encodeURIComponent(deckKey)}~${card}`;
+/** A list position: the tree key and id of the last row's deck, and its card's id. Keys can be shared deep down, so the deck's id goes too, as in the core. */
+function encodeCursor(deckKey: string, deck: string, card: string): string {
+  return `${encodeURIComponent(deckKey)}~${deck}~${card}`;
 }
 
-function decodeCursor(text: string): { deck: string; card: string } | null {
-  const at = text.lastIndexOf("~");
-  const card = text.slice(at + 1);
-  if (at < 0 || !ID.test(card)) {
+function decodeCursor(text: string): { key: string; deck: string; card: string } | null {
+  const [key, deck, card, ...rest] = text.split("~");
+  if (key === undefined || deck === undefined || card === undefined || rest.length > 0 || !ID.test(deck) || !ID.test(card)) {
     return null;
   }
   try {
-    return { deck: decodeURIComponent(text.slice(0, at)), card };
+    return { key: decodeURIComponent(key), deck, card };
   } catch {
     return null;
   }
+}
+
+/** Tree order: by key, then by id for decks that share one. */
+function compareDeckPlaces(aKey: string, aId: string, bKey: string, bId: string): number {
+  return aKey < bKey ? -1 : aKey > bKey ? 1 : aId < bId ? -1 : aId > bId ? 1 : 0;
 }
 
 function badInput(message: string): CoreError {
@@ -742,11 +746,12 @@ export class FakeCore implements CoreApi {
     // The first page counts every match; later ones seek to the cursor and stop at the page's end.
     decks: for (const d of this.#decks) {
       const key = this.#treeKeys.get(d.id) ?? "";
-      if ((within !== null && !within.has(d.id)) || (cursor !== null && key < cursor.deck)) {
+      const place = cursor === null ? 1 : compareDeckPlaces(key, d.id, cursor.key, cursor.deck);
+      if ((within !== null && !within.has(d.id)) || place < 0) {
         continue;
       }
       const list = this.#cards.get(d.id) ?? [];
-      const start = cursor !== null && key === cursor.deck ? firstAfter(list, cursor.card) : 0;
+      const start = cursor !== null && place === 0 ? firstAfter(list, cursor.card) : 0;
       for (let i = start; i < list.length; i += 1) {
         const card = list[i];
         if (!card || !matches(card)) {
@@ -771,7 +776,7 @@ export class FakeCore implements CoreApi {
     return {
       total: after === null ? total : null,
       rows,
-      next: more && last && lastKey !== undefined ? encodeCursor(lastKey, last.id) : null,
+      next: more && last && lastKey !== undefined ? encodeCursor(lastKey, last.deck, last.id) : null,
     };
   }
 
@@ -798,7 +803,7 @@ export class FakeCore implements CoreApi {
       const checked = checkedName(name);
       const into = collection === null ? null : this.#liveCollection(collection, true);
       this.#made += 1;
-      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "", assessments: [], nice: false, parent: null, archived: false, parentSet: 0 };
+      const deck: FakeDeck = { id: id(4, this.#made), name: checked, collection: into, reviewedToday: 0, codeLanguage: "", assessments: [], nice: false, parent: null, archived: false, parentSet: 0, edited: Date.now() };
       this.#decks.push(deck);
       this.#cards.set(deck.id, []);
       this.#sortDecks();
@@ -849,8 +854,15 @@ export class FakeCore implements CoreApi {
         if (subtree(this.#places(), deck.id).includes(into.id)) throw badInput("A deck can't go inside itself.");
         deck.parent = into.id;
       } else {
+        // Checked before anything changes, so a refused move leaves the deck where it was.
+        const into = collection === null ? null : this.#liveCollection(collection, true);
         deck.parent = null;
-        deck.collection = collection === null ? null : this.#liveCollection(collection, true);
+        deck.collection = into;
+        // Its collection is chosen now, so a deleted one it was in no longer takes it back.
+        for (const binned of this.#bin) {
+          const member = binned.members.indexOf(deck.id);
+          if (member >= 0) binned.members.splice(member, 1);
+        }
       }
       this.#moves += 1;
       deck.parentSet = this.#moves;
@@ -930,10 +942,14 @@ export class FakeCore implements CoreApi {
           if (binned.members.includes(deck.id) && deck.collection === null) deck.collection = what.id;
         }
       }
-      // The core brings a card's deck back with it; the stand-in asks for the deck's delete first.
+      // A card brings its deleted deck back with it, as in the core; the deck's other cards stay with their delete.
       const card = binned.cards[0];
-      if (what.kind === "card" && card && !this.#cards.has(card.deck)) throw gone();
-      for (const deck of binned.decks) {
+      const holder = what.kind === "card" && card && !this.#cards.has(card.deck) ? this.#bin.find((b) => b.decks.some((d) => d.id === card.deck)) : undefined;
+      const carried = holder?.decks.find((d) => d.id === card?.deck);
+      if (what.kind === "card" && card && !this.#cards.has(card.deck) && !carried) throw gone();
+      const decks = carried ? [carried] : binned.decks;
+      if (holder && carried) holder.decks.splice(holder.decks.indexOf(carried), 1);
+      for (const deck of decks) {
         if (deck.collection !== null && !liveCollections.has(deck.collection)) deck.collection = null;
         this.#decks.push(deck);
         this.#cards.set(deck.id, []);
@@ -947,6 +963,7 @@ export class FakeCore implements CoreApi {
         this.#lastDecks.delete(c.id);
       }
       this.#bin.splice(at, 1);
+      if (holder && holder.decks.length === 0 && holder.cards.length === 0) this.#bin.splice(this.#bin.indexOf(holder), 1);
       this.#sortDecks();
     });
   }
@@ -1064,7 +1081,7 @@ export class FakeCore implements CoreApi {
     }
     record.live = false;
     const history = this.#history.get(`${record.card}/${record.key}`) ?? [];
-    const card = this.#cardsById.get(record.card);
+    const card = this.#cardsById.get(record.card) ?? this.#binnedCard(record.card);
     // The latest answer is undone exactly; an older one is only forgotten,
     // as the fake can't work a schedule out again.
     if (history.at(-1) === review && card) {
@@ -1072,6 +1089,15 @@ export class FakeCore implements CoreApi {
       card.progress = progressNow(card);
     }
     history.splice(history.indexOf(review), 1);
+  }
+
+  /** A deleted card, as its delete keeps it. */
+  #binnedCard(cardId: string): FakeCard | undefined {
+    for (const binned of this.#bin) {
+      const card = binned.cards.find((c) => c.id === cardId);
+      if (card) return card;
+    }
+    return undefined;
   }
 
   settleWrites(): Promise<WriteState> {
@@ -1333,7 +1359,11 @@ export class FakeCore implements CoreApi {
     return this.#answer(() => {
       parsedId(deckId);
       checkLanguage(language);
-      this.#liveDeck(deckId, true).codeLanguage = language;
+      const deck = this.#liveDeck(deckId, true);
+      if (deck.codeLanguage !== language) {
+        deck.codeLanguage = language;
+        deck.edited = Date.now();
+      }
     });
   }
 
@@ -1719,7 +1749,7 @@ export class FakeCore implements CoreApi {
     return {
       id: deck.id,
       name: deck.name,
-      collection: place?.collection ?? deck.collection,
+      collection: place ? place.collection : deck.collection,
       parent: place?.parent ?? null,
       archived: deck.archived,
       hidden: place?.hidden ?? false,
@@ -1823,7 +1853,7 @@ export class FakeCore implements CoreApi {
     const places = this.#places();
     this.#treeKeys = new Map([...places].map(([deck, p]) => [deck, [...p.path].map((b) => b.toString(16).padStart(2, "0")).join("")]));
     const path = (deck: FakeDeck) => places.get(deck.id)?.path ?? new Uint8Array();
-    this.#decks.sort((a, b) => compareKeys(path(a), path(b)));
+    this.#decks.sort((a, b) => compareKeys(path(a), path(b)) || compareDeckPlaces("", a.id, "", b.id));
   }
 
   /** The live deck; one deleted is `gone` to the commands that name or use a deck (`named`), `failed` elsewhere, as in the core. */

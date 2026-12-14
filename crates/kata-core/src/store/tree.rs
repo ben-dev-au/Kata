@@ -24,8 +24,12 @@ use crate::error::Result;
 const NAME_BYTES: usize = 64;
 
 /// The most bytes a tree-order key holds: about 40 levels of short names.
-/// Decks deeper than that share a key, and so keep no set order among them.
+/// A deeper deck's key is cut to [`CUT_BYTES`] and followed by how many
+/// levels below the cut it sits, so it still comes after every deck above it.
 const PATH_BYTES: usize = 1024;
+
+/// The bytes of a cut key before its depth below the cut.
+const CUT_BYTES: usize = PATH_BYTES - 4;
 
 /// A deck's fields as written, and whether it is hidden now.
 struct Written {
@@ -146,6 +150,12 @@ fn with_everything_under(conn: &Connection, from: &[Uuid]) -> Result<Vec<Uuid>> 
 /// own bytes are raised by one, so a deck comes before what is inside it and
 /// what is inside it before the next name.
 fn tree_key(above: &[u8], name: &str, id: Uuid) -> Vec<u8> {
+    if let Some(depth) = above.get(CUT_BYTES..).and_then(|d| <[u8; 4]>::try_from(d).ok()) {
+        // Under a cut key: the same cut, one level deeper.
+        let mut key = above[..CUT_BYTES].to_vec();
+        key.extend_from_slice(&u32::from_be_bytes(depth).saturating_add(1).to_be_bytes());
+        return key;
+    }
     let lower = super::fold::sort_key(name);
     let mut key = Vec::with_capacity(above.len() + NAME_BYTES + 17);
     key.extend_from_slice(above);
@@ -153,7 +163,10 @@ fn tree_key(above: &[u8], name: &str, id: Uuid) -> Vec<u8> {
     key.extend(lower.as_bytes().iter().take(NAME_BYTES).map(|b| b + 1));
     key.push(0);
     key.extend_from_slice(id.as_bytes());
-    key.truncate(PATH_BYTES);
+    if key.len() > CUT_BYTES {
+        key.truncate(CUT_BYTES);
+        key.extend_from_slice(&0u32.to_be_bytes());
+    }
     key
 }
 

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{T0, UNDO_V8, device_at, exchange};
+use common::{T0, UNDO_V8, UNDO_V9, device_at, exchange};
 use kata_core::event::{CollectionField, DeckField, EntityRef};
 use kata_core::ids::DeckId;
 use kata_core::model::CardKind;
@@ -214,7 +214,7 @@ fn a_version_7_file_works_out_its_tree() {
     };
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V8} PRAGMA user_version = 7;"))
+        .execute_batch(&format!("{UNDO_V9} {UNDO_V8} PRAGMA user_version = 7;"))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
     let key = |deck| match deck_column(&lib, deck, "path_key") {
@@ -240,4 +240,23 @@ fn tree_order_folds_marks_and_case_as_the_deck_list_did() {
     };
     let [zoo, ebene, eau] = decks;
     assert!(key(eau) < key(ebene) && key(ebene) < key(zoo));
+}
+
+/// Past the depth where tree-order keys reach their size limit, each deck
+/// still comes before the decks inside it, whatever their ids.
+#[test]
+fn very_deep_decks_still_come_before_what_they_hold() {
+    let (mut lib, _) = device_at(T0);
+    // Made deepest first, so each deck's id sorts before its parent's.
+    let mut chain: Vec<DeckId> = (0..15)
+        .rev()
+        .map(|level| lib.create_deck(&format!("{level:02}{}", "n".repeat(62)), None).unwrap())
+        .collect();
+    chain.reverse();
+    for pair in chain.windows(2) {
+        lib.move_deck(pair[1], Some(pair[0]), None).unwrap();
+    }
+    let listed: Vec<DeckId> =
+        lib.decks(&kata_core::day::Day::utc(T0)).unwrap().into_iter().map(|d| d.id).collect();
+    assert_eq!(listed, chain);
 }

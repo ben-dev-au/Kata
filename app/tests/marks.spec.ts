@@ -88,7 +88,7 @@ test("dates_carry_no_colour", async ({ page }) => {
   const deck = await openDeck(page, "Anatomy", false);
   const plan = deck.locator("[data-plan]");
   await expect(plan).toContainText(/\d+ min a day/);
-  await expect(plan).toHaveAttribute("aria-label", /^About \d+ minutes? a day learns its new cards by /);
+  await expect(plan).toMatchAriaSnapshot(`- paragraph: /^About \\d+ minutes? a day learns its new cards by /`);
   expect(await colourOf(plan.locator("[data-plan-date]"))).toBe(muted);
 });
 

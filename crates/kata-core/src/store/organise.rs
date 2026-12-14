@@ -57,16 +57,24 @@ pub struct Archived {
     pub cards: u32,
 }
 
-/// One delete: its device and wall time, from a row's `deleted` clock.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Batch {
-    wall_ms: i64,
-    device: Uuid,
+/// One delete, from a deleted row: the id its events share, or for a delete
+/// written before deletes carried one, its device and wall time.
+#[derive(Clone, PartialEq, Eq)]
+enum Batch {
+    Shared(String),
+    Clock { wall_ms: i64, device: Uuid },
 }
 
-fn batch_of(key: &[u8]) -> Result<Batch> {
-    let hlc = hlc_from_key(key)?;
-    Ok(Batch { wall_ms: hlc.wall_ms, device: hlc.device.as_uuid() })
+impl Batch {
+    /// The delete a row was last part of, from its `deleted` and
+    /// `delete_batch` columns.
+    fn of(key: &[u8], shared: Option<String>) -> Result<Self> {
+        if let Some(id) = shared {
+            return Ok(Self::Shared(id));
+        }
+        let hlc = hlc_from_key(key)?;
+        Ok(Self::Clock { wall_ms: hlc.wall_ms, device: hlc.device.as_uuid() })
+    }
 }
 
 impl Library {
@@ -126,30 +134,35 @@ impl Library {
     /// # Errors
     /// `NotFound` if the deck isn't live.
     pub fn delete_tree(&mut self, id: DeckId) -> Result<DeleteCounts> {
-        self.require_live(Table::Decks, id.as_uuid(), "deck")?;
-        let decks = self.live_subtree(id.as_uuid())?;
-        let mut ops = Vec::new();
-        let mut cards = 0u32;
-        let mut stmt = self.conn.prepare_cached(
-            // Every card with activity since its last delete, as `delete` takes.
-            "SELECT id, live FROM cards WHERE deck = ?1 AND touch IS NOT NULL
-             AND (deleted IS NULL OR touch > deleted) ORDER BY id",
-        )?;
-        for &deck in &decks {
-            for row in stmt.query_map(params![deck], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, bool>(1)?)))? {
-                let (card, live) = row?;
-                cards += u32::from(live);
-                ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card)) });
+        // Under the write lock, so what is chosen is still the tree when written.
+        self.in_write(|lib| {
+            lib.require_live(Table::Decks, id.as_uuid(), "deck")?;
+            let decks = lib.live_subtree(id.as_uuid())?;
+            let mut ops = Vec::new();
+            let mut cards = 0u32;
+            let mut stmt = lib.conn.prepare_cached(
+                // Every card with activity since its last delete, as `delete` takes.
+                "SELECT id, live FROM cards WHERE deck = ?1 AND touch IS NOT NULL
+                 AND (deleted IS NULL OR touch > deleted) ORDER BY id",
+            )?;
+            for &deck in &decks {
+                for row in
+                    stmt.query_map(params![deck], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, bool>(1)?)))?
+                {
+                    let (card, live) = row?;
+                    cards += u32::from(live);
+                    ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card)), batch: None });
+                }
             }
-        }
-        drop(stmt);
-        // Inner decks first, so the parent goes last.
-        for &deck in decks.iter().rev() {
-            ops.push(Op::Delete { target: EntityRef::Deck(DeckId::from_uuid(deck)) });
-        }
-        let counts = DeleteCounts { decks: u32::try_from(decks.len()).unwrap_or(u32::MAX), cards };
-        self.commit(ops)?;
-        Ok(counts)
+            drop(stmt);
+            // Inner decks first, so the parent goes last.
+            for &deck in decks.iter().rev() {
+                ops.push(Op::Delete { target: EntityRef::Deck(DeckId::from_uuid(deck)), batch: None });
+            }
+            let counts = DeleteCounts { decks: u32::try_from(decks.len()).unwrap_or(u32::MAX), cards };
+            lib.commit(ops)?;
+            Ok(counts)
+        })
     }
 
     /// The deletes of the last 30 days before `now_ms`, newest first.
@@ -162,34 +175,37 @@ impl Library {
         for (table, what) in
             [(Table::Collections, "collection"), (Table::Decks, "deck"), (Table::Cards, "card")]
         {
-            let sql =
-                format!("SELECT id, deleted FROM {} WHERE live = 0 AND deleted IS NOT NULL", table.name());
-            let rows: Vec<(Uuid, Vec<u8>)> = self
+            let sql = format!(
+                "SELECT id, deleted, delete_batch FROM {} WHERE live = 0 AND deleted IS NOT NULL",
+                table.name()
+            );
+            let rows: Vec<(Uuid, Vec<u8>, Option<String>)> = self
                 .conn
                 .prepare_cached(&sql)?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?;
-            for (id, key) in rows {
-                let batch = batch_of(&key)?;
-                if batch.wall_ms <= since {
+            for (id, key, shared) in rows {
+                let at = hlc_from_key(&key)?.wall_ms;
+                if at <= since {
                     continue;
                 }
+                let batch = Batch::of(&key, shared)?;
                 let target = match what {
                     "collection" => EntityRef::Collection(CollectionId::from_uuid(id)),
                     "deck" => EntityRef::Deck(DeckId::from_uuid(id)),
                     _ => EntityRef::Card(CardId::from_uuid(id)),
                 };
                 // Part of a bigger delete: listed under that one.
-                if self.taken_with_another(target, batch)? {
+                if self.taken_with_another(target, &batch)? {
                     continue;
                 }
-                let (decks, cards) = self.taken(target, batch)?;
+                let (decks, cards) = self.taken(target, &batch)?;
                 // A deck a card kept on Home, with nothing else of its delete left to bring back.
                 if self.live(table, id)? && decks.len() <= 1 && cards.is_empty() {
                     continue;
                 }
                 found.push(Deleted {
-                    at: batch.wall_ms,
+                    at,
                     what: target,
                     name: self.name_of(target)?,
                     decks: count(decks.len()),
@@ -260,15 +276,10 @@ impl Library {
     /// `NotFound` if nothing by that id is deleted.
     pub fn restore_deleted(&mut self, id: EntityRef) -> Result<()> {
         let (table, uuid) = Table::of(id);
-        let key: Option<Vec<u8>> = self
-            .conn
-            .prepare_cached(&format!("SELECT deleted FROM {} WHERE id = ?1 AND live = 0", table.name()))?
-            .query_row(params![uuid], |r| r.get(0))
-            .optional()?
-            .flatten();
-        let Some(key) = key else { return Err(CoreError::NotFound(format!("deleted {uuid}"))) };
-        let batch = batch_of(&key)?;
-        let (decks, cards) = self.taken(id, batch)?;
+        let Some(batch) = self.batch(table, uuid)? else {
+            return Err(CoreError::NotFound(format!("deleted {uuid}")));
+        };
+        let (decks, cards) = self.taken(id, &batch)?;
         let mut ops = Vec::new();
         if let EntityRef::Collection(c) = id {
             ops.push(Op::SetCollection { id: c, fields: vec![CollectionField::Name(self.name_of(id)?)] });
@@ -310,22 +321,33 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The delete a deleted row was last part of, or `None` if it is live
+    /// or was never deleted.
+    fn batch(&self, table: Table, id: Uuid) -> Result<Option<Batch>> {
+        let sql = format!(
+            "SELECT deleted, delete_batch FROM {} WHERE id = ?1 AND live = 0 AND deleted IS NOT NULL",
+            table.name()
+        );
+        let row: Option<(Vec<u8>, Option<String>)> = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        row.map(|(key, shared)| Batch::of(&key, shared)).transpose()
+    }
+
     /// Whether the row was deleted in `batch`.
-    fn deleted_in(&self, table: Table, id: Uuid, batch: Batch) -> Result<bool> {
-        let sql = format!("SELECT deleted FROM {} WHERE id = ?1 AND live = 0", table.name());
-        let key: Option<Vec<u8>> =
-            self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0)).optional()?.flatten();
-        Ok(match key {
-            Some(key) => batch_of(&key)? == batch,
-            None => false,
-        })
+    fn deleted_in(&self, table: Table, id: Uuid, batch: &Batch) -> Result<bool> {
+        Ok(self.batch(table, id)?.as_ref() == Some(batch))
     }
 
     /// Whether a bigger delete in the same batch took this one: a deck whose
     /// parent went with it, or a card whose deck did. Decks are followed up
     /// by the parent as written, past any brought back since by an edit, so
-    /// what one delete took stays one entry.
-    fn taken_with_another(&self, target: EntityRef, batch: Batch) -> Result<bool> {
+    /// what one delete took stays one entry. Two devices can leave a loop as
+    /// written: a deleted loop back to this deck is listed once, under its
+    /// smallest id.
+    fn taken_with_another(&self, target: EntityRef, batch: &Batch) -> Result<bool> {
         let mut holder: Option<Uuid> = match target {
             EntityRef::Deck(deck) => self
                 .conn
@@ -341,22 +363,33 @@ impl Library {
                 .flatten(),
             EntityRef::Collection(_) => None,
         };
+        let me = match target {
+            EntityRef::Deck(deck) => Some(deck.as_uuid()),
+            _ => None,
+        };
         let mut parent = self.conn.prepare_cached("SELECT parent FROM decks WHERE id = ?1")?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen: std::collections::HashSet<Uuid> = me.into_iter().collect();
+        let mut taken = false;
+        let mut smaller_in_loop = false;
         while let Some(deck) = holder {
+            if Some(deck) == me {
+                return Ok(smaller_in_loop);
+            }
             if !seen.insert(deck) {
-                return Ok(false);
+                // A loop above, not through this deck.
+                return Ok(taken);
             }
             if self.deleted_in(Table::Decks, deck, batch)? {
-                return Ok(true);
+                taken = true;
+                smaller_in_loop |= me.is_some_and(|me| deck < me);
             }
             holder = parent.query_row(params![deck], |r| r.get(0)).optional()?.flatten();
         }
-        Ok(false)
+        Ok(taken)
     }
 
     /// The decks (each before what it holds) and cards one delete took.
-    fn taken(&self, target: EntityRef, batch: Batch) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
+    fn taken(&self, target: EntityRef, batch: &Batch) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
         let mut decks = Vec::new();
         match target {
             EntityRef::Deck(deck) => {
@@ -394,18 +427,19 @@ impl Library {
     }
 
     /// The cards in `decks` that `batch` deleted.
-    fn cards_deleted_in(&self, decks: &[Uuid], batch: Batch) -> Result<Vec<Uuid>> {
+    fn cards_deleted_in(&self, decks: &[Uuid], batch: &Batch) -> Result<Vec<Uuid>> {
         let mut cards = Vec::new();
-        let mut in_deck = self
-            .conn
-            .prepare_cached("SELECT id, deleted FROM cards WHERE deck = ?1 AND live = 0 ORDER BY id")?;
+        let mut in_deck = self.conn.prepare_cached(
+            "SELECT id, deleted, delete_batch FROM cards WHERE deck = ?1 AND live = 0 ORDER BY id",
+        )?;
         for &deck in decks {
-            for row in in_deck
-                .query_map(params![deck], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))?
-            {
-                let (card, key) = row?;
+            let rows = in_deck.query_map(params![deck], |r| {
+                Ok((r.get::<_, Uuid>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?))
+            })?;
+            for row in rows {
+                let (card, key, shared) = row?;
                 if let Some(key) = key
-                    && batch_of(&key)? == batch
+                    && Batch::of(&key, shared)? == *batch
                 {
                     cards.push(card);
                 }
