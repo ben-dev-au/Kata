@@ -25,7 +25,9 @@ fn is_marker(c: char) -> bool {
 pub(crate) struct Kept(Vec<(String, String)>);
 
 impl Kept {
-    fn hold(&mut self, maths: String, written: String) -> String {
+    fn hold(&mut self, maths: &str, written: &str) -> String {
+        // Maths found inside this maths goes back as the field wrote it.
+        let (maths, written) = (self.written(maths), self.written(written));
         self.0.push((maths, written));
         format!("{OPEN}{}{CLOSE}", self.0.len() - 1)
     }
@@ -58,8 +60,19 @@ impl Kept {
 }
 
 /// Code's text with its placeholders marked to go back as written.
-pub(crate) fn as_written(code: &str) -> String {
+fn as_written(code: &str) -> String {
     code.replace(OPEN, &AS_WRITTEN.to_string())
+}
+
+impl Kept {
+    /// `text` with each placeholder put back as the field wrote it: code's
+    /// text, whose backticks and fences are chosen for what it shows.
+    pub(crate) fn written(&self, text: &str) -> String {
+        if !text.contains([OPEN, AS_WRITTEN]) {
+            return text.to_string();
+        }
+        self.restore(&as_written(text), &mut 0)
+    }
 }
 
 /// `html` with each of the placeholders' characters it holds, written or as
@@ -194,8 +207,8 @@ pub(crate) fn protect(html: &str, kept: &mut Kept, changes: &mut Changes) -> Str
     ] {
         s = replace_spans(&s, open, close, |t| {
             kept.hold(
-                format!("{fence}{}{fence}", strip_tags(t).trim()),
-                strip_tags(&format!("{open}{t}{close}")),
+                &format!("{fence}{}{fence}", strip_tags(t).trim()),
+                &strip_tags(&format!("{open}{t}{close}")),
             )
         });
     }

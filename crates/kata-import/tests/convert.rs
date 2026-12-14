@@ -805,3 +805,16 @@ fn an_address_outside_a_cloze_runs_past_a_double_colon() {
         "{{c1::**<https://a.org>**}} <https://b.org::c>"
     );
 }
+
+#[test]
+fn maths_inside_maths_is_written_whole() {
+    let md = convert(r"\(a \[b\] c\)").markdown;
+    assert!(!md.contains(['\u{fdd0}', '\u{fdd1}', '\u{fdd2}']), "{md:?}");
+    assert_eq!(md, r"$a \[b\] c$");
+}
+
+#[test]
+fn code_holding_maths_is_fenced_for_the_maths_as_written() {
+    // Markdown drops the space inside each pair of backticks.
+    assert_eq!(convert(r"<code>\(a`b`c\)</code>").markdown, r"`` \(a`b`c\) ``");
+}

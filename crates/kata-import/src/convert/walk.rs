@@ -12,7 +12,7 @@ use super::dom::{Dom, Id};
 use super::escape::{
     collapse, decode_uri_component, encode_uri, escape_in, escape_label, space, split_space, trim, wrap,
 };
-use super::maths::as_written;
+use super::maths::Kept;
 use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
 
 /// Elements that start a block of their own.
@@ -58,6 +58,8 @@ pub(crate) struct Walker<'a> {
     pub(crate) options: &'a ConvertOptions<'a>,
     pub(crate) changes: &'a mut Changes,
     pub(crate) images: &'a mut Vec<Vec<u8>>,
+    /// The field's maths kept aside, for code's text as written.
+    kept: &'a Kept,
     depth: usize,
     /// Structural blocks written so far (code, tables, lists, quotes,
     /// headings, rules), so formatting around one can tell it holds one: a
@@ -87,12 +89,14 @@ impl<'a> Walker<'a> {
         options: &'a ConvertOptions<'a>,
         changes: &'a mut Changes,
         images: &'a mut Vec<Vec<u8>>,
+        kept: &'a Kept,
     ) -> Self {
         Walker {
             dom,
             options,
             changes,
             images,
+            kept,
             depth: 0,
             structures: 0,
             in_link: 0,
@@ -420,7 +424,7 @@ impl<'a> Walker<'a> {
 
     /// An element's text as inline code.
     fn code_span(&self, n: Id) -> String {
-        let text = as_written(&self.dom.text_content(n, false));
+        let text = self.kept.written(&self.dom.text_content(n, false));
         if trim(&text).is_empty() {
             return String::new();
         }
@@ -544,7 +548,8 @@ impl<'a> Walker<'a> {
                 let mut lines = Vec::new();
                 while let Some(&m) = kids.get(k) {
                     if matches!(self.dom.tag(m), Some("div" | "p")) && self.mono(m) {
-                        lines.push(as_written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
+                        lines
+                            .push(self.kept.written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
                     } else if !self.dom.text(m).is_some_and(|t| trim(t).is_empty()) {
                         break;
                     }
@@ -641,7 +646,7 @@ impl<'a> Walker<'a> {
                 .or_else(|| self.find(el, |d| self.dom.tag(d) == Some("pre")))
                 .unwrap_or(el)
         };
-        let text = as_written(&self.dom.text_content(pre, true)).replace('\u{a0}', " ");
+        let text = self.kept.written(&self.dom.text_content(pre, true)).replace('\u{a0}', " ");
         let code = text.strip_prefix('\n').unwrap_or(&text).trim_end_matches(space).to_string();
         self.changes.code_blocks += 1;
         let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
