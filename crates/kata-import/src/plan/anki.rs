@@ -238,6 +238,7 @@ impl<'a> Planner<'a> {
         let card = ImportCard {
             matched: None,
             take_fields: true,
+            keep_edits: false,
             deck: from.path.clone(),
             new: fields.new,
             source: Some(source),
@@ -299,6 +300,8 @@ impl<'a> Planner<'a> {
         let card = ImportCard {
             matched: Some(state.card),
             take_fields,
+            // An edit made after this plan is kept under Update too.
+            keep_edits: self.again == Again::Update,
             deck: Vec::new(),
             new,
             source: Some(source),

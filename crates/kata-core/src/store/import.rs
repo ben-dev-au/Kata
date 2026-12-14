@@ -47,6 +47,10 @@ pub struct ImportCard {
     /// A matched card takes the file's fields (and source mark) only when
     /// set; its new answers come in either way.
     pub take_fields: bool,
+    /// A matched card edited here since it last took the file's keeps the
+    /// edit instead, as decided when the batch is written: an edit made
+    /// after the plan was built is kept too (Update).
+    pub keep_edits: bool,
     /// The deck path, top first, for a new card. A matched card stays put.
     pub deck: Vec<String>,
     pub new: NewCard,
@@ -99,8 +103,9 @@ impl Library {
     /// Writes a batch of cards from a file in one transaction: nothing is
     /// kept if any part fails. New cards go to the deck at their path in the
     /// batch's collection, made (parents first) if missing. A matched card
-    /// takes the file's fields only when `take_fields` is set, and one that
-    /// is deleted is never written. Answers at or before a card's mark, or
+    /// takes the file's fields only when `take_fields` is set (and, with
+    /// `keep_edits`, it has no edit since), and one that is deleted is never
+    /// written. Answers at or before a card's mark, or
     /// given twice, are skipped; the rest keep their own times, except those
     /// after `started_ms`, which move back to it in order.
     ///
@@ -185,7 +190,7 @@ impl Library {
                     continue;
                 }
                 let mut fields = Vec::new();
-                if c.take_fields {
+                if c.take_fields && !(c.keep_edits && self.edited_since_import(id)?) {
                     fields = content(&c.new);
                     fields.extend(c.source.clone().map(CardField::Source));
                     report.updated += 1;
@@ -247,6 +252,20 @@ impl Library {
             .query_row(params![id.as_uuid()], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or_else(|| CoreError::NotFound(format!("card {id}")))
+    }
+
+    /// Whether a content field of the card was set after its source mark,
+    /// as `sources` reads it, now, inside the batch's transaction.
+    fn edited_since_import(&self, id: CardId) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM field_clocks f
+                                WHERE f.entity = ?1 AND f.field IN ({CONTENT_FIELDS})
+                                  AND f.hlc > (SELECT s.hlc FROM field_clocks s
+                                               WHERE s.entity = ?1 AND s.field = 'source'))"
+            ))?
+            .query_row(params![id.as_uuid()], |r| r.get(0))?)
     }
 
     /// `name`, or `name 2`, `name 3`... if a live collection has it.

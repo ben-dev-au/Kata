@@ -179,6 +179,7 @@ impl<'a> TextPlan<'a> {
         let card = ImportCard {
             matched: None,
             take_fields: true,
+            keep_edits: false,
             deck: vec![self.name.clone()],
             new,
             source: None,

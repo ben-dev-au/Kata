@@ -708,3 +708,18 @@ fn a_plain_cell_with_angle_brackets_keeps_them() {
     assert!(!fronts[3].contains("br"), "{}", fronts[3]);
     assert_eq!(fronts[4], "![i](inline:0)");
 }
+
+#[test]
+fn an_edit_made_after_planning_is_kept_under_update() {
+    let (mut lib, modern, updated) = imported_modern();
+    let changed = changed_guids(&modern, &updated);
+    let card = card_from(&lib, &changed[0]);
+    let update = plan::build(&updated, &known(&lib), Again::Update, NOW);
+    let replace = plan::build(&updated, &known(&lib), Again::Replace, NOW);
+    // Edited after both plans were built, before they are written.
+    lib.edit_card(card, vec![CardField::Back("my own answer".into())]).unwrap();
+    import(&mut lib, &update);
+    assert_eq!(lib.card(card).unwrap().unwrap().back, "my own answer", "Update keeps the edit");
+    import(&mut lib, &replace);
+    assert_ne!(lib.card(card).unwrap().unwrap().back, "my own answer", "Replace takes the file's");
+}

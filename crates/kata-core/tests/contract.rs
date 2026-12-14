@@ -200,6 +200,7 @@ impl Story {
                 ImportCard {
                     matched: None,
                     take_fields: true,
+                    keep_edits: false,
                     deck: vec![deck.clone()],
                     new: NewCard {
                         kind: CardKind::Basic,
