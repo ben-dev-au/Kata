@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { ImportPlan } from "../core/api";
-import { importLabel, plural, size, skipWords } from "./words";
+import { importLabel, plural, restoresWords, size, skipWords } from "./words";
 
 /** A made-up plan of `cards`, with `again` counts when the file matched. */
 function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPlan["chosen"] = "update"): ImportPlan {
@@ -22,6 +22,7 @@ function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPl
     chosen,
     skipped: [],
     columns: null,
+    comesBack: [],
   };
 }
 
@@ -44,4 +45,11 @@ test("counts_and_sizes_read_as_words", () => {
   expect(size(48_000)).toBe("48 KB");
   expect(size(1_250_000_000)).toBe("1.3 GB");
   expect(skipWords("repeat", 1)).toBe("1 row the same as one above.");
+});
+
+test("the_plan_names_what_importing_restores_from_archived", () => {
+  expect(restoresWords([])).toBe("");
+  expect(restoresWords(["Biology"])).toBe("Importing restores Biology from Archived.");
+  expect(restoresWords(["Biology", "Cells"])).toBe("Importing restores Biology and Cells from Archived.");
+  expect(restoresWords(["Biology", "Cells", "Organelles"])).toBe("Importing restores Biology, Cells and Organelles from Archived.");
 });

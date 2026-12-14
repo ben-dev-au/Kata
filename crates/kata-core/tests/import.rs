@@ -11,7 +11,7 @@ use kata_core::fold_count;
 use kata_core::ids::{CardId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::{
-    BatchReport, Cell, ImportBatch, ImportCard, ImportCollection, ImportReview, Library, SourceState,
+    BatchReport, Cell, ImportBatch, ImportCard, ImportCollection, ImportReview, Library, PutBack, SourceState,
 };
 
 const MINUTE_MS: i64 = 60_000;
@@ -488,4 +488,151 @@ fn a_deck_path_deeper_than_the_limit_is_refused() {
     let batch = ImportBatch { collection: ImportCollection::New("L".into()), cards: vec![c], started_ms: T0 };
     let err = lib.import_batch(&batch).unwrap_err();
     assert!(matches!(err, kata_core::CoreError::InvalidInput(_)), "{err:?}");
+}
+
+/// The archived collection and decks, by name.
+fn archived_names(lib: &Library) -> Vec<String> {
+    lib.archived().unwrap().into_iter().map(|a| a.name).collect()
+}
+
+/// The file again, with a new card (`g2`) in `path` beside the first.
+fn again_with_new(lib: &Library, path: &[&str]) -> (ImportCollection, Vec<ImportCard>) {
+    let mut kept = from_file("hola", "g1", 1);
+    let mut new = from_file("adios", "g2", 1);
+    new.deck = path.iter().map(|&p| p.to_owned()).collect();
+    let state = source(lib, "g1");
+    kept.matched = Some(state.card);
+    kept.take_fields = false;
+    (ImportCollection::Existing(state.collection.unwrap()), vec![kept, new])
+}
+
+#[test]
+fn importing_again_puts_an_archived_collection_back() {
+    let (mut lib, _) = device_at(T0);
+    let report = first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    lib.set_archived(EntityRef::Collection(report.collection), true).unwrap();
+    let (collection, cards) = again_with_new(&lib, &["Spanish"]);
+    let back = lib.import_puts_back(&collection, &cards).unwrap();
+    assert_eq!(back, [PutBack { what: EntityRef::Collection(report.collection), name: "Languages".into() }]);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert_eq!(archived_names(&lib), Vec::<String>::new());
+    assert_eq!(lib.collections().unwrap().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Languages"]);
+}
+
+#[test]
+fn importing_again_puts_archived_decks_on_the_way_back() {
+    let (mut lib, _) = device_at(T0);
+    let mut c = from_file("hola", "g1", 1);
+    c.deck = vec!["Spanish".into(), "Verbs".into()];
+    first(&mut lib, vec![c]);
+    let day = Day::utc(T0);
+    let all = lib.decks(&day).unwrap();
+    let id = |name: &str| all.iter().find(|d| d.name == name).unwrap().id;
+    let (spanish, verbs) = (id("Spanish"), id("Verbs"));
+    lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
+    lib.set_archived(EntityRef::Deck(verbs), true).unwrap();
+    let (collection, cards) = again_with_new(&lib, &["Spanish", "Verbs"]);
+    let back: Vec<String> =
+        lib.import_puts_back(&collection, &cards).unwrap().into_iter().map(|b| b.name).collect();
+    assert_eq!(back, ["Spanish", "Verbs"]);
+    let report = lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert_eq!(report.added, 1);
+    assert_eq!(archived_names(&lib), Vec::<String>::new());
+}
+
+#[test]
+fn a_matched_card_with_nothing_new_leaves_its_archived_deck_alone() {
+    let (mut lib, _) = device_at(T0);
+    first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    let spanish = lib.decks(&Day::utc(T0)).unwrap()[0].id;
+    lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
+    let (collection, mut cards) = again_with_new(&lib, &["Spanish"]);
+    cards.pop();
+    assert_eq!(lib.import_puts_back(&collection, &cards).unwrap(), []);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert_eq!(archived_names(&lib), ["Spanish"]);
+}
+
+#[test]
+fn a_file_with_nothing_new_leaves_its_archived_collection_alone() {
+    let (mut lib, _) = device_at(T0);
+    let report = first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    lib.set_archived(EntityRef::Collection(report.collection), true).unwrap();
+    let (collection, mut cards) = again_with_new(&lib, &["Spanish"]);
+    cards.pop();
+    assert_eq!(lib.import_puts_back(&collection, &cards).unwrap(), []);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert_eq!(archived_names(&lib), ["Languages"]);
+}
+
+/// A deck by name, archived or not.
+fn deck_named(lib: &Library, name: &str) -> kata_core::ids::DeckId {
+    let day = Day::utc(T0);
+    let mut all = lib.decks(&day).unwrap();
+    all.extend(lib.hidden_decks(&day).unwrap());
+    all.into_iter().find(|d| d.name == name).unwrap().id
+}
+
+#[test]
+fn a_changed_card_in_another_collection_restores_that_collection_only() {
+    let (mut lib, _) = device_at(T0);
+    let mut french = from_file("bonjour", "g2", 1);
+    french.deck = vec!["French".into()];
+    let report = first(&mut lib, vec![from_file("hola", "g1", 1), french]);
+    let other = lib.create_collection("Other").unwrap();
+    lib.move_deck(deck_named(&lib, "French"), None, Some(other)).unwrap();
+    lib.set_archived(EntityRef::Collection(report.collection), true).unwrap();
+    lib.set_archived(EntityRef::Collection(other), true).unwrap();
+    let mut kept = from_file("hola", "g1", 1);
+    kept.matched = Some(source(&lib, "g1").card);
+    kept.take_fields = false;
+    let mut changed = from_file("bonjour !", "g2", 2);
+    changed.matched = Some(source(&lib, "g2").card);
+    let cards = vec![kept, changed];
+    let collection = ImportCollection::Existing(report.collection);
+    let back = lib.import_puts_back(&collection, &cards).unwrap();
+    assert_eq!(back, [PutBack { what: EntityRef::Collection(other), name: "Other".into() }]);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert_eq!(archived_names(&lib), ["Languages"]);
+}
+
+#[test]
+fn a_changed_card_restores_its_archived_deck_whatever_collection_the_file_goes_to() {
+    let (mut lib, _) = device_at(T0);
+    first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    let spanish = deck_named(&lib, "Spanish");
+    lib.move_deck(spanish, None, None).unwrap();
+    lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
+    let mut changed = from_file("hola !", "g1", 2);
+    changed.matched = Some(source(&lib, "g1").card);
+    let cards = vec![changed];
+    // No matched card has a collection, so the plan makes a new one.
+    let collection = ImportCollection::New("Languages".into());
+    let back: Vec<String> =
+        lib.import_puts_back(&collection, &cards).unwrap().into_iter().map(|b| b.name).collect();
+    assert_eq!(back, ["Spanish"]);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert_eq!(archived_names(&lib), Vec::<String>::new());
+}
+
+#[test]
+fn only_the_archived_decks_a_card_goes_through_are_restored() {
+    let (mut lib, _) = device_at(T0);
+    let mut verbs = from_file("hablar", "g1", 1);
+    verbs.deck = vec!["Spanish".into(), "Verbs".into()];
+    let mut nouns = from_file("casa", "g2", 1);
+    nouns.deck = vec!["Spanish".into(), "Nouns".into()];
+    first(&mut lib, vec![verbs, nouns]);
+    lib.set_archived(EntityRef::Deck(deck_named(&lib, "Verbs")), true).unwrap();
+    lib.set_archived(EntityRef::Deck(deck_named(&lib, "Nouns")), true).unwrap();
+    let state = source(&lib, "g1");
+    let mut new = from_file("comer", "g3", 1);
+    new.deck = vec!["Spanish".into(), "Verbs".into()];
+    let cards = vec![new];
+    let collection = ImportCollection::Existing(state.collection.unwrap());
+    let back: Vec<String> =
+        lib.import_puts_back(&collection, &cards).unwrap().into_iter().map(|b| b.name).collect();
+    assert_eq!(back, ["Verbs"]);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert_eq!(archived_names(&lib), ["Nouns"]);
 }

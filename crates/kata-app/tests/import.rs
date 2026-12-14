@@ -209,6 +209,67 @@ fn a_text_file_imported_again_skips_every_row_already_in() {
     assert_eq!(plan.cards, 0, "every row is already in the deck");
 }
 
+/// Imports `bytes` as `name` and waits for it to finish.
+fn import_whole(imports: &Imports, library: &Arc<Mutex<Library>>, name: &str, bytes: &[u8]) {
+    let id = chosen(imports, name, bytes);
+    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    imports.start(id, plan.version, Arc::clone(library)).unwrap();
+    assert!(matches!(finished(imports, id), RunView::Done { .. }));
+    imports.forget(id);
+}
+
+fn archived_names(library: &Mutex<Library>) -> Vec<String> {
+    library.lock().unwrap().archived().unwrap().into_iter().map(|a| a.name).collect()
+}
+
+#[test]
+fn a_text_file_imported_again_after_its_deck_was_archived_adds_only_new_rows_and_puts_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let bytes = std::fs::read(csv(dir.path(), "made-up terms.csv", 3)).unwrap();
+    import_whole(&imports, &library, "made-up terms.csv", &bytes);
+    {
+        let mut lib = library.lock().unwrap();
+        let deck = lib.decks(&Day::utc(NOW)).unwrap().into_iter().find(|d| d.parent.is_none()).unwrap();
+        lib.set_archived(kata_core::event::EntityRef::Deck(deck.id), true).unwrap();
+    }
+    let grown = std::fs::read(csv(dir.path(), "made-up terms.csv", 4)).unwrap();
+    let again = chosen(&imports, "made-up terms.csv", &grown);
+    let plan = imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(plan.cards, 1, "the rows already in its archived deck are known");
+    assert_eq!(plan.comes_back, archived_names(&library));
+    assert_ne!(plan.comes_back, Vec::<String>::new());
+    imports.start(again, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, again), RunView::Done { .. }));
+    assert_eq!(archived_names(&library), Vec::<String>::new());
+    assert_eq!(cards_in(&library.lock().unwrap()), 4);
+}
+
+#[test]
+fn a_file_imported_again_names_its_archived_collection_and_says_it_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let bytes = std::fs::read(csv(dir.path(), "made-up terms.csv", 3)).unwrap();
+    import_whole(&imports, &library, "made-up terms.csv", &bytes);
+    let collection = {
+        let mut lib = library.lock().unwrap();
+        let collection = lib.collections().unwrap().remove(0);
+        lib.set_archived(kata_core::event::EntityRef::Collection(collection.id), true).unwrap();
+        collection.name
+    };
+    let grown = std::fs::read(csv(dir.path(), "made-up terms.csv", 4)).unwrap();
+    let again = chosen(&imports, "made-up terms.csv", &grown);
+    let plan = imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(plan.collection, collection);
+    assert_eq!(plan.comes_back, [collection]);
+    imports.start(again, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, again), RunView::Done { .. }));
+    assert_eq!(archived_names(&library), Vec::<String>::new());
+    assert_eq!(library.lock().unwrap().collections().unwrap().len(), 1);
+}
+
 /// A library whose every use panics, as a bug on the import thread would.
 struct Panics;
 

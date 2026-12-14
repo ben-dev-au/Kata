@@ -1422,6 +1422,8 @@ export class FakeCore implements CoreApi {
   }
 
   readonly #imports = new FakeImports();
+  /** The archived collection each import's plan restores, by import. */
+  readonly #importRestores = new Map<ImportId, string>();
 
   importFile(file: File, sent?: (bytes: number) => void): Promise<ImportId> {
     return this.#imports.file(file, sent);
@@ -1441,7 +1443,12 @@ export class FakeCore implements CoreApi {
 
   importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan> {
     try {
-      return Promise.resolve(this.#imports.plan(id, options));
+      const plan = this.#imports.plan(id, options);
+      // Joining an archived collection with cards to write restores it, as the core does.
+      const archived = plan.joins && plan.cards > 0 ? this.#collections.find((c) => c.name === plan.collection && this.#archivedCollections.has(c.id)) : undefined;
+      if (archived !== undefined) this.#importRestores.set(id, archived.id);
+      else this.#importRestores.delete(id);
+      return Promise.resolve(archived === undefined ? plan : { ...plan, comesBack: [archived.name] });
     } catch (error) {
       return Promise.reject(error as Error);
     }
@@ -1450,6 +1457,8 @@ export class FakeCore implements CoreApi {
   importStart(id: ImportId, version: number): Promise<void> {
     try {
       this.#imports.start(id, version);
+      const restores = this.#importRestores.get(id);
+      if (restores !== undefined) this.#archivedCollections.delete(restores);
       return Promise.resolve();
     } catch (error) {
       return Promise.reject(error as Error);

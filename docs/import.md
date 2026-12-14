@@ -64,6 +64,8 @@ In all three, progress and history stay. A matched card takes only the answers t
 
 Text has no ids, so rows never match. Instead the plan skips rows whose front and back a card in the deck already has, and puts the cards in the collection that holds that deck.
 
+**Archived places come back.** An import that adds to or updates an archived collection or deck restores it from Archived, with any archived deck above a card it writes, and the plan says so first ("Importing restores Biology from Archived."). A file with nothing new restores nothing. An archived deck's rows still count as in, so text is never brought in twice.
+
 ## Stop, quitting and crashes
 
 Cards are written 500 at a time, each batch with its images, text files and answers in one transaction. Stop finishes the batch in hand and leaves the rest; the summary says how many came in. Quitting mid-import or a crash leaves the same whole batches. Importing the file again with Add new only finishes the job.

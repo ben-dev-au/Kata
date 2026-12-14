@@ -368,20 +368,20 @@ impl Imports {
             &session.name,
             options.again,
             package,
-            |id| {
-                library
-                    .with(|lib| lib.collections())
-                    .ok()
-                    .and_then(|all| all.into_iter().find(|c| c.id == id))
-                    .map_or_else(String::new, |c| c.name)
-            },
+            |id| collection_name(library, id),
             columns,
         );
+        let comes_back = library
+            .with(|lib| lib.import_puts_back(&plan.collection, plan.cards.iter().map(|p| &p.card)))
+            .map_err(CommandError::from)?
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
         let mut latest = lock(&session.plan);
         if latest.as_ref().is_none_or(|(v, _)| *v < version) {
             *latest = Some((version, Arc::new(plan)));
         }
-        Ok(PlanView { version, ..view })
+        Ok(PlanView { version, comes_back, ..view })
     }
 
     fn read(&self, session: &Session) -> Result<Read, CommandError> {
@@ -546,6 +546,20 @@ fn join(plan: &mut ImportPlan, here: Option<CollectionId>) {
     }
 }
 
+/// The name of collection `id`, archived ones included.
+fn collection_name<L: LibraryAccess>(library: &L, id: CollectionId) -> String {
+    library
+        .with(|lib| {
+            if let Some(c) = lib.collections()?.into_iter().find(|c| c.id == id) {
+                return Ok(c.name);
+            }
+            let archived =
+                lib.archived()?.into_iter().find(|a| a.what == kata_core::event::EntityRef::Collection(id));
+            Ok(archived.map_or_else(String::new, |a| a.name))
+        })
+        .unwrap_or_default()
+}
+
 /// The fronts and backs of the cards in top-level decks named `name`,
 /// which a text import's rows already here are matched against, and the
 /// collection of the first such deck that holds one.
@@ -558,7 +572,13 @@ fn known_rows<L: LibraryAccess>(
     if name.is_empty() {
         return Ok((known, here));
     }
-    let decks = library.with(|lib| lib.decks(&Day::utc(lib.now_ms())))?;
+    // Archived decks too: their rows are in, and the import puts them back.
+    let decks = library.with(|lib| {
+        let day = Day::utc(lib.now_ms());
+        let mut all = lib.decks(&day)?;
+        all.extend(lib.hidden_decks(&day)?);
+        Ok(all)
+    })?;
     for deck in decks.into_iter().filter(|d| d.parent.is_none() && d.name.eq_ignore_ascii_case(name)) {
         let before = known.len();
         let mut after = None;

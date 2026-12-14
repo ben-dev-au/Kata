@@ -107,6 +107,9 @@ pub struct PlanView {
     pub skipped: Vec<Count<SkipView>>,
     /// For text: its columns and what each holds.
     pub columns: Option<ColumnsView>,
+    /// The archived collection and decks the import adds to or updates,
+    /// which it puts back from Archived, top first.
+    pub comes_back: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -489,6 +492,7 @@ pub fn plan_view(
         chosen,
         skipped: skipped(&plan.skipped),
         columns,
+        comes_back: Vec::new(),
     }
 }
 

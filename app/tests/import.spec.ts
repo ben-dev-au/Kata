@@ -67,6 +67,29 @@ async function chooseAgain(page: Page): Promise<Locator> {
   return again;
 }
 
+test("importing_again_into_an_archived_collection_says_it_restores_it_then_does", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  await importAll(page, "Import 24 cards");
+  await top(page).getByRole("button", { name: "Done" }).click();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; setArchived(kind: string, id: string, archived: boolean): Promise<void> } }).kataFake;
+    const made = (await fake.collections()).find((c) => c.name === "made-up anatomy");
+    if (made === undefined) throw new Error("the import made no collection");
+    await fake.setArchived("collection", made.id, true);
+  });
+  await page.locator("[data-page=home]").getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Import…" }).click();
+  await choose(page, "made-up anatomy.apkg");
+  await expect(top(page).locator("[data-where]")).toContainText("Into made-up anatomy, a collection already here.");
+  await expect(top(page).locator("[data-comes-back]")).toHaveText("Importing restores made-up anatomy from Archived.");
+  await importAll(page, "Add 2, update 3");
+  await top(page).getByRole("button", { name: "Done" }).click();
+  await expect(page.locator("[data-page=home] [data-deck] [data-name]", { hasText: /^Made-up anatomy$/ }).first()).toBeVisible();
+  const archived = await page.evaluate(() => (window as unknown as { kataFake: { archived(): Promise<unknown[]> } }).kataFake.archived());
+  expect(archived).toEqual([]);
+});
+
 test("a_matching_file_asks_how_to_bring_it_in", async ({ page }) => {
   const again = await chooseAgain(page);
   await expect(again.locator("[data-way]")).toHaveCount(3);

@@ -143,3 +143,10 @@ export function size(bytes: number): string {
   if (bytes < 1_000_000_000) return `${(bytes / 1_000_000).toLocaleString("en-AU", { maximumFractionDigits: 1 })} MB`;
   return `${(bytes / 1_000_000_000).toLocaleString("en-AU", { maximumFractionDigits: 1 })} GB`;
 }
+
+const AND = new Intl.ListFormat("en-AU", { type: "conjunction" });
+
+/** What importing puts back from Archived, top first; empty when nothing is archived. */
+export function restoresWords(names: readonly string[]): string {
+  return names.length === 0 ? "" : `Importing restores ${AND.format(names)} from Archived.`;
+}

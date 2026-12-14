@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
 use crate::error::{CoreError, Result};
-use crate::event::{CardField, CollectionField, DeckField, Op, Review, SourceMark};
+use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::{Grade, NewCard, StudyMode};
 
@@ -31,6 +31,14 @@ pub enum ImportCollection {
 }
 
 /// Cards from a file, written in one transaction.
+/// An archived collection or deck an import adds to or updates, which it
+/// puts back from Archived.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PutBack {
+    pub what: EntityRef,
+    pub name: String,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ImportBatch {
     pub collection: ImportCollection,
@@ -187,6 +195,16 @@ impl Library {
                 id
             }
         };
+        // What the file adds to or updates comes back from Archived, as the plan said.
+        for back in self.import_puts_back(&batch.collection, &batch.cards)? {
+            ops.push(match back.what {
+                EntityRef::Collection(id) => {
+                    Op::SetCollection { id, fields: vec![CollectionField::Archived(false)] }
+                }
+                EntityRef::Deck(id) => Op::SetDeck { id, fields: vec![DeckField::Archived(false)] },
+                EntityRef::Card(_) => continue,
+            });
+        }
         let mut report = BatchReport { collection, added: 0, updated: 0, reviews: 0, moved_from_future: 0 };
         let mut decks = HashMap::new();
         // Every answer the batch takes, with its card, sorted by the
@@ -301,37 +319,151 @@ impl Library {
         path: &[String],
     ) -> Result<DeckId> {
         let mut parent: Option<DeckId> = None;
-        let mut find = self.conn.prepare_cached(&format!(
-            "SELECT d.id FROM decks d
-             WHERE d.tree_collection = ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
-             ORDER BY d.id LIMIT 1"
-        ))?;
         for depth in 1..=path.len() {
             let key = &path[..depth];
             let id = if let Some(&id) = made.get(key) {
                 id
             } else {
                 let name = &path[depth - 1];
-                let found: Option<Uuid> = find
-                    .query_row(params![collection.as_uuid(), parent.map(|p| p.as_uuid()), name], |r| r.get(0))
-                    .optional()?;
-                let id = found.map_or_else(
-                    || {
-                        let id = DeckId::new();
-                        let mut fields =
-                            vec![DeckField::Name(name.clone()), DeckField::Collection(Some(collection))];
-                        fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
-                        ops.push(Op::SetDeck { id, fields });
-                        id
-                    },
-                    DeckId::from_uuid,
-                );
+                let found = self.import_deck_named(collection, parent, name)?;
+                let id = found.unwrap_or_else(|| {
+                    let id = DeckId::new();
+                    let mut fields =
+                        vec![DeckField::Name(name.clone()), DeckField::Collection(Some(collection))];
+                    fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
+                    ops.push(Op::SetDeck { id, fields });
+                    id
+                });
                 made.insert(key.to_vec(), id);
                 id
             };
             parent = Some(id);
         }
         parent.ok_or_else(|| CoreError::InvalidInput("a new card needs a deck".into()))
+    }
+
+    /// The live deck an import puts a card in at `name` under `parent`.
+    fn import_deck_named(
+        &self,
+        collection: CollectionId,
+        parent: Option<DeckId>,
+        name: &str,
+    ) -> Result<Option<DeckId>> {
+        let found: Option<Uuid> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT d.id FROM decks d
+                 WHERE d.tree_collection = ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
+                 ORDER BY d.id LIMIT 1"
+            ))?
+            .query_row(params![collection.as_uuid(), parent.map(|p| p.as_uuid()), name], |r| r.get(0))
+            .optional()?;
+        Ok(found.map(DeckId::from_uuid))
+    }
+
+    /// The archived collections and decks importing `cards` into
+    /// `collection` adds to or updates, collections first, then decks top
+    /// first, each once. A new card restores `collection` and each archived
+    /// deck on its path; a matched card the file changes (its fields, or
+    /// answers past its mark) restores its own collection and each archived
+    /// deck holding it, wherever it is. A matched card with nothing new
+    /// restores nothing. The import puts each back.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn import_puts_back<'a>(
+        &self,
+        collection: &ImportCollection,
+        cards: impl IntoIterator<Item = &'a ImportCard>,
+    ) -> Result<Vec<PutBack>> {
+        // A new collection holds nothing archived, nor do the decks made in it.
+        let into = match *collection {
+            ImportCollection::Existing(id) => Some(id),
+            ImportCollection::New(_) => None,
+        };
+        let mut collections = Vec::new();
+        let mut decks = Vec::new();
+        let mut seen = HashSet::new();
+        let mut paths = HashSet::new();
+        for c in cards {
+            if let Some(card) = c.matched {
+                let (live, mark) = self.matched_state(card)?;
+                let changes = c.take_fields || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m));
+                if !(live && changes) {
+                    continue;
+                }
+                let Some((deck, home)) = self.place_of(card)? else { continue };
+                if let Some(home) = home.filter(|&h| seen.insert(EntityRef::Collection(h))) {
+                    collections.push(EntityRef::Collection(home));
+                }
+                // Up from its deck, stopping at one already walked: those above it are counted.
+                let mut chain = Vec::new();
+                let mut at = Some(deck);
+                while let Some(d) =
+                    at.filter(|&d| chain.len() <= crate::MAX_DECK_LEVELS && seen.insert(EntityRef::Deck(d)))
+                {
+                    chain.push(EntityRef::Deck(d));
+                    at = self.parent_of(d)?;
+                }
+                decks.extend(chain.into_iter().rev());
+            } else if let Some(into) = into {
+                if seen.insert(EntityRef::Collection(into)) {
+                    collections.push(EntityRef::Collection(into));
+                }
+                if paths.insert(&c.deck) {
+                    let mut parent = None;
+                    for name in &c.deck {
+                        let Some(deck) = self.import_deck_named(into, parent, name)? else { break };
+                        if seen.insert(EntityRef::Deck(deck)) {
+                            decks.push(EntityRef::Deck(deck));
+                        }
+                        parent = Some(deck);
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for what in collections.into_iter().chain(decks) {
+            if self.is_archived(what)? {
+                found.push(PutBack { what, name: self.name_of(what)? });
+            }
+        }
+        Ok(found)
+    }
+
+    /// The deck holding `card` and that deck's collection.
+    fn place_of(&self, card: CardId) -> Result<Option<(DeckId, Option<CollectionId>)>> {
+        let place: Option<(Uuid, Option<Uuid>)> = self
+            .conn
+            .prepare_cached(
+                "SELECT d.id, d.tree_collection FROM cards c JOIN decks d ON d.id = c.deck WHERE c.id = ?1",
+            )?
+            .query_row(params![card.as_uuid()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(place.map(|(deck, home)| (DeckId::from_uuid(deck), home.map(CollectionId::from_uuid))))
+    }
+
+    fn parent_of(&self, deck: DeckId) -> Result<Option<DeckId>> {
+        let parent: Option<Option<Uuid>> = self
+            .conn
+            .prepare_cached("SELECT tree_parent FROM decks WHERE id = ?1")?
+            .query_row(params![deck.as_uuid()], |r| r.get(0))
+            .optional()?;
+        Ok(parent.flatten().map(DeckId::from_uuid))
+    }
+
+    fn is_archived(&self, what: EntityRef) -> Result<bool> {
+        let (table, id) = match what {
+            EntityRef::Collection(c) => ("collections", c.as_uuid()),
+            EntityRef::Deck(d) => ("decks", d.as_uuid()),
+            EntityRef::Card(_) => return Ok(false),
+        };
+        let archived: Option<bool> = self
+            .conn
+            .prepare_cached(&format!("SELECT archived FROM {table} WHERE id = ?1"))?
+            .query_row(params![id], |r| r.get(0))
+            .optional()?;
+        Ok(archived.unwrap_or(false))
     }
 }
 

@@ -231,6 +231,7 @@ export class FakeImports {
       chosen: again,
       skipped: [{ why: "imageOcclusion", count: 1 }],
       columns: null,
+      comesBack: [],
     };
   }
 
@@ -278,6 +279,7 @@ export class FakeImports {
       chosen: options.again ?? "update",
       skipped: [...skips].map(([why, count]) => ({ why, count })),
       columns: notes ? null : { names, roles, sample: body.slice(0, 3), kind },
+      comesBack: [],
     };
   }
 

@@ -618,6 +618,8 @@ export interface ImportPlan {
   again: { same: number; changed: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
   /** The way in this plan was built for. */
   chosen: AgainChoice;
+  /** The archived collection and decks the import adds to or updates, top first; importing restores them. */
+  comesBack: string[];
   skipped: { why: SkipWhy; count: number }[];
   /** For text: its columns, what each holds, a few rows, and the kind of card a row makes. */
   columns: { names: string[]; roles: ColumnRole[]; sample: string[][]; kind: CardKind } | null;

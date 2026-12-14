@@ -6,7 +6,7 @@
   import Again from "./Again.svelte";
   import Examples from "./Examples.svelte";
   import type { ImportFlow } from "./flow.svelte";
-  import { againCounts, importLabel, kindWords, n, notKeptWords, plural, ROLE_WORDS, ROW_KINDS, size, skipWords } from "./words";
+  import { againCounts, importLabel, kindWords, n, notKeptWords, plural, restoresWords, ROLE_WORDS, ROW_KINDS, size, skipWords } from "./words";
 
   const { flow, plan }: { flow: ImportFlow; plan: ImportPlan } = $props();
   const label = $derived(importLabel(plan));
@@ -95,6 +95,7 @@
   <section class="panel" aria-labelledby="{id}-where" data-where>
     <h2 id="{id}-where">Where cards go</h2>
     <p class="note">{plan.joins ? `Into ${plan.collection}, a collection already here.` : `Into a new collection, ${plan.collection}.`}</p>
+    {#if plan.comesBack.length > 0}<p class="note" data-comes-back>{restoresWords(plan.comesBack)}</p>{/if}
     <ul class="list">
       {#each plan.decks as deck (deck.path.join("\u0000"))}
         <li><span dir="auto">{deck.name}</span><b>{plural(deck.cards, "card")}</b></li>
