@@ -380,3 +380,29 @@ fn an_archived_collection_leaves_the_collection_list() {
     assert_eq!(names, ["Work"]);
     assert_eq!(lib.archived().unwrap().len(), 1);
 }
+
+/// Restoring a card deleted on its own brings its deleted deck back to Home;
+/// the rest of the deck's delete (its other cards, a deck inside) stays
+/// listed and can still be restored.
+#[test]
+fn restoring_a_card_leaves_the_rest_of_its_decks_delete_listed() {
+    let (mut lib, clock) = device_at(T0);
+    let course = lib.create_deck("Course", None).unwrap();
+    let topic = lib.create_deck("Topic", None).unwrap();
+    lib.move_deck(topic, Some(course), None).unwrap();
+    let apart = lib.add_card(course, card(CardKind::Basic, "apart")).unwrap();
+    let with_deck = lib.add_card(course, card(CardKind::Basic, "with the deck")).unwrap();
+    lib.add_card(topic, card(CardKind::Basic, "inside")).unwrap();
+    lib.delete(EntityRef::Card(apart)).unwrap();
+    clock.advance(HOUR_MS);
+    lib.delete_tree(course).unwrap();
+    lib.restore_deleted(EntityRef::Card(apart)).unwrap();
+    assert!(listed(&lib).contains(&"Course".to_owned()), "the card brings its deck back");
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].what, EntityRef::Deck(course));
+    assert_eq!(deleted[0].cards, 2, "the deck's other card and the one inside");
+    lib.restore_deleted(deleted[0].what).unwrap();
+    assert!(lib.is_live(EntityRef::Card(with_deck)).unwrap());
+    assert_eq!(listed(&lib), ["Course", "Topic"]);
+}
