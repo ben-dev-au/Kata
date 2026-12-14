@@ -9,8 +9,8 @@ publish.workspace = true
 
 [dependencies]
 # Read-only SQLite with Anki's own text order registered, a guard on how
-# long a query runs, and a cap on any one value.
-rusqlite = { workspace = true, features = ["collation", "hooks", "limits"] }
+# long each statement runs (timed from its start), and a cap on any one value.
+rusqlite = { workspace = true, features = ["collation", "hooks", "limits", "trace"] }
 html5ever.workspace = true
 # The library's card types and the cards already imported, which a plan matches.
 kata-core.workspace = true

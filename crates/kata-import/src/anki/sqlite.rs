@@ -5,8 +5,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row, limits::Limit};
 
@@ -27,7 +29,7 @@ const MODERN_TABLES: [&str; 4] = ["notetypes", "fields", "templates", "decks"];
 const UPDATE_NOTE: &str = "please update to the latest anki";
 
 pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError> {
-    let c = open(path, limits)?;
+    let c = open(path, limits, Instant::now)?;
     tables_are_tables(&c, &TABLES)?;
     let (ver, models, decks): (i64, String, String) =
         c.query_row("SELECT ver, models, decks FROM col", [], |r| {
@@ -71,7 +73,7 @@ pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError>
             })
         },
     )?;
-    if !notes.is_empty() && notes.iter().all(|n| n.fields.join(" ").to_lowercase().contains(UPDATE_NOTE)) {
+    if !modern && is_update_stand_in(&notes) {
         return Err(ImportError::Unsupported(
             "This file holds only a note asking for a newer version of Anki. Update Anki, export it again and import that file.".into(),
         ));
@@ -123,7 +125,19 @@ pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError>
     })
 }
 
-fn open(path: &Path, limits: &Limits) -> Result<Connection, ImportError> {
+/// Newer Anki's stand-in: a legacy collection of one note whose only
+/// text is its request to update. A deck that merely quotes it is cards.
+fn is_update_stand_in(notes: &[Note]) -> bool {
+    let [note] = notes else { return false };
+    let mut fields = note.fields.iter();
+    fields.next().is_some_and(|f| f.trim().to_lowercase().starts_with(UPDATE_NOTE))
+        && fields.all(|f| f.trim().is_empty())
+}
+
+/// How many of SQLite's steps run between looks at the clock.
+const PROGRESS_STEPS: i32 = 10_000;
+
+fn open(path: &Path, limits: &Limits, now: fn() -> Instant) -> Result<Connection, ImportError> {
     let mut c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -131,9 +145,18 @@ fn open(path: &Path, limits: &Limits) -> Result<Connection, ImportError> {
     c.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE)?;
     // Anki's newer tables sort names in its own case-blind order; reading needs it registered, not exact.
     c.create_collation("unicase", |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase()))?;
-    let start = Instant::now();
+    // Each statement may run for the limit, timed from when it starts.
     let most = Duration::from_secs(u64::from(limits.seconds));
-    c.progress_handler(10_000, Some(move || start.elapsed() > most))?;
+    let started = Arc::new(Mutex::new(now()));
+    let restart = Arc::clone(&started);
+    c.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(move |_: TraceEvent<'_>| *restart.lock().unwrap_or_else(PoisonError::into_inner) = now()),
+    )?;
+    c.progress_handler(
+        PROGRESS_STEPS,
+        Some(move || now().duration_since(*started.lock().unwrap_or_else(PoisonError::into_inner)) > most),
+    )?;
     c.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON; PRAGMA mmap_size = 0;")?;
     let check: String = c.query_row("PRAGMA quick_check(1)", [], |r| text(r, 0))?;
     if check != "ok" {
@@ -176,22 +199,15 @@ fn rows<T>(
 }
 
 fn modern_types(c: &Connection) -> Result<BTreeMap<i64, NoteType>, ImportError> {
-    let mut types: BTreeMap<i64, NoteType> =
-        rows(c, "SELECT id, name, config FROM notetypes WHERE ?1", 1, |r| {
-            let config = bytes(r, 2)?;
-            Ok((
-                int(r, 0)?,
-                NoteType {
-                    name: text(r, 1)?,
-                    fields: Vec::new(),
-                    templates: Vec::new(),
-                    css: proto::text(&config, 3),
-                    cloze: proto::number(&config, 1) == 1,
-                },
-            ))
-        })?
-        .into_iter()
-        .collect();
+    let damaged = |_| ImportError::Damaged("a note type's settings".into());
+    let mut types = BTreeMap::new();
+    for (id, name, config) in rows(c, "SELECT id, name, config FROM notetypes WHERE ?1", 1, |r| {
+        Ok((int(r, 0)?, text(r, 1)?, bytes(r, 2)?))
+    })? {
+        let css = proto::text(&config, 3).map_err(damaged)?;
+        let cloze = proto::number(&config, 1).map_err(damaged)? == 1;
+        types.insert(id, NoteType { name, fields: Vec::new(), templates: Vec::new(), css, cloze });
+    }
     for (id, name) in rows(c, "SELECT ntid, name FROM fields WHERE ?1 ORDER BY ntid, ord", 1, |r| {
         Ok((int(r, 0)?, text(r, 1)?))
     })? {
@@ -199,17 +215,15 @@ fn modern_types(c: &Connection) -> Result<BTreeMap<i64, NoteType>, ImportError> 
             t.fields.push(name);
         }
     }
-    for (id, template) in
+    for (id, name, config) in
         rows(c, "SELECT ntid, name, config FROM templates WHERE ?1 ORDER BY ntid, ord", 1, |r| {
-            let config = bytes(r, 2)?;
-            Ok((
-                int(r, 0)?,
-                Template { name: text(r, 1)?, front: proto::text(&config, 1), back: proto::text(&config, 2) },
-            ))
+            Ok((int(r, 0)?, text(r, 1)?, bytes(r, 2)?))
         })?
     {
+        let front = proto::text(&config, 1).map_err(damaged)?;
+        let back = proto::text(&config, 2).map_err(damaged)?;
         if let Some(t) = types.get_mut(&id) {
-            t.templates.push(template);
+            t.templates.push(Template { name, front, back });
         }
     }
     Ok(types)
@@ -315,4 +329,64 @@ fn int(r: &Row<'_>, i: usize) -> rusqlite::Result<i64> {
         ValueRef::Text(b) => std::str::from_utf8(b).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
         _ => 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    thread_local! {
+        static EPOCH: Instant = Instant::now();
+        static SECONDS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// A clock that moves on a second each time it is read.
+    fn ticking() -> Instant {
+        let seconds = SECONDS.with(|s| {
+            s.set(s.get() + 1);
+            s.get()
+        });
+        EPOCH.with(|e| *e + Duration::from_secs(seconds))
+    }
+
+    const LONG: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000) SELECT count() FROM n";
+
+    #[test]
+    fn each_statement_has_the_whole_time_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite");
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE t (x)").unwrap();
+        // How many times SQLite looks at the clock while running LONG once.
+        let looks = Arc::new(AtomicU32::new(0));
+        let mut plain = Connection::open(&path).unwrap();
+        let counted = Arc::clone(&looks);
+        plain
+            .progress_handler(
+                PROGRESS_STEPS,
+                Some(move || {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        plain.query_row(LONG, [], |r| r.get::<_, i64>(0)).unwrap();
+        let looks = looks.load(Ordering::Relaxed);
+        assert!(looks > 2, "{looks}");
+        // One run of LONG takes the whole limit on the ticking clock; each
+        // run after it still has all of its own.
+        let limits = Limits { seconds: looks, ..Limits::DEFAULT };
+        let c = open(&path, &limits, ticking).unwrap();
+        for _ in 0..3 {
+            let n: i64 = c.query_row(LONG, [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 200_000);
+        }
+        // With a second less, one run alone is stopped.
+        let limits = Limits { seconds: looks - 1, ..Limits::DEFAULT };
+        let c = open(&path, &limits, ticking).unwrap();
+        let err = ImportError::from(c.query_row(LONG, [], |r| r.get::<_, i64>(0)).unwrap_err());
+        assert!(matches!(err, ImportError::TooLarge { what: "too slow to read" }), "{err:?}");
+    }
 }

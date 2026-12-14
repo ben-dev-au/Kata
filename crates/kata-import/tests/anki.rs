@@ -6,7 +6,10 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Entry, LEGACY_SCHEMA, entries, fixture, legacy_with, read, read_bytes, write, zeros_zstd, zip};
+use common::{
+    Entry, LEGACY_SCHEMA, basic_package, entries, fixture, legacy_with, numbered, read, read_bytes,
+    with_media_list, write, zeros_zstd, zip,
+};
 use kata_import::{ImportError, Limits, Package, PackageFiles, SourceState, anki};
 
 fn grades(p: &Package, only_review_kinds: bool) -> BTreeMap<u8, usize> {
@@ -248,4 +251,68 @@ fn a_package_holding_only_ankis_update_note_says_so() {
     let err = read_bytes(&zip(&[Entry::stored("collection.anki2", stub)]), &Limits::DEFAULT).unwrap_err();
     assert!(matches!(err, ImportError::Unsupported(_)), "{err:?}");
     assert!(err.to_string().contains("export it again"), "{err}");
+}
+
+#[test]
+fn a_legacy_media_list_with_leading_whitespace_reads() {
+    let list = b" \r\n\t{\"0\": \"cat.png\"}".to_vec();
+    let bytes = with_media_list(&basic_package(&numbered(1)), list, vec![Entry::stored("0", vec![1, 2, 3])]);
+    let p = read_bytes(&bytes, &Limits::DEFAULT).unwrap();
+    assert_eq!(p.media["cat.png"].entry, "0");
+}
+
+#[test]
+fn a_truncated_media_record_is_damage() {
+    // The outer record is whole; the name inside it claims 16 bytes and has 3.
+    let list = [&[0x0a, 5, 0x0a, 0x10][..], b"cat"].concat();
+    let bytes = with_media_list(&basic_package(&numbered(1)), list, vec![Entry::stored("0", vec![1])]);
+    let err = read_bytes(&bytes, &Limits::DEFAULT).unwrap_err();
+    assert!(matches!(err, ImportError::Damaged(_)), "{err:?}");
+}
+
+#[test]
+fn a_truncated_template_setting_is_damage() {
+    // The modern fixture's collection, unpacked, stands in for its own zstd entry.
+    let dir = tempfile::tempdir().unwrap();
+    anki::read(&fixture("sample-modern.apkg"), &Limits::DEFAULT, dir.path()).unwrap();
+    let db = dir.path().join("collection.sqlite");
+    let package =
+        |db: &std::path::Path| zip(&[Entry::stored("collection.anki21b", std::fs::read(db).unwrap())]);
+    assert!(read_bytes(&package(&db), &Limits::DEFAULT).is_ok());
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.create_collation("unicase", |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase())).unwrap();
+    // A front of 5 bytes, cut off after 1.
+    c.execute("UPDATE templates SET config = x'0a0561'", []).unwrap();
+    drop(c);
+    let err = read_bytes(&package(&db), &Limits::DEFAULT).unwrap_err();
+    assert!(matches!(err, ImportError::Damaged(_)), "{err:?}");
+}
+
+#[test]
+fn failed_media_reads_count_towards_the_package_total() {
+    // Five entries that each unpack past their cap, then a good one.
+    let mut all: Vec<Entry> =
+        (0..5).map(|i| Entry::stored(&i.to_string(), zeros_zstd(2 << 20, None))).collect();
+    all.push(Entry::stored("9", vec![7; 2 << 20]));
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "bombs.apkg", &zip(&all));
+    let limits = Limits { unpacked_bytes: 3 << 20, ..Limits::DEFAULT };
+    let mut files = PackageFiles::open(&path, &limits).unwrap();
+    for i in 0..5 {
+        let err = files.media(&i.to_string(), 20 << 20).unwrap_err();
+        assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+    }
+    // More than 5 MB has been unpacked, past the 3 MB the package may.
+    let err = files.media("9", 20 << 20).unwrap_err();
+    assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+}
+
+#[test]
+fn a_deck_whose_only_note_quotes_the_update_message_imports() {
+    let quoted =
+        [("Anki says: please update to the latest Anki".to_string(), "The export is newer".to_string())];
+    assert_eq!(read_bytes(&basic_package(&quoted), &Limits::DEFAULT).unwrap().notes.len(), 1);
+    let answered =
+        [("Please update to the latest Anki version".to_string(), "Then export again".to_string())];
+    assert_eq!(read_bytes(&basic_package(&answered), &Limits::DEFAULT).unwrap().notes.len(), 1);
 }

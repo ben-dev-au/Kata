@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Excel's `.xlsx`, written from the format: a zip of XML parts. The first
 //! worksheet's cells are read as text (shared strings, inline strings and
-//! values; formulas only as their last result), each part unpacked within
-//! the limits. A merged cell's value is in its first cell only, as Excel
-//! stores it.
+//! values, without phonetic readings; formulas only as their last result),
+//! each part unpacked within the limits. A merged cell's value is in its
+//! first cell only, as Excel stores it.
 
 use std::path::Path;
 
@@ -32,16 +32,21 @@ pub fn read(path: &Path, limits: &Limits) -> Result<TextSource, ImportError> {
         ImportError::NotAPackage => not_excel(),
         other => other,
     })?;
-    // The first sheet by number: `sheet1.xml` before `sheet10.xml`.
+    // The first sheet by number: `sheet1.xml` before `sheet10.xml`, and
+    // any named otherwise after every numbered one, by name.
     let sheet = files
         .entries()
         .into_iter()
         .filter_map(|(name, _)| {
-            let n: u32 = name.strip_prefix("xl/worksheets/sheet")?.strip_suffix(".xml")?.parse().ok()?;
-            Some((n, name))
+            let stem = name.strip_prefix("xl/worksheets/")?.strip_suffix(".xml")?;
+            if stem.contains('/') {
+                return None;
+            }
+            let n = stem.strip_prefix("sheet").and_then(|n| n.parse::<u32>().ok());
+            Some((n.is_none(), n, name))
         })
         .min()
-        .map(|(_, name)| name)
+        .map(|(_, _, name)| name)
         .ok_or_else(not_excel)?;
     let mut budget = limits.text_bytes;
     let mut part = |files: &mut PackageFiles, name: &str| -> Result<Option<String>, ImportError> {
@@ -140,10 +145,12 @@ fn cells(xml: &str, strings: &[String]) -> Result<Vec<Vec<String>>, ImportError>
     let mut row: Vec<String> = Vec::new();
     // The cell being read: its column, its type, and its text so far.
     let mut cell: Option<(usize, Option<String>, String)> = None;
-    let mut in_value = false;
+    let (mut in_value, mut in_reading) = (false, false);
     loop {
         let event = reader.read_event().map_err(damaged)?;
         match &event {
+            Event::Start(e) if e.local_name().as_ref() == "rPh" => in_reading = true,
+            Event::End(e) if e.local_name().as_ref() == "rPh" => in_reading = false,
             Event::Start(e) | Event::Empty(e) => {
                 let empty = matches!(event, Event::Empty(_));
                 match e.local_name().as_ref() {
@@ -185,7 +192,7 @@ fn cells(xml: &str, strings: &[String]) -> Result<Vec<Vec<String>>, ImportError>
             },
             Event::Eof => break,
             _ => {
-                if let (true, Some((_, _, raw))) = (in_value, cell.as_mut()) {
+                if let (true, false, Some((_, _, raw))) = (in_value, in_reading, cell.as_mut()) {
                     push_text(&event, raw)?;
                 }
             }

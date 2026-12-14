@@ -91,9 +91,8 @@ impl PackageFiles {
         let left = self.limits.unpacked_bytes.saturating_sub(self.unpacked);
         let cap = by_ratio.min(left).min(max);
         let mut reader = maybe_zstd(entry)?;
-        let n = capped_copy(&mut reader, out, cap)?;
-        self.unpacked += n;
-        Ok(Some(n))
+        // An entry that fails part way still counts what it unpacked.
+        Ok(Some(capped_copy(&mut reader, out, cap, &mut self.unpacked)?))
     }
 }
 

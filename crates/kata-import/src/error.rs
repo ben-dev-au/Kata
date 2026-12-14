@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Why a file couldn't be read, in words for the person importing it.
 
-/// A file Kata won't import. Nothing has been written when one is returned.
+/// A file Kata won't import, or an import that couldn't finish. Reading a
+/// file or planning it writes nothing; an error while applying a plan
+/// leaves the whole batches written before it.
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
     #[error("This file isn't an Anki package.")]

@@ -203,6 +203,33 @@ pub fn basic_package(fields: &[(String, String)]) -> Vec<u8> {
     })
 }
 
+/// `package` with its media list replaced by `media`, and `extra` entries added.
+pub fn with_media_list(package: &[u8], media: Vec<u8>, extra: Vec<Entry>) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "package.apkg", package);
+    let mut all: Vec<Entry> = entries(&path)
+        .into_iter()
+        .filter(|(name, _)| name != "media")
+        .map(|(name, data)| Entry::stored(&name, data))
+        .collect();
+    all.push(Entry::stored("media", media));
+    all.extend(extra);
+    zip(&all)
+}
+
+/// A modern media list: one record (name, size) for each name, in order.
+pub fn proto_media_list(names: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in names {
+        let mut record = vec![0x0a, name.len() as u8];
+        record.extend(name.as_bytes());
+        record.extend([0x10, 0x01]);
+        out.extend([0x0a, record.len() as u8]);
+        out.extend(record);
+    }
+    out
+}
+
 /// `n` made-up notes, "question {i}" and "answer {i}".
 pub fn numbered(n: usize) -> Vec<(String, String)> {
     (1..=n).map(|i| (format!("question {i}"), format!("answer {i}"))).collect()
