@@ -716,3 +716,24 @@ fn invisible_or_hidden_neighbours_never_leave_markers_showing() {
     }
     assert_eq!(convert("&#123;&#123;c1::https://x.org}}").markdown, "{{c1::<https://x.org>}}");
 }
+
+#[test]
+fn deep_nesting_beside_formatting_converts_quickly() {
+    let mut html = "x".to_string();
+    for _ in 0..190 {
+        html = format!("<span>{html}{}</span>", "<i></i>".repeat(30));
+    }
+    html += &"<b>".repeat(190);
+    html.push('y');
+    html += &"</b>".repeat(190);
+    let started = std::time::Instant::now();
+    let got = convert(&html).markdown;
+    assert!(got.starts_with('x') && got.contains('y'), "{got:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+}
+
+#[test]
+fn an_image_that_writes_nothing_leaves_formatting_side_by_side() {
+    let got = convert(r#"<b>a</b><img src="data:image/png;base64,!!!!"><b>b</b>"#).markdown;
+    assert_eq!(got, "**a**<b>b</b>");
+}

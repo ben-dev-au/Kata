@@ -4,6 +4,7 @@
 //! language; inline formatting as Markdown's own; anything Markdown can't
 //! hold either dropped (and counted) or kept as plain HTML.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::code::{alias, fence, guess_language, language_from_class, longest_run};
@@ -71,6 +72,8 @@ pub(crate) struct Walker<'a> {
     /// Each node's place among its parent's children, filled a parent at a
     /// time, so finding an element's neighbours costs no search.
     places: HashMap<Id, usize>,
+    /// Whether each inline image seen so far can be read.
+    image_shown: RefCell<HashMap<Id, bool>>,
 }
 
 fn is_block(tag: &str) -> bool {
@@ -95,6 +98,7 @@ impl<'a> Walker<'a> {
             in_link: 0,
             cloze,
             places: HashMap::new(),
+            image_shown: RefCell::new(HashMap::new()),
         }
     }
 
@@ -326,31 +330,28 @@ impl<'a> Walker<'a> {
     /// Whether formatting ends just before `n` with nothing between, so
     /// its closing marker would run into one opening at `n`.
     fn after_formatting(&mut self, n: Id) -> bool {
-        let Some(mut at) = self.neighbour(n, false) else { return false };
+        let Some(before) = self.neighbour(n, false) else { return false };
         // A break or space just before leaves the markers apart.
-        if self.edge_char(at, false).is_none_or(space) {
+        let Some((c, mut at)) = self.edge(before, false) else { return false };
+        if space(c) {
             return false;
         }
-        for _ in 0..MAX_DEPTH {
+        // Formatting ends there if any element from that character out to
+        // the neighbour is formatting: each ends with that character.
+        for _ in 0..=MAX_DEPTH {
             match self.dom.tag(at) {
-                None => return false,
                 Some("b" | "strong" | "i" | "em" | "s" | "strike" | "del" | "mark") => return true,
                 Some("span" | "font") if self.dom.has_attr(at, "style") || self.dom.has_attr(at, "color") => {
                     return true;
                 }
-                Some(_) => {
-                    let last = self
-                        .dom
-                        .children(at)
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|&k| self.edge_char(k, false).is_some());
-                    match last {
-                        Some(k) => at = k,
-                        None => return false,
-                    }
-                }
+                _ => {}
+            }
+            if at == before {
+                return false;
+            }
+            match self.dom.node(at).parent {
+                Some(parent) => at = parent,
+                None => return false,
             }
         }
         false
@@ -358,12 +359,17 @@ impl<'a> Walker<'a> {
 
     /// The first character `id` shows (or, with `first` false, the last).
     fn edge_char(&self, id: Id, first: bool) -> Option<char> {
+        self.edge(id, first).map(|(c, _)| c)
+    }
+
+    /// `edge_char`, with the node that shows that character.
+    fn edge(&self, id: Id, first: bool) -> Option<(char, Id)> {
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
             if let Some(t) = self.dom.text(n) {
                 let c = if first { t.chars().next() } else { t.chars().next_back() };
-                if c.is_some() {
-                    return c;
+                if let Some(c) = c {
+                    return Some((c, n));
                 }
                 continue;
             }
@@ -371,15 +377,28 @@ impl<'a> Walker<'a> {
                 continue;
             }
             match self.dom.tag(n) {
-                Some("br") => return Some('\n'),
-                Some("img") if self.dom.attr(n, "src").is_none_or(|s| s.trim().is_empty()) => {}
-                Some("img") => return Some(if first { '!' } else { ')' }),
-                Some(t) if is_block(t) => return Some('\n'),
+                Some("br") => return Some(('\n', n)),
+                Some("img") if !self.image_shows(n) => {}
+                Some("img") => return Some((if first { '!' } else { ')' }, n)),
+                Some(t) if is_block(t) => return Some(('\n', n)),
                 _ if first => stack.extend(self.dom.children(n).iter().rev()),
                 _ => stack.extend(self.dom.children(n).iter()),
             }
         }
         None
+    }
+
+    /// Whether `image` writes anything for this image: it has an address,
+    /// and an inline one can be read and isn't too large. Each image is
+    /// read once.
+    fn image_shows(&self, n: Id) -> bool {
+        let src = self.dom.attr(n, "src").unwrap_or("");
+        let Some(data) = src.strip_prefix("data:") else { return !src.is_empty() };
+        *self
+            .image_shown
+            .borrow_mut()
+            .entry(n)
+            .or_insert_with(|| matches!(inline_image(data), Inline::Bytes(_)))
     }
 
     /// A link's address, if it goes to the web or to an email address.

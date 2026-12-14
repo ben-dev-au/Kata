@@ -2462,5 +2462,25 @@
     "expected": "| <b>a:</b>b |\n| --- |",
     "input": "<table><tr><td><b>a:</b>b</td></tr></table>",
     "kind": "html"
+  },
+  {
+    "expected": "**a**<b>b</b>",
+    "input": "<b>a</b><img src=\"data:image/png;base64,!!!!\"><b>b</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "<u>**a**</u><b>b</b>",
+    "input": "<u><b>a</b></u><b>b</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "***a***<b>b</b>",
+    "input": "<i><b>a</b></i><b>b</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::**a**<b>b</b>}}",
+    "input": "{{c1::<b>a</b><b>b</b>}}",
+    "kind": "html"
   }
 ]
