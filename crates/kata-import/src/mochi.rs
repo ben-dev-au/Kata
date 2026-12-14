@@ -134,6 +134,9 @@ impl<'a> Builder<'a> {
     }
 
     fn build(mut self, data: &Value) -> Result<Package, ImportError> {
+        if !matches!(data, Value::Map(_)) {
+            return Err(not_mochi());
+        }
         let decks = data.get("decks").map_or(&[][..], Value::items);
         self.decks(decks);
         for t in data.get("templates").map_or(&[][..], Value::items) {
@@ -272,7 +275,10 @@ impl<'a> Builder<'a> {
             .collect();
         self.package.notes.push(Note {
             id: note,
-            guid: format!("mochi:{}", key(c.get("id")).unwrap_or_else(|| note.to_string())),
+            // No id, no guid: the plan lists the card rather than match it by its place.
+            guid: key(c.get("id"))
+                .filter(|id| !id.trim().is_empty())
+                .map_or_else(String::new, |id| format!("mochi:{id}")),
             mid,
             modified_s: c.get("updated-at").and_then(Value::as_ms).map_or(0, |ms| ms.div_euclid(1_000)),
             fields,

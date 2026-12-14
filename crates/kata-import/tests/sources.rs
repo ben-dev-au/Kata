@@ -382,6 +382,17 @@ fn mochi_with(entry: &str, data: &str) -> Result<Package, ImportError> {
 }
 
 #[test]
+fn a_mochi_file_whose_data_is_not_a_map_is_refused() {
+    for (entry, data) in [("data.json", "null"), ("data.json", "5"), ("data.edn", "nil"), ("data.edn", "[]")]
+    {
+        let error = mochi_with(entry, data).unwrap_err();
+        assert_eq!(error.to_string(), "This file isn't a Mochi export.", "{entry}: {data}");
+    }
+    // An export with nothing in it is still one.
+    assert_eq!(mochi_with("data.edn", "{:decks [] :cards []}").unwrap().notes.len(), 0);
+}
+
+#[test]
 fn a_short_non_ascii_key_is_not_cached() {
     // Transit's writer caches a key longer than 3 UTF-16 units: `~:cards`
     // is code 0, `~:content` 1 and `~:id` 2, but the two-character key isn't

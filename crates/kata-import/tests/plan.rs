@@ -511,3 +511,21 @@ fn only_answers_the_file_gained_come_in_and_not_under_add_new_only() {
         assert!(plan.cards.iter().all(|c| !c.card.take_fields), "the file's note is unchanged");
     }
 }
+
+#[test]
+fn a_mochi_card_without_an_id_is_never_matched_by_place() {
+    let data =
+        r#"{:cards [{:content "a\n---\nb"} {:id " " :content "c\n---\nd"} {:id "e1" :content "e\n---\nf"}]}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let file = common::write(
+        dir.path(),
+        "made-up.mochi",
+        &common::zip(&[common::Entry::stored("data.edn", data.as_bytes().to_vec())]),
+    );
+    let package = kata_import::mochi::read(&file, &Limits::DEFAULT).unwrap();
+    // Each file's first card without an id would otherwise be `mochi:1`,
+    // matching another file's card with no id.
+    let plan = plan::build(&package, &HashMap::new(), Again::AddNewOnly, NOW);
+    assert_eq!(plan.cards.len(), 1);
+    assert_eq!(skipped(&plan, SkipWhy::BadId), 2);
+}
