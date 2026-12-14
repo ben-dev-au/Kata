@@ -410,3 +410,12 @@ fn a_sign_after_a_percent_is_no_escape() {
     let got = convert("<img src=\"a%+1.png\">");
     assert_eq!(got.changes.missing, ["a%+1.png"]);
 }
+
+#[test]
+fn a_table_inside_a_list_item_keeps_its_rows() {
+    let table = "<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>";
+    let got = convert(&format!("<ul><li>Sizes{table}after</li><li>next</li></ul>"));
+    assert_eq!(got.markdown, "- Sizes\n\n  | a | b |\n  | --- | --- |\n  | 1 | 2 |\n\n  after\n- next");
+    let got = convert(&format!("<ol><li>{table}</li></ol>"));
+    assert_eq!(got.markdown, "1. | a | b |\n   | --- | --- |\n   | 1 | 2 |");
+}

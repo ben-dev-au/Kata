@@ -130,11 +130,16 @@ impl<'a> Walker<'a> {
                     }
                 }
                 Some(t) if is_block(t) => {
-                    // A `pre` is code, as it would be among blocks.
-                    let block = if t == "pre" { self.code_block(n) } else { self.block(n) };
-                    out.push('\n');
+                    // A `pre` is code and a `table` a table, as they would be
+                    // among blocks; a blank line around a table ends it.
+                    let (block, around) = match t {
+                        "pre" => (self.code_block(n), "\n"),
+                        "table" => (self.table(n), "\n\n"),
+                        _ => (self.block(n), "\n"),
+                    };
+                    out.push_str(around);
                     out.push_str(trim(&block));
-                    out.push('\n');
+                    out.push_str(around);
                 }
                 tag => {
                     // Code shows its text alone, so what is below it is
@@ -496,8 +501,9 @@ impl<'a> Walker<'a> {
             let marker = if ordered { format!("{i}. ") } else { "- ".to_string() };
             let indent = "  ".repeat(depth);
             // Later lines are indented two spaces, as the prototype did; code
-            // goes past the marker, or a numbered item's fence would end the list.
-            let width = if text.contains("\n```") { marker.len() } else { 2 };
+            // and tables go past the marker, or under a numbered item they
+            // would end the list.
+            let width = if text.contains("\n```") || text.contains("\n|") { marker.len() } else { 2 };
             let body = trim(&text).replace('\n', &format!("\n{indent}{}", " ".repeat(width)));
             out.push(format!("{indent}{marker}{body}"));
             for c in nested {
