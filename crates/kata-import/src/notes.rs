@@ -6,7 +6,7 @@
 //! - a paragraph, a line holding `?` (`??` for both ways), then the answer;
 //! - a paragraph with `==highlighted==` text, which becomes a cloze.
 //!
-//! Headings are passed over; other paragraphs are counted, not imported.
+//! Headings, and paragraphs with no card in them, are passed over.
 //! Fenced code is part of its paragraph but never holds a card's marker.
 
 /// A card found in the notes, its sides still Markdown.

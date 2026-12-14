@@ -22,7 +22,7 @@ For rows of text, Kata works out the separator from the text itself and guesses 
 - **Rows.** A `.csv` or `.tsv` file has one row per line; a quoted cell may run over several lines. Other text is split at Quizlet's `####` row marker when it has one outside a quoted cell. A single line holding two or more `;` (and no tab) is split at each `;`, as Quizlet's other custom export writes it. Anything else has one row per line.
 - **Columns.** Commas in a `.csv`, tabs in a `.tsv`. Other text takes the separator most of its lines share: a tab, a comma, a semicolon, or ` - `. With none, it's a tab.
 - **A header row** is read as column names only when it is short and names two things Kata knows: front, back, question, answer, term, definition, tags or a language, say. One known name beside a column left unnamed also counts. A word list can start with "front" or "a", so one name alone isn't enough: a wrong guess would lose a card, where a missed header only adds one you can delete.
-- **With a header,** each named column takes its role. If none is named for the front, the first unnamed column is the front. If none is named for the back, a column named for a language is the back (`Word,English`), then an unnamed one. Other columns are extra text. Columns naming a note type, a deck or an id are left out.
+- **With a header,** each named column takes its role. If none is named for the front, the first unnamed column is the front. If none is named for the back, a column named for a language is the back (`Word,English`), then an unnamed one. Other columns are extra text. Columns naming a note type, a deck or Anki's `guid` are left out.
 - **Anki's "Notes in Plain Text" export** starts with `#key:value` lines, and Kata reads them:
   - `#separator:` (tab, comma or semicolon);
   - `#html:`, saying whether every cell is HTML; without it, each cell is judged by what it holds;
@@ -31,7 +31,7 @@ For rows of text, Kata works out the separator from the text itself and guesses 
 
 ### Markdown notes
 
-- Headings are passed over. Other paragraphs with no card in them are counted on the plan, not imported.
+- Headings, and paragraphs with no card in them, are passed over.
 - Fenced code belongs to the paragraph it's in, and a marker inside it (`::`, `?` or `==`) never makes a card.
 - `::` inside inline code or a highlight doesn't split a line.
 - A highlight needs text: `==` with nothing between, or with a space or `=` just inside it, is no highlight. So `1 + 1 == 2` stays as written.
