@@ -38,8 +38,8 @@ pub struct StatsView {
     pub mastered: Vec<(i32, u32)>,
     /// Cards answered on each of the last 30 days, today last.
     pub studied: [u32; STUDIED_DAYS],
-    /// Of each card's first answer on each of those days, the share not
-    /// Again; `None` with no answers.
+    /// Of each card's first answer on each of those days, the share Good
+    /// or Easy; `None` with no answers.
     pub right_first_time: Option<f32>,
     /// Today and the 6 days after.
     pub next_week: [NextDay; 7],
@@ -168,7 +168,7 @@ impl Library {
     }
 
     /// Cards answered on each of the last 30 days, and the share of each
-    /// card's first answer on each day that wasn't Again.
+    /// card's first answer on each day that was Good or Easy.
     fn studied(&self, day: &Day) -> Result<([u32; STUDIED_DAYS], Option<f32>)> {
         let today = day.date();
         // Each day's start, oldest first, then today's end.
@@ -202,8 +202,8 @@ impl Library {
         let mut right = 0_u32;
         for (&(index, _), &(_, _, _, grade)) in &first {
             studied[index] += 1;
-            // A rating of 1 is Again.
-            right += u32::from(grade != 1);
+            // Good (3) or Easy (4): Hard was recalled, but not right first time.
+            right += u32::from(grade >= 3);
         }
         let total = u32::try_from(first.len()).unwrap_or(u32::MAX);
         #[allow(clippy::cast_precision_loss, reason = "a share of a few thousand answers")]

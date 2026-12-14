@@ -86,11 +86,13 @@ fn studied_counts_cards_once_a_day() {
 #[test]
 fn right_first_time_uses_each_days_first_answer() {
     let mut l = Lib::new();
-    let p = l.cards(2, 10);
+    let p = l.cards(3, 10);
     l.answer_at(p[0], Grade::Again, 0, 0);
     l.answer_at(p[0], Grade::Good, 0, 1);
     l.answer_at(p[1], Grade::Easy, 0, 2);
-    assert_eq!(l.stats().right_first_time, Some(0.5));
+    // Hard was recalled, but not right first time: only Good or Easy is.
+    l.answer_at(p[2], Grade::Hard, 0, 3);
+    assert_eq!(l.stats().right_first_time, Some(1.0 / 3.0));
 }
 
 #[test]
