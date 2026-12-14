@@ -533,3 +533,18 @@ fn inline_strings_leave_out_phonetic_readings() {
     let file = write(dir.path(), "readings.xlsx", &workbook(sheet, "<sst/>"));
     assert_eq!(xlsx::read(&file, &Limits::DEFAULT).unwrap().rows, [["漢字", "kanji"]]);
 }
+
+#[test]
+fn a_quote_inside_a_cell_quotes_nothing() {
+    let source = text::read(b"height\t5'11\"####weight\t80kg####age\t30", "quizlet.txt");
+    assert_eq!(source.rows, [["height", "5'11\""], ["weight", "80kg"], ["age", "30"]]);
+}
+
+#[test]
+fn a_lone_a_or_q_is_a_header_only_beside_another_name() {
+    let list = "a\tto, at\nabajo\tbelow\n";
+    assert!(!text::read(list.as_bytes(), "words.txt").header);
+    for header in ["q\ta\nx\ty\n", "a\tTags\nx\ty\n", "Front\ta\nx\ty\n"] {
+        assert!(text::read(header.as_bytes(), "words.txt").header, "{header}");
+    }
+}
