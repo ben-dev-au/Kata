@@ -66,26 +66,33 @@ pub fn read(markdown: &str, name: &str) -> NotesSource {
             });
             continue;
         }
-        let before = cards.len();
-        cards.extend(block.iter().filter(|l| !l.code).filter_map(|l| inline(l.text)));
-        if cards.len() > before {
+        let found: Vec<NoteCard> = block.iter().filter(|l| !l.code).filter_map(|l| inline(l.text)).collect();
+        // A line with an empty side is listed, but only a whole card makes
+        // the paragraph a set of card lines rather than a cloze.
+        let whole = found.iter().any(|c| !c.front.is_empty() && !c.back.is_empty());
+        let listed = !found.is_empty();
+        cards.extend(found);
+        if whole {
             continue;
         }
         if let Some(front) = highlights_to_cloze(&block) {
             cards.push(NoteCard { front, back: String::new(), kind: NoteKind::Cloze });
             continue;
         }
-        skipped += 1;
+        if !listed {
+            skipped += 1;
+        }
     }
     NotesSource { name: crate::text::stem(name), cards, skipped }
 }
 
-/// A fence's character and length, if `line` opens or closes one.
+/// A fence's character and length, if `line` opens or closes one. A
+/// backtick fence's info string holds no backtick: "```x```" is code inline.
 fn fence(line: &str) -> Option<(u8, usize)> {
     let line = line.trim_start();
     let mark = *line.as_bytes().first().filter(|b| matches!(b, b'`' | b'~'))?;
     let len = line.bytes().take_while(|b| *b == mark).count();
-    (len >= 3).then_some((mark, len))
+    (len >= 3 && !(mark == b'`' && line[len..].contains('`'))).then_some((mark, len))
 }
 
 /// Paragraphs: lines between blank lines and headings. Fenced code stays
@@ -135,6 +142,7 @@ fn inline(line: &str) -> Option<NoteCard> {
 
 /// Where the first `::` outside inline code and highlights starts.
 fn separator(line: &str) -> Option<usize> {
+    let (runs, closers) = backtick_runs(line);
     let mut at = 0;
     while let Some(i) = line[at..].find(['`', '=', ':']).map(|i| at + i) {
         let rest = &line[i..];
@@ -143,8 +151,10 @@ fn separator(line: &str) -> Option<usize> {
         }
         at = if rest.starts_with('`') {
             // A code span closes at the next run of as many backticks.
-            let ticks = rest.bytes().take_while(|b| *b == b'`').count();
-            code_span_end(&rest[ticks..], ticks).map_or(i + ticks, |end| i + ticks + end)
+            match runs.binary_search_by_key(&i, |r| r.0) {
+                Ok(k) => closers[k].map_or(i + runs[k].1, |c| runs[c].0 + runs[c].1),
+                Err(_) => i + 1,
+            }
         } else if let Some(inner) = rest.strip_prefix("==") {
             highlight(inner).map_or(i + 2, |end| i + 2 + end + 2)
         } else {
@@ -154,24 +164,34 @@ fn separator(line: &str) -> Option<usize> {
     None
 }
 
-/// The end of a code span opened by `ticks` backticks, after its closing run.
-fn code_span_end(after: &str, ticks: usize) -> Option<usize> {
+/// Each run of backticks on `line` (where it starts, how long it is), and
+/// for each the next run as long, which closes a code span it opens; found
+/// in one pass, so a line of runs that never close reads in linear time.
+fn backtick_runs(line: &str) -> (Vec<(usize, usize)>, Vec<Option<usize>>) {
+    let bytes = line.as_bytes();
+    let mut runs = Vec::new();
     let mut at = 0;
-    while let Some(i) = after[at..].find('`').map(|i| at + i) {
-        let run = after[i..].bytes().take_while(|b| *b == b'`').count();
-        if run == ticks {
-            return Some(i + run);
-        }
-        at = i + run;
+    while let Some(i) = line[at..].find('`').map(|i| at + i) {
+        let len = bytes[i..].iter().take_while(|b| **b == b'`').count();
+        runs.push((i, len));
+        at = i + len;
     }
-    None
+    let mut next_of_length = std::collections::HashMap::new();
+    let mut closers = vec![None; runs.len()];
+    for (k, &(_, len)) in runs.iter().enumerate().rev() {
+        closers[k] = next_of_length.insert(len, k);
+    }
+    (runs, closers)
 }
 
 /// The length of a highlight's text, given what follows its opening `==`:
-/// text up to the next `==`, not empty and not starting or ending with `=`.
+/// text up to the next `==`, not empty, and neither starting nor ending
+/// with `=` or a space (`1 + 1 == 2` is no highlight).
 fn highlight(inner: &str) -> Option<usize> {
     let end = inner.find("==")?;
-    (end > 0 && !inner.starts_with('=') && !inner[..end].ends_with('=')).then_some(end)
+    let text = &inner[..end];
+    let edge = |c: char| c == '=' || c.is_whitespace();
+    (end > 0 && !text.starts_with(edge) && !text.ends_with(edge)).then_some(end)
 }
 
 /// The block with each `==text==` outside fenced code as a numbered cloze,
