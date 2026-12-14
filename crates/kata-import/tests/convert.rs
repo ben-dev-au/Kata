@@ -674,3 +674,45 @@ fn many_formatted_siblings_convert_quickly() {
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
 }
+
+#[test]
+fn many_empty_inline_elements_convert_quickly() {
+    for html in [format!("{}x", "<i></i>".repeat(20_000)), format!("{}x", "<span></span>".repeat(20_000))] {
+        let started = std::time::Instant::now();
+        assert_eq!(convert(&html).markdown, "x");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn colour_or_style_ending_in_punctuation_beside_a_letter_still_closes() {
+    for (html, markdown) in [
+        (r#"<font color="red">Note:</font>text"#, "<b>Note:</b>text"),
+        (r#"<span style="font-weight:bold">Note:</span>text"#, "<b>Note:</b>text"),
+        (r#"<span style="font-style:italic">Note:</span>text"#, "<i>Note:</i>text"),
+    ] {
+        assert_eq!(convert(html).markdown, markdown, "{html}");
+    }
+}
+
+#[test]
+fn formatting_side_by_side_keeps_its_markers_apart() {
+    for (html, markdown) in [
+        ("<i>a</i><i>b</i>", "*a*<i>b</i>"),
+        ("<b>a</b><b>b</b>", "**a**<b>b</b>"),
+        ("<b>a</b> <b>b</b>", "**a** **b**"),
+        ("<b>a</b><i>b</i>", "**a**<i>b</i>"),
+    ] {
+        assert_eq!(convert(html).markdown, markdown, "{html}");
+    }
+}
+
+#[test]
+fn invisible_or_hidden_neighbours_never_leave_markers_showing() {
+    for (html, markdown) in
+        [("<b>a:</b>&#8203;b", "<b>a:</b>\u{200b}b"), ("<b>a:</b><style>.x{}</style>b", "<b>a:</b>b")]
+    {
+        assert_eq!(convert(html).markdown, markdown, "{html}");
+    }
+    assert_eq!(convert("&#123;&#123;c1::https://x.org}}").markdown, "{{c1::<https://x.org>}}");
+}

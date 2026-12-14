@@ -325,7 +325,7 @@
     "kind": "html"
   },
   {
-    "expected": "**a****b**",
+    "expected": "**a**<b>b</b>",
     "input": "<b>a</b><b>b</b>",
     "kind": "html"
   },
@@ -2352,5 +2352,115 @@
     "input": "Q,A\n\"{{c1::answer\nhttps://x.org/a}}\",x\n",
     "kind": "text",
     "name": "words.csv"
+  },
+  {
+    "expected": "<b>Note:</b>text",
+    "input": "<font color=\"red\">Note:</font>text",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>Note:</b>text",
+    "input": "<span style=\"color:red\">Note:</span>text",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>Note:</b>text",
+    "input": "<mark>Note:</mark>text",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>Note:</b>text",
+    "input": "<span style=\"font-weight:bold\">Note:</span>text",
+    "kind": "html"
+  },
+  {
+    "expected": "<i>Note:</i>text",
+    "input": "<span style=\"font-style:italic\">Note:</span>text",
+    "kind": "html"
+  },
+  {
+    "expected": "*a*<i>b</i>",
+    "input": "<i>a</i><i>b</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "**a** **b**",
+    "input": "<b>a</b> <b>b</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "**a**<i>b</i>",
+    "input": "<b>a</b><i>b</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "*a*<b>b</b>",
+    "input": "<i>a</i><b>b</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>a:</b>​b",
+    "input": "<b>a:</b>&#8203;b",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>a:</b>b",
+    "input": "<b>a:</b><style>.x{}</style>b",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>a:</b>b",
+    "input": "<b>a:</b><img src=\"\">b",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>Q.</b>1",
+    "input": "<b>Q.</b>1",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>\"a\"</b>s",
+    "input": "<b>\"a\"</b>s",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>a:</b>→b",
+    "input": "<b>a:</b>→b",
+    "kind": "html"
+  },
+  {
+    "expected": "**a:** b",
+    "input": "<b>a:</b>&nbsp;b",
+    "kind": "html"
+  },
+  {
+    "expected": "<b><i>a:</i></b>b",
+    "input": "<b><i>a:</i></b>b",
+    "kind": "html"
+  },
+  {
+    "expected": "<i>a<b>b:</b></i>c",
+    "input": "<i>a<b>b:</b></i>c",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::<https://x.org>}}",
+    "input": "&#123;&#123;c1::https://x.org}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::x}}\n<https://a.org/x>::y",
+    "input": "{{c1::x}}<br>https://a.org/x::y",
+    "kind": "html"
+  },
+  {
+    "expected": "- <b>Term:</b>definition",
+    "input": "<ul><li><b>Term:</b>definition</li></ul>",
+    "kind": "html"
+  },
+  {
+    "expected": "| <b>a:</b>b |\n| --- |",
+    "input": "<table><tr><td><b>a:</b>b</td></tr></table>",
+    "kind": "html"
   }
 ]

@@ -68,9 +68,6 @@ pub(crate) struct Walker<'a> {
     in_link: usize,
     /// Whether the field holds a cloze, whose `::` and braces end an address.
     cloze: bool,
-    /// The characters just before and after the element being formatted,
-    /// which decide whether a Markdown marker there can open and close.
-    edges: (Option<char>, Option<char>),
     /// Each node's place among its parent's children, filled a parent at a
     /// time, so finding an element's neighbours costs no search.
     places: HashMap<Id, usize>,
@@ -97,7 +94,6 @@ impl<'a> Walker<'a> {
             structures: 0,
             in_link: 0,
             cloze,
-            edges: (None, None),
             places: HashMap::new(),
         }
     }
@@ -183,7 +179,6 @@ impl<'a> Walker<'a> {
                     self.in_link += usize::from(link);
                     let inner = if code { String::new() } else { self.inline_of(n) };
                     self.in_link -= usize::from(link);
-                    self.edges = (self.beside(n, false), self.beside(n, true));
                     if self.structures != before {
                         // Formatting around a structural block is left off:
                         // a marker on a fence line would leave the fence open.
@@ -246,9 +241,9 @@ impl<'a> Walker<'a> {
     fn formatted(&mut self, n: Id, tag: Option<&str>, inner: String) -> String {
         let mono = matches!(tag, Some("span" | "font")) && self.mono(n);
         match tag {
-            Some("b" | "strong") => self.marked(&inner, "**", "b"),
-            Some("i" | "em") => self.marked(&inner, "*", "i"),
-            Some("s" | "strike" | "del") => self.marked(&inner, "~~", "s"),
+            Some("b" | "strong") => self.marked(n, &inner, "**", "b"),
+            Some("i" | "em") => self.marked(n, &inner, "*", "i"),
+            Some("s" | "strike" | "del") => self.marked(n, &inner, "~~", "s"),
             Some(t @ ("u" | "sub" | "sup")) => wrap(&inner, &format!("<{t}>"), &format!("</{t}>")),
             Some("code" | "kbd" | "tt") => self.code_span(n),
             _ if mono => self.code_span(n),
@@ -267,18 +262,28 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// `inner` between Markdown markers, or between HTML tags where a marker
-    /// couldn't open or close: punctuation inside it with a letter or digit
-    /// just outside (`<b>Note:</b>text`, `<b>注意：</b>文字`).
-    fn marked(&self, inner: &str, marker: &str, tag: &str) -> String {
+    /// `inner`, the text of element `n`, between Markdown markers, or
+    /// between HTML tags where a marker couldn't open or close: punctuation
+    /// inside it with a letter just outside (`<b>Note:</b>text`,
+    /// `<b>注意：</b>文字`), or formatting just before it whose marker would
+    /// run into this one's (`<b>a</b><b>b</b>`).
+    fn marked(&mut self, n: Id, inner: &str, marker: &str, tag: &str) -> String {
         let (lead, mid, trail) = split_space(inner);
+        if mid.is_empty() {
+            return inner.to_string();
+        }
         // Markers of formatting inside count with this one's.
         let core = mid.trim_matches(['*', '~']);
         let punctuation = |c: char| !c.is_alphanumeric() && !space(c);
-        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        let shut =
-            trail.is_empty() && core.chars().next_back().is_some_and(punctuation) && word(self.edges.1);
-        let open = lead.is_empty() && core.chars().next().is_some_and(punctuation) && word(self.edges.0);
+        // Anything but white space and plain punctuation stops a marker
+        // (letters, and invisible marks such as a zero-width space).
+        let blocks = |c: Option<char>| c.is_some_and(|c| !space(c) && !c.is_ascii_punctuation());
+        let shut = trail.is_empty()
+            && core.chars().next_back().is_some_and(punctuation)
+            && blocks(self.beside(n, true));
+        let open = lead.is_empty()
+            && ((core.chars().next().is_some_and(punctuation) && blocks(self.beside(n, false)))
+                || self.after_formatting(n));
         if shut || open {
             wrap(inner, &format!("<{tag}>"), &format!("</{tag}>"))
         } else {
@@ -290,6 +295,13 @@ impl<'a> Walker<'a> {
     /// before it), looking out through inline parents; `None` at a block's
     /// edge.
     fn beside(&mut self, n: Id, after: bool) -> Option<char> {
+        let k = self.neighbour(n, after)?;
+        self.edge_char(k, after)
+    }
+
+    /// The nearest node just after `n` (or before it) that shows anything,
+    /// looking out through inline parents; `None` at a block's edge.
+    fn neighbour(&mut self, n: Id, after: bool) -> Option<Id> {
         let mut at = n;
         for _ in 0..MAX_DEPTH {
             let parent = self.dom.node(at).parent?;
@@ -299,9 +311,9 @@ impl<'a> Walker<'a> {
             }
             let i = *self.places.get(&at)?;
             let found = if after {
-                kids[i + 1..].iter().find_map(|&k| self.edge_char(k, true))
+                kids[i + 1..].iter().copied().find(|&k| self.edge_char(k, true).is_some())
             } else {
-                kids[..i].iter().rev().find_map(|&k| self.edge_char(k, false))
+                kids[..i].iter().rev().copied().find(|&k| self.edge_char(k, false).is_some())
             };
             if found.is_some() || self.dom.tag(parent).is_none_or(is_block) {
                 return found;
@@ -309,6 +321,39 @@ impl<'a> Walker<'a> {
             at = parent;
         }
         None
+    }
+
+    /// Whether formatting ends just before `n` with nothing between, so
+    /// its closing marker would run into one opening at `n`.
+    fn after_formatting(&mut self, n: Id) -> bool {
+        let Some(mut at) = self.neighbour(n, false) else { return false };
+        // A break or space just before leaves the markers apart.
+        if self.edge_char(at, false).is_none_or(space) {
+            return false;
+        }
+        for _ in 0..MAX_DEPTH {
+            match self.dom.tag(at) {
+                None => return false,
+                Some("b" | "strong" | "i" | "em" | "s" | "strike" | "del" | "mark") => return true,
+                Some("span" | "font") if self.dom.has_attr(at, "style") || self.dom.has_attr(at, "color") => {
+                    return true;
+                }
+                Some(_) => {
+                    let last = self
+                        .dom
+                        .children(at)
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&k| self.edge_char(k, false).is_some());
+                    match last {
+                        Some(k) => at = k,
+                        None => return false,
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// The first character `id` shows (or, with `first` false, the last).
@@ -322,8 +367,12 @@ impl<'a> Walker<'a> {
                 }
                 continue;
             }
+            if self.dom.any_tag(n).is_some_and(|t| DROP.contains(&t.to_ascii_lowercase().as_str())) {
+                continue;
+            }
             match self.dom.tag(n) {
                 Some("br") => return Some('\n'),
+                Some("img") if self.dom.attr(n, "src").is_none_or(|s| s.trim().is_empty()) => {}
                 Some("img") => return Some(if first { '!' } else { ')' }),
                 Some(t) if is_block(t) => return Some('\n'),
                 _ if first => stack.extend(self.dom.children(n).iter().rev()),
@@ -365,16 +414,17 @@ impl<'a> Walker<'a> {
         if coloured && !trim(&x).is_empty() {
             self.changes.colour += 1;
             let t = trim(&x);
-            let already_bold = t.chars().count() >= 4 && t.starts_with("**") && t.ends_with("**");
+            let already_bold = (t.chars().count() >= 4 && t.starts_with("**") && t.ends_with("**"))
+                || (t.starts_with("<b>") && t.ends_with("</b>"));
             if !already_bold && !bold {
-                x = wrap(&x, "**", "**");
+                x = self.marked(n, &x, "**", "b");
             }
         }
         if bold {
-            x = wrap(&x, "**", "**");
+            x = self.marked(n, &x, "**", "b");
         }
         if declares(&style, "font-style", &["italic"]) {
-            x = wrap(&x, "*", "*");
+            x = self.marked(n, &x, "*", "i");
         }
         x
     }

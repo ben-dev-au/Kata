@@ -137,7 +137,8 @@ pub fn to_markdown_after(
             text.split('\n').map(|line| escape::escape_in(&escape::collapse(line), cloze)).collect();
         return (kept.restore(trim(&tidy_lines(&lines.join("\n"))), &mut changes.maths), changes);
     };
-    let cloze = escape::holds_cloze(&protected);
+    // Decided on the text as shown, entities read.
+    let cloze = escape::holds_cloze(&dom.text_content(dom.body(), false));
     let markdown = Walker::new(&dom, options, &mut changes, images, cloze).block(dom.body());
     (kept.restore(trim(&tidy_lines(&markdown)), &mut changes.maths), changes)
 }
