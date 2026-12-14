@@ -327,7 +327,7 @@ fn a_code_field_keeps_its_stated_language() {
 fn bracketed_text_stays_text() {
     assert_eq!(convert("[Chapter 1](/notes)").markdown, "\\[Chapter 1](/notes)");
     // A link the HTML makes is still a link.
-    assert_eq!(convert("<a href=\"https://e.com\">[1]</a>").markdown, "[\\[1]](https://e.com)");
+    assert_eq!(convert("<a href=\"https://e.com\">[1]</a>").markdown, "[\\[1\\]](https://e.com)");
 }
 
 #[test]
@@ -595,4 +595,41 @@ fn tildes_in_separate_runs_of_text_never_strike_through() {
 fn a_blank_line_of_no_break_spaces_inside_formatting_splits_it() {
     assert_eq!(convert("<b>a<br>&nbsp;<br>b</b>").markdown, "**a**\n\n**b**");
     assert_eq!(convert("<i>x<br>&nbsp;<br>y</i>").markdown, "*x*\n\n*y*");
+}
+
+#[test]
+fn square_brackets_beside_or_inside_links_stay_text() {
+    for (html, markdown) in [
+        ("[www.x.org]", "\\[[www.x.org](<http://www.x.org>)]"),
+        ("see [https://x.org]", "see \\[<https://x.org>]"),
+        ("www.x.org/[a]", "[www.x.org/\\[a\\]](<http://www.x.org/[a]>)"),
+        (r#"<a href="https://w.org/X#cite_note-1">[1]</a>"#, "[\\[1\\]](https://w.org/X#cite_note-1)"),
+        (r#"<img alt="see [a] b" src="heart.png">"#, "![see \\[a\\] b](heart.png)"),
+    ] {
+        assert_eq!(convert(html).markdown, markdown, "{html}");
+    }
+}
+
+#[test]
+fn a_dollar_or_backslash_ending_an_address_keeps_its_link() {
+    assert_eq!(convert("www.x.org/a$").markdown, "[www.x.org/a\\$](<http://www.x.org/a$>)");
+    assert_eq!(convert("www.x.org/a\\").markdown, "[www.x.org/a\\\\](<http://www.x.org/a\\\\>)");
+    assert_eq!(convert("a$<b>b$</b>").markdown, "a\\$**b\\$**");
+}
+
+#[test]
+fn only_a_cloze_ends_an_address_at_its_colons_or_braces() {
+    assert_eq!(convert("https://metacpan.org/pod/Foo::Bar").markdown, "<https://metacpan.org/pod/Foo::Bar>");
+    assert_eq!(convert("https://api.x.com/users/{id}").markdown, "<https://api.x.com/users/{id}>");
+    assert_eq!(convert("{{c1::https://x.org/a::hint}}").markdown, "{{c1::<https://x.org/a>::hint}}");
+}
+
+#[test]
+fn deeply_nested_text_inside_a_link_is_never_a_second_link() {
+    let html = format!(
+        "<a href=\"https://y.org\">{}https://x.org/a_b{}</a>",
+        "<span>".repeat(205),
+        "</span>".repeat(205)
+    );
+    assert_eq!(convert(&html).markdown, "[https://x.org/a_b](https://y.org)");
 }

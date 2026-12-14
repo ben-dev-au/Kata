@@ -116,7 +116,8 @@ impl<'a> Walker<'a> {
 
     /// Text below `id`, collapsed and escaped, for content too deep to walk.
     fn flat(&self, id: Id) -> String {
-        escape(&collapse(&self.dom.text_content(id, false)))
+        let text = collapse(&self.dom.text_content(id, false));
+        if self.in_link > 0 { escape_label(&text) } else { escape(&text) }
     }
 
     /// Markdown for a run of inline nodes.

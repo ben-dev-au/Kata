@@ -69,7 +69,7 @@ const ADDRESS: char = '\u{fdd3}';
 pub(crate) fn escape(text: &str) -> String {
     let text = text.replace(ADDRESS, "\u{fffd}");
     let mut links = Vec::new();
-    let escaped = escape_label(&mark_addresses(&text, &mut links));
+    let escaped = escape_text(&mark_addresses(&text, &mut links), false);
     if links.is_empty() {
         return escaped;
     }
@@ -84,12 +84,20 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
-/// Text escaped as `escape` does, a web address with it: a link's own text
-/// and an image's description, where Markdown links nothing.
+/// Text escaped as `escape` does, a web address with it, and `]` too: a
+/// link's own text and an image's description, where Markdown links
+/// nothing and a `]` would end the text.
 pub(crate) fn escape_label(text: &str) -> String {
+    escape_text(text, true)
+}
+
+fn escape_text(text: &str, label: bool) -> String {
     let mut first = String::with_capacity(text.len() + 8);
     for (i, c) in text.char_indices() {
-        if matches!(c, '\\' | '*' | '`' | '<' | '[' | '~') || (c == '&' && entity_like(&text[i + 1..])) {
+        if matches!(c, '\\' | '*' | '`' | '<' | '[' | '~')
+            || (label && c == ']')
+            || (c == '&' && entity_like(&text[i + 1..]))
+        {
             first.push('\\');
         }
         first.push(c);
@@ -104,7 +112,7 @@ pub(crate) fn escape_label(text: &str) -> String {
         let in_word = |at: Option<usize>| at.and_then(|k| s.get(k)).is_some_and(|x| x.is_alphanumeric());
         if c == '_' && !(in_word(i.checked_sub(1)) && in_word(Some(i + 1))) {
             second.push_str("\\_");
-        } else if c == '$' && s.get(i + 1).is_some_and(|&n| !space(n)) {
+        } else if c == '$' && s.get(i + 1).is_none_or(|&n| !space(n)) {
             second.push_str("\\$");
         } else {
             second.push(c);
@@ -118,13 +126,14 @@ pub(crate) fn escape_label(text: &str) -> String {
 /// onto `links`.
 fn mark_addresses(text: &str, links: &mut Vec<String>) -> String {
     let c: Vec<char> = text.chars().collect();
+    let cloze = text.contains("{{");
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < c.len() {
-        if let Some(end) = address_at(&c, i) {
+        if let Some(end) = address_at(&c, i, cloze) {
             let run: String = c[i..end].iter().collect();
             links.push(if starts_with_ignoring_case(&c[i..], "www.") {
-                format!("[{}](<http://{run}>)", escape_label(&run))
+                format!("[{}](<http://{}>)", escape_label(&run), run.replace('\\', "\\\\"))
             } else {
                 format!("<{run}>")
             });
@@ -144,10 +153,11 @@ fn starts_with_ignoring_case(c: &[char], prefix: &str) -> bool {
 
 /// Where a web address starting at `i` ends, if one starts there:
 /// `http://`, `https://` or `ftp://` not after a letter, or `www.` not after
-/// a letter or digit, then a letter or digit. It runs to white space, `<`,
-/// `>`, a brace or `::` (a cloze's parts), less the punctuation that ends a
-/// sentence and an unmatched `)`, as Markdown's own links are found.
-fn address_at(c: &[char], i: usize) -> Option<usize> {
+/// a letter or digit, then a letter or digit. It runs to white space, `<`
+/// or `>` (and, in text holding a cloze, to a brace or `::`, the cloze's
+/// parts), less the punctuation that ends a sentence and an unmatched `)`
+/// or `]`, as Markdown's own links are found.
+fn address_at(c: &[char], i: usize, cloze: bool) -> Option<usize> {
     let prev = i.checked_sub(1).map(|k| c[k]);
     let prefix = if starts_with_ignoring_case(&c[i..], "www.") {
         if prev.is_some_and(char::is_alphanumeric) {
@@ -167,21 +177,23 @@ fn address_at(c: &[char], i: usize) -> Option<usize> {
     while end < c.len()
         && !(space(c[end])
             || c[end].is_control()
-            || matches!(c[end], '<' | '>' | '{' | '}' | '\u{fdd0}'..='\u{fdef}')
-            || (c[end] == ':' && c.get(end + 1) == Some(&':')))
+            || matches!(c[end], '<' | '>' | '\u{fdd0}'..='\u{fdef}')
+            || (cloze && (matches!(c[end], '{' | '}') || (c[end] == ':' && c.get(end + 1) == Some(&':')))))
     {
         end += 1;
     }
-    let (mut open, mut close) = (0usize, 0usize);
-    for &x in &c[i..end] {
-        open += usize::from(x == '(');
-        close += usize::from(x == ')');
-    }
+    let count = |x: char| c[i..end].iter().filter(|&&y| y == x).count();
+    let (round_open, mut round_close) = (count('('), count(')'));
+    let (square_open, mut square_close) = (count('['), count(']'));
     loop {
         match c[end - 1] {
             '?' | '!' | '.' | ',' | ':' | '\'' | '"' => end -= 1,
-            ')' if close > open => {
-                close -= 1;
+            ')' if round_close > round_open => {
+                round_close -= 1;
+                end -= 1;
+            }
+            ']' if square_close > square_open => {
+                square_close -= 1;
                 end -= 1;
             }
             ';' => {

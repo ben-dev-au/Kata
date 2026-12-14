@@ -2131,5 +2131,115 @@
     "input": "Notes,Front\nx,y\n",
     "kind": "text",
     "name": "words.csv"
+  },
+  {
+    "expected": "\\[[www.x.org](<http://www.x.org>)]",
+    "input": "[www.x.org]",
+    "kind": "html"
+  },
+  {
+    "expected": "see \\[<https://x.org>]",
+    "input": "see [https://x.org]",
+    "kind": "html"
+  },
+  {
+    "expected": "[www.x.org/a\\]b](<http://www.x.org/a]b>)",
+    "input": "www.x.org/a]b",
+    "kind": "html"
+  },
+  {
+    "expected": "(see \\[[www.x.org/a](<http://www.x.org/a>)])",
+    "input": "(see [www.x.org/a])",
+    "kind": "html"
+  },
+  {
+    "expected": "[www.x.org/\\[a\\]](<http://www.x.org/[a]>)",
+    "input": "www.x.org/[a]",
+    "kind": "html"
+  },
+  {
+    "expected": "[\\[1\\]](https://en.wikipedia.org/wiki/X#cite_note-1)",
+    "input": "<a href=\"https://en.wikipedia.org/wiki/X#cite_note-1\">[1]</a>",
+    "kind": "html"
+  },
+  {
+    "expected": "![www.x.org \\[a\\] b](heart.png)",
+    "input": "<img alt=\"www.x.org [a] b\" src=\"heart.png\">",
+    "kind": "html"
+  },
+  {
+    "expected": "[www.x.org/a\\$](<http://www.x.org/a$>)",
+    "input": "www.x.org/a$",
+    "kind": "html"
+  },
+  {
+    "expected": "[www.x.org/a\\\\](<http://www.x.org/a\\\\>)",
+    "input": "www.x.org/a\\",
+    "kind": "html"
+  },
+  {
+    "expected": "a\\$**b\\$**",
+    "input": "a$<b>b$</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "costs \\$",
+    "input": "costs $",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://metacpan.org/pod/Foo::Bar>",
+    "input": "https://metacpan.org/pod/Foo::Bar",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://api.x.com/users/{id}>",
+    "input": "https://api.x.com/users/{id}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::[www.x.org](<http://www.x.org>)::hint}}",
+    "input": "{{c1::www.x.org::hint}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::a {{c2::<https://x.org>}} b}}",
+    "input": "{{c1::a {{c2::https://x.org}} b}}",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://x.org}}>",
+    "input": "https://x.org}}",
+    "kind": "html"
+  },
+  {
+    "expected": "<http://localhost:8080/x_y>",
+    "input": "http://localhost:8080/x_y",
+    "kind": "html"
+  },
+  {
+    "expected": "1<https://x.org/a_b>",
+    "input": "1https://x.org/a_b",
+    "kind": "html"
+  },
+  {
+    "expected": "\\_<https://x.org/a_b>",
+    "input": "_https://x.org/a_b",
+    "kind": "html"
+  },
+  {
+    "expected": "john@[www.x.org](<http://www.x.org>)",
+    "input": "john@www.x.org",
+    "kind": "html"
+  },
+  {
+    "expected": "see <https://x.org/a>)",
+    "input": "see https://x.org/a)",
+    "kind": "html"
+  },
+  {
+    "expected": "tel:+61200000000",
+    "input": "tel:+61200000000",
+    "kind": "html"
   }
 ]
