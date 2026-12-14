@@ -130,16 +130,9 @@ impl<'a> Walker<'a> {
                     }
                 }
                 Some(t) if is_block(t) => {
-                    // A `pre` is code and a `table` a table, as they would be
-                    // among blocks; a blank line around a table ends it.
-                    let (block, around) = match t {
-                        "pre" => (self.code_block(n), "\n"),
-                        "table" => (self.table(n), "\n\n"),
-                        _ => (self.block(n), "\n"),
-                    };
-                    out.push_str(around);
-                    out.push_str(trim(&block));
-                    out.push_str(around);
+                    out.push('\n');
+                    out.push_str(trim(&self.block(n)));
+                    out.push('\n');
                 }
                 tag => {
                     // Code shows its text alone, so what is below it is
@@ -150,6 +143,28 @@ impl<'a> Walker<'a> {
                     out.push_str(&self.formatted(n, tag, inner));
                 }
             }
+        }
+        out
+    }
+
+    /// Markdown for a list item's own content: inline, but with code and
+    /// tables as they would be among blocks (a blank line around a table
+    /// ends it). Inside inline formatting they stay text, since a fence or
+    /// table can't sit within bold or a link.
+    fn item(&mut self, nodes: &[Id]) -> String {
+        let mut out = String::new();
+        for &n in nodes {
+            let (block, around) = match self.dom.tag(n) {
+                Some("pre") => (self.code_block(n), "\n"),
+                Some("table") => (self.table(n), "\n\n"),
+                _ => {
+                    out.push_str(&self.inline(&[n]));
+                    continue;
+                }
+            };
+            out.push_str(around);
+            out.push_str(trim(&block));
+            out.push_str(around);
         }
         out
     }
@@ -494,7 +509,7 @@ impl<'a> Walker<'a> {
                 escape(&collapse(&kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>()))
             } else {
                 self.depth += 1;
-                let t = self.inline(&kids);
+                let t = self.item(&kids);
                 self.depth -= 1;
                 t
             };

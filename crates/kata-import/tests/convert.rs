@@ -419,3 +419,17 @@ fn a_table_inside_a_list_item_keeps_its_rows() {
     let got = convert(&format!("<ol><li>{table}</li></ol>"));
     assert_eq!(got.markdown, "1. | a | b |\n   | --- | --- |\n   | 1 | 2 |");
 }
+
+#[test]
+fn code_or_a_table_inside_bold_or_a_link_never_opens_a_fence() {
+    let table = "<table><tr><td>a</td><td>b</td></tr></table>";
+    for wrap in ["b", "u", "a href=\"https://x.org\"", "font color=\"red\""] {
+        let name = wrap.split(' ').next().unwrap();
+        for inner in ["<pre>x = 1</pre>", table] {
+            let got = convert(&format!("<{wrap}>{inner}</{name}><div>After text</div>"));
+            assert!(!got.markdown.contains("```"), "{wrap} {inner}: {:?}", got.markdown);
+            assert!(!got.markdown.contains('|'), "{wrap} {inner}: {:?}", got.markdown);
+            assert!(got.markdown.ends_with("\nAfter text"), "{wrap} {inner}: {:?}", got.markdown);
+        }
+    }
+}
