@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Sync and backups, opened from You: how sync stands, Rewind, export,
-     and images no card uses. -->
+<!-- Sync and backups, opened from You: how sync stands, Rewind, the daily
+     backups and the libraries restored from them, export, and images no
+     card uses. -->
 <script lang="ts">
   import { useApp } from "../nav/context";
   import type { Params } from "../nav/router.svelte";
+  import Backups from "../sync/Backups.svelte";
   import RewindList from "../sync/RewindList.svelte";
   import Status from "../sync/Status.svelte";
   import Unused from "../sync/Unused.svelte";
@@ -36,6 +38,7 @@
 <div class="sections">
   <Status />
   <RewindList />
+  <Backups />
   <section aria-labelledby="export-heading">
     <h2 id="export-heading" class="section">Export</h2>
     <div class="row">

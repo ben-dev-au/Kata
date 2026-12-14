@@ -167,6 +167,13 @@ impl Shared {
         }
     }
 
+    /// Put `lib` in place of the library open now (or of a failure to
+    /// open one), waking any command waiting for it.
+    pub fn replace(&self, lib: Library) {
+        *self.lock() = Opening::Open(Box::new(lib));
+        self.opened.notify_all();
+    }
+
     /// A command that panicked mid-way leaves the library as SQLite does:
     /// each change is one transaction, so going on is safe.
     fn lock(&self) -> MutexGuard<'_, Opening> {

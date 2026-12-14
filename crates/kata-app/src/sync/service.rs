@@ -15,7 +15,8 @@ use kata_core::CoreError;
 use kata_core::clock::WallClock;
 use kata_core::ids::DeviceId;
 use kata_core::store::Library;
-use kata_sync::folder::{Folder, Listed};
+use kata_sync::backup::DeviceBackups;
+use kata_sync::folder::{Folder, Listed, LocalFolder};
 use kata_sync::{FolderTransport, RoundProgress, SyncError, Transport};
 
 use super::folder_choice::SyncSettings;
@@ -126,6 +127,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The longest the thread sleeps before looking at the clock again.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// A day, for the backup kept on this device only.
+const DAY_MS: i64 = 86_400_000;
 
 /// The background sync service.
 pub struct SyncService {
@@ -286,6 +290,10 @@ struct Worker {
     /// This device's own writers: the study handle's and this one's.
     mine: Vec<DeviceId>,
     transport: Option<FolderTransport<AnyFolder>>,
+    /// With no folder: the day's backup, in the library's own folder.
+    device_backups: Option<DeviceBackups<LocalFolder>>,
+    /// The day (UTC, by the service's clock) a device backup last ran.
+    backed_up_day: Option<i64>,
     settings: SyncSettings,
     data_dir: PathBuf,
     schedule: Schedule,
@@ -312,10 +320,15 @@ impl Worker {
             t
         });
         let mine = std::iter::once(parts.library.device()).chain(parts.study_writer).collect();
+        let device_backups = transport.is_none().then(|| {
+            DeviceBackups::new(LocalFolder::new(parts.data_dir.clone()), Box::new(parts.clock.clone()))
+        });
         Worker {
             mine,
             library: parts.library,
             transport,
+            device_backups,
+            backed_up_day: None,
             settings,
             data_dir: parts.data_dir,
             schedule: Schedule::new(parts.timing, now),
@@ -344,6 +357,14 @@ impl Worker {
                 inbox.settled = inbox.asked;
                 self.shared.idle.notify_all();
                 return;
+            }
+            if inbox.paused == 0 && self.device_backup_due(now) {
+                inbox.in_round = true;
+                drop(inbox);
+                self.device_backup(now);
+                lock(&self.shared.inbox).in_round = false;
+                self.shared.idle.notify_all();
+                continue;
             }
             if self.transport.is_none() || inbox.paused > 0 || !self.schedule.due(now) {
                 inbox.settled = inbox.asked;
@@ -423,6 +444,22 @@ impl Worker {
 }
 
 impl Worker {
+    /// Kept on this device only, and today's backup not yet looked for.
+    fn device_backup_due(&self, now: i64) -> bool {
+        self.device_backups.is_some() && self.backed_up_day != Some(now.div_euclid(DAY_MS))
+    }
+
+    /// Today's backup, in the library's own folder. One that fails is
+    /// tried again the next day; it never stops anything else.
+    fn device_backup(&mut self, now: i64) {
+        self.backed_up_day = Some(now.div_euclid(DAY_MS));
+        if let Some(backups) = self.device_backups.as_mut()
+            && let Err(e) = backups.back_up(&mut self.library)
+        {
+            eprintln!("kata: today's backup couldn't be made: {e}");
+        }
+    }
+
     /// Decision 92: the rewind that changes from before it came in on top
     /// of, in this round (stored after `mark`) or an earlier one, while it
     /// is still the latest rewind.

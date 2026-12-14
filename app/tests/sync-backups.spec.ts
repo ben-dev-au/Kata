@@ -215,3 +215,59 @@ test("unused_images_show_their_size_and_remove", async ({ page }) => {
   await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
 });
+
+const BACKUPS = [
+  { id: "2026-12-14.jsonl.gz", day: "2026-12-14", size: 1_200_000, partial: false },
+  { id: "2026-12-13 partial.jsonl.gz", day: "2026-12-13", size: 900_000, partial: true },
+];
+
+test("backups_list_by_day_with_their_size", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  const rows = page.locator("[data-backup]");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("14 Dec 2026");
+  await expect(rows.nth(0)).toContainText("1.2 MB");
+  await expect(rows.nth(1)).toContainText("Partial: made by a device missing some changes.");
+});
+
+test("no_backups_says_when_they_come", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await expect(page.locator("[data-backups-none]")).toHaveText("No backups yet. Kata makes one each day.");
+});
+
+test("a_restored_backup_opens_in_its_own_folder_with_sync_off", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  await page.locator("[data-backup]").first().getByRole("button", { name: "Restore to a new library" }).click();
+  await expect(page.locator("[data-restore-result]")).toHaveText(
+    "Restored as Backup of 14 Dec 2026: a library of its own on this device, with sync off. Your library is as it was.",
+  );
+  const libraries = page.locator("[data-library]");
+  await expect(libraries).toHaveText([/Your library/, /Backup of 14 Dec 2026/]);
+  await expect(libraries.first()).toHaveAttribute("data-open", "");
+  await libraries.nth(1).getByRole("button", { name: "Open" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await openSync(page);
+  await expect(page.locator("[data-library][data-open]")).toContainText("Backup of 14 Dec 2026");
+  await expect(page.locator("[data-sync-line]")).toHaveText("Not syncing. This library is on this device only.");
+  await page.locator("[data-library]").first().getByRole("button", { name: "Open" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await openSync(page);
+  await expect(page.locator("[data-library][data-open]")).toContainText("Your library");
+});
+
+test("two_restores_on_one_day_both_keep", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  const restore = page.locator("[data-backup]").first().getByRole("button", { name: "Restore to a new library" });
+  await restore.click();
+  await expect(page.locator("[data-restore-result]")).toContainText("Backup of 14 Dec 2026:");
+  await restore.click();
+  await expect(page.locator("[data-restore-result]")).toContainText("Backup of 14 Dec 2026 (2):");
+  await expect(page.locator("[data-library] p")).toHaveText(["Your library", "Backup of 14 Dec 2026", "Backup of 14 Dec 2026 (2)"]);
+});

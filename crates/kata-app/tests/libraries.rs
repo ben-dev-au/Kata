@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Backups and libraries: a library kept on this device only still backs
+//! up each day, into its own folder; a backup restores into a library of
+//! its own, kept on this device only; and the app switches between them.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use kata_app::commands::{self, CommandError};
+use kata_app::libraries::{Libraries, MAIN, backups};
+use kata_app::state::{LIBRARY_FILE, Shared};
+use kata_app::sync::app::SyncHandle;
+use kata_app::sync::folder_choice::{FolderChoice, SyncSettings};
+use kata_app::sync::schedule::Timing;
+use kata_app::sync::service::{Parts, SharedClock, SyncService};
+use kata_core::clock::ManualClock;
+use kata_core::model::{CardKind, NewCard};
+use kata_core::store::Library;
+use kata_sync::backup::DeviceBackups;
+use kata_sync::folder::LocalFolder;
+
+const T0: i64 = 1_800_000_000_000;
+const DAY_MS: i64 = 86_400_000;
+
+fn backup_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("backups")).map_or_else(
+        |_| Vec::new(),
+        |d| d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect(),
+    );
+    names.sort();
+    names
+}
+
+#[test]
+fn device_only_still_backs_up_daily() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let file = dir.path().join("library.kata");
+    let mut study = Library::open(&file, Box::new(clock.clone())).unwrap();
+    study.create_deck("Words", None).unwrap();
+    let sync = SyncService::start(Parts {
+        library: Library::open(&file, Box::new(clock.clone())).unwrap(),
+        folder: None,
+        data_dir: dir.path().to_path_buf(),
+        study_writer: Some(study.device()),
+        timing: Timing::WATCHING,
+        clock: SharedClock(Arc::new(clock.clone())),
+    });
+    sync.settle();
+    assert_eq!(backup_names(dir.path()), ["2027-01-15.jsonl.gz"]);
+    sync.settle();
+    assert_eq!(backup_names(dir.path()).len(), 1, "one a day");
+    clock.advance(DAY_MS);
+    sync.now();
+    sync.settle();
+    assert_eq!(backup_names(dir.path()), ["2027-01-15.jsonl.gz", "2027-01-16.jsonl.gz"]);
+    assert_eq!(sync.status().line, "Not syncing. This library is on this device only.");
+}
+
+/// A main library in `root` with a deck and a card showing an image, and
+/// today's backup of it in `root`'s `backups/`; the card's id.
+fn main_with_card(root: &Path, clock: &ManualClock) -> (Library, kata_core::ids::CardId) {
+    let mut lib = Library::open(&root.join(LIBRARY_FILE), Box::new(clock.clone())).unwrap();
+    let deck = lib.create_deck("Words", None).unwrap();
+    // A made-up PNG: its signature, then filler.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&[7; 500]);
+    let image = lib.add_media(&png).unwrap();
+    let card = NewCard {
+        kind: CardKind::Basic,
+        front: format!("Which? ![]({image})"),
+        back: "This".into(),
+        extra: String::new(),
+        tags: vec![],
+    };
+    let card = lib.add_cards(deck, vec![card]).unwrap()[0];
+    DeviceBackups::new(LocalFolder::new(root.to_path_buf()), Box::new(clock.clone()))
+        .back_up(&mut lib)
+        .unwrap();
+    (lib, card)
+}
+
+fn main_with_backup(root: &Path, clock: &ManualClock) -> Library {
+    main_with_card(root, clock).0
+}
+
+fn backup_id(root: &Path) -> String {
+    backups(&LocalFolder::new(root.to_path_buf())).unwrap().remove(0).id
+}
+
+#[test]
+fn an_unknown_library_id_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let libraries = Libraries::new(dir.path());
+    assert_eq!(libraries.folder_of(MAIN), Some(dir.path().to_path_buf()));
+    for id in ["../elsewhere", "", "0190a5a0-0000-7000-8000-000000000000", "libraries"] {
+        assert_eq!(libraries.folder_of(id), None, "{id:?}");
+    }
+    let shared = Arc::new(Shared::default());
+    let sync = Arc::new(SyncHandle::default());
+    let local = tempfile::tempdir().unwrap();
+    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, "../elsewhere", local.path(), None);
+    assert!(matches!(refused, Err(CommandError::BadId { .. })), "{refused:?}");
+}
+
+#[test]
+fn a_restored_backup_opens_in_its_own_folder_with_sync_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    assert_eq!(restored.label, "Backup of 15 Jan 2027");
+    assert_eq!(restored.missing_images, 0);
+    let folder = libraries.folder_of(&restored.id).unwrap();
+    assert_eq!(folder, dir.path().join("libraries").join(&restored.id));
+    let lib = Library::open(&folder.join(LIBRARY_FILE), Box::new(clock.clone())).unwrap();
+    let decks: Vec<String> =
+        lib.decks(&kata_core::day::Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(decks, ["Words"]);
+    assert_eq!(SyncSettings::load(&folder).unwrap().choice, Some(FolderChoice::DeviceOnly));
+    let listed: Vec<(String, bool)> = libraries.list().into_iter().map(|l| (l.label, l.open)).collect();
+    assert_eq!(listed, [("Your library".into(), true), ("Backup of 15 Jan 2027".into(), false)]);
+}
+
+#[test]
+fn two_restores_on_one_day_both_keep() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    let id = backup_id(dir.path());
+    let first = libraries.restore(&folder, &id, &main, Box::new(clock.clone())).unwrap();
+    let second = libraries.restore(&folder, &id, &main, Box::new(clock.clone())).unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.label, "Backup of 15 Jan 2027 (2)");
+    for restored in [&first, &second] {
+        assert!(libraries.folder_of(&restored.id).unwrap().join(LIBRARY_FILE).is_file());
+    }
+    assert_eq!(libraries.list().len(), 3);
+    let missing = libraries.restore(&folder, "2027-01-15 partial.jsonl.gz", &main, Box::new(clock.clone()));
+    assert!(matches!(missing, Err(CommandError::BadId { .. })), "{missing:?}");
+}
+
+#[test]
+fn removing_images_in_a_restored_library_leaves_the_main_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let (main, card) = main_with_card(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let folder = libraries.folder_of(&restored.id).unwrap();
+    let mut lib = Library::open(&folder.join(LIBRARY_FILE), Box::new(clock.clone())).unwrap();
+    let image = lib.media_in_use().unwrap().into_iter().next().unwrap();
+    assert!(lib.media_path(&image).is_some(), "the image came with it");
+    lib.edit_card(card, vec![kata_core::event::CardField::Front("Which?".into())]).unwrap();
+    assert_eq!(commands::unused(&lib).unwrap().count, 1);
+    commands::remove_unused(&mut lib).unwrap();
+    assert!(lib.media_path(&image).is_none(), "gone from the restored library");
+    assert!(main.media_path(&image).is_some(), "the main library keeps its own");
+}
+
+#[test]
+fn switching_library_restarts_sync_under_the_new_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    assert_eq!(sync.study_writer(), Some(main_writer));
+    let switch = |id: &str| kata_app::libraries::switch(&shared, &sync, &libraries, id, local.path(), None);
+    switch(&restored.id).unwrap();
+    let folder = libraries.folder_of(&restored.id).unwrap();
+    let writer = shared.with(|lib| Ok(lib.device())).unwrap();
+    assert_ne!(writer, main_writer, "the restored library writes as itself");
+    assert_eq!(sync.study_writer(), Some(writer));
+    assert_eq!(sync.data_dir(), Some(folder.clone()));
+    assert!(sync.running(), "backing up on this device only");
+    assert_eq!(sync.status().folder, None);
+    assert_eq!(Libraries::new(dir.path()).open_folder(), folder, "opened again at the next launch");
+    switch(MAIN).unwrap();
+    // Each opening writes under a writer of its own.
+    let reopened = shared.with(|lib| Ok(lib.device())).unwrap();
+    assert!(![main_writer, writer].contains(&reopened));
+    assert_eq!(sync.study_writer(), Some(reopened));
+    assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()));
+    assert_eq!(Libraries::new(dir.path()).open_folder(), dir.path());
+    sync.stop();
+}
+
+#[test]
+fn a_switch_waits_for_no_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let (main, card) = main_with_card(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(main));
+    shared.hold_writer();
+    let prompt = commands::PromptInput { card: card.to_string(), key: "front".into() };
+    shared
+        .review_later(&prompt, kata_core::model::Grade::Good, kata_core::model::StudyMode::Flip, 1_000)
+        .unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
+    assert!(matches!(refused, Err(CommandError::AnswersWaiting { answers: 1, .. })), "{refused:?}");
+    assert_eq!(libraries.open_id(), MAIN, "the open library stays open");
+}

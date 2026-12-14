@@ -51,13 +51,45 @@ impl SyncHandle {
         *lock(&self.data_dir) = Some(data_dir.to_path_buf());
         *lock(&self.study_writer) = Some(study_writer);
         match SyncSettings::load(data_dir) {
-            Ok(settings) => {
-                if let Some(FolderChoice::Path(path)) = settings.choice {
-                    self.start(&path);
-                }
+            Ok(settings) => match settings.choice {
+                Some(FolderChoice::Path(path)) => self.start(Some(&path)),
+                // No folder: the day's backup still runs, in the library's own folder.
+                _ => self.start(None),
+            },
+            Err(e) => {
+                eprintln!("kata: sync settings couldn't be read: {e}");
+                self.start(None);
             }
-            Err(e) => eprintln!("kata: sync settings couldn't be read: {e}"),
         }
+    }
+
+    /// The writer study uses, which the service answers for.
+    #[must_use]
+    pub fn study_writer(&self) -> Option<DeviceId> {
+        *lock(&self.study_writer)
+    }
+
+    /// The open library's folder, holding its file and `sync.json`.
+    #[must_use]
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        lock(&self.data_dir).clone()
+    }
+
+    /// Where the backups are: the sync folder's, or with none chosen, the
+    /// open library's own folder's.
+    #[must_use]
+    pub fn backup_root(&self) -> Option<PathBuf> {
+        let data_dir = self.data_dir()?;
+        match SyncSettings::load(&data_dir).ok().and_then(|s| s.choice) {
+            Some(FolderChoice::Path(folder)) => Some(folder.join(ROOT)),
+            _ => Some(data_dir),
+        }
+    }
+
+    /// Whether a service runs: syncing, or backing up on this device only.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.service().is_some()
     }
 
     fn service(&self) -> Option<Arc<SyncService>> {
@@ -102,14 +134,17 @@ impl SyncHandle {
     }
 
     /// Start syncing through `folder` (the one chosen; its `Kata` folder
-    /// inside is the sync folder), stopping any earlier service first.
-    fn start(&self, folder: &Path) {
+    /// inside is the sync folder), or with none only backing up each day
+    /// into the data folder, stopping any earlier service first.
+    fn start(&self, folder: Option<&Path>) {
         self.stop();
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
         };
-        let root = folder.join(ROOT);
-        if let Err(e) = std::fs::create_dir_all(&root) {
+        let root = folder.map(|folder| folder.join(ROOT));
+        if let Some(root) = &root
+            && let Err(e) = std::fs::create_dir_all(root)
+        {
             eprintln!("kata: the sync folder couldn't be made: {e}");
         }
         let library = match Library::open(&data_dir.join(crate::state::LIBRARY_FILE), Box::new(SystemClock)) {
@@ -121,7 +156,7 @@ impl SyncHandle {
         };
         let service = Arc::new(SyncService::start(Parts {
             library,
-            folder: Some(Picked {
+            folder: root.as_ref().zip(folder).map(|(root, folder)| Picked {
                 folder: Box::new(LocalFolder::new(root.clone())),
                 name: display_name(folder),
             }),
@@ -130,7 +165,7 @@ impl SyncHandle {
             timing: Timing::WATCHING,
             clock: SharedClock(Arc::new(SystemClock)),
         }));
-        let watch = watch(&root, &service);
+        let watch = root.as_ref().and_then(|root| watch(root, &service));
         *lock(&self.running) = Some(Running { service, _watch: watch });
     }
 
@@ -152,7 +187,7 @@ impl SyncHandle {
         if let Err(e) = save_choice(&data_dir, FolderChoice::Path(folder.to_path_buf())) {
             eprintln!("kata: the sync folder couldn't be kept: {e}");
         }
-        self.start(folder);
+        self.start(Some(folder));
     }
 
     /// Keep the library on this device only.
@@ -162,6 +197,7 @@ impl SyncHandle {
         if let Err(e) = save_choice(&data_dir, FolderChoice::DeviceOnly) {
             eprintln!("kata: the choice couldn't be kept: {e}");
         }
+        self.start(None);
     }
 }
 

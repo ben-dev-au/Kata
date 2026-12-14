@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The libraries the app keeps in its data folder: the main one, and each
+//! backup restored into a library of its own, in `libraries/<id>/` and
+//! kept on this device only. The page knows them by ids handed out here
+//! and looked up in this list; an id is never joined to a path.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kata_core::clock::WallClock;
+use kata_core::store::Library;
+use kata_sync::backup::{BackupKind, list_backups, reader};
+use kata_sync::folder::Folder;
+use kata_sync::format::MAX_FILE;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::commands::CommandError;
+use crate::state::{LIBRARY_FILE, Shared, open_in};
+use crate::sync::app::SyncHandle;
+use crate::sync::folder_choice::{FolderChoice, SyncSettings};
+
+/// The main library's id.
+pub const MAIN: &str = "main";
+/// The list of libraries, in the app's data folder.
+const LIST_FILE: &str = "libraries.json";
+/// Where restored libraries live, in the app's data folder.
+const DIR: &str = "libraries";
+const MONTHS: [&str; 12] =
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+#[derive(Serialize, Deserialize, Default)]
+struct List {
+    /// The library open last; the main one when none.
+    open: Option<Uuid>,
+    restored: Vec<Restored>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Restored {
+    id: Uuid,
+    label: String,
+}
+
+/// A library, as the page lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryInfo {
+    pub id: String,
+    pub label: String,
+    pub open: bool,
+}
+
+/// A backup, as the page lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    /// Handed back to restore it.
+    pub id: String,
+    /// Its UTC date, `yyyy-mm-dd`.
+    pub day: String,
+    pub size: u64,
+    /// Made by a device that didn't hold every change.
+    pub partial: bool,
+}
+
+/// A backup restored into a library of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredLibrary {
+    pub id: String,
+    pub label: String,
+    /// Images its cards use that this device doesn't have.
+    pub missing_images: u32,
+}
+
+/// The backups in `folder`'s `backups/`, newest first.
+///
+/// # Errors
+/// `Failed` when the folder can't be listed.
+pub fn backups(folder: &dyn Folder) -> Result<Vec<BackupInfo>, CommandError> {
+    Ok(list_backups(folder)
+        .map_err(failed)?
+        .into_iter()
+        .map(|b| BackupInfo {
+            id: b.name,
+            day: b.day.to_string(),
+            size: b.len,
+            partial: b.kind == BackupKind::Partial,
+        })
+        .collect())
+}
+
+/// The libraries in the app's data folder `root`.
+pub struct Libraries {
+    root: PathBuf,
+}
+
+impl Libraries {
+    #[must_use]
+    pub fn new(root: &Path) -> Self {
+        Libraries { root: root.to_path_buf() }
+    }
+
+    /// The list as kept; a missing or unreadable one is the main library alone.
+    fn load(&self) -> List {
+        match std::fs::read(self.root.join(LIST_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                eprintln!("kata: the list of libraries couldn't be read: {e}");
+                List::default()
+            }),
+            Err(_) => List::default(),
+        }
+    }
+
+    fn save(&self, list: &List) -> io::Result<()> {
+        let path = self.root.join(LIST_FILE);
+        let part = self.root.join(format!("{LIST_FILE}.part"));
+        std::fs::write(&part, serde_json::to_vec_pretty(list).map_err(io::Error::other)?)?;
+        std::fs::rename(&part, &path)
+    }
+
+    fn folder(&self, id: Uuid) -> PathBuf {
+        self.root.join(DIR).join(id.to_string())
+    }
+
+    /// The main library first, then each restored one, oldest first.
+    #[must_use]
+    pub fn list(&self) -> Vec<LibraryInfo> {
+        let list = self.load();
+        let open = self.open_id();
+        std::iter::once(LibraryInfo { id: MAIN.into(), label: "Your library".into(), open: open == MAIN })
+            .chain(list.restored.into_iter().map(|r| {
+                let id = r.id.to_string();
+                LibraryInfo { open: id == open, id, label: r.label }
+            }))
+            .collect()
+    }
+
+    /// The folder of the library `id`, if it is one in the list.
+    #[must_use]
+    pub fn folder_of(&self, id: &str) -> Option<PathBuf> {
+        if id == MAIN {
+            return Some(self.root.clone());
+        }
+        let id = Uuid::try_parse(id).ok()?;
+        self.load().restored.iter().any(|r| r.id == id).then(|| self.folder(id))
+    }
+
+    /// The library open last, while it is still there; else the main one.
+    #[must_use]
+    pub fn open_id(&self) -> String {
+        self.load()
+            .open
+            .map(|id| id.to_string())
+            .filter(|id| self.folder_of(id).is_some_and(|folder| folder.join(LIBRARY_FILE).is_file()))
+            .unwrap_or_else(|| MAIN.into())
+    }
+
+    /// The folder of the library to open.
+    #[must_use]
+    pub fn open_folder(&self) -> PathBuf {
+        self.folder_of(&self.open_id()).unwrap_or_else(|| self.root.clone())
+    }
+
+    fn set_open(&self, id: &str) -> io::Result<()> {
+        let mut list = self.load();
+        list.open = Uuid::try_parse(id).ok();
+        self.save(&list)
+    }
+
+    /// Restore the backup `id` (as listed in `folder`) into a new library
+    /// of its own, kept on this device only. The images its cards use are
+    /// linked from `from`'s where this device has them, so removing them
+    /// there leaves `from`'s; any it lacks are counted.
+    ///
+    /// # Errors
+    /// `BadId` for a backup that isn't listed; `Unreadable` for one that
+    /// doesn't read whole; `Failed` when the library can't be made.
+    pub fn restore(
+        &self,
+        folder: &dyn Folder,
+        id: &str,
+        from: &Library,
+        wall: Box<dyn WallClock>,
+    ) -> Result<RestoredLibrary, CommandError> {
+        let listed = list_backups(folder).map_err(failed)?;
+        let backup =
+            listed.iter().find(|b| b.name == id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
+        let bytes = folder.read(&format!("backups/{}", backup.name), MAX_FILE).map_err(failed)?;
+        let new = Uuid::now_v7();
+        let place = self.folder(new);
+        let made = (|| {
+            std::fs::create_dir_all(&place).map_err(failed)?;
+            let library = Library::import_export(&place.join(LIBRARY_FILE), wall, &mut reader(&bytes[..]))
+                .map_err(|e| CommandError::Unreadable {
+                    message: format!("the backup doesn't read whole: {e}"),
+                })?;
+            let mut settings = SyncSettings::load(&place).map_err(failed)?;
+            settings.choose(FolderChoice::DeviceOnly);
+            settings.save(&place).map_err(failed)?;
+            link_images(&library, from, &place)
+        })();
+        let missing_images = match made {
+            Ok(missing) => missing,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&place);
+                return Err(e);
+            }
+        };
+        let mut list = self.load();
+        let label = unique_label(&list, &format!("Backup of {}", date_words(&backup.day.to_string())));
+        list.restored.push(Restored { id: new, label: label.clone() });
+        self.save(&list).map_err(failed)?;
+        Ok(RestoredLibrary { id: new.to_string(), label, missing_images })
+    }
+}
+
+/// Link each image `restored`'s cards use from `from`, copying where a
+/// link can't be made; returns how many `from` doesn't have.
+fn link_images(restored: &Library, from: &Library, place: &Path) -> Result<u32, CommandError> {
+    let media = place.join(kata_core::store::media::MEDIA_DIR);
+    let mut missing = 0;
+    for name in restored.media_in_use()? {
+        if restored.media_path(&name).is_some() {
+            continue;
+        }
+        let Some(source) = from.media_path(&name) else {
+            missing += 1;
+            continue;
+        };
+        std::fs::create_dir_all(&media).map_err(failed)?;
+        let target = media.join(&name);
+        if std::fs::hard_link(&source, &target).is_err() {
+            std::fs::copy(&source, &target).map_err(failed)?;
+        }
+    }
+    Ok(missing)
+}
+
+/// `label`, or with a number after it when a library has it already.
+fn unique_label(list: &List, label: &str) -> String {
+    let taken = |l: &str| list.restored.iter().any(|r| r.label == l);
+    if !taken(label) {
+        return label.into();
+    }
+    // One more than there are restored libraries is always free.
+    (2..=list.restored.len() + 1)
+        .map(|n| format!("{label} ({n})"))
+        .find(|l| !taken(l))
+        .unwrap_or_else(|| label.into())
+}
+
+/// `2026-12-14` as "14 Dec 2026".
+fn date_words(day: &str) -> String {
+    let mut parts = day.split('-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else { return day.into() };
+    let month = m.parse::<usize>().ok().and_then(|m| MONTHS.get(m.wrapping_sub(1)));
+    match (d.parse::<u32>(), month) {
+        (Ok(d), Some(month)) => format!("{d} {month} {y}"),
+        _ => day.into(),
+    }
+}
+
+/// Close the open library and open `id` in its place, with sync started
+/// again on it, under its own writer. Refused while writes wait, as they
+/// were made in the library open now. `local` is a folder on this
+/// machine's own disk the new library's folder is locked in as well.
+///
+/// # Errors
+/// `BadId` for a library that isn't in the list; `AnswersWaiting` while
+/// writes wait; `OpenFailed` when it can't be opened (the open library
+/// stays open).
+pub fn switch(
+    shared: &Arc<Shared>,
+    sync: &Arc<SyncHandle>,
+    libraries: &Libraries,
+    id: &str,
+    local: &Path,
+    logs: Option<&Path>,
+) -> Result<(), CommandError> {
+    let folder = libraries.folder_of(id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
+    if libraries.open_id() == id {
+        return Ok(());
+    }
+    let waiting = shared.unsaved();
+    if !waiting.is_empty() {
+        return Err(CommandError::AnswersWaiting {
+            answers: waiting.answers + waiting.undos,
+            elsewhere: false,
+            unlocked: 0,
+        });
+    }
+    let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
+    sync.stop();
+    shared.hold_folder(&folder, local).map_err(CommandError::OpenFailed)?;
+    shared.replay_kept(&mut library);
+    shared.replace(library);
+    libraries.set_open(id).map_err(failed)?;
+    crate::start_sync(shared, sync, &folder);
+    Ok(())
+}
+
+fn failed(e: impl std::fmt::Display) -> CommandError {
+    CommandError::Failed { message: e.to_string() }
+}

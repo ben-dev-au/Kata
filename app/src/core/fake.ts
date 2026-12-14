@@ -15,6 +15,9 @@ import {
   type RewindProgress,
   type RewindReport,
   type UnusedImages,
+  type BackupInfo,
+  type LibraryInfo,
+  type RestoredLibrary,
   type Accents,
   type AppInfo,
   type Archived,
@@ -78,6 +81,7 @@ import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { FakeImports } from "./fake-import";
 import { FakeRewinds, previewOf, type Counted, type FakePoint } from "./fake-rewind";
 import { syncLine } from "./fake-sync";
+import { FakeLibraries } from "./fake-libraries";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { INTERVAL_MS } from "./fake-catching-up";
 import { statsOf, type StatsPrompt } from "./fake-stats";
@@ -1766,6 +1770,7 @@ export class FakeCore implements CoreApi {
   #unused: UnusedImages = { count: 0, bytes: 0 };
   #exportCancelled = false;
   #exports = 0;
+  readonly #libraries = new FakeLibraries();
 
   syncStatus(): Promise<SyncStatus> {
     // The line is as of when it is asked for, as the app's is.
@@ -2186,6 +2191,36 @@ export class FakeCore implements CoreApi {
     if (this.#exportCancelled) return Promise.resolve(null);
     this.#exports += 1;
     return Promise.resolve("Kata export.jsonl");
+  }
+
+  backups(): Promise<BackupInfo[]> {
+    return Promise.resolve(this.#libraries.backups());
+  }
+
+  restoreBackup(id: string): Promise<RestoredLibrary> {
+    try {
+      return Promise.resolve(this.#libraries.restore(id));
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  libraries(): Promise<LibraryInfo[]> {
+    return Promise.resolve(this.#libraries.list());
+  }
+
+  openLibrary(id: string): Promise<void> {
+    try {
+      this.#libraries.open(id);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /** Tests: the daily backups there are, newest first. */
+  setBackups(backups: BackupInfo[]): void {
+    this.#libraries.setBackups(backups);
   }
 
   /** Tests: each rewind takes `ms`, showing its progress meanwhile. */

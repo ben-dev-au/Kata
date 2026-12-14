@@ -19,11 +19,12 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 
+use kata_core::clock::WallClock;
 use kata_core::store::Library;
 
 use crate::folder::{Folder, Listed};
 use crate::format::MAX_FILE;
-use crate::transport::{DOWNLOADING_PATIENCE, SyncError};
+use crate::transport::{DOWNLOADING_PATIENCE, SyncError, seen_counts, seen_from_counts};
 
 /// How many of the backups to appear last are kept.
 pub const KEEP_NEWEST: usize = 7;
@@ -665,6 +666,93 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some(era * 146_097 + doe - 719_468)
+}
+
+/// What a backup file is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum BackupKind {
+    /// The day's own, or a copy of it.
+    Own,
+    /// Written fresh, as the day's own was written early.
+    Fresh,
+    /// By a device that didn't hold everything the folder claimed.
+    Partial,
+}
+
+/// A backup in `backups/`, as listed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BackupFile {
+    pub day: Day,
+    pub kind: BackupKind,
+    /// Its name in `backups/`.
+    pub name: String,
+    pub len: u64,
+}
+
+/// The backups in `folder`'s `backups/`, newest day first, each day's own
+/// before its fresh and partial ones. Other files there are left out.
+///
+/// # Errors
+/// Folder errors.
+pub fn list_backups<F: Folder + ?Sized>(folder: &F) -> io::Result<Vec<BackupFile>> {
+    let mut found: Vec<BackupFile> = folder
+        .list("backups")?
+        .into_iter()
+        .filter_map(|listed| {
+            let day = backup_day(&listed.name)?;
+            let rest = &listed.name[10..];
+            let kind = if rest.starts_with(" fresh partial") || rest.starts_with(" partial") {
+                BackupKind::Partial
+            } else if rest.starts_with(" fresh") {
+                BackupKind::Fresh
+            } else {
+                BackupKind::Own
+            };
+            Some(BackupFile { day, kind, name: listed.name, len: listed.len })
+        })
+        .collect();
+    found.sort_by(|a, b| b.day.cmp(&a.day).then(a.kind.cmp(&b.kind)).then_with(|| a.name.cmp(&b.name)));
+    Ok(found)
+}
+
+/// Where a library kept on this device only keeps what its backups have
+/// seen, among its counts: no sync folder's place is a bare word.
+const DEVICE_PLACE: &str = "this device";
+
+/// Daily backups for a library that syncs through no folder: kept in
+/// `backups/` of a folder of its own, picked and aged as a sync folder's
+/// are, with what they have seen kept in the library's counts.
+pub struct DeviceBackups<F: Folder> {
+    folder: F,
+    wall: Box<dyn WallClock + Send>,
+    /// Read from the library's counts on the first step.
+    seen: Option<Seen>,
+}
+
+impl<F: Folder> DeviceBackups<F> {
+    /// Backups in `folder`'s `backups/`, dated by `wall`.
+    pub fn new(folder: F, wall: Box<dyn WallClock + Send>) -> Self {
+        DeviceBackups { folder, wall, seen: None }
+    }
+
+    /// Write today's backup unless there is one, and age the rest out.
+    ///
+    /// # Errors
+    /// Folder or database errors.
+    pub fn back_up(&mut self, library: &mut Library) -> Result<Backup, SyncError> {
+        let all = library.sync_counts()?;
+        let mut seen = self.seen.take().unwrap_or_else(|| seen_from_counts(&all, DEVICE_PLACE));
+        let done = back_up(&self.folder, library, self.wall.now_ms(), true, &mut seen);
+        let counts: HashMap<String, u32> = seen_counts(&seen, DEVICE_PLACE).collect();
+        let ours = seen_from_counts(&all, DEVICE_PLACE);
+        let removed: Vec<String> =
+            seen_counts(&ours, DEVICE_PLACE).map(|(k, _)| k).filter(|k| !counts.contains_key(k)).collect();
+        let changed: HashMap<String, u32> =
+            counts.into_iter().filter(|(k, n)| all.get(k) != Some(n)).collect();
+        library.update_sync_counts(&changed, &removed)?;
+        self.seen = Some(seen);
+        done
+    }
 }
 
 #[cfg(test)]

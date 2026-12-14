@@ -15,6 +15,7 @@ mod import_commands;
 pub mod import_session;
 pub mod import_view;
 pub mod launch;
+pub mod libraries;
 mod library_commands;
 pub mod logging;
 pub mod media_scheme;
@@ -555,7 +556,11 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     #[cfg(not(debug_assertions))]
     let test_folder: Option<std::path::PathBuf> = None;
     let testing = test_folder.is_some();
-    let folder = test_folder.or_else(|| app.path().app_data_dir().ok());
+    // The library open last: the main one, or a backup restored into a
+    // library of its own.
+    let folder = test_folder
+        .or_else(|| app.path().app_data_dir().ok())
+        .map(|root| if testing { root } else { libraries::Libraries::new(&root).open_folder() });
     let logs = app.path().app_log_dir().ok();
     // Taken before the thread starts, so even a thread that never runs
     // settles the library when it is dropped.
@@ -604,7 +609,11 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
 
 /// Once the library is open: tell sync of each write, and start it on the
 /// folder chosen before, on its own handle.
-fn start_sync(shared: &Arc<Shared>, sync: &Arc<sync::app::SyncHandle>, data_dir: &std::path::Path) {
+pub(crate) fn start_sync(
+    shared: &Arc<Shared>,
+    sync: &Arc<sync::app::SyncHandle>,
+    data_dir: &std::path::Path,
+) {
     let told = Arc::downgrade(sync);
     let writer = shared.with(|lib| {
         lib.on_write(Box::new(move || {
