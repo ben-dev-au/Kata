@@ -313,7 +313,7 @@ fn rewrite(text: &str, open: &str, end: char, mut each: impl FnMut(&mut String, 
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(start) = text[at..].find(open).map(|i| at + i + open.len()) {
-        let Some(stop) = text[start..].find(end).map(|i| start + i) else { break };
+        let Some(stop) = closing(&text[start..], end).map(|i| start + i) else { break };
         out.push_str(&text[at..start]);
         match each(&mut out, &text[start..stop]) {
             Rewrite::Keep => {
@@ -331,6 +331,25 @@ fn rewrite(text: &str, open: &str, end: char, mut each: impl FnMut(&mut String, 
     }
     out.push_str(&text[at..]);
     out
+}
+
+/// Where `end` closes a target in `text`. A Markdown link's target may
+/// hold brackets in balanced pairs (`a (1).png`), so its `)` is the one
+/// that closes them all; with none (`a(.png`), the first `)`.
+fn closing(text: &str, end: char) -> Option<usize> {
+    if end != ')' {
+        return text.find(end);
+    }
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(i),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    text.find(end)
 }
 
 /// A library failure as the import reports it.
@@ -353,6 +372,9 @@ mod tests {
             ("a%20b.png", "media/bb.png"),
             ("inline:0", "media/cc.png"),
             ("x&y.png", "media/dd.png"),
+            ("a%20(1).png", "media/ee.png"),
+            ("a(b(c)).png", "media/ff.png"),
+            ("a(.png", "media/gg.png"),
         ]
         .into_iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -363,6 +385,15 @@ mod tests {
         let mut field = field.to_string();
         relink(&mut field, &links(), &dropped.iter().copied().collect());
         field
+    }
+
+    #[test]
+    fn a_name_holding_brackets_is_relinked_whole() {
+        assert_eq!(
+            relinked("![](a%20(1).png) and ![x](a(b(c)).png) (aside)", &[]),
+            "![](media/ee.png) and ![x](media/ff.png) (aside)"
+        );
+        assert_eq!(relinked("![](a(.png) b", &[]), "![](media/gg.png) b");
     }
 
     #[test]
