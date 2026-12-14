@@ -295,7 +295,7 @@
     "kind": "html"
   },
   {
-    "expected": "http://x.com",
+    "expected": "<http://x.com>",
     "input": "http://x.com",
     "kind": "html"
   },
@@ -1752,27 +1752,27 @@
     "name": "words.txt"
   },
   {
-    "expected": "https://en.wikipedia.org/wiki/C_(programming_language)",
+    "expected": "<https://en.wikipedia.org/wiki/C_(programming_language)>",
     "input": "https://en.wikipedia.org/wiki/C_(programming_language)",
     "kind": "html"
   },
   {
-    "expected": "https://example.com/_private/x",
+    "expected": "<https://example.com/_private/x>",
     "input": "https://example.com/_private/x",
     "kind": "html"
   },
   {
-    "expected": "see https://x.org/~alice/~bob now",
+    "expected": "see <https://x.org/~alice/~bob> now",
     "input": "see https://x.org/~alice/~bob now",
     "kind": "html"
   },
   {
-    "expected": "www.example.com/_x_",
+    "expected": "[www.example.com/\\_x\\_](<http://www.example.com/_x_>)",
     "input": "www.example.com/_x_",
     "kind": "html"
   },
   {
-    "expected": "(see https://x.org/a_b)",
+    "expected": "(see <https://x.org/a_b>)",
     "input": "(see https://x.org/a_b)",
     "kind": "html"
   },
@@ -1940,9 +1940,196 @@
     "name": "words.csv"
   },
   {
-    "expected": "header=false\n[https://x.org/_a_/b] / [link]",
+    "expected": "header=false\n[<https://x.org/_a_/b>] / [link]",
     "input": "https://x.org/_a_/b\tlink\n",
     "kind": "text",
     "name": "words.tsv"
+  },
+  {
+    "expected": "{{c1::<https://x.org/~user>}}",
+    "input": "{{c1::https://x.org/~user}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::<https://x.org/a_b>::hint}}",
+    "input": "{{c1::https://x.org/a_b::hint}}",
+    "kind": "html"
+  },
+  {
+    "expected": "\"<https://x.org/~user>\"",
+    "input": "\"https://x.org/~user\"",
+    "kind": "html"
+  },
+  {
+    "expected": "URL:<https://x.org/__init__>",
+    "input": "URL:https://x.org/__init__",
+    "kind": "html"
+  },
+  {
+    "expected": "**see**:<https://x.org/~u>",
+    "input": "<b>see</b>:https://x.org/~u",
+    "kind": "html"
+  },
+  {
+    "expected": "x<https://x.org/__init__>",
+    "input": "<span>x</span>https://x.org/__init__",
+    "kind": "html"
+  },
+  {
+    "expected": "see[www.x.org/\\_a\\_](<http://www.x.org/_a_>)",
+    "input": "<span>see</span>www.x.org/_a_",
+    "kind": "html"
+  },
+  {
+    "expected": "Site:[www.x.org/\\_a\\_](<http://www.x.org/_a_>)",
+    "input": "Site:<span>www.x.org/_a_</span>",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://x.org/a>\\<\\_b\\_ c",
+    "input": "https://x.org/a&lt;_b_ c",
+    "kind": "html"
+  },
+  {
+    "expected": "<HTTPS://X.ORG/a_b>",
+    "input": "HTTPS://X.ORG/a_b",
+    "kind": "html"
+  },
+  {
+    "expected": "<ftp://files.x.org/pub_dir/>",
+    "input": "ftp://files.x.org/pub_dir/",
+    "kind": "html"
+  },
+  {
+    "expected": "www.\\_x\\_ is",
+    "input": "www._x_ is",
+    "kind": "html"
+  },
+  {
+    "expected": "(www.\\_x\\_)",
+    "input": "(www._x_)",
+    "kind": "html"
+  },
+  {
+    "expected": "<http://www._x_>",
+    "input": "http://www._x_",
+    "kind": "html"
+  },
+  {
+    "expected": "https://\\_x\\_ y",
+    "input": "https://_x_ y",
+    "kind": "html"
+  },
+  {
+    "expected": "[www.my_site.com/\\_a\\_](<http://www.my_site.com/_a_>)",
+    "input": "www.my_site.com/_a_",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://a_b.com/_x_>",
+    "input": "https://a_b.com/_x_",
+    "kind": "html"
+  },
+  {
+    "expected": "www.\\~x\\~ y",
+    "input": "www.~x~ y",
+    "kind": "html"
+  },
+  {
+    "expected": "http://\\~a\\~ b",
+    "input": "http://~a~ b",
+    "kind": "html"
+  },
+  {
+    "expected": "[https://d.org/x#object.\\_\\_init\\_\\_](https://d.org/x#object.__init__)",
+    "input": "<a href=\"https://d.org/x#object.__init__\">https://d.org/x#object.__init__</a>",
+    "kind": "html"
+  },
+  {
+    "expected": "[https://x.org/\\~a/b\\~](https://x.org)",
+    "input": "<a href=\"https://x.org\">https://x.org/~a/b~</a>",
+    "kind": "html"
+  },
+  {
+    "expected": "[see www.x.org/\\_a\\_ here](https://x.org)",
+    "input": "<a href=\"https://x.org\">see www.x.org/_a_ here</a>",
+    "kind": "html"
+  },
+  {
+    "expected": "[https://x.org/\\_a\\_](https://x.org/_a_)",
+    "input": "<a href=\"https://x.org/_a_\"></a>",
+    "kind": "html"
+  },
+  {
+    "expected": "![see https://x.org/a_b](heart.png)",
+    "input": "<img alt=\"see https://x.org/a_b\" src=\"heart.png\">",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://x.org/__init__> and \\_\\_main\\_\\_",
+    "input": "https://x.org/__init__ and __main__",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://en.wikipedia.org/wiki/Tilde_(~)>",
+    "input": "https://en.wikipedia.org/wiki/Tilde_(~)",
+    "kind": "html"
+  },
+  {
+    "expected": "3\\~5 then <https://x.org/~u> and 6\\~8",
+    "input": "3~5 then https://x.org/~u and 6~8",
+    "kind": "html"
+  },
+  {
+    "expected": "[www.x.org)\\_a\\_](<http://www.x.org)_a_>)",
+    "input": "www.x.org)_a_",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://x.org/_a_>.",
+    "input": "https://x.org/_a_.",
+    "kind": "html"
+  },
+  {
+    "expected": "<https://x.org/?a=1&b=2>",
+    "input": "https://x.org/?a=1&amp;b=2",
+    "kind": "html"
+  },
+  {
+    "expected": "see <https://x.org/a>.",
+    "input": "see https://x.org/a.",
+    "kind": "html"
+  },
+  {
+    "expected": "- <https://x.org/a_b>",
+    "input": "<ul><li>https://x.org/a_b</li></ul>",
+    "kind": "html"
+  },
+  {
+    "expected": "## <https://x.org/a_b>",
+    "input": "<h2>https://x.org/a_b</h2>",
+    "kind": "html"
+  },
+  {
+    "expected": "| <https://x.org/a_b> |\n| --- |",
+    "input": "<table><tr><td>https://x.org/a_b</td></tr></table>",
+    "kind": "html"
+  },
+  {
+    "expected": "mailto:me@x.org",
+    "input": "mailto:me@x.org",
+    "kind": "html"
+  },
+  {
+    "expected": "header=false\n[a] / [b]",
+    "input": "#html:true\na;b;c\n",
+    "kind": "text",
+    "name": "notes.txt"
+  },
+  {
+    "expected": "header=true\n[y] / [x]",
+    "input": "Notes,Front\nx,y\n",
+    "kind": "text",
+    "name": "words.csv"
   }
 ]

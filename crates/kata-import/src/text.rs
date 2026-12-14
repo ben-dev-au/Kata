@@ -48,6 +48,8 @@ pub struct TextSource {
 /// export say about the rows below them.
 #[derive(Default)]
 struct AnkiHeader<'a> {
+    /// Whether there were any such lines: the rows are then lines.
+    seen: bool,
     separator: Option<Separator>,
     /// `#html:true` or `#html:false`.
     html: Option<bool>,
@@ -101,6 +103,7 @@ fn anki_header(text: &str) -> (AnkiHeader<'_>, &str) {
             "tags" | "deck" | "notetype" | "if matches" => {}
             _ => break,
         }
+        header.seen = true;
         rest = after;
     }
     (header, rest)
@@ -133,11 +136,7 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
         "\n"
     } else if marks_rows(text) {
         "####"
-    } else if lines.len() == 1
-        && anki.separator.is_none()
-        && !text.contains('\t')
-        && text.matches(';').count() > 1
-    {
+    } else if lines.len() == 1 && !anki.seen && !text.contains('\t') && text.matches(';').count() > 1 {
         ";"
     } else {
         "\n"
@@ -481,7 +480,7 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
         }
         if !roles.contains(&Role::Back) {
             // A column named for a language (`Word,Gender,English`), then
-            // one left unnamed, then the first open one after Front's.
+            // one left unnamed, then the first open one.
             let front = roles.iter().position(|r| *r == Role::Front);
             let free: Vec<usize> = (0..width).filter(|&i| Some(i) != front && open(&roles, i)).collect();
             let at = free

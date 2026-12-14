@@ -548,15 +548,41 @@ fn underscores_and_tildes_never_format_text() {
 }
 
 #[test]
-fn urls_keep_their_underscores_and_tildes() {
-    for url in [
-        "https://en.wikipedia.org/wiki/C_(programming_language)",
-        "https://example.com/_private/x",
-        "www.example.com/_x_",
+fn web_addresses_anywhere_are_links_written_whole() {
+    for (html, markdown) in [
+        (
+            "https://en.wikipedia.org/wiki/C_(programming_language)",
+            "<https://en.wikipedia.org/wiki/C_(programming_language)>",
+        ),
+        ("https://example.com/_private/x", "<https://example.com/_private/x>"),
+        ("see https://x.org/~alice/~bob now", "see <https://x.org/~alice/~bob> now"),
+        ("{{c1::https://x.org/~user}}", "{{c1::<https://x.org/~user>}}"),
+        ("{{c1::https://x.org/a_b::hint}}", "{{c1::<https://x.org/a_b>::hint}}"),
+        ("\"https://x.org/~user\"", "\"<https://x.org/~user>\""),
+        ("URL:https://x.org/__init__", "URL:<https://x.org/__init__>"),
+        ("see https://x.org/a_b.", "see <https://x.org/a_b>."),
+        ("(see https://x.org/a_b)", "(see <https://x.org/a_b>)"),
+        ("<span>x</span>https://x.org/__init__", "x<https://x.org/__init__>"),
+        ("www.x.org/_a_ here", "[www.x.org/\\_a\\_](<http://www.x.org/_a_>) here"),
     ] {
-        assert_eq!(convert(url).markdown, url);
+        assert_eq!(convert(html).markdown, markdown, "{html}");
     }
-    assert_eq!(convert("see https://x.org/~alice/~bob now").markdown, "see https://x.org/~alice/~bob now");
+    // Not a web address: escaped as text.
+    assert_eq!(convert("www._x_ is").markdown, "www.\\_x\\_ is");
+    assert_eq!(convert("https://_x_ y").markdown, "https://\\_x\\_ y");
+}
+
+#[test]
+fn text_inside_a_link_is_escaped_in_full() {
+    let got =
+        convert(r#"<a href="https://d.org/x#object.__init__">https://d.org/x#object.__init__</a>"#).markdown;
+    assert_eq!(got, "[https://d.org/x#object.\\_\\_init\\_\\_](https://d.org/x#object.__init__)");
+    let got = convert(r#"<a href="https://x.org">https://x.org/~a/b~</a>"#).markdown;
+    assert_eq!(got, "[https://x.org/\\~a/b\\~](https://x.org)");
+    let got = convert(r#"<a href="https://x.org">see www.x.org/_a_ here</a>"#).markdown;
+    assert_eq!(got, "[see www.x.org/\\_a\\_ here](https://x.org)");
+    let got = convert(r#"<a href="https://x.org/_a_"></a>"#).markdown;
+    assert_eq!(got, "[https://x.org/\\_a\\_](https://x.org/_a_)");
 }
 
 #[test]

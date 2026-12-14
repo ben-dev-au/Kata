@@ -718,3 +718,9 @@ fn a_tags_column_is_never_taken_for_the_front_or_back() {
     assert_eq!(roles("Tags,Spanish,English\ngreet,hola,hello\n"), [Tags, Front, Back]);
     assert_eq!(roles("Front,Tags\nx,t\n"), [Front, Tags]);
 }
+
+#[test]
+fn any_anki_header_line_keeps_a_one_line_file_from_splitting_at_semicolons() {
+    let source = text::read(b"#html:true\na;b;c\n", "notes.txt");
+    assert_eq!(source.rows, [["a", "b", "c"]]);
+}

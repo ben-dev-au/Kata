@@ -6,7 +6,9 @@
 
 use super::code::{alias, fence, guess_language, language_from_class, longest_run};
 use super::dom::{Dom, Id};
-use super::escape::{collapse, decode_uri_component, encode_uri, escape, space, split_space, trim, wrap};
+use super::escape::{
+    collapse, decode_uri_component, encode_uri, escape, escape_label, space, split_space, trim, wrap,
+};
 use super::maths::as_written;
 use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
 
@@ -59,6 +61,9 @@ pub(crate) struct Walker<'a> {
     /// marker can't wrap a fence or a table, and text after a table or quote
     /// needs a blank line to stay out of it.
     structures: usize,
+    /// Links being walked into: their text is escaped in full, since
+    /// Markdown links no web address inside a link.
+    in_link: usize,
 }
 
 fn is_block(tag: &str) -> bool {
@@ -72,7 +77,7 @@ impl<'a> Walker<'a> {
         changes: &'a mut Changes,
         images: &'a mut Vec<Vec<u8>>,
     ) -> Self {
-        Walker { dom, options, changes, images, depth: 0, structures: 0 }
+        Walker { dom, options, changes, images, depth: 0, structures: 0, in_link: 0 }
     }
 
     /// Whether an element's style or `face` names a monospace font.
@@ -119,7 +124,8 @@ impl<'a> Walker<'a> {
         let mut out = String::new();
         for &n in nodes {
             if let Some(t) = self.dom.text(n) {
-                out.push_str(&escape(&collapse(t)));
+                let t = collapse(t);
+                out.push_str(&if self.in_link > 0 { escape_label(&t) } else { escape(&t) });
                 continue;
             }
             let Some(any) = self.dom.any_tag(n) else { continue };
@@ -150,7 +156,10 @@ impl<'a> Walker<'a> {
                     let code = matches!(tag, Some("code" | "kbd" | "tt"))
                         || (matches!(tag, Some("span" | "font")) && self.mono(n));
                     let before = self.structures;
+                    let link = tag == Some("a") && self.web_link(n).is_some();
+                    self.in_link += usize::from(link);
                     let inner = if code { String::new() } else { self.inline_of(n) };
+                    self.in_link -= usize::from(link);
                     if self.structures != before {
                         // Formatting around a structural block is left off:
                         // a marker on a fence line would leave the fence open.
@@ -220,12 +229,11 @@ impl<'a> Walker<'a> {
             Some("code" | "kbd" | "tt") => self.code_span(n),
             _ if mono => self.code_span(n),
             Some("a") => {
-                let href = self.dom.attr(n, "href").unwrap_or("");
-                let lower = href.to_ascii_lowercase();
-                if ["http:", "https:", "mailto:"].iter().any(|p| lower.starts_with(p)) {
+                if let Some(href) = self.web_link(n) {
                     self.changes.links += 1;
                     let text = trim(&inner);
-                    format!("[{}]({href})", if text.is_empty() { href } else { text })
+                    let text = if text.is_empty() { escape_label(href) } else { text.to_string() };
+                    format!("[{text}]({href})")
                 } else {
                     inner
                 }
@@ -233,6 +241,13 @@ impl<'a> Walker<'a> {
             Some("span" | "font" | "mark") => self.styled(n, tag == Some("mark"), inner),
             _ => inner,
         }
+    }
+
+    /// A link's address, if it goes to the web or to an email address.
+    fn web_link(&self, n: Id) -> Option<&'a str> {
+        let href = self.dom.attr(n, "href")?;
+        let lower = href.to_ascii_lowercase();
+        ["http:", "https:", "mailto:"].iter().any(|p| lower.starts_with(p)).then_some(href)
     }
 
     /// An element's text as inline code.
@@ -282,7 +297,7 @@ impl<'a> Walker<'a> {
             return None;
         }
         self.changes.images += 1;
-        let alt = escape(self.dom.attr(n, "alt").unwrap_or(""));
+        let alt = escape_label(self.dom.attr(n, "alt").unwrap_or(""));
         if let Some(data) = src.strip_prefix("data:") {
             return match inline_image(data) {
                 Inline::Bytes(bytes) => {

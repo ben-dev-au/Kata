@@ -55,29 +55,46 @@ pub(crate) fn wrap(s: &str, open: &str, close: &str) -> String {
     if mid.is_empty() { s.to_string() } else { format!("{lead}{open}{mid}{close}{trail}") }
 }
 
+/// Stands in for a web address while the text around it is escaped.
+const ADDRESS: char = '\u{fdd3}';
+
 /// Text escaped so Markdown shows it as written: backslashes, `*`, `` ` ``,
 /// `<` and `[` (so no link or footnote begins); every `~`, so none strikes
 /// through; an `_` that could open or close emphasis; a `$` that could open
-/// maths; and a list, heading or quote marker starting a line. A web
-/// address keeps its `_` and `~` as written: Markdown links it whole, and
-/// a backslash there would show and break the link.
+/// maths; and a list, heading or quote marker starting a line.
+///
+/// A web address becomes a link written whole (`<https://x.org/a_b>`), as
+/// Markdown would link it anyway: inside one, nothing is escaped or read as
+/// formatting.
 pub(crate) fn escape(text: &str) -> String {
-    let c: Vec<char> = text.chars().collect();
-    let in_url = urls(&c);
+    let text = text.replace(ADDRESS, "\u{fffd}");
+    let mut links = Vec::new();
+    let escaped = escape_label(&mark_addresses(&text, &mut links));
+    if links.is_empty() {
+        return escaped;
+    }
+    let mut links = links.into_iter();
+    let mut out = String::with_capacity(escaped.len() + 16);
+    for c in escaped.chars() {
+        match c {
+            ADDRESS => out.push_str(&links.next().unwrap_or_default()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Text escaped as `escape` does, a web address with it: a link's own text
+/// and an image's description, where Markdown links nothing.
+pub(crate) fn escape_label(text: &str) -> String {
     let mut first = String::with_capacity(text.len() + 8);
-    let mut at = 0;
-    for (i, &ch) in c.iter().enumerate() {
-        if matches!(ch, '\\' | '*' | '`' | '<' | '[')
-            || (ch == '&' && entity_like(&text[at + 1..]))
-            || (ch == '~' && !in_url[i])
-        {
+    for (i, c) in text.char_indices() {
+        if matches!(c, '\\' | '*' | '`' | '<' | '[' | '~') || (c == '&' && entity_like(&text[i + 1..])) {
             first.push('\\');
         }
-        first.push(ch);
-        at += ch.len_utf8();
+        first.push(c);
     }
     let s: Vec<char> = first.chars().collect();
-    let in_url = urls(&s);
     let mut second = String::with_capacity(first.len() + 8);
     let mut i = 0;
     while i < s.len() {
@@ -85,7 +102,7 @@ pub(crate) fn escape(text: &str) -> String {
         // Inside a word (`snake_case`) an `_` can't open or close emphasis;
         // anywhere else (`__init__`) it might.
         let in_word = |at: Option<usize>| at.and_then(|k| s.get(k)).is_some_and(|x| x.is_alphanumeric());
-        if c == '_' && !in_url[i] && !(in_word(i.checked_sub(1)) && in_word(Some(i + 1))) {
+        if c == '_' && !(in_word(i.checked_sub(1)) && in_word(Some(i + 1))) {
             second.push_str("\\_");
         } else if c == '$' && s.get(i + 1).is_some_and(|&n| !space(n)) {
             second.push_str("\\$");
@@ -97,21 +114,92 @@ pub(crate) fn escape(text: &str) -> String {
     escape_markers(&second)
 }
 
-/// Which characters are part of a web address Markdown links by itself:
-/// from `http://`, `https://` or `www.` at a word's start to the next space.
-fn urls(c: &[char]) -> Vec<bool> {
-    let mut marks = vec![false; c.len()];
-    let mut inside = false;
-    for i in 0..c.len() {
-        if space(c[i]) {
-            inside = false;
-        } else if !inside && (i == 0 || space(c[i - 1]) || c[i - 1] == '(') {
-            let starts = |p: &str| c[i..].iter().take(p.len()).copied().eq(p.chars());
-            inside = starts("http://") || starts("https://") || starts("www.");
+/// `text` with each web address swapped for `ADDRESS`, its link pushed
+/// onto `links`.
+fn mark_addresses(text: &str, links: &mut Vec<String>) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < c.len() {
+        if let Some(end) = address_at(&c, i) {
+            let run: String = c[i..end].iter().collect();
+            links.push(if starts_with_ignoring_case(&c[i..], "www.") {
+                format!("[{}](<http://{run}>)", escape_label(&run))
+            } else {
+                format!("<{run}>")
+            });
+            out.push(ADDRESS);
+            i = end;
+        } else {
+            out.push(c[i]);
+            i += 1;
         }
-        marks[i] = inside;
     }
-    marks
+    out
+}
+
+fn starts_with_ignoring_case(c: &[char], prefix: &str) -> bool {
+    c.len() >= prefix.len() && c.iter().zip(prefix.chars()).all(|(a, b)| a.to_ascii_lowercase() == b)
+}
+
+/// Where a web address starting at `i` ends, if one starts there:
+/// `http://`, `https://` or `ftp://` not after a letter, or `www.` not after
+/// a letter or digit, then a letter or digit. It runs to white space, `<`,
+/// `>`, a brace or `::` (a cloze's parts), less the punctuation that ends a
+/// sentence and an unmatched `)`, as Markdown's own links are found.
+fn address_at(c: &[char], i: usize) -> Option<usize> {
+    let prev = i.checked_sub(1).map(|k| c[k]);
+    let prefix = if starts_with_ignoring_case(&c[i..], "www.") {
+        if prev.is_some_and(char::is_alphanumeric) {
+            return None;
+        }
+        4
+    } else {
+        if prev.is_some_and(|p| p.is_ascii_alphabetic()) {
+            return None;
+        }
+        ["https://", "http://", "ftp://"].iter().find(|p| starts_with_ignoring_case(&c[i..], p))?.len()
+    };
+    if !c.get(i + prefix).is_some_and(|x| x.is_alphanumeric()) {
+        return None;
+    }
+    let mut end = i + prefix;
+    while end < c.len()
+        && !(space(c[end])
+            || c[end].is_control()
+            || matches!(c[end], '<' | '>' | '{' | '}' | '\u{fdd0}'..='\u{fdef}')
+            || (c[end] == ':' && c.get(end + 1) == Some(&':')))
+    {
+        end += 1;
+    }
+    let (mut open, mut close) = (0usize, 0usize);
+    for &x in &c[i..end] {
+        open += usize::from(x == '(');
+        close += usize::from(x == ')');
+    }
+    loop {
+        match c[end - 1] {
+            '?' | '!' | '.' | ',' | ':' | '\'' | '"' => end -= 1,
+            ')' if close > open => {
+                close -= 1;
+                end -= 1;
+            }
+            ';' => {
+                // A character reference (`&amp;`) at the end is left off.
+                let name = c[i..end - 1].iter().rev().take_while(|x| x.is_ascii_alphanumeric()).count();
+                if name > 0 && end - 1 - name > i && c[end - 2 - name] == '&' {
+                    end -= name + 2;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+        if end <= i + prefix {
+            return None;
+        }
+    }
+    Some(end)
 }
 
 /// Whether text after an `&` reads as a character reference (`lt;`,
