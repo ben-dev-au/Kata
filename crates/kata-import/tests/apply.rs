@@ -267,3 +267,29 @@ fn a_cloze_too_large_to_cut_is_skipped_and_listed() {
     assert_eq!(summary.skipped, [(SkipWhy::TooLarge, 1)], "cutting it would strand a cloze and its answers");
     assert_eq!(cards_in(&lib), 0);
 }
+
+#[test]
+fn a_field_too_large_to_keep_is_skipped_and_the_rest_come_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    // 12 MB of asterisks, each escaped: 24 MB of Markdown, past what a text file holds.
+    let stars = "*".repeat(12 << 20);
+    let source = kata_import::text::TextSource {
+        source: "Text",
+        name: "made-up".into(),
+        rows: vec![vec!["stars".into(), stars], vec!["chat".into(), "cat".into()]],
+        separator: Some(kata_import::text::Separator::Tab),
+        header: false,
+    };
+    let roles = [kata_import::text::Role::Front, kata_import::text::Role::Back];
+    let plan = plan::build_text(
+        &source,
+        &roles,
+        kata_core::model::CardKind::Basic,
+        &std::collections::HashSet::new(),
+    );
+    assert!(plan.cards[0].card.new.back.len() > kata_core::store::MEDIA_BYTES);
+    let summary = run(&plan, None, &lib, None);
+    assert_eq!((summary.added, summary.skipped), (1, vec![(SkipWhy::TooLarge, 1)]));
+    assert_eq!(cards_in(&lib), 1);
+}

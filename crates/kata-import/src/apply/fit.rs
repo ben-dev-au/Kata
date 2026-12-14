@@ -18,7 +18,8 @@ pub(crate) fn opening(text: &str) -> &str {
     let limit = MAX_FIELD_BYTES - LINK_ROOM;
     let mut blank = Cuts::new(target);
     let mut line = Cuts::new(target);
-    let mut fence: Option<&str> = None;
+    // The open code block's fence: its mark and how many.
+    let mut fence: Option<(char, usize)> = None;
     let mut clozes = 0_usize;
     let mut at = 0;
     let mut previous_blank = false;
@@ -33,9 +34,14 @@ pub(crate) fn opening(text: &str) -> &str {
             }
         }
         let trimmed = row.trim();
-        match fence {
-            Some(marker) if trimmed.starts_with(marker) => fence = None,
-            None if trimmed.starts_with("```") || trimmed.starts_with("~~~") => fence = Some(&trimmed[..3]),
+        let mark = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |c| trimmed.chars().take_while(|&x| x == c).count());
+        match (fence, mark) {
+            // A block closes only at a fence of its own mark, as long or longer, with nothing after.
+            (Some((open, len)), Some(c)) if c == open && run >= len && trimmed[run..].trim().is_empty() => {
+                fence = None;
+            }
+            (None, Some(c)) if run >= 3 => fence = Some((c, run)),
             _ => {}
         }
         if fence.is_none() {
@@ -121,6 +127,13 @@ mod tests {
     fn never_inside_a_code_block() {
         let code: String = (0..300).map(|i| format!("let x{i} = {i};\n")).collect();
         let text = format!("Intro.\n\n```rust\n{code}```\n\nAfter.\n");
+        assert_eq!(opening(&text), "Intro.");
+    }
+
+    #[test]
+    fn never_inside_a_four_backtick_block_holding_a_fence() {
+        let code: String = (0..300).map(|i| format!("let x{i} = {i};\n")).collect();
+        let text = format!("Intro.\n\n````md\n```\nlet a = 1;\n\n{code}```\n````\n\nAfter.\n");
         assert_eq!(opening(&text), "Intro.");
     }
 
