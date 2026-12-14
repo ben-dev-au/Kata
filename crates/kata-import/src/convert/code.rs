@@ -102,14 +102,19 @@ fn bounded(s: &[char], i: usize, lits: &[&str]) -> Option<usize> {
     lits.iter().find_map(|l| at(s, i, l))
 }
 
+fn line_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 fn line_start(s: &[char], i: usize) -> bool {
-    i == 0 || matches!(s[i - 1], '\n' | '\r' | '\u{2028}' | '\u{2029}')
+    i == 0 || line_end(s[i - 1])
 }
 
 fn python(s: &[char], i: usize) -> Option<usize> {
     if line_start(s, i) {
+        // The indent, within this line only: a run of blank lines is read once.
         let mut j = i;
-        while s.get(j).is_some_and(|c| c.is_whitespace()) {
+        while s.get(j).is_some_and(|&c| c.is_whitespace() && !line_end(c)) {
             j += 1;
         }
         if let Some(n) = ["def ", "class ", "import ", "elif ", "print("].iter().find_map(|l| at(s, j, l)) {

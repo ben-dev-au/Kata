@@ -423,7 +423,7 @@ impl<'a> Walker<'a> {
                     || self.dom.has_attr(d, "colspan")
                     || matches!(self.dom.tag(d), Some("table" | "ul" | "ol" | "pre")))
         });
-        if rows.is_empty() || complex.is_some() {
+        if rows.is_empty() || complex.is_some() || too_ragged(self.dom, &rows) {
             self.changes.kept_html += 1;
             return self.clean(el);
         }
@@ -501,20 +501,22 @@ impl<'a> Walker<'a> {
 
 /// Whether a style sets a colour or background, as a declaration of its own.
 fn sets_colour(style: &str) -> bool {
-    let c: Vec<char> = style.chars().collect();
-    (0..=c.len()).any(|i| {
-        if i > 0 && c[i - 1] != ';' {
-            return false;
-        }
-        let mut j = i;
-        while j < c.len() && space(c[j]) {
-            j += 1;
-        }
-        let rest: String = c[j..].iter().collect();
-        ["background-color", "background", "color"].iter().any(|p| {
-            rest.strip_prefix(p).is_some_and(|after| after.trim_start_matches(space).starts_with(':'))
-        })
+    style.split(';').any(|declaration| {
+        let d = declaration.trim_start_matches(space);
+        ["background-color", "background", "color"]
+            .iter()
+            .any(|p| d.strip_prefix(p).is_some_and(|after| after.trim_start_matches(space).starts_with(':')))
     })
+}
+
+/// Whether padding each row to the widest would more than double a
+/// table's cells, as one very wide row among many narrow ones would: as
+/// Markdown, such a table would multiply the field's size.
+fn too_ragged(dom: &Dom, rows: &[Id]) -> bool {
+    let widths: Vec<usize> = rows.iter().map(|&r| dom.elements(r).count()).collect();
+    let cells: usize = widths.iter().sum();
+    let padded = widths.iter().max().map_or(0, |w| w * rows.len());
+    padded - cells > cells + 500
 }
 
 /// Whether a style declares `property` with a value starting with one of `values`.

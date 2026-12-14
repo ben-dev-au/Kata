@@ -4,8 +4,10 @@
 //! that reaches every branch; the Rust converter must give the same.
 
 use std::collections::BTreeSet;
+use std::fmt::Write;
+use std::time::{Duration, Instant};
 
-use kata_import::convert::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, to_markdown};
+use kata_import::convert::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, guess_language, to_markdown};
 use serde_json::Value;
 
 fn convert(html: &str) -> kata_import::convert::Converted {
@@ -180,4 +182,67 @@ fn a_large_ordinary_field_is_still_parsed() {
     let got = convert(&html);
     assert_eq!(got.changes.read_as_text, 0);
     assert!(got.markdown.starts_with("Some **bold** and **red** text\nSome"));
+}
+
+/// Fields whose reading once grew with the square of their size each took
+/// over ten seconds here; read in one pass, they take milliseconds.
+const QUICK: Duration = Duration::from_secs(2);
+
+#[test]
+fn many_blank_lines_are_guessed_quickly() {
+    let code = format!("x{}x", "\n".repeat(50_000));
+    let started = Instant::now();
+    assert_eq!(guess_language(&code), None);
+    assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
+    // Statements indented, and after blank lines, still count.
+    assert_eq!(guess_language("if x:\n\n    import os\n\n    def f(self): pass\n"), Some("python"));
+}
+
+#[test]
+fn a_tag_with_many_attributes_after_a_comment_is_read_as_text() {
+    let names: String = (0..2_000).fold(String::new(), |mut s, i| {
+        write!(s, " a{i}").unwrap();
+        s
+    });
+    for html in [
+        // A quote in a comment, in a script, or after `=` and a space, or an
+        // end tag: none may hide a tag's attributes from the count.
+        format!("<!-- <a b=\" --><p{names}>x</p><!-- \" -->"),
+        format!("<script>'<a b=\"'</script><p{names}>x</p>\""),
+        format!("<p x= \">\"{names}>x</p>"),
+        format!("<p>x</p{names}>"),
+    ] {
+        assert_eq!(convert(&html).changes.read_as_text, 1, "{}", &html[..30]);
+    }
+    // Quoted values are still skipped whole.
+    let words = "word ".repeat(2_000);
+    let got = convert(&format!("<img alt=\"{words}\" src=\"heart.png\">"));
+    assert_eq!(got.changes.read_as_text, 0);
+}
+
+#[test]
+fn a_long_style_is_read_quickly() {
+    let html = format!("<span style=\"{}color: red\">x</span>", "margin:0;".repeat(15_000));
+    let started = Instant::now();
+    let got = convert(&html);
+    assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
+    assert_eq!(got.changes.colour, 1);
+    assert_eq!(got.markdown, "**x**");
+}
+
+#[test]
+fn a_ragged_wide_table_stays_html() {
+    // One wide row would pad every other row to its width.
+    let html = format!(
+        "<table><tr>{}</tr>{}</table>",
+        "<td>x</td>".repeat(3_000),
+        "<tr><td>y</td></tr>".repeat(3_000)
+    );
+    let got = convert(&html);
+    assert_eq!(got.changes.kept_html, 1);
+    assert!(got.markdown.len() < 2 * html.len(), "{}", got.markdown.len());
+    // A row short a cell or two is still Markdown.
+    let got = convert("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>");
+    assert_eq!(got.changes.kept_html, 0);
+    assert_eq!(got.markdown, "| a | b |\n| --- | --- |\n| c |  |");
 }
