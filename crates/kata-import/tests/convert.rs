@@ -633,3 +633,44 @@ fn deeply_nested_text_inside_a_link_is_never_a_second_link() {
     );
     assert_eq!(convert(&html).markdown, "[https://x.org/a_b](https://y.org)");
 }
+
+#[test]
+fn an_address_in_a_cloze_stops_at_its_end_wherever_the_cloze_opened() {
+    for (html, markdown) in [
+        ("{{c1::answer<br>https://x.org/a}}", "{{c1::answer\n<https://x.org/a>}}"),
+        ("{{c1::<b>x</b> https://x.org/a::hint}}", "{{c1::**x** <https://x.org/a>::hint}}"),
+        ("{{c1::<b>x</b> www.x.org/a::hint}}", "{{c1::**x** [www.x.org/a](<http://www.x.org/a>)::hint}}"),
+        // A template's braces are no cloze.
+        ("{{name}} https://x.org/{id}", "{{name}} <https://x.org/{id}>"),
+    ] {
+        assert_eq!(convert(html).markdown, markdown, "{html}");
+    }
+}
+
+#[test]
+fn bold_or_italic_ending_in_punctuation_beside_a_letter_still_closes() {
+    for (html, markdown) in [
+        ("<b>Note:</b>text", "<b>Note:</b>text"),
+        ("<b>注意：</b>文字", "<b>注意：</b>文字"),
+        ("<i>e.g.</i>x", "<i>e.g.</i>x"),
+        ("a<b>$5</b>", "a<b>\\$5</b>"),
+        ("<b>Note:</b> text", "**Note:** text"),
+        ("<b><i>x</i></b>y", "***x***y"),
+        ("<b>a</b>b", "**a**b"),
+    ] {
+        assert_eq!(convert(html).markdown, markdown, "{html}");
+    }
+}
+
+#[test]
+fn many_formatted_siblings_convert_quickly() {
+    let html = "<b>a:</b>x".repeat(40_000);
+    let started = std::time::Instant::now();
+    let got = convert(&html);
+    assert!(
+        got.markdown.starts_with("<b>a:</b>x<b>a:</b>x"),
+        "{}",
+        &got.markdown[..40.min(got.markdown.len())]
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+}

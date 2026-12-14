@@ -2241,5 +2241,116 @@
     "expected": "tel:+61200000000",
     "input": "tel:+61200000000",
     "kind": "html"
+  },
+  {
+    "expected": "{{c1::answer\n<https://x.org/a>}}",
+    "input": "{{c1::answer<br>https://x.org/a}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::**x** <https://x.org/a>::hint}}",
+    "input": "{{c1::<b>x</b> https://x.org/a::hint}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::**x** [www.x.org/a](<http://www.x.org/a>)::hint}}",
+    "input": "{{c1::<b>x</b> www.x.org/a::hint}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::Paris}}\n{{c2::*France* [www.x.org/fr](<http://www.x.org/fr>)}}",
+    "input": "{{c1::Paris}}<br>{{c2::<i>France</i> www.x.org/fr}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{c1::*Wiki*: <https://en.wikipedia.org/wiki/X>}} more",
+    "input": "{{c1::<i>Wiki</i>: https://en.wikipedia.org/wiki/X}} more",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>{{c1::</b><https://x.org/a>}}",
+    "input": "<b>{{c1::</b>https://x.org/a}}",
+    "kind": "html"
+  },
+  {
+    "expected": "{{name}} <https://x.org/{id}>",
+    "input": "{{name}} https://x.org/{id}",
+    "kind": "html"
+  },
+  {
+    "expected": "Hello {{name}}, see <https://x.org/a::b>",
+    "input": "Hello {{name}}, see https://x.org/a::b",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>Note:</b>text",
+    "input": "<b>Note:</b>text",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>注意：</b>文字",
+    "input": "<b>注意：</b>文字",
+    "kind": "html"
+  },
+  {
+    "expected": "<i>e.g.</i>x",
+    "input": "<i>e.g.</i>x",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>\\$</b>5",
+    "input": "<b>$</b>5",
+    "kind": "html"
+  },
+  {
+    "expected": "a<b>\\$5</b>",
+    "input": "a<b>$5</b>",
+    "kind": "html"
+  },
+  {
+    "expected": "**Note:** text",
+    "input": "<b>Note:</b> text",
+    "kind": "html"
+  },
+  {
+    "expected": "***x***y",
+    "input": "<b><i>x</i></b>y",
+    "kind": "html"
+  },
+  {
+    "expected": "**a**b",
+    "input": "<b>a</b>b",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>Q.</b>Answer",
+    "input": "<span><b>Q.</b></span>Answer",
+    "kind": "html"
+  },
+  {
+    "expected": "<b>(a)</b>b",
+    "input": "<b>(a)</b>b",
+    "kind": "html"
+  },
+  {
+    "expected": "x<i>(1)</i>",
+    "input": "x<i>(1)</i>",
+    "kind": "html"
+  },
+  {
+    "expected": "<s>old:</s>new",
+    "input": "<s>old:</s>new",
+    "kind": "html"
+  },
+  {
+    "expected": "**Term:**\ndefinition",
+    "input": "<b>Term:</b><br>definition",
+    "kind": "html"
+  },
+  {
+    "expected": "header=true\n[{{c1::answer\n<https://x.org/a>}}] / [x]",
+    "input": "Q,A\n\"{{c1::answer\nhttps://x.org/a}}\",x\n",
+    "kind": "text",
+    "name": "words.csv"
   }
 ]

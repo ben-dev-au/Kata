@@ -67,9 +67,15 @@ const ADDRESS: char = '\u{fdd3}';
 /// Markdown would link it anyway: inside one, nothing is escaped or read as
 /// formatting.
 pub(crate) fn escape(text: &str) -> String {
+    escape_in(text, holds_cloze(text))
+}
+
+/// `escape` for text from a field that does (or doesn't) hold a cloze, in
+/// which an address ends at the cloze's `::` or braces.
+pub(crate) fn escape_in(text: &str, cloze: bool) -> String {
     let text = text.replace(ADDRESS, "\u{fffd}");
     let mut links = Vec::new();
-    let escaped = escape_text(&mark_addresses(&text, &mut links), false);
+    let escaped = escape_text(&mark_addresses(&text, cloze, &mut links), false);
     if links.is_empty() {
         return escaped;
     }
@@ -124,9 +130,8 @@ fn escape_text(text: &str, label: bool) -> String {
 
 /// `text` with each web address swapped for `ADDRESS`, its link pushed
 /// onto `links`.
-fn mark_addresses(text: &str, links: &mut Vec<String>) -> String {
+fn mark_addresses(text: &str, cloze: bool, links: &mut Vec<String>) -> String {
     let c: Vec<char> = text.chars().collect();
-    let cloze = text.contains("{{");
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < c.len() {
@@ -145,6 +150,15 @@ fn mark_addresses(text: &str, links: &mut Vec<String>) -> String {
         }
     }
     out
+}
+
+/// Whether `text` opens a cloze: `{{c1::`, any number in place of 1.
+pub(crate) fn holds_cloze(text: &str) -> bool {
+    text.match_indices("{{").any(|(i, _)| {
+        let rest = text[i + 2..].strip_prefix(['c', 'C']).unwrap_or("");
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && rest[digits..].starts_with("::")
+    })
 }
 
 fn starts_with_ignoring_case(c: &[char], prefix: &str) -> bool {

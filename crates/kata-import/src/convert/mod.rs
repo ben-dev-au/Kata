@@ -132,11 +132,13 @@ pub fn to_markdown_after(
         // HTML too costly to read as a browser would: its text, line by line.
         changes.read_as_text += 1;
         let text = strip_tags(&protected);
+        let cloze = escape::holds_cloze(&text);
         let lines: Vec<String> =
-            text.split('\n').map(|line| escape::escape(&escape::collapse(line))).collect();
+            text.split('\n').map(|line| escape::escape_in(&escape::collapse(line), cloze)).collect();
         return (kept.restore(trim(&tidy_lines(&lines.join("\n"))), &mut changes.maths), changes);
     };
-    let markdown = Walker::new(&dom, options, &mut changes, images).block(dom.body());
+    let cloze = escape::holds_cloze(&protected);
+    let markdown = Walker::new(&dom, options, &mut changes, images, cloze).block(dom.body());
     (kept.restore(trim(&tidy_lines(&markdown)), &mut changes.maths), changes)
 }
 

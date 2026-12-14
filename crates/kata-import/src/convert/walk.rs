@@ -4,10 +4,12 @@
 //! language; inline formatting as Markdown's own; anything Markdown can't
 //! hold either dropped (and counted) or kept as plain HTML.
 
+use std::collections::HashMap;
+
 use super::code::{alias, fence, guess_language, language_from_class, longest_run};
 use super::dom::{Dom, Id};
 use super::escape::{
-    collapse, decode_uri_component, encode_uri, escape, escape_label, space, split_space, trim, wrap,
+    collapse, decode_uri_component, encode_uri, escape_in, escape_label, space, split_space, trim, wrap,
 };
 use super::maths::as_written;
 use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
@@ -64,6 +66,14 @@ pub(crate) struct Walker<'a> {
     /// Links being walked into: their text is escaped in full, since
     /// Markdown links no web address inside a link.
     in_link: usize,
+    /// Whether the field holds a cloze, whose `::` and braces end an address.
+    cloze: bool,
+    /// The characters just before and after the element being formatted,
+    /// which decide whether a Markdown marker there can open and close.
+    edges: (Option<char>, Option<char>),
+    /// Each node's place among its parent's children, filled a parent at a
+    /// time, so finding an element's neighbours costs no search.
+    places: HashMap<Id, usize>,
 }
 
 fn is_block(tag: &str) -> bool {
@@ -76,8 +86,20 @@ impl<'a> Walker<'a> {
         options: &'a ConvertOptions<'a>,
         changes: &'a mut Changes,
         images: &'a mut Vec<Vec<u8>>,
+        cloze: bool,
     ) -> Self {
-        Walker { dom, options, changes, images, depth: 0, structures: 0, in_link: 0 }
+        Walker {
+            dom,
+            options,
+            changes,
+            images,
+            depth: 0,
+            structures: 0,
+            in_link: 0,
+            cloze,
+            edges: (None, None),
+            places: HashMap::new(),
+        }
     }
 
     /// Whether an element's style or `face` names a monospace font.
@@ -117,7 +139,7 @@ impl<'a> Walker<'a> {
     /// Text below `id`, collapsed and escaped, for content too deep to walk.
     fn flat(&self, id: Id) -> String {
         let text = collapse(&self.dom.text_content(id, false));
-        if self.in_link > 0 { escape_label(&text) } else { escape(&text) }
+        if self.in_link > 0 { escape_label(&text) } else { escape_in(&text, self.cloze) }
     }
 
     /// Markdown for a run of inline nodes.
@@ -126,7 +148,7 @@ impl<'a> Walker<'a> {
         for &n in nodes {
             if let Some(t) = self.dom.text(n) {
                 let t = collapse(t);
-                out.push_str(&if self.in_link > 0 { escape_label(&t) } else { escape(&t) });
+                out.push_str(&if self.in_link > 0 { escape_label(&t) } else { escape_in(&t, self.cloze) });
                 continue;
             }
             let Some(any) = self.dom.any_tag(n) else { continue };
@@ -161,6 +183,7 @@ impl<'a> Walker<'a> {
                     self.in_link += usize::from(link);
                     let inner = if code { String::new() } else { self.inline_of(n) };
                     self.in_link -= usize::from(link);
+                    self.edges = (self.beside(n, false), self.beside(n, true));
                     if self.structures != before {
                         // Formatting around a structural block is left off:
                         // a marker on a fence line would leave the fence open.
@@ -223,9 +246,9 @@ impl<'a> Walker<'a> {
     fn formatted(&mut self, n: Id, tag: Option<&str>, inner: String) -> String {
         let mono = matches!(tag, Some("span" | "font")) && self.mono(n);
         match tag {
-            Some("b" | "strong") => wrap(&inner, "**", "**"),
-            Some("i" | "em") => wrap(&inner, "*", "*"),
-            Some("s" | "strike" | "del") => wrap(&inner, "~~", "~~"),
+            Some("b" | "strong") => self.marked(&inner, "**", "b"),
+            Some("i" | "em") => self.marked(&inner, "*", "i"),
+            Some("s" | "strike" | "del") => self.marked(&inner, "~~", "s"),
             Some(t @ ("u" | "sub" | "sup")) => wrap(&inner, &format!("<{t}>"), &format!("</{t}>")),
             Some("code" | "kbd" | "tt") => self.code_span(n),
             _ if mono => self.code_span(n),
@@ -242,6 +265,72 @@ impl<'a> Walker<'a> {
             Some("span" | "font" | "mark") => self.styled(n, tag == Some("mark"), inner),
             _ => inner,
         }
+    }
+
+    /// `inner` between Markdown markers, or between HTML tags where a marker
+    /// couldn't open or close: punctuation inside it with a letter or digit
+    /// just outside (`<b>Note:</b>text`, `<b>注意：</b>文字`).
+    fn marked(&self, inner: &str, marker: &str, tag: &str) -> String {
+        let (lead, mid, trail) = split_space(inner);
+        // Markers of formatting inside count with this one's.
+        let core = mid.trim_matches(['*', '~']);
+        let punctuation = |c: char| !c.is_alphanumeric() && !space(c);
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let shut =
+            trail.is_empty() && core.chars().next_back().is_some_and(punctuation) && word(self.edges.1);
+        let open = lead.is_empty() && core.chars().next().is_some_and(punctuation) && word(self.edges.0);
+        if shut || open {
+            wrap(inner, &format!("<{tag}>"), &format!("</{tag}>"))
+        } else {
+            wrap(inner, marker, marker)
+        }
+    }
+
+    /// The character shown just after `n` (or, with `after` false, just
+    /// before it), looking out through inline parents; `None` at a block's
+    /// edge.
+    fn beside(&mut self, n: Id, after: bool) -> Option<char> {
+        let mut at = n;
+        for _ in 0..MAX_DEPTH {
+            let parent = self.dom.node(at).parent?;
+            let kids = self.dom.children(parent);
+            if !self.places.contains_key(&at) {
+                self.places.extend(kids.iter().enumerate().map(|(i, &k)| (k, i)));
+            }
+            let i = *self.places.get(&at)?;
+            let found = if after {
+                kids[i + 1..].iter().find_map(|&k| self.edge_char(k, true))
+            } else {
+                kids[..i].iter().rev().find_map(|&k| self.edge_char(k, false))
+            };
+            if found.is_some() || self.dom.tag(parent).is_none_or(is_block) {
+                return found;
+            }
+            at = parent;
+        }
+        None
+    }
+
+    /// The first character `id` shows (or, with `first` false, the last).
+    fn edge_char(&self, id: Id, first: bool) -> Option<char> {
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            if let Some(t) = self.dom.text(n) {
+                let c = if first { t.chars().next() } else { t.chars().next_back() };
+                if c.is_some() {
+                    return c;
+                }
+                continue;
+            }
+            match self.dom.tag(n) {
+                Some("br") => return Some('\n'),
+                Some("img") => return Some(if first { '!' } else { ')' }),
+                Some(t) if is_block(t) => return Some('\n'),
+                _ if first => stack.extend(self.dom.children(n).iter().rev()),
+                _ => stack.extend(self.dom.children(n).iter()),
+            }
+        }
+        None
     }
 
     /// A link's address, if it goes to the web or to an email address.
@@ -567,7 +656,10 @@ impl<'a> Walker<'a> {
             let kids: Vec<Id> =
                 self.dom.children(li).iter().copied().filter(|c| !nested.contains(c)).collect();
             let text = if self.depth >= MAX_DEPTH {
-                escape(&collapse(&kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>()))
+                escape_in(
+                    &collapse(&kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>()),
+                    self.cloze,
+                )
             } else {
                 self.depth += 1;
                 let t = self.item(&kids);
