@@ -133,14 +133,12 @@ pub fn to_markdown_after(
         // HTML too costly to read as a browser would: its text, line by line.
         changes.read_as_text += 1;
         let text = strip_tags(&protected);
-        let cloze = escape::holds_cloze(&text);
+        let mut open = 0;
         let lines: Vec<String> =
-            text.split('\n').map(|line| escape::escape_in(&escape::collapse(line), cloze)).collect();
+            text.split('\n').map(|line| escape::escape_in(&escape::collapse(line), &mut open)).collect();
         return (kept.restore(trim(&tidy_lines(&lines.join("\n"))), &mut changes.maths), changes);
     };
-    // Decided on the text as shown, entities read.
-    let cloze = escape::holds_cloze(&dom.text_content(dom.body(), false));
-    let markdown = Walker::new(&dom, options, &mut changes, images, cloze).block(dom.body());
+    let markdown = Walker::new(&dom, options, &mut changes, images).block(dom.body());
     (kept.restore(trim(&tidy_lines(&markdown)), &mut changes.maths), changes)
 }
 

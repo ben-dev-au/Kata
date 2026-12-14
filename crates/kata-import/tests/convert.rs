@@ -794,3 +794,14 @@ fn a_table_kept_as_html_stays_inside_its_list_item() {
 fn an_ordered_list_may_start_at_nought() {
     assert_eq!(convert(r#"<ol start="0"><li>a</li><li>b</li></ol>"#).markdown, "0. a\n1. b");
 }
+
+#[test]
+fn an_address_outside_a_cloze_runs_past_a_double_colon() {
+    assert_eq!(convert("{{c1::x}}<br>https://a.org/x::y").markdown, "{{c1::x}}\n<https://a.org/x::y>");
+    // Inside one, the cloze's own parts still end it, split by tags or not.
+    assert_eq!(convert("{{c1::https://a.org::hint}}").markdown, "{{c1::<https://a.org>::hint}}");
+    assert_eq!(
+        convert("{{c1::<b>https://a.org</b>}} https://b.org::c").markdown,
+        "{{c1::**<https://a.org>**}} <https://b.org::c>"
+    );
+}

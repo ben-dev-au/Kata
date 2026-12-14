@@ -67,15 +67,16 @@ const ADDRESS: char = '\u{fdd3}';
 /// Markdown would link it anyway: inside one, nothing is escaped or read as
 /// formatting.
 pub(crate) fn escape(text: &str) -> String {
-    escape_in(text, holds_cloze(text))
+    escape_in(text, &mut 0)
 }
 
-/// `escape` for text from a field that does (or doesn't) hold a cloze, in
-/// which an address ends at the cloze's `::` or braces.
-pub(crate) fn escape_in(text: &str, cloze: bool) -> String {
+/// `escape` for one run of a field's text, `open` counting the clozes open
+/// where it starts (and left counting them where it ends). Inside a cloze,
+/// an address ends at the cloze's `::` or braces.
+pub(crate) fn escape_in(text: &str, open: &mut u32) -> String {
     let text = text.replace(ADDRESS, "\u{fffd}");
     let mut links = Vec::new();
-    let escaped = escape_text(&mark_addresses(&text, cloze, &mut links), false);
+    let escaped = escape_text(&mark_addresses(&text, open, &mut links), false);
     if links.is_empty() {
         return escaped;
     }
@@ -130,12 +131,20 @@ fn escape_text(text: &str, label: bool) -> String {
 
 /// `text` with each web address swapped for `ADDRESS`, its link pushed
 /// onto `links`.
-fn mark_addresses(text: &str, cloze: bool, links: &mut Vec<String>) -> String {
+fn mark_addresses(text: &str, open: &mut u32, links: &mut Vec<String>) -> String {
     let c: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < c.len() {
-        if let Some(end) = address_at(&c, i, cloze) {
+        if c[i] == '{' && opens_cloze(&c[i..]) {
+            *open = open.saturating_add(1);
+        } else if c[i] == '}' && c.get(i + 1) == Some(&'}') && *open > 0 {
+            *open -= 1;
+            out.push_str("}}");
+            i += 2;
+            continue;
+        }
+        if let Some(end) = address_at(&c, i, *open > 0) {
             let run: String = c[i..end].iter().collect();
             links.push(if starts_with_ignoring_case(&c[i..], "www.") {
                 format!("[{}](<http://{}>)", escape_label(&run), run.replace('\\', "\\\\"))
@@ -152,13 +161,12 @@ fn mark_addresses(text: &str, cloze: bool, links: &mut Vec<String>) -> String {
     out
 }
 
-/// Whether `text` opens a cloze: `{{c1::`, any number in place of 1.
-pub(crate) fn holds_cloze(text: &str) -> bool {
-    text.match_indices("{{").any(|(i, _)| {
-        let rest = text[i + 2..].strip_prefix(['c', 'C']).unwrap_or("");
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        digits > 0 && rest[digits..].starts_with("::")
-    })
+/// Whether `c` starts by opening a cloze: `{{c1::`, any number for 1.
+fn opens_cloze(c: &[char]) -> bool {
+    let rest = c.get(2..).filter(|_| c.starts_with(&['{', '{'])).unwrap_or(&[]);
+    let Some(rest) = rest.strip_prefix(&['c']).or_else(|| rest.strip_prefix(&['C'])) else { return false };
+    let digits = rest.iter().take_while(|d| d.is_ascii_digit()).count();
+    digits > 0 && rest[digits..].starts_with(&[':', ':'])
 }
 
 fn starts_with_ignoring_case(c: &[char], prefix: &str) -> bool {
@@ -168,8 +176,7 @@ fn starts_with_ignoring_case(c: &[char], prefix: &str) -> bool {
 /// Where a web address starting at `i` ends, if one starts there:
 /// `http://`, `https://` or `ftp://` not after a letter, or `www.` not after
 /// a letter or digit, then a letter or digit. It runs to white space, `<`
-/// or `>` (and, in text holding a cloze, to a brace or `::`, the cloze's
-/// parts), less the punctuation that ends a sentence and an unmatched `)`
+/// or `>` (and, inside a cloze, to a brace or `::`, the cloze's parts), less the punctuation that ends a sentence and an unmatched `)`
 /// or `]`, as Markdown's own links are found.
 fn address_at(c: &[char], i: usize, cloze: bool) -> Option<usize> {
     let prev = i.checked_sub(1).map(|k| c[k]);

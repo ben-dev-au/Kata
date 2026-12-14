@@ -67,8 +67,9 @@ pub(crate) struct Walker<'a> {
     /// Links being walked into: their text is escaped in full, since
     /// Markdown links no web address inside a link.
     in_link: usize,
-    /// Whether the field holds a cloze, whose `::` and braces end an address.
-    cloze: bool,
+    /// How many clozes are open where the text written so far ends: inside
+    /// one, its `::` and braces end an address.
+    clozes: std::cell::Cell<u32>,
     /// Each node's place among its parent's children, filled a parent at a
     /// time, so finding an element's neighbours costs no search.
     places: HashMap<Id, usize>,
@@ -86,7 +87,6 @@ impl<'a> Walker<'a> {
         options: &'a ConvertOptions<'a>,
         changes: &'a mut Changes,
         images: &'a mut Vec<Vec<u8>>,
-        cloze: bool,
     ) -> Self {
         Walker {
             dom,
@@ -96,7 +96,7 @@ impl<'a> Walker<'a> {
             depth: 0,
             structures: 0,
             in_link: 0,
-            cloze,
+            clozes: std::cell::Cell::new(0),
             places: HashMap::new(),
             image_shown: RefCell::new(HashMap::new()),
         }
@@ -136,10 +136,18 @@ impl<'a> Walker<'a> {
         None
     }
 
+    /// `text`, the next run of the field's text, escaped.
+    fn escaped(&self, text: &str) -> String {
+        let mut open = self.clozes.get();
+        let out = escape_in(text, &mut open);
+        self.clozes.set(open);
+        out
+    }
+
     /// Text below `id`, collapsed and escaped, for content too deep to walk.
     fn flat(&self, id: Id) -> String {
         let text = collapse(&self.dom.text_content(id, false));
-        if self.in_link > 0 { escape_label(&text) } else { escape_in(&text, self.cloze) }
+        if self.in_link > 0 { escape_label(&text) } else { self.escaped(&text) }
     }
 
     /// Markdown for a run of inline nodes.
@@ -148,7 +156,7 @@ impl<'a> Walker<'a> {
         for &n in nodes {
             if let Some(t) = self.dom.text(n) {
                 let t = collapse(t);
-                out.push_str(&if self.in_link > 0 { escape_label(&t) } else { escape_in(&t, self.cloze) });
+                out.push_str(&if self.in_link > 0 { escape_label(&t) } else { self.escaped(&t) });
                 continue;
             }
             let Some(any) = self.dom.any_tag(n) else { continue };
@@ -758,10 +766,9 @@ impl<'a> Walker<'a> {
             let kids: Vec<Id> =
                 self.dom.children(li).iter().copied().filter(|c| !nested.contains(c)).collect();
             let text = if self.depth >= MAX_DEPTH {
-                escape_in(
-                    &collapse(&kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>()),
-                    self.cloze,
-                )
+                self.escaped(&collapse(
+                    &kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>(),
+                ))
             } else {
                 self.depth += 1;
                 let t = self.item(&kids);

@@ -2449,7 +2449,7 @@
     "kind": "html"
   },
   {
-    "expected": "{{c1::x}}\n<https://a.org/x>::y",
+    "expected": "{{c1::x}}\n<https://a.org/x::y>",
     "input": "{{c1::x}}<br>https://a.org/x::y",
     "kind": "html"
   },
