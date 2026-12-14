@@ -739,13 +739,20 @@ impl<'a> Walker<'a> {
     /// A list, its nested lists indented below each item.
     fn list(&mut self, el: Id, depth: usize) -> String {
         let ordered = self.dom.tag(el) == Some("ol");
-        let mut i = 0;
+        // Numbered from `start` (Markdown reads up to nine digits).
+        let mut next = self
+            .dom
+            .attr(el, "start")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(1)
+            .min(999_999_999);
         let mut out = Vec::new();
         for li in self.dom.elements(el).collect::<Vec<_>>() {
             if self.dom.tag(li) != Some("li") {
                 continue;
             }
-            i += 1;
+            let number = next;
+            next += 1;
             let nested: Vec<Id> =
                 self.dom.elements(li).filter(|&c| matches!(self.dom.tag(c), Some("ul" | "ol"))).collect();
             let kids: Vec<Id> =
@@ -761,12 +768,16 @@ impl<'a> Walker<'a> {
                 self.depth -= 1;
                 t
             };
-            let marker = if ordered { format!("{i}. ") } else { "- ".to_string() };
+            let marker = if ordered { format!("{number}. ") } else { "- ".to_string() };
             let indent = "  ".repeat(depth);
             // Later lines are indented two spaces, as the prototype did; code
             // and tables go past the marker, or under a numbered item they
             // would end the list.
-            let width = if text.contains("\n```") || text.contains("\n|") { marker.len() } else { 2 };
+            let width = if text.contains("\n```") || text.contains("\n|") || text.contains("<table") {
+                marker.len()
+            } else {
+                2
+            };
             let body = trim(&text).replace('\n', &format!("\n{indent}{}", " ".repeat(width)));
             out.push(format!("{indent}{marker}{body}"));
             for c in nested {

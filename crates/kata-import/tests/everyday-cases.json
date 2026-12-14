@@ -495,7 +495,7 @@
     "kind": "html"
   },
   {
-    "expected": "1. three",
+    "expected": "3. three",
     "input": "<ol start=\"3\"><li>three</li></ol>",
     "kind": "html"
   },

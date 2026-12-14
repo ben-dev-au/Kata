@@ -767,3 +767,30 @@ fn many_empty_links_in_formatting_convert_quickly() {
     assert!(got.starts_with("**[https://x.org](https://x.org)**"), "{}", &got[..80]);
     assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
 }
+
+#[test]
+fn an_ordered_list_keeps_its_starting_number() {
+    assert_eq!(convert(r#"<ol start="3"><li>three</li><li>four</li></ol>"#).markdown, "3. three\n4. four");
+}
+
+#[test]
+fn a_table_kept_as_html_stays_inside_its_list_item() {
+    let table = r#"<table><tr><td colspan="2">x</td></tr></table>"#;
+    for html in [
+        format!("<ol><li>text{table}</li><li>next</li></ol>"),
+        format!("<ol><li>{table}</li><li>next</li></ol>"),
+    ] {
+        let md = convert(&html).markdown;
+        // Each later line sits past the `1. ` marker, so the list goes on.
+        assert!(
+            md.lines().skip(1).all(|l| l.is_empty() || l.starts_with("   ") || l.starts_with("2. ")),
+            "{md}"
+        );
+        assert!(md.ends_with("\n2. next"), "{md}");
+    }
+}
+
+#[test]
+fn an_ordered_list_may_start_at_nought() {
+    assert_eq!(convert(r#"<ol start="0"><li>a</li><li>b</li></ol>"#).markdown, "0. a\n1. b");
+}
