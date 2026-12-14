@@ -53,42 +53,91 @@ const PIECE_BYTES: usize = 4 * 1024;
 /// those before it in the tag, before the tree sees any.
 const MAX_ATTRIBUTES: usize = 1_000;
 
-/// The most attributes any tag in `html` has, counted as the tokenizer
-/// reads them (quoted values skipped whole), or more where unsure.
+/// Where the tokenizer can be inside a tag, by the standard's states.
+#[derive(Clone, Copy)]
+enum InTag {
+    Name,
+    BeforeAttribute,
+    Attribute,
+    AfterAttribute,
+    BeforeValue,
+    DoubleQuoted,
+    SingleQuoted,
+    Unquoted,
+    AfterValue,
+    SelfClosing,
+}
+
+const IN_TAG: usize = 10;
+
+/// The state after `c`, with the attributes begun so far; `None` where
+/// the tag ends.
+fn in_tag(at: InTag, c: u8, count: usize) -> Option<(InTag, usize)> {
+    let space = matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
+    Some(match (at, c) {
+        (InTag::DoubleQuoted, b'"') | (InTag::SingleQuoted, b'\'') => (InTag::AfterValue, count),
+        (InTag::DoubleQuoted | InTag::SingleQuoted, _) => (at, count),
+        (_, b'>') => return None,
+        (InTag::BeforeValue, b'"') => (InTag::DoubleQuoted, count),
+        (InTag::BeforeValue, b'\'') => (InTag::SingleQuoted, count),
+        (InTag::BeforeValue, _) if space => (at, count),
+        (InTag::BeforeValue, _) => (InTag::Unquoted, count),
+        (InTag::Unquoted, _) if space => (InTag::BeforeAttribute, count),
+        (InTag::Unquoted, _) => (at, count),
+        (InTag::AfterValue | InTag::SelfClosing, _) => return in_tag(InTag::BeforeAttribute, c, count),
+        (_, b'/') => (InTag::SelfClosing, count),
+        (InTag::Attribute | InTag::AfterAttribute, b'=') => (InTag::BeforeValue, count),
+        (InTag::Name, _) if space => (InTag::BeforeAttribute, count),
+        (InTag::Attribute, _) if space => (InTag::AfterAttribute, count),
+        (InTag::Name | InTag::Attribute, _) => (at, count),
+        (InTag::BeforeAttribute | InTag::AfterAttribute, _) if space => (at, count),
+        (InTag::BeforeAttribute | InTag::AfterAttribute, _) => (InTag::Attribute, count + 1),
+    })
+}
+
+/// The most attributes any tag in `html` may have, counted as the
+/// tokenizer reads a tag. Every `<` that could open one (a start or an
+/// end tag) is followed from there whatever came before it, so neither a
+/// comment, a script nor a stray quote hides a tag from the count; text
+/// that only looks like a tag may count too.
 fn most_attributes(html: &str) -> usize {
     let b = html.as_bytes();
-    let (mut most, mut i) = (0, 0);
-    while i < b.len() {
-        if b[i] != b'<' || !b.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
-            i += 1;
+    // In each state, the most attributes of any tag the scan may be in.
+    let mut live: [Option<usize>; IN_TAG] = [None; IN_TAG];
+    let mut most = 0;
+    for (i, &c) in b.iter().enumerate() {
+        let opens = c.is_ascii_alphabetic() && (b[..i].ends_with(b"<") || b[..i].ends_with(b"</"));
+        if opens {
+            live[InTag::Name as usize] = live[InTag::Name as usize].max(Some(0));
+        } else if live.iter().all(Option::is_none) {
             continue;
         }
-        i += 1;
-        let mut count = 0;
-        let mut after_space = false;
-        while i < b.len() && b[i] != b'>' {
-            match b[i] {
-                b'"' | b'\'' if i > 0 && b[i - 1] == b'=' => {
-                    let quote = b[i];
-                    i += 1;
-                    while i < b.len() && b[i] != quote {
-                        i += 1;
-                    }
-                }
-                b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/' => after_space = true,
-                _ => {
-                    if after_space {
-                        count += 1;
-                    }
-                    after_space = false;
-                }
+        let mut next: [Option<usize>; IN_TAG] = [None; IN_TAG];
+        for (at, count) in STATES.iter().zip(live) {
+            let Some(count) = count else { continue };
+            match in_tag(*at, c, count) {
+                Some((to, count)) => next[to as usize] = next[to as usize].max(Some(count)),
+                None => most = most.max(count),
             }
-            i += 1;
         }
-        most = most.max(count);
+        live = next;
     }
-    most
+    live.into_iter().flatten().fold(most, usize::max)
 }
+
+/// The states in order, as `live` holds them.
+const STATES: [InTag; IN_TAG] = [
+    InTag::Name,
+    InTag::BeforeAttribute,
+    InTag::Attribute,
+    InTag::AfterAttribute,
+    InTag::BeforeValue,
+    InTag::DoubleQuoted,
+    InTag::SingleQuoted,
+    InTag::Unquoted,
+    InTag::AfterValue,
+    InTag::SelfClosing,
+];
 
 /// Elements that never hold anything.
 const VOID: [&str; 13] =

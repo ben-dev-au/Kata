@@ -55,13 +55,14 @@ pub(crate) fn wrap(s: &str, open: &str, close: &str) -> String {
     if mid.is_empty() { s.to_string() } else { format!("{lead}{open}{mid}{close}{trail}") }
 }
 
-/// Text escaped so Markdown shows it as written: backslashes, `*`, `` ` ``
-/// and `<`; an `_` that could open or close emphasis; a `$` that could open
-/// maths; and a list, heading or quote marker starting a line.
+/// Text escaped so Markdown shows it as written: backslashes, `*`, `` ` ``,
+/// `<` and `[` (so no link or footnote begins); an `_` that could open or
+/// close emphasis; a `$` that could open maths; and a list, heading or quote
+/// marker starting a line.
 pub(crate) fn escape(text: &str) -> String {
     let mut first = String::with_capacity(text.len() + 8);
     for c in text.chars() {
-        if matches!(c, '\\' | '*' | '`' | '<') {
+        if matches!(c, '\\' | '*' | '`' | '<' | '[') {
             first.push('\\');
         }
         first.push(c);
@@ -142,7 +143,9 @@ fn escape_markers(s: &str) -> String {
     out
 }
 
-/// A name as JavaScript's `encodeURI` writes it.
+/// A name as JavaScript's `encodeURI` writes it, except that a name
+/// starting `inline:` has that colon escaped, so it never reads as an image
+/// written into the field (`inline:<n>`).
 pub(crate) fn encode_uri(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -155,7 +158,10 @@ pub(crate) fn encode_uri(s: &str) -> String {
             }
         }
     }
-    out
+    match out.strip_prefix("inline:") {
+        Some(rest) => format!("inline%3A{rest}"),
+        None => out,
+    }
 }
 
 /// An address read as JavaScript's `decodeURIComponent` reads it; `None`

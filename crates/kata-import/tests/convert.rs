@@ -4,8 +4,10 @@
 //! that reaches every branch; the Rust converter must give the same.
 
 use std::collections::BTreeSet;
+use std::fmt::Write;
+use std::time::{Duration, Instant};
 
-use kata_import::convert::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, to_markdown};
+use kata_import::convert::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, guess_language, to_markdown};
 use serde_json::Value;
 
 fn convert(html: &str) -> kata_import::convert::Converted {
@@ -180,4 +182,215 @@ fn a_large_ordinary_field_is_still_parsed() {
     let got = convert(&html);
     assert_eq!(got.changes.read_as_text, 0);
     assert!(got.markdown.starts_with("Some **bold** and **red** text\nSome"));
+}
+
+/// Fields whose reading once grew with the square of their size each took
+/// over ten seconds here; read in one pass, they take milliseconds.
+const QUICK: Duration = Duration::from_secs(2);
+
+#[test]
+fn many_blank_lines_are_guessed_quickly() {
+    let code = format!("x{}x", "\n".repeat(50_000));
+    let started = Instant::now();
+    assert_eq!(guess_language(&code), None);
+    assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
+    // Statements indented, and after blank lines, still count.
+    assert_eq!(guess_language("if x:\n\n    import os\n\n    def f(self): pass\n"), Some("python"));
+}
+
+#[test]
+fn a_tag_with_many_attributes_after_a_comment_is_read_as_text() {
+    let names: String = (0..2_000).fold(String::new(), |mut s, i| {
+        write!(s, " a{i}").unwrap();
+        s
+    });
+    for html in [
+        // A quote in a comment, in a script, or after `=` and a space, or an
+        // end tag: none may hide a tag's attributes from the count.
+        format!("<!-- <a b=\" --><p{names}>x</p><!-- \" -->"),
+        format!("<script>'<a b=\"'</script><p{names}>x</p>\""),
+        format!("<p x= \">\"{names}>x</p>"),
+        format!("<p>x</p{names}>"),
+    ] {
+        assert_eq!(convert(&html).changes.read_as_text, 1, "{}", &html[..30]);
+    }
+    // Quoted values are still skipped whole.
+    let words = "word ".repeat(2_000);
+    let got = convert(&format!("<img alt=\"{words}\" src=\"heart.png\">"));
+    assert_eq!(got.changes.read_as_text, 0);
+}
+
+#[test]
+fn a_long_style_is_read_quickly() {
+    let html = format!("<span style=\"{}color: red\">x</span>", "margin:0;".repeat(15_000));
+    let started = Instant::now();
+    let got = convert(&html);
+    assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
+    assert_eq!(got.changes.colour, 1);
+    assert_eq!(got.markdown, "**x**");
+}
+
+#[test]
+fn a_ragged_wide_table_stays_html() {
+    // One wide row would pad every other row to its width.
+    let html = format!(
+        "<table><tr>{}</tr>{}</table>",
+        "<td>x</td>".repeat(3_000),
+        "<tr><td>y</td></tr>".repeat(3_000)
+    );
+    let got = convert(&html);
+    assert_eq!(got.changes.kept_html, 1);
+    assert!(got.markdown.len() < 2 * html.len(), "{}", got.markdown.len());
+    // A row short a cell or two is still Markdown.
+    let got = convert("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>");
+    assert_eq!(got.changes.kept_html, 0);
+    assert_eq!(got.markdown, "| a | b |\n| --- | --- |\n| c |  |");
+}
+
+fn convert_code(html: &str, code_field: bool, hint: Option<&str>) -> kata_import::convert::Converted {
+    let media = BTreeSet::from(["heart.png".to_string()]);
+    to_markdown(html, &ConvertOptions { media: &media, code_field, language_hint: hint })
+}
+
+#[test]
+fn a_fence_outlasts_backtick_runs_in_the_code() {
+    assert_eq!(convert("<pre>a\n````\nb</pre>").markdown, "`````\na\n````\nb\n`````");
+    assert_eq!(convert("<pre>a ` b</pre>").markdown, "```\na ` b\n```");
+}
+
+#[test]
+fn inline_code_outlasts_its_backtick_runs() {
+    assert_eq!(convert("<code>a``b</code>").markdown, "``` a``b ```");
+    assert_eq!(convert("<code>a`b</code>").markdown, "`` a`b ``");
+    assert_eq!(convert("<code>ab</code>").markdown, "`ab`");
+}
+
+#[test]
+fn tidying_leaves_code_blocks_alone() {
+    // Two blank lines between functions, and a space at a line's end.
+    let code = "def a():\n    pass\n\n\ndef b():   \n    pass";
+    assert_eq!(convert(&format!("<pre>{code}</pre>")).markdown, format!("```python\n{code}\n```"));
+    let got = convert(&format!("<blockquote><pre>{code}</pre></blockquote>"));
+    assert!(got.markdown.contains(">     pass\n> \n> \n> def b():   \n"), "{:?}", got.markdown);
+}
+
+#[test]
+fn an_image_inside_inline_code_is_neither_stored_nor_counted() {
+    for html in [
+        "<code>a<img src=\"heart.png\"></code>",
+        "<code>a<img src=\"data:image/png;base64,aGVsbG8=\"></code>",
+        "<span style=\"font-family: monospace\">a<img src=\"heart.png\"></span>",
+    ] {
+        let got = convert(html);
+        assert_eq!(got.markdown, "`a`", "{html}");
+        let stored = (got.changes.images, got.changes.linked.len(), got.inline_images.len());
+        assert_eq!(stored, (0, 0, 0), "{html}");
+    }
+}
+
+#[test]
+fn a_div_attribute_holding_a_greater_than_is_skipped_whole() {
+    let got = convert_code("<div title=\"a > b\">line</div><div class='x>y'>two</div>", true, None);
+    assert_eq!(got.markdown, "```\nline\ntwo\n```");
+    let got = convert_code("<span title=\"a>b\">x = 1</span>", true, None);
+    assert_eq!(got.markdown, "```\nx = 1\n```");
+}
+
+#[test]
+fn a_language_prefix_counts_only_at_a_class_start() {
+    let got = convert_code("<pre class=\"notlanguage-python\">x = 1</pre>", false, Some("rust"));
+    assert_eq!(got.markdown, "```rust\nx = 1\n```");
+    assert_eq!((got.changes.code_stated, got.changes.code_from_deck), (0, 1));
+    let got = convert_code("<pre class=\"hljs language-python\">x = 1</pre>", false, Some("rust"));
+    assert_eq!(got.markdown, "```python\nx = 1\n```");
+}
+
+#[test]
+fn data_lang_names_the_language() {
+    let got = convert_code("<pre data-lang=\"python\">x = 1</pre>", false, Some("rust"));
+    assert_eq!(got.markdown, "```python\nx = 1\n```");
+    assert_eq!(got.changes.code_stated, 1);
+}
+
+#[test]
+fn a_code_field_keeps_its_stated_language() {
+    let got = convert_code("<code class=\"language-python\">print(1)</code>", true, Some("rust"));
+    assert_eq!(got.markdown, "```python\nprint(1)\n```");
+    assert_eq!((got.changes.code_stated, got.changes.code_from_deck), (1, 0));
+    // With none stated, the deck's language still counts.
+    let got = convert_code("print(1)", true, Some("rust"));
+    assert_eq!(got.markdown, "```rust\nprint(1)\n```");
+    assert_eq!(got.changes.code_from_deck, 1);
+}
+
+#[test]
+fn bracketed_text_stays_text() {
+    assert_eq!(convert("[Chapter 1](/notes)").markdown, "\\[Chapter 1](/notes)");
+    // A link the HTML makes is still a link.
+    assert_eq!(convert("<a href=\"https://e.com\">[1]</a>").markdown, "[\\[1]](https://e.com)");
+}
+
+#[test]
+fn private_use_text_never_becomes_a_formula() {
+    for html in ["&#xe000;0&#xe001; and \\(x\\)", "\u{e000}0\u{e001} and \\(x\\)"] {
+        let got = convert(html);
+        assert_eq!(got.markdown, "\u{e000}0\u{e001} and $x$", "{html}");
+        assert_eq!(got.changes.maths, 1);
+    }
+    // Characters the converter keeps for itself, written into a field, are
+    // read as unknown characters.
+    for html in ["&#xFDD0;0&#64977; and \\(x\\)", "\u{fdd0}0\u{fdd1} and \\(x\\)"] {
+        let got = convert(html);
+        assert_eq!(got.markdown, "\u{fffd}0\u{fffd} and $x$", "{html}");
+        assert_eq!(got.changes.maths, 1);
+    }
+}
+
+#[test]
+fn a_less_than_in_maths_is_kept() {
+    assert_eq!(convert("\\(a < b > d\\)").markdown, "$a < b > d$");
+    assert_eq!(convert("\\(1 <2\\)").markdown, "$1 <2$");
+    assert_eq!(convert("\\(x<sup>2</sup>\\)").markdown, "$x2$");
+}
+
+#[test]
+fn maths_in_code_stays_as_written() {
+    let got = convert("<pre>re.match(r\"\\(\\d+\\)\", s)</pre>and \\(x\\)");
+    assert!(got.markdown.contains("\nre.match(r\"\\(\\d+\\)\", s)\n```"), "{:?}", got.markdown);
+    assert!(got.markdown.ends_with("\n\nand $x$"), "{:?}", got.markdown);
+    assert_eq!(got.changes.maths, 1);
+    let got = convert_code("re.match(r\"\\(\\d+\\)\", s)", true, None);
+    assert_eq!(got.markdown, "```\nre.match(r\"\\(\\d+\\)\", s)\n```");
+    assert_eq!(got.changes.maths, 0);
+    assert_eq!(convert("<code>\\(a &lt; b\\)</code>").markdown, "`\\(a < b\\)`");
+    // Anki plays a sound wherever it is written, so it goes from code too.
+    let got = convert("<pre>x[sound:a.mp3]</pre>");
+    assert_eq!((got.markdown.as_str(), got.changes.sounds), ("```\nx\n```", 1));
+}
+
+#[test]
+fn a_package_image_named_like_an_inline_one_keeps_its_own_link() {
+    let media = BTreeSet::from(["inline:0".to_string()]);
+    let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+    let got = to_markdown("<img src=\"inline:0\"> <img src=\"data:image/png;base64,aGVsbG8=\">", &options);
+    assert_eq!(got.markdown, "![](inline%3A0) ![](inline:0)");
+    assert_eq!(got.changes.linked, ["inline:0"]);
+}
+
+#[test]
+fn table_footer_rows_are_kept() {
+    let got = convert(
+        "<table><thead><tr><th>Item</th><th>Cost</th></tr></thead><tbody><tr><td>a</td><td>1</td></tr></tbody>\
+         <tfoot><tr><td>Total</td><td>1</td></tr></tfoot></table>",
+    );
+    assert_eq!(got.markdown, "| Item | Cost |\n| --- | --- |\n| a | 1 |\n| Total | 1 |");
+}
+
+#[test]
+fn a_percent_encoded_inline_image_decodes_to_its_bytes() {
+    let got = convert("<img src=\"data:image/png,%89PNG%0D%0A%1A%0A\">");
+    assert_eq!(got.inline_images, [b"\x89PNG\r\n\x1a\n".to_vec()]);
+    // A `%` that starts no escape stays as written.
+    let got = convert("<img src=\"data:image/svg+xml,<svg width='100%'/>\">");
+    assert_eq!(got.inline_images, [b"<svg width='100%'/>".to_vec()]);
 }

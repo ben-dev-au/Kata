@@ -4,9 +4,10 @@
 //! language; inline formatting as Markdown's own; anything Markdown can't
 //! hold either dropped (and counted) or kept as plain HTML.
 
-use super::code::{fence, guess_language, language_from_class};
+use super::code::{alias, fence, guess_language, language_from_class, longest_run};
 use super::dom::{Dom, Id};
 use super::escape::{collapse, decode_uri_component, encode_uri, escape, space, trim, wrap};
+use super::maths::as_written;
 use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
 
 /// Elements that start a block of their own.
@@ -93,11 +94,10 @@ impl<'a> Walker<'a> {
     fn language_around(&self, id: Id) -> Option<&'static str> {
         let mut at = Some(id);
         while let Some(e) = at {
-            if self.dom.any_tag(e).is_some() {
-                let names = format!("{} {}", self.class(e), self.dom.attr(e, "data-lang").unwrap_or(""));
-                if let Some(language) = language_from_class(&names) {
-                    return Some(language);
-                }
+            if self.dom.any_tag(e).is_some()
+                && let Some(language) = stated_language(self.dom, e)
+            {
+                return Some(language);
             }
             at = self.dom.node(e).parent;
         }
@@ -135,7 +135,11 @@ impl<'a> Walker<'a> {
                     out.push('\n');
                 }
                 tag => {
-                    let inner = self.inline_of(n);
+                    // Code shows its text alone, so what is below it is
+                    // neither walked nor stored.
+                    let code = matches!(tag, Some("code" | "kbd" | "tt"))
+                        || (matches!(tag, Some("span" | "font")) && self.mono(n));
+                    let inner = if code { String::new() } else { self.inline_of(n) };
                     out.push_str(&self.formatted(n, tag, inner));
                 }
             }
@@ -183,11 +187,17 @@ impl<'a> Walker<'a> {
 
     /// An element's text as inline code.
     fn code_span(&self, n: Id) -> String {
-        let text = self.dom.text_content(n, false);
+        let text = as_written(&self.dom.text_content(n, false));
         if trim(&text).is_empty() {
             return String::new();
         }
-        if text.contains('`') { format!("`` {text} ``") } else { format!("`{text}`") }
+        match longest_run(&text, '`') {
+            0 => format!("`{text}`"),
+            ticks => {
+                let tick = "`".repeat(ticks + 1);
+                format!("{tick} {text} {tick}")
+            }
+        }
     }
 
     /// A `span`, `font` or `mark`: colour becomes bold, and bold or italic
@@ -287,7 +297,7 @@ impl<'a> Walker<'a> {
                 let mut lines = Vec::new();
                 while let Some(&m) = kids.get(k) {
                     if matches!(self.dom.tag(m), Some("div" | "p")) && self.mono(m) {
-                        lines.push(self.dom.text_content(m, false).replace('\u{a0}', " "));
+                        lines.push(as_written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
                     } else if !self.dom.text(m).is_some_and(|t| trim(t).is_empty()) {
                         break;
                     }
@@ -372,7 +382,7 @@ impl<'a> Walker<'a> {
                 .or_else(|| self.find(el, |d| self.dom.tag(d) == Some("pre")))
                 .unwrap_or(el)
         };
-        let text = self.dom.text_content(pre, true).replace('\u{a0}', " ");
+        let text = as_written(&self.dom.text_content(pre, true)).replace('\u{a0}', " ");
         let code = text.strip_prefix('\n').unwrap_or(&text).trim_end_matches(space).to_string();
         self.changes.code_blocks += 1;
         let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
@@ -411,7 +421,7 @@ impl<'a> Walker<'a> {
         for c in self.dom.elements(el) {
             match self.dom.tag(c) {
                 Some("tr") => rows.push(c),
-                Some("tbody" | "thead") => {
+                Some("tbody" | "thead" | "tfoot") => {
                     rows.extend(self.dom.elements(c).filter(|&r| self.dom.tag(r) == Some("tr")));
                 }
                 _ => {}
@@ -423,7 +433,7 @@ impl<'a> Walker<'a> {
                     || self.dom.has_attr(d, "colspan")
                     || matches!(self.dom.tag(d), Some("table" | "ul" | "ol" | "pre")))
         });
-        if rows.is_empty() || complex.is_some() {
+        if rows.is_empty() || complex.is_some() || too_ragged(self.dom, &rows) {
             self.changes.kept_html += 1;
             return self.clean(el);
         }
@@ -499,22 +509,31 @@ impl<'a> Walker<'a> {
     }
 }
 
+/// The language an element's `class` or `data-lang` states.
+pub(crate) fn stated_language(dom: &Dom, e: Id) -> Option<&'static str> {
+    let class = dom.attr(e, "class").unwrap_or("");
+    let lang = dom.attr(e, "data-lang").unwrap_or("");
+    language_from_class(&format!("{class} {lang}")).or_else(|| alias(&lang.trim().to_lowercase()))
+}
+
 /// Whether a style sets a colour or background, as a declaration of its own.
 fn sets_colour(style: &str) -> bool {
-    let c: Vec<char> = style.chars().collect();
-    (0..=c.len()).any(|i| {
-        if i > 0 && c[i - 1] != ';' {
-            return false;
-        }
-        let mut j = i;
-        while j < c.len() && space(c[j]) {
-            j += 1;
-        }
-        let rest: String = c[j..].iter().collect();
-        ["background-color", "background", "color"].iter().any(|p| {
-            rest.strip_prefix(p).is_some_and(|after| after.trim_start_matches(space).starts_with(':'))
-        })
+    style.split(';').any(|declaration| {
+        let d = declaration.trim_start_matches(space);
+        ["background-color", "background", "color"]
+            .iter()
+            .any(|p| d.strip_prefix(p).is_some_and(|after| after.trim_start_matches(space).starts_with(':')))
     })
+}
+
+/// Whether padding each row to the widest would more than double a
+/// table's cells, as one very wide row among many narrow ones would: as
+/// Markdown, such a table would multiply the field's size.
+fn too_ragged(dom: &Dom, rows: &[Id]) -> bool {
+    let widths: Vec<usize> = rows.iter().map(|&r| dom.elements(r).count()).collect();
+    let cells: usize = widths.iter().sum();
+    let padded = widths.iter().max().map_or(0, |w| w * rows.len());
+    padded - cells > cells + 500
 }
 
 /// Whether a style declares `property` with a value starting with one of `values`.
@@ -570,16 +589,31 @@ fn inline_image(data: &str) -> Inline {
     if estimate > INLINE_IMAGE_BYTES {
         return Inline::TooLarge;
     }
-    let bytes = if base64 {
-        decode_base64(body)
-    } else {
-        decode_uri_component(body).map(String::into_bytes).or_else(|| Some(body.as_bytes().to_vec()))
-    };
+    let bytes = if base64 { decode_base64(body) } else { Some(decode_percent(body)) };
     match bytes {
         Some(b) if b.len() > INLINE_IMAGE_BYTES => Inline::TooLarge,
         Some(b) if !b.is_empty() => Inline::Bytes(b),
         _ => Inline::Unreadable,
     }
+}
+
+/// Percent escapes read as the bytes they stand for; a `%` that starts no
+/// escape stays as it is.
+fn decode_percent(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = s.get(i + 1..i + 3).filter(|h| b[i] == b'%' && h.bytes().all(|c| c.is_ascii_hexdigit()));
+        if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Standard base64, white space ignored and padding optional.
