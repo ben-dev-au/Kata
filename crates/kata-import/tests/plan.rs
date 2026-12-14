@@ -777,3 +777,36 @@ fn an_edit_made_after_planning_is_kept_under_update() {
     import(&mut lib, &replace);
     assert_ne!(lib.card(card).unwrap().unwrap().back, "my own answer", "Replace takes the file's");
 }
+
+#[test]
+fn a_hint_of_the_back_on_the_first_card_keeps_it_on_the_back() {
+    let package = two_card_note(
+        "Vocab with a hint",
+        &["Front", "Back"],
+        vec![template("{{Front}} {{hint:Back}}", "{{Back}}"), template("{{Back}}", "{{Front}}")],
+        &["cat", "chat"],
+    );
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let card = &plan.cards[0].card;
+    assert_eq!(
+        (card.new.kind, card.new.front.as_str(), card.new.back.as_str()),
+        (CardKind::Reversed, "cat", "chat")
+    );
+}
+
+#[test]
+fn more_elements_bare_attributes_and_spaced_tags_are_html() {
+    let plan = plan_rows(&rows(&[
+        ["<ruby>漢字<rt>かんじ</rt></ruby>", "kanji"],
+        ["<td nowrap>z", "a cell"],
+        ["<p >spaced", "a paragraph"],
+        ["<td nowrap colspan=2>wide", "two attributes"],
+        ["if a<b then x and p<q", "plain"],
+    ]));
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    for front in &fronts[..4] {
+        assert!(!front.contains("\\<"), "read as text: {front}");
+        assert!(!front.contains("nowrap") && !front.contains("ruby") && !front.contains("<p"), "{front}");
+    }
+    assert_eq!(fronts[4], "if a\\<b then x and p\\<q");
+}

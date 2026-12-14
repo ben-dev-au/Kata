@@ -227,14 +227,20 @@ fn hashed(images: &[Vec<u8>]) -> u64 {
 
 /// The HTML elements a card's text is written with; any other `<word` is
 /// plain text, as `Vec<String>` or `a<b` are.
-const ELEMENTS: &str = "a b big blockquote br center code dd del div dl dt em font h1 h2 h3 h4 h5 h6 hr i img \
-     ins kbd li mark ol p pre s small span strike strong sub sup table tbody td th thead tr tt u ul";
+const ELEMENTS: &str = "a abbr article audio b big blockquote br caption center cite code dd del details div dl \
+     dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd label li mark nobr ol p pre q rp \
+     rt ruby s samp section small source span strike strong sub summary sup table tbody td th thead tr tt u ul var \
+     video wbr";
+
+/// The most of a tag read, so a cell of many `<` is read in time linear in its length.
+const TAG_CHARS: usize = 1_024;
 
 /// A cell holding an HTML tag: a known element, opened (`<b>`, `<br/>`,
-/// `<img src=..>`) or closed (`</b>`).
+/// `<p >`, `<td nowrap>`, `<img src=..>`) or closed (`</b>`).
 fn looks_like_html(cell: &str) -> bool {
     cell.match_indices('<').any(|(i, _)| {
         let rest = &cell[i + 1..];
+        let rest = &rest[..rest.char_indices().nth(TAG_CHARS).map_or(rest.len(), |(end, _)| end)];
         let (closing, rest) = rest.strip_prefix('/').map_or((false, rest), |r| (true, r));
         let name_len = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
         let name = rest[..name_len].to_ascii_lowercase();
@@ -242,18 +248,53 @@ fn looks_like_html(cell: &str) -> bool {
             return false;
         }
         let after = &rest[name_len..];
+        if closing {
+            return after.trim_start().starts_with('>');
+        }
+        tag_ends(after)
+    })
+}
+
+/// Whether what follows an element's name ends its opening tag: any
+/// attributes (`name`, `name=value`, `name="value"`), each after white
+/// space, then `>` or `/>`.
+fn tag_ends(mut after: &str) -> bool {
+    loop {
         if after.starts_with('>') || after.starts_with("/>") {
             return true;
         }
         let spaced = after.trim_start();
-        if closing || spaced.len() == after.len() {
-            return closing && spaced.starts_with('>');
+        if spaced.len() == after.len() {
+            return false;
         }
-        // An attribute: a name and `=`, as in `<img src="..">`.
-        let attribute =
-            spaced.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(spaced.len());
-        spaced.starts_with("/>") || attribute > 0 && spaced[attribute..].trim_start().starts_with('=')
-    })
+        if spaced.starts_with('>') || spaced.starts_with("/>") {
+            return true;
+        }
+        let name = spaced
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':')))
+            .unwrap_or(spaced.len());
+        if name == 0 {
+            return false;
+        }
+        let rest = &spaced[name..];
+        after = match rest.trim_start().strip_prefix('=').map(str::trim_start) {
+            None => rest,
+            Some(value) => {
+                if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+                    let Some(end) = value[1..].find(quote) else { return false };
+                    &value[end + 2..]
+                } else {
+                    let end = value
+                        .find(|c: char| c.is_whitespace() || matches!(c, '>' | '<'))
+                        .unwrap_or(value.len());
+                    if end == 0 {
+                        return false;
+                    }
+                    &value[end..]
+                }
+            }
+        };
+    }
 }
 
 /// Whether the front holds a `{{c1::..}}` cloze.
