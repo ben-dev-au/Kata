@@ -34,6 +34,9 @@ impl Decoder {
     /// when the writer would have cached it.
     fn read(&mut self, s: &str, key: bool) -> Result<String, ImportError> {
         if let Some(code) = s.strip_prefix('^').filter(|c| *c != " " && !c.is_empty()) {
+            if code.len() > 2 {
+                return Err(damaged("a bad cache code"));
+            }
             let mut n = 0;
             for c in code.chars() {
                 let digit = (c as usize)
@@ -44,7 +47,10 @@ impl Decoder {
             }
             return self.cache.get(n).cloned().ok_or_else(|| damaged("a cache code for nothing"));
         }
-        if s.len() > 3 && (key || s.starts_with("~:") || s.starts_with("~#") || s.starts_with("~$")) {
+        // The writer counts UTF-16 units, as JavaScript's strings do.
+        if s.encode_utf16().nth(3).is_some()
+            && (key || s.starts_with("~:") || s.starts_with("~#") || s.starts_with("~$"))
+        {
             if self.next == CACHE_SIZE {
                 self.next = 0;
             }

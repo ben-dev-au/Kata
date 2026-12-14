@@ -374,3 +374,28 @@ fn the_notes_read() {
     assert_eq!(source.cards[4].front, "The default subnet mask for a /24 network is {{c1::255.255.255.0}}.");
     assert_eq!(source.name, "obsidian-notes");
 }
+
+fn mochi_with(entry: &str, data: &str) -> Result<Package, ImportError> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(dir.path(), "made-up.mochi", &zip(&[Entry::stored(entry, data.as_bytes().to_vec())]));
+    mochi::read(&file, &Limits::DEFAULT)
+}
+
+#[test]
+fn a_short_non_ascii_key_is_not_cached() {
+    // Transit's writer caches a key longer than 3 UTF-16 units: `~:cards`
+    // is code 0, `~:content` 1 and `~:id` 2, but the two-character key isn't
+    // cached at all, though it is 6 bytes.
+    let json = r#"["^ ","~:cards",[["^ ","中文","x","~:content","A\n---\nB","~:id","c1"],["^ ","^1","C\n---\nD","^2","c2"]]]"#;
+    let package = mochi_with("data.json", json).unwrap();
+    let second = &package.notes[1];
+    assert_eq!((second.guid.as_str(), second.fields[0].as_str()), ("mochi:c2", "C"));
+}
+
+#[test]
+fn a_long_cache_code_is_damaged_not_a_panic() {
+    for code in ["^LLLLLLLLLLLL", "^000"] {
+        let json = format!(r#"["^ ","~:cards",[["^ ","{code}","x"]]]"#);
+        assert!(matches!(mochi_with("data.json", &json), Err(ImportError::Damaged(_))), "{code}");
+    }
+}

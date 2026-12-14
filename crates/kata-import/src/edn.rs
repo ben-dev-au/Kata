@@ -238,13 +238,7 @@ impl Reader<'_> {
                         b'r' => out.push(b'\r'),
                         b'"' | b'\\' => out.push(e),
                         b'u' => {
-                            let hex = self
-                                .s
-                                .get(self.at..self.at + 4)
-                                .ok_or_else(|| unsupported("a short \\u escape"))?;
-                            self.at += 4;
-                            let code =
-                                std::str::from_utf8(hex).ok().and_then(|h| u32::from_str_radix(h, 16).ok());
+                            let code = self.hex4()?.map(|unit| self.after_surrogate(unit)).transpose()?;
                             let c = code.and_then(char::from_u32).unwrap_or('\u{fffd}');
                             out.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
                         }
@@ -255,6 +249,31 @@ impl Reader<'_> {
             }
         }
         String::from_utf8(out).map_err(|_| unsupported("text that isn't UTF-8"))
+    }
+
+    /// The four hex digits of a `\u` escape, as a number when they are hex.
+    fn hex4(&mut self) -> Result<Option<u32>, ImportError> {
+        let hex = self.s.get(self.at..self.at + 4).ok_or_else(|| unsupported("a short \\u escape"))?;
+        self.at += 4;
+        Ok(std::str::from_utf8(hex).ok().and_then(|h| u32::from_str_radix(h, 16).ok()))
+    }
+
+    /// The character an escaped UTF-16 `unit` starts: a character past
+    /// U+FFFF is written as a pair of escapes, which must come together.
+    fn after_surrogate(&mut self, unit: u32) -> Result<u32, ImportError> {
+        let half = || unsupported("half of a surrogate pair");
+        match unit {
+            0xD800..=0xDBFF => {
+                if self.s.get(self.at..self.at + 2) != Some(&b"\\u"[..]) {
+                    return Err(half());
+                }
+                self.at += 2;
+                let low = self.hex4()?.filter(|low| (0xDC00..=0xDFFF).contains(low)).ok_or_else(half)?;
+                Ok(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+            }
+            0xDC00..=0xDFFF => Err(half()),
+            _ => Ok(unit),
+        }
     }
 }
 
@@ -340,5 +359,14 @@ mod tests {
         assert_eq!(v.get("c"), Some(&Value::Inst(1_000)));
         assert!(parse("#uuid \"x\"").is_err());
         assert!(parse("{:a}").is_err());
+    }
+
+    #[test]
+    fn an_escaped_surrogate_pair_reads_as_one_character() {
+        assert_eq!(parse(r#""\uD83D\uDE00 x""#).unwrap(), Value::Str("\u{1F600} x".into()));
+        assert_eq!(parse(r#""\u00e9""#).unwrap(), Value::Str("\u{e9}".into()));
+        for half in [r#""\uD83D x""#, r#""\uDE00""#, r#""\uD83D\u0041""#] {
+            assert!(matches!(parse(half), Err(ImportError::Unsupported(_))), "{half}");
+        }
     }
 }
