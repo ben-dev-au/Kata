@@ -670,9 +670,16 @@ export class FakeCore implements CoreApi {
       }
       const places = this.#places();
       const studied = this.#lastStudied();
+      // A deck's tree: its first new cards across every deck inside it, as Review due on it takes them.
+      const treeNew = (deck: string) => {
+        const cards = subtree(places, deck).flatMap((d) => (places.get(d)?.hidden ? [] : (this.#cards.get(d) ?? []).filter((c) => !c.suspended)));
+        return this.#slotted(cards, begun, slots).length;
+      };
       return {
         day: counted(day),
-        decks: this.#decks.filter((d) => !places.get(d.id)?.hidden).map((d) => this.#summary(d, { day, begun, slots, taken }, places.get(d.id), studied)),
+        decks: this.#decks
+          .filter((d) => !places.get(d.id)?.hidden)
+          .map((d) => ({ ...this.#summary(d, { day, begun, slots, taken }, places.get(d.id), studied), treeNewCards: treeNew(d.id) })),
       };
     });
   }
@@ -1788,6 +1795,8 @@ export class FakeCore implements CoreApi {
       newCards: this.#slotted(askable, begun, day.slots).length,
       startedCards: askable.filter((c) => hasNew(c) && begun.has(c.id) && this.#state(c) !== "due").length,
       newTaken: day.taken.get(deck.id) ?? 0,
+      // Its own count; the deck list works out a tree's.
+      treeNewCards: this.#slotted(askable, begun, day.slots).length,
       newLeft: day.slots,
       codeLanguage: deck.codeLanguage,
       assessments: [...deck.assessments],

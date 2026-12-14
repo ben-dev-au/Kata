@@ -41,6 +41,8 @@
     } catch (error) {
       problem = isGone(error) ? "It has been deleted, perhaps on another device." : "Kata couldn't do that. Try again.";
       busy = false;
+      // Closed by the browser, its close event not yet run: open again now to show this.
+      if (!dialog.open && dialog.isConnected) dialog.showModal();
       return;
     }
     busy = false;
@@ -50,10 +52,12 @@
   /**
    * A browser may close a modal dialog whatever its cancel event says (a
    * second Escape in Chromium). While an answer saves, it opens again, so
-   * the outcome, a failure above all, is seen.
+   * the outcome, a failure above all, is seen. A close event that runs
+   * once it is open again is over.
    */
   function closed() {
-    if (busy) {
+    if (dialog.open) return;
+    if (busy && dialog.isConnected) {
       dialog.showModal();
       return;
     }

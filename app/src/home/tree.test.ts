@@ -25,6 +25,8 @@ const deck = (id: string, parent: string | null, more: Partial<DeckSummary> = {}
   newLeft: 0,
   startedCards: 0,
   newTaken: 0,
+  // A deck alone in its tree: the core gives its own count.
+  treeNewCards: more.newCards ?? 0,
   codeLanguage: "",
   assessments: [],
   nice: false,
@@ -36,7 +38,7 @@ const TODAY = "2026-12-14";
 test("totals_add_up_through_every_level", () => {
   const tree = buildTree(
     [
-      deck("uni", null, { dueCards: 1, due: 2, total: 4, mastered: 1, learning: 1, unreviewed: 2, changed: 5 }),
+      deck("uni", null, { dueCards: 1, due: 2, total: 4, mastered: 1, learning: 1, unreviewed: 2, changed: 5, treeNewCards: 2 }),
       deck("bio", "uni", { dueCards: 2, due: 3, total: 10, mastered: 4, learning: 3, unreviewed: 3, newCards: 2, lastStudied: 40, assessments: ["2027-03-01"] }),
       deck("week", "bio", { dueCards: 3, due: 3, total: 6, mastered: 1, learning: 2, unreviewed: 3, startedCards: 1, reviewedToday: 7, lastStudied: 90, changed: 70, assessments: ["2026-12-01", "2027-02-10"] }),
       deck("chem", "uni", { total: 2, mastered: 2, nextDue: 500 }),
@@ -77,7 +79,7 @@ test("a_deck_is_found_with_its_path_from_the_top", () => {
 test("new_cards_through_a_stack_never_pass_the_days_slots", () => {
   // Twenty new a day, ten topics each offering twenty: studying the course gives twenty, not 200.
   const topics = Array.from({ length: 10 }, (_, i) => deck(`t${String(i)}`, "course", { newCards: 20, newLeft: 20, startedCards: i === 0 ? 3 : 0, unreviewed: 30, total: 30 }));
-  const [course] = buildTree([deck("course", null, { newLeft: 20 }), ...topics], TODAY);
+  const [course] = buildTree([deck("course", null, { newLeft: 20, treeNewCards: 20 }), ...topics], TODAY);
   // Cards begun today ask their new side without a slot.
   expect(course?.totals.fresh).toBe(23);
 });
@@ -85,8 +87,8 @@ test("new_cards_through_a_stack_never_pass_the_days_slots", () => {
 test("the_whole_deck_counts_everything_inside_for_studying_it", () => {
   const [course] = buildTree(
     [
-      deck("course", null, { newLeft: 20 }),
-      deck("bio", "course", { due: 6, dueCards: 5, new: 30, newCards: 15, newLeft: 20, total: 40, unreviewed: 30, learning: 5, mastered: 5, nextDue: null }),
+      deck("course", null, { newLeft: 20, treeNewCards: 20 }),
+      deck("bio", "course", { due: 6, dueCards: 5, new: 30, newCards: 15, newLeft: 20, treeNewCards: 20, total: 40, unreviewed: 30, learning: 5, mastered: 5, nextDue: null }),
       deck("chem", "bio", { due: 9, dueCards: 9, new: 10, newCards: 10, newLeft: 20, total: 20, unreviewed: 10, mastered: 10, startedCards: 2 }),
     ],
     TODAY,
@@ -98,4 +100,20 @@ test("the_whole_deck_counts_everything_inside_for_studying_it", () => {
   expect([whole.due, whole.dueCards, whole.new, whole.total, whole.unreviewed, whole.learning, whole.mastered]).toEqual([15, 14, 40, 60, 40, 5, 15]);
   // The day's slots are shared: 25 offered across the tree, 20 can begin.
   expect([whole.newCards, whole.startedCards]).toEqual([20, 2]);
+});
+
+test("a_stack_offers_the_new_cards_the_core_counts_for_its_tree", () => {
+  // Two new a day. Alpha's first card is due as well as new, so it counts as
+  // due; Beta offers two of its own, but studying Course begins only one.
+  const [course] = buildTree(
+    [
+      deck("course", null, { newLeft: 2, treeNewCards: 1 }),
+      deck("alpha", "course", { dueCards: 1, newLeft: 2 }),
+      deck("beta", "course", { newCards: 2, newLeft: 2 }),
+    ],
+    TODAY,
+  );
+  if (!course) throw new Error("no course");
+  expect(course.totals.fresh).toBe(1);
+  expect(wholeDeck(course).newCards).toBe(1);
 });

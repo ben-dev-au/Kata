@@ -44,6 +44,12 @@ export interface DeckSummary {
   startedCards: number;
   /** As `newCards`, when every deck is reviewed: the slots go to the library's oldest cards, so this is the deck's share. */
   newTaken: number;
+  /**
+   * As `newCards`, for Review due on this deck and every deck inside it: the
+   * first cards across them all, as many as the day's slots left, less any
+   * that are due. Not the sum of their own counts (decision 112).
+   */
+  treeNewCards: number;
   /** New cards Review due may still begin today, across the library (the same for every deck). */
   newLeft: number;
   /** The language new code blocks in the deck start in, as a short lower-case name; empty for none. */

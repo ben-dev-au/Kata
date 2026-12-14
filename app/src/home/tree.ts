@@ -24,7 +24,10 @@ export function buildTree(decks: readonly DeckSummary[], today: string): TreeNod
     else nodes.get(parent)?.children.push(node);
   }
   const total = (node: TreeNode): Totals => {
-    node.totals = node.children.reduce((sum, child) => addTotals(sum, total(child)), node.totals);
+    const sum = node.children.reduce((all, child) => addTotals(all, total(child)), node.totals);
+    // New cards come from the core's count for the whole tree: adding up
+    // each deck's own can count a slot a due card takes (decision 112).
+    node.totals = { ...sum, newCards: node.deck.treeNewCards, fresh: sum.started + node.deck.treeNewCards };
     return node.totals;
   };
   for (const top of tops) total(top);
@@ -69,13 +72,12 @@ export function idsIn(node: TreeNode): Set<string> {
 
 /**
  * `node`'s deck as studying it sees it: its own cards and every deck's inside
- * (decision 112), its counts added up and its new cards held to the day's
- * slots, which every deck shares. Its name, settings and dates stay its own.
+ * (decision 112), its counts added up and its new cards as the core counts
+ * them for the whole tree. Its name, settings and dates stay its own.
  */
 export function wholeDeck(node: TreeNode): DeckSummary {
   const decks = allDecks(node);
   const sum = (pick: (d: DeckSummary) => number) => decks.reduce((total, d) => total + pick(d), 0);
-  const newLeft = Math.max(...decks.map((d) => Math.max(d.newLeft, d.newCards)));
   return {
     ...node.deck,
     due: sum((d) => d.due),
@@ -86,7 +88,7 @@ export function wholeDeck(node: TreeNode): DeckSummary {
     learning: sum((d) => d.learning),
     unreviewed: sum((d) => d.unreviewed),
     reviewedToday: sum((d) => d.reviewedToday),
-    newCards: Math.min(sum((d) => d.newCards), newLeft),
+    newCards: node.deck.treeNewCards,
     startedCards: sum((d) => d.startedCards),
     newTaken: sum((d) => d.newTaken),
     nextDue: node.totals.nextDue,

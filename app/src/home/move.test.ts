@@ -25,6 +25,7 @@ const deck = (id: string, parent: string | null, collection: string | null, more
   newLeft: 0,
   startedCards: 0,
   newTaken: 0,
+  treeNewCards: 0,
   codeLanguage: "",
   assessments: [],
   nice: false,

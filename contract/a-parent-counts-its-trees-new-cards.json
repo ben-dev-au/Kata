@@ -1,0 +1,30 @@
+{
+  "about": "Review due on a parent takes the day's new cards from everything inside it, oldest first, up to the slots left; one that also has a prompt due counts as due. A parent's tree count says so, where adding up its decks' own counts would not.",
+  "steps": [
+    { "setting": { "name": "new_per_day", "value": 2 } },
+    { "deck": "Course" },
+    { "deck": "Alpha" },
+    { "deck": "Beta" },
+    { "deckField": { "deck": "Alpha", "parent": "Course" } },
+    { "deckField": { "deck": "Beta", "parent": "Course" } },
+    { "add": { "deck": "Alpha", "kind": "reversed", "count": 1 } },
+    { "add": { "deck": "Beta", "kind": "basic", "count": 2 } },
+    { "answer": { "card": 0, "key": "front", "grade": "again" } },
+    { "wait": 86400000 },
+    { "decks": {
+      "Alpha": { "dueCards": 1, "newCards": 0, "treeNewCards": 0 },
+      "Beta": { "newCards": 2, "treeNewCards": 2 },
+      "Course": { "newCards": 0, "treeNewCards": 1 }
+    } },
+    { "study": { "deck": "Course", "mode": "flip", "cards": null, "asks": 3, "cardsAsked": [0, 1] } },
+    { "deck": "Gamma" },
+    { "deckField": { "deck": "Gamma", "parent": "Alpha" } },
+    { "add": { "deck": "Gamma", "kind": "basic", "count": 1 } },
+    { "decks": {
+      "Gamma": { "newCards": 1, "treeNewCards": 1 },
+      "Alpha": { "newCards": 0, "treeNewCards": 1 },
+      "Course": { "treeNewCards": 1 }
+    } },
+    { "study": { "deck": "Alpha", "mode": "flip", "cards": null, "asks": 3, "cardsAsked": [0, 3] } }
+  ]
+}

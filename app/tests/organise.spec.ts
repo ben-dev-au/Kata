@@ -319,6 +319,24 @@ test("a_question_closed_by_the_browser_while_saving_opens_again_to_show_a_failur
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
 });
 
+test("a_failure_that_lands_before_the_browsers_close_still_shows", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await deck(home(page), "One due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(true));
+  await top(page).locator("[data-archive-deck]").click();
+  const ask = page.getByRole("dialog", { name: "Archive One due?" });
+  await expect(ask).toBeVisible();
+  // Answered and closed by the browser in one go: the write fails before the close event runs.
+  await page.evaluate(() => {
+    const dialog = document.querySelector<HTMLDialogElement>("dialog[data-ask]");
+    [...(dialog?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Archive")?.click();
+    dialog?.close();
+  });
+  await expect(ask.getByRole("alert")).toHaveText("Kata couldn't do that. Try again.");
+  await expect(ask).toBeVisible();
+});
+
 test("an_archive_closed_by_the_browser_while_saving_still_finishes_and_goes_back", async ({ page }) => {
   await page.goto("/?library=stacks");
   await deck(home(page), "One due").click();

@@ -26,6 +26,7 @@ const deck = (dueCards: number, newCards: number, newLeft: number, more: Partial
   newLeft,
   startedCards: 0,
   newTaken: 0,
+  treeNewCards: newCards,
   codeLanguage: "",
   assessments: [],
   nice: false,
