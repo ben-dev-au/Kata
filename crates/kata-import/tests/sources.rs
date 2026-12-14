@@ -374,3 +374,31 @@ fn the_notes_read() {
     assert_eq!(source.cards[4].front, "The default subnet mask for a /24 network is {{c1::255.255.255.0}}.");
     assert_eq!(source.name, "obsidian-notes");
 }
+
+#[test]
+fn a_sheet_part_with_another_name_is_read() {
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>uno</t></is></c><c r="B1" t="inlineStr"><is><t>one</t></is></c></row></sheetData></worksheet>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        "named.xlsx",
+        &zip(&[Entry::deflated("xl/worksheets/data.xml", sheet.as_bytes().to_vec())]),
+    );
+    assert_eq!(xlsx::read(&file, &Limits::DEFAULT).unwrap().rows, [["uno", "one"]]);
+    // A numbered sheet still comes first.
+    let other = sheet.replace("uno", "dos").replace("one", "two");
+    let both = zip(&[
+        Entry::deflated("xl/worksheets/data.xml", sheet.as_bytes().to_vec()),
+        Entry::deflated("xl/worksheets/sheet2.xml", other.as_bytes().to_vec()),
+    ]);
+    let file = write(dir.path(), "both.xlsx", &both);
+    assert_eq!(xlsx::read(&file, &Limits::DEFAULT).unwrap().rows, [["dos", "two"]]);
+}
+
+#[test]
+fn inline_strings_leave_out_phonetic_readings() {
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>漢字</t><rPh sb="0" eb="2"><t>かんじ</t></rPh></is></c><c r="B1" t="inlineStr"><is><r><t>kan</t></r><r><t>ji</t></r></is></c></row></sheetData></worksheet>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(dir.path(), "readings.xlsx", &workbook(sheet, "<sst/>"));
+    assert_eq!(xlsx::read(&file, &Limits::DEFAULT).unwrap().rows, [["漢字", "kanji"]]);
+}
