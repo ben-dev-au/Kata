@@ -13,7 +13,6 @@ interface Fake {
   deleteTree(id: string): Promise<unknown>;
   failDeleteCounts(fail: boolean): void;
   failWrites(fail: boolean): void;
-  archived(): Promise<unknown[]>;
 }
 
 const BREAKPOINT = 760;
@@ -269,7 +268,7 @@ test("archiving_a_deck_put_back_with_its_place_goes_back_from_it", async ({ page
   await expect(top(page)).toHaveAttribute("data-page", "home");
 });
 
-test("a_collection_archive_finishing_after_its_page_was_left_leaves_the_next_page_open", async ({ page }) => {
+test("a_collection_archive_closed_by_the_browser_while_saving_still_finishes_and_goes_back", async ({ page }) => {
   await page.goto("/");
   await expect(home(page).locator("[data-deck]").first()).toBeVisible();
   await page.locator("[data-place=browse]").first().click();
@@ -277,15 +276,13 @@ test("a_collection_archive_finishing_after_its_page_was_left_leaves_the_next_pag
   await expect(top(page)).toHaveAttribute("data-page", "collection");
   await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(1_500));
   await top(page).locator("[data-archive-collection]").click();
-  await page.getByRole("dialog", { name: "Archive Languages?" }).getByRole("button", { name: "Archive", exact: true }).click();
+  const ask = page.getByRole("dialog", { name: "Archive Languages?" });
+  await ask.getByRole("button", { name: "Archive", exact: true }).click();
   await page.evaluate(() => document.querySelector<HTMLDialogElement>("dialog[data-ask]")?.close());
-  await top(page).getByRole("button", { name: "Back" }).click();
-  await top(page).locator("[data-collection]", { hasText: "Medicine" }).click();
-  await expect(top(page).getByRole("heading", { name: "Medicine", level: 1 })).toBeVisible();
-  // Once the archive has finished, this page must still be open.
-  await expect.poll(() => page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.archived().then((list) => list.length)), { timeout: 10_000 }).toBe(1);
-  await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
-  await expect(top(page).getByRole("heading", { name: "Medicine", level: 1 })).toBeVisible();
+  await expect(ask).toBeVisible();
+  await expect(ask).toHaveCount(0, { timeout: 10_000 });
+  await expect(top(page)).not.toHaveAttribute("data-page", "collection");
+  await expect(top(page).locator("[data-collection]", { hasText: "Languages" })).toHaveCount(0);
 });
 
 test("an_archive_waiting_on_the_core_keeps_its_question_open", async ({ page }) => {
@@ -303,7 +300,26 @@ test("an_archive_waiting_on_the_core_keeps_its_question_open", async ({ page }) 
   await expect(top(page)).toHaveAttribute("data-page", "home");
 });
 
-test("an_archive_finishing_after_its_page_was_left_leaves_the_next_page_open", async ({ page }) => {
+test("a_question_closed_by_the_browser_while_saving_opens_again_to_show_a_failure", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await deck(home(page), "One due").click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    fake.slowWrites(1_500);
+    fake.failWrites(true);
+  });
+  await top(page).locator("[data-archive-deck]").click();
+  const ask = page.getByRole("dialog", { name: "Archive One due?" });
+  await ask.getByRole("button", { name: "Archive" }).click();
+  // As Chromium does on a second Escape: closed whatever the cancel event says.
+  await page.evaluate(() => document.querySelector<HTMLDialogElement>("dialog[data-ask]")?.close());
+  await expect(ask.getByRole("alert")).toHaveText("Kata couldn't do that. Try again.", { timeout: 10_000 });
+  await expect(ask).toBeVisible();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
+});
+
+test("an_archive_closed_by_the_browser_while_saving_still_finishes_and_goes_back", async ({ page }) => {
   await page.goto("/?library=stacks");
   await deck(home(page), "One due").click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("One due");
@@ -311,15 +327,11 @@ test("an_archive_finishing_after_its_page_was_left_leaves_the_next_page_open", a
   await top(page).locator("[data-archive-deck]").click();
   const ask = page.getByRole("dialog", { name: "Archive One due?" });
   await ask.getByRole("button", { name: "Archive" }).click();
-  // A browser may close a modal dialog anyway, on a second Escape.
   await page.evaluate(() => document.querySelector<HTMLDialogElement>("dialog[data-ask]")?.close());
-  await expect(ask).toHaveCount(0);
-  await page.locator("[data-place=home]").first().click();
-  await deck(home(page), "Five due").click();
-  await expect(top(page).getByRole("heading", { name: "Five due", level: 1 })).toBeVisible();
-  // Long enough for the archive to finish: it must not close this page.
-  await expect(deck(home(page), "One due")).toHaveCount(0, { timeout: 10_000 });
-  await expect(top(page).getByRole("heading", { name: "Five due", level: 1 })).toBeVisible();
+  await expect(ask).toBeVisible();
+  await expect(ask).toHaveCount(0, { timeout: 10_000 });
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await expect(deck(home(page), "One due")).toHaveCount(0);
 });
 
 test("an_archived_deck_leaves_home_and_restore_brings_it_back", async ({ page }) => {

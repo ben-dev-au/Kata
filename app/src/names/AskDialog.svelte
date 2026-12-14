@@ -38,17 +38,31 @@
     problem = "";
     try {
       await a.act();
-      dialog.close();
     } catch (error) {
       problem = isGone(error) ? "It has been deleted, perhaps on another device." : "Kata couldn't do that. Try again.";
-    } finally {
       busy = false;
+      return;
     }
+    busy = false;
+    dialog.close();
+  }
+
+  /**
+   * A browser may close a modal dialog whatever its cancel event says (a
+   * second Escape in Chromium). While an answer saves, it opens again, so
+   * the outcome, a failure above all, is seen.
+   */
+  function closed() {
+    if (busy) {
+      dialog.showModal();
+      return;
+    }
+    onclose();
   }
 </script>
 
 <!-- While an answer is being written it can't be dismissed: what it does next belongs to this question. -->
-<dialog bind:this={dialog} aria-labelledby="{id}-title" aria-describedby="{id}-body" onclose={onclose} oncancel={(event) => busy && event.preventDefault()} data-ask>
+<dialog bind:this={dialog} aria-labelledby="{id}-title" aria-describedby="{id}-body" onclose={closed} oncancel={(event) => busy && event.preventDefault()} data-ask>
   <h2 id="{id}-title">{title}</h2>
   <p id="{id}-body">{body}</p>
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
