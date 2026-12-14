@@ -3,6 +3,12 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   CoreError,
   type SyncStatus,
+  type RewindDone,
+  type RewindPoint,
+  type RewindPreview,
+  type RewindProgress,
+  type RewindReport,
+  type UnusedImages,
   type Stats,
   type Accents,
   type AppInfo,
@@ -346,6 +352,38 @@ export class TauriCore implements CoreApi {
 
   syncUseFolder(): Promise<void> {
     return call("sync_use_folder");
+  }
+
+  rewindPoints(): Promise<RewindPoint[]> {
+    return call("rewind_points");
+  }
+
+  rewindPreview(point: string): Promise<RewindPreview> {
+    return call("rewind_preview", { point });
+  }
+
+  rewind(point: string): Promise<RewindReport> {
+    return call("rewind", { point });
+  }
+
+  rewindProgress(): Promise<RewindProgress | null> {
+    return call("rewind_progress");
+  }
+
+  rewinds(): Promise<RewindDone[]> {
+    return call("rewinds");
+  }
+
+  unusedMedia(): Promise<UnusedImages> {
+    return call("unused_media");
+  }
+
+  removeUnused(): Promise<number> {
+    return call("remove_unused");
+  }
+
+  exportLibrary(): Promise<string | null> {
+    return call("export_library");
   }
 
   rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome> {

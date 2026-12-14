@@ -2,7 +2,8 @@
 <!-- Cards studied on each of the last 30 days. A day without study is the
      plain baseline: gaps are allowed, never marked. -->
 <script lang="ts">
-  import { bars, dayWords } from "./svg";
+  import { dayWords } from "../nav/days";
+  import { bars } from "./svg";
 
   interface Props {
     /** Cards answered on each of the last 30 days, today last. */

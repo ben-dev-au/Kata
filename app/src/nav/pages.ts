@@ -14,6 +14,7 @@ import Editor from "../pages/Editor.svelte";
 import Home from "../pages/Home.svelte";
 import Import from "../import/Import.svelte";
 import Stats from "../pages/Stats.svelte";
+import SyncBackups from "../pages/SyncBackups.svelte";
 import You from "../pages/You.svelte";
 import type { PageName, Params, Place } from "./router.svelte";
 
@@ -32,6 +33,7 @@ export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: 
   deleted: Deleted,
   import: Import,
   connections: Connections,
+  sync: SyncBackups,
 };
 
 export function isOpened(page: PageName): page is Opened {

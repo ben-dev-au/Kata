@@ -716,3 +716,146 @@ pub fn card_id(text: &str) -> Result<CardId, CommandError> {
 pub fn collection_id(text: &str) -> Result<CollectionId, CommandError> {
     parse_id(text)
 }
+
+/// Images no card uses: how many, and the room they take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Unused {
+    pub count: u32,
+    pub bytes: u64,
+}
+
+/// The images no card uses on this device.
+///
+/// # Errors
+/// The library's own errors.
+pub fn unused(lib: &Library) -> Result<Unused, CommandError> {
+    let unused = lib.unused_media()?;
+    Ok(Unused {
+        count: u32::try_from(unused.len()).unwrap_or(u32::MAX),
+        bytes: unused.iter().map(|m| m.bytes).sum(),
+    })
+}
+
+/// Removes the images no card uses from this device; the folder lets them
+/// go once no device has used them for 30 days. Returns the bytes freed.
+///
+/// # Errors
+/// The library's own errors, or a file that can't be removed.
+pub fn remove_unused(lib: &mut Library) -> Result<u64, CommandError> {
+    let names: Vec<String> = lib.unused_media()?.into_iter().map(|m| m.name).collect();
+    Ok(lib.remove_media(&names)?)
+}
+
+/// Exports the library to `path`: written beside it and put there once
+/// whole, so a failure part way never leaves a cut-short file under the
+/// chosen name.
+///
+/// # Errors
+/// The library's own errors, or the file can't be written.
+pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandError> {
+    use std::io::Write as _;
+    let part = path.with_extension("jsonl.part");
+    let written = (|| -> Result<(), CommandError> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(export_failed)?);
+        lib.export(&mut out)?;
+        out.flush().map_err(export_failed)?;
+        out.into_inner().map_err(|e| export_failed(e.into_error()))?.sync_all().map_err(export_failed)?;
+        std::fs::rename(&part, path).map_err(export_failed)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
+fn export_failed(error: impl std::fmt::Display) -> CommandError {
+    CommandError::Failed { message: format!("the export couldn't be written: {error}") }
+}
+
+/// A point to rewind to, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindPointView {
+    /// The point's key, handed back to preview or rewind to it.
+    pub key: String,
+    /// The hour's start, for showing.
+    pub hour_ms: i64,
+}
+
+/// What rewinding to a point would undo, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindPreviewView {
+    pub answers: u32,
+    pub edits: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub settings: u32,
+    /// Images it can't bring back.
+    pub missing_images: u32,
+}
+
+/// What a rewind wrote, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindReportView {
+    pub set: u32,
+    pub deleted: u32,
+    pub undone: u32,
+    pub restored_answers: u32,
+}
+
+/// A rewind done, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindView {
+    /// The point it rewound to.
+    pub point: String,
+    /// The point that undoes it: just before its first change.
+    pub undo: String,
+    pub at_ms: i64,
+}
+
+impl From<kata_core::store::RewindPoint> for RewindPointView {
+    fn from(p: kata_core::store::RewindPoint) -> Self {
+        RewindPointView { key: p.key, hour_ms: p.hour_ms }
+    }
+}
+
+impl From<kata_core::store::RewindPreview> for RewindPreviewView {
+    fn from(p: kata_core::store::RewindPreview) -> Self {
+        RewindPreviewView {
+            answers: p.answers,
+            edits: p.edits,
+            added: p.added,
+            deleted: p.deleted,
+            settings: p.settings,
+            missing_images: u32::try_from(p.missing_images.len()).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+impl From<kata_core::store::RewindReport> for RewindReportView {
+    fn from(r: kata_core::store::RewindReport) -> Self {
+        RewindReportView {
+            set: r.set,
+            deleted: r.deleted,
+            undone: r.undone,
+            restored_answers: r.restored_answers,
+        }
+    }
+}
+
+/// The rewinds done, newest first, each with the point that undoes it.
+///
+/// # Errors
+/// The library's own errors.
+pub fn rewinds(lib: &Library) -> Result<Vec<RewindView>, CommandError> {
+    let mut views = Vec::new();
+    for record in lib.rewinds()?.into_iter().rev() {
+        // A rewind with nothing before it can't be undone, so isn't offered.
+        let Ok(undo) = lib.undo_point(&record) else { continue };
+        views.push(RewindView { point: record.point, undo, at_ms: record.at_ms });
+    }
+    Ok(views)
+}

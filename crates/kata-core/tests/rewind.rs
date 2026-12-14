@@ -477,6 +477,41 @@ fn an_offline_devices_changes_come_in_on_top() {
     }
 }
 
+/// Decision 92: the sync screen says when changes from before the last
+/// rewind come in on top of it; changes made after it don't.
+#[test]
+fn changes_from_before_the_last_rewind_are_noticed_as_they_arrive() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let ids = a.lib.add_cards(deck, vec![card(CardKind::Basic, "Q1"), card(CardKind::Basic, "Q2")]).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    assert_eq!(a.lib.late_for_rewind(a.lib.change_mark().unwrap()).unwrap(), None, "no rewind yet");
+    a.at(T0 + HOUR_MS);
+    a.lib.edit_card(ids[0], vec![CardField::Front("Changed on a".into())]).unwrap();
+    b.at(T0 + HOUR_MS + 5);
+    b.lib.edit_card(ids[1], vec![CardField::Extra("Note from b".into())]).unwrap();
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    let rewind = a.lib.rewinds().unwrap().pop().unwrap();
+    let mark = a.lib.change_mark().unwrap();
+    assert_eq!(a.lib.late_for_rewind(mark).unwrap(), None, "the rewind's own changes aren't late");
+    // A new device takes in the rewinder's work and the rewind together.
+    let mut c = open();
+    let c_mark = c.lib.change_mark().unwrap();
+    exchange(&mut a.lib, &mut c.lib);
+    assert_eq!(c.lib.late_for_rewind(c_mark).unwrap(), None, "the rewinder's own earlier work was there");
+    exchange(&mut a.lib, &mut b.lib);
+    assert_eq!(a.lib.late_for_rewind(mark).unwrap(), Some(rewind.first_change.clone()));
+    // Work b does after it has the rewind isn't late.
+    b.at(T0 + 3 * HOUR_MS);
+    b.lib.edit_card(ids[0], vec![CardField::Extra("Later".into())]).unwrap();
+    let mark = a.lib.change_mark().unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    assert_eq!(a.lib.late_for_rewind(mark).unwrap(), None);
+}
+
 #[test]
 fn a_rewind_on_one_of_three_devices_converges() {
     let (mut a, mut b, mut c) = (open(), open(), open());

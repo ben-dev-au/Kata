@@ -3,7 +3,8 @@
      A day over says so in words, in no colour of alarm. -->
 <script lang="ts">
   import type { NextDay } from "../core/api";
-  import { bars, dayWords } from "./svg";
+  import { dayWords } from "../nav/days";
+  import { bars } from "./svg";
 
   interface Props {
     nextWeek: readonly NextDay[];

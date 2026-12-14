@@ -781,6 +781,59 @@ export interface SyncStatus {
   clockAhead: ClockAhead | null;
 }
 
+/** A point to rewind to (decision 71): the end of an hour with changes. */
+export interface RewindPoint {
+  /** Handed back to preview or rewind to it. */
+  key: string;
+  /** The hour's start. */
+  hourMs: number;
+}
+
+/** What rewinding to a point would undo. */
+export interface RewindPreview {
+  answers: number;
+  /** Changes to collections, decks and cards there at the point. */
+  edits: number;
+  /** Collections, decks and cards made since. */
+  added: number;
+  deleted: number;
+  settings: number;
+  /** Images cards used at the point that are no longer here. */
+  missingImages: number;
+}
+
+/** What a rewind wrote. */
+export interface RewindReport {
+  /** Collections, decks, cards and settings set back. */
+  set: number;
+  deleted: number;
+  /** Answers given after the point, undone. */
+  undone: number;
+  /** Answers from before the point undone since, given again. */
+  restoredAnswers: number;
+}
+
+/** A rewind done, on any device, newest first. */
+export interface RewindDone {
+  /** The point it rewound to. */
+  point: string;
+  /** The point that undoes it. */
+  undo: string;
+  atMs: number;
+}
+
+/** How far the rewind under way has got. */
+export interface RewindProgress {
+  done: number;
+  total: number;
+}
+
+/** Images no card uses, on this device. */
+export interface UnusedImages {
+  count: number;
+  bytes: number;
+}
+
 /** One of the next 7 days' load. */
 export interface NextDay {
   /** Days since 1970, in the zone asked in. */
@@ -973,4 +1026,20 @@ export interface CoreApi {
   syncNow(): Promise<void>;
   /** Use the folder as it is, though it looks new. */
   syncUseFolder(): Promise<void>;
+  /** The points to rewind to, newest first. */
+  rewindPoints(): Promise<RewindPoint[]>;
+  /** What rewinding to `point` would undo. */
+  rewindPreview(point: string): Promise<RewindPreview>;
+  /** Rewind to `point`: a change like any other, so it syncs, and can be undone. */
+  rewind(point: string): Promise<RewindReport>;
+  /** The rewind under way's progress, or null with none running. */
+  rewindProgress(): Promise<RewindProgress | null>;
+  /** The rewinds done, newest first, each with the point that undoes it. */
+  rewinds(): Promise<RewindDone[]>;
+  /** Images no card uses, on this device. */
+  unusedMedia(): Promise<UnusedImages>;
+  /** Remove them from this device; returns the bytes freed. */
+  removeUnused(): Promise<number>;
+  /** Export the library to a file picked in the save panel: its name, or null if cancelled. */
+  exportLibrary(): Promise<string | null>;
 }

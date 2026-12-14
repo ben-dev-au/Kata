@@ -15,6 +15,7 @@ mod import_commands;
 pub mod import_session;
 pub mod import_view;
 pub mod launch;
+mod library_commands;
 pub mod logging;
 pub mod media_scheme;
 pub use kata_api::names;
@@ -639,6 +640,7 @@ pub fn run() {
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
         .manage(sync)
+        .manage(Arc::new(library_commands::RewindProgress::default()))
         .on_window_event(move |window, event| {
             import_commands::on_window_event(window, event);
             sync_commands::on_window_event(window, event);

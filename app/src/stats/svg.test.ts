@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
-import { bars, dayWords, steps } from "./svg";
+import { bars, steps } from "./svg";
 
 test("bars_stand_on_the_baseline_scaled_to_the_tallest", () => {
   const drawn = bars([0, 5, 10], { width: 32, height: 100, gap: 1 });
@@ -36,11 +36,3 @@ test("one_count_draws_a_level_line", () => {
   expect(steps([[14, 3]], { today: 14, width: 50, height: 40 }).line).toBe("M0 0H50");
 });
 
-test("days_are_today_yesterday_a_weekday_or_a_date", () => {
-  // 20801 is Monday 14 December 2026.
-  expect(dayWords(20801, 20801)).toBe("Today");
-  expect(dayWords(20800, 20801)).toBe("Yesterday");
-  expect(dayWords(20802, 20801)).toBe("Tomorrow");
-  expect(dayWords(20804, 20801)).toBe("Thu");
-  expect(dayWords(20790, 20801)).toBe("3 Dec");
-});

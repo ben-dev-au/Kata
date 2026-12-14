@@ -495,7 +495,7 @@ test("archived_and_recently_deleted_sit_at_the_sidebar_s_foot_and_under_you_on_a
     await expect(page.locator("[data-sidebar] .foot [data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
   } else {
     await page.locator("[data-place=you]").first().click();
-    await expect(top(page).locator("[data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
+    await expect(top(page).getByRole("region", { name: "Library" }).locator("[data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
   }
 });
 

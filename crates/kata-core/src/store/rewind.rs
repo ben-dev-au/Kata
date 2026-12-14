@@ -457,6 +457,35 @@ impl Library {
         Ok(stored.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
     }
 
+    /// A mark in the stored changes, for [`Library::late_for_rewind`]:
+    /// changes stored after it came after it.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn change_mark(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT coalesce(max(rowid), 0) FROM events", [], |r| r.get(0))?)
+    }
+
+    /// Decision 92: when changes stored since `mark` include one another
+    /// device made before the latest rewind (an offline device's work, which
+    /// comes in on top of it), that rewind's first change, in hex; else
+    /// `None`. The rewinding device's own earlier changes were there when
+    /// it rewound, so they don't count.
+    ///
+    /// # Errors
+    /// Database errors, or a rewind record that isn't one.
+    pub fn late_for_rewind(&self, mark: i64) -> Result<Option<String>> {
+        let Some(latest) = self.rewinds()?.pop() else { return Ok(None) };
+        let first = point_key(&latest.first_change)?;
+        let rewinder = hlc_from_key(&first)?.device;
+        let late: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE rowid > ?1 AND hlc < ?2 AND device != ?3)",
+            params![mark, first, rewinder.as_uuid()],
+            |r| r.get(0),
+        )?;
+        Ok(late.then_some(latest.first_change))
+    }
+
     /// The point that undoes `record`: just before its first change.
     ///
     /// # Errors

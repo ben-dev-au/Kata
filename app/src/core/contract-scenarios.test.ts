@@ -243,7 +243,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "mark": {
-        const [newest] = core.rewindPoints();
+        const [newest] = await core.rewindPoints();
         if (newest === undefined) throw new Error(`${at}: nothing to mark`);
         marks.set(String(arg), newest.key);
         break;
@@ -251,7 +251,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
       case "rewindTo": {
         const point = marks.get(String(arg));
         if (point === undefined) throw new Error(`${at}: no mark ${String(arg)}`);
-        core.rewind(point);
+        await core.rewind(point);
         break;
       }
       case "deckOrder": {

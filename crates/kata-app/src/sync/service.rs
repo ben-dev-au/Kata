@@ -90,6 +90,9 @@ struct Seen {
     asking: u32,
     clock_doubt: Option<String>,
     clock_ahead: Option<ClockAhead>,
+    /// Decision 92: the latest rewind, by its first change, once changes
+    /// from before it came in on top of it.
+    late_rewind: Option<String>,
 }
 
 /// What other threads ask of the service.
@@ -146,6 +149,7 @@ impl SyncService {
             asking: 0,
             clock_doubt: None,
             clock_ahead: None,
+            late_rewind: None,
         };
         let shared = Arc::new(Shared {
             inbox: Mutex::new(Inbox::default()),
@@ -244,7 +248,7 @@ impl SyncService {
             waiting: seen.waiting,
             asking: seen.asking,
             clock_doubt: seen.clock_doubt,
-            offline_note: false,
+            offline_note: seen.late_rewind.is_some(),
             clock_ahead: seen.clock_ahead,
         }
     }
@@ -380,6 +384,7 @@ impl Worker {
             self.set(|s| s.state = SyncState::FolderGone);
             return;
         }
+        let mark = self.library.change_mark();
         let result = transport.sync(&mut self.library);
         match result {
             Ok(report) => {
@@ -387,6 +392,8 @@ impl Worker {
                     self.settings.seen_format = true;
                     self.save_settings();
                 }
+                let late = self.late_rewind(mark.ok());
+                self.set(|s| s.late_rewind = late);
                 self.set(|s| {
                     s.state = if report.waiting > 0 || report.asking > 0 {
                         SyncState::Waiting
@@ -416,6 +423,17 @@ impl Worker {
 }
 
 impl Worker {
+    /// Decision 92: the rewind that changes from before it came in on top
+    /// of, in this round (stored after `mark`) or an earlier one, while it
+    /// is still the latest rewind.
+    fn late_rewind(&self, mark: Option<i64>) -> Option<String> {
+        if let Some(late) = mark.and_then(|m| self.library.late_for_rewind(m).ok().flatten()) {
+            return Some(late);
+        }
+        let latest = self.library.rewinds().ok()?.pop()?.first_change;
+        lock(&self.shared.seen).late_rewind.clone().filter(|said| *said == latest)
+    }
+
     /// Decision 97: the newest change from another device, when it is dated
     /// more than a day after this device's clock. It changes nothing; it is
     /// only said.

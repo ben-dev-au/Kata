@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The Stats charts' shapes as plain SVG numbers and paths: no chart library.
 
-const DAY_MS = 86_400_000;
-
 export interface Bar {
   x: number;
   y: number;
@@ -44,13 +42,3 @@ export function steps(points: readonly (readonly [number, number])[], box: { tod
   return { line, area: `${line}V${n(box.height)}H${n(x(first))}Z` };
 }
 
-/** `day` (days since 1970) said from `today`: "Today", "Yesterday", "Tomorrow", a weekday within the week, else the date ("3 Dec"). */
-export function dayWords(day: number, today: number): string {
-  const away = day - today;
-  if (away === 0) return "Today";
-  if (away === -1) return "Yesterday";
-  if (away === 1) return "Tomorrow";
-  const date = new Date(day * DAY_MS);
-  if (Math.abs(away) < 7) return date.toLocaleDateString("en-AU", { weekday: "short", timeZone: "UTC" });
-  return date.toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
-}

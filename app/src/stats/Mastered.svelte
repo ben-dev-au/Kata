@@ -2,7 +2,8 @@
 <!-- Cards mastered so far, and how that grew: a step line in mastered's
      colour, with a table of its recent changes to read. -->
 <script lang="ts">
-  import { dayWords, steps } from "./svg";
+  import { dayWords } from "../nav/days";
+  import { steps } from "./svg";
 
   interface Props {
     /** Each day the count changed on, with its count at that day's end, oldest first. */

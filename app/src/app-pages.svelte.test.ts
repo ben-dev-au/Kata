@@ -623,6 +623,7 @@ describe("Back and the controls that open pages", () => {
         await onTop(app, "card");
       },
     },
+    { file: "pages/You.svelte", page: "sync", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=sync]")) },
   ];
 
   async function openBrowse(app: Mounted): Promise<HTMLElement> {

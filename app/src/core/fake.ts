@@ -9,6 +9,12 @@ import {
   MAX_PAGE,
   MAX_TYPED,
   type SyncStatus,
+  type SyncState,
+  type RewindDone,
+  type RewindPreview,
+  type RewindProgress,
+  type RewindReport,
+  type UnusedImages,
   type Accents,
   type AppInfo,
   type Archived,
@@ -70,7 +76,8 @@ import { inheritedDates, recent, sameThing, subtree, type Binned } from "./fake-
 import { compareKeys, placeDecks, type Place } from "./fake-tree";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { FakeImports } from "./fake-import";
-import { FakeRewinds, type FakePoint } from "./fake-rewind";
+import { FakeRewinds, previewOf, type Counted, type FakePoint } from "./fake-rewind";
+import { syncLine } from "./fake-sync";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { INTERVAL_MS } from "./fake-catching-up";
 import { statsOf, type StatsPrompt } from "./fake-stats";
@@ -555,7 +562,7 @@ function refill<K, V>(into: Map<K, V> | Set<K>, from: Map<K, V> | Set<K>): void 
 }
 
 /** The line sync gives while off, as the app says it. */
-const SYNC_OFF = "Not syncing. This library is on this device only.";
+const SYNC_OFF = syncLine({ kind: "off" }, null, 0);
 
 export class FakeCore implements CoreApi {
   readonly #decks: FakeDeck[] = [];
@@ -1750,11 +1757,19 @@ export class FakeCore implements CoreApi {
   };
 
   #synced(): void {
-    this.#sync = { ...this.#sync, state: { kind: "synced" }, line: "Synced just now", lastOkMs: Date.now() };
+    this.#sync = { ...this.#sync, state: { kind: "synced" }, line: syncLine({ kind: "synced" }, Date.now(), Date.now()), lastOkMs: Date.now() };
   }
 
+  #rewindDelay = 0;
+  #rewinding: RewindProgress | null = null;
+  readonly #rewindsDone: RewindDone[] = [];
+  #unused: UnusedImages = { count: 0, bytes: 0 };
+  #exportCancelled = false;
+  #exports = 0;
+
   syncStatus(): Promise<SyncStatus> {
-    return Promise.resolve(this.#sync);
+    // The line is as of when it is asked for, as the app's is.
+    return Promise.resolve({ ...this.#sync, line: syncLine(this.#sync.state, this.#sync.lastOkMs, Date.now()) });
   }
 
   syncChoose(): Promise<SyncStatus> {
@@ -2103,17 +2118,100 @@ export class FakeCore implements CoreApi {
     this.#changes += 1;
   }
 
-  /** For tests until the page has Rewind: hours with writes, newest first. */
-  rewindPoints(): FakePoint[] {
-    return this.#rewinds.points();
+  /** Hours with writes, newest first. */
+  rewindPoints(): Promise<FakePoint[]> {
+    return Promise.resolve(this.#rewinds.points());
   }
 
-  /** For tests until the page has Rewind: the library as it was when `key`'s hour ended. */
-  rewind(key: string): void {
-    this.#beforeWrite();
+  #pointState(key: string): FakeState | "now" {
     const state = this.#rewinds.at(key);
-    if (state === undefined) throw new Error(`not a rewind point: ${key}`);
+    if (state === undefined) throw new CoreError({ kind: "badInput", message: `not a rewind point: ${key}` });
+    return state;
+  }
+
+  /** The library's state reduced to what a preview counts. */
+  #counted(state: FakeState): Counted {
+    const things = new Map<string, string>();
+    for (const c of state.collections) things.set(c.id, JSON.stringify(c));
+    for (const d of state.decks) things.set(d.id, JSON.stringify(d));
+    for (const card of [...state.cards.values()].flat()) things.set(card.id, JSON.stringify(card));
+    return { things, answers: new Set(state.reviews.keys()), settings: state.settings };
+  }
+
+  rewindPreview(key: string): Promise<RewindPreview> {
+    try {
+      const then = this.#pointState(key);
+      const now = this.#captured();
+      return Promise.resolve(previewOf(this.#counted(then === "now" ? now : then), this.#counted(now)));
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /** The library as it was when `key`'s hour ended; what it was just before is kept, to undo it. */
+  async rewind(key: string): Promise<RewindReport> {
+    const preview = await this.rewindPreview(key);
+    if (this.#rewindDelay > 0) {
+      this.#rewinding = { done: 0, total: preview.edits + preview.added + preview.answers };
+      await new Promise((resolve) => setTimeout(resolve, this.#rewindDelay));
+    }
+    this.#rewinding = null;
+    this.#beforeWrite();
+    const state = this.#pointState(key);
+    const undo = this.#rewinds.keepBeforeRewind(this.#captured());
     if (state !== "now") this.#restore(structuredClone(state));
+    this.#rewindsDone.unshift({ point: key, undo, atMs: Date.now() });
+    return { set: preview.edits + preview.settings, deleted: preview.added, undone: preview.answers, restoredAnswers: 0 };
+  }
+
+  rewindProgress(): Promise<RewindProgress | null> {
+    return Promise.resolve(this.#rewinding);
+  }
+
+  rewinds(): Promise<RewindDone[]> {
+    return Promise.resolve([...this.#rewindsDone]);
+  }
+
+  unusedMedia(): Promise<UnusedImages> {
+    return Promise.resolve({ ...this.#unused });
+  }
+
+  removeUnused(): Promise<number> {
+    const freed = this.#unused.bytes;
+    this.#unused = { count: 0, bytes: 0 };
+    return Promise.resolve(freed);
+  }
+
+  exportLibrary(): Promise<string | null> {
+    if (this.#exportCancelled) return Promise.resolve(null);
+    this.#exports += 1;
+    return Promise.resolve("Kata export.jsonl");
+  }
+
+  /** Tests: each rewind takes `ms`, showing its progress meanwhile. */
+  slowRewind(ms: number): void {
+    this.#rewindDelay = ms;
+  }
+
+  /** Tests: images no card uses on this device. */
+  setUnusedImages(count: number, bytes: number): void {
+    this.#unused = { count, bytes };
+  }
+
+  /** Tests: the save panel is cancelled, or not. */
+  cancelExport(cancel: boolean): void {
+    this.#exportCancelled = cancel;
+  }
+
+  /** Tests: how many exports were saved. */
+  exports(): number {
+    return this.#exports;
+  }
+
+  /** Tests: sync in `state`, with any more of its status, in words as the app gives them. */
+  setSync(state: SyncState, more: Partial<SyncStatus> = {}): void {
+    const next = { ...this.#sync, folder: this.#sync.folder ?? "Kata sync", ...more, state };
+    this.#sync = { ...next, line: syncLine(state, next.lastOkMs, Date.now()) };
   }
 
   /** For tests, until a screen sets it: mark a card nice to learn, or not, as an edit elsewhere would. */

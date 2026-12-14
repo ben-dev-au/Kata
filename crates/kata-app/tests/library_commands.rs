@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Sync and backups' commands on the open library, without Tauri: export
+//! and images no card uses.
+
+use kata_app::commands::{self, Unused};
+use kata_core::clock::{ManualClock, WallClock as _};
+use kata_core::day::Day;
+use kata_core::store::Library;
+
+const T0: i64 = 1_764_800_000_000;
+
+/// A library on disk (images live beside it), with a deck.
+fn library(dir: &std::path::Path) -> Library {
+    library_at(dir, &ManualClock::new(T0))
+}
+
+fn library_at(dir: &std::path::Path, clock: &ManualClock) -> Library {
+    let mut lib = Library::open(&dir.join("library.kata"), Box::new(clock.clone())).unwrap();
+    lib.create_deck("Words", None).unwrap();
+    lib
+}
+
+#[test]
+fn export_saves_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let out = dir.path().join("Kata export.jsonl");
+    commands::export_to(&lib, &out).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    let header: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(header["kata_export"], 1);
+    assert!(header["events"].as_u64().unwrap() >= 1, "the deck's creation is in it");
+    assert_eq!(text.lines().count() as u64, 1 + header["events"].as_u64().unwrap());
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(
+        !left.iter().any(|n| n.to_string_lossy().ends_with(".part")),
+        "nothing half written left: {left:?}"
+    );
+}
+
+#[test]
+fn an_export_that_cant_be_written_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let out = dir.path().join("gone").join("Kata export.jsonl");
+    assert!(commands::export_to(&lib, &out).is_err());
+    assert!(!out.exists());
+    assert!(!dir.path().join("gone").exists());
+}
+
+#[test]
+fn unused_images_show_their_size_and_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = library(dir.path());
+    // A made-up PNG: its signature, then filler.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&[7; 1_000]);
+    lib.add_media(&png).unwrap();
+    assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 1, bytes: png.len() as u64 });
+    assert_eq!(commands::remove_unused(&mut lib).unwrap(), png.len() as u64);
+    assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 0, bytes: 0 });
+}
+
+#[test]
+fn a_rewind_is_listed_with_the_point_that_undoes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = library_at(dir.path(), &clock);
+    let names = |lib: &Library| -> Vec<String> {
+        lib.decks(&Day::utc(clock.now_ms())).unwrap().into_iter().map(|d| d.name).collect()
+    };
+    let before = lib.rewind_points().unwrap().remove(0).key;
+    clock.advance(2 * 3_600_000);
+    lib.create_deck("Later", None).unwrap();
+    clock.advance(2 * 3_600_000);
+    lib.rewind(&before, &|_, _| {}).unwrap();
+    assert_eq!(names(&lib), ["Words"]);
+    let rewinds = commands::rewinds(&lib).unwrap();
+    assert_eq!(rewinds.len(), 1);
+    assert_eq!(rewinds[0].point, before);
+    clock.advance(3_600_000);
+    lib.rewind(&rewinds[0].undo, &|_, _| {}).unwrap();
+    assert_eq!(names(&lib), ["Later", "Words"], "undoing the rewind brings the later deck back");
+}

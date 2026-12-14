@@ -470,6 +470,40 @@ fn a_clock_ahead_changes_nothing() {
     }
 }
 
+/// Decision 92: changes from before the last rewind that sync in later
+/// come in on top, and the sync screen says so until a newer rewind.
+#[test]
+fn the_offline_device_note_shows_after_a_late_sync() {
+    const HOUR: i64 = 60 * 60 * 1000;
+    let (_keep, clock, mut a, mut b) = pair();
+    let ids = add(&mut a.study, 2);
+    carry(&clock, &a, &b);
+    let point = a.study.rewind_points().unwrap().remove(0).key;
+    clock.advance(HOUR);
+    a.study.edit_card(ids[0], vec![CardField::Front("Changed on a".into())]).unwrap();
+    // b, offline, writes before the rewind.
+    b.study.edit_card(ids[1], vec![CardField::Extra("Note from b".into())]).unwrap();
+    clock.advance(HOUR);
+    a.study.rewind(&point, &|_, _| {}).unwrap();
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert!(!a.sync.status().offline_note, "nothing late yet");
+    carry(&clock, &b, &a);
+    assert_eq!(a.study.card(ids[1]).unwrap().unwrap().extra, "Note from b");
+    assert!(a.sync.status().offline_note);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert!(a.sync.status().offline_note, "said until a newer rewind");
+    clock.advance(HOUR);
+    let newest = a.study.rewind_points().unwrap().remove(0).key;
+    a.study.edit_card(ids[0], vec![CardField::Front("Again".into())]).unwrap();
+    clock.advance(HOUR);
+    a.study.rewind(&newest, &|_, _| {}).unwrap();
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert!(!a.sync.status().offline_note, "a newer rewind starts afresh");
+}
+
 #[test]
 fn a_card_deleted_elsewhere_is_set_aside_when_next_used() {
     let (_keep, clock, mut a, mut b) = pair();

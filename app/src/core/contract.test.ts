@@ -147,6 +147,22 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.clangFormat();
         case "keep_clang_format":
           return await fake.keepClangFormat(args as Uint8Array);
+        case "rewind_points":
+          return await fake.rewindPoints();
+        case "rewind_preview":
+          return await fake.rewindPreview(text("point"));
+        case "rewind":
+          return await fake.rewind(text("point"));
+        case "rewind_progress":
+          return await fake.rewindProgress();
+        case "rewinds":
+          return await fake.rewinds();
+        case "unused_media":
+          return await fake.unusedMedia();
+        case "remove_unused":
+          return await fake.removeUnused();
+        case "export_library":
+          return await fake.exportLibrary();
         case "rustfmt":
           return await fake.rustfmt();
         case "connections_get":
@@ -603,6 +619,14 @@ test("each argument reaches its command by name", async () => {
   await core.rustfmt("fn main(){}", 60);
   await core.clangFormat();
   await core.keepClangFormat(bytes);
+  await core.rewindPoints();
+  await core.rewindPreview("p");
+  await core.rewind("p");
+  await core.rewindProgress();
+  await core.rewinds();
+  await core.unusedMedia();
+  await core.removeUnused();
+  await core.exportLibrary();
   expect(calls).toEqual([
     ["decks", { day }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
@@ -648,6 +672,14 @@ test("each argument reaches its command by name", async () => {
     ["rustfmt", { code: "fn main(){}", width: 60 }],
     ["clang_format", {}],
     ["keep_clang_format", bytes],
+    ["rewind_points", {}],
+    ["rewind_preview", { point: "p" }],
+    ["rewind", { point: "p" }],
+    ["rewind_progress", {}],
+    ["rewinds", {}],
+    ["unused_media", {}],
+    ["remove_unused", {}],
+    ["export_library", {}],
   ]);
 });
 

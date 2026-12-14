@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Sync and backups: how sync stands in words, a device's clock set far
+// ahead (decision 97), an offline device's late changes (decision 92),
+// Rewind (decision 71) with a preview and an undo, export, and images no
+// card uses.
+import { expect, test, type Page } from "@playwright/test";
+import type { SyncState, SyncStatus } from "../src/core/api";
+
+const top = (page: Page) => page.locator("[data-page][data-top]");
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+interface Fake {
+  createDeck(name: string, collection: null): Promise<string>;
+  addCard(deck: string, kind: string, front: string, back: string): string;
+  decks(day: { zone: string; now: number }): Promise<{ decks: { name: string; total: number }[] }>;
+  setSync(state: SyncState, more?: Partial<SyncStatus>): void;
+  slowRewind(ms: number): void;
+  setUnusedImages(count: number, bytes: number): void;
+  cancelExport(cancel: boolean): void;
+  exports(): number;
+}
+
+async function fake<T>(page: Page, f: string, ...args: unknown[]): Promise<T> {
+  return page.evaluate(
+    async ([name, rest]) => {
+      const k = (window as unknown as { kataFake: Record<string, (...a: unknown[]) => unknown> }).kataFake;
+      const fn = k[name as string];
+      if (fn === undefined) throw new Error(`no ${String(name)}`);
+      return (await fn.apply(k, rest as unknown[])) as T;
+    },
+    [f, args] as const,
+  );
+}
+
+/** The app open on `library`, its made-up library ready. */
+async function start(page: Page, library: string) {
+  await page.goto(`/?library=${library}`);
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+}
+
+async function openSync(page: Page) {
+  await page.locator("[data-place=you]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "you");
+  await page.locator("[data-page-link=sync]").click();
+  await expect(top(page)).toHaveAttribute("data-page", "sync");
+}
+
+async function cardsIn(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const k = (window as unknown as { kataFake: Fake }).kataFake;
+    const listed = await k.decks({ zone: "UTC", now: Date.now() });
+    return listed.decks.reduce((sum, d) => sum + d.total, 0);
+  });
+}
+
+const EVERY_STATE: readonly [SyncState, string][] = [
+  [{ kind: "off" }, "Not syncing. This library is on this device only."],
+  [{ kind: "starting" }, "Starting sync"],
+  [{ kind: "waitingForIcloud" }, "Waiting for iCloud"],
+  [{ kind: "syncing", applied: 3, claimed: 10 }, "Syncing: 3 of 10 changes"],
+  [{ kind: "synced" }, "Synced just now"],
+  [{ kind: "waiting" }, "Waiting for changes from your other devices to arrive"],
+  [{ kind: "newerKata" }, "Kata on another device is newer. Update Kata to keep syncing."],
+  [{ kind: "damaged", file: "changes/one.jsonl" }, "The sync folder's changes/one.jsonl can't be read"],
+  [{ kind: "notDownloaded", file: "changes/one.jsonl" }, "hasn't downloaded to this device"],
+  [{ kind: "folderGone" }, "The sync folder is missing, or looks new."],
+  [{ kind: "diskFull" }, "This device is out of space, so sync is paused."],
+  [{ kind: "failed" }, "Sync stopped for now and tries again shortly."],
+];
+
+test("sync_shows_its_state_in_words", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  const line = page.locator("[data-sync-line]");
+  await expect(line).toHaveText("Not syncing. This library is on this device only.");
+  await expect(page.getByRole("button", { name: "Choose a folder" })).toBeVisible();
+  for (const [state, words] of EVERY_STATE) {
+    await fake(page, "setSync", state, { lastOkMs: Date.now() });
+    await expect(line).toContainText(words);
+    await expect(page.locator("[data-sync]")).toHaveAttribute("data-state", state.kind);
+  }
+});
+
+test("folder_trouble_shows_a_plain_line", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await fake(page, "setSync", { kind: "folderGone" });
+  await expect(page.locator("[data-sync-line]")).toContainText("The sync folder is missing");
+  // The folder looks new: using it as it is, or choosing another.
+  await expect(page.getByRole("button", { name: "Use this folder" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change folder" })).toBeVisible();
+  await page.getByRole("button", { name: "Use this folder" }).click();
+  await expect(page.locator("[data-sync-line]")).toHaveText("Synced just now");
+  await expect(page.getByRole("button", { name: "Use this folder" })).toHaveCount(0);
+  for (const [state, words] of EVERY_STATE.filter(([s]) => ["newerKata", "diskFull", "notDownloaded"].includes(s.kind))) {
+    await fake(page, "setSync", state);
+    await expect(page.locator("[data-sync-line]")).toContainText(words);
+    await expect(page.locator("[data-sync-line]")).toHaveAttribute("data-trouble", "");
+  }
+});
+
+test("choosing_a_folder_and_keeping_to_this_device", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await page.getByRole("button", { name: "Choose a folder" }).click();
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await expect(page.locator("[data-sync-line]")).toHaveText("Synced just now");
+  await page.getByRole("button", { name: "Keep on this device only" }).click();
+  await expect(page.locator("[data-sync-line]")).toHaveText("Not syncing. This library is on this device only.");
+  await expect(page.locator("[data-sync-folder]")).toHaveCount(0);
+});
+
+test("a_device_clock_ahead_is_named_with_how_far", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await expect(page.locator("[data-clock-ahead]")).toHaveCount(0);
+  await fake(page, "setSync", { kind: "synced" }, { clockAhead: { device: "the study Mac", aheadMs: 366 * DAY_MS } });
+  await expect(page.locator("[data-clock-ahead]")).toHaveText(
+    "Kata on the study Mac has its clock about 1 year ahead. Set its clock right; Rewind can undo what it did meanwhile.",
+  );
+  await fake(page, "setSync", { kind: "synced" }, { clockAhead: { device: "another device", aheadMs: 3 * DAY_MS + HOUR_MS } });
+  await expect(page.locator("[data-clock-ahead]")).toContainText("Kata on another device has its clock about 3 days ahead.");
+});
+
+test("the_offline_device_note_shows_after_a_late_sync", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await expect(page.locator("[data-offline-note]")).toHaveCount(0);
+  await fake(page, "setSync", { kind: "synced" }, { offlineNote: true });
+  await expect(page.locator("[data-offline-note]")).toHaveText(
+    "Changes made on another device before your last rewind have just synced, on top of it. Rewind again if you need to.",
+  );
+});
+
+// Points are the ends of clock hours; in a zone a whole number of hours
+// from UTC they end on the hour.
+test.describe(() => {
+  test.use({ timezoneId: "Europe/London" });
+
+  test("rewind_previews_then_rewinds_and_can_be_undone", async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-14T09:10:00Z") });
+    await start(page, "empty");
+    const deck = await fake<string>(page, "createDeck", "Words", null);
+    await page.clock.fastForward("01:20:00");
+    await fake(page, "addCard", deck, "basic", "one", "un");
+    await fake(page, "addCard", deck, "basic", "two", "deux");
+    await page.clock.fastForward("01:00:00");
+    await fake(page, "addCard", deck, "basic", "three", "trois");
+    await page.clock.fastForward("01:00:00");
+    expect(await cardsIn(page)).toBe(3);
+    await openSync(page);
+    // The points: the ends of 9 to 10 and 10 to 11 today (11 to 12 is where the library is now).
+    const points = page.locator("[data-rewind-point]");
+    await expect(points).toHaveText(["11:00", "10:00"]);
+    await expect(page.locator("[data-rewind-day]")).toHaveText(["Today"]);
+    await points.filter({ hasText: "10:00" }).click();
+    await expect(points.filter({ hasText: "10:00" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-rewind-preview]")).toContainText("Removes 3 cards, decks or collections made since.");
+    await page.getByRole("button", { name: "Rewind to here" }).click();
+    await expect(page.locator("[data-rewind-result]")).toHaveText("Rewound to 10:00 today.");
+    expect(await cardsIn(page)).toBe(0);
+    const done = page.locator("[data-rewind-done]");
+    await expect(done).toHaveCount(1);
+    await expect(done).toContainText("Rewound at 12:30 today.");
+    await done.getByRole("button", { name: "Undo this rewind" }).click();
+    await expect(page.locator("[data-rewind-result]")).toHaveText("The rewind is undone.");
+    expect(await cardsIn(page)).toBe(3);
+  });
+
+  test("a_rewind_shows_its_progress", async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-14T09:10:00Z") });
+    await start(page, "empty");
+    const deck = await fake<string>(page, "createDeck", "Words", null);
+    await page.clock.fastForward("01:00:00");
+    await fake(page, "addCard", deck, "basic", "one", "un");
+    await page.clock.fastForward("01:00:00");
+    await fake(page, "slowRewind", 4_000);
+    await openSync(page);
+    await page.locator("[data-rewind-point]").first().click();
+    await page.getByRole("button", { name: "Rewind to here" }).click();
+    await page.clock.runFor(1_500);
+    await expect(page.locator("[data-rewind-progress]")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rewind to here" })).toBeDisabled();
+    await page.clock.runFor(4_000);
+    await expect(page.locator("[data-rewind-result]")).toHaveText("Rewound to 10:00 today.");
+    await expect(page.locator("[data-rewind-progress]")).toHaveCount(0);
+  });
+});
+
+test("nothing_to_rewind_says_so", async ({ page }) => {
+  await start(page, "empty");
+  await openSync(page);
+  await expect(page.locator("[data-rewind-none]")).toHaveText("Nothing to rewind yet. Each hour you make changes in becomes a point to go back to.");
+});
+
+test("export_saves_a_file", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await page.getByRole("button", { name: "Export" }).click();
+  await expect(page.locator("[data-export-result]")).toHaveText("Saved as Kata export.jsonl.");
+  expect(await fake<number>(page, "exports")).toBe(1);
+  await fake(page, "cancelExport", true);
+  await page.getByRole("button", { name: "Export" }).click();
+  await expect(page.locator("[data-export-result]")).toHaveCount(0);
+  expect(await fake<number>(page, "exports")).toBe(1);
+});
+
+test("unused_images_show_their_size_and_remove", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setUnusedImages", 3, 2_500_000);
+  await openSync(page);
+  await expect(page.locator("[data-unused]")).toHaveText("3 images no card uses, 2.5 MB.");
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
+});
