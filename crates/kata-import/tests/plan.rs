@@ -826,3 +826,19 @@ fn generics_and_maths_with_angle_brackets_stay_plain() {
     let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
     assert_eq!(fronts, cells.map(|(_, front)| front));
 }
+
+#[test]
+fn html_with_loose_close_tags_or_unclosed_paragraphs_is_html() {
+    let plan = plan_rows(&rows(&[
+        ["<p>one<p>two", "paragraphs left open"],
+        ["<li>a<li>b", "items left open"],
+        ["<B>x</b>", "mixed case"],
+        ["<b>x</b >", "a space before the close"],
+        ["<Div>a</Div>", "title case, closed"],
+    ]));
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    assert_eq!(fronts.len(), 5, "{fronts:?}");
+    for front in fronts {
+        assert!(!front.contains('<'), "read as text: {front}");
+    }
+}

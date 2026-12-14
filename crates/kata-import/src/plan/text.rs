@@ -242,15 +242,21 @@ const NAME_BYTES: usize = 10;
 /// is read in time linear in its length.
 const TAG_BYTES: usize = 1_024;
 
-/// A cell holding HTML: a known element's tag, its name in lower case or
-/// all upper case, either one written with no close tag (`<br>`,
-/// `<img src=..>`) or one opened (`<b>`, `<p >`, `<td nowrap>`) and closed
-/// later in the cell (`</b>`). `a<b and b>c`, `Option<Header>` and
-/// `The <summary> tag` stay plain text.
+/// A cell holding HTML: a known element's tag that is one of
+/// - one written with no close tag (`<br>`, `<img src=..>`), its name in
+///   lower case or all upper case;
+/// - one opened (`<b>`, `<p >`, `<td nowrap>`) and closed later in the
+///   cell, in any case and with space before the `>` (`</b>`, `</B >`);
+/// - a second paragraph or list item left open (`<p>one<p>two`).
+///
+/// `a<b and b>c`, `Option<Header>` and `The <summary> tag` stay plain text.
 fn looks_like_html(cell: &str) -> bool {
-    // Names, as written, with no close tag after where they were last looked
-    // for, so each is looked for once.
-    let mut unclosed: HashSet<&str> = HashSet::new();
+    let lower_cell = cell.to_ascii_lowercase();
+    // Names with no close tag after where they were last looked for, so
+    // each is looked for once.
+    let mut unclosed: HashSet<String> = HashSet::new();
+    // Paragraphs and list items left open, as older HTML leaves them.
+    let mut open_items = 0;
     cell.match_indices('<').any(|(i, _)| {
         let rest = &cell[i + 1..];
         let name_len = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
@@ -259,8 +265,7 @@ fn looks_like_html(cell: &str) -> bool {
         }
         let name = &rest[..name_len];
         let lower = name.to_ascii_lowercase();
-        let one_case = name == lower || name == name.to_ascii_uppercase();
-        if !one_case || !ELEMENTS.split_ascii_whitespace().any(|e| e == lower) {
+        if !ELEMENTS.split_ascii_whitespace().any(|e| e == lower) {
             return false;
         }
         let mut end = rest.len().min(name_len + TAG_BYTES);
@@ -270,18 +275,34 @@ fn looks_like_html(cell: &str) -> bool {
         if !tag_ends(&rest[name_len..end]) {
             return false;
         }
+        // A tag standing alone counts only in one case (`<br>`, `<BR>`), so
+        // `Vec<Img>` stays text.
+        let one_case = name == lower || name == name.to_ascii_uppercase();
         if VOID.contains(&lower.as_str()) {
-            return true;
+            return one_case;
         }
-        if unclosed.contains(name) {
+        if one_case && matches!(lower.as_str(), "p" | "li") {
+            open_items += 1;
+            if open_items >= 2 {
+                return true;
+            }
+        }
+        if unclosed.contains(&lower) {
             return false;
         }
-        let closed = rest[name_len..].contains(&format!("</{name}>"));
+        let closed = closes(&lower_cell[i + 1 + name_len..], &lower);
         if !closed {
-            unclosed.insert(name);
+            unclosed.insert(lower);
         }
         closed
     })
+}
+
+/// Whether `after` (lower case) holds a close tag for `name`: `</name>`,
+/// with white space allowed before the `>`.
+fn closes(after: &str, name: &str) -> bool {
+    let open = format!("</{name}");
+    after.match_indices(&open).any(|(at, _)| after[at + open.len()..].trim_start().starts_with('>'))
 }
 
 /// Whether what follows an element's name ends its opening tag: any

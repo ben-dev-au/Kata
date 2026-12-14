@@ -622,3 +622,23 @@ fn a_closed_quote_reopens_nothing() {
     let source = text::read(b"\"a\" \"b####x\ty####z\tw", "words.txt");
     assert_eq!(source.rows.len(), 3);
 }
+
+#[test]
+fn a_row_of_labels_with_one_known_name_is_a_header() {
+    for header in [
+        "Word,English\nhouse,maison\n",
+        "Kanji,English\n漢字,kanji\n",
+        "Term,Def\nx,y\n",
+        "Prompt,Response\nx,y\n",
+        "Question,Correct answer\nwhat is it?,this\n",
+        "Front,Back side\nx,y\n",
+        "Word,Part of speech,Gender\nmaison,noun,f\n",
+    ] {
+        assert!(text::read(header.as_bytes(), "words.csv").header, "{header}");
+    }
+    // A list whose rows are all capitalised words is a list, first row
+    // included.
+    for list in ["Word,Palabra\nHouse,Casa\n", "Front,the forward part\nBack,the rear\n"] {
+        assert!(!text::read(list.as_bytes(), "words.csv").header, "{list}");
+    }
+}
