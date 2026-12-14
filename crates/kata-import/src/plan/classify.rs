@@ -43,10 +43,13 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
     let on_question: HashSet<String> =
         refs(&q).filter(|r| !r.section && !typed.contains(&r.field)).map(|r| r.field).collect();
     let on_answer: HashSet<String> = refs(&a).filter(|r| !r.section).map(|r| r.field).collect();
-    // What the first card asks from: a reversed card's front.
-    let first_question: HashSet<String> = questions
-        .first()
-        .map_or_else(HashSet::new, |q| refs(q).filter(|r| !r.section).map(|r| r.field).collect());
+    // What the first card asks from, and the second doesn't: a reversed
+    // card's front. A hint of the back on the first card stays on the back.
+    let asked = |q: &str| -> HashSet<String> { refs(q).filter(|r| !r.section).map(|r| r.field).collect() };
+    let second_question = questions.get(1).map_or_else(HashSet::new, |q| asked(q));
+    let first_question: HashSet<String> = questions.first().map_or_else(HashSet::new, |q| {
+        asked(q).into_iter().filter(|f| !second_question.contains(f)).collect()
+    });
     let cloze_fields: HashSet<String> = refs(&q).filter(|r| r.cloze).map(|r| r.field).collect();
 
     let io = t.name.to_lowercase().contains("image occlusion")
@@ -106,6 +109,16 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
             }
         })
         .collect();
+    // Templates that don't tell a reversed card's sides apart: by position.
+    if kind == TypeKind::Card(CardKind::Reversed) && t.fields.len() >= 2 && !sides.contains(&Side::Back) {
+        for (i, side) in sides.iter_mut().enumerate() {
+            if i == 0 {
+                *side = Side::Front;
+            } else if *side == Side::Front {
+                *side = Side::Back;
+            }
+        }
+    }
     if kind != TypeKind::ImageOcclusion
         && !sides.contains(&Side::Front)
         && let Some(first) = sides.first_mut()
@@ -252,6 +265,16 @@ mod tests {
         assert_eq!(stock_name("Cloze+"), "Cloze");
         assert_eq!(stock_name("Basic (and reversed card) "), "Basic (and reversed card)");
         assert_eq!(stock_name("Vocab"), "Vocab");
+    }
+
+    #[test]
+    fn a_reversed_type_whose_second_card_names_no_field_splits_by_position() {
+        let t = note_type(
+            "Odd pair",
+            &["A", "B"],
+            vec![template("{{A}} {{B}}", "{{B}}"), template("static", "{{A}}")],
+        );
+        assert_eq!(classify(&t, std::iter::empty()).sides, [Side::Front, Side::Back]);
     }
 
     #[test]
