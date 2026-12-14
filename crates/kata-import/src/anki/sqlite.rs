@@ -5,8 +5,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row, limits::Limit};
 
@@ -27,7 +29,7 @@ const MODERN_TABLES: [&str; 4] = ["notetypes", "fields", "templates", "decks"];
 const UPDATE_NOTE: &str = "please update to the latest anki";
 
 pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError> {
-    let c = open(path, limits)?;
+    let c = open(path, limits, Instant::now)?;
     tables_are_tables(&c, &TABLES)?;
     let (ver, models, decks): (i64, String, String) =
         c.query_row("SELECT ver, models, decks FROM col", [], |r| {
@@ -132,7 +134,10 @@ fn is_update_stand_in(notes: &[Note]) -> bool {
         && fields.all(|f| f.trim().is_empty())
 }
 
-fn open(path: &Path, limits: &Limits) -> Result<Connection, ImportError> {
+/// How many of SQLite's steps run between looks at the clock.
+const PROGRESS_STEPS: i32 = 10_000;
+
+fn open(path: &Path, limits: &Limits, now: fn() -> Instant) -> Result<Connection, ImportError> {
     let mut c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -140,9 +145,18 @@ fn open(path: &Path, limits: &Limits) -> Result<Connection, ImportError> {
     c.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE)?;
     // Anki's newer tables sort names in its own case-blind order; reading needs it registered, not exact.
     c.create_collation("unicase", |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase()))?;
-    let start = Instant::now();
+    // Each statement may run for the limit, timed from when it starts.
     let most = Duration::from_secs(u64::from(limits.seconds));
-    c.progress_handler(10_000, Some(move || start.elapsed() > most))?;
+    let started = Arc::new(Mutex::new(now()));
+    let restart = Arc::clone(&started);
+    c.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(move |_: TraceEvent<'_>| *restart.lock().unwrap_or_else(PoisonError::into_inner) = now()),
+    )?;
+    c.progress_handler(
+        PROGRESS_STEPS,
+        Some(move || now().duration_since(*started.lock().unwrap_or_else(PoisonError::into_inner)) > most),
+    )?;
     c.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON; PRAGMA mmap_size = 0;")?;
     let check: String = c.query_row("PRAGMA quick_check(1)", [], |r| text(r, 0))?;
     if check != "ok" {
@@ -315,4 +329,64 @@ fn int(r: &Row<'_>, i: usize) -> rusqlite::Result<i64> {
         ValueRef::Text(b) => std::str::from_utf8(b).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
         _ => 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    thread_local! {
+        static EPOCH: Instant = Instant::now();
+        static SECONDS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// A clock that moves on a second each time it is read.
+    fn ticking() -> Instant {
+        let seconds = SECONDS.with(|s| {
+            s.set(s.get() + 1);
+            s.get()
+        });
+        EPOCH.with(|e| *e + Duration::from_secs(seconds))
+    }
+
+    const LONG: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000) SELECT count() FROM n";
+
+    #[test]
+    fn each_statement_has_the_whole_time_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite");
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE t (x)").unwrap();
+        // How many times SQLite looks at the clock while running LONG once.
+        let looks = Arc::new(AtomicU32::new(0));
+        let mut plain = Connection::open(&path).unwrap();
+        let counted = Arc::clone(&looks);
+        plain
+            .progress_handler(
+                PROGRESS_STEPS,
+                Some(move || {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        plain.query_row(LONG, [], |r| r.get::<_, i64>(0)).unwrap();
+        let looks = looks.load(Ordering::Relaxed);
+        assert!(looks > 2, "{looks}");
+        // One run of LONG takes the whole limit on the ticking clock; each
+        // run after it still has all of its own.
+        let limits = Limits { seconds: looks, ..Limits::DEFAULT };
+        let c = open(&path, &limits, ticking).unwrap();
+        for _ in 0..3 {
+            let n: i64 = c.query_row(LONG, [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 200_000);
+        }
+        // With a second less, one run alone is stopped.
+        let limits = Limits { seconds: looks - 1, ..Limits::DEFAULT };
+        let c = open(&path, &limits, ticking).unwrap();
+        let err = ImportError::from(c.query_row(LONG, [], |r| r.get::<_, i64>(0)).unwrap_err());
+        assert!(matches!(err, ImportError::TooLarge { what: "too slow to read" }), "{err:?}");
+    }
 }
