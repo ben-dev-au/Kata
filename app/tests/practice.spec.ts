@@ -208,7 +208,7 @@ test("a_deck_that_suits_no_mode_says_why", async ({ page }) => {
     await expect(deck.locator(`[data-mode=${mode}]`)).toContainText("No cards with short answers yet.");
     await expect(deck.locator(`[data-mode=${mode}]`)).toBeDisabled();
   }
-  await deck.getByRole("button", { name: "Back" }).click();
+  await deck.getByRole("button", { name: "Back", exact: true }).click();
   const pair = await openDeck(page, "Pair");
   await expect(pair.locator("[data-mode=multiple_choice]")).toContainText("Needs 4 different answers.");
   await expect(pair.locator("[data-mode=multiple_choice]")).toBeDisabled();

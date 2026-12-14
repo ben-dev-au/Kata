@@ -156,7 +156,7 @@ test("rename_and_move_show_everywhere", async ({ page }) => {
   await top(page).getByRole("radio", { name: "Programming" }).check();
   await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
 
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Gross anatomy");
   await expect(top(page).locator("[data-deck-collection]")).toHaveText("Programming");
   if (wide(page)) {
@@ -166,7 +166,7 @@ test("rename_and_move_show_everywhere", async ({ page }) => {
   }
   // The deck slides back in under the settings; Back is still moving until then.
   await expect(page.locator("[data-leaving]")).toHaveCount(0);
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   const programming = page.locator("[data-page=home] [data-collection-section]").filter({ has: page.locator("h2", { hasText: "Programming" }) });
   await expect(programming.locator("[data-name]", { hasText: "Gross anatomy" })).toBeVisible();
 });
@@ -202,7 +202,7 @@ test("arrowing_through_collections_moves_the_deck_once", async ({ page }) => {
     await page.keyboard.press(key);
   }
   await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page).locator("[data-deck-collection]")).toHaveText("Programming");
   expect(await page.evaluate(() => (window as unknown as { kataFake: { moves: number } }).kataFake.moves)).toBe(1);
 });
@@ -307,7 +307,7 @@ test("a_move_from_a_closed_settings_page_lands_before_a_newer_one", async ({ pag
   // The first move is slow, and is sent as the page closes.
   await fake(3_000);
   await top(page).getByRole("radio", { name: "Programming" }).check();
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page)).toHaveAttribute("data-page", "deck");
   await fake(0);
   await openSettings(page);
@@ -402,7 +402,7 @@ test("a_card_opens_read_only", async ({ page }) => {
   await expect(card.locator("[data-card-deck]")).toHaveText("Anatomy");
   await expect(card.locator("[data-card-state]")).not.toBeEmpty();
   await expect(card.locator("input, textarea, [contenteditable=true]")).toHaveCount(0);
-  await card.getByRole("button", { name: "Back" }).click();
+  await card.getByRole("button", { name: "Back", exact: true }).click();
   await expect(row).toBeFocused();
 });
 
@@ -693,7 +693,7 @@ test("a_mode_waiting_on_its_check_never_opens_once_the_deck_is_left", async ({ p
   await expect(top(page).locator("[data-mode=typed]")).toBeEnabled();
   await slowCheck(page, ids);
   await top(page).locator("[data-mode=typed]").click();
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page)).toHaveAttribute("data-page", "home");
   await page.waitForTimeout(2_000);
   await expect(page.locator("[data-review]")).toHaveCount(0);
