@@ -41,7 +41,10 @@ pub(crate) fn opening(text: &str) -> &str {
             (Some((open, len)), Some(c)) if c == open && run >= len && trimmed[run..].trim().is_empty() => {
                 fence = None;
             }
-            (None, Some(c)) if run >= 3 => fence = Some((c, run)),
+            // A backtick fence's info string holds no backtick: "```x``` and" is inline code.
+            (None, Some(c)) if run >= 3 && !(c == '`' && trimmed[run..].contains('`')) => {
+                fence = Some((c, run));
+            }
             _ => {}
         }
         if fence.is_none() {
@@ -135,6 +138,14 @@ mod tests {
         let code: String = (0..300).map(|i| format!("let x{i} = {i};\n")).collect();
         let text = format!("Intro.\n\n````md\n```\nlet a = 1;\n\n{code}```\n````\n\nAfter.\n");
         assert_eq!(opening(&text), "Intro.");
+    }
+
+    #[test]
+    fn inline_code_at_a_line_start_opens_no_block() {
+        let rest: String = (0..200).map(|i| format!("Paragraph {i:03} is here.\n\n")).collect();
+        let text = format!("```x``` is inline code.\n\n{rest}");
+        let cut = opening(&text);
+        assert!(cut.len() > 1_900 && cut.ends_with("is here."), "{}", cut.len());
     }
 
     #[test]
