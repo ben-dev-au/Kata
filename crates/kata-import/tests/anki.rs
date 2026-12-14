@@ -306,3 +306,13 @@ fn failed_media_reads_count_towards_the_package_total() {
     let err = files.media("9", 20 << 20).unwrap_err();
     assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
 }
+
+#[test]
+fn a_deck_whose_only_note_quotes_the_update_message_imports() {
+    let quoted =
+        [("Anki says: please update to the latest Anki".to_string(), "The export is newer".to_string())];
+    assert_eq!(read_bytes(&basic_package(&quoted), &Limits::DEFAULT).unwrap().notes.len(), 1);
+    let answered =
+        [("Please update to the latest Anki version".to_string(), "Then export again".to_string())];
+    assert_eq!(read_bytes(&basic_package(&answered), &Limits::DEFAULT).unwrap().notes.len(), 1);
+}

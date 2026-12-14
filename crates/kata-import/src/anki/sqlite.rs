@@ -71,7 +71,7 @@ pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError>
             })
         },
     )?;
-    if !notes.is_empty() && notes.iter().all(|n| n.fields.join(" ").to_lowercase().contains(UPDATE_NOTE)) {
+    if !modern && is_update_stand_in(&notes) {
         return Err(ImportError::Unsupported(
             "This file holds only a note asking for a newer version of Anki. Update Anki, export it again and import that file.".into(),
         ));
@@ -121,6 +121,15 @@ pub(super) fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError>
         media: BTreeMap::new(),
         skipped,
     })
+}
+
+/// Newer Anki's stand-in: a legacy collection of one note whose only
+/// text is its request to update. A deck that merely quotes it is cards.
+fn is_update_stand_in(notes: &[Note]) -> bool {
+    let [note] = notes else { return false };
+    let mut fields = note.fields.iter();
+    fields.next().is_some_and(|f| f.trim().to_lowercase().starts_with(UPDATE_NOTE))
+        && fields.all(|f| f.trim().is_empty())
 }
 
 fn open(path: &Path, limits: &Limits) -> Result<Connection, ImportError> {
