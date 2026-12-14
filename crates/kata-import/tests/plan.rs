@@ -947,3 +947,12 @@ fn mochi_history_stays_when_hidden_groups_start_above_one() {
         plan.cards[0].card.new.front
     );
 }
+
+#[test]
+fn a_notes_card_with_no_front_is_listed_however_it_starts() {
+    for markdown in ["::Back", " ::Back", "?\nBack"] {
+        let source = notes::read(markdown, "n.md");
+        let plan = plan::build_notes(&source, &HashSet::new());
+        assert_eq!(plan.skipped, [(SkipWhy::EmptyFront, 1)], "{markdown:?}");
+    }
+}

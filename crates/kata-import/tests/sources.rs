@@ -822,3 +822,23 @@ fn a_mochi_file_whose_deck_paths_would_outgrow_it_is_refused() {
     );
     assert_eq!(mochi_with("data.edn", &small).unwrap().decks.len(), 2);
 }
+
+#[test]
+fn an_anki_export_keeps_its_rows_to_lines() {
+    let source =
+        text::read(b"#separator:tab\nfront one####literal\tback one\nfront two\tback two\n", "notes.txt");
+    assert_eq!(
+        source.rows,
+        [vec!["front one####literal", "back one"], vec!["front two", "back two"]],
+        "Quizlet's #### marker splits only Quizlet's text"
+    );
+}
+
+#[test]
+fn a_column_named_for_one_side_is_never_taken_for_the_other() {
+    let rows = |names: &[&str]| {
+        vec![names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>(), vec!["a".into(), "b".into()]]
+    };
+    assert_eq!(text::guess_roles(&rows(&["Answer", "Context"]), true), [Role::Back, Role::Front]);
+    assert_eq!(text::guess_roles(&rows(&["Notes", "Question"]), true), [Role::Back, Role::Front]);
+}

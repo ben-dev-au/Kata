@@ -376,3 +376,21 @@ fn a_deck_nested_too_deep_sits_at_the_deepest_level() {
     assert_eq!(path[..max - 1], levels[..max - 1]);
     assert_eq!(path[max - 1], "l40");
 }
+
+#[test]
+fn a_note_with_no_tags_or_guid_written_is_still_read() {
+    let bytes = legacy_with(|c| {
+        c.execute_batch(LEGACY_SCHEMA).unwrap();
+        c.execute_batch(
+            "INSERT INTO notes VALUES (10, 'g1', 7, 5, NULL, 'front' || char(31) || 'back');
+             INSERT INTO notes VALUES (11, NULL, 7, 5, '', 'two' || char(31) || 'sides');
+             INSERT INTO cards VALUES (20, 10, 1, 0, 0, 0);
+             INSERT INTO cards VALUES (21, 11, 1, 0, 0, 0);",
+        )
+        .unwrap();
+    });
+    let package = read_bytes(&bytes, &Limits::DEFAULT).unwrap();
+    // Each note is read, or else listed as skipped: never lost unsaid.
+    assert_eq!(package.notes.len() + package.skipped.len(), 2, "{:?}", package.skipped);
+    assert_eq!(package.notes[0].fields, ["front", "back"]);
+}

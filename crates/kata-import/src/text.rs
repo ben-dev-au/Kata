@@ -134,7 +134,7 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     let framed = ext == "csv" || ext == "tsv";
     let row_sep = if framed {
         "\n"
-    } else if marks_rows(text) {
+    } else if !anki.seen && marks_rows(text) {
         "####"
     } else if lines.len() == 1 && !anki.seen && !text.contains('\t') && text.matches(';').count() > 1 {
         ";"
@@ -468,9 +468,10 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
                 *role = Role::Extra;
             }
         }
-        // A column named for tags, or for none of a card, is never a side.
+        // A column named for tags, or for none of a card, is never a side,
+        // nor is one named for the other side.
         let unnamed = |i: usize| first.get(i).is_none_or(|n| n.trim().is_empty());
-        let open = |roles: &[Role], i: usize| !matches!(roles[i], Role::Tags | Role::Skip);
+        let open = |roles: &[Role], i: usize| roles[i] == Role::Extra;
         if !roles.contains(&Role::Front) {
             // The first column left unnamed, or else the first open one.
             let at = (0..width)

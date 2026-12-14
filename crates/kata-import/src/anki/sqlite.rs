@@ -23,7 +23,9 @@ use crate::{
 const MAX_VALUE: i32 = 64 << 20;
 
 /// What a note's text costs, as SQL over the notes table.
-const NOTE_BYTES: &str = "(octet_length(flds) + octet_length(tags) + octet_length(guid))";
+/// A column left NULL counts as empty, so its note is still read or listed.
+const NOTE_BYTES: &str =
+    "(coalesce(octet_length(flds), 0) + coalesce(octet_length(tags), 0) + coalesce(octet_length(guid), 0))";
 /// Modern collections (schema 18 on) keep note types and decks in tables.
 const MODERN: i64 = 18;
 const TABLES: [&str; 4] = ["col", "notes", "cards", "revlog"];
