@@ -2399,7 +2399,7 @@
     "kind": "html"
   },
   {
-    "expected": "<b>a:</b>​b",
+    "expected": "<b>a:</b>\u200bb",
     "input": "<b>a:</b>&#8203;b",
     "kind": "html"
   },

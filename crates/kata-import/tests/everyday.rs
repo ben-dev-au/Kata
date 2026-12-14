@@ -57,10 +57,36 @@ fn everyday_inputs_read_as_they_did() {
         }
     }
     if std::env::var_os("KATA_UPDATE_EVERYDAY").is_some() {
-        let mut json = serde_json::to_string_pretty(&cases).unwrap();
+        let mut json = escape_invisibles(&serde_json::to_string_pretty(&cases).unwrap());
         json.push('\n');
         std::fs::write(CASES, json).unwrap();
         return;
     }
     assert!(changed.is_empty(), "{} readings changed:\n{}", changed.len(), changed.join("\n"));
+}
+
+/// `json` with each invisible character or direction mark (the ones
+/// `scripts/no-invisibles.sh` refuses) written as an escape; it sits only
+/// inside strings, where the escape reads back the same.
+fn escape_invisibles(json: &str) -> String {
+    let invisible = |c: char| {
+        matches!(
+            c,
+            '\u{a0}'
+                | '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'
+                | '\u{200c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+    };
+    json.chars()
+        .map(|c| if invisible(c) { format!("\\u{:04x}", u32::from(c)) } else { c.to_string() })
+        .collect()
 }
