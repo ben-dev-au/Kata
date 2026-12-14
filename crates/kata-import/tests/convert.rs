@@ -422,16 +422,63 @@ fn a_table_inside_a_list_item_keeps_its_rows() {
 
 #[test]
 fn code_or_a_table_inside_bold_or_a_link_never_opens_a_fence() {
-    let table = "<table><tr><td>a</td><td>b</td></tr></table>";
+    let table = "<table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table>";
     for wrap in ["b", "u", "a href=\"https://x.org\"", "font color=\"red\""] {
         let name = wrap.split(' ').next().unwrap();
-        for inner in ["<pre>x = 1</pre>", table] {
-            let got = convert(&format!("<{wrap}>{inner}</{name}><div>After text</div>"));
-            assert!(!got.markdown.contains("```"), "{wrap} {inner}: {:?}", got.markdown);
-            assert!(!got.markdown.contains('|'), "{wrap} {inner}: {:?}", got.markdown);
-            assert!(got.markdown.ends_with("\nAfter text"), "{wrap} {inner}: {:?}", got.markdown);
+        for inner in ["<pre>x = 1\ny = 2</pre>", table] {
+            let got = convert(&format!("<{wrap}>{inner}</{name}><div>After text</div>")).markdown;
+            // The block keeps its shape, stands on lines of its own, and
+            // what follows it is text again.
+            let shape =
+                if inner == table { "| a | b |\n| --- | --- |\n| 1 | 2 |" } else { "x = 1\ny = 2\n```" };
+            assert!(got.contains(shape), "{wrap} {inner}: {got:?}");
+            assert!(
+                got.lines()
+                    .all(|l| !(l.starts_with("```") || l.starts_with('|')) || !l.contains(['*', '<', '['])),
+                "{got:?}"
+            );
+            assert!(got.ends_with("\n\nAfter text"), "{wrap} {inner}: {got:?}");
         }
     }
+}
+
+#[test]
+fn code_and_tables_inside_plain_wrappers_keep_their_shape() {
+    for wrap in ["span", "font face=\"Arial\"", "span style=\"font-family: Arial\"", "center", "label"] {
+        let name = wrap.split(' ').next().unwrap();
+        let got = convert(&format!("<{wrap}><pre>line1\n    line2</pre></{name}>")).markdown;
+        assert!(got.contains("line1\n    line2\n```"), "{wrap}: {got:?}");
+        let got = convert(&format!(
+            "<{wrap}><table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table></{name}>"
+        ))
+        .markdown;
+        assert!(got.contains("| a | b |\n| --- | --- |\n| 1 | 2 |"), "{wrap}: {got:?}");
+    }
+    let got = convert("<ul><li><b><pre>a\n  b</pre></b></li></ul>").markdown;
+    assert!(got.contains("a\n    b\n  ```"), "{got:?}");
+}
+
+#[test]
+fn formatting_around_blocks_leaves_no_stray_markers() {
+    assert_eq!(convert("<b><div>line1</div><div>line2</div></b>").markdown, "line1\n\nline2");
+    assert_eq!(convert("<b><p>one</p><p>two</p></b>").markdown, "one\n\ntwo");
+}
+
+#[test]
+fn formatting_on_text_that_starts_like_a_table_or_fence_is_kept() {
+    assert_eq!(convert("<i>|x| = 3</i>").markdown, "*|x| = 3*");
+    assert_eq!(convert("<b>|x|</b>").markdown, "**|x|**");
+    assert_eq!(convert("<b>~~~</b>").markdown, "**\\~~~**");
+}
+
+#[test]
+fn lines_that_only_look_like_markdown_stay_text() {
+    assert_eq!(convert("<div>a</div><div>---</div>").markdown, "a\n\\---");
+    assert_eq!(convert("<div>a</div><div>===</div>").markdown, "a\n\\===");
+    assert_eq!(convert("<div>~~~</div><div>b</div>").markdown, "\\~~~\nb");
+    assert_eq!(convert("<div>~~~ python</div><div>b</div>").markdown, "\\~~~ python\nb");
+    assert_eq!(convert("a &amp;lt; b &amp;#60; c").markdown, "a \\&lt; b \\&#60; c");
+    assert_eq!(convert("Tom &amp; Jerry &amp;co").markdown, "Tom & Jerry &co");
 }
 
 #[test]

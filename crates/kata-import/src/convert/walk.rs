@@ -54,6 +54,10 @@ pub(crate) struct Walker<'a> {
     pub(crate) changes: &'a mut Changes,
     pub(crate) images: &'a mut Vec<Vec<u8>>,
     depth: usize,
+    /// Blocks written from inside inline content so far, so formatting
+    /// around one can tell it holds a block: a marker can't wrap a fence,
+    /// a table or a paragraph break.
+    blocks_inline: usize,
 }
 
 fn is_block(tag: &str) -> bool {
@@ -67,7 +71,7 @@ impl<'a> Walker<'a> {
         changes: &'a mut Changes,
         images: &'a mut Vec<Vec<u8>>,
     ) -> Self {
-        Walker { dom, options, changes, images, depth: 0 }
+        Walker { dom, options, changes, images, depth: 0, blocks_inline: 0 }
     }
 
     /// Whether an element's style or `face` names a monospace font.
@@ -130,8 +134,12 @@ impl<'a> Walker<'a> {
                     }
                 }
                 Some(t) if is_block(t) => {
+                    // The element itself is a block (a `pre` a fence, a
+                    // table a table), not only its children.
+                    self.blocks_inline += 1;
+                    let block = if self.depth >= MAX_DEPTH { self.flat(n) } else { self.blocks(&[n]) };
                     out.push('\n');
-                    out.push_str(trim(&self.block(n)));
+                    out.push_str(trim(&block));
                     out.push('\n');
                 }
                 tag => {
@@ -139,8 +147,15 @@ impl<'a> Walker<'a> {
                     // neither walked nor stored.
                     let code = matches!(tag, Some("code" | "kbd" | "tt"))
                         || (matches!(tag, Some("span" | "font")) && self.mono(n));
+                    let before = self.blocks_inline;
                     let inner = if code { String::new() } else { self.inline_of(n) };
-                    out.push_str(&self.formatted(n, tag, inner));
+                    if self.blocks_inline == before {
+                        out.push_str(&self.formatted(n, tag, inner));
+                    } else {
+                        // Formatting around a block is left off: a marker
+                        // on a fence line would leave the fence open.
+                        out.push_str(&inner);
+                    }
                 }
             }
         }
@@ -183,11 +198,6 @@ impl<'a> Walker<'a> {
 
     /// An inline element's Markdown, given its children's.
     fn formatted(&mut self, n: Id, tag: Option<&str>, inner: String) -> String {
-        // A fence or table row can't take a marker, which would leave the
-        // fence open: blocks below formatting are kept, unformatted.
-        if holds_block_lines(&inner) {
-            return inner;
-        }
         let mono = matches!(tag, Some("span" | "font")) && self.mono(n);
         match tag {
             Some("b" | "strong") => wrap(&inner, "**", "**"),
@@ -301,6 +311,11 @@ impl<'a> Walker<'a> {
 
     fn block_inner(&mut self, el: Id) -> String {
         let kids = self.dom.children(el).to_vec();
+        self.blocks(&kids)
+    }
+
+    /// Markdown for a run of sibling nodes read as blocks.
+    fn blocks(&mut self, kids: &[Id]) -> String {
         let mut parts: Vec<Part> = Vec::new();
         let mut line = String::new();
         let flush = |line: &mut String, parts: &mut Vec<Part>| {
@@ -538,15 +553,6 @@ impl<'a> Walker<'a> {
         }
         out.join("\n")
     }
-}
-
-/// Whether Markdown holds a code fence or a table row: a line starting
-/// with ```` ``` ````, `~~~` or `|` (inside any quote marks).
-fn holds_block_lines(md: &str) -> bool {
-    md.lines().any(|line| {
-        let line = line.trim_start_matches([' ', '>']);
-        line.starts_with("```") || line.starts_with("~~~") || line.starts_with('|')
-    })
 }
 
 /// The language an element's `class` or `data-lang` states.

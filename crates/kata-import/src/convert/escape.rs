@@ -61,8 +61,8 @@ pub(crate) fn wrap(s: &str, open: &str, close: &str) -> String {
 /// marker starting a line.
 pub(crate) fn escape(text: &str) -> String {
     let mut first = String::with_capacity(text.len() + 8);
-    for c in text.chars() {
-        if matches!(c, '\\' | '*' | '`' | '<' | '[') {
+    for (i, c) in text.char_indices() {
+        if matches!(c, '\\' | '*' | '`' | '<' | '[') || (c == '&' && entity_like(&text[i + 1..])) {
             first.push('\\');
         }
         first.push(c);
@@ -90,6 +90,19 @@ pub(crate) fn escape(text: &str) -> String {
     escape_markers(&second)
 }
 
+/// Whether text after an `&` reads as a character reference (`lt;`,
+/// `#60;`, `#x3c;`), which Markdown would turn into its character.
+fn entity_like(after: &str) -> bool {
+    let b = after.as_bytes();
+    let (digits, start): (fn(&u8) -> bool, usize) = match b {
+        [b'#', b'x' | b'X', ..] => (u8::is_ascii_hexdigit, 2),
+        [b'#', ..] => (u8::is_ascii_digit, 1),
+        _ => (u8::is_ascii_alphanumeric, 0),
+    };
+    let body = b[start..].iter().take(32).take_while(|c| digits(c)).count();
+    body > 0 && b.get(start + body) == Some(&b';') && (start > 0 || b[0].is_ascii_alphabetic())
+}
+
 /// A list, heading or quote marker at a line's start, escaped.
 fn escape_markers(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
@@ -106,6 +119,21 @@ fn escape_markers(s: &str) -> String {
         let mut j = i;
         while j < c.len() && space(c[j]) {
             j += 1;
+        }
+        // A line of only `-` or `=` would underline the line above into a
+        // heading, and `~~~` would open a code block.
+        let line_end_at = c[j..].iter().position(|&x| line_end(x)).map_or(c.len(), |p| j + p);
+        let only = |m: char| c[j..line_end_at].iter().all(|&x| x == m || space(x));
+        if j < line_end_at
+            && ((c[j] == '-' && only('-'))
+                || (c[j] == '=' && only('='))
+                || c[j..line_end_at].starts_with(&['~', '~', '~']))
+        {
+            out.extend(&c[i..j]);
+            out.push('\\');
+            line_start = false;
+            i = j;
+            continue;
         }
         let mut digits = j;
         while digits < c.len() && c[digits].is_ascii_digit() {
