@@ -580,3 +580,23 @@ fn a_version_9_file_gains_the_indexes_and_rewinds() {
     lib.rewind(&point);
     same_as(&lib, &copy);
 }
+
+#[test]
+fn what_a_rewind_deletes_is_one_delete_in_recently_deleted() {
+    let mut lib = open();
+    lib.lib.create_deck("Kept", None).unwrap();
+    let point = lib.now_point();
+    lib.at(T0 + HOUR_MS);
+    let later = lib.lib.create_deck("Later", None).unwrap();
+    lib.lib.add_cards(later, vec![card(CardKind::Basic, "one"), card(CardKind::Basic, "two")]).unwrap();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.rewind(&point);
+    let deleted: Vec<(EntityRef, String, u32, u32)> = lib
+        .lib
+        .recently_deleted(T0 + 2 * HOUR_MS)
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.what, d.name, d.decks, d.cards))
+        .collect();
+    assert_eq!(deleted, [(EntityRef::Deck(later), "Later".to_owned(), 1, 2)]);
+}
