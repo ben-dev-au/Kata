@@ -804,3 +804,21 @@ fn a_long_chain_of_mochi_decks_reads_quickly_and_stops_nesting() {
     assert_eq!(deepest, kata_core::MAX_DECK_LEVELS);
     assert!(p.decks.values().any(|d| d.last().is_some_and(|n| n.ends_with("n19999"))));
 }
+
+#[test]
+fn a_mochi_file_whose_deck_paths_would_outgrow_it_is_refused() {
+    // One long deck name, copied into the path of each deck under it.
+    let mut data = format!("{{:decks [{{:id \"top\" :name \"{}\"}}", "n".repeat(128 << 10));
+    for i in 0..400 {
+        let _ = write!(data, " {{:id \"d{i}\" :name \"x\" :parent-id \"top\"}}");
+    }
+    data.push_str("] :cards []}");
+    let refused = mochi_with("data.edn", &data).err();
+    assert!(matches!(refused, Some(ImportError::TooLarge { .. })), "{refused:?}");
+    // A few decks under a long name still read.
+    let small = format!(
+        "{{:decks [{{:id \"top\" :name \"{}\"}} {{:id \"d\" :name \"x\" :parent-id \"top\"}}] :cards []}}",
+        "n".repeat(1_000)
+    );
+    assert_eq!(mochi_with("data.edn", &small).unwrap().decks.len(), 2);
+}

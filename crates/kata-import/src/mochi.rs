@@ -45,8 +45,7 @@ pub fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError> {
         let json: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| ImportError::Damaged(format!("its data isn't JSON: {e}")))?;
         // Its cache codes may stand for as much as an entry may unpack to.
-        let budget = (bytes.len() as u64).saturating_mul(limits.ratio).min(limits.text_bytes);
-        transit::decode(&json, budget)?
+        transit::decode(&json, budget(bytes.len(), limits))?
     } else if files.unpack("data.edn", &mut bytes, limits.text_bytes)?.is_some() {
         edn::parse(
             std::str::from_utf8(&bytes).map_err(|_| ImportError::Damaged("its data isn't UTF-8".into()))?,
@@ -54,8 +53,10 @@ pub fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError> {
     } else {
         return Err(not_mochi());
     };
+    // Deck paths repeat their parents' names, within the same bound.
+    let paths = budget(bytes.len(), limits);
     drop(bytes);
-    let mut package = Builder::new(limits).build(&data)?;
+    let mut package = Builder::new(limits, paths).build(&data)?;
     package.media = files
         .entries()
         .into_iter()
@@ -76,8 +77,16 @@ struct Tpl {
     field_ids: Vec<String>,
 }
 
+/// What `len` bytes of data may stand for once read: as much as an entry
+/// may unpack to, and never past the text limit.
+fn budget(len: usize, limits: &Limits) -> u64 {
+    (len as u64).saturating_mul(limits.ratio).min(limits.text_bytes)
+}
+
 struct Builder<'a> {
     limits: &'a Limits,
+    /// Bytes the decks' paths may take, in all.
+    path_bytes: u64,
     package: Package,
     /// Mochi's deck ids to ours.
     decks: HashMap<String, i64>,
@@ -89,7 +98,7 @@ fn key(v: Option<&Value>) -> Option<String> {
 }
 
 impl<'a> Builder<'a> {
-    fn new(limits: &'a Limits) -> Builder<'a> {
+    fn new(limits: &'a Limits, path_bytes: u64) -> Builder<'a> {
         let mut types = BTreeMap::new();
         types.insert(
             PLAIN,
@@ -121,6 +130,7 @@ impl<'a> Builder<'a> {
         );
         Builder {
             limits,
+            path_bytes,
             package: Package {
                 source: SourceKind::Mochi,
                 name: String::new(),
@@ -142,7 +152,7 @@ impl<'a> Builder<'a> {
             return Err(not_mochi());
         }
         let decks = data.get("decks").map_or(&[][..], Value::items);
-        self.decks(decks);
+        self.decks(decks)?;
         for t in data.get("templates").map_or(&[][..], Value::items) {
             self.template(t);
         }
@@ -162,8 +172,9 @@ impl<'a> Builder<'a> {
     /// Each deck's path, through its parents; a loop stops where it repeats.
     /// A deck nested deeper than the library allows sits at the deepest
     /// level, under its top ancestors. Each deck's top levels are worked out
-    /// once and shared, so a long chain of decks reads in linear time.
-    fn decks(&mut self, decks: &[Value]) {
+    /// once and shared, so a long chain of decks reads in linear time. Paths
+    /// that would take more than `path_bytes` in all refuse the file.
+    fn decks(&mut self, decks: &[Value]) -> Result<(), ImportError> {
         let ids: Vec<String> = decks
             .iter()
             .enumerate()
@@ -183,10 +194,15 @@ impl<'a> Builder<'a> {
         let mut tops: Vec<Option<Rc<Vec<String>>>> = vec![None; decks.len()];
         // The levels each deck sits under, once known.
         let mut under: Vec<Option<Rc<Vec<String>>>> = vec![None; decks.len()];
-        let path_under = |above: Option<&Rc<Vec<String>>>, i: usize| {
+        let mut spent = 0u64;
+        let mut path_under = |above: Option<&Rc<Vec<String>>>, i: usize| {
             let mut path = above.map_or_else(Vec::new, |a| a.as_ref().clone());
             path.push(name(i).to_string());
-            path
+            spent = spent.saturating_add(path.iter().map(|n| n.len() as u64).sum());
+            if spent > self.path_bytes {
+                return Err(ImportError::TooLarge { what: "the deck names" });
+            }
+            Ok(path)
         };
         for start in 0..decks.len() {
             // Walk up to a deck already done, the top, or a repeat.
@@ -204,7 +220,7 @@ impl<'a> Builder<'a> {
             for &i in chain.iter().rev() {
                 let kept = match &above {
                     Some(a) if a.len() >= top => Rc::clone(a),
-                    _ => Rc::new(path_under(above.as_ref(), i)),
+                    _ => Rc::new(path_under(above.as_ref(), i)?),
                 };
                 under[i] = above;
                 tops[i] = Some(Rc::clone(&kept));
@@ -213,9 +229,11 @@ impl<'a> Builder<'a> {
         }
         for (i, id) in ids.into_iter().enumerate() {
             let ours = i64::try_from(self.package.decks.len()).unwrap_or(i64::MAX) + 1;
-            self.package.decks.insert(ours, path_under(under[i].as_ref(), i));
+            let path = path_under(under[i].as_ref(), i)?;
+            self.package.decks.insert(ours, path);
             self.decks.insert(id, ours);
         }
+        Ok(())
     }
 
     /// A template's fields go in their `pos` order; the front shows those
@@ -435,7 +453,7 @@ mod tests {
         let edn = format!("{{:id \"t\" :name \"T\" :content \"{content}\" :fields {{{fields}}}}}");
         let value = crate::edn::parse(&edn).unwrap();
         let limits = Limits::DEFAULT;
-        let mut b = Builder::new(&limits);
+        let mut b = Builder::new(&limits, limits.text_bytes);
         let started = std::time::Instant::now();
         b.template(&value);
         assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
