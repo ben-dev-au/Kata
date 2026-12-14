@@ -6,7 +6,10 @@ mod common;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use common::{LEGACY_SCHEMA, fixture, legacy_with, read, read_bytes};
+use common::{
+    Entry, LEGACY_SCHEMA, basic_package, fixture, legacy_with, proto_media_list, read, read_bytes,
+    with_media_list,
+};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
@@ -509,5 +512,30 @@ fn only_answers_the_file_gained_come_in_and_not_under_add_new_only() {
             plan.cards.iter().flat_map(|c| c.card.reviews.iter().map(|r| r.at_ms)).collect();
         assert_eq!(times, if gained == 1 { vec![1_700_000_900_000] } else { vec![] }, "{again:?}");
         assert!(plan.cards.iter().all(|c| !c.card.take_fields), "the file's note is unchanged");
+    }
+}
+
+#[test]
+fn a_listed_image_the_package_lacks_is_planned_as_missing() {
+    // Both kinds of media list name cat.png in entry 0, which the package lacks.
+    let lists = [br#"{"0": "cat.png", "1": "dog.png"}"#.to_vec(), proto_media_list(&["cat.png", "dog.png"])];
+    let note = [(r#"<img src="cat.png"><img src="dog.png">"#.to_string(), "pets".to_string())];
+    for list in lists {
+        let bytes = with_media_list(&basic_package(&note), list, vec![Entry::stored("1", vec![1])]);
+        let package = read_bytes(&bytes, &Limits::DEFAULT).unwrap();
+        let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+        assert_eq!(plan.media.images, 1);
+        assert_eq!(
+            plan.media.entries.iter().collect::<Vec<_>>(),
+            [(&"dog.png".to_string(), &"1".to_string())]
+        );
+        let missing: Vec<&str> = plan
+            .media
+            .not_kept
+            .iter()
+            .filter(|(_, w)| *w == plan::Why::Missing)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert_eq!(missing, ["cat.png"]);
     }
 }

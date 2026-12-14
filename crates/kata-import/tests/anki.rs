@@ -6,7 +6,10 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Entry, LEGACY_SCHEMA, entries, fixture, legacy_with, read, read_bytes, write, zeros_zstd, zip};
+use common::{
+    Entry, LEGACY_SCHEMA, basic_package, entries, fixture, legacy_with, numbered, read, read_bytes,
+    with_media_list, write, zeros_zstd, zip,
+};
 use kata_import::{ImportError, Limits, Package, PackageFiles, SourceState, anki};
 
 fn grades(p: &Package, only_review_kinds: bool) -> BTreeMap<u8, usize> {
@@ -248,4 +251,39 @@ fn a_package_holding_only_ankis_update_note_says_so() {
     let err = read_bytes(&zip(&[Entry::stored("collection.anki2", stub)]), &Limits::DEFAULT).unwrap_err();
     assert!(matches!(err, ImportError::Unsupported(_)), "{err:?}");
     assert!(err.to_string().contains("export it again"), "{err}");
+}
+
+#[test]
+fn a_legacy_media_list_with_leading_whitespace_reads() {
+    let list = b" \r\n\t{\"0\": \"cat.png\"}".to_vec();
+    let bytes = with_media_list(&basic_package(&numbered(1)), list, vec![Entry::stored("0", vec![1, 2, 3])]);
+    let p = read_bytes(&bytes, &Limits::DEFAULT).unwrap();
+    assert_eq!(p.media["cat.png"].entry, "0");
+}
+
+#[test]
+fn a_truncated_media_record_is_damage() {
+    // The outer record is whole; the name inside it claims 16 bytes and has 3.
+    let list = [&[0x0a, 5, 0x0a, 0x10][..], b"cat"].concat();
+    let bytes = with_media_list(&basic_package(&numbered(1)), list, vec![Entry::stored("0", vec![1])]);
+    let err = read_bytes(&bytes, &Limits::DEFAULT).unwrap_err();
+    assert!(matches!(err, ImportError::Damaged(_)), "{err:?}");
+}
+
+#[test]
+fn a_truncated_template_setting_is_damage() {
+    // The modern fixture's collection, unpacked, stands in for its own zstd entry.
+    let dir = tempfile::tempdir().unwrap();
+    anki::read(&fixture("sample-modern.apkg"), &Limits::DEFAULT, dir.path()).unwrap();
+    let db = dir.path().join("collection.sqlite");
+    let package =
+        |db: &std::path::Path| zip(&[Entry::stored("collection.anki21b", std::fs::read(db).unwrap())]);
+    assert!(read_bytes(&package(&db), &Limits::DEFAULT).is_ok());
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.create_collation("unicase", |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase())).unwrap();
+    // A front of 5 bytes, cut off after 1.
+    c.execute("UPDATE templates SET config = x'0a0561'", []).unwrap();
+    drop(c);
+    let err = read_bytes(&package(&db), &Limits::DEFAULT).unwrap_err();
+    assert!(matches!(err, ImportError::Damaged(_)), "{err:?}");
 }

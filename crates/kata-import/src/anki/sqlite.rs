@@ -176,22 +176,15 @@ fn rows<T>(
 }
 
 fn modern_types(c: &Connection) -> Result<BTreeMap<i64, NoteType>, ImportError> {
-    let mut types: BTreeMap<i64, NoteType> =
-        rows(c, "SELECT id, name, config FROM notetypes WHERE ?1", 1, |r| {
-            let config = bytes(r, 2)?;
-            Ok((
-                int(r, 0)?,
-                NoteType {
-                    name: text(r, 1)?,
-                    fields: Vec::new(),
-                    templates: Vec::new(),
-                    css: proto::text(&config, 3),
-                    cloze: proto::number(&config, 1) == 1,
-                },
-            ))
-        })?
-        .into_iter()
-        .collect();
+    let damaged = |_| ImportError::Damaged("a note type's settings".into());
+    let mut types = BTreeMap::new();
+    for (id, name, config) in rows(c, "SELECT id, name, config FROM notetypes WHERE ?1", 1, |r| {
+        Ok((int(r, 0)?, text(r, 1)?, bytes(r, 2)?))
+    })? {
+        let css = proto::text(&config, 3).map_err(damaged)?;
+        let cloze = proto::number(&config, 1).map_err(damaged)? == 1;
+        types.insert(id, NoteType { name, fields: Vec::new(), templates: Vec::new(), css, cloze });
+    }
     for (id, name) in rows(c, "SELECT ntid, name FROM fields WHERE ?1 ORDER BY ntid, ord", 1, |r| {
         Ok((int(r, 0)?, text(r, 1)?))
     })? {
@@ -199,17 +192,15 @@ fn modern_types(c: &Connection) -> Result<BTreeMap<i64, NoteType>, ImportError> 
             t.fields.push(name);
         }
     }
-    for (id, template) in
+    for (id, name, config) in
         rows(c, "SELECT ntid, name, config FROM templates WHERE ?1 ORDER BY ntid, ord", 1, |r| {
-            let config = bytes(r, 2)?;
-            Ok((
-                int(r, 0)?,
-                Template { name: text(r, 1)?, front: proto::text(&config, 1), back: proto::text(&config, 2) },
-            ))
+            Ok((int(r, 0)?, text(r, 1)?, bytes(r, 2)?))
         })?
     {
+        let front = proto::text(&config, 1).map_err(damaged)?;
+        let back = proto::text(&config, 2).map_err(damaged)?;
         if let Some(t) = types.get_mut(&id) {
-            t.templates.push(template);
+            t.templates.push(Template { name, front, back });
         }
     }
     Ok(types)
