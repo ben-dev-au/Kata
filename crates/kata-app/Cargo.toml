@@ -17,6 +17,8 @@ tauri-build = { version = "=2.8.0", features = [] }
 [dependencies]
 tauri = { version = "=2.13.0", features = [] }
 kata-core = { workspace = true }
+# Reading other apps' files, planning and applying an import.
+kata-import = { workspace = true }
 kata-render = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }

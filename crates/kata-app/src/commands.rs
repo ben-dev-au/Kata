@@ -61,6 +61,9 @@ pub enum CommandError {
     TooLarge { field: FieldName },
     /// Bytes that aren't a PNG, JPEG, GIF or WebP image.
     NotAnImage,
+    /// A file to import that can't be read, in words for the person
+    /// importing it: what's wrong, and what to do.
+    Unreadable { message: String },
     /// Anything else, in words for the log; the screen shows its own.
     Failed { message: String },
     /// A read that offers cards, refused while `answers` given can't be

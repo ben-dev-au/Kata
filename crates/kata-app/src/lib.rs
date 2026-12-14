@@ -7,6 +7,9 @@ pub mod commands;
 pub mod data_folder;
 mod editor_commands;
 pub mod formatter_store;
+mod import_commands;
+pub mod import_session;
+pub mod import_view;
 pub mod launch;
 pub mod logging;
 pub mod media_scheme;
@@ -537,7 +540,10 @@ pub fn run() {
     builder
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
-        .on_window_event(move |window, event| app_quit::on_window_event(&shared_at_close, window, event))
+        .on_window_event(move |window, event| {
+            import_commands::on_window_event(window, event);
+            app_quit::on_window_event(&shared_at_close, window, event);
+        })
         .on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event))
         .setup(move |app| {
             let timing = Timing(
@@ -548,6 +554,7 @@ pub fn run() {
                     .map(|logs| Arc::new(Launch::new(Box::new(started), &logs))),
             );
             app.manage(timing.clone());
+            import_commands::manage(app);
             open_in_background(app, &shared, timing);
             Ok(())
         })
@@ -600,7 +607,17 @@ pub fn run() {
             editor_commands::preview_card,
             editor_commands::rustfmt,
             editor_commands::clang_format,
-            editor_commands::keep_clang_format
+            editor_commands::keep_clang_format,
+            import_commands::import_begin,
+            import_commands::import_chunk,
+            import_commands::import_dropped,
+            import_commands::import_text,
+            import_commands::import_plan,
+            import_commands::import_start,
+            import_commands::import_progress,
+            import_commands::import_stop,
+            import_commands::import_forget,
+            import_commands::media_text
         ])
         .build(context())
         .expect("the app builds")

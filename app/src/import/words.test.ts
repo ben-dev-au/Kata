@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { expect, test } from "vitest";
+import type { ImportPlan } from "../core/api";
+import { importLabel, plural, size, skipWords } from "./words";
+
+/** A made-up plan of `cards`, with `again` counts when the file matched. */
+function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPlan["chosen"] = "update"): ImportPlan {
+  return {
+    file: "made-up.apkg",
+    source: "Anki",
+    collection: "made-up",
+    joins: again !== null,
+    cards,
+    decks: [],
+    types: [],
+    content: { codeBlocks: 0, codeStated: 0, codeFromDeck: 0, codeGuessed: 0, maths: 0, colour: 0, keptHtml: 0, sounds: 0, removed: 0, images: 0, links: 0, readAsText: 0, missing: [] },
+    examples: [],
+    progress: { new: 0, review: 0, learning: 0, suspended: 0, partlySuspended: 0, overdue: 0, answers: 0 },
+    media: { images: 0, sounds: 0, keptBytes: 0, notKept: [] },
+    again,
+    chosen,
+    skipped: [],
+    columns: null,
+  };
+}
+
+const AGAIN = { same: 10, changed: 3, added: 2, newAnswers: 0, editedInKata: 0, deletedInKata: 0 };
+
+test("the_import_button_says_what_it_writes", () => {
+  expect(importLabel(plan(1))).toBe("Import 1 card");
+  expect(importLabel(plan(1_200))).toBe("Import 1,200 cards");
+  expect(importLabel(plan(0))).toBeNull();
+  expect(importLabel(plan(5, AGAIN))).toBe("Add 2, update 3");
+  expect(importLabel(plan(5, AGAIN, "replace"))).toBe("Add 2, update 3");
+  expect(importLabel(plan(2, AGAIN, "addNewOnly"))).toBe("Add 2 cards");
+  expect(importLabel(plan(3, { ...AGAIN, added: 0 }))).toBe("Update 3 cards");
+  expect(importLabel(plan(0, { ...AGAIN, added: 0 }, "addNewOnly"))).toBeNull();
+});
+
+test("counts_and_sizes_read_as_words", () => {
+  expect(plural(1, "row")).toBe("1 row");
+  expect(plural(2_500, "row")).toBe("2,500 rows");
+  expect(size(48_000)).toBe("48 KB");
+  expect(size(1_250_000_000)).toBe("1.3 GB");
+  expect(skipWords("repeat", 1)).toBe("1 row the same as one above.");
+});

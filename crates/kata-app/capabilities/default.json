@@ -54,6 +54,16 @@
     "allow-preview-card",
     "allow-rustfmt",
     "allow-clang-format",
-    "allow-keep-clang-format"
+    "allow-keep-clang-format",
+    "allow-import-begin",
+    "allow-import-chunk",
+    "allow-import-dropped",
+    "allow-import-text",
+    "allow-import-plan",
+    "allow-import-start",
+    "allow-import-progress",
+    "allow-import-stop",
+    "allow-import-forget",
+    "allow-media-text"
   ]
 }

@@ -108,7 +108,7 @@
     }
   }
 
-  let making = $state<NewKind | null>(null);
+  let making = $state<Exclude<NewKind, "import"> | null>(null);
   let opener: HTMLElement | null = null;
 
   function status(decks: readonly DeckSummary[]): string {
@@ -117,6 +117,10 @@
   }
 
   function choose(kind: NewKind, from: HTMLElement) {
+    if (kind === "import") {
+      router.open("home", "import", {}, from);
+      return;
+    }
     opener = from;
     making = kind;
   }

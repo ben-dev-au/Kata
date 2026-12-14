@@ -592,6 +592,17 @@ describe("Back and the controls that open pages", () => {
       press: async (app) => click((await openInside(app)).querySelector("[data-path-step]:last-of-type")),
     },
     { file: "pages/Deck.svelte", page: "collection", params: ["id"], press: async (app) => click((await openDeck(app)).querySelector("[data-path-step]")) },
+    {
+      file: "pages/Home.svelte",
+      page: "import",
+      params: [],
+      press: async (app) => {
+        click(app.target.querySelector("[data-page=home] [data-menu=new]"));
+        await vi.waitFor(() => expect(app.target.querySelector("[data-new-import]")).not.toBeNull());
+        click(app.target.querySelector("[data-new-import]"));
+      },
+    },
+    { file: "nav/library-pages.ts", page: "import", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=import]")) },
     { file: "nav/library-pages.ts", page: "archived", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=archived]")) },
     { file: "nav/library-pages.ts", page: "deleted", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=deleted]")) },
   ];
