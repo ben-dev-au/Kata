@@ -25,6 +25,7 @@ mod search;
 mod settings;
 mod snapshot;
 mod state;
+mod stats;
 mod study;
 mod sync_counts;
 mod times;
@@ -70,6 +71,7 @@ pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
+pub use self::stats::{NextDay, STUDIED_DAYS, StatsView};
 pub use self::study::{Ask, NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
 pub use self::times::AnswerTimes;
 pub use self::today::{DeckPlan, ORDER, Order, Today};
@@ -733,6 +735,7 @@ impl Library {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         tx.execute("DELETE FROM rendered", [])?;
+        tx.execute("DELETE FROM strong_spans", [])?;
         {
             let mut pending = Pending::default();
             let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;

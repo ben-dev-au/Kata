@@ -6,7 +6,9 @@ mod common;
 use std::collections::HashSet;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13};
+use common::{
+    UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11, UNDO_V12, UNDO_V13, UNDO_V14,
+};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
@@ -229,7 +231,7 @@ fn rebuild_and_upgrade_fill_the_index() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V13} {UNDO_V12} {UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
+            "{UNDO_V14} {UNDO_V13} {UNDO_V12} {UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
         ))
         .unwrap();
     let mut lib = open(&path, &clock);

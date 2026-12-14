@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kata_core::clock::ManualClock;
+use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
@@ -339,7 +339,9 @@ fn file_batches(answers: usize) -> Vec<Vec<ImportCard>> {
             let reviews = (0..per_card)
                 .map(|r| ImportReview {
                     key,
-                    grade: GRADES[(n + r) % 4],
+                    // A third of the cards settle on Good from an answer that
+                    // varies by card, so cards are mastered over many days.
+                    grade: if n.is_multiple_of(3) && r >= n % 25 { Grade::Good } else { GRADES[(n + r) % 4] },
                     // A day apart, the last of every hundredth card tomorrow.
                     at_ms: if r + 1 == per_card && n.is_multiple_of(100) {
                         started + DAY_MS
@@ -380,6 +382,17 @@ fn import_file(path: &Path, clock: &ManualClock, batches: &[Vec<ImportCard>]) ->
     start.elapsed()
 }
 
+/// Rebuilding every prompt's schedule and strong spans from the answers.
+fn rebuild(lib: &mut Library) {
+    let start = Instant::now();
+    lib.rebuild_projection().unwrap();
+    println!(
+        "{:<34} {:>10.0} ms   (not budgeted)",
+        "rebuild_projection",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+}
+
 /// The answers in the library Rewind is timed on.
 const REWIND_ANSWERS: usize = 1_050_000;
 
@@ -395,6 +408,12 @@ fn rewinds(dir: &Path, clock: &ManualClock, gate: &mut Gate) {
     import_file(&path, clock, &file_batches(REWIND_ANSWERS));
     let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
     clock.set(T0 + 402 * DAY_MS);
+    let today = Day::utc(clock.now_ms());
+    gate.check(
+        "stats (35k cards, 1M answers)",
+        median(|| assert!(lib.stats(&today).unwrap().mastered.len() > 1)),
+        50.0,
+    );
     lib.review(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, Grade::Good, StudyMode::Flip, 3_000)
         .unwrap();
     let before_work = lib.rewind_points().unwrap()[0].key.clone();
@@ -554,6 +573,7 @@ fn main() -> ExitCode {
     );
     drop(fresh);
 
+    rebuild(&mut lib);
     many_clozes(&clock, &mut gate);
     today_view(&mut lib, &clock, &decks, day_start, &mut gate);
     drop(lib);

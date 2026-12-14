@@ -9,6 +9,10 @@ use kata_core::store::{ApplyReport, Library};
 pub const T0: i64 = 1_764_800_000_000;
 pub const HOUR_MS: i64 = 3_600_000;
 
+/// SQL that takes away what schema version 14 added, so a test can make the
+/// file an older build left. Run it before `UNDO_V13`.
+pub const UNDO_V14: &str = "DROP TABLE strong_spans;";
+
 /// SQL that takes away what schema version 13 added, so a test can make the
 /// file an older build left. Run it before `UNDO_V12`.
 pub const UNDO_V13: &str = "DROP TABLE media_unused_since;";

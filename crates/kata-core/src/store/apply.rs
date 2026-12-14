@@ -661,8 +661,9 @@ fn refold(conn: &Connection, scheduler: &Scheduler, card: CardId, key: PromptKey
             reviewed_at_ms: at,
         });
     }
-    let schedule = scheduler.fold(&entries)?;
+    let (schedule, spans) = super::stats::fold_spans(scheduler, &entries)?;
     write_schedule(conn, card.as_uuid(), key, &schedule)?;
+    super::stats::write_spans(conn, card.as_uuid(), &key_text, &spans)?;
     // The fold's own order: its first review is the prompt's first answer.
     let first = entries.iter().map(|e| (e.reviewed_at_ms, e.id)).min().map(|(_, id)| id);
     let (device, seq) = match first {
