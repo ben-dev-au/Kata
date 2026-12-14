@@ -65,7 +65,7 @@ pub(crate) fn strip_tags(html: &str) -> String {
     while let Some(at) = rest.find('<') {
         text.push_str(&rest[..at]);
         let tag = &rest[at..];
-        let Some(end) = tag.find('>') else {
+        let Some(end) = tag_end(tag) else {
             text.push_str(tag);
             rest = "";
             break;
@@ -87,6 +87,30 @@ pub(crate) fn strip_tags(html: &str) -> String {
     }
     text.push_str(rest);
     decode_entities(&text)
+}
+
+/// Where a tag (from its `<`) ends: its `>`, outside quoted attribute
+/// values; at the first `>` when a quote is never closed.
+pub(crate) fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut after_equals = false;
+    for (i, c) in tag.char_indices() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '>' => return Some(i),
+            '"' | '\'' if after_equals => quote = Some(c),
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            after_equals = c == '=';
+        }
+    }
+    tag.find('>')
 }
 
 /// `&amp;`, `&lt;`, `&#233;` and the like, read as a browser reads them;

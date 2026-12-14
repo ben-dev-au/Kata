@@ -246,3 +246,79 @@ fn a_ragged_wide_table_stays_html() {
     assert_eq!(got.changes.kept_html, 0);
     assert_eq!(got.markdown, "| a | b |\n| --- | --- |\n| c |  |");
 }
+
+fn convert_code(html: &str, code_field: bool, hint: Option<&str>) -> kata_import::convert::Converted {
+    let media = BTreeSet::from(["heart.png".to_string()]);
+    to_markdown(html, &ConvertOptions { media: &media, code_field, language_hint: hint })
+}
+
+#[test]
+fn a_fence_outlasts_backtick_runs_in_the_code() {
+    assert_eq!(convert("<pre>a\n````\nb</pre>").markdown, "`````\na\n````\nb\n`````");
+    assert_eq!(convert("<pre>a ` b</pre>").markdown, "```\na ` b\n```");
+}
+
+#[test]
+fn inline_code_outlasts_its_backtick_runs() {
+    assert_eq!(convert("<code>a``b</code>").markdown, "``` a``b ```");
+    assert_eq!(convert("<code>a`b</code>").markdown, "`` a`b ``");
+    assert_eq!(convert("<code>ab</code>").markdown, "`ab`");
+}
+
+#[test]
+fn tidying_leaves_code_blocks_alone() {
+    // Two blank lines between functions, and a space at a line's end.
+    let code = "def a():\n    pass\n\n\ndef b():   \n    pass";
+    assert_eq!(convert(&format!("<pre>{code}</pre>")).markdown, format!("```python\n{code}\n```"));
+    let got = convert(&format!("<blockquote><pre>{code}</pre></blockquote>"));
+    assert!(got.markdown.contains(">     pass\n> \n> \n> def b():   \n"), "{:?}", got.markdown);
+}
+
+#[test]
+fn an_image_inside_inline_code_is_neither_stored_nor_counted() {
+    for html in [
+        "<code>a<img src=\"heart.png\"></code>",
+        "<code>a<img src=\"data:image/png;base64,aGVsbG8=\"></code>",
+        "<span style=\"font-family: monospace\">a<img src=\"heart.png\"></span>",
+    ] {
+        let got = convert(html);
+        assert_eq!(got.markdown, "`a`", "{html}");
+        let stored = (got.changes.images, got.changes.linked.len(), got.inline_images.len());
+        assert_eq!(stored, (0, 0, 0), "{html}");
+    }
+}
+
+#[test]
+fn a_div_attribute_holding_a_greater_than_is_skipped_whole() {
+    let got = convert_code("<div title=\"a > b\">line</div><div class='x>y'>two</div>", true, None);
+    assert_eq!(got.markdown, "```\nline\ntwo\n```");
+    let got = convert_code("<span title=\"a>b\">x = 1</span>", true, None);
+    assert_eq!(got.markdown, "```\nx = 1\n```");
+}
+
+#[test]
+fn a_language_prefix_counts_only_at_a_class_start() {
+    let got = convert_code("<pre class=\"notlanguage-python\">x = 1</pre>", false, Some("rust"));
+    assert_eq!(got.markdown, "```rust\nx = 1\n```");
+    assert_eq!((got.changes.code_stated, got.changes.code_from_deck), (0, 1));
+    let got = convert_code("<pre class=\"hljs language-python\">x = 1</pre>", false, Some("rust"));
+    assert_eq!(got.markdown, "```python\nx = 1\n```");
+}
+
+#[test]
+fn data_lang_names_the_language() {
+    let got = convert_code("<pre data-lang=\"python\">x = 1</pre>", false, Some("rust"));
+    assert_eq!(got.markdown, "```python\nx = 1\n```");
+    assert_eq!(got.changes.code_stated, 1);
+}
+
+#[test]
+fn a_code_field_keeps_its_stated_language() {
+    let got = convert_code("<code class=\"language-python\">print(1)</code>", true, Some("rust"));
+    assert_eq!(got.markdown, "```python\nprint(1)\n```");
+    assert_eq!((got.changes.code_stated, got.changes.code_from_deck), (1, 0));
+    // With none stated, the deck's language still counts.
+    let got = convert_code("print(1)", true, Some("rust"));
+    assert_eq!(got.markdown, "```rust\nprint(1)\n```");
+    assert_eq!(got.changes.code_from_deck, 1);
+}

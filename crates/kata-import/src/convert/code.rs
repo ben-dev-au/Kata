@@ -28,19 +28,27 @@ pub fn language_from_deck(path: &[String]) -> Option<&'static str> {
     path.iter().rev().find_map(|p| alias(p.trim().to_lowercase().as_str()))
 }
 
-/// The code fenced, with a longer fence when the code holds one.
+/// The code fenced, the fence longer than any run of backticks in it.
 pub(crate) fn fence(code: &str, language: &str) -> String {
-    let tick = if code.contains("```") { "````" } else { "```" };
+    let tick = "`".repeat(longest_run(code, '`').max(2) + 1);
     format!("{tick}{language}\n{code}\n{tick}")
+}
+
+/// The longest run of `c` in `s`.
+pub(crate) fn longest_run(s: &str, c: char) -> usize {
+    s.split(|x| x != c).map(|run| run.chars().count()).max().unwrap_or(0)
 }
 
 /// The language a `class` or `data-lang` names: `language-python`,
 /// `lang-rs`, `brush: sql`, `highlight-go`, `sourceCode rust`. Only the
-/// first such name counts.
+/// first such name counts, and a name starts only where a class does.
 pub(crate) fn language_from_class(class: &str) -> Option<&'static str> {
     const PREFIXES: [&str; 5] = ["language", "lang", "brush:", "highlight", "sourcecode"];
     let lower: Vec<char> = class.to_lowercase().chars().collect();
     for i in 0..lower.len() {
+        if i > 0 && !lower[i - 1].is_whitespace() {
+            continue;
+        }
         for prefix in PREFIXES {
             let p: Vec<char> = prefix.chars().collect();
             if !lower[i..].starts_with(&p) {

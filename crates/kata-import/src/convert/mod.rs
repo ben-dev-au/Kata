@@ -16,8 +16,8 @@ pub use code::{guess_language, language_from_deck};
 
 use dom::Dom;
 use escape::{space, trim};
-use maths::{Kept, protect, strip_tags};
-use walk::Walker;
+use maths::{Kept, protect, strip_tags, tag_end};
+use walk::{Walker, stated_language};
 
 /// The most one image written into a field may hold.
 pub const INLINE_IMAGE_BYTES: usize = 20 << 20;
@@ -148,7 +148,12 @@ fn code_field(html: &str, options: &ConvertOptions, changes: &mut Changes) -> Op
         return None;
     }
     changes.code_blocks += 1;
-    let language = if let Some(hint) = options.language_hint {
+    let stated = Dom::parse(html)
+        .and_then(|dom| dom.descendants(dom.body()).into_iter().find_map(|e| stated_language(&dom, e)));
+    let language = if stated.is_some() {
+        changes.code_stated += 1;
+        stated
+    } else if let Some(hint) = options.language_hint {
         changes.code_from_deck += 1;
         Some(hint)
     } else {
@@ -173,7 +178,7 @@ fn divs_as_lines(html: &str) -> String {
             j += c.len_utf8();
         }
         if lower[j..].starts_with("<div")
-            && let Some(close) = lower[j..].find('>')
+            && let Some(close) = tag_end(&lower[j..])
         {
             joined.push_str(&html[at..start]);
             joined.push('\n');
@@ -189,7 +194,7 @@ fn divs_as_lines(html: &str) -> String {
     let mut at = 0;
     while let Some(found) = lower[at..].find("<div") {
         let start = at + found;
-        let Some(close) = lower[start..].find('>') else { break };
+        let Some(close) = tag_end(&lower[start..]) else { break };
         out.push_str(&joined[at..start]);
         out.push('\n');
         at = start + close + 1;
@@ -199,19 +204,47 @@ fn divs_as_lines(html: &str) -> String {
 }
 
 /// At most one blank line in a row, then no space or tab at any line's
-/// end (in that order, as the prototype does it).
+/// end (in that order, as the prototype does it). Fenced code is left as
+/// it is.
 fn tidy_lines(md: &str) -> String {
-    let mut joined = String::with_capacity(md.len());
-    let mut breaks = 0;
-    for c in md.chars() {
-        if c == '\n' {
-            breaks += 1;
-            continue;
+    let mut lines = Vec::new();
+    let mut fence = None;
+    let mut after_empty = false;
+    for line in md.split('\n') {
+        if let Some(ticks) = fence {
+            if !closes_fence(line, ticks) {
+                lines.push(line);
+                continue;
+            }
+            fence = None;
+        } else {
+            if line.is_empty() && after_empty {
+                continue;
+            }
+            after_empty = line.is_empty();
+            fence = opens_fence(line);
         }
-        joined.extend(std::iter::repeat_n('\n', if breaks >= 3 { 2 } else { breaks }));
-        breaks = 0;
-        joined.push(c);
+        lines.push(line.trim_end_matches([' ', '\t']));
     }
-    joined.extend(std::iter::repeat_n('\n', if breaks >= 3 { 2 } else { breaks }));
-    joined.split('\n').map(|l| l.trim_end_matches([' ', '\t'])).collect::<Vec<_>>().join("\n")
+    lines.join("\n")
+}
+
+/// A line without its indent, quote marks and list markers.
+fn past_markers(line: &str) -> &str {
+    line.trim_start_matches(|c: char| matches!(c, ' ' | '>' | '-' | '.') || c.is_ascii_digit())
+}
+
+/// How many backticks open the fence `line` starts, if it starts one (its
+/// language never holds a backtick).
+fn opens_fence(line: &str) -> Option<usize> {
+    let rest = past_markers(line);
+    let ticks = rest.len() - rest.trim_start_matches('`').len();
+    (ticks >= 3 && !rest[ticks..].contains('`')).then_some(ticks)
+}
+
+/// Whether `line` closes a fence `ticks` backticks long.
+fn closes_fence(line: &str, ticks: usize) -> bool {
+    let rest = past_markers(line);
+    let n = rest.len() - rest.trim_start_matches('`').len();
+    n >= ticks && rest[n..].trim_matches([' ', '\t']).is_empty()
 }

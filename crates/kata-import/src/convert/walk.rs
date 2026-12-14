@@ -4,7 +4,7 @@
 //! language; inline formatting as Markdown's own; anything Markdown can't
 //! hold either dropped (and counted) or kept as plain HTML.
 
-use super::code::{fence, guess_language, language_from_class};
+use super::code::{alias, fence, guess_language, language_from_class, longest_run};
 use super::dom::{Dom, Id};
 use super::escape::{collapse, decode_uri_component, encode_uri, escape, space, trim, wrap};
 use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
@@ -93,11 +93,10 @@ impl<'a> Walker<'a> {
     fn language_around(&self, id: Id) -> Option<&'static str> {
         let mut at = Some(id);
         while let Some(e) = at {
-            if self.dom.any_tag(e).is_some() {
-                let names = format!("{} {}", self.class(e), self.dom.attr(e, "data-lang").unwrap_or(""));
-                if let Some(language) = language_from_class(&names) {
-                    return Some(language);
-                }
+            if self.dom.any_tag(e).is_some()
+                && let Some(language) = stated_language(self.dom, e)
+            {
+                return Some(language);
             }
             at = self.dom.node(e).parent;
         }
@@ -135,7 +134,11 @@ impl<'a> Walker<'a> {
                     out.push('\n');
                 }
                 tag => {
-                    let inner = self.inline_of(n);
+                    // Code shows its text alone, so what is below it is
+                    // neither walked nor stored.
+                    let code = matches!(tag, Some("code" | "kbd" | "tt"))
+                        || (matches!(tag, Some("span" | "font")) && self.mono(n));
+                    let inner = if code { String::new() } else { self.inline_of(n) };
                     out.push_str(&self.formatted(n, tag, inner));
                 }
             }
@@ -187,7 +190,13 @@ impl<'a> Walker<'a> {
         if trim(&text).is_empty() {
             return String::new();
         }
-        if text.contains('`') { format!("`` {text} ``") } else { format!("`{text}`") }
+        match longest_run(&text, '`') {
+            0 => format!("`{text}`"),
+            ticks => {
+                let tick = "`".repeat(ticks + 1);
+                format!("{tick} {text} {tick}")
+            }
+        }
     }
 
     /// A `span`, `font` or `mark`: colour becomes bold, and bold or italic
@@ -497,6 +506,13 @@ impl<'a> Walker<'a> {
         }
         out.join("\n")
     }
+}
+
+/// The language an element's `class` or `data-lang` states.
+pub(crate) fn stated_language(dom: &Dom, e: Id) -> Option<&'static str> {
+    let class = dom.attr(e, "class").unwrap_or("");
+    let lang = dom.attr(e, "data-lang").unwrap_or("");
+    language_from_class(&format!("{class} {lang}")).or_else(|| alias(&lang.trim().to_lowercase()))
 }
 
 /// Whether a style sets a colour or background, as a declaration of its own.
