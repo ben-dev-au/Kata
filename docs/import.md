@@ -17,6 +17,25 @@ The code is in `crates/kata-import` (reading and planning) and `crates/kata-app/
 
 For rows of text, Kata works out the separator from the text itself and guesses which column is the front, the back, extra text and tags from a header row when there is one. The plan screen shows the first rows and lets you change each column's role and the kind of card.
 
+### How text is read
+
+- **Rows.** A `.csv` or `.tsv` file has one row per line; a quoted cell may run over several lines. Other text is split at Quizlet's `####` row marker when it has one outside a quoted cell. A single line holding two or more `;` (and no tab) is split at each `;`, as Quizlet's other custom export writes it. Anything else has one row per line.
+- **Columns.** Commas in a `.csv`, tabs in a `.tsv`. Other text takes the separator most of its lines share: a tab, a comma, a semicolon, or ` - `. With none, it's a tab.
+- **A header row** is read as column names only when it is short and names two things Kata knows: front, back, question, answer, term, definition, tags or a language, say. One known name beside a column left unnamed also counts. A word list can start with "front" or "a", so one name alone isn't enough: a wrong guess would lose a card, where a missed header only adds one you can delete.
+- **With a header,** each named column takes its role. If none is named for the front, the first unnamed column is the front. If none is named for the back, a column named for a language is the back (`Word,English`), then an unnamed one. Other columns are extra text. Columns naming a note type, a deck or an id are left out.
+- **Anki's "Notes in Plain Text" export** starts with `#key:value` lines, and Kata reads them:
+  - `#separator:` (tab, comma or semicolon);
+  - `#html:`, saying whether every cell is HTML; without it, each cell is judged by what it holds;
+  - `#columns:`, the columns' names;
+  - `#tags column:`, `#notetype column:`, `#deck column:` and `#guid column:`. The tags become tags, and the rest are left out.
+
+### Markdown notes
+
+- Headings are passed over. Other paragraphs with no card in them are counted on the plan, not imported.
+- Fenced code belongs to the paragraph it's in, and a marker inside it (`::`, `?` or `==`) never makes a card.
+- `::` inside inline code or a highlight doesn't split a line.
+- A highlight needs text: `==` with nothing between, or with a space or `=` just inside it, is no highlight. So `1 + 1 == 2` stays as written.
+
 ## The plan
 
 Planning writes nothing. It is built again whenever a choice changes. It shows:
@@ -50,7 +69,7 @@ Planning writes nothing. It is built again whenever a choice changes. It shows:
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
 - Anki's manual reschedules and resets (answers with no grade).
 
-**Left out, and counted on the plan:** notes over the field limit, notes with no cards, cloze notes with no cloze, empty fronts or backs, repeated rows, and rows whose front and back are already in the deck.
+**Left out, and counted on the plan:** notes over the field limit, notes with no cards, cloze notes with no cloze, empty fronts or backs, repeated rows, and rows whose front and back are already in the deck. So are Mochi cards with no id: a card that can't be matched again would come in twice on the next import, or match the wrong card.
 
 ## Importing again
 
@@ -61,6 +80,8 @@ Anki and Mochi cards are matched by the file's own ids, kept on each imported ca
 - **Add new only:** matched cards are left as they are.
 
 In all three, progress and history stay. A matched card takes only the answers the file gained since the last import. A card you deleted in Kata stays deleted, and a card the file no longer has is never deleted.
+
+**Import a file on one device.** Sync then carries it to the others. Two devices that import the same file before either has synced each add its new cards and answers, so after syncing they show twice. (See the data model's note on answer marks.)
 
 Text has no ids, so rows never match. Instead the plan skips rows whose front and back a card in the deck already has, and puts the cards in the collection that holds that deck.
 
