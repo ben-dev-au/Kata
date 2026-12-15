@@ -810,9 +810,14 @@ fn notes_in_one_batch_see_each_other_whatever_their_scopes_are_called() {
 fn a_scope_naming_no_deck_finds_no_duplicate_as_ankiconnect_does() {
     let k = kata();
     k.ok("createDeck", json!({ "deck": "Words" }));
-    let mut note = basic("Words", "hablar", "to speak");
-    note["options"] = json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "deckName": "Ghost" } });
-    k.ok("addNotes", json!({ "notes": [note] }));
+    k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let mut ghost = basic("Words", "hablar", "to speak");
+    ghost["options"] = json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "deckName": "Ghost" } });
+    assert_eq!(k.ok("canAddNotes", json!({ "notes": [ghost.clone()] })), json!([true]));
+    let checked = basic("Words", "comer", "to eat");
+    let mut after = basic("Words", "comer", "to eat");
+    after["options"] = ghost["options"].clone();
+    k.ok("addNotes", json!({ "notes": [ghost, checked, after] }));
 }
 
 #[test]
