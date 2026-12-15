@@ -129,8 +129,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How many [`Imports`] this run has made, so each has a scratch part of its own.
+static MADE: AtomicU32 = AtomicU32::new(0);
+
 /// Every import this run of the app holds.
 pub struct Imports {
+    /// The folder every Kata's imports share.
+    shared: PathBuf,
+    /// This Kata's own part of it, so a second one never touches its files.
     scratch: PathBuf,
     limits: Limits,
     next: AtomicU32,
@@ -146,7 +152,8 @@ impl Imports {
     #[must_use]
     pub fn new(scratch: PathBuf, limits: Limits) -> Imports {
         Imports {
-            scratch,
+            scratch: scratch.join(format!("{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::SeqCst))),
+            shared: scratch,
             limits,
             next: AtomicU32::new(1),
             sessions: Mutex::new(HashMap::new()),
@@ -156,7 +163,7 @@ impl Imports {
 
     /// Clears what an import cut short by a quit left in the scratch folder.
     pub fn clear_left(&self) {
-        let _ = fs::remove_dir_all(&self.scratch);
+        let _ = fs::remove_dir_all(&self.shared);
     }
 
     fn add(

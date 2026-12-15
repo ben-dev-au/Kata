@@ -105,6 +105,12 @@ fn the_scratch_folder_goes_when_done() {
     let left = imports.scratch_of(left).unwrap();
     let second = Imports::new(scratch, Limits::DEFAULT);
     assert!(left.is_dir(), "a second Kata starting clears nothing");
+    // Nor do its own imports, numbered as the first's are.
+    for name in ["one.csv", "two.csv"] {
+        let id = second.begin(name, 4).unwrap();
+        second.forget(id);
+    }
+    assert!(left.is_dir(), "a second Kata's imports leave the first's alone");
     drop(imports);
     second.clear_left();
     assert!(!left.exists());
