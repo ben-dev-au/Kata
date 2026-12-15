@@ -26,3 +26,6 @@ crates/kata-app/binaries/
 
 # Release builds (scripts/release.sh).
 /release/
+
+# The web demo's core for the browser (scripts/build-demo.sh).
+/app/demo/pkg/

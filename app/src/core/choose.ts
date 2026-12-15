@@ -10,6 +10,10 @@ function isFailure(value: string | null): value is OpenFailure {
 }
 
 export async function chooseCore(where: Window = window): Promise<CoreApi> {
+  if (import.meta.env.MODE === "demo") {
+    const { startWasmCore } = await import("./wasm");
+    return startWasmCore();
+  }
   if ("__TAURI_INTERNALS__" in where) {
     const { TauriCore } = await import("./tauri");
     return new TauriCore();

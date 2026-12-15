@@ -11,7 +11,10 @@
 
   const CAUSES: Record<OpenFailure, string> = {
     newer: "This library was saved by a newer version of Kata. Update Kata to open it.",
-    locked: "Another copy of Kata has this library open. Close it, then open Kata again.",
+    locked:
+      import.meta.env.MODE === "demo"
+        ? "The demo is open in another tab. Close that tab, then reload this one."
+        : "Another copy of Kata has this library open. Close it, then open Kata again.",
     damaged: "This library file is damaged, so Kata can't read it.",
     disk: "Kata couldn't read or write its folder. Check the disk has free space and Kata may use the folder.",
     unknown: "Kata hit a problem reading your library. Close Kata and open it again. If it happens again, the library may be damaged.",

@@ -911,6 +911,8 @@ export const DEMO_CAPABILITIES: Capabilities = { sync: false, files: false, conn
 
 export interface CoreApi {
   readonly capabilities: Capabilities;
+  /** The web demo only: empty the library, so the sample decks start again. */
+  startAgain?(): Promise<void>;
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
   decks(day: Day): Promise<DeckList>;
