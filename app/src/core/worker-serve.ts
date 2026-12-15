@@ -42,8 +42,10 @@ export function serve(scope: Scope, core: BrowserCore): void {
     try {
       await ready();
       if (command === START_AGAIN) {
-        await core.reset();
+        // The reset closes the library, so it opens again next, even if
+        // the reset itself fails.
         opened = null;
+        await core.reset();
         await ready();
         return { id, ok: null };
       }

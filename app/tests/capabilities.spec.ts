@@ -50,30 +50,82 @@ test("the_demo_asks_no_folder_on_first_launch", async ({ page }) => {
   await expect(page.locator("[data-first-launch]")).toHaveCount(0);
 });
 
-/** Drops a small PNG on the editor's Front field; the field's text after. */
-async function dropImage(page: Page, address: string): Promise<string> {
+/** Drops a small PNG on the editor's Front field; how many times its bytes were read to keep it. */
+async function dropImage(page: Page, address: string): Promise<number> {
   await page.goto(address);
   await page.locator("[data-page=home] [data-deck]").first().click();
   await top(page).getByRole("button", { name: "Add card", exact: true }).click();
   const front = top(page).locator("[data-field=front] .cm-content");
   await front.click();
-  await front.evaluate((field) => {
+  return front.evaluate((field) => {
     const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="), (c) => c.charCodeAt(0));
     const carried = new DataTransfer();
     carried.items.add(new File([png], "dot.png", { type: "image/png" }));
-    field.dispatchEvent(new DragEvent("drop", { dataTransfer: carried, bubbles: true, cancelable: true }));
+    // Keeping an image starts by reading its bytes, inside the drop itself:
+    // count those reads, so the answer needs no waiting.
+    const read = Blob.prototype.arrayBuffer;
+    let reads = 0;
+    Blob.prototype.arrayBuffer = function (this: Blob) {
+      reads += 1;
+      return read.call(this);
+    };
+    try {
+      field.dispatchEvent(new DragEvent("drop", { dataTransfer: carried, bubbles: true, cancelable: true }));
+    } finally {
+      Blob.prototype.arrayBuffer = read;
+    }
+    return reads;
   });
-  // Long enough for a kept image's link to arrive.
-  await page.waitForTimeout(500);
-  return (await front.textContent()) ?? "";
 }
 
 test("every_build_but_the_demo_keeps_a_dropped_image", async ({ page }) => {
-  await dropImage(page, "/");
+  expect(await dropImage(page, "/")).toBe(1);
   await expect(top(page).locator("[data-field=front] .cm-content")).toContainText("![");
 });
 
 test("the_demo_keeps_no_dropped_image", async ({ page }) => {
-  expect(await dropImage(page, "/?build=demo")).not.toContain("![");
+  expect(await dropImage(page, "/?build=demo")).toBe(0);
   await expect(page.getByText(/can.t keep/i)).toHaveCount(0);
+});
+
+/** Drops a small PNG on Many cards' first Front cell; how many times its bytes were read to keep it. */
+async function dropImageInMany(page: Page, address: string): Promise<number> {
+  await page.goto(address);
+  await page.locator("[data-page=home] [data-deck]").first().click();
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  await top(page).getByRole("button", { name: "Many cards" }).click();
+  const first = top(page).locator("[data-row='0'] [data-cell='front']");
+  await first.click();
+  return top(page)
+    .locator("[data-cell] .cm-content")
+    .evaluate((field) => {
+    const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="), (c) => c.charCodeAt(0));
+    const carried = new DataTransfer();
+    carried.items.add(new File([png], "dot.png", { type: "image/png" }));
+    // Keeping an image starts by reading its bytes, inside the drop itself:
+    // count those reads, so the answer needs no waiting.
+    const read = Blob.prototype.arrayBuffer;
+    let reads = 0;
+    Blob.prototype.arrayBuffer = function (this: Blob) {
+      reads += 1;
+      return read.call(this);
+    };
+    try {
+      field.dispatchEvent(new DragEvent("drop", { dataTransfer: carried, bubbles: true, cancelable: true }));
+    } finally {
+      Blob.prototype.arrayBuffer = read;
+    }
+    return reads;
+  });
+}
+
+test("every_build_but_the_demo_keeps_an_image_dropped_in_many_cards", async ({ page }) => {
+  expect(await dropImageInMany(page, "/")).toBe(1);
+  await expect(top(page).locator("[data-cell] .cm-content")).toContainText("![");
+});
+
+test("the_demo_keeps_no_image_dropped_in_many_cards", async ({ page }) => {
+  expect(await dropImageInMany(page, "/?build=demo")).toBe(0);
+  await expect(top(page).locator("[data-many-note]")).toHaveText("");
 });

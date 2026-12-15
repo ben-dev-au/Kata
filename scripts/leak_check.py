@@ -10,6 +10,11 @@ import subprocess
 import sys
 import zipfile
 
+try:  # Python 3.14 reads zstd, as modern Anki packages use inside their zip
+    from compression import zstd
+except ImportError:
+    zstd = None
+
 # This check holds the shapes it looks for (scanned for addresses and home
 # folders only); the tests of it and of the release checks plant leaks on
 # purpose (not scanned). The allow file is scanned like any other.
@@ -19,15 +24,17 @@ ALLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leak-check-all
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".ico", ".icns")
 
 # Addresses kept for made-up data: the names RFC 2606 and 6761 set aside,
-# and a one-letter name (`x.com`, `www.x.org`) as tests use for any site.
-MADE_UP_DOMAIN = re.compile(r"(^|\.)(example\.(com|org|net)|example|test|invalid|localhost)$|(^|\.)[a-z0-9]\.[a-z]{2,}$")
+# and `x` as tests use for any site (`x.com`, `www.x.org`).
+MADE_UP_DOMAIN = re.compile(r"(^|\.)(example\.(com|org|net)|example|test|invalid|localhost)$|(^|\.)x\.(com|org|net)$")
 # GitHub's own addresses: its merges, and its private commit addresses.
 GITHUB = re.compile(r"^noreply@github\.com$|@users\.noreply\.github\.com$")
 EMAIL = re.compile(rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # Home folders, except the made-up names tests and docs use.
 # A name with spaces counts only when a slash follows it, so prose after a
 # path ("in /Users/you and ...") isn't read as part of the name.
-HOME = re.compile(rb"(?<![\w.~/-])(?:/Users|/home)/(?:([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)+)/|([A-Za-z0-9._-]+))")
+# Never inside a relative path (`../home/x`, `src/home/x`), but after a
+# file URL's slashes or a compiler flag (`-I/Users/you/include`).
+HOME = re.compile(rb"(?:(?<![\w.~/-])|(?<=//)|(?<=-[A-Za-z]))(?:/Users|/home)/(?:([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)+)/|([A-Za-z0-9._-]+))")
 WINDOWS_HOME = re.compile(rb"[A-Za-z]:\\{1,2}Users\\{1,2}([A-Za-z0-9._-]+)")
 MADE_UP_HOMES = {b"someone", b"you", b"me", b"user", b"username", b"name", b"example", b"runner", b"Shared", b"person", b"Public", b"Default"}
 SHAPES = [
@@ -52,8 +59,12 @@ def public_addresses(identities):
     return listed & identities
 
 
-# Past this, a zip member is left as stored (a zip bomb stays small here).
+# Past this, a zip or zstd member is read no further (a bomb stays small here).
 ZIP_MEMBER_LIMIT = 64 * 1024 * 1024
+
+
+class Unreadable(Exception):
+    """Data this Python can't read, so the scan can't vouch for it."""
 
 
 def text_of(data):
@@ -62,6 +73,14 @@ def text_of(data):
     texts = [data]
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         texts.append(data.decode("utf-16", "replace").encode("utf-8"))
+    if data[:4] == b"\x28\xb5\x2f\xfd":
+        if zstd is None:
+            raise Unreadable("zstd data needs Python 3.14 or later to be read")
+        try:
+            whole = zstd.ZstdDecompressor().decompress(data, max_length=ZIP_MEMBER_LIMIT)
+            texts.extend(text_of(whole))
+        except zstd.ZstdError:
+            pass  # not zstd after all
     if data[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -101,7 +120,9 @@ def scan(path, data, public, hits, shapes=True):
 
 
 def main():
-    identities = {a.lower() for a in git("log", "--all", "--format=%ae%n%ce").decode().split()}
+    # Only what can be published names an address public: a stash or other
+    # local ref can't.
+    identities = {a.lower() for a in git("log", "--branches", "--tags", "--remotes", "--format=%ae%n%ce").decode().split()}
     tags = [t for t in git("for-each-ref", "refs/tags", "--format=%(objecttype) %(refname)").decode().splitlines() if t.startswith("tag ")]
     identities |= {a.strip("<>").lower() for a in git("for-each-ref", "refs/tags", "--format=%(taggeremail)").decode().split() if a}
     public = public_addresses(identities)

@@ -1,6 +1,6 @@
 {
   "build": {
-    "beforeBuildCommand": { "script": "sh ../scripts/build-cli.sh && pnpm build", "cwd": "../../app" }
+    "beforeBuildCommand": { "script": "sh ../scripts/build-cli.sh && pnpm build --mode app", "cwd": "../../app" }
   },
   "bundle": {
     "externalBin": ["binaries/kata"],

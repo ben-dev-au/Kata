@@ -22,5 +22,27 @@ refuses "no tag" "no tag v0.1.0"
 git tag v0.1.0
 git commit -q --allow-empty -m "Later"
 refuses "a tag on another commit" "v0.1.0 isn't this commit"
+# Every Tauri config that builds the page builds it in app mode, which
+# leaves the made-up core out (the bundle config replaces the main one's).
+for config in "$here"/../crates/kata-app/tauri*.json; do
+  if grep -q '"beforeBuildCommand"' "$config" && ! grep -q -- 'build --mode app' "$config"; then
+    echo "$(basename "$config") builds the page without --mode app"; fail=1
+  fi
+done
+
+# A project an earlier run set aside, and never put back, is never lost.
+git tag -f v0.1.0 >/dev/null
+printf 'target/\nrelease/\n' > .gitignore && git add .gitignore && git commit -qm "Ignore builds" && git tag -f v0.1.0 >/dev/null
+mkdir -p target/release-build/gen-apple-before-release crates/kata-app/gen/apple
+printf 'mine\n' > target/release-build/gen-apple-before-release/project.yml
+mkdir -p release/0.1.0 && printf 'earlier\n' > release/0.1.0/Kata.dmg
+refuses "a project set aside by an earlier run" "set aside by an earlier run"
+[ -f release/0.1.0/Kata.dmg ] || { echo "the refusal deleted the earlier release first"; fail=1; }
+[ -f target/release-build/gen-apple-before-release/project.yml ] || { echo "the set-aside project was lost"; fail=1; }
+
+checked=0
+for config in "$here"/../crates/kata-app/tauri*.json; do [ -f "$config" ] && checked=$((checked + 1)); done
+[ "$checked" -ge 2 ] || { echo "found $checked Tauri configs to check, expected at least 2"; fail=1; }
+
 [ "$fail" = 0 ] && echo "release tests passed"
 exit "$fail"

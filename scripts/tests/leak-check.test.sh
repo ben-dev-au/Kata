@@ -32,15 +32,22 @@ printf '> **For agentic workers:** REQUIRED SUB-SKILL: something\n' > note7.md
 printf 'PNG\0\0c2pa.claim\0contentauth\0' > picture.png
 printf 'cd "%s/Real Name/x"\n' "$home" > note8.txt
 printf 'cd %s/barename\n' "$home" > note9.txt
+printf 'open file://%s/urlname/x and -I%s/flagname/include\n' "$home" "$home" > note14.txt
 printf 'C:\\Users\\winname\\x\n' > note10.txt
 printf '<key>teamID</key>\n\t<string>ABCDE12345</string>\n' > note11.plist
 printf 'wide' | iconv -f UTF-8 -t UTF-16 > note12.txt
 printf 'reach me at wide.person%s%s\n' "$at" "$mail" | iconv -f UTF-8 -t UTF-16 >> note12.txt
 mkdir -p zipped && { for _ in $(seq 200); do echo "filler, so the file is deflated"; done; printf 'reach me at zipped.person%s%s\n' "$at" "$mail"; } > zipped/inside.txt
 (cd zipped && zip -q ../note13.zip inside.txt) && rm -r zipped
+# A modern Anki package keeps its collection zstd-compressed inside the zip.
+{ for _ in $(seq 200); do echo "filler, so the member is compressed"; done; printf 'reach me at packed.person%s%s\n' "$at" "$mail"; } | python3 -I -c 'import sys, compression.zstd as z; sys.stdout.buffer.write(z.compress(sys.stdin.buffer.read()))' > collection.anki21b
+zip -q note15.apkg collection.anki21b && rm collection.anki21b
 mkdir -p scripts && printf 'listed.person%s%s\n' "$at" "$mail" > scripts/leak-check-allow.txt
+# The check's own source, as it is now, is scanned like any of our files:
+# its comments and examples must not read as a leak.
+cp "$here/leak_check.py" "$here/leak-check.sh" scripts/
 commit "Leaks"
-git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt note13.zip
+git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt note13.zip note14.txt note15.apkg
 commit "Gone again"
 printf 'x\n' > later.txt
 git add later.txt && git commit -qm "Later
@@ -59,6 +66,14 @@ out="$("$here/leak-check.sh" "$repo" 2>&1)"
 status=$?
 set -e
 fail=0
+# A Python that can't read zstd fails the scan, never skips what follows
+# it in a package.
+set +e
+(cd "$repo" && python3 -I -c 'import sys, runpy; sys.modules["compression.zstd"] = None; runpy.run_path(sys.argv[1], run_name="__main__")' "$here/leak_check.py" >/dev/null 2>&1)
+without_zstd=$?
+set -e
+[ "$without_zstd" = 2 ] || { echo "without zstd the scan ended $without_zstd, not 2 (failed)"; fail=1; }
+if grep -qE '^scripts/leak[-_]check\.(py|sh):' <<<"$out"; then echo "the check flags its own source: $(grep -E '^scripts/leak[-_]check\.(py|sh):' <<<"$out")"; fail=1; fi
 expect() {
   if ! grep -q -- "$1" <<<"$out"; then echo "not found: $2"; fail=1; fi
 }
@@ -67,6 +82,9 @@ expect "$home/realname" "a Mac home folder"
 expect "Real Name" "a home folder with a space"
 expect "$home/barename" "a home folder with no slash after"
 expect "winname" "a Windows home folder"
+expect "urlname" "a home folder in a file URL"
+expect "packed.person$at$mail" "an address in a zstd member of a package"
+expect "flagname" "a home folder after a compiler flag"
 expect "note11.plist: an Apple team id" "a team id in a plist"
 expect "wide.person$at$mail" "an address in UTF-16 text"
 expect "note13.zip: an email address: zipped.person$at$mail" "an address inside a zip"

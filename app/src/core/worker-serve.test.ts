@@ -53,6 +53,27 @@ describe("serve", () => {
     expect(second).toEqual({ id: 2, ok: "decks" });
   });
 
+  it("opens again after starting again failed, rather than answering from the emptied library", async () => {
+    let resets = 0;
+    let opens = 0;
+    const self = scope();
+    serve(
+      self,
+      core({
+        open: async () => ({ kept: true, n: ++opens }),
+        reset: async () => (resets++ === 0 ? Promise.reject(new Error("storage busy")) : undefined),
+        call: async () => opens,
+      }),
+    );
+    self.send({ id: 1, command: "decks", args: undefined });
+    self.send({ id: 2, command: "start_again", args: undefined });
+    self.send({ id: 3, command: "decks", args: undefined });
+    const answered = await replies(self, 3);
+    expect(answered[1]).toEqual({ id: 2, error: { kind: "failed", message: "storage busy" } });
+    // The library was closed for the reset: the next call opens it again.
+    expect(answered[2]).toEqual({ id: 3, ok: 2 });
+  });
+
   it("answers an answer it can't send as a failure, and goes on answering", async () => {
     let posts = 0;
     const self = scope((reply) => {

@@ -22,6 +22,14 @@ ours="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo
 plain="${version%%-*}"
 # Apple's build number: a candidate's number, or the version itself.
 if [[ "$version" == *-rc.* ]]; then build="${version##*-rc.}"; else build="$plain"; fi
+# A project an earlier run set aside and never put back (it was stopped
+# hard) is the owner's: never build over it. Checked before anything is
+# deleted, so a refusal changes nothing.
+kept="$root/target/release-build/gen-apple-before-release"
+if [ -e "$kept" ]; then
+  echo "release: an iPhone project set aside by an earlier run is at $kept; move it back to crates/kata-app/gen/apple (or delete it), then run again" >&2
+  exit 2
+fi
 out="$root/release/$version"
 rm -rf "$out" && mkdir -p "$out"
 
@@ -53,12 +61,12 @@ echo "==> the iPhone build"
 # its Info.plist. Archived unsigned: SideStore signs it on the phone. A
 # project already generated here is set aside and put back afterwards.
 gen="crates/kata-app/gen/apple"
-kept=""
+set_aside=""
 if [ -e "$gen" ]; then
-  kept="$CARGO_TARGET_DIR/gen-apple-before-release"  # git-ignored, like target/
-  mkdir -p "$CARGO_TARGET_DIR" && rm -rf "$kept" && mv "$gen" "$kept"
+  set_aside="$kept"  # under target/, git-ignored
+  mkdir -p "$CARGO_TARGET_DIR" && mv "$gen" "$set_aside"
 fi
-put_back() { if [ -n "$kept" ]; then rm -rf "$gen" && mv "$kept" "$gen"; fi; }
+put_back() { if [ -n "$set_aside" ]; then rm -rf "$gen" && mv "$set_aside" "$gen"; fi; }
 trap put_back EXIT
 (cd crates/kata-app && "$tauri" ios init --ci)
 plist="crates/kata-app/gen/apple/kata-app_iOS/Info.plist"

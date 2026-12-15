@@ -11,7 +11,7 @@ fail=0
 printf 'int main(void) { return 0; }\n' | cc -x c - -o "$dir/stub"
 
 app() { # a made-up Mac app at $1 with version $2
-  mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
+  rm -rf "$1" && mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
   cat > "$1/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -60,6 +60,8 @@ expect_ok_again; ipa "$dir/Kata.ipa" 0.0.9; expect_fail "the iPhone build's wron
 expect_ok_again; printf 'const m = "kata-made-up-core";\n' >> "$dir/page/assets/index.js"; expect_fail "the made-up core in the page" "the page holds the made-up core"
 expect_ok_again; printf '{}' > "$dir/page/assets/index.js.map"; expect_fail "a source map in the page" "the page holds a .map"
 expect_ok_again; printf 'at /Users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in the page" "the page holds a home folder"
+expect_ok_again; printf 'at /Users/Some Maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with a space in its name" "the page holds a home folder"
+expect_ok_again; printf 'at /users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder spelt in lower case" "the page holds a home folder"
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 2>&1)" && { echo "passed without the page folder"; fail=1; }
 
 [ "$fail" = 0 ] && echo "release check tests passed"
