@@ -2,6 +2,7 @@
 //! The app's handle on sync: a pause held while the library is rewound.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use kata_app::state::LIBRARY_FILE;
 use kata_app::sync::app::SyncHandle;
@@ -30,13 +31,13 @@ fn a_held_pause_runs_no_round_until_let_go() {
     let mut settings = SyncSettings::load(dir.path()).unwrap();
     settings.choose(FolderChoice::Path(shared.path().to_path_buf()));
     settings.save(dir.path()).unwrap();
-    let sync = SyncHandle::default();
+    let sync = Arc::new(SyncHandle::default());
     sync.opened(dir.path(), study.device());
     sync.settle();
     let root = shared.path().join("Kata");
     let before = files_in(&root);
     assert!(before > 0, "the first round wrote the folder");
-    let held = sync.pause().expect("a service runs");
+    let held = sync.pause();
     study.create_deck("Made while paused", None).unwrap();
     sync.now();
     sync.settle();
@@ -45,6 +46,31 @@ fn a_held_pause_runs_no_round_until_let_go() {
     sync.now();
     sync.settle();
     assert!(files_in(&root) > before, "the round runs once let go");
+    sync.stop();
+}
+
+/// A pause outlasts a restart: the service that starts while it is held
+/// (another folder chosen, a bookmark tried again) runs no round either.
+#[test]
+fn a_held_pause_holds_a_service_started_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), study.device());
+    sync.choose(first.path()).unwrap();
+    sync.settle();
+    let held = sync.pause();
+    sync.choose(second.path()).unwrap();
+    sync.now();
+    sync.settle();
+    let root = second.path().join("Kata");
+    assert_eq!(files_in(&root), 0, "no round while held");
+    drop(held);
+    sync.now();
+    sync.settle();
+    assert!(files_in(&root) > 0, "the round runs once let go");
     sync.stop();
 }
 

@@ -168,6 +168,22 @@ impl SyncService {
     /// If the system can't start a thread.
     #[must_use]
     pub fn start(parts: Parts) -> SyncService {
+        Self::begin(parts, 0)
+    }
+
+    /// As [`SyncService::start`], held still from its first moment: no
+    /// round runs until the pause it gives back is let go.
+    ///
+    /// # Panics
+    /// If the system can't start a thread.
+    #[must_use]
+    pub fn start_held(parts: Parts) -> (Arc<SyncService>, HeldPause) {
+        let service = Arc::new(Self::begin(parts, 1));
+        let held = HeldPause { service: Arc::clone(&service) };
+        (service, held)
+    }
+
+    fn begin(parts: Parts, paused: u32) -> SyncService {
         let seen = Seen {
             folder: parts.folder.as_ref().map(|p| p.name.clone()),
             state: if parts.folder.is_some() { SyncState::Starting } else { SyncState::Off },
@@ -180,7 +196,7 @@ impl SyncService {
             late_rewind: None,
         };
         let shared = Arc::new(Shared {
-            inbox: Mutex::new(Inbox::default()),
+            inbox: Mutex::new(Inbox { paused, ..Inbox::default() }),
             wake: Condvar::new(),
             idle: Condvar::new(),
             seen: Mutex::new(seen),

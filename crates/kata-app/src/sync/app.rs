@@ -22,6 +22,8 @@ const ROOT: &str = "Kata";
 /// What runs while a folder is chosen.
 struct Running {
     service: Arc<SyncService>,
+    /// The service's share of the handle's pauses, while any is held.
+    held: Option<HeldPause>,
     /// The sync folder, to watch once it is there if it wasn't at start.
     root: Option<PathBuf>,
     /// Dropped with the service, which ends the watch.
@@ -59,6 +61,25 @@ pub struct SyncHandle {
     /// The kept bookmark couldn't be resolved: tried again whenever Kata
     /// comes to the front.
     unreachable: Mutex<bool>,
+    /// Pauses held through the handle. A service started while any is
+    /// held starts held too. Taken before `running` wherever both are.
+    pauses: Mutex<u32>,
+}
+
+/// Sync held still through the handle, across any restart, until dropped.
+pub struct SyncPause {
+    handle: Arc<SyncHandle>,
+}
+
+impl Drop for SyncPause {
+    fn drop(&mut self) {
+        let mut pauses = lock(&self.handle.pauses);
+        *pauses -= 1;
+        if *pauses == 0 {
+            let held = lock(&self.handle.running).as_mut().and_then(|r| r.held.take());
+            drop(held);
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -207,10 +228,38 @@ impl SyncHandle {
     }
 
     /// Hold sync still: the round in hand finishes, and none starts until
-    /// the pause is let go. `None` when no service runs.
+    /// the pause is let go, in this service or any started meanwhile.
     #[must_use]
-    pub fn pause(&self) -> Option<HeldPause> {
-        self.service().map(|s| s.hold())
+    pub fn pause(self: &Arc<Self>) -> SyncPause {
+        let mut pauses = lock(&self.pauses);
+        *pauses += 1;
+        if *pauses == 1
+            && let Some(service) = self.service()
+        {
+            let held = service.hold();
+            if let Some(r) = lock(&self.running).as_mut()
+                && Arc::ptr_eq(&r.service, &service)
+            {
+                r.held = Some(held);
+            }
+        }
+        drop(pauses);
+        SyncPause { handle: Arc::clone(self) }
+    }
+
+    /// `parts` started, held still if a pause is out; kept as the running
+    /// service with `root` and its watch.
+    fn run(&self, parts: Parts, root: Option<PathBuf>) {
+        let pauses = lock(&self.pauses);
+        let (service, held) = if *pauses > 0 {
+            let (service, held) = SyncService::start_held(parts);
+            (service, Some(held))
+        } else {
+            (Arc::new(SyncService::start(parts)), None)
+        };
+        let watch = root.as_ref().and_then(|root| watch(root, &service));
+        *lock(&self.running) = Some(Running { service, held, root, watch });
+        drop(pauses);
     }
 
     /// "Sync now".
@@ -274,7 +323,7 @@ impl SyncHandle {
                 return;
             }
         };
-        let service = Arc::new(SyncService::start(Parts {
+        let parts = Parts {
             library,
             folder: root.as_ref().zip(folder).map(|(root, folder)| Picked {
                 folder: Box::new(LocalFolder::new(root.clone())),
@@ -286,9 +335,8 @@ impl SyncHandle {
             timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),
             on_changes: lock(&self.on_changes).clone(),
-        }));
-        let watch = root.as_ref().and_then(|root| watch(root, &service));
-        *lock(&self.running) = Some(Running { service, root, watch });
+        };
+        self.run(parts, root);
     }
 
     /// The kept folder can't be reached: say it's missing, and keep the
@@ -307,7 +355,7 @@ impl SyncHandle {
                 return;
             }
         };
-        let service = Arc::new(SyncService::start(Parts {
+        let parts = Parts {
             library,
             folder: Some(Picked { folder: Box::new(Unreachable), name: "the sync folder".to_string(), may_lag: false }),
             data_dir,
@@ -315,8 +363,8 @@ impl SyncHandle {
             timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),
             on_changes: lock(&self.on_changes).clone(),
-        }));
-        *lock(&self.running) = Some(Running { service, root: None, watch: None });
+        };
+        self.run(parts, None);
     }
 
     /// Stops the service: the round in hand finishes first. Never holds the
