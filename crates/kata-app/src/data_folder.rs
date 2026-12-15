@@ -140,6 +140,22 @@ impl fmt::Debug for DataFolder {
     }
 }
 
+/// Set the damaged file at `path` aside, beside it, as `<name>.damaged`, or
+/// `<name>.damaged 2` and on if that is taken, so an earlier one kept
+/// aside isn't replaced (short of 999 of them).
+///
+/// # Errors
+/// When the file can't be renamed.
+pub fn keep_aside(path: &Path) -> io::Result<()> {
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let free = (1..=999_u32)
+        .map(|n| if n == 1 { format!("{name}.damaged") } else { format!("{name}.damaged {n}") })
+        .map(|kept| path.with_file_name(kept))
+        .find(|kept| !kept.exists())
+        .unwrap_or_else(|| path.with_file_name(format!("{name}.damaged")));
+    fs::rename(path, free)
+}
+
 /// Why the folder couldn't be held.
 #[derive(Debug)]
 pub enum NotHeld {

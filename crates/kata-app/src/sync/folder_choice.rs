@@ -51,7 +51,7 @@ impl SyncSettings {
         match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(settings) => return Ok(settings),
-                Err(_) => fs::rename(&path, dir.join(format!("{FILE}.damaged")))?,
+                Err(_) => crate::data_folder::keep_aside(&path)?,
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -165,6 +165,17 @@ mod tests {
         fs::write(dir.path().join(FILE), b"{ not json").unwrap();
         SyncSettings::load(dir.path()).unwrap();
         assert_eq!(fs::read(dir.path().join("sync.json.damaged")).unwrap(), b"{ not json");
+    }
+
+    #[test]
+    fn a_second_damaged_file_keeps_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(FILE), b"{ first").unwrap();
+        SyncSettings::load(dir.path()).unwrap();
+        fs::write(dir.path().join(FILE), b"{ second").unwrap();
+        SyncSettings::load(dir.path()).unwrap();
+        assert_eq!(fs::read(dir.path().join("sync.json.damaged")).unwrap(), b"{ first");
+        assert_eq!(fs::read(dir.path().join("sync.json.damaged 2")).unwrap(), b"{ second");
     }
 
     #[test]

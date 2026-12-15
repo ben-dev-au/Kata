@@ -124,7 +124,7 @@ impl Libraries {
                 if let Ok(list) = serde_json::from_slice(&bytes) {
                     return Ok(list);
                 }
-                std::fs::rename(&path, self.root.join(format!("{LIST_FILE}.damaged")))?;
+                crate::data_folder::keep_aside(&path)?;
                 Ok(List::default())
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(List::default()),

@@ -204,6 +204,21 @@ fn a_damaged_list_is_kept_aside() {
 }
 
 #[test]
+fn a_second_damaged_list_keeps_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    std::fs::write(dir.path().join("libraries.json"), b"{ first").unwrap();
+    libraries.restore(&folder, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
+    std::fs::write(dir.path().join("libraries.json"), b"{ second").unwrap();
+    libraries.restore(&folder, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
+    assert_eq!(std::fs::read(dir.path().join("libraries.json.damaged")).unwrap(), b"{ first");
+    assert_eq!(std::fs::read(dir.path().join("libraries.json.damaged 2")).unwrap(), b"{ second");
+}
+
+#[test]
 fn removing_images_in_a_restored_library_leaves_the_main_ones() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
