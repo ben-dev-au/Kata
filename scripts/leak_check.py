@@ -32,9 +32,14 @@ EMAIL = re.compile(rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za
 # Home folders, except the made-up names tests and docs use.
 # A name with spaces counts only when a slash follows it, so prose after a
 # path ("in /Users/you and ...") isn't read as part of the name.
-# Never inside a relative path (`../home/x`, `src/home/x`), but after a
-# file URL's slashes or a compiler flag (`-I/Users/you/include`).
-HOME = re.compile(rb"(?:(?<![\w.~/-])|(?<=//)|(?<=-[A-Za-z]))(?:/Users|/home)/(?:([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)+)/|([A-Za-z0-9._-]+))")
+# Never inside a relative path (`../home/x`, `src/home/x`, `my-a/home/x`),
+# but after a file URL (`file:///`, `file://localhost/`, `vscode://file/`),
+# a compiler flag standing alone (`-I/Users/you/include`, `-isystem/...`),
+# or `/var` (where some Linux systems keep homes).
+HOME = re.compile(
+    rb"(?:(?<![\w.~/-])|(?<=//)|(?<=//localhost)|(?<=://file)|(?<=-isystem)"
+    rb"|(?<=-[A-Za-z])(?<![\w.~/-]-[A-Za-z])|(?<=/var)(?<![\w.~/-]/var))"
+    rb"(?:/Users|/home)/(?:([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)+)/|([A-Za-z0-9._-]+))")
 WINDOWS_HOME = re.compile(rb"[A-Za-z]:\\{1,2}Users\\{1,2}([A-Za-z0-9._-]+)")
 MADE_UP_HOMES = {b"someone", b"you", b"me", b"user", b"username", b"name", b"example", b"runner", b"Shared", b"person", b"Public", b"Default"}
 SHAPES = [
