@@ -529,7 +529,7 @@ export class FakeCore implements CoreApi {
   readonly #drafts = new Map<string, FakeCard>();
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
-  readonly #browseAsked = new Set<(query: string) => void>();
+  readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
   #connections: Connections = {
     on: false,
     port: 8765,
@@ -1523,14 +1523,14 @@ export class FakeCore implements CoreApi {
     }
   }
 
-  onBrowseAsked(listener: (query: string) => void): () => void {
+  onBrowseAsked(listener: (query: string, card: string | null) => void): () => void {
     this.#browseAsked.add(listener);
     return () => this.#browseAsked.delete(listener);
   }
 
-  /** For tests: as if another app asked Kata to show `query` in Browse. */
-  browseAsked(query: string): void {
-    for (const listener of this.#browseAsked) listener(query);
+  /** For tests: as if another app asked Kata to show `card`, or `query` in Browse. */
+  browseAsked(query: string, card: string | null = null): void {
+    for (const listener of this.#browseAsked) listener(query, card);
   }
 
   connections(): Promise<Connections | null> {

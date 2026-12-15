@@ -871,8 +871,8 @@ export interface CoreApi {
   mediaText(name: string): Promise<string>;
   /** Calls `listener` each time another app changes the library through Connections; returns the function that stops. */
   onChangedElsewhere(listener: () => void): () => void;
-  /** Calls `listener` with a search each time another app asks to show it in Browse; returns the function that stops. */
-  onBrowseAsked(listener: (query: string) => void): () => void;
+  /** Calls `listener` each time another app asks Kata to show something: one `card` (its id), or else Browse searching `query`; returns the function that stops. */
+  onBrowseAsked(listener: (query: string, card: string | null) => void): () => void;
   /** Connections as they stand; `null` on a device without them (a phone). */
   connections(): Promise<Connections | null>;
   /** Turn the server on or off, on `port`, letting `allowed` in without the key; `badInput` for a port below 1024 or an address that isn't one. */

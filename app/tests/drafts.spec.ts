@@ -18,6 +18,7 @@ interface Fake {
   changedElsewhere(): void;
   draftIds(): Promise<string[]>;
   failWrites(fail: boolean): void;
+  browseAsked(query: string, card: string | null): void;
   browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ total: number | null }>;
 }
 
@@ -106,7 +107,7 @@ test("discard_all_asks_first", async ({ page }) => {
   await chip(page).click();
   await drafts(page).getByRole("button", { name: "Discard all" }).click();
   const ask = drafts(page).locator("[data-discard-ask]");
-  await expect(ask).toContainText("Discard 3 drafts? They go to Recently deleted.");
+  await expect(ask).toContainText("Discard all 3 waiting? Drafts go to Recently deleted.");
   await ask.getByRole("button", { name: "Cancel" }).click();
   await expect(drafts(page).locator("[data-draft]")).toHaveCount(3);
   await drafts(page).getByRole("button", { name: "Discard all" }).click();
@@ -163,4 +164,18 @@ test("a_failed_keep_says_so_and_offers_to_try_again", async ({ page }) => {
   await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(false));
   await failed.getByRole("button", { name: "Try again" }).click();
   await expect(drafts(page).locator("[data-draft]")).toHaveCount(2);
+});
+
+test("another_app_asking_to_show_one_card_opens_it", async ({ page }) => {
+  const { card } = await library(page, 2);
+  await page.evaluate((card) => (window as unknown as { kataFake: Fake }).kataFake.browseAsked("", card), card);
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  await expect(top(page)).toContainText("Mitochondria");
+});
+
+test("another_app_asking_to_show_several_searches_browse", async ({ page }) => {
+  await library(page, 2);
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.browseAsked("Ribosome", null));
+  await expect(top(page)).toHaveAttribute("data-page", "browse");
+  await expect(top(page).getByRole("searchbox")).toHaveValue("Ribosome");
 });

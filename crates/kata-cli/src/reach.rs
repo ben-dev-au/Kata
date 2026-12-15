@@ -36,8 +36,14 @@ pub fn folder() -> Result<PathBuf, ApiError> {
     Ok(Path::new(&home).join("Library/Application Support/au.ben-dev.kata"))
 }
 
-fn listening(port: u16) -> bool {
-    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LOOK_EVERY).is_ok()
+/// The port Kata says it listens on, when something answers there. Only
+/// that port hears the key: the one Connections names may be another
+/// program's.
+fn listening(folder: &Path) -> Option<u16> {
+    let port = kata_api::listening::port(folder)?;
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LOOK_EVERY)
+        .is_ok()
+        .then_some(port)
 }
 
 /// Where requests go now: Kata's server, or the library opened here.
@@ -54,8 +60,8 @@ pub fn backend(folder: &Path) -> Result<Box<dyn Backend>, ApiError> {
         if !config.on {
             return Err(ApiError::Unsupported(CONNECTIONS_OFF.into()));
         }
-        if listening(config.port) {
-            return Ok(Box::new(Client::new(config)));
+        if let Some(port) = listening(folder) {
+            return Ok(Box::new(Client::new(Config { port, ..config })));
         }
         // Kata may be opening: it holds the lock before it listens.
         if started.elapsed() > OPENING_TIME {

@@ -174,9 +174,22 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
     Ok(Ready { deck: deck.clone(), card, scope, check })
 }
 
+/// Whether notes in one request are checked against each other as well as
+/// the library: adding them is, asking about them (as Yomitan does, often
+/// listing one word several times) isn't, as in AnkiConnect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Among {
+    Library,
+    LibraryAndEachOther,
+}
+
 /// Each note's answer to "may it be added?": `Ok` or why not. Duplicates
-/// are looked for once per scope, and among the notes themselves.
-pub(super) fn checked(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<Result<Ready, String>>, String> {
+/// are looked for once per scope.
+pub(super) fn checked(
+    ctx: &Ctx<'_>,
+    notes: &[Value],
+    among: Among,
+) -> Result<Vec<Result<Ready, String>>, String> {
     let decks = Decks::read(ctx)?;
     let mut out: Vec<Result<Ready, String>> = notes.iter().map(|note| ready(ctx, &decks, note)).collect();
     let mut scopes: HashMap<Scope, Vec<usize>> = HashMap::new();
@@ -198,7 +211,7 @@ pub(super) fn checked(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<Result<Ready
         let mut seen = HashSet::new();
         for (&i, taken) in at.iter().zip(taken) {
             let front = out[i].as_ref().map_or_else(|_| String::new(), |n| n.card.front.clone());
-            if taken || !seen.insert(front) {
+            if taken || (among == Among::LibraryAndEachOther && !seen.insert(front)) {
                 out[i] = Err(DUPLICATE.into());
             }
         }
@@ -211,7 +224,7 @@ pub(super) fn add(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<i64>, String> {
     if notes.len() > crate::MAX_CARDS {
         return Err(format!("at most {} notes in one addNotes; send the rest in another", crate::MAX_CARDS));
     }
-    let checked = checked(ctx, notes)?;
+    let checked = checked(ctx, notes, Among::LibraryAndEachOther)?;
     let refused: Vec<&str> = checked.iter().filter_map(|n| n.as_ref().err()).map(String::as_str).collect();
     if !refused.is_empty() {
         return Err(refused.join("; "));

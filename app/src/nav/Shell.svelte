@@ -52,11 +52,13 @@
   let noticesPx = $state(0);
 
   onMount(() => onBackSwipe(pages, back));
-  // Another app asked to show a search (AnkiConnect's guiBrowse).
+  // Another app asked to show a card, or a search (AnkiConnect's guiBrowse).
   onMount(() =>
-    library.core.onBrowseAsked((query) => {
+    library.core.onBrowseAsked((query, card) => {
       browse.search(query);
       router.go("browse");
+      // Back from it comes to Browse, with focus on Browse's own tab.
+      if (card !== null) router.push("card", { id: card }, document.querySelector<HTMLElement>("[data-place=browse]"));
     }),
   );
 

@@ -23,6 +23,9 @@ pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     let bytes = if let Some(data) = params.get("data").and_then(Value::as_str) {
         crate::base64::decode(data).ok_or("`data` isn't base64.")?
     } else if let Some(path) = params.get("path").and_then(Value::as_str) {
+        if !ctx.reads_paths {
+            return Err("Kata reads files by path only for apps holding the key, not for a web page: send the image's bytes as data.".into());
+        }
         match read_image(Path::new(path))? {
             Some(bytes) => bytes,
             None => return Ok(Value::from(name)),

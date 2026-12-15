@@ -103,9 +103,12 @@ pub enum Request {
         #[serde(default)]
         children: bool,
     },
-    /// Opens Browse in Kata's window with `query`.
+    /// Brings Kata's window forward showing `card`, or Browse searching
+    /// `query` (plain words) when there's no one card to show.
     Browse {
         query: String,
+        #[serde(default)]
+        card: Option<String>,
     },
     /// The cards `query` finds (Kata's search, as AnkiConnect tools write
     /// it), as the numbers those tools know them by, in the order added.

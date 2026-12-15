@@ -24,6 +24,10 @@ pub(super) struct Ctx<'a> {
     pub(super) caller: Caller,
     pub(super) listed: bool,
     key: &'a str,
+    /// Whether this action may have Kata read a file by its path: not for
+    /// a web page that skipped the key by being listed, as a page can't
+    /// read the disk itself.
+    pub(super) reads_paths: bool,
 }
 
 impl Ctx<'_> {
@@ -39,12 +43,15 @@ impl Ctx<'_> {
         let empty = json!({});
         let params = request.get("params").filter(|p| !p.is_null()).unwrap_or(&empty);
         let sent = request.get("key").and_then(Value::as_str).unwrap_or_default();
-        let result =
-            if action != "requestPermission" && !self.listed && !crate::server::same_key(sent, self.key) {
-                Err("valid api key must be provided".to_owned())
-            } else {
-                actions::run(self, action, params)
-            };
+        let keyed = crate::server::same_key(sent, self.key);
+        let result = if action != "requestPermission" && !self.listed && !keyed {
+            Err("valid api key must be provided".to_owned())
+        } else {
+            let web_page = matches!(&self.caller, Caller::Tool { origin: Some(o) }
+                if o.starts_with("http://") || o.starts_with("https://"));
+            let this = Ctx { caller: self.caller.clone(), reads_paths: keyed || !web_page, ..*self };
+            actions::run(&this, action, params)
+        };
         reply(version, result)
     }
 }
@@ -97,5 +104,5 @@ pub(super) fn answer(
         return reply(version, Err(refused));
     }
     let caller = Caller::Tool { origin: origin.map(str::to_owned) };
-    Ctx { door, backend, caller, listed, key }.one(&request)
+    Ctx { door, backend, caller, listed, key, reads_paths: false }.one(&request)
 }

@@ -37,11 +37,11 @@ pub(super) fn run(ctx: &Ctx<'_>, action: &str, params: &Value) -> Result<Value, 
         }
         "addNotes" => Ok(json!(notes::add(ctx, list(params, "notes")?)?)),
         "canAddNotes" => {
-            let checked = notes::checked(ctx, list(params, "notes")?)?;
+            let checked = notes::checked(ctx, list(params, "notes")?, notes::Among::Library)?;
             Ok(json!(checked.iter().map(Result::is_ok).collect::<Vec<_>>()))
         }
         "canAddNotesWithErrorDetail" => {
-            let checked = notes::checked(ctx, list(params, "notes")?)?;
+            let checked = notes::checked(ctx, list(params, "notes")?, notes::Among::Library)?;
             Ok(Value::Array(
                 checked
                     .iter()
@@ -80,7 +80,15 @@ pub(super) fn run(ctx: &Ctx<'_>, action: &str, params: &Value) -> Result<Value, 
         "guiBrowse" => {
             let query = text(params, "query")?;
             let found = find(ctx, query)?;
-            ctx.call(Request::Browse { query: query.to_owned() })?;
+            // Kata's own search reads plain words, not `nid:` or `deck:`:
+            // the one card found is shown, or else the words are searched.
+            let card = match found.as_slice() {
+                [one] => super::ids::card_ids(ctx, &[*one])?.pop(),
+                _ => None,
+            };
+            let words: Vec<&str> = query.split_whitespace().filter(|w| !w.contains(':')).collect();
+            let query = if card.is_some() { String::new() } else { words.join(" ") };
+            ctx.call(Request::Browse { query, card })?;
             Ok(json!(found))
         }
         _ => Err("unsupported action".into()),

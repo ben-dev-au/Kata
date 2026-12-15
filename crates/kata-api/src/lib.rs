@@ -11,6 +11,7 @@ pub mod checks;
 pub mod client;
 pub mod config;
 mod import;
+pub mod listening;
 pub mod lock;
 pub mod names;
 mod ops;
@@ -24,6 +25,7 @@ pub use backend::{Backend, Caller, Direct};
 /// The library's file in Kata's folder.
 pub const LIBRARY_FILE: &str = "library.kata";
 pub use checks::{CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS, TooLarge};
+pub use import::import_with;
 pub use ops::run;
 pub use request::{
     ApiError, CardLine, CardView, DeckLine, DraftFrom, ImportHow, ImportedView, Request, Response,

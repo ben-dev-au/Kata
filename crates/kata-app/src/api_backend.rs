@@ -19,24 +19,39 @@ use crate::state::Shared;
 pub enum Elsewhere {
     /// The library changed: read it again.
     Changed,
-    /// Open Browse with `query`.
-    Browse { query: String },
+    /// Come forward showing `card`, or Browse searching `query`.
+    Browse { query: String, card: Option<String> },
 }
 
 /// The window listening, if it is: told through a channel it opened with a
 /// command of Kata's own, so the window needs no permission beyond Kata's
 /// commands.
 #[derive(Default)]
-pub struct Window(Mutex<Option<Channel<Elsewhere>>>);
+pub struct Window {
+    channel: Mutex<Option<Channel<Elsewhere>>>,
+    /// Brings the window to the front, once the app has one.
+    forward: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
 
 impl Window {
     /// Tell `channel` from now on (a page loaded again opens a new one).
     pub fn watch(&self, channel: Channel<Elsewhere>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(channel);
+        *self.channel.lock().unwrap_or_else(PoisonError::into_inner) = Some(channel);
+    }
+
+    /// How to bring the window to the front when another app asks to show
+    /// something in it.
+    pub fn bring_forward_with(&self, forward: impl Fn() + Send + Sync + 'static) {
+        *self.forward.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(forward));
     }
 
     fn tell(&self, what: Elsewhere) {
-        if let Some(channel) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+        if matches!(what, Elsewhere::Browse { .. })
+            && let Some(forward) = &*self.forward.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            forward();
+        }
+        if let Some(channel) = &*self.channel.lock().unwrap_or_else(PoisonError::into_inner) {
             // A window gone (closing) has nothing to read again.
             drop(channel.send(what));
         }
@@ -57,9 +72,19 @@ impl ApiBackend {
 
 impl Backend for ApiBackend {
     fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
-        if let Request::Browse { query } = request {
-            self.window.tell(Elsewhere::Browse { query });
+        if let Request::Browse { query, card } = request {
+            self.window.tell(Elsewhere::Browse { query, card });
             return Ok(Response::Done);
+        }
+        if let Request::Import { path, how } = request {
+            // A step at a time, as the Import screen's own, so the window
+            // isn't held for the whole import.
+            let library = crate::import_commands::AppLibrary(Arc::clone(&self.shared));
+            let answer = kata_api::import_with(&library, &path, how.unwrap_or_default());
+            if answer.is_ok() {
+                self.window.tell(Elsewhere::Changed);
+            }
+            return answer;
         }
         let writes = request.writes();
         let run = |lib: &mut kata_core::store::Library| Ok(kata_api::run(lib, caller, request));

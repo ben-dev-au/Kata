@@ -75,12 +75,12 @@ const IMPORT_CHUNK = 8 * 1024 * 1024;
 const IMPORT_HEADER = "kata-import";
 
 /** What the window hears from other apps through Connections. */
-type Elsewhere = { kind: "changed" } | { kind: "browse"; query: string };
+type Elsewhere = { kind: "changed" } | { kind: "browse"; query: string; card: string | null };
 
 export class TauriCore implements CoreApi {
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
-  readonly #browseAsked = new Set<(query: string) => void>();
+  readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
   #watching = false;
 
   appInfo(): Promise<AppInfo> {
@@ -338,7 +338,7 @@ export class TauriCore implements CoreApi {
     };
   }
 
-  onBrowseAsked(listener: (query: string) => void): () => void {
+  onBrowseAsked(listener: (query: string, card: string | null) => void): () => void {
     this.#browseAsked.add(listener);
     this.#watch();
     return () => {
@@ -357,7 +357,7 @@ export class TauriCore implements CoreApi {
       if (event.kind === "changed") {
         for (const told of this.#elsewhere) told();
       } else {
-        for (const told of this.#browseAsked) told(event.query);
+        for (const told of this.#browseAsked) told(event.query, event.card);
       }
     };
     call("watch_library", { onEvent: channel }).catch(() => {

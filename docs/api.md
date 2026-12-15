@@ -96,8 +96,8 @@ Any `POST` other than `/v1/...` is the AnkiConnect door, in AnkiConnect's versio
 | `getTags`, `addTags`, `removeTags` | Tags |
 | `changeDeck` | Moves cards |
 | `deleteNotes` | Deletes cards, to Recently deleted |
-| `storeMediaFile` | Keeps an image, from `data` (base64) or a full `path`; sounds and videos are accepted and not kept; a `url` is refused, as Kata fetches nothing from the web |
-| `guiBrowse` | Opens Browse on the search |
+| `storeMediaFile` | Keeps an image, from `data` (base64) or a full `path`; sounds and videos are accepted and not kept; a `url` is refused, as Kata fetches nothing from the web; a `path` from a listed web page without the key is refused, as a page can't read your disk itself |
+| `guiBrowse` | Brings Kata forward showing the card found, or Browse searching the plain words when it finds several |
 
 Duplicates are looked for across the whole library unless `duplicateScope` is `deck`, as in AnkiConnect.
 
@@ -134,7 +134,7 @@ kata mcp                         Kata's MCP server, for an assistant to start
 | `edit_card` | A new front, back, extra or tags for a card |
 | `create_deck` | A deck, and any deck above it that's missing |
 
-- **Drafts.** An assistant's cards arrive in Browse's Drafts, and its edits arrive as suggested changes. Each waits there, beside who wrote it and the passage it came from, until you keep or discard it. In You › Connections, "Cards from assistants" can let them go straight in instead. Each tool's result says which happened.
+- **Drafts.** An assistant's cards arrive in Browse's Drafts, and its edits arrive as suggested changes (a later one adds to an earlier one; an edit to a card still in Drafts changes that draft). Each waits there, beside who wrote it and the passage it came from, until you keep or discard it. In You › Connections, "Cards from assistants" can let them go straight in instead. Each tool's result says which happened.
 - **Results** are at most 20,000 characters. A long card's fields are cut, and the result says so.
 
 ### Setting up an assistant

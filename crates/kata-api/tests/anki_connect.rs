@@ -42,13 +42,13 @@ fn both_keys(reply: &Value) {
 /// A backend that opens Browse as Kata's window would, keeping the query.
 struct Windowed {
     direct: Direct,
-    browsed: Mutex<Vec<String>>,
+    browsed: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl Backend for Windowed {
     fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
-        if let Request::Browse { query } = request {
-            self.browsed.lock().unwrap().push(query);
+        if let Request::Browse { query, card } = request {
+            self.browsed.lock().unwrap().push((query, card));
             return Ok(Response::Done);
         }
         self.direct.call(caller, request)
@@ -180,7 +180,11 @@ fn yomitan_checks_32_entries_with_error_detail() {
         checked[5],
         json!({ "canAdd": false, "error": "cannot create note because it is a duplicate" })
     );
-    assert_eq!(checked[0], json!({ "canAdd": true }));
+    // A word Yomitan lists more than once (homographs, several
+    // dictionaries) is addable each time it is asked about.
+    for (i, one) in checked.iter().enumerate().filter(|&(i, _)| i != 5) {
+        assert_eq!(one, &json!({ "canAdd": true }), "entry {i}");
+    }
     let plain = k.yomitan(
         "canAddNotes",
         json!({ "notes": [yomitan_note("Japanese", "犬"), yomitan_note("Nowhere", "鳥")] }),
@@ -220,7 +224,19 @@ fn yomitan_finds_by_field_and_views_by_nid() {
     assert_eq!(found, json!([id]));
     let shown = k.yomitan("guiBrowse", json!({ "query": format!("nid:{id}") }));
     assert_eq!(shown, json!([id]));
-    assert_eq!(*k.backend.browsed.lock().unwrap(), [format!("nid:{id}")]);
+    // The one card found is shown; Kata's own search can't read `nid:`.
+    let card = k.card(&id).id;
+    // Several found: Browse, searching the plain words.
+    k.yomitan("addNote", json!({ "note": yomitan_note("Japanese", "猫") }));
+    let shown = k.yomitan("guiBrowse", json!({ "query": "deck:Japanese 犬 猫" }));
+    let several = k.yomitan("findNotes", json!({ "query": "deck:Japanese" }));
+    assert_eq!(several.as_array().unwrap().len(), 2);
+    assert_eq!(shown, json!([]), "both words must match");
+    k.yomitan("guiBrowse", json!({ "query": "deck:Japanese" }));
+    assert_eq!(
+        *k.backend.browsed.lock().unwrap(),
+        [(String::new(), Some(card)), ("犬 猫".to_owned(), None), (String::new(), None)]
+    );
 }
 
 #[test]
@@ -553,4 +569,42 @@ fn add_notes_across_decks_adds_none_when_one_is_too_large() {
     assert!(refused.contains("256 KB") || refused.contains("too"), "{refused}");
     assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]), "all or none");
     assert_eq!(k.ok("canAddNotes", json!({ "notes": [basic("B", "big", &huge)] })), json!([false]));
+}
+
+#[test]
+fn a_listed_web_page_cant_have_kata_read_a_file_by_path() {
+    let k = kata();
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("private.png");
+    std::fs::write(&image, PNG).unwrap();
+    let image = image.to_str().unwrap().to_owned();
+    let missing = dir.path().join("missing.png").to_str().unwrap().to_owned();
+    let store = |path: &str, key: Option<&str>| {
+        let mut body = json!({ "action": "storeMediaFile", "version": 6,
+            "params": { "filename": "x.png", "path": path } });
+        if let Some(key) = key {
+            body["key"] = json!(key);
+        }
+        body.to_string()
+    };
+    let page = Some("http://localhost:3000");
+    // From a listed page with no key: refused, the same words whether the
+    // file is there or not, so the page learns nothing about the disk.
+    let there = k.raw(&store(&image, None), page, true);
+    let gone = k.raw(&store(&missing, None), page, true);
+    assert!(there["error"].as_str().unwrap().contains("a web page"), "{there}");
+    assert_eq!(there, gone);
+    // A picture in addNote is the same.
+    k.ok("createDeck", json!({ "deck": "Notes" }));
+    let mut note = basic("Notes", "Q", "A");
+    note["picture"] = json!([{ "filename": "x.png", "path": image, "fields": ["Back"] }]);
+    let added = k.raw(
+        &json!({ "action": "addNote", "version": 6, "params": { "note": note } }).to_string(),
+        page,
+        true,
+    );
+    assert!(added["error"].as_str().unwrap().contains("a web page"), "{added}");
+    // The same page with the key, and Obsidian (an app, listed), may.
+    assert_eq!(k.raw(&store(&image, Some(KEY)), page, true)["result"], "x.png");
+    assert_eq!(k.raw(&store(&image, None), Some(OBSIDIAN), true)["result"], "x.png");
 }

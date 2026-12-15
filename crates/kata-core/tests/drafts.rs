@@ -344,3 +344,37 @@ fn recently_deleted_lists_2000_discarded_drafts_quickly() {
     assert_eq!((deleted.len(), deleted[0].cards), (1, 2_000));
     assert!(took.as_millis() < 200, "{took:?}");
 }
+
+#[test]
+fn a_change_to_a_draft_changes_the_draft_itself() {
+    let (mut lib, _, _, drafts) = with_drafts();
+    lib.suggest(drafts[0], suggestion("D1, spelt right")).unwrap();
+    let card = lib.card(drafts[0]).unwrap().unwrap();
+    assert_eq!(card.front, "D1, spelt right", "what the person reviews is what Keep keeps");
+    assert_eq!(card.tags, ["new"]);
+    assert_eq!(card.draft, Some(note()), "still waiting to be kept");
+    assert_eq!(card.suggestion, None);
+}
+
+#[test]
+fn a_second_suggestion_keeps_what_the_first_changed() {
+    let (mut lib, _, kept, _) = with_drafts();
+    lib.suggest(kept, suggestion("Kept, better")).unwrap();
+    let later = Suggestion {
+        front: None,
+        back: Some("A clearer back".into()),
+        extra: None,
+        tags: None,
+        note: note(),
+    };
+    lib.suggest(kept, later).unwrap();
+    let waiting = lib.card(kept).unwrap().unwrap().suggestion.unwrap();
+    assert_eq!(waiting.front.as_deref(), Some("Kept, better"));
+    assert_eq!(waiting.back.as_deref(), Some("A clearer back"));
+    assert_eq!(waiting.tags, Some(vec!["new".to_owned()]));
+    // A field named again takes the later text.
+    lib.suggest(kept, suggestion("Kept, best")).unwrap();
+    let waiting = lib.card(kept).unwrap().unwrap().suggestion.unwrap();
+    assert_eq!(waiting.front.as_deref(), Some("Kept, best"));
+    assert_eq!(waiting.back.as_deref(), Some("A clearer back"));
+}

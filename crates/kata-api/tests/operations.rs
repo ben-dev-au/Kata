@@ -504,3 +504,30 @@ fn importing_a_path_that_isnt_a_file_is_refused_without_waiting() {
     let refused = answered.recv_timeout(std::time::Duration::from_secs(5)).expect("answered without waiting");
     assert!(refused.contains("isn't a file"), "{refused}");
 }
+
+/// The library taken a step at a time, counting the steps.
+struct Stepped {
+    lib: std::cell::RefCell<Library>,
+    steps: std::cell::Cell<usize>,
+}
+
+impl kata_import::apply::LibraryAccess for Stepped {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        self.steps.set(self.steps.get() + 1);
+        f(&mut self.lib.borrow_mut())
+    }
+}
+
+#[test]
+fn an_import_takes_the_library_a_batch_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words.csv");
+    let rows: String = (0..1_200).flat_map(|n| [format!("word {n},meaning {n}"), "\n".to_owned()]).collect();
+    std::fs::write(&file, rows).unwrap();
+    let stepped = Stepped { lib: std::cell::RefCell::new(library()), steps: std::cell::Cell::new(0) };
+    let done = kata_api::import_with(&stepped, &file, kata_api::ImportHow::Update).unwrap();
+    let Response::Imported(done) = done else { panic!("{done:?}") };
+    assert_eq!(done.added, 1_200);
+    // Kata's window waits only for each step, never the whole import.
+    assert!(stepped.steps.get() >= 3, "{} steps", stepped.steps.get());
+}

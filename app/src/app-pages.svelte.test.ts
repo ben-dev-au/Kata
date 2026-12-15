@@ -404,8 +404,12 @@ describe("Back and the controls that open pages", () => {
   const SPECS = [{ name: "Words", collection: 0, cards: 3, due: 1, mastered: 0, reviewedToday: 0 }];
 
   /** The app over a deck of three cards in one collection, taken down when the test ends, passed or not. */
+  /** The made-up library of the app mounted last, for presses another app makes. */
+  let made: FakeCore | null = null;
+
   async function mounted(): Promise<Mounted> {
     const core = new FakeCore({ collections: ["Languages"], specs: SPECS });
+    made = core;
     // A deck inside Words, for the controls that open the decks inside one.
     await core.moveDeck(await core.createDeck("Verbs", null), core.deckNamed("Words") ?? "", null);
     const app = await mountApp(core);
@@ -606,6 +610,19 @@ describe("Back and the controls that open pages", () => {
     { file: "nav/library-pages.ts", page: "archived", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=archived]")) },
     { file: "nav/library-pages.ts", page: "deleted", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=deleted]")) },
     { file: "nav/library-pages.ts", page: "connections", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=connections]")) },
+    {
+      file: "nav/Shell.svelte",
+      page: "card",
+      params: ["id"],
+      // Another app (AnkiConnect's guiBrowse) asks to show one card.
+      press: async (app) => {
+        const core = made;
+        if (!core) throw new Error("no app mounted");
+        const [row] = (await core.browse({ text: "", state: null, deck: null }, null, 1)).rows;
+        core.browseAsked("", row?.id ?? null);
+        await onTop(app, "card");
+      },
+    },
   ];
 
   async function openBrowse(app: Mounted): Promise<HTMLElement> {

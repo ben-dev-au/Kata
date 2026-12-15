@@ -100,7 +100,7 @@
     </div>
     {#if asking}
       <div class="ask" role="alertdialog" aria-labelledby="discard-ask" data-discard-ask>
-        <p id="discard-ask">Discard {plural(total, "draft", "drafts")}? They go to Recently deleted. Suggested changes are dropped, and their cards stay as they are.</p>
+        <p id="discard-ask">Discard all {total.toLocaleString("en-AU")} waiting? Drafts go to Recently deleted. Suggested changes are dropped, and their cards stay as they are.</p>
         <div class="all">
           <button class="danger" disabled={busy} onclick={() => void act(false, ids ?? [])}>Discard {total.toLocaleString("en-AU")}</button>
           <button onclick={() => (asking = false)}>Cancel</button>

@@ -48,7 +48,7 @@ fn decks(backend: &dyn Backend) -> usize {
 fn a_write_through_the_api_tells_the_window() {
     let dir = tempfile::tempdir().unwrap();
     let (window, told) = window();
-    let backend = ApiBackend::new(shared_in(&dir), window);
+    let backend = ApiBackend::new(shared_in(&dir), Arc::clone(&window));
     assert_eq!(decks(&backend), 0);
     assert_eq!(*told.lock().unwrap(), Vec::<String>::new(), "a read tells nothing");
     backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).unwrap();
@@ -57,8 +57,22 @@ fn a_write_through_the_api_tells_the_window() {
     // A write refused changes nothing, so tells nothing.
     assert!(backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).is_err());
     assert_eq!(told.lock().unwrap().len(), 1);
-    backend.call(&Caller::Cli, Request::Browse { query: "cell".into() }).unwrap();
-    assert_eq!(told.lock().unwrap()[1], r#"{"kind":"browse","query":"cell"}"#);
+    let forward = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&forward);
+    window.bring_forward_with(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    backend.call(&Caller::Cli, Request::CreateDeck { path: "Cells".into() }).unwrap();
+    assert_eq!(forward.load(std::sync::atomic::Ordering::SeqCst), 0, "a change elsewhere stays behind");
+    backend.call(&Caller::Cli, Request::Browse { query: "cell".into(), card: None }).unwrap();
+    assert_eq!(told.lock().unwrap()[2], r#"{"kind":"browse","query":"cell","card":null}"#);
+    backend.call(&Caller::Cli, Request::Browse { query: String::new(), card: Some("c1".into()) }).unwrap();
+    assert_eq!(told.lock().unwrap()[3], r#"{"kind":"browse","query":"","card":"c1"}"#);
+    assert_eq!(
+        forward.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "asked to show something, Kata comes forward"
+    );
 }
 
 fn listening(view: &ConnectionsView) -> u16 {
@@ -160,4 +174,50 @@ fn a_second_kata_never_listens_or_changes_connections() {
     assert!(second.set(false, 8765, vec![]).is_err());
     assert!(second.new_key().is_err());
     assert!(Config::load(dir.path()).unwrap().on, "the file is left as it was");
+}
+
+#[test]
+fn an_import_through_the_api_tells_the_window_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, told) = window();
+    let backend = ApiBackend::new(shared_in(&dir), window);
+    let file = dir.path().join("words.csv");
+    let rows: String = (0..1_200).flat_map(|n| [format!("word {n},meaning {n}"), "\n".to_owned()]).collect();
+    std::fs::write(&file, rows).unwrap();
+    let done = backend.call(&Caller::Cli, Request::Import { path: file, how: None }).unwrap();
+    assert!(matches!(done, kata_api::Response::Imported(ref d) if d.added == 1_200), "{done:?}");
+    assert_eq!(*told.lock().unwrap(), [r#"{"kind":"changed"}"#]);
+}
+
+#[test]
+fn kata_keeps_the_port_it_really_listens_on_for_the_kata_command() {
+    let dir = tempfile::tempdir().unwrap();
+    // One left by a Kata that stopped without clearing it.
+    kata_api::listening::record(dir.path(), Some(1234)).unwrap();
+    let connections = started(&dir, &shared_in(&dir));
+    let port = listening(&connections.view());
+    assert_eq!(kata_api::listening::port(dir.path()), Some(port));
+    connections.set(false, port, vec![]).unwrap();
+    assert_eq!(kata_api::listening::port(dir.path()), None, "off listens on none");
+    connections.set(true, port, vec![]).unwrap();
+    assert_eq!(kata_api::listening::port(dir.path()), Some(port));
+    // Another program holding the port: Kata listens on none.
+    let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let taken = other.local_addr().unwrap().port();
+    connections.set(true, taken, vec![]).unwrap();
+    assert_eq!(kata_api::listening::port(dir.path()), None, "a port in use isn't Kata's");
+    connections.set(true, port, vec![]).unwrap();
+    connections.stop();
+    assert_eq!(kata_api::listening::port(dir.path()), None, "quitting clears it");
+}
+
+#[test]
+fn a_second_kata_leaves_the_first_ones_port_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    kata_api::listening::record(dir.path(), Some(8766)).unwrap();
+    Config { on: true, ..Config::fresh().unwrap() }.save(dir.path()).unwrap();
+    let backend = Arc::new(ApiBackend::new(shared_in(&dir), Arc::new(Window::default())));
+    let second = Connections::start(dir.path(), backend, None, false).unwrap();
+    second.stop();
+    assert_eq!(kata_api::listening::port(dir.path()), Some(8766));
 }

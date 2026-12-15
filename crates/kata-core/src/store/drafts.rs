@@ -89,8 +89,11 @@ impl Library {
         Ok(ids)
     }
 
-    /// Holds `suggestion` beside the card until it is kept or discarded,
-    /// replacing any suggestion already there.
+    /// Holds `suggestion` beside the card until it is kept or discarded.
+    /// Fields it names replace those of a suggestion already there; the
+    /// rest of that one stands. A card that is itself a draft takes the
+    /// change at once and stays a draft, so what the person reviews is what
+    /// Keep keeps.
     ///
     /// # Errors
     /// `NotFound` if the card isn't live; `InvalidInput` for a note past its
@@ -98,7 +101,27 @@ impl Library {
     pub fn suggest(&mut self, id: CardId, suggestion: Suggestion) -> Result<()> {
         check(&suggestion.note)?;
         self.require_live(Table::Cards, id.as_uuid(), "card")?;
-        self.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(suggestion))] }]).map(drop)
+        let (draft, before) = self.waiting(id.as_uuid())?.unwrap_or_default();
+        let Suggestion { front, back, extra, tags, note } = suggestion;
+        if draft.is_some() {
+            let mut fields = Vec::new();
+            fields.extend(front.map(CardField::Front));
+            fields.extend(back.map(CardField::Back));
+            fields.extend(extra.map(CardField::Extra));
+            fields.extend(tags.map(CardField::Tags));
+            return self.edit_card(id, fields);
+        }
+        let merged = match from_optional_json::<Suggestion>(before.as_deref())? {
+            Some(was) => Suggestion {
+                front: front.or(was.front),
+                back: back.or(was.back),
+                extra: extra.or(was.extra),
+                tags: tags.or(was.tags),
+                note,
+            },
+            None => Suggestion { front, back, extra, tags, note },
+        };
+        self.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(merged))] }]).map(drop)
     }
 
     /// Keeps drafts (they become ordinary cards) and suggested changes (their

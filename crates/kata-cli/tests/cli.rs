@@ -79,7 +79,7 @@ fn json(folder: &Path, args: &[&str]) -> Value {
 }
 
 /// Kata as the command sees it open: holding its lock, and with
-/// Connections on, listening.
+/// Connections on, listening and saying where.
 struct Open {
     _lock: File,
     server: Option<ServerHandle>,
@@ -102,7 +102,10 @@ fn lock(folder: &Path) -> File {
 fn listen(folder: &Path, port: u16) -> ServerHandle {
     let config = Config { on: true, port, key: KEY.into(), allowed: vec![] };
     let backend: Arc<dyn Backend> = Arc::new(Direct::new(library(folder)));
-    serve(Arc::new(RwLock::new(config)), backend, None, Limits::DEFAULT).unwrap()
+    let server = serve(Arc::new(RwLock::new(config)), backend, None, Limits::DEFAULT).unwrap();
+    // As Kata keeps the port it listens on for the command.
+    kata_api::listening::record(folder, Some(server.port())).unwrap();
+    server
 }
 
 fn open_kata(folder: &Path, on: bool) -> Open {
@@ -262,4 +265,20 @@ fn the_cli_while_kata_opens_waits_for_the_lock_or_the_library() {
     let decks = ok(&folder, &["decks"]);
     opening.join().unwrap().stop();
     assert!(decks.contains("Biology"));
+}
+
+#[test]
+fn the_key_goes_only_to_the_port_kata_says_it_listens_on() {
+    let dir = seeded();
+    let folder = dir.path();
+    let open = open_kata(folder, true);
+    // Another program on the port Connections names (Anki, say, when Kata
+    // found it in use): it must never hear the key.
+    let bystander = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    bystander.set_nonblocking(true).unwrap();
+    let theirs = bystander.local_addr().unwrap().port();
+    Config { on: true, port: theirs, key: KEY.into(), allowed: vec![] }.save(folder).unwrap();
+    assert!(ok(folder, &["decks"]).contains("Biology"), "through the port Kata listens on");
+    assert!(bystander.accept().is_err(), "nothing was sent to the other program");
+    drop(open);
 }

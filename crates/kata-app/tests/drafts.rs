@@ -86,7 +86,7 @@ fn the_kata_command_installs_as_a_link_and_leaves_others_alone() {
     assert_eq!(link, home.join(".local/bin/kata"));
     assert_eq!(fs::read_link(&link).unwrap(), bundled);
     // Again: the link is replaced, as after the app moves.
-    let moved = dir.path().join("Moved/kata");
+    let moved = dir.path().join("Moved/Kata.app/Contents/MacOS/kata");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::write(&moved, "binary").unwrap();
     install_cli_at(&home, &moved).unwrap();
@@ -107,6 +107,22 @@ fn the_kata_command_installs_as_a_link_and_leaves_others_alone() {
     fs::remove_file(&bundled).unwrap();
     assert!(!installed_at(&home), "a dangling link isn't installed");
     fs::write(&bundled, "binary").unwrap();
+    // Another tool's `kata` (pipx and uv link theirs here too) is left
+    // alone, and isn't Kata's command installed.
+    fs::remove_file(&link).unwrap();
+    let theirs = dir.path().join("venv/bin/kata");
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(&theirs, "another tool").unwrap();
+    std::os::unix::fs::symlink(&theirs, &link).unwrap();
+    assert!(!installed_at(&home), "another tool's kata isn't Kata's");
+    let refused = install_cli_at(&home, &bundled).unwrap_err();
+    assert!(refused.contains("already"), "{refused}");
+    assert_eq!(fs::read_link(&link).unwrap(), theirs);
+    // A link left by a Kata since deleted is replaced.
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("Gone/Kata.app/Contents/MacOS/kata"), &link).unwrap();
+    install_cli_at(&home, &bundled).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), bundled);
     // A build without the command says so.
     let missing = install_cli_at(&dir.path().join("other"), &dir.path().join("nothing/kata")).unwrap_err();
     assert!(missing.contains("doesn't carry"), "{missing}");

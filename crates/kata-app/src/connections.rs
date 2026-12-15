@@ -81,10 +81,29 @@ impl Connections {
         };
         let config = Arc::new(RwLock::new(config));
         let switch = Switch::new(Arc::clone(&config), backend, door, Limits::DEFAULT);
+        let connections =
+            Self { folder: folder.to_path_buf(), config, switch, holds, changing: Mutex::new(()) };
         if holds {
-            switch.apply();
+            connections.apply();
         }
-        Ok(Self { folder: folder.to_path_buf(), config, switch, holds, changing: Mutex::new(()) })
+        Ok(connections)
+    }
+
+    /// Listens as the connections now say, keeping the port it really
+    /// listens on for the `kata` command (none while it changes, and none
+    /// when the port is another program's).
+    fn apply(&self) {
+        self.listening_on(None);
+        if let State::Listening(port) = self.switch.apply() {
+            self.listening_on(Some(port));
+        }
+    }
+
+    fn listening_on(&self, port: Option<u16>) {
+        if let Err(e) = kata_api::listening::record(&self.folder, port) {
+            // The command then waits and says Kata isn't answering.
+            eprintln!("kata: the port Kata listens on can't be kept: {e}");
+        }
     }
 
     fn config(&self) -> Config {
@@ -147,12 +166,15 @@ impl Connections {
         f(&mut next);
         next.save(&self.folder).map_err(|e| failed(&e))?;
         *self.config.write().unwrap_or_else(PoisonError::into_inner) = next;
-        self.switch.apply();
+        self.apply();
         Ok(self.view())
     }
 
     /// Stop listening, once the requests under way are answered: quitting.
     pub fn stop(&self) {
+        if self.holds {
+            self.listening_on(None);
+        }
         self.switch.stop();
     }
 }
@@ -245,11 +267,8 @@ pub fn install_cli_at(home: &Path, bundled: &Path) -> Result<PathBuf, String> {
     }
     let link = command_at(home);
     let shown = link.display();
-    match link.symlink_metadata() {
-        Ok(found) if !found.file_type().is_symlink() => {
-            return Err(format!("There's already a file at {shown}; Kata leaves it alone."));
-        }
-        _ => {}
+    if link.symlink_metadata().is_ok() && !kata_left(&link) {
+        return Err(format!("There's already a file at {shown}; Kata leaves it alone."));
     }
     let folder = link.parent().unwrap_or(home);
     std::fs::create_dir_all(folder).map_err(|e| format!("{} can't be made: {e}.", folder.display()))?;
@@ -269,7 +288,22 @@ pub fn install_cli_at(home: &Path, bundled: &Path) -> Result<PathBuf, String> {
 /// file (not one left behind by an app since moved or deleted).
 #[must_use]
 pub fn installed_at(home: &Path) -> bool {
-    command_at(home).metadata().is_ok_and(|m| m.is_file())
+    let link = command_at(home);
+    is_katas(&link) && link.metadata().is_ok_and(|m| m.is_file())
+}
+
+/// Whether `link` is a link into a Kata app: the command inside the app's
+/// bundle, so another tool's `kata` (pipx and uv link theirs here too) is
+/// never taken for it.
+fn is_katas(link: &Path) -> bool {
+    std::fs::read_link(link).is_ok_and(|target| target.ends_with("Contents/MacOS/kata"))
+}
+
+/// Whether what is at `link` is Kata's to replace: its own link, or a link
+/// that leads nowhere any more.
+fn kata_left(link: &Path) -> bool {
+    let is_link = link.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+    is_link && (is_katas(link) || link.metadata().is_err())
 }
 
 /// A number no other attempt in this process has used.
@@ -321,6 +355,15 @@ pub fn manage<R: tauri::Runtime>(
 ) {
     use tauri::Manager;
     let window = Arc::new(Window::default());
+    let handle = app.handle().clone();
+    window.bring_forward_with(move || {
+        if let Some(main) = handle.get_webview_window("main") {
+            // Best effort: a window that can't come forward still shows it.
+            let _ = main.unminimize();
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+    });
     app.manage(Arc::clone(&window));
     let backend = Arc::new(ApiBackend::new(Arc::clone(shared), window));
     // Other apps reach Kata on a computer; a phone has no Connections.
