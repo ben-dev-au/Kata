@@ -326,7 +326,10 @@ fn carried() -> Option<PathBuf> {
 /// that leads nowhere any more.
 fn kata_left(link: &Path) -> bool {
     let is_link = link.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
-    is_link && (is_katas(link) || link.metadata().is_err())
+    // Only a target known to be gone: one this account can't look at may
+    // still be another tool's.
+    let leads_nowhere = link.metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    is_link && (is_katas(link) || leads_nowhere)
 }
 
 /// A number no other attempt in this process has used.

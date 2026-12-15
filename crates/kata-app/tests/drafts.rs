@@ -118,6 +118,17 @@ fn the_kata_command_installs_as_a_link_and_leaves_others_alone() {
     let refused = install_cli_at(&home, &bundled).unwrap_err();
     assert!(refused.contains("already"), "{refused}");
     assert_eq!(fs::read_link(&link).unwrap(), theirs);
+    // Another tool's link into a folder this account can't look in exists
+    // all the same: left alone, not taken for one that leads nowhere.
+    fs::remove_file(&link).unwrap();
+    let locked = dir.path().join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    std::os::unix::fs::symlink(locked.join("kata"), &link).unwrap();
+    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let refused = install_cli_at(&home, &bundled);
+    fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(refused.unwrap_err().contains("already"));
+    assert_eq!(fs::read_link(&link).unwrap(), locked.join("kata"));
     // A link left by a Kata since deleted is replaced.
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(dir.path().join("Gone/Kata.app/Contents/MacOS/kata"), &link).unwrap();
