@@ -119,8 +119,13 @@ pub fn build_text(
         };
         // The row's own cells, whatever each is taken for, so a column
         // taken another way on the next import finds the same rows.
-        let cells = row.iter().rposition(|c| !c.is_empty()).map_or(&row[..0], |last| &row[..=last]);
-        let key = prefix.as_deref().map(|p| row_key(p, cells.iter().map(|c| (0, c.as_str()))));
+        // Its tags, deck and the like are left out: retagging a card or
+        // renaming its deck where the file came from keeps the key.
+        let about = |i: usize| header.and_then(|h| h.get(i)).is_some_and(|n| crate::text::names_about(n));
+        let cells: Vec<&str> =
+            row.iter().enumerate().filter(|&(i, _)| !about(i)).map(|(_, c)| c.as_str()).collect();
+        let cells = &cells[..cells.iter().rposition(|c| !c.is_empty()).map_or(0, |last| last + 1)];
+        let key = prefix.as_deref().map(|p| row_key(p, cells.iter().map(|c| (0, *c))));
         plan.card(new, row_card.inline, key);
     }
     plan.finish()

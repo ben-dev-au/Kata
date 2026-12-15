@@ -354,6 +354,13 @@ fn names_tags(h: &str) -> bool {
     matches!(lower(h).as_str(), "tag" | "tags")
 }
 
+/// Whether a column's header names something about a card rather than
+/// part of it (its tags, deck, note type or id), which can change in the
+/// file without the card changing.
+pub(crate) fn names_about(h: &str) -> bool {
+    names_tags(h) || names_skip(h)
+}
+
 /// Columns that hold no part of a card: which note type or deck it came
 /// from, and its id, as Anki's export can add.
 fn names_skip(h: &str) -> bool {

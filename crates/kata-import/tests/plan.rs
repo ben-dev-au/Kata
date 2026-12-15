@@ -1018,3 +1018,32 @@ fn a_repeat_download_of_a_file_is_the_same_file() {
     assert_ne!(plan::row_prefix("Chapter 2"), plan::row_prefix("Chapter"));
     assert_ne!(plan::row_prefix("(1)"), None);
 }
+
+#[test]
+fn a_rows_deck_and_tags_are_not_part_of_its_key() {
+    let key = |file: &str| -> String {
+        let source = text::read(file.as_bytes(), "words.txt");
+        let roles = text::guess_roles(&source.rows, source.header);
+        plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new()).cards[0]
+            .card
+            .source
+            .as_ref()
+            .unwrap()
+            .id
+            .clone()
+    };
+    let before =
+        key("#separator:tab\n#html:false\n#deck column:3\n#tags column:4\nhola\thello\tSpanish\tverb\n");
+    assert_eq!(
+        before,
+        key(
+            "#separator:tab\n#html:false\n#deck column:3\n#tags column:4\nhola\thello\tSpanish::Vocab\tverb common\n"
+        )
+    );
+    assert_ne!(
+        before,
+        key("#separator:tab\n#html:false\n#deck column:3\n#tags column:4\nhola\thi\tSpanish\tverb\n")
+    );
+    let sheet = |tags: &str| key(&format!("Term,Definition,Tags\nhola,hello,{tags}\n"));
+    assert_eq!(sheet("verb"), sheet("verb common"));
+}
