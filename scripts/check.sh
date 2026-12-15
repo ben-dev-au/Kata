@@ -45,4 +45,6 @@ echo "==> a licence line in every source file"
 scripts/spdx.sh
 echo "==> no raw invisible characters"
 scripts/no-invisibles.sh
+echo "==> every link in the docs resolves"
+scripts/check-docs.sh
 echo "All checks passed."
