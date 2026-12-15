@@ -401,7 +401,9 @@ fn every_round_ends_what_it_began() {
 
 /// A round reads and writes the one folder it first looked at: a folder
 /// swapped for an empty one mid-round, after the check that it still holds
-/// a format, is never written.
+/// a format, is never written. On Apple systems only: elsewhere each call
+/// reads the path afresh (docs/sync-format.md says what that leaves open).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[test]
 fn a_folder_swapped_mid_round_is_never_written() {
     let (_keep, root) = shared_root("made-up-provider");

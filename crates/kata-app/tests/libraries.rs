@@ -244,6 +244,12 @@ struct Asking {
 }
 
 impl Folder for Asking {
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.inner.round_ends();
+    }
     fn list(&self, dir: &str) -> std::io::Result<Vec<Listed>> {
         self.inner.list(dir)
     }
@@ -1023,4 +1029,77 @@ fn connections_never_kept_keep_their_key_over_a_switch() {
     assert_eq!(connections.view().key, before);
     connections.stop();
     sync.stop();
+}
+
+/// A folder that counts what is asked of it outside any round.
+struct Counting {
+    inner: LocalFolder,
+    open: std::sync::atomic::AtomicI64,
+    outside: std::sync::atomic::AtomicU64,
+}
+
+impl Counting {
+    fn note(&self) {
+        if self.open.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            self.outside.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+impl kata_sync::folder::Folder for Counting {
+    fn round_begins(&self) {
+        self.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.round_ends();
+    }
+    fn list(&self, dir: &str) -> std::io::Result<Vec<kata_sync::folder::Listed>> {
+        self.note();
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> std::io::Result<()> {
+        self.note();
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> std::io::Result<Vec<u8>> {
+        self.note();
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.note();
+        self.inner.create(path, bytes)
+    }
+    fn remove(&self, path: &str) -> std::io::Result<()> {
+        self.note();
+        self.inner.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> std::io::Result<()> {
+        self.note();
+        self.inner.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+}
+
+/// Restoring lists the backups and reads one in a single round, so the
+/// backup read is from the folder listed, and the round is ended.
+#[test]
+fn a_restore_lists_and_reads_in_one_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder =
+        Counting { inner: LocalFolder::new(dir.path().to_path_buf()), open: 0.into(), outside: 0.into() };
+    let id = backup_id(dir.path());
+    libraries.restore(&folder, &id, &main, Box::new(clock.clone())).unwrap();
+    assert_eq!(
+        folder.outside.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "asked of the folder outside a round"
+    );
+    assert_eq!(folder.open.load(std::sync::atomic::Ordering::SeqCst), 0, "the round was left open");
 }
