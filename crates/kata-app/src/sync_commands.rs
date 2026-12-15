@@ -31,12 +31,26 @@ pub async fn sync_choose<R: Runtime>(
 ) -> Result<SyncStatus, CommandError> {
     let sync = Arc::clone(&sync);
     blocking(move || {
-        if let Some(folder) = pick_folder(&app) {
-            sync.choose(&folder);
-        }
+        choose_picked(&app, &sync);
         sync.status()
     })
     .await
+}
+
+/// The folder the person picks, kept: on the Mac by its path.
+#[cfg(not(target_os = "ios"))]
+fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) {
+    if let Some(folder) = pick_folder(app) {
+        sync.choose(&folder);
+    }
+}
+
+/// The folder the person picks in Files, kept as its bookmark.
+#[cfg(target_os = "ios")]
+fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) {
+    if let Some(picked) = crate::sync::ios::pick(app) {
+        sync.choose_bookmark(picked.bookmark, &picked.path);
+    }
 }
 
 /// Decision 70: whether to ask where the cards live (no choice kept and
@@ -54,7 +68,21 @@ pub async fn first_launch(
 }
 
 /// Sync through iCloud Drive, in a folder called Kata inside it. `None`
+/// when iCloud Drive is off on this Mac. The iPhone can't reach iCloud
+/// Drive without the paid membership's entitlement, so the person picks it
+/// in Files; closing the picker gives the status with no folder.
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn sync_icloud<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    sync: tauri::State<'_, Arc<SyncHandle>>,
+) -> Result<Option<SyncStatus>, CommandError> {
+    sync_choose(app, sync).await.map(Some)
+}
+
+/// Sync through iCloud Drive, in a folder called Kata inside it. `None`
 /// when iCloud Drive is off on this Mac.
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub async fn sync_icloud<R: Runtime>(
     app: tauri::AppHandle<R>,

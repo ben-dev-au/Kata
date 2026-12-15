@@ -64,6 +64,22 @@ test("a_cancelled_picker_returns_to_the_choice", async ({ page }) => {
   expect((await fake<SyncStatus>(page, "syncStatus")).folder).toBe("Kata sync");
 });
 
+test("a_cancelled_icloud_picker_returns_to_the_choice", async ({ page }) => {
+  // The iPhone chooses iCloud Drive in Files' picker, which can be closed.
+  await page.goto("/?library=new");
+  await expect(first(page)).toBeVisible();
+  await fake(page, "cancelPicker", true);
+  const icloud = first(page).locator("[data-choice=icloud]");
+  await icloud.click();
+  await expect(icloud).toBeFocused();
+  await expect(home(page)).toHaveCount(0);
+  await expect(first(page).getByRole("alert")).toHaveCount(0);
+  await fake(page, "cancelPicker", false);
+  await icloud.click();
+  await expect(home(page)).toBeVisible();
+  expect((await fake<SyncStatus>(page, "syncStatus")).folder).toBe("iCloud Drive");
+});
+
 test("icloud_drive_turned_off_says_so_and_keeps_the_choice", async ({ page }) => {
   await page.goto("/?library=new");
   await expect(first(page)).toBeVisible();

@@ -1796,6 +1796,8 @@ export class FakeCore implements CoreApi {
 
   syncIcloud(): Promise<SyncStatus | null> {
     if (this.#icloudOff) return Promise.resolve(null);
+    // On the iPhone, iCloud Drive is chosen in Files' picker too.
+    if (this.#pickerCancels) return this.syncStatus();
     this.#syncChosen = true;
     this.#sync = { ...this.#sync, folder: "iCloud Drive" };
     this.#synced();

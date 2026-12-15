@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The iPhone's sync folder, kept as a bookmark: made a folder again at
+//! launch, refreshed when stale, and said to be missing when it's gone.
+//! The bookmarks here are made up; the iPhone's own come from Files.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use kata_app::state::LIBRARY_FILE;
+use kata_app::sync::app::{Bookmarks, Resolved, SyncHandle};
+use kata_app::sync::folder_choice::{FolderChoice, SyncSettings};
+use kata_app::sync::status::SyncState;
+use kata_core::clock::SystemClock;
+use kata_core::ids::DeviceId;
+use kata_core::store::Library;
+
+/// Bookmarks as Files would give them back: `folder` for any but
+/// "gone", with `fresh` when the kept one had gone stale.
+struct Fake {
+    folder: PathBuf,
+    fresh: Option<Vec<u8>>,
+    asked: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Bookmarks for Fake {
+    fn resolve(&self, bookmark: &[u8]) -> io::Result<Resolved> {
+        self.asked.lock().unwrap().push(bookmark.to_vec());
+        if bookmark == b"gone" {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "the folder was deleted"));
+        }
+        Ok(Resolved { path: self.folder.clone(), fresh: self.fresh.clone() })
+    }
+}
+
+/// A data folder with a library in it, and the writer study uses.
+fn data_folder(dir: &Path) -> DeviceId {
+    let lib = Library::open(&dir.join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    lib.device()
+}
+
+fn keep(dir: &Path, choice: FolderChoice, seen_format: bool) {
+    let mut settings = SyncSettings::load(dir).unwrap();
+    settings.choose(choice);
+    settings.seen_format = seen_format;
+    settings.save(dir).unwrap();
+}
+
+#[test]
+fn a_kept_bookmark_syncs_through_its_folder_at_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let folder = shared.path().join("Shared");
+    std::fs::create_dir(&folder).unwrap();
+    let writer = data_folder(dir.path());
+    keep(dir.path(), FolderChoice::Bookmark(b"kept".to_vec()), false);
+    let fake = Arc::new(Fake { folder: folder.clone(), fresh: None, asked: Mutex::default() });
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::clone(&fake) as Arc<dyn Bookmarks>);
+    sync.opened(dir.path(), writer);
+    sync.settle();
+    assert_eq!(*fake.asked.lock().unwrap(), [b"kept".to_vec()]);
+    let status = sync.status();
+    assert_eq!(status.folder.as_deref(), Some("Shared"), "only the folder's name");
+    assert_eq!(status.state, SyncState::Synced, "{}", status.line);
+    assert!(folder.join("Kata").join("format.json").is_file(), "synced into its Kata folder");
+    assert_eq!(sync.backup_root(), Some(folder.join("Kata")));
+    sync.stop();
+}
+
+#[test]
+fn a_stale_bookmark_is_kept_fresh_and_the_folder_stays_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let writer = data_folder(dir.path());
+    keep(dir.path(), FolderChoice::Bookmark(b"stale".to_vec()), true);
+    let fake = Arc::new(Fake {
+        folder: shared.path().to_path_buf(),
+        fresh: Some(b"fresh".to_vec()),
+        asked: Mutex::default(),
+    });
+    let sync = SyncHandle::default();
+    sync.bookmarks(fake);
+    sync.opened(dir.path(), writer);
+    sync.stop();
+    let settings = SyncSettings::load(dir.path()).unwrap();
+    assert_eq!(settings.choice, Some(FolderChoice::Bookmark(b"fresh".to_vec())));
+    assert!(settings.seen_format, "the same folder, so still known to hold a format");
+}
+
+#[test]
+fn a_bookmark_that_no_longer_resolves_says_the_folder_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = data_folder(dir.path());
+    keep(dir.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
+    let fake = Fake { folder: PathBuf::from("/made/up"), fresh: None, asked: Mutex::default() };
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::new(fake));
+    sync.opened(dir.path(), writer);
+    sync.settle();
+    let status = sync.status();
+    assert_eq!(status.state, SyncState::FolderGone, "{}", status.line);
+    // Backups still run, beside the library.
+    assert_eq!(sync.backup_root(), Some(dir.path().to_path_buf()));
+    assert_eq!(
+        SyncSettings::load(dir.path()).unwrap().choice,
+        Some(FolderChoice::Bookmark(b"gone".to_vec())),
+        "kept, so the folder can come back"
+    );
+    sync.stop();
+}
+
+#[test]
+fn a_picked_folder_is_kept_as_its_bookmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let writer = data_folder(dir.path());
+    let sync = SyncHandle::default();
+    sync.opened(dir.path(), writer);
+    sync.choose_bookmark(b"picked".to_vec(), shared.path());
+    sync.settle();
+    assert_eq!(
+        SyncSettings::load(dir.path()).unwrap().choice,
+        Some(FolderChoice::Bookmark(b"picked".to_vec()))
+    );
+    assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
+    assert_eq!(sync.backup_root(), Some(shared.path().join("Kata")));
+    sync.stop();
+}

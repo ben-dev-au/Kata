@@ -39,7 +39,8 @@
       if (choice === "icloud") {
         const status = await core.syncIcloud();
         if (status === null) problem = ICLOUD_OFF;
-        kept = status !== null;
+        // The iPhone picks iCloud Drive in Files: closed, it names no folder.
+        kept = status !== null && status.folder !== null;
       } else if (choice === "folder") {
         // Cancelled, the picker names no folder: the question stays.
         kept = (await core.syncChoose()).folder !== null;

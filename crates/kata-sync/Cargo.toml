@@ -20,8 +20,8 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-# iCloud Drive on a Mac.
-[target.'cfg(target_os = "macos")'.dependencies]
+# iCloud Drive on a Mac or iPhone.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2.workspace = true
 objc2-foundation.workspace = true
 

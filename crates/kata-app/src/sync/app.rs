@@ -26,18 +26,32 @@ struct Running {
     _watch: Option<Watch>,
 }
 
+/// A kept bookmark made a folder again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub path: PathBuf,
+    /// A new bookmark to keep, when the old one had gone stale.
+    pub fresh: Option<Vec<u8>>,
+}
+
+/// Turns the iPhone's kept bookmark back into its folder, holding access
+/// to it while Kata runs: the plugin on the iPhone, made up in tests.
+pub trait Bookmarks: Send + Sync {
+    /// # Errors
+    /// The folder is gone, or the bookmark can't be read.
+    fn resolve(&self, bookmark: &[u8]) -> std::io::Result<Resolved>;
+}
+
 /// Sync for the app's one library.
+#[derive(Default)]
 pub struct SyncHandle {
     running: Mutex<Option<Running>>,
     /// The app's data folder, holding the library file and `sync.json`.
     data_dir: Mutex<Option<PathBuf>>,
     study_writer: Mutex<Option<DeviceId>>,
-}
-
-impl Default for SyncHandle {
-    fn default() -> Self {
-        SyncHandle { running: Mutex::new(None), data_dir: Mutex::new(None), study_writer: Mutex::new(None) }
-    }
+    /// Where a kept bookmark leads, once resolved this run.
+    folder: Mutex<Option<PathBuf>>,
+    bookmarks: Mutex<Option<Arc<dyn Bookmarks>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,6 +59,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SyncHandle {
+    /// How bookmarks are resolved, on the iPhone.
+    pub fn bookmarks(&self, bookmarks: Arc<dyn Bookmarks>) {
+        *lock(&self.bookmarks) = Some(bookmarks);
+    }
+
     /// Before the library opens: where it lives, so a command asking about
     /// sync (the first launch's, say) never finds it unknown.
     pub fn will_open(&self, data_dir: &Path) {
@@ -59,6 +78,10 @@ impl SyncHandle {
         match SyncSettings::load(data_dir) {
             Ok(settings) => match settings.choice {
                 Some(FolderChoice::Path(path)) => self.start(Some(&path)),
+                Some(FolderChoice::Bookmark(bookmark)) => match self.resolve(data_dir, &bookmark) {
+                    Some(path) => self.start(Some(&path)),
+                    None => self.start_unreachable(),
+                },
                 // No folder: the day's backup still runs, in the library's own folder.
                 _ => self.start(None),
             },
@@ -67,6 +90,22 @@ impl SyncHandle {
                 self.start(None);
             }
         }
+    }
+
+    /// The folder a kept bookmark leads to, keeping a fresh bookmark when
+    /// the old one had gone stale. `None` when it can't be reached.
+    fn resolve(&self, data_dir: &Path, bookmark: &[u8]) -> Option<PathBuf> {
+        let bookmarks = lock(&self.bookmarks).clone()?;
+        let resolved = bookmarks
+            .resolve(bookmark)
+            .map_err(|e| eprintln!("kata: the sync folder can't be reached: {e}"))
+            .ok()?;
+        if let Some(fresh) = resolved.fresh
+            && let Err(e) = keep_fresh(data_dir, fresh)
+        {
+            eprintln!("kata: the sync folder's new bookmark couldn't be kept: {e}");
+        }
+        Some(resolved.path)
     }
 
     /// The writer study uses, which the service answers for.
@@ -88,7 +127,18 @@ impl SyncHandle {
         let data_dir = self.data_dir()?;
         match SyncSettings::load(&data_dir).ok().and_then(|s| s.choice) {
             Some(FolderChoice::Path(folder)) => Some(folder.join(ROOT)),
+            Some(FolderChoice::Bookmark(_)) => {
+                Some(lock(&self.folder).clone().map_or(data_dir, |f| f.join(ROOT)))
+            }
             _ => Some(data_dir),
+        }
+    }
+
+    /// Until a round has run. For tests, which must not guess at timing.
+    #[doc(hidden)]
+    pub fn settle(&self) {
+        if let Some(s) = self.service() {
+            s.settle();
         }
     }
 
@@ -144,6 +194,7 @@ impl SyncHandle {
     /// into the data folder, stopping any earlier service first.
     fn start(&self, folder: Option<&Path>) {
         self.stop();
+        *lock(&self.folder) = folder.map(Path::to_path_buf);
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
         };
@@ -175,6 +226,32 @@ impl SyncHandle {
         *lock(&self.running) = Some(Running { service, _watch: watch });
     }
 
+    /// The kept folder can't be reached: say it's missing, and keep the
+    /// choice so it can come back.
+    fn start_unreachable(&self) {
+        self.stop();
+        *lock(&self.folder) = None;
+        let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
+            return;
+        };
+        let library = match Library::open(&data_dir.join(crate::state::LIBRARY_FILE), Box::new(SystemClock)) {
+            Ok(library) => library,
+            Err(e) => {
+                eprintln!("kata: sync couldn't open the library: {e}");
+                return;
+            }
+        };
+        let service = Arc::new(SyncService::start(Parts {
+            library,
+            folder: Some(Picked { folder: Box::new(Unreachable), name: "the sync folder".to_string() }),
+            data_dir,
+            study_writer: Some(writer),
+            timing: Timing::WATCHING,
+            clock: SharedClock(Arc::new(SystemClock)),
+        }));
+        *lock(&self.running) = Some(Running { service, _watch: None });
+    }
+
     /// Stops the service: the round in hand finishes first. Never holds the
     /// lock while waiting, so a write telling sync never waits on a round.
     pub fn stop(&self) {
@@ -196,6 +273,17 @@ impl SyncHandle {
         self.start(Some(folder));
     }
 
+    /// Sync through the folder the iPhone's picker gave, kept as its
+    /// bookmark; `path` is where it is now.
+    pub fn choose_bookmark(&self, bookmark: Vec<u8>, path: &Path) {
+        self.stop();
+        let Some(data_dir) = lock(&self.data_dir).clone() else { return };
+        if let Err(e) = save_choice(&data_dir, FolderChoice::Bookmark(bookmark)) {
+            eprintln!("kata: the sync folder couldn't be kept: {e}");
+        }
+        self.start(Some(path));
+    }
+
     /// Keep the library on this device only.
     pub fn device_only(&self) {
         self.stop();
@@ -205,6 +293,13 @@ impl SyncHandle {
         }
         self.start(None);
     }
+}
+
+/// The same folder's new bookmark: still known to hold a format.
+fn keep_fresh(data_dir: &Path, fresh: Vec<u8>) -> std::io::Result<()> {
+    let mut settings = SyncSettings::load(data_dir)?;
+    settings.choice = Some(FolderChoice::Bookmark(fresh));
+    settings.save(data_dir)
 }
 
 fn save_choice(data_dir: &Path, choice: FolderChoice) -> std::io::Result<()> {
@@ -288,5 +383,39 @@ mod macos {
         }
         let url = panel.URLs().firstObject()?;
         url.path().map(|p| PathBuf::from(p.to_string()))
+    }
+}
+
+/// The kept folder that can't be reached this run: every step finds it
+/// missing, so sync says so until another folder is chosen.
+struct Unreachable;
+
+impl Unreachable {
+    fn missing<T>() -> std::io::Result<T> {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the sync folder can't be reached"))
+    }
+}
+
+impl kata_sync::folder::Folder for Unreachable {
+    fn list(&self, _dir: &str) -> std::io::Result<Vec<kata_sync::folder::Listed>> {
+        Self::missing()
+    }
+    fn request(&self, _path: &str) -> std::io::Result<()> {
+        Self::missing()
+    }
+    fn read(&self, _path: &str, _limit: u64) -> std::io::Result<Vec<u8>> {
+        Self::missing()
+    }
+    fn create(&self, _path: &str, _bytes: &[u8]) -> std::io::Result<()> {
+        Self::missing()
+    }
+    fn remove(&self, _path: &str) -> std::io::Result<()> {
+        Self::missing()
+    }
+    fn remove_dir(&self, _dir: &str) -> std::io::Result<()> {
+        Self::missing()
+    }
+    fn place(&self) -> String {
+        "the sync folder".to_string()
     }
 }

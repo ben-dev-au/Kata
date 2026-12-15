@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! iCloud Drive on a Mac: whether a file not downloaded is being fetched
+//! iCloud Drive on a Mac or iPhone: whether a file not downloaded is being fetched
 //! now, and asking for one to be. Every failure is an `io::Error` or a
 //! plain "no", never a panic. No unsafe code: each resource key is made
 //! from its documented value rather than read from Foundation's statics.

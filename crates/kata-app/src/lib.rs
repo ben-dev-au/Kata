@@ -645,7 +645,11 @@ pub fn run() {
     let shared_at_menu = Arc::clone(&shared);
     let sync = Arc::new(sync::app::SyncHandle::default());
     let sync_at_exit = Arc::clone(&sync);
+    #[cfg(target_os = "ios")]
+    let sync_at_setup = Arc::clone(&sync);
     let builder = media_scheme::register(tauri::Builder::default(), &shared);
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_syncfolder::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_quit::menu);
     builder
@@ -668,6 +672,9 @@ pub fn run() {
                     .map(|logs| Arc::new(Launch::new(Box::new(started), &logs))),
             );
             app.manage(timing.clone());
+            // Before the library opens, so a kept folder can be reached.
+            #[cfg(target_os = "ios")]
+            sync_at_setup.bookmarks(Arc::new(sync::ios::IosBookmarks(app.handle().clone())));
             import_commands::manage(app);
             open_in_background(app, &shared, timing);
             Ok(())

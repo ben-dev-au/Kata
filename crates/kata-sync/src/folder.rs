@@ -261,25 +261,29 @@ fn placeholder(name: &str) -> Option<&str> {
 }
 
 /// The Mac's mark (`SF_DATALESS` in `sys/stat.h`) on a file kept without its
-/// data: an iCloud file not downloaded, on Macs that make no placeholders.
-#[cfg(target_os = "macos")]
+/// data: an iCloud file not downloaded, where no placeholder is made.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const SF_DATALESS: u32 = 0x4000_0000;
 
 /// Whether a file's flags say the file system keeps it without its data.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn kept_without_data(flags: u32) -> bool {
     flags & SF_DATALESS != 0
 }
 
 /// Whether the file `meta` describes can be read now, without waiting for a
-/// download. Only a Mac keeps files without their data; elsewhere, yes.
+/// download. Only Apple's systems keep files without their data;
+/// elsewhere, yes.
 fn readable_now(meta: &fs::Metadata) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
+        #[cfg(target_os = "ios")]
+        use std::os::ios::fs::MetadataExt;
+        #[cfg(target_os = "macos")]
         use std::os::macos::fs::MetadataExt;
         !kept_without_data(meta.st_flags())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let _ = meta;
         true
@@ -287,11 +291,11 @@ fn readable_now(meta: &fs::Metadata) -> bool {
 }
 
 /// Whether the provider says it is fetching the file at `path` now. Only
-/// iCloud Drive on a Mac can say; elsewhere, no.
+/// iCloud Drive on a Mac or iPhone can say; elsewhere, no.
 fn provider_is_fetching(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     return crate::icloud::downloading(path);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let _ = path;
         false
@@ -352,9 +356,9 @@ impl Folder for LocalFolder {
 
     fn request(&self, path: &str) -> io::Result<()> {
         let full = self.full(path)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         crate::icloud::request(&full)?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let _ = full;
         Ok(())
     }
