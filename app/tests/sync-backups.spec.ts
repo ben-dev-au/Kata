@@ -256,6 +256,24 @@ test("a_list_that_reads_again_clears_its_problem", async ({ page }) => {
   await expect(page.getByText("Kata couldn't count the images no card uses.")).toHaveCount(0);
 });
 
+test("removing_images_says_only_what_failed", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setUnusedImages", 3, 2_500_000);
+  await openSync(page);
+  await expect(page.locator("[data-unused]")).toContainText("3 images");
+  // Removed, but the count after can't be read.
+  await fake(page, "syncListsFail", true);
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("Kata couldn't count the images no card uses.")).toBeVisible();
+  await expect(page.getByText("Kata couldn't remove them. Try again.")).toHaveCount(0);
+  // A count that reads again clears its line.
+  await fake(page, "syncListsFail", false);
+  await fake(page, "setUnusedImages", 2, 1_000_000);
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.locator("[data-unused]")).toContainText("Removed 1 MB");
+  await expect(page.getByText("Kata couldn't count the images no card uses.")).toHaveCount(0);
+});
+
 test("backups_list_by_day_with_their_size", async ({ page }) => {
   await start(page, "stacks");
   await fake(page, "setBackups", BACKUPS);

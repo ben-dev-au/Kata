@@ -32,9 +32,17 @@
     problem = null;
     try {
       freed = await library.core.removeUnused();
-      unused = await library.core.unusedMedia();
     } catch {
       problem = "Kata couldn't remove them. Try again.";
+      busy = false;
+      return;
+    }
+    // Removed: only the count after can fail now, and says so as its own.
+    try {
+      unused = await library.core.unusedMedia();
+      uncounted = false;
+    } catch {
+      uncounted = true;
     } finally {
       busy = false;
     }
