@@ -304,8 +304,10 @@ impl Library {
 /// local day it changed on. Walks day by day from the first change, so a
 /// long history costs a zone reading per day, not per change.
 fn by_day(day: &Day, changes: &[(i64, i32)]) -> Vec<(i32, u32)> {
-    // Nothing after today: a clock set ahead mustn't reach the future.
-    let changes = &changes[..changes.partition_point(|&(at, _)| at < day.end_ms())];
+    // A change dated after today (a clock set ahead) has happened: it
+    // counts as of today, so the graph never reaches the future.
+    let last = day.end_ms().saturating_sub(1);
+    let changes: Vec<(i64, i32)> = changes.iter().map(|&(at, n)| (at.min(last), n)).collect();
     let Some(&(first, _)) = changes.first() else { return Vec::new() };
     let mut date = day.date_of(first);
     let mut end = date.map_or(i64::MAX, |d| day.end_of(d));

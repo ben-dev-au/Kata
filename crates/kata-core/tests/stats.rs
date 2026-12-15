@@ -142,8 +142,8 @@ fn answers_from_a_clock_a_year_ahead_stay_out_of_the_30_days() {
     assert_eq!(s.studied, [0; 30]);
 }
 
-/// A card mastered on a clock a year ahead adds nothing after today: the
-/// graph ends at today, and its last point is today's.
+/// A card mastered on a clock a year ahead counts as of today: the graph
+/// ends at today, and its last point says one.
 #[test]
 fn mastered_with_a_clock_a_year_ahead_stops_at_today() {
     let mut l = Lib::new();
@@ -162,6 +162,21 @@ fn mastered_with_a_clock_a_year_ahead_stops_at_today() {
     let s = l.stats();
     let today = i32::try_from(NOW.div_euclid(DAY_MS)).unwrap();
     assert!(s.mastered.iter().all(|&(d, _)| d <= today), "{:?}", s.mastered);
+    assert_eq!(s.mastered.last(), Some(&(today, 1)), "mastered now, so counted today");
+}
+
+/// A mastered card deleted on a clock a year ahead is gone now: the last
+/// point says none.
+#[test]
+fn a_mastered_card_deleted_on_a_clock_ahead_counts_none_today() {
+    let mut l = Lib::new();
+    let p = l.cards(1, 300);
+    master(&mut l, p[0], 300);
+    l.clock.set(NOW + 365 * DAY_MS);
+    l.lib.delete_cards(&[p[0].card]).unwrap();
+    let s = l.stats();
+    let today = i32::try_from(NOW.div_euclid(DAY_MS)).unwrap();
+    assert_eq!(s.mastered.last(), Some(&(today, 0)), "{:?}", s.mastered);
 }
 
 /// An answer is filed by the day it fell on in the zone the stats are asked
