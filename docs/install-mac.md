@@ -16,6 +16,8 @@ Kata isn't signed by Apple (that needs a paid developer membership), so the firs
 2. Open **System Settings**, then **Privacy & Security**, and scroll down to **Security**. It says Kata was blocked. Choose **Open Anyway**, and enter your Mac's password.
 3. macOS asks once more. Choose **Open Anyway**.
 
+On macOS 14 (Sonoma) or earlier there is a shorter way: in Applications, Control-click **Kata**, choose **Open**, then **Open** again. Older versions call System Settings "System Preferences", and its **Open Anyway** is under **Security & Privacy**, **General**.
+
 From now on, Kata opens normally. A newer version, installed the same way, asks once again.
 
 ## Where your cards go
