@@ -72,9 +72,9 @@ export class ImportFlow {
   }
 
   async chooseFile(file: File): Promise<void> {
-    await this.#begin(file.name, file.size, () =>
+    await this.#begin(file.name, file.size, (current) =>
       this.#core.importFile(file, (sent) => {
-        this.sent = sent;
+        if (current()) this.sent = sent;
       }),
     );
   }
@@ -102,10 +102,16 @@ export class ImportFlow {
     return true;
   }
 
-  async #begin(name: string, size: number, start: () => Promise<ImportId>): Promise<void> {
+  async #begin(
+    name: string,
+    size: number,
+    start: (current: () => boolean) => Promise<ImportId>,
+  ): Promise<void> {
     const generation = ++this.#generation;
-    await this.#letGo();
     const current = () => generation === this.#generation;
+    await this.#letGo();
+    // Another choice made while the last import was let go is the one shown.
+    if (!current()) return;
     this.problem = "";
     this.reading = name;
     this.size = size;
@@ -115,7 +121,7 @@ export class ImportFlow {
     this.stage = "reading";
     let id: ImportId | null = null;
     try {
-      id = await start();
+      id = await start(current);
       if (!current()) {
         // Let go while it was still being sent.
         await this.#core.importForget(id).catch(() => undefined);
@@ -188,9 +194,12 @@ export class ImportFlow {
     if (this.#id === null || this.stage !== "plan" || this.planning || plan === null) return;
     this.problem = "";
     this.stopping = false;
+    const generation = this.#generation;
     try {
       await this.#core.importStart(this.#id, plan.version);
     } catch (error) {
+      // Let go while starting (another file chosen): nothing to show.
+      if (generation !== this.#generation) return;
       if (error instanceof CoreError && error.detail.kind === "unreadable") {
         // The file is no longer the one planned: it's chosen again.
         const why = error.detail.message;
@@ -209,6 +218,8 @@ export class ImportFlow {
       this.problem = "Kata couldn't start the import. Try again.";
       return;
     }
+    // Let go while starting: letting go stopped it, and the screen has moved on.
+    if (generation !== this.#generation) return;
     this.run = { state: "running", done: 0, total: this.plan?.cards ?? 0, stage: "media" };
     this.stage = "importing";
     this.#poll();
@@ -279,9 +290,11 @@ export class ImportFlow {
             await written();
             await core.importForget(id).catch(() => undefined);
           },
-          () => {
-            // Gone, or the core can't say: nothing left to follow.
-            if (carried === mine) carried = null;
+          (error: unknown) => {
+            if (carried !== mine) return;
+            // Gone: nothing left to follow. Any other failure may pass, so ask again.
+            if (error instanceof CoreError && error.detail.kind === "badId") carried = null;
+            else follow();
           },
         );
       }, POLL_MS);
