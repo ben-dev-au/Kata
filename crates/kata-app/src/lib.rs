@@ -4,7 +4,7 @@
 
 pub mod api_backend;
 pub mod app_quit;
-pub mod commands;
+pub use kata_commands as commands;
 pub mod connections;
 pub mod data_folder;
 pub mod drafts;

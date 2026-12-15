@@ -1980,6 +1980,7 @@ name = "kata-app"
 version = "0.1.0"
 dependencies = [
  "kata-api",
+ "kata-commands",
  "kata-core",
  "kata-import",
  "kata-render",
@@ -2010,6 +2011,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "kata-commands"
+version = "0.1.0"
+dependencies = [
+ "kata-api",
+ "kata-core",
+ "kata-render",
+ "serde",
 ]
 
 [[package]]

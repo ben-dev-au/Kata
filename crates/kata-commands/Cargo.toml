@@ -1,0 +1,19 @@
+[package]
+name = "kata-commands"
+description = "What the app's screens ask of the library, one function each, shared by the app and the web demo."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Deck and tag name rules, and the card shapes an edit carries.
+kata-api.workspace = true
+kata-core.workspace = true
+# The render version a library reports.
+kata-render.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

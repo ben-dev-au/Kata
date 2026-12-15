@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kata-api", "crates/kata-app", "crates/kata-cli", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync", "crates/kata-app/plugins/syncfolder"]
+members = ["crates/kata-api", "crates/kata-app", "crates/kata-cli", "crates/kata-commands", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync", "crates/kata-app/plugins/syncfolder"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 kata-api = { path = "crates/kata-api" }
+kata-commands = { path = "crates/kata-commands" }
 kata-core = { path = "crates/kata-core" }
 kata-import = { path = "crates/kata-import" }
 kata-render = { path = "crates/kata-render" }

@@ -197,7 +197,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `state.rs` | The one library, shared by every command. Commands wait for it to open; if it can't be, why (newer, locked, damaged, disk) is kept for the error screen, and the file is left as it was. |
 | `writes.rs` | The write queue (see "Writes leave the page at once"). |
 | `queue_test.rs` | Debug builds only: `--queue-test <folder>` for `scripts/quit-test.sh`. |
-| `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. The editor's are in `commands/editing.rs`, and their Tauri wrappers in `editor_commands.rs`. |
+| `crates/kata-commands` | The commands as plain functions over a `Library`, so they are tested without Tauri and the web demo calls the same ones (decision 98); the app names them `commands`. Ids arrive as text and are parsed with the core's own parsers. The editor's are in its `editing.rs`, and their Tauri wrappers in `editor_commands.rs`. |
 | `names.rs` | Checks a deck or collection name: trimmed, not empty, at most 120 characters, and no control or direction-changing characters. |
 | `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. `handlers.rs` registers the same commands. |
 | `sync/` | Sync in the app (see "Sync in the app"): `service.rs` runs rounds on its own thread, `schedule.rs` says when, `status.rs` puts where it stands into words, `folder_choice.rs` keeps the folder chosen in `sync.json` (a path, or on the iPhone a bookmark), `ios.rs` asks the iPhone's folder plugin, and `app.rs` ties them to the window. `sync_commands.rs` holds the page's sync commands. |

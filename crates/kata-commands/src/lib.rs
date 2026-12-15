@@ -10,7 +10,7 @@ pub use editing::{
     CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
     add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
 };
-pub(crate) use editing::{checked_edit, write_edit};
+pub use editing::{checked_edit, write_edit};
 
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
@@ -25,9 +25,33 @@ use kata_core::store::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::names::NameProblem;
-use crate::names::checked_name;
-use crate::state::OpenFailed;
+pub use kata_api::names::NameProblem;
+use kata_api::names::checked_name;
+
+/// Why the library couldn't be opened, in the words the screen explains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenFailure {
+    /// Written by a newer Kata.
+    Newer,
+    /// Held by another program (another copy of Kata) past the wait.
+    Locked,
+    /// Not a library, or damaged.
+    Damaged,
+    /// The disk refused: full, gone, or no permission.
+    Disk,
+    /// Anything else: a fault while opening, or a library that opened but
+    /// can't be read.
+    Unknown,
+}
+
+/// The library couldn't be opened: why, and the folder it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFailed {
+    pub reason: OpenFailure,
+    pub folder: String,
+}
 
 /// How far the instant that names the user's day may be from the library's
 /// clock: a session keeps the day it began on for a day and a half, and
@@ -564,7 +588,7 @@ pub fn review(
 /// # Errors
 /// `Gone` when the card is deleted or no longer asks the prompt; the
 /// library's own errors.
-pub(crate) fn review_at(
+pub fn review_at(
     lib: &mut Library,
     prompt: PromptRef,
     grade: Grade,
@@ -589,7 +613,7 @@ pub fn retract(lib: &mut Library, review: &str) -> Result<(), CommandError> {
 ///
 /// # Errors
 /// `Gone` when no such review is stored; the library's own errors.
-pub(crate) fn retract_event(lib: &mut Library, review: EventId) -> Result<(), CommandError> {
+pub fn retract_event(lib: &mut Library, review: EventId) -> Result<(), CommandError> {
     lib.retract(review).map_err(CommandError::or_gone)?;
     Ok(())
 }
@@ -685,7 +709,11 @@ fn scope(input: &ScopeInput) -> Result<Scope, CommandError> {
     })
 }
 
-pub(crate) fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
+/// The prompt `input` names, parsed with the core's own parsers.
+///
+/// # Errors
+/// `BadId` or `BadInput` when the card id or the prompt key isn't one.
+pub fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
     let key: PromptKey = input.key.parse().map_err(|_| CommandError::BadInput {
         message: format!("not a prompt key: {:?}", input.key.chars().take(16).collect::<String>()),
     })?;

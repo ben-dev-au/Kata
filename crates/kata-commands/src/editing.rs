@@ -141,7 +141,7 @@ pub fn edit_card(
 ///
 /// # Errors
 /// As [`edit_card`] before anything is written.
-pub(crate) fn checked_edit(
+pub fn checked_edit(
     id: &str,
     seen: &str,
     edit: CardEdit,
@@ -162,7 +162,7 @@ pub(crate) fn checked_edit(
 /// # Errors
 /// `BadInput` for a `seen` no read gave; `Gone` for a deck it is moved to
 /// that was deleted since it was shown; the library's own errors.
-pub(crate) fn write_edit(
+pub fn write_edit(
     lib: &mut Library,
     id: CardId,
     seen: &str,

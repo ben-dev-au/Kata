@@ -13,7 +13,6 @@ use kata_core::CoreError;
 use kata_core::clock::{SystemClock, WallClock};
 use kata_core::store::Library;
 use rusqlite::ErrorCode;
-use serde::Serialize;
 
 use crate::commands::CommandError;
 use crate::logging;
@@ -23,30 +22,7 @@ use crate::writes::Writes;
 /// The library's file name in the app's data folder.
 pub use kata_api::LIBRARY_FILE;
 
-/// Why the library couldn't be opened, in the words the screen explains.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OpenFailure {
-    /// Written by a newer Kata.
-    Newer,
-    /// Held by another program (another copy of Kata) past the wait.
-    Locked,
-    /// Not a library, or damaged.
-    Damaged,
-    /// The disk refused: full, gone, or no permission.
-    Disk,
-    /// Anything else: a fault while opening, or a library that opened but
-    /// can't be read.
-    Unknown,
-}
-
-/// The library couldn't be opened: why, and the folder it is in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenFailed {
-    pub reason: OpenFailure,
-    pub folder: String,
-}
+pub use kata_commands::{OpenFailed, OpenFailure};
 
 /// Open the library at `path`. Nothing is deleted or rewritten when it
 /// can't be: the core refuses a newer file before writing.
