@@ -25,7 +25,9 @@ if [[ "$version" == *-rc.* ]]; then build="${version##*-rc.}"; else build="$plai
 # A project an earlier run set aside and never put back (it was stopped
 # hard) is the owner's: never build over it. Checked before anything is
 # deleted, so a refusal changes nothing.
-kept="$root/target/release-build/gen-apple-before-release"
+# Its own target folder, so the remapped build doesn't undo the everyday one.
+build_dir="$root/target/release-build"
+kept="$build_dir/gen-apple-before-release"
 if [ -e "$kept" ]; then
   echo "release: an iPhone project set aside by an earlier run is at $kept; move it back to crates/kata-app/gen/apple (or delete it), then run again" >&2
   exit 2
@@ -40,8 +42,7 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 sep=$'\x1f'
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home$sep--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$root=kata"
 unset RUSTFLAGS
-# Its own target folder, so the remapped build doesn't undo the everyday one.
-export CARGO_TARGET_DIR="$root/target/release-build"
+export CARGO_TARGET_DIR="$build_dir"
 tauri="$root/app/node_modules/.bin/tauri"
 
 bundle="$CARGO_TARGET_DIR/app/bundle"
