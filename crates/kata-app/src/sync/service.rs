@@ -361,15 +361,18 @@ struct Worker {
     /// Until when a known folder that looks new is waited for (see
     /// [`Picked::may_lag`]).
     grace_until: i64,
+    /// Whether `settings` came from the file: ones made up because it
+    /// couldn't be read are never saved over it.
+    settings_read: bool,
 }
 
 impl Worker {
     fn new(parts: Parts, shared: Arc<Shared>) -> Worker {
         let now = parts.clock.now_ms();
-        let settings = SyncSettings::load(&parts.data_dir).unwrap_or_else(|e| {
-            eprintln!("kata: sync settings couldn't be read: {e}");
-            SyncSettings { install: uuid::Uuid::now_v7(), choice: None, seen_format: false }
-        });
+        let read = SyncSettings::load(&parts.data_dir).map_err(|e| eprintln!("kata: sync settings couldn't be read: {e}"));
+        let settings_read = read.is_ok();
+        let settings = read
+            .unwrap_or_else(|()| SyncSettings { install: uuid::Uuid::now_v7(), choice: None, seen_format: false });
         let may_lag = parts.folder.as_ref().is_some_and(|picked| picked.may_lag);
         let transport = parts.folder.map(|picked| {
             let progress = Arc::clone(&shared);
@@ -399,6 +402,7 @@ impl Worker {
             schedule: Schedule::new(parts.timing, now),
             shared,
             on_changes: parts.on_changes,
+            settings_read,
             grace_until: if may_lag { now.saturating_add(START_GRACE_MS) } else { now },
         }
     }
@@ -463,6 +467,9 @@ impl Worker {
     }
 
     fn save_settings(&self) {
+        if !self.settings_read {
+            return;
+        }
         if let Err(e) = self.settings.save(&self.data_dir) {
             eprintln!("kata: sync settings couldn't be saved: {e}");
         }

@@ -814,3 +814,23 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     }
     found
 }
+
+#[test]
+fn settings_that_cant_be_read_arent_written_over_by_a_round() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (_keep, root) = shared_root("unreadable");
+    let clock = ManualClock::new(T0);
+    let mut kept = SyncSettings::load(dir.path()).unwrap();
+    kept.choose(FolderChoice::Path(root.parent().unwrap().to_path_buf()));
+    kept.save(dir.path()).unwrap();
+    let file = dir.path().join("sync.json");
+    let before = std::fs::read(&file).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let d = start_in(dir, &root, &clock, &clock, WATCHING);
+    d.sync.settle();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(root.join("format.json").is_file(), "the round ran");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the choice and install are still there");
+    d.sync.stop();
+}
