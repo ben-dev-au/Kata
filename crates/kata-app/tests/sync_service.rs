@@ -880,3 +880,33 @@ fn a_paused_worker_with_a_write_owed_waits_rather_than_spins() {
     sync.stop();
     assert!(during < 20, "the clock was read {during} times in half a second");
 }
+
+/// Kept on this device only (and every restored library): a write owed has
+/// nowhere to go, so the worker waits rather than looking again at once.
+#[test]
+fn a_device_only_worker_with_a_write_owed_waits_rather_than_spins() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let reads = Arc::new(AtomicU64::new(0));
+    let file = dir.path().join("library.kata");
+    let study = Library::open(&file, Box::new(clock.clone())).unwrap();
+    let sync = SyncService::start(Parts {
+        library: Library::open(&file, Box::new(clock.clone())).unwrap(),
+        folder: None,
+        data_dir: dir.path().to_path_buf(),
+        study_writer: Some(study.device()),
+        timing: WATCHING,
+        clock: SharedClock(Arc::new(Counting { inner: clock.clone(), reads: Arc::clone(&reads) })),
+        on_changes: None,
+    });
+    sync.settle();
+    sync.poke();
+    sync.settle();
+    clock.advance(10_000);
+    sync.settle();
+    let before = reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(500));
+    let during = reads.load(Ordering::SeqCst) - before;
+    sync.stop();
+    assert!(during < 20, "the clock was read {during} times in half a second");
+}

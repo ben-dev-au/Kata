@@ -179,14 +179,20 @@ fn use_this_folder_on_an_unreachable_bookmark_keeps_the_guard() {
     let dir = tempfile::tempdir().unwrap();
     let writer = data_folder(dir.path());
     keep(dir.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
-    let fake = Fake { folder: PathBuf::from("/made/up"), fresh: None, asked: Mutex::default() };
+    let fake = Arc::new(Fake { folder: PathBuf::from("/made/up"), fresh: None, asked: Mutex::default() });
     let sync = SyncHandle::default();
-    sync.bookmarks(Arc::new(fake));
+    sync.bookmarks(Arc::clone(&fake) as Arc<dyn Bookmarks>);
     sync.opened(dir.path(), writer);
     sync.settle();
+    let asked = || fake.asked.lock().unwrap().len();
+    assert_eq!(asked(), 1, "tried at launch");
     sync.use_folder();
     sync.settle();
+    assert_eq!(asked(), 2, "tried again on the press");
     assert!(SyncSettings::load(dir.path()).unwrap().seen_format, "still guarded");
     assert_eq!(sync.status().state, SyncState::FolderGone);
+    sync.focus(true);
+    sync.settle();
+    assert_eq!(asked(), 3, "still unreachable, so tried again at the next focus");
     sync.stop();
 }
