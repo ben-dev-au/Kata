@@ -805,3 +805,58 @@ fn notes_in_one_batch_see_each_other_whatever_their_scopes_are_called() {
     }
     assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]));
 }
+
+#[test]
+fn a_scope_naming_no_deck_finds_no_duplicate_as_ankiconnect_does() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let mut note = basic("Words", "hablar", "to speak");
+    note["options"] = json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "deckName": "Ghost" } });
+    k.ok("addNotes", json!({ "notes": [note] }));
+}
+
+#[test]
+fn a_batch_refuses_only_what_adding_in_turn_would() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    k.ok("createDeck", json!({ "deck": "Verbs" }));
+    let note = |deck: &str, options: Value| {
+        let mut n = basic(deck, "hablar", "to speak");
+        n["options"] = options;
+        n
+    };
+    let deck_scope = json!({ "duplicateScope": "deck" });
+    // Two decks, each looking only in its own: both go in.
+    k.ok(
+        "addNotes",
+        json!({ "notes": [note("Words", deck_scope.clone()), note("Verbs", deck_scope.clone())] }),
+    );
+    // A second allowed to duplicate goes in.
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    k.ok(
+        "addNotes",
+        json!({ "notes": [note("Words", json!({})), note("Words", json!({ "allowDuplicate": true }))] }),
+    );
+    // One allowed in first still counts for a later one that checks.
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let refused = k.error(
+        "addNotes",
+        json!({ "notes": [note("Words", json!({ "allowDuplicate": true })), note("Words", json!({}))] }),
+    );
+    assert!(refused.contains("duplicate"), "{refused}");
+}
+
+#[test]
+fn a_child_deck_whose_parent_ends_in_a_final_sigma_is_checked() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "ΟΔΟΣ::Α" }));
+    let mut child = basic("ΟΔΟΣ::Α", "hablar", "to speak");
+    child["options"] = json!({});
+    let mut parent = basic("ΟΔΟΣ", "hablar", "to speak");
+    parent["options"] =
+        json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "checkChildren": true } });
+    let refused = k.error("addNotes", json!({ "notes": [child, parent] }));
+    assert!(refused.contains("duplicate"), "{refused}");
+}

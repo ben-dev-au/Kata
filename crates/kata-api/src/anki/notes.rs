@@ -4,7 +4,7 @@
 //! before adding: the deck, the note type, an empty first field, and
 //! duplicates of the first field within the deck or the whole library.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use kata_core::model::CardKind;
 use kata_core::store::ImageKind;
@@ -56,17 +56,19 @@ struct Scope {
 }
 
 impl Scope {
-    /// Whether a card in the deck at `path` is one this scope looks at.
-    fn holds(&self, path: &str) -> bool {
+    /// Whether a card in the deck whose `deck_key` is `key` is one this
+    /// scope looks at.
+    fn holds(&self, key: &str) -> bool {
         let Some(deck) = &self.deck else { return true };
-        let (path, deck) = (deck_key(path), deck_key(deck));
-        path == deck || (self.children && path.starts_with(&format!("{deck}::")))
+        let deck = deck_key(deck);
+        key == deck || (self.children && key.strip_prefix(&deck).is_some_and(|rest| rest.starts_with("::")))
     }
 }
 
-/// A deck's path as the door matches it: its parts, ignoring case.
-fn deck_key(path: &str) -> String {
-    parts(path).join("::").to_lowercase()
+/// A deck's path as the door matches it: its parts, each ignoring case
+/// (each on its own, so a part's last letter lowercases as a last letter).
+pub(super) fn deck_key(path: &str) -> String {
+    parts(path).iter().map(|part| part.to_lowercase()).collect::<Vec<_>>().join("::")
 }
 
 /// A note made ready to add: its deck's path, the card, and the checks.
@@ -89,7 +91,7 @@ impl Decks {
         // cards are added to and moved into, so it is the one named.
         let mut decks = HashMap::new();
         for d in lines {
-            decks.entry(d.path.to_lowercase()).or_insert((d.path, d.id));
+            decks.entry(deck_key(&d.path)).or_insert((d.path, d.id));
         }
         Ok(Self(decks))
     }
@@ -176,17 +178,19 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
     let scope_options = options.get("duplicateScopeOptions").cloned().unwrap_or_else(|| json!({}));
     let in_deck = options.get("duplicateScope").and_then(Value::as_str) == Some("deck");
     // Spelt as Kata does, so scopes named differently but meaning one deck
-    // are checked as one.
-    let scope_deck = scope_options.get("deckName").and_then(Value::as_str).map_or_else(
-        || deck.clone(),
-        |named| decks.get(named).map_or_else(|| named.to_owned(), |(path, _)| path.clone()),
-    );
+    // are checked as one. A scope naming no deck holds no duplicate, as in
+    // AnkiConnect.
+    let scope_named = scope_options.get("deckName").and_then(Value::as_str);
+    let scope_deck =
+        scope_named.map_or(Some(deck.clone()), |given| decks.get(given).map(|(path, _)| path.clone()));
+    let nowhere = in_deck && scope_deck.is_none();
+    let scope_deck = scope_deck.unwrap_or_default();
     let scope = Scope {
         deck: in_deck.then_some(scope_deck),
         // Across the whole library, children mean nothing (as in the core).
         children: in_deck && scope_options.get("checkChildren").and_then(Value::as_bool).unwrap_or(false),
     };
-    let check = !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
+    let check = !nowhere && !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
     let card = CardInput { kind, front: first, back, extra, choices: Vec::new(), tags };
     // Checked here, before any note is written, so a batch is all or none.
     crate::checks::check(&card).map_err(|e| crate::ApiError::from(e).to_string())?;
@@ -242,16 +246,24 @@ pub(super) fn checked(
     if among == Among::LibraryAndEachOther {
         // Added in turn, so each note sees those before it that its scope
         // holds, whatever scope they were checked in.
-        let mut earlier: HashMap<String, Vec<String>> = HashMap::new();
+        // Each front's earlier decks, by `deck_key`.
+        let mut earlier: HashMap<String, HashSet<String>> = HashMap::new();
         for slot in &mut out {
             let Ok(note) = slot else { continue };
-            let seen =
-                earlier.get(&note.card.front).is_some_and(|decks| decks.iter().any(|d| note.scope.holds(d)));
-            if note.check && seen {
-                *slot = Err(DUPLICATE.into());
-                continue;
+            if note.check
+                && let Some(decks) = earlier.get(&note.card.front)
+            {
+                let seen = match &note.scope.deck {
+                    None => !decks.is_empty(),
+                    Some(deck) if !note.scope.children => decks.contains(&deck_key(deck)),
+                    Some(_) => decks.iter().any(|d| note.scope.holds(d)),
+                };
+                if seen {
+                    *slot = Err(DUPLICATE.into());
+                    continue;
+                }
             }
-            earlier.entry(note.card.front.clone()).or_default().push(note.deck.clone());
+            earlier.entry(note.card.front.clone()).or_default().insert(deck_key(&note.deck));
         }
     }
     Ok(out)

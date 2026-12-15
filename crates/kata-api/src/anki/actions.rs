@@ -124,8 +124,8 @@ fn deck_lines(ctx: &Ctx<'_>) -> Result<Vec<(String, i64)>, String> {
     let mut lines: Vec<(String, i64)> = lines.into_iter().map(|d| (d.path, d.api_id)).collect();
     // Stable, so of decks sharing a path, ignoring case as the door finds
     // them, the first (the one cards go to) stays first and alone.
-    lines.sort_by_cached_key(|(path, _)| path.to_lowercase());
-    lines.dedup_by(|later, first| later.0.to_lowercase() == first.0.to_lowercase());
+    lines.sort_by_cached_key(|(path, _)| notes::deck_key(path));
+    lines.dedup_by(|later, first| notes::deck_key(&later.0) == notes::deck_key(&first.0));
     Ok(lines)
 }
 

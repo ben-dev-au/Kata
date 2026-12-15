@@ -38,10 +38,13 @@ impl Caller {
         // name of nothing else, or of nothing that shows, falls back.
         let plain = |name: &str| -> String {
             let kept: String = name.chars().filter(|&c| !c.is_control() && !crate::names::hides(c)).collect();
-            if kept.chars().all(|c| c.is_whitespace() || crate::names::unseen(c)) {
-                return String::new();
+            let cut: String = kept.trim().chars().take(kata_core::event::DRAFT_BY_CHARS).collect();
+            // What shows after the cut, not before it, decides.
+            if cut.chars().all(|c| c.is_whitespace() || crate::names::unseen(c)) {
+                String::new()
+            } else {
+                cut
             }
-            kept.trim().chars().take(kata_core::event::DRAFT_BY_CHARS).collect()
         };
         let (given, fallback) = match self {
             Self::Cli => return "the kata command".to_string(),
@@ -121,5 +124,11 @@ mod tests {
         assert_eq!(Caller::Assistant { name: "\u{200B}\u{200B}".into() }.by(), "an assistant");
         assert_eq!(Caller::Tool { origin: Some("\u{FEFF}".into()) }.by(), "another app");
         assert_eq!(Caller::Assistant { name: "\u{202E}Claude".into() }.by(), "Claude");
+        let hidden_first = "\u{200B}".repeat(120) + "Claude";
+        assert_eq!(
+            Caller::Assistant { name: hidden_first }.by(),
+            "an assistant",
+            "only what shows after the cut counts"
+        );
     }
 }
