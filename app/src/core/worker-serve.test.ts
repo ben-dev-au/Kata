@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { KEPT, type Reply, type Request } from "./demo-protocol";
+import { KEPT, START_AGAIN, type Reply, type Request } from "./demo-protocol";
 import { serve, type BrowserCore, type Scope } from "./worker-serve";
 
 /** A worker's scope stand-in: what it posts, and a way to send it a request. */
@@ -38,6 +38,28 @@ describe("serve", () => {
       self.send({ id: 1, command: KEPT, args: undefined });
       expect(await replies(self, 1)).toEqual([{ id: 1, ok: kept }]);
     }
+  });
+
+  it("starts again even when the stored library won't open, so it can be cleared", async () => {
+    let cleared = false;
+    let resets = 0;
+    const self = scope();
+    serve(
+      self,
+      core({
+        open: async () => {
+          if (!cleared) throw new Error("the stored library can't be opened");
+          return { kept: true };
+        },
+        reset: async () => {
+          resets += 1;
+          cleared = true;
+        },
+      }),
+    );
+    self.send({ id: 1, command: START_AGAIN, args: undefined });
+    expect(await replies(self, 1)).toEqual([{ id: 1, ok: null }]);
+    expect(resets).toBe(1);
   });
 
   it("answers in the order asked", async () => {

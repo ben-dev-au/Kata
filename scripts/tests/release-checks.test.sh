@@ -107,5 +107,11 @@ out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && { echo "a 
 grep -q "the disk image holds a home folder" <<<"$out" || { echo "the image's other files weren't searched, or not named: $out"; fail=1; }
 [ -z "$(hdiutil info | grep -F "$dir")" ] || { echo "an image was left attached"; fail=1; }
 
+# The scan itself: a folder it can't read is a failure, never "no home folder".
+"$here/home-folders.sh" "$dir/nowhere" >/dev/null 2>&1 && { echo "the home-folder scan passed a folder that isn't there"; fail=1; }
+mkdir -p "$dir/scanned" && printf 'at /Users/maker/src
+' > "$dir/scanned/a.js"
+[ "$("$here/home-folders.sh" "$dir/scanned")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder"; fail=1; }
+
 [ "$fail" = 0 ] && echo "release check tests passed"
 exit "$fail"
