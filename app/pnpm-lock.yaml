@@ -89,6 +89,9 @@ importers:
       sql-formatter:
         specifier: 15.10.0
         version: 15.10.0
+      svelte:
+        specifier: 5.60.2
+        version: 5.60.2(@typescript-eslint/types@8.74.0)
     devDependencies:
       '@eslint/js':
         specifier: 10.0.1
@@ -114,9 +117,6 @@ importers:
       jsdom:
         specifier: 31.0.1
         version: 31.0.1
-      svelte:
-        specifier: 5.60.2
-        version: 5.60.2(@typescript-eslint/types@8.74.0)
       svelte-check:
         specifier: 4.7.9
         version: 4.7.9(picomatch@4.0.7)(svelte@5.60.2(@typescript-eslint/types@8.74.0))(typescript@6.0.3)
