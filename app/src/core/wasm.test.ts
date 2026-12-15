@@ -9,6 +9,7 @@ function port(answer: (request: Request) => Reply | null): Port & { sent: Reques
   const self: Port & { sent: Request[] } = {
     sent,
     onmessage: null,
+    onerror: null,
     postMessage(request: Request) {
       sent.push(request);
       const reply = answer(request);
@@ -83,5 +84,16 @@ describe("WasmCore.startAgain", () => {
     const worker = port((r) => ({ id: r.id, ok: null }));
     await new WasmCore(worker, true).startAgain();
     expect(worker.sent.map((r) => r.command)).toEqual(["start_again"]);
+  });
+});
+
+describe("a worker that fails", () => {
+  it("fails every call waiting, and every call after, rather than leaving them waiting", async () => {
+    const worker = port(() => null);
+    const core = new WasmCore(worker, true);
+    const waiting = core.appInfo();
+    worker.onerror?.({ message: "the worker's code didn't load" });
+    expect((await failure(waiting)).detail.kind).toBe("failed");
+    expect((await failure(core.decks({ zone: "UTC", now: 0 }))).detail.kind).toBe("failed");
   });
 });

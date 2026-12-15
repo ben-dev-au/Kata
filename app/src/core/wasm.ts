@@ -13,6 +13,8 @@ export type { Reply, Request } from "./demo-protocol";
 export interface Port {
   postMessage(request: Request): void;
   onmessage: ((event: { data: Reply }) => void) | null;
+  /** A worker whose code failed to load or threw outside a request. */
+  onerror: ((event: { message?: string }) => void) | null;
 }
 
 /** The demo has no files from the device, so nothing goes as raw bytes. */
@@ -23,7 +25,15 @@ const ELSEWHERE: CoreError = new CoreError({ kind: "openFailed", reason: "locked
 
 function sender(port: Port, mine: boolean): Send {
   let next = 0;
+  let broken: CoreError | null = null;
   const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: unknown) => void }>();
+  // A broken worker answers nothing more: every call waiting, and every
+  // call after, fails rather than waits.
+  port.onerror = (event) => {
+    broken = new CoreError({ kind: "failed", message: event.message ?? "The demo's core stopped." });
+    for (const call of waiting.values()) call.reject(broken);
+    waiting.clear();
+  };
   port.onmessage = ({ data }) => {
     const call = waiting.get(data.id);
     if (!call) return;
@@ -33,6 +43,7 @@ function sender(port: Port, mine: boolean): Send {
   };
   return <T>(command: string, args?: Record<string, unknown> | Uint8Array): Promise<T> => {
     if (!mine) return Promise.reject(ELSEWHERE);
+    if (broken) return Promise.reject(broken);
     if (args instanceof Uint8Array) return Promise.reject(NO_BYTES);
     const id = next++;
     return new Promise<T>((resolve, reject) => {
