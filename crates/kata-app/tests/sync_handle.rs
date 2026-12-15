@@ -47,3 +47,52 @@ fn a_held_pause_runs_no_round_until_let_go() {
     assert!(files_in(&root) > before, "the round runs once let go");
     sync.stop();
 }
+
+#[test]
+fn a_chosen_folder_deleted_meanwhile_isnt_made_again_at_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata sync");
+    std::fs::create_dir(&chosen).unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(chosen.clone()));
+    settings.save(dir.path()).unwrap();
+    let sync = SyncHandle::default();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    sync.stop();
+    assert!(chosen.join("Kata").join("format.json").is_file());
+    // Deleted while Kata was closed.
+    std::fs::remove_dir_all(&chosen).unwrap();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    assert!(!chosen.exists(), "the chosen folder isn't made again");
+    sync.stop();
+}
+
+#[test]
+fn a_choice_that_cant_be_kept_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let sync = SyncHandle::default();
+    sync.opened(dir.path(), study.device());
+    sync.choose(first.path()).unwrap();
+    sync.settle();
+    // The data folder can't be written for now.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let kept = sync.choose(second.path());
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(kept.is_err(), "the page hears it wasn't kept");
+    sync.settle();
+    assert_eq!(sync.status().folder.as_deref(), first.path().file_name().and_then(|n| n.to_str()), "still the first");
+    assert!(!second.path().join("Kata").exists(), "nothing written to the second");
+    assert_eq!(
+        SyncSettings::load(dir.path()).unwrap().choice,
+        Some(FolderChoice::Path(first.path().to_path_buf()))
+    );
+    sync.stop();
+}

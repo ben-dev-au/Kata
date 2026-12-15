@@ -707,7 +707,7 @@ fn the_folder_chosen_is_kept_and_resumed_on_opening() {
     let handle = SyncHandle::default();
     handle.opened(data.path(), study.device());
     assert_eq!(handle.status().state, SyncState::Off);
-    handle.choose(shared.path());
+    handle.choose(shared.path()).unwrap();
     let status = handle.status();
     assert_eq!(status.folder.as_deref(), shared.path().file_name().and_then(|n| n.to_str()));
     assert!(shared.path().join("Kata").is_dir(), "sync files go in a Kata folder inside");
@@ -716,7 +716,7 @@ fn the_folder_chosen_is_kept_and_resumed_on_opening() {
     let again = SyncHandle::default();
     again.opened(data.path(), study.device());
     assert_ne!(again.status().state, SyncState::Off);
-    again.device_only();
+    again.device_only().unwrap();
     assert_eq!(again.status().state, SyncState::Off);
     let kept = SyncSettings::load(data.path()).unwrap();
     assert_eq!(kept.choice, Some(FolderChoice::DeviceOnly));

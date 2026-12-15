@@ -230,8 +230,11 @@ impl SyncHandle {
             return;
         };
         let root = folder.map(|folder| folder.join(ROOT));
+        // Only inside the chosen folder: one deleted meanwhile is reported
+        // missing, never made again.
         if let Some(root) = &root
-            && let Err(e) = std::fs::create_dir_all(root)
+            && let Err(e) = std::fs::create_dir(root)
+            && !matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound)
         {
             eprintln!("kata: the sync folder couldn't be made: {e}");
         }
@@ -305,36 +308,49 @@ impl SyncHandle {
     }
 
     /// Sync through `folder` from now on.
-    pub fn choose(&self, folder: &Path) {
-        // Stopped first: its thread saves `sync.json` too, and must not
-        // write the old folder back over the new choice.
-        self.stop();
-        let Some(data_dir) = lock(&self.data_dir).clone() else { return };
-        if let Err(e) = save_choice(&data_dir, FolderChoice::Path(folder.to_path_buf())) {
-            eprintln!("kata: the sync folder couldn't be kept: {e}");
-        }
-        self.start(Some(folder));
+    ///
+    /// # Errors
+    /// The choice couldn't be kept.
+    pub fn choose(&self, folder: &Path) -> std::io::Result<()> {
+        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder))
     }
 
     /// Sync through the folder the iPhone's picker gave, kept as its
     /// bookmark; `path` is where it is now.
-    pub fn choose_bookmark(&self, bookmark: Vec<u8>, path: &Path) {
-        self.stop();
-        let Some(data_dir) = lock(&self.data_dir).clone() else { return };
-        if let Err(e) = save_choice(&data_dir, FolderChoice::Bookmark(bookmark)) {
-            eprintln!("kata: the sync folder couldn't be kept: {e}");
-        }
-        self.start(Some(path));
+    ///
+    /// # Errors
+    /// The choice couldn't be kept.
+    pub fn choose_bookmark(&self, bookmark: Vec<u8>, path: &Path) -> std::io::Result<()> {
+        self.keep(FolderChoice::Bookmark(bookmark), Some(path))
     }
 
     /// Keep the library on this device only.
-    pub fn device_only(&self) {
+    ///
+    /// # Errors
+    /// The choice couldn't be kept.
+    pub fn device_only(&self) -> std::io::Result<()> {
+        self.keep(FolderChoice::DeviceOnly, None)
+    }
+
+    /// Keep `choice`, then sync through `folder`. A choice that can't be
+    /// kept changes nothing: sync goes on as it was.
+    fn keep(&self, choice: FolderChoice, folder: Option<&Path>) -> std::io::Result<()> {
+        let Some(data_dir) = lock(&self.data_dir).clone() else { return Ok(()) };
+        let before = lock(&self.folder).clone();
+        let unreachable = *lock(&self.unreachable);
+        // Stopped first: its thread saves `sync.json` too, and must not
+        // write the old folder back over the new choice.
         self.stop();
-        let Some(data_dir) = lock(&self.data_dir).clone() else { return };
-        if let Err(e) = save_choice(&data_dir, FolderChoice::DeviceOnly) {
-            eprintln!("kata: the choice couldn't be kept: {e}");
+        if let Err(e) = save_choice(&data_dir, choice) {
+            if unreachable {
+                self.start_unreachable();
+            } else {
+                self.start(before.as_deref());
+            }
+            return Err(e);
         }
-        self.start(None);
+        self.start(folder);
+        Ok(())
     }
 }
 

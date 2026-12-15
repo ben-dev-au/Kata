@@ -119,7 +119,7 @@ fn a_picked_folder_is_kept_as_its_bookmark() {
     let writer = data_folder(dir.path());
     let sync = SyncHandle::default();
     sync.opened(dir.path(), writer);
-    sync.choose_bookmark(b"picked".to_vec(), shared.path());
+    sync.choose_bookmark(b"picked".to_vec(), shared.path()).unwrap();
     sync.settle();
     assert_eq!(
         SyncSettings::load(dir.path()).unwrap().choice,

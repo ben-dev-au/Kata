@@ -30,26 +30,29 @@ pub async fn sync_choose<R: Runtime>(
     sync: tauri::State<'_, Arc<SyncHandle>>,
 ) -> Result<SyncStatus, CommandError> {
     let sync = Arc::clone(&sync);
-    blocking(move || {
-        choose_picked(&app, &sync);
-        sync.status()
-    })
-    .await
+    blocking(move || choose_picked(&app, &sync).map(|()| sync.status())).await?.map_err(|e| not_kept(&e))
+}
+
+/// A choice that couldn't be kept: sync goes on as it was.
+fn not_kept(e: &std::io::Error) -> CommandError {
+    CommandError::Failed { message: format!("the sync choice couldn't be kept: {e}") }
 }
 
 /// The folder the person picks, kept: on the Mac by its path.
 #[cfg(not(target_os = "ios"))]
-fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) {
-    if let Some(folder) = pick_folder(app) {
-        sync.choose(&folder);
+fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) -> std::io::Result<()> {
+    match pick_folder(app) {
+        Some(folder) => sync.choose(&folder),
+        None => Ok(()),
     }
 }
 
 /// The folder the person picks in Files, kept as its bookmark.
 #[cfg(target_os = "ios")]
-fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) {
-    if let Some(picked) = crate::sync::ios::pick(app) {
-        sync.choose_bookmark(picked.bookmark, &picked.path);
+fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) -> std::io::Result<()> {
+    match crate::sync::ios::pick(app) {
+        Some(picked) => sync.choose_bookmark(picked.bookmark, &picked.path),
+        None => Ok(()),
     }
 }
 
@@ -91,21 +94,18 @@ pub async fn sync_icloud<R: Runtime>(
     let home = app.path().home_dir().ok();
     let sync = Arc::clone(&sync);
     blocking(move || {
-        let drive = home.as_deref().and_then(icloud_drive)?;
-        sync.choose(&drive);
-        Some(sync.status())
+        let Some(drive) = home.as_deref().and_then(icloud_drive) else { return Ok(None) };
+        sync.choose(&drive)?;
+        Ok(Some(sync.status()))
     })
-    .await
+    .await?
+    .map_err(|e| not_kept(&e))
 }
 
 #[tauri::command]
 pub async fn sync_device_only(sync: tauri::State<'_, Arc<SyncHandle>>) -> Result<SyncStatus, CommandError> {
     let sync = Arc::clone(&sync);
-    blocking(move || {
-        sync.device_only();
-        sync.status()
-    })
-    .await
+    blocking(move || sync.device_only().map(|()| sync.status())).await?.map_err(|e| not_kept(&e))
 }
 
 #[tauri::command]
