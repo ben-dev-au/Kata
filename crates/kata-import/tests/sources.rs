@@ -864,16 +864,24 @@ fn two_columns_named_for_one_side_still_make_a_card() {
         text::guess_roles(&three(&["Word", "Kanji", "Notes"]), true),
         [Role::Front, Role::Back, Role::Extra]
     );
-    // A column named for something Kata doesn't know is a side before a
-    // second column named for the other one.
-    assert_eq!(
-        text::guess_roles(&three(&["Japanese", "Reading", "Meaning"]), true),
-        [Role::Front, Role::Back, Role::Back]
-    );
-    assert_eq!(
-        text::guess_roles(&three(&["Kanji", "Word", "Bedeutung"]), true),
-        [Role::Front, Role::Front, Role::Back]
-    );
+    // Only names Kata knows steer the guess: a language's name is the word
+    // itself, and a column named for nothing it knows (an index, a lesson,
+    // an example) never takes a side from a named one.
+    let guess = |names: &[&str]| {
+        let mut rows = vec![names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>()];
+        rows.push((0..names.len()).map(|i| format!("cell {i}")).collect());
+        text::guess_roles(&rows, true)
+    };
+    let (f, b, e) = (Role::Front, Role::Back, Role::Extra);
+    assert_eq!(guess(&["Japanese", "Reading", "Meaning"]), [f, b, b]);
+    assert_eq!(guess(&["Lesson", "Japanese", "Reading", "Meaning"]), [e, f, b, b]);
+    assert_eq!(guess(&["No.", "Reading", "Meaning"]), [e, f, b]);
+    assert_eq!(guess(&["Kanji", "Word", "Bedeutung"]), [f, f, b]);
+    assert_eq!(guess(&["Front", "Example", "Audio"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Example", "Category"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Kanji", "Lesson"]), [f, b, e]);
+    assert_eq!(guess(&["Kanji", "Word", "JLPT"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Gender", "English"]), [f, e, b]);
     let source = text::read("Reading,Meaning\nyomu,to read\n".as_bytes(), "made-up.csv");
     assert!(source.header);
     assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);
