@@ -36,7 +36,8 @@ impl LibraryAccess for AppLibrary {
 /// queue still writing an earlier change (or Kata quitting), which trying
 /// again in a moment can pass; a library that didn't open is lasting. A
 /// queue whose head can't be written also reads as busy. The API checks
-/// both before an import starts, so these words are mostly the screen's.
+/// the library and the queue before an import starts, so a tool sees these
+/// words only when the queue stops part way through one.
 fn unreached(e: &CommandError) -> kata_core::CoreError {
     use std::io::{Error, ErrorKind};
     let error = match e {

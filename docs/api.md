@@ -15,7 +15,7 @@ The local server is off until you turn it on in You › Connections. That page s
 - **Let other apps use Kata**: the switch, and its state in words ("On, at 127.0.0.1:8765").
 - **Port**: 8765 by default, the port AnkiConnect tools try first.
 - **Key**: 64 hexadecimal characters, hidden until shown. **New key** shuts out every app holding the old one.
-- **Allowed addresses**: apps and web pages that may connect without the key (see below).
+- **Allowed addresses**: apps and web pages that may use AnkiConnect actions without the key (see below).
 - **Cards from assistants** and **Cards from other apps**: whether new cards arrive as drafts or straight in.
 - **Set up an assistant**: the lines for Claude Desktop and Claude Code, each with Copy.
 - **Install the kata command**: links `~/.local/bin/kata` to the copy inside Kata.
@@ -37,7 +37,7 @@ Every check is made before a request's body is read, in this order:
    | An address on the allowed list | Yes | No, for AnkiConnect actions only |
    | `null`, or any other web page | No (403) | |
 
-   A web page can't claim an address that isn't its own, but any program on this computer can send any `Origin`, so it can claim a listed address and use AnkiConnect actions without the key. For your own programs that changes little: they can already read Kata's folder, the key included. A program another account on the same computer runs can't read your key, but can reach the server and claim a listed address: it can then add, read, change and delete your cards and bring Kata's window forward, and, claiming a listed address that isn't a web page (such as `app://obsidian.md`), have Kata keep an image from a file of yours by its path, which also tells it whether that file exists and is an image. So list addresses only on a computer no one else signs in to.
+   A web page can't claim an address that isn't its own, but any program on this computer can send any `Origin`, so it can claim a listed address and use AnkiConnect actions without the key. For your own programs that changes little: they can already read Kata's folder, the key included. A program another account on the same computer runs can't read your key, but can reach the server and claim a listed address: it can then add, read, change and delete your cards and bring Kata's window forward, and, claiming a listed address that isn't a web page (such as `app://obsidian.md`), have Kata keep an image from a file of yours by its path, which also tells it whether a file is at that path, whether Kata can read it, and whether it is an image. So list addresses only on a computer no one else signs in to.
 
 4. **The key.** Kata's own operations need `Authorization: Bearer <key>` (401 without it). AnkiConnect actions carry it in the body as `"key"`.
 5. **Size.** A body needs `Content-Length` (chunked bodies get 411) and may be at most 64 MB (413; the `kata` command says so before sending). Each field may be at most 256 KB, and each image 20 MB.
