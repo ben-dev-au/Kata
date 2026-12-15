@@ -32,6 +32,8 @@ def allowed(expression):
     for token in tokens:
         if joined and joined[-1] == "WITH":
             joined.pop()
+            if not joined:
+                return False  # `WITH` with no licence before it
             joined[-1] = f"{joined[-1]} WITH {token}"
         else:
             joined.append(token)
@@ -135,4 +137,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as error:  # the check failed: never read as "licences to look at"
+        print(f"licences: {error!r}", file=sys.stderr)
+        sys.exit(2)
