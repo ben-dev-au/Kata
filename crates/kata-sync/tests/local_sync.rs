@@ -602,7 +602,6 @@ fn a_finished_round_holds_no_folder() {
     fs::create_dir(&root).unwrap();
     assert!(sync.folder().list("").is_ok_and(|l| l.is_empty()), "a sync round still holds the old folder");
     // Listing the backups is a round of its own.
-    sync.folder().round_begins();
     kata_sync::backup::list_backups(sync.folder()).unwrap();
     fs::rename(&root, dir.path().join("older")).unwrap();
     fs::create_dir(&root).unwrap();

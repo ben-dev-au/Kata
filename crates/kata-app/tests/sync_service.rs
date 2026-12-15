@@ -35,6 +35,9 @@ struct Knobs {
     list_fails: Arc<AtomicBool>,
     rounds_open: Arc<AtomicU64>,
     outside: Arc<AtomicU64>,
+    /// A root to swap for an empty folder when a round begins inside a
+    /// round, as a provider might between a round's first look and its sync.
+    swap_when_nested: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl Knobs {
@@ -52,7 +55,12 @@ struct Testing {
 
 impl Folder for Testing {
     fn round_begins(&self) {
-        self.knobs.rounds_open.fetch_add(1, Ordering::SeqCst);
+        if self.knobs.rounds_open.fetch_add(1, Ordering::SeqCst) == 1
+            && let Some(root) = self.knobs.swap_when_nested.lock().unwrap().take()
+        {
+            std::fs::rename(&root, root.with_file_name("swapped away")).unwrap();
+            std::fs::create_dir(&root).unwrap();
+        }
         self.inner.round_begins();
     }
     fn round_ends(&self) {
@@ -389,6 +397,24 @@ fn every_round_ends_what_it_began() {
         assert_eq!(d.knobs.outside.load(Ordering::SeqCst), 0, "asked of the folder outside a round");
         assert_eq!(d.knobs.rounds_open.load(Ordering::SeqCst), 0, "a round left open");
     }
+}
+
+/// A round reads and writes the one folder it first looked at: a folder
+/// swapped for an empty one mid-round, after the check that it still holds
+/// a format, is never written.
+#[test]
+fn a_folder_swapped_mid_round_is_never_written() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert!(root.join("format.json").exists());
+    *a.knobs.swap_when_nested.lock().unwrap() = Some(root.clone());
+    add(&mut a.study, 2);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert!(a.knobs.swap_when_nested.lock().unwrap().is_none(), "no round began inside a round");
+    assert!(std::fs::read_dir(&root).unwrap().next().is_none(), "the empty folder was written");
 }
 
 /// A Kata folder replaced between rounds by a copy of itself (restored, or

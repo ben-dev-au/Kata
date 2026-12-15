@@ -3,7 +3,7 @@
 //! write: nothing is ever read from, made in or removed from outside the
 //! sync folder (decision 38). About a minute, so the gate runs it:
 //! `cargo test -p kata-sync --test link_race -- --ignored`.
-#![cfg(target_vendor = "apple")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,7 @@ fn race(base: &Path, folder: &LocalFolder, a: PathBuf, b: PathBuf) -> (usize, us
     let mut read_outside = 0;
     for i in 0..TRIES {
         if i % 100 == 0 {
+            folder.round_ends();
             folder.round_begins();
         }
         if folder.read("w/secret.txt", 100).is_ok_and(|bytes| bytes == b"OUTSIDE") {

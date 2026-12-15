@@ -415,6 +415,7 @@ fn a_root_that_becomes_a_link_is_refused() {
     std::fs::create_dir(&elsewhere).unwrap();
     std::fs::rename(&root, dir.path().join("old")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+    folder.round_ends();
     folder.round_begins();
     assert!(folder.create("log/w/1-1.jsonl", b"x").is_err());
     assert!(folder.list("").is_err());
@@ -432,6 +433,7 @@ fn a_root_replaced_by_another_folder_is_used_from_the_next_round() {
     folder.create("format.json", b"{}").unwrap();
     std::fs::rename(&root, dir.path().join("old")).unwrap();
     std::fs::create_dir(&root).unwrap();
+    folder.round_ends();
     folder.round_begins();
     folder.create("format.json", b"[]").unwrap();
     assert_eq!(std::fs::read(root.join("format.json")).unwrap(), b"[]");
@@ -441,7 +443,7 @@ fn a_root_replaced_by_another_folder_is_used_from_the_next_round() {
 /// A round reads and writes one folder: one swapped in under its path
 /// mid-round stops the round, and nothing is written to the new one
 /// until the next round begins.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[test]
 fn a_root_replaced_mid_round_stops_the_round() {
     let dir = tempfile::tempdir().unwrap();

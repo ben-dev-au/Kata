@@ -49,13 +49,15 @@ pub struct Listed {
 /// `valid_path` with `InvalidInput`.
 pub trait Folder: Send {
     /// A round of sync begins: what it reads and writes from here is one
-    /// folder, the one the root's path names now. Required, so a folder
+    /// folder, the one the root's path names now. Rounds nest: one begun
+    /// inside another is part of it, and reads the folder it holds. Required, so a folder
     /// that wraps another passes it on rather than dropping it.
     fn round_begins(&self);
 
-    /// The round has ended: nothing of the folder is held until the next
-    /// (a drive holding it can be ejected). Calls between rounds read the
-    /// folder the root's path names then. Required, like `round_begins`.
+    /// The round has ended (the outermost, when they nest): nothing of the
+    /// folder is held until the next (a drive holding it can be ejected).
+    /// A call between rounds reads the folder the root's path names at that
+    /// call, and holds nothing. Required, like `round_begins`.
     fn round_ends(&self);
 
     /// The entries in `dir` (`""` for the top level), files and folders

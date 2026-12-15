@@ -33,8 +33,15 @@ pub struct AtFolder {
     by_path: PathFolder,
     /// Folders already cleared of stale temporary files.
     cleared: Mutex<HashSet<String>>,
-    /// The root this round reads and writes, once opened.
-    held: Mutex<Option<Held>>,
+    /// How many rounds are open (they nest), and the root they read and
+    /// write once opened.
+    round: Mutex<Round>,
+}
+
+#[derive(Default)]
+struct Round {
+    depth: usize,
+    held: Option<Held>,
 }
 
 /// An open root, and the device and file number it had when opened.
@@ -100,7 +107,11 @@ impl AtFolder {
     /// The folder whose `Kata` root is `root`.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
-        Self { by_path: PathFolder::new(root), cleared: Mutex::new(HashSet::new()), held: Mutex::new(None) }
+        Self {
+            by_path: PathFolder::new(root),
+            cleared: Mutex::new(HashSet::new()),
+            round: Mutex::new(Round::default()),
+        }
     }
 
     /// The root this round reads and writes: opened at the round's first
@@ -118,8 +129,8 @@ impl AtFolder {
             ));
         }
         self.by_path.root_is_no_link()?;
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(held) = held.as_ref() {
+        let mut round = self.round.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = round.held.as_ref() {
             return if id_of(&now) == held.id {
                 Ok(Arc::clone(&held.fd))
             } else {
@@ -133,7 +144,10 @@ impl AtFolder {
             return Err(io::Error::new(ErrorKind::NotFound, "the sync folder changed as it was opened"));
         }
         let fd = Arc::new(fd);
-        *held = Some(Held { fd: Arc::clone(&fd), id: id_of(&opened) });
+        // Held only inside a round: a call between rounds keeps nothing.
+        if round.depth > 0 {
+            round.held = Some(Held { fd: Arc::clone(&fd), id: id_of(&opened) });
+        }
         Ok(fd)
     }
 
@@ -172,11 +186,21 @@ impl AtFolder {
 
 impl Folder for AtFolder {
     fn round_begins(&self) {
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let mut round = self.round.lock().unwrap_or_else(PoisonError::into_inner);
+        round.depth += 1;
+        // Only the outermost round takes the folder afresh: one begun
+        // inside it reads the folder it already holds.
+        if round.depth == 1 {
+            round.held = None;
+        }
     }
 
     fn round_ends(&self) {
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let mut round = self.round.lock().unwrap_or_else(PoisonError::into_inner);
+        round.depth = round.depth.saturating_sub(1);
+        if round.depth == 0 {
+            round.held = None;
+        }
     }
 
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
