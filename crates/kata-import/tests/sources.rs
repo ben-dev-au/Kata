@@ -882,6 +882,13 @@ fn two_columns_named_for_one_side_still_make_a_card() {
     assert_eq!(guess(&["Word", "Kanji", "Lesson"]), [f, b, e]);
     assert_eq!(guess(&["Kanji", "Word", "JLPT"]), [f, b, e]);
     assert_eq!(guess(&["Word", "Gender", "English"]), [f, e, b]);
+    // A language's name is the word only beside a column named for the
+    // back; beside nothing named it is the back.
+    assert_eq!(guess(&["Swahili", "English", "Notes"]), [f, b, e]);
+    assert_eq!(guess(&["Ukrainian", "English", "Example"]), [f, b, e]);
+    assert_eq!(guess(&["Phrase", "Reading", "Meaning"]), [f, b, b]);
+    assert_eq!(guess(&["Kana", "Reading", "Meaning"]), [f, b, b]);
+    assert_eq!(guess(&["Sentence", "English", "Audio", "Notes"]), [f, b, e, e]);
     let source = text::read("Reading,Meaning\nyomu,to read\n".as_bytes(), "made-up.csv");
     assert!(source.header);
     assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);

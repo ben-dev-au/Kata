@@ -324,6 +324,14 @@ fn names_front(h: &str) -> bool {
         "verb",
         "infinitive",
         "concept",
+        "phrase",
+        "phrases",
+        "sentence",
+        "sentences",
+        "lemma",
+        "kana",
+        "hiragana",
+        "katakana",
     ]
     .contains(&h.as_str())
         || lettered(&h, 'q')
@@ -491,15 +499,19 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
         let unnamed = |i: usize| first.get(i).is_none_or(|n| n.trim().is_empty());
         let open = |roles: &[Role], i: usize| roles[i] == Role::Extra;
         if !roles.contains(&Role::Front) {
-            // Only names Kata knows steer: the first column left unnamed,
-            // then one named for a language (`Japanese,Reading,Meaning`);
-            // or, with two named for the back (`No.,Reading,Meaning`), the
-            // first of those; or else the first open one.
+            // Only names Kata knows steer: the first column left unnamed;
+            // then, beside one named for the back, one named for a language
+            // (`Japanese,Reading,Meaning`; beside nothing named, as in
+            // `Swahili,English`, the language is the back); or, with two
+            // named for the back (`No.,Reading,Meaning`), the first of
+            // those; or else the first open one.
             let backs = roles.iter().filter(|r| **r == Role::Back).count();
             let at = (0..width)
                 .find(|&i| open(&roles, i) && unnamed(i))
                 .or_else(|| {
-                    (0..width).find(|&i| open(&roles, i) && first.get(i).is_some_and(|n| names_language(n)))
+                    (0..width)
+                        .find(|&i| open(&roles, i) && first.get(i).is_some_and(|n| names_language(n)))
+                        .filter(|_| backs > 0)
                 })
                 .or_else(|| roles.iter().position(|r| *r == Role::Back).filter(|_| backs > 1))
                 .or_else(|| (0..width).find(|&i| open(&roles, i)));
