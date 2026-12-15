@@ -644,6 +644,7 @@ impl<F: Folder> FolderTransport<F> {
 
 impl<F: Folder> Transport for FolderTransport<F> {
     fn sync(&mut self, library: &mut Library) -> Result<SyncReport, SyncError> {
+        self.folder.round_begins();
         let me = library.device();
         if self.library != Some(me) {
             // Counts that can't be read start again from nothing.

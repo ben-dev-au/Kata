@@ -62,6 +62,9 @@ impl CaseBlind {
 }
 
 impl Folder for CaseBlind {
+    fn round_begins(&self) {
+        self.0.round_begins();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -152,6 +155,9 @@ fn a_format_that_never_downloads_is_reported() {
 struct RequestsTimeOut(LocalFolder);
 
 impl Folder for RequestsTimeOut {
+    fn round_begins(&self) {
+        self.0.round_begins();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -433,6 +439,9 @@ fn a_request_through_a_link_is_refused() {
 struct Refusing(LocalFolder);
 
 impl Folder for Refusing {
+    fn round_begins(&self) {
+        self.0.round_begins();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -547,4 +556,23 @@ fn round_progress_counts_each_file_up_to_the_claim() {
     assert_eq!(told.last(), Some(&(claimed, claimed)), "{told:?}");
     assert_eq!(told.len(), 5, "{told:?}");
     assert!(told.windows(2).all(|w| w[0].0 < w[1].0), "{told:?}");
+}
+
+/// A sync folder replaced by another (moved away, a new one made in its
+/// place) is used from the next sync, never refused for good.
+#[test]
+fn a_replaced_sync_folder_is_used_from_the_next_sync() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    fs::create_dir(&root).unwrap();
+    let (mut lib, mut sync) = device(&root, &clock);
+    add(&mut lib, 2);
+    sync.sync(&mut lib).unwrap();
+    fs::rename(&root, dir.path().join("old")).unwrap();
+    fs::create_dir(&root).unwrap();
+    clock.advance(60_000);
+    add(&mut lib, 1);
+    sync.sync(&mut lib).unwrap();
+    assert!(!files(&root, "").is_empty(), "nothing was written to the new folder");
 }

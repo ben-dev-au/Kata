@@ -2088,6 +2088,7 @@ dependencies = [
  "objc2-foundation",
  "peak_alloc",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -218,6 +218,9 @@ impl Stopping {
 }
 
 impl Folder for Stopping {
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.inner.list(dir)
     }

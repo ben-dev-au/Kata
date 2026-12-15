@@ -27,6 +27,9 @@ use super::status::{ClockAhead, SyncState, SyncStatus, line};
 pub struct AnyFolder(pub Box<dyn Folder>);
 
 impl Folder for AnyFolder {
+    fn round_begins(&self) {
+        self.0.round_begins();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }

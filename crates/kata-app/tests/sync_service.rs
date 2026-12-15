@@ -40,6 +40,9 @@ struct Testing {
 }
 
 impl Folder for Testing {
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let slow = self.knobs.slow_ms.load(Ordering::SeqCst);
         if slow > 0 {

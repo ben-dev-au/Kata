@@ -687,6 +687,7 @@ impl Unreachable {
 }
 
 impl kata_sync::folder::Folder for Unreachable {
+    fn round_begins(&self) {}
     fn list(&self, _dir: &str) -> std::io::Result<Vec<kata_sync::folder::Listed>> {
         Self::missing()
     }
