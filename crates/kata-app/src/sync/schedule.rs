@@ -55,10 +55,11 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// A schedule that owes a round at once: the one on opening.
+    /// A schedule that owes a round at once: the one on opening. An app
+    /// just opened counts as in front.
     #[must_use]
     pub fn new(timing: Timing, now_ms: i64) -> Self {
-        Schedule { timing, in_front: false, wrote: None, changed: None, asked: Some(now_ms), last: now_ms }
+        Schedule { timing, in_front: true, wrote: None, changed: None, asked: Some(now_ms), last: now_ms }
     }
 
     /// Take note of `nudge` at `now_ms`.
@@ -77,7 +78,12 @@ impl Schedule {
     }
 
     /// Whether Kata is in front (polling runs only then).
-    pub fn set_in_front(&mut self, in_front: bool) {
+    pub fn set_in_front(&mut self, in_front: bool, now_ms: i64) {
+        // Going to the back, a write still owed goes at once: the system
+        // may stop the app before its quiet passes.
+        if self.in_front && !in_front && self.wrote.is_some() {
+            self.asked = Some(self.asked.map_or(now_ms, |a| a.min(now_ms)));
+        }
         self.in_front = in_front;
     }
 
@@ -213,14 +219,35 @@ mod tests {
     fn polling_runs_every_5_seconds_only_in_front() {
         let mut s = Schedule::new(Timing::POLLING, T0);
         s.ran(T0);
-        s.set_in_front(true);
+        s.set_in_front(true, T0);
         assert_eq!(s.next_ms(), T0 + 5_000);
-        s.set_in_front(false);
+        s.set_in_front(false, T0);
         assert_eq!(s.next_ms(), T0 + 60_000);
         // Watching never polls.
         let mut w = Schedule::new(Timing::WATCHING, T0);
         w.ran(T0);
-        w.set_in_front(true);
+        w.set_in_front(true, T0);
         assert_eq!(w.next_ms(), T0 + 60_000);
+    }
+
+    #[test]
+    fn a_new_schedule_counts_as_in_front() {
+        // An app just opened is in front, whether or not the window says so.
+        let mut s = Schedule::new(Timing::POLLING, T0);
+        s.ran(T0);
+        assert_eq!(s.next_ms(), T0 + 5_000);
+    }
+
+    #[test]
+    fn going_to_the_back_with_a_write_owed_runs_it_at_once() {
+        let mut s = Schedule::new(Timing::POLLING, T0);
+        s.ran(T0);
+        s.nudge(Nudge::Wrote, T0 + 100);
+        s.set_in_front(false, T0 + 500);
+        assert_eq!(s.next_ms(), T0 + 500, "the system may stop the app before two quiet seconds pass");
+        let mut quiet = Schedule::new(Timing::POLLING, T0);
+        quiet.ran(T0);
+        quiet.set_in_front(false, T0 + 500);
+        assert_eq!(quiet.next_ms(), T0 + 60_000, "nothing owed: nothing to hurry");
     }
 }

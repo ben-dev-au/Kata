@@ -355,7 +355,7 @@ impl Worker {
                 self.schedule.nudge(nudge, now);
             }
             if let Some(front) = inbox.in_front.take() {
-                self.schedule.set_in_front(front);
+                self.schedule.set_in_front(front, now);
             }
             if std::mem::take(&mut inbox.use_folder) {
                 self.settings.seen_format = false;

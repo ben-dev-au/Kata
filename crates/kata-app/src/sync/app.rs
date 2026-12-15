@@ -227,7 +227,7 @@ impl SyncHandle {
             }),
             data_dir,
             study_writer: Some(writer),
-            timing: Timing::WATCHING,
+            timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),
             on_changes: lock(&self.on_changes).clone(),
         }));
@@ -255,7 +255,7 @@ impl SyncHandle {
             folder: Some(Picked { folder: Box::new(Unreachable), name: "the sync folder".to_string() }),
             data_dir,
             study_writer: Some(writer),
-            timing: Timing::WATCHING,
+            timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),
             on_changes: lock(&self.on_changes).clone(),
         }));
@@ -324,6 +324,15 @@ type Watch = notify::RecommendedWatcher;
 /// in front), not this one.
 #[cfg(mobile)]
 type Watch = ();
+
+/// Whether this platform can watch the sync folder for changes.
+const CAN_WATCH: bool = cfg!(desktop);
+
+/// A folder that can't be watched is checked every 5 s while Kata is in
+/// front, so another device's changes still arrive within seconds.
+fn timing_for(can_watch: bool) -> Timing {
+    if can_watch { Timing::WATCHING } else { Timing::POLLING }
+}
 
 #[cfg(mobile)]
 fn watch(_root: &Path, _service: &Arc<SyncService>) -> Option<Watch> {
@@ -427,5 +436,16 @@ impl kata_sync::folder::Folder for Unreachable {
     }
     fn place(&self) -> String {
         "the sync folder".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cant_be_watched_is_polled() {
+        assert_eq!(timing_for(false), Timing::POLLING);
+        assert_eq!(timing_for(true), Timing::WATCHING);
     }
 }
