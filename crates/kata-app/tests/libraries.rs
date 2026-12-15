@@ -219,6 +219,38 @@ fn switching_library_restarts_sync_under_the_new_writer() {
 }
 
 #[test]
+fn a_switch_that_cant_hold_the_folder_keeps_syncing_the_open_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    // Another Kata has the restored library open.
+    let other = Shared::default();
+    other.hold_folder(&libraries.folder_of(&restored.id).unwrap(), local.path()).unwrap();
+    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
+    assert!(refused.is_err());
+    assert!(sync.running(), "the open library still syncs");
+    assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()));
+    assert_eq!(shared.with(|lib| Ok(lib.device())).unwrap(), main_writer, "the open library stays open");
+    sync.stop();
+}
+
+#[test]
 fn a_switch_waits_for_no_answer() {
     let dir = tempfile::tempdir().unwrap();
     let local = tempfile::tempdir().unwrap();

@@ -294,12 +294,19 @@ pub fn switch(
     }
     let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
     sync.stop();
-    shared.hold_folder(&folder, local).map_err(CommandError::OpenFailed)?;
+    if let Err(e) = shared.hold_folder(&folder, local) {
+        // The open library stays open, and syncs on.
+        if let Some(open) = libraries.folder_of(&libraries.open_id()) {
+            crate::start_sync(shared, sync, &open);
+        }
+        return Err(CommandError::OpenFailed(e));
+    }
     shared.replay_kept(&mut library);
     shared.replace(library);
-    libraries.set_open(id).map_err(failed)?;
+    // It is open now, so it syncs, even if the list can't record it.
+    let recorded = libraries.set_open(id);
     crate::start_sync(shared, sync, &folder);
-    Ok(())
+    recorded.map_err(failed)
 }
 
 fn failed(e: impl std::fmt::Display) -> CommandError {
