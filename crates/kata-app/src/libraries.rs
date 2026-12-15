@@ -230,7 +230,11 @@ impl Libraries {
         };
         let label = unique_label(&list, &format!("Backup of {}", date_words(&backup.day.to_string())));
         list.restored.push(Restored { id: new, label: label.clone() });
-        self.save(&list).map_err(failed)?;
+        if let Err(e) = self.save(&list) {
+            // Unlisted, it could never be opened or removed.
+            let _ = std::fs::remove_dir_all(&place);
+            return Err(failed(e));
+        }
         Ok(RestoredLibrary { id: new.to_string(), label, missing_images })
     }
 }

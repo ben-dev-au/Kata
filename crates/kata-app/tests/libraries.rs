@@ -174,6 +174,24 @@ fn a_list_that_cant_be_read_for_now_isnt_written_over() {
 }
 
 #[test]
+fn a_restore_whose_list_cant_be_saved_leaves_no_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    let id = backup_id(dir.path());
+    libraries.restore(&folder, &id, &main, Box::new(clock.clone())).unwrap();
+    // The list's folder can't be written for now; the libraries folder can.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = libraries.restore(&folder, &id, &main, Box::new(clock.clone()));
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(refused.is_err());
+    assert_eq!(std::fs::read_dir(dir.path().join("libraries")).unwrap().count(), 1, "nothing left unlisted");
+}
+
+#[test]
 fn a_damaged_list_is_kept_aside() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
