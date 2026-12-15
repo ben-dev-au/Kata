@@ -5,7 +5,10 @@
 
 use std::str::FromStr;
 
+pub mod demo;
+pub mod drafts;
 mod editing;
+pub mod queued;
 pub use editing::{
     CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
     add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
@@ -918,6 +921,34 @@ impl From<kata_core::store::RewindReport> for RewindReportView {
             restored_answers: r.restored_answers,
         }
     }
+}
+
+/// The points the library can be rewound to, newest first.
+///
+/// # Errors
+/// The library's own errors.
+pub fn rewind_points(lib: &Library) -> Result<Vec<RewindPointView>, CommandError> {
+    Ok(lib.rewind_points()?.into_iter().map(Into::into).collect())
+}
+
+/// What rewinding to `point` would undo.
+///
+/// # Errors
+/// `BadInput` for a point that isn't one; the library's own errors.
+pub fn rewind_preview(lib: &Library, point: &str) -> Result<RewindPreviewView, CommandError> {
+    Ok(lib.rewind_preview(point)?.into())
+}
+
+/// Rewind to `point`, telling `progress` how far it has got (done, total).
+///
+/// # Errors
+/// `BadInput` for a point that isn't one; the library's own errors.
+pub fn rewind(
+    lib: &mut Library,
+    point: &str,
+    progress: &dyn Fn(u32, u32),
+) -> Result<RewindReportView, CommandError> {
+    Ok(lib.rewind(point, progress)?.into())
 }
 
 /// The rewinds done, newest first, each with the point that undoes it.

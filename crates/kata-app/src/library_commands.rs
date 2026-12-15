@@ -57,8 +57,7 @@ pub async fn rewind_points(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
 ) -> Result<Vec<commands::RewindPointView>, CommandError> {
-    after_own_writes(shared, timing, |lib| Ok(lib.rewind_points()?.into_iter().map(Into::into).collect()))
-        .await
+    after_own_writes(shared, timing, |lib| commands::rewind_points(lib)).await
 }
 
 #[tauri::command]
@@ -67,7 +66,7 @@ pub async fn rewind_preview(
     timing: tauri::State<'_, Timing>,
     point: String,
 ) -> Result<commands::RewindPreviewView, CommandError> {
-    after_own_writes(shared, timing, move |lib| Ok(lib.rewind_preview(&point)?.into())).await
+    after_own_writes(shared, timing, move |lib| commands::rewind_preview(lib, &point)).await
 }
 
 /// Rewinds to `point`, once the writes queued before it are written. Sync
@@ -89,7 +88,7 @@ pub async fn rewind(
     let sync = Arc::clone(&sync);
     let report = after_writes(shared, timing, move |lib| {
         let _still = sync.pause();
-        Ok(lib.rewind(&point, &|done, total| told.set(done, total))?.into())
+        commands::rewind(lib, &point, &|done, total| told.set(done, total))
     })
     .await;
     progress.running.store(false, Ordering::Release);

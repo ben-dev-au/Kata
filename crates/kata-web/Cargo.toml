@@ -1,0 +1,35 @@
+[package]
+name = "kata-web"
+description = "Kata's commands for the browser: the web demo's core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Built only for the browser (scripts/build-demo.sh); elsewhere it is empty.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+kata-commands.workspace = true
+kata-core.workspace = true
+# The sample decks are Markdown notes, read as an import reads them.
+kata-import.workspace = true
+kata-render.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Pinned as the OPFS spike ran them (dev/docs/research/2026-12-08-opfs-demo-spike):
+# the storage must register with the same SQLite build rusqlite uses.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Performance", "WorkerGlobalScope"] }
+serde-wasm-bindgen = "0.6"
+sqlite-wasm-rs = { version = "=0.6.3", features = ["wasm-bindgen"] }
+sqlite-wasm-vfs = { version = "=0.3.0", features = ["sahpool"] }
+# The storage pool's file calls (clearing it to start again).
+rsqlite-vfs = "=0.2.0"
+
+[lints]
+workspace = true

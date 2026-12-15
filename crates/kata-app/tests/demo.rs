@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The web demo's commands: every command the app registers is answered
+//! or refused in plain words, arguments arrive as the page names them, and
+//! answers and edits come to what the app's write queue makes of them.
+
+use kata_app::COMMANDS;
+use kata_app::commands::demo::{AFTER_WRITES, Demo, NOT_IN_THE_DEMO, ONLY_IN_THE_APP};
+use kata_app::commands::{self, CardInput, CommandError};
+use kata_core::clock::ManualClock;
+use kata_core::event::Op;
+use kata_core::ids::EventId;
+use kata_core::model::CardKind;
+use kata_core::store::Library;
+use kata_core::version_vector::VersionVector;
+use serde_json::{Value, json};
+
+const T0: i64 = 1_764_800_000_000;
+
+/// The demo over a library in memory with one deck of `cards` basic cards;
+/// the cards' ids.
+fn demo_with(cards: usize) -> (Demo, Vec<String>) {
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let deck = commands::create_deck(&mut lib, "Capitals", None).unwrap();
+    let inputs = (0..cards)
+        .map(|i| CardInput {
+            kind: CardKind::Basic,
+            front: format!("Country {i}"),
+            back: format!("City {i}"),
+            extra: String::new(),
+            choices: vec![],
+            tags: vec![],
+        })
+        .collect();
+    let ids = commands::add_cards(&mut lib, &deck, inputs).unwrap();
+    (Demo::new(lib), ids)
+}
+
+fn call(demo: &mut Demo, name: &str, value: Value) -> Value {
+    demo.call(name, value).unwrap_or_else(|e| panic!("{name}: {e:?}"))
+}
+
+fn review(demo: &mut Demo, card: &str) -> String {
+    let queued = call(
+        demo,
+        "review",
+        json!({ "prompt": { "card": card, "key": "front" }, "grade": "good", "mode": "flip", "durationMs": 4000 }),
+    );
+    queued["ticket"].as_str().unwrap().to_owned()
+}
+
+/// The answers written and not undone, by card.
+fn answered(demo: Demo) -> Vec<String> {
+    let events = demo.into_library().events_since(&VersionVector::default()).unwrap();
+    let retracted: Vec<EventId> = events
+        .iter()
+        .filter_map(|e| match e.op {
+            Op::Retract { review } => Some(review),
+            _ => None,
+        })
+        .collect();
+    let mut cards: Vec<String> = events
+        .iter()
+        .filter_map(|e| match &e.op {
+            Op::Review(r) if !retracted.contains(&e.id) => Some(r.prompt.card.to_string()),
+            _ => None,
+        })
+        .collect();
+    cards.sort();
+    cards
+}
+
+/// The card's front as shown: its rendered HTML.
+fn front_of(demo: &mut Demo, card: &str) -> String {
+    call(demo, "card", json!({ "id": card }))["frontHtml"].as_str().unwrap().to_owned()
+}
+
+fn seen(demo: &mut Demo, card: &str) -> String {
+    call(demo, "card_for_edit", json!({ "id": card }))["seen"].as_str().unwrap().to_owned()
+}
+
+fn edit_later(demo: &mut Demo, card: &str, editor: &str, seen: &str, front: &str) -> u64 {
+    call(
+        demo,
+        "edit_card_later",
+        json!({ "id": card, "editor": editor, "seen": seen, "edit": { "front": front } }),
+    )
+    .as_u64()
+    .unwrap()
+}
+
+#[test]
+fn every_command_the_app_registers_is_answered_or_refused_in_plain_words() {
+    let (mut demo, _) = demo_with(1);
+    for &name in COMMANDS {
+        match demo.call(name, json!({})) {
+            Err(CommandError::Failed { message }) if NOT_IN_THE_DEMO.contains(&name) => {
+                assert_eq!(message, ONLY_IN_THE_APP, "{name}");
+            }
+            Err(CommandError::Failed { message }) => {
+                assert!(!message.starts_with("no command"), "{name} isn't dispatched");
+            }
+            _ if NOT_IN_THE_DEMO.contains(&name) => panic!("{name} answered, though only the app offers it"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_demo_lists_only_commands_the_app_registers() {
+    for name in NOT_IN_THE_DEMO.iter().chain(AFTER_WRITES) {
+        assert!(COMMANDS.contains(name), "{name} isn't a command");
+    }
+    assert!(AFTER_WRITES.iter().all(|name| !NOT_IN_THE_DEMO.contains(name)));
+}
+
+#[test]
+fn arguments_arrive_named_as_the_page_names_them() {
+    let (mut demo, cards) = demo_with(1);
+    review(&mut demo, &cards[0]);
+    let snake = demo.call(
+        "review",
+        json!({ "prompt": { "card": cards[0], "key": "front" }, "grade": "good", "mode": "flip", "duration_ms": 4000 }),
+    );
+    assert!(matches!(snake, Err(CommandError::BadInput { .. })), "{snake:?}");
+}
+
+#[test]
+fn a_retraction_undoes_its_answer_by_ticket() {
+    let (mut demo, cards) = demo_with(2);
+    let first = review(&mut demo, &cards[0]);
+    review(&mut demo, &cards[1]);
+    call(&mut demo, "retract", json!({ "ticket": first }));
+    assert_eq!(answered(demo), [cards[1].clone()]);
+}
+
+#[test]
+fn an_answer_to_a_deleted_card_is_told_gone_once() {
+    let (mut demo, cards) = demo_with(2);
+    let deck = deck_of(&mut demo, &cards[0]);
+    call(&mut demo, "delete_tree", json!({ "id": deck }));
+    let gone = review(&mut demo, &cards[0]);
+    let state = call(&mut demo, "settle_writes", json!({}));
+    assert_eq!(state, json!({ "saving": false, "failed": null, "gone": [gone] }));
+    assert_eq!(call(&mut demo, "settle_writes", json!({}))["gone"], json!([]));
+}
+
+fn deck_of(demo: &mut Demo, card: &str) -> String {
+    call(demo, "card", json!({ "id": card }))["deck"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_bad_prompt_is_refused_when_sent() {
+    let (mut demo, _) = demo_with(1);
+    let refused = demo.call(
+        "review",
+        json!({ "prompt": { "card": "nope", "key": "front" }, "grade": "good", "mode": "flip", "durationMs": 1 }),
+    );
+    assert!(
+        matches!(refused, Err(CommandError::BadId { .. } | CommandError::BadInput { .. })),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn an_edit_waits_for_a_command_the_app_runs_after_its_queue() {
+    let (mut demo, cards) = demo_with(1);
+    let seen = seen(&mut demo, &cards[0]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen, "Changed");
+    // `card` runs at once in the app too, so it doesn't write the edit.
+    assert!(front_of(&mut demo, &cards[0]).contains("Country 0"));
+    assert!(demo.has_waiting());
+    call(&mut demo, "decks", json!({ "day": { "zone": "UTC", "now": T0 } }));
+    assert!(!demo.has_waiting());
+    assert!(front_of(&mut demo, &cards[0]).contains("Changed"));
+}
+
+#[test]
+fn leaving_without_saving_saves_nothing() {
+    let (mut demo, cards) = demo_with(1);
+    let seen = seen(&mut demo, &cards[0]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen, "Changed");
+    call(&mut demo, "discard_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    assert_eq!(call(&mut demo, "settle_edit", json!({ "id": cards[0], "editor": "editor-a" })), Value::Null);
+    assert!(front_of(&mut demo, &cards[0]).contains("Country 0"));
+}
+
+#[test]
+fn settling_names_the_last_edit_and_what_came_of_it() {
+    let (mut demo, cards) = demo_with(1);
+    let seen = seen(&mut demo, &cards[0]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen, "One");
+    let last = edit_later(&mut demo, &cards[0], "editor-a", &seen, "Two");
+    let settled = call(&mut demo, "flush_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    assert_eq!(settled["edit"], json!(last));
+    assert_eq!(settled["outcome"]["kind"], json!("saved"));
+    assert!(front_of(&mut demo, &cards[0]).contains("Two"));
+}
+
+/// An editor's next edit, sent before its page heard of its last write,
+/// goes on from that write, not as a change made elsewhere (decision 101).
+#[test]
+fn an_editors_next_edit_goes_on_from_its_own_last_write() {
+    let (mut demo, cards) = demo_with(1);
+    let seen = seen(&mut demo, &cards[0]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen, "One");
+    call(&mut demo, "browse", json!({ "query": { "text": "" }, "limit": 10 }));
+    edit_later(&mut demo, &cards[0], "editor-a", &seen, "Two");
+    let settled = call(&mut demo, "settle_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    assert_eq!(settled["outcome"]["kind"], json!("saved"), "{settled}");
+    assert!(front_of(&mut demo, &cards[0]).contains("Two"));
+}
+
+/// Another editor's change since is still met as one made elsewhere.
+#[test]
+fn another_editors_change_is_met_as_one_made_elsewhere() {
+    let (mut demo, cards) = demo_with(1);
+    let seen = seen(&mut demo, &cards[0]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen, "From A");
+    call(&mut demo, "flush_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    edit_later(&mut demo, &cards[0], "editor-b", &seen, "From B");
+    let settled = call(&mut demo, "flush_edit", json!({ "id": cards[0], "editor": "editor-b" }));
+    assert_eq!(settled["outcome"]["kind"], json!("changedElsewhere"), "{settled}");
+}
+
+#[test]
+fn a_deleted_cards_waiting_edit_settles_as_gone() {
+    let (mut demo, cards) = demo_with(1);
+    let seen = seen(&mut demo, &cards[0]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen, "Changed");
+    // Deleting runs at once in the app too: the edit still waits.
+    let deck = deck_of(&mut demo, &cards[0]);
+    call(&mut demo, "delete_tree", json!({ "id": deck }));
+    let settled = call(&mut demo, "settle_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    assert_eq!(settled["outcome"]["kind"], json!("gone"), "{settled}");
+}
+
+/// Edits from the same read, with nothing between, are written once.
+#[test]
+fn typing_writes_once() {
+    let (mut demo, cards) = demo_with(1);
+    let seen = seen(&mut demo, &cards[0]);
+    for text in ["T", "Ty", "Typ", "Typed"] {
+        edit_later(&mut demo, &cards[0], "editor-a", &seen, text);
+    }
+    call(&mut demo, "flush_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    assert_eq!(card_writes(demo) - card_writes(demo_with(1).0), 1);
+}
+
+/// How many changes to a card the library holds.
+fn card_writes(demo: Demo) -> usize {
+    let events = demo.into_library().events_since(&VersionVector::default()).unwrap();
+    events.into_iter().filter(|e| matches!(e.op, Op::SetCard { .. })).count()
+}

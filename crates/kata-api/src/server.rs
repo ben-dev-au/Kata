@@ -86,6 +86,10 @@ struct Slots {
     freed: Condvar,
     /// Each connection's stream, by number: stopping ends their reading, so
     /// a request still arriving is dropped at once, not waited for.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::zero_sized_map_values, reason = "a browser has no TCP; the server never runs there")
+    )]
     open: Mutex<HashMap<u64, TcpStream>>,
 }
 
@@ -108,6 +112,10 @@ impl Slots {
         self.freed.notify_all();
     }
 
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::zero_sized_map_values, reason = "a browser has no TCP; the server never runs there")
+    )]
     fn open(&self) -> std::sync::MutexGuard<'_, HashMap<u64, TcpStream>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -7,7 +7,7 @@ pub mod app_quit;
 pub use kata_commands as commands;
 pub mod connections;
 pub mod data_folder;
-pub mod drafts;
+pub use kata_commands::drafts;
 mod editor_commands;
 pub mod formatter_store;
 mod handlers;

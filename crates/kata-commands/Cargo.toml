@@ -14,6 +14,8 @@ kata-core.workspace = true
 # The render version a library reports.
 kata-render.workspace = true
 serde.workspace = true
+# The web demo's commands, which arrive and answer as JSON.
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -197,7 +197,8 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `state.rs` | The one library, shared by every command. Commands wait for it to open; if it can't be, why (newer, locked, damaged, disk) is kept for the error screen, and the file is left as it was. |
 | `writes.rs` | The write queue (see "Writes leave the page at once"). |
 | `queue_test.rs` | Debug builds only: `--queue-test <folder>` for `scripts/quit-test.sh`. |
-| `crates/kata-commands` | The commands as plain functions over a `Library`, so they are tested without Tauri and the web demo calls the same ones (decision 98); the app names them `commands`. Ids arrive as text and are parsed with the core's own parsers. The editor's are in its `editing.rs`, and their Tauri wrappers in `editor_commands.rs`. |
+| `crates/kata-commands` | The commands as plain functions over a `Library`, so they are tested without Tauri and the web demo calls the same ones (decision 98); the app names them `commands`. Ids arrive as text and are parsed with the core's own parsers. The editor's are in its `editing.rs`, and their Tauri wrappers in `editor_commands.rs`. `queued.rs` holds the shapes the write queue answers in and each card's edit record (the stamp rule below), so the app's queue and the demo apply the same rule. `demo.rs` runs any command by name, for the web demo. |
+| `crates/kata-web` | The web demo's core: the same commands in a browser worker (WebAssembly), over SQLite kept in the browser's private storage, or in memory where the browser has none. Answers are written at once there, and an editor's edit before the same commands as in the app, or half a second after the last change. Built only for the browser. |
 | `names.rs` | Checks a deck or collection name: trimmed, not empty, at most 120 characters, and no control or direction-changing characters. |
 | `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. `handlers.rs` registers the same commands. |
 | `sync/` | Sync in the app (see "Sync in the app"): `service.rs` runs rounds on its own thread, `schedule.rs` says when, `status.rs` puts where it stands into words, `folder_choice.rs` keeps the folder chosen in `sync.json` (a path, or on the iPhone a bookmark), `ios.rs` asks the iPhone's folder plugin, and `app.rs` ties them to the window. `sync_commands.rs` holds the page's sync commands. |
@@ -308,5 +309,5 @@ The app times each launch from its start (`run`) and writes one line to `launch.
 ## Builds
 
 - `scripts/check.sh`: formatting, lints, tests and the dash check.
-- `scripts/check-web.sh`: builds the core for the browser (`wasm32-unknown-unknown`). Needs Homebrew's LLVM for SQLite's C code.
+- `scripts/check-web.sh`: builds the core, the commands and the web demo's core for the browser (`wasm32-unknown-unknown`). Needs Homebrew's LLVM for SQLite's C code.
 - `scripts/launch-time.sh`: launches the built Mac app 5 times and prints each launch's timing (see "Launch timing").
