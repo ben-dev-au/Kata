@@ -3,12 +3,12 @@
 // they came. A failed open is tried again on the next request, starting
 // again works on a library that won't open, and an answer that can't be
 // sent goes back as a failure, so the worker never stops answering.
-import { START_AGAIN, type Reply, type Request } from "./demo-protocol";
+import { KEPT, START_AGAIN, type Reply, type Request } from "./demo-protocol";
 
 /** Kata's core for the browser (crates/kata-web), as the worker calls it. */
 export interface BrowserCore {
   load(): Promise<unknown>;
-  open(): Promise<unknown>;
+  open(): Promise<{ kept: boolean }>;
   reset(): Promise<void>;
   call(command: string, args: unknown): Promise<unknown> | unknown;
 }
@@ -25,7 +25,7 @@ function failed(error: unknown): unknown {
 
 export function serve(scope: Scope, core: BrowserCore): void {
   let loaded: Promise<unknown> | null = null;
-  let opened: Promise<unknown> | null = null;
+  let opened: Promise<{ kept: boolean }> | null = null;
   let queue: Promise<void> = Promise.resolve();
 
   /** The core itself, without opening the library. */
@@ -37,7 +37,7 @@ export function serve(scope: Scope, core: BrowserCore): void {
     return loaded;
   }
 
-  function ready(): Promise<unknown> {
+  function ready(): Promise<{ kept: boolean }> {
     opened ??= load()
       .then(() => core.open())
       .catch((error: unknown) => {
@@ -49,6 +49,7 @@ export function serve(scope: Scope, core: BrowserCore): void {
 
   async function answer({ id, command, args }: Request): Promise<Reply> {
     try {
+      if (command === KEPT) return { id, ok: (await ready()).kept };
       if (command === START_AGAIN) {
         // Needs only the core, not the library open: a library that won't
         // open is what starting again is for. The reset closes the library,

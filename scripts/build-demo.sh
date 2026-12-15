@@ -56,7 +56,9 @@ self.addEventListener("activate", (event) => {{
 self.addEventListener("fetch", (event) => {{
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
-  event.respondWith(caches.match(event.request, {{ ignoreSearch: true }}).then((hit) => hit ?? fetch(event.request)));
+  // Every file is cached whole under the build's hash, so a server's Vary
+  // (Origin, for one) must not keep a module script from its copy.
+  event.respondWith(caches.match(event.request, {{ ignoreSearch: true, ignoreVary: true }}).then((hit) => hit ?? fetch(event.request)));
 }});
 """
 pathlib.Path(out, "sw.js").write_text(sw)
@@ -64,8 +66,9 @@ print(f"{len(files)} files cached as {cache}")
 PY
 
 echo "==> no home folder in any file"
-if grep -rlaE '(/Users|/home)/[A-Za-z0-9._-]+/' app/dist-demo; then
-  echo "build-demo: the files above hold a home folder's path" >&2
+homes="$(scripts/home-folders.sh app/dist-demo)"
+if [ -n "$homes" ]; then
+  echo "build-demo: a built file holds a home folder's path: $(echo $homes)" >&2
   exit 1
 fi
 echo "The demo is in app/dist-demo."

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import type { Reply, Request } from "./demo-protocol";
+import { KEPT, type Reply, type Request } from "./demo-protocol";
 import { serve, type BrowserCore, type Scope } from "./worker-serve";
 
 /** A worker's scope stand-in: what it posts, and a way to send it a request. */
@@ -31,6 +31,15 @@ function core(over: Partial<BrowserCore> = {}): BrowserCore {
 }
 
 describe("serve", () => {
+  it("says whether the library is kept, as opening found", async () => {
+    for (const kept of [true, false]) {
+      const self = scope();
+      serve(self, core({ open: async () => ({ kept }) }));
+      self.send({ id: 1, command: KEPT, args: undefined });
+      expect(await replies(self, 1)).toEqual([{ id: 1, ok: kept }]);
+    }
+  });
+
   it("answers in the order asked", async () => {
     const self = scope();
     serve(self, core());

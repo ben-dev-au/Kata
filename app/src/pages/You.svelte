@@ -71,6 +71,15 @@
     applyScheme(next);
     saveScheme(next);
   }
+
+  /** The web demo: whether what is done here is kept in this browser; unknown until it says. */
+  let kept = $state<boolean | null>(null);
+  $effect(() => {
+    library.core.keepsProgress?.().then(
+      (answer) => (kept = answer),
+      () => (kept = null),
+    );
+  });
 </script>
 
 {#snippet numbers(id: string, label: string, key: NumberSetting, choices: readonly NumberChoice[], note: string)}
@@ -250,7 +259,11 @@
   <h2 id="about" class="section">About</h2>
   <p data-version>Kata {__KATA_VERSION__}</p>
   {#if library.core.startAgain}
-    <p class="note">This demo keeps what you do in this browser only.</p>
+    {#if kept === false}
+      <p class="note" data-kept="no">This browser won't let the demo keep anything, so what you do here goes when you close the tab.</p>
+    {:else if kept}
+      <p class="note" data-kept="yes">This demo keeps what you do in this browser only. Safari may clear it after 7 days without a visit.</p>
+    {/if}
     <StartAgain startAgain={() => library.core.startAgain?.() ?? Promise.resolve()} />
   {/if}
   <p class="note">Free software under the GNU Affero General Public License, version 3 or later. Your library is kept on your devices, and exports to an open format any program can read.</p>

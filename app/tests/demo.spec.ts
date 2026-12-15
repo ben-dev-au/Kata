@@ -3,7 +3,9 @@
 // the real core in the browser, over the sample decks, offline after the
 // first visit, and asking nothing of any other site. Run with
 // `pnpm exec playwright test -c playwright.demo.config.ts`.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -47,12 +49,20 @@ async function left(page: Page): Promise<number> {
   return Number(match[1]);
 }
 
+/** Back to the sample decks as new, from the You page. */
+async function startAgain(page: Page): Promise<void> {
+  await place(page, "you").click();
+  await page.getByRole("button", { name: "Start again" }).click();
+  await expect(deck(page, "Rust")).toBeVisible({ timeout: 20_000 });
+}
+
 async function answerGood(page: Page): Promise<void> {
   const before = await card(page).getAttribute("data-prompt");
   await page.keyboard.press("Space");
   await expect(card(page)).toHaveAttribute("data-shown", "");
   await page.keyboard.press("2");
-  await expect.poll(async () => (await layer(page).isVisible()) ? card(page).getAttribute("data-prompt") : null).not.toBe(before);
+  // The next card, or the finished screen, which shows none.
+  await expect.poll(async () => ((await card(page).count()) > 0 ? card(page).getAttribute("data-prompt") : null)).not.toBe(before);
 }
 
 test("the_demo_opens_on_its_sample_decks", async ({ page }) => {
@@ -69,6 +79,9 @@ test("nothing_is_fetched_from_elsewhere", async ({ page, baseURL }) => {
   await opened(page);
   const count = await reviewRust(page);
   for (let i = 0; i < count; i++) await answerGood(page);
+  // Leave the finished screen, which covers the tabs.
+  await page.keyboard.press("Escape");
+  await expect(layer(page)).toBeHidden();
   await place(page, "you").click();
   expect(elsewhere).toEqual([]);
 });
@@ -82,13 +95,44 @@ test("it_loads_offline_after_the_first_visit", async ({ page, context }) => {
   await context.setOffline(false);
 });
 
-test("progress_is_kept_across_visits", async ({ page }) => {
+test("progress_is_kept_across_visits", async ({ playwright, browserName, baseURL }, testInfo) => {
+  // A kept profile, as a returning visitor has: WebKit refuses its private
+  // storage to a throwaway one, as in private browsing. Playwright's WebKit
+  // keeps that storage in one place for every profile, so the demo starts
+  // again first, and is left fresh.
+  const profile = mkdtempSync(join(tmpdir(), "kata-demo-"));
+  const context = await playwright[browserName].launchPersistentContext(profile, {
+    ...(baseURL === undefined ? {} : { baseURL }),
+    viewport: testInfo.project.use.viewport ?? null,
+  });
+  try {
+    const page = context.pages()[0] ?? (await context.newPage());
+    await opened(page);
+    await startAgain(page);
+    const before = await reviewRust(page);
+    for (let i = 0; i < 3; i++) await answerGood(page);
+    // Leave as a person does: closing waits for the answers to be saved.
+    // (A page reloaded within moments of an answer loses what it hadn't
+    // yet handed to the core, as its worker goes with it.)
+    await page.keyboard.press("Escape");
+    await expect(layer(page)).toBeHidden();
+    await page.reload();
+    await expect(deck(page, "Rust")).toBeVisible({ timeout: 20_000 });
+    expect(await reviewRust(page)).toBe(before - 3);
+    await page.keyboard.press("Escape");
+    await expect(layer(page)).toBeHidden();
+    await startAgain(page);
+  } finally {
+    await context.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test("it_says_whether_progress_is_kept", async ({ page, browserName }) => {
   await opened(page);
-  const before = await reviewRust(page);
-  for (let i = 0; i < 3; i++) await answerGood(page);
-  await page.reload();
-  await expect(deck(page, "Rust")).toBeVisible({ timeout: 20_000 });
-  expect(await reviewRust(page)).toBe(before - 3);
+  await place(page, "you").click();
+  // A throwaway WebKit profile has no private storage, as the spike found.
+  await expect(page.locator("[data-kept]")).toHaveAttribute("data-kept", browserName === "webkit" ? "no" : "yes");
 });
 
 test("start_again_resets_the_sample_decks", async ({ page }) => {
@@ -96,9 +140,7 @@ test("start_again_resets_the_sample_decks", async ({ page }) => {
   const before = await reviewRust(page);
   await answerGood(page);
   await page.keyboard.press("Escape");
-  await place(page, "you").click();
-  await page.getByRole("button", { name: "Start again" }).click();
-  await expect(deck(page, "Rust")).toBeVisible({ timeout: 20_000 });
+  await startAgain(page);
   expect(await reviewRust(page)).toBe(before);
 });
 
@@ -126,14 +168,8 @@ test("a_second_tab_says_the_demo_is_open_elsewhere", async ({ page, context }) =
 });
 
 test("no_built_file_holds_a_home_folder", () => {
-  const found: string[] = [];
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (/(\/Users|\/home)\/[A-Za-z0-9._-]+\//.test(readFileSync(path).toString("latin1"))) found.push(path);
-    }
-  };
-  walk(join(import.meta.dirname, "..", "dist-demo"));
-  expect(found).toEqual([]);
+  // The release checks' own scan, over every built file.
+  const app = join(import.meta.dirname, "..");
+  const found = execFileSync(join(app, "..", "scripts", "home-folders.sh"), [join(app, "dist-demo")], { encoding: "utf8" });
+  expect(found).toBe("");
 });
