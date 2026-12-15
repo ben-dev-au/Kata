@@ -13,9 +13,12 @@ llvm="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
 [ -x "$llvm/bin/clang" ] || { echo "build-demo: needs LLVM's clang at $llvm/bin (brew install llvm, or set LLVM_PREFIX)." >&2; exit 2; }
 export CC_wasm32_unknown_unknown="$llvm/bin/clang"
 export AR_wasm32_unknown_unknown="$llvm/bin/llvm-ar"
-# No path from this machine in the build (the last match wins in rustc).
+# No path from this machine in the build (the last match wins in rustc),
+# passed unit-separated, since a path may hold a space.
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-export RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$root=kata"
+sep=$'\x1f'
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home$sep--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$root=kata"
+unset RUSTFLAGS
 export CARGO_TARGET_DIR="$root/target/demo-build"
 
 echo "==> Kata's core for the browser"

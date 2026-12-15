@@ -586,6 +586,8 @@ function refill<K, V>(into: Map<K, V> | Set<K>, from: Map<K, V> | Set<K>): void 
 const SYNC_OFF = syncLine({ kind: "off" }, null, 0);
 
 export class FakeCore implements CoreApi {
+  /** Found by scripts/release-checks.sh: a release's page must never hold this core. */
+  readonly mark = "kata-made-up-core";
   readonly #decks: FakeDeck[] = [];
   readonly #collections: CollectionSummary[];
   /** Collections archived (decision 118). */

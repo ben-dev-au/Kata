@@ -24,31 +24,43 @@ PLIST
   cp "$dir/stub" "$1/Contents/MacOS/kata"
   printf 'console.log("cards")\n' > "$1/Contents/Resources/app.js"
 }
-ipa() { # a made-up iPhone build at $1, its app holding $2 (a file name) if given
-  rm -rf "$dir/ipa" && mkdir -p "$dir/ipa/Payload/Kata.app"
+ipa() { # a made-up iPhone build at $1 with version $2, its app also holding file $3 (text $4) if given
+  rm -rf "$dir/ipa" "$1" && mkdir -p "$dir/ipa/Payload/Kata.app"
   printf 'binary\n' > "$dir/ipa/Payload/Kata.app/Kata"
-  [ -n "${2:-}" ] && printf '%s\n' "${3:-x}" > "$dir/ipa/Payload/Kata.app/$2"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>\n' "$2" > "$dir/ipa/Payload/Kata.app/Info.plist"
+  [ -n "${3:-}" ] && printf '%s\n' "${4:-x}" > "$dir/ipa/Payload/Kata.app/$3"
   (cd "$dir/ipa" && zip -qr "$1" Payload)
+}
+page() { # the built page both apps embed
+  rm -rf "$dir/page" && mkdir -p "$dir/page/assets"
+  printf '<!doctype html><script src="assets/index.js"></script>\n' > "$dir/page/index.html"
+  printf 'console.log("cards")\n' > "$dir/page/assets/index.js"
 }
 check() { "$here/release-checks.sh" "$@" 2>&1; }
 expect_fail() { # what, then the output it should name
-  if out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0)"; then echo "passed with $1"; fail=1
+  if out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")"; then echo "passed with $1"; fail=1
   elif ! grep -q -- "$2" <<<"$out"; then echo "didn't name $1: $out"; fail=1; fi
 }
 
 app "$dir/Kata.app" 0.1.0 && codesign -fs - "$dir/Kata.app" 2>/dev/null
-ipa "$dir/Kata.ipa"
-out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0)" || { echo "a clean build failed: $out"; fail=1; }
+ipa "$dir/Kata.ipa" 0.1.0
+page
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")" || { echo "a clean build failed: $out"; fail=1; }
 
-expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa"; }
+expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa" 0.1.0; page; }
 
 app "$dir/Kata.app" 0.0.9 && codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "the wrong version" "version"
 expect_ok_again; rm -rf "$dir/Kata.app/Contents/_CodeSignature"; codesign --remove-signature "$dir/Kata.app/Contents/MacOS/kata" 2>/dev/null; expect_fail "no signature" "ad-hoc"
 expect_ok_again; printf '{}' > "$dir/Kata.app/Contents/Resources/app.js.map"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a source map" ".map"
 expect_ok_again; printf 'at /Users/maker/src/kata\n' >> "$dir/Kata.app/Contents/Resources/app.js"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a home folder" "home folder"
 expect_ok_again; printf 'kata-made-up-core\n' >> "$dir/Kata.app/Contents/Resources/app.js"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "the made-up core" "made-up core"
-expect_ok_again; ipa "$dir/Kata.ipa" embedded.mobileprovision; expect_fail "a provisioning profile" "provisioning"
-expect_ok_again; ipa "$dir/Kata.ipa" Info.plist "<key>DEVELOPMENT_TEAM</key><string>ABCDE12345</string>"; expect_fail "a team id" "team id"
+expect_ok_again; ipa "$dir/Kata.ipa" 0.1.0 embedded.mobileprovision; expect_fail "a provisioning profile" "provisioning"
+expect_ok_again; ipa "$dir/Kata.ipa" 0.1.0 Settings.plist "<key>DEVELOPMENT_TEAM</key><string>ABCDE12345</string>"; expect_fail "a team id" "team id"
+expect_ok_again; ipa "$dir/Kata.ipa" 0.0.9; expect_fail "the iPhone build's wrong version" "iPhone build's version"
+expect_ok_again; printf 'const m = "kata-made-up-core";\n' >> "$dir/page/assets/index.js"; expect_fail "the made-up core in the page" "the page holds the made-up core"
+expect_ok_again; printf '{}' > "$dir/page/assets/index.js.map"; expect_fail "a source map in the page" "the page holds a .map"
+expect_ok_again; printf 'at /Users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in the page" "the page holds a home folder"
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 2>&1)" && { echo "passed without the page folder"; fail=1; }
 
 [ "$fail" = 0 ] && echo "release check tests passed"
 exit "$fail"

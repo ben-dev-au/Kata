@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": { "script": "pnpm dev", "cwd": "../../app" },
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": { "script": "pnpm build", "cwd": "../../app" },
+    "beforeBuildCommand": { "script": "pnpm build --mode app", "cwd": "../../app" },
     "frontendDist": "../../app/dist"
   },
   "app": {

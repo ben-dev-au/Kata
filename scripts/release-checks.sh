@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Checks a release build before it goes out:
-#   release-checks.sh <Kata.app> <Kata.ipa> <version>
-# The Mac app carries the version and an ad-hoc signature; neither build
-# holds a source map, a home folder's path or the made-up core the screens
-# use in a browser; the iPhone build holds no provisioning profile or team
-# id. Prints each check; fails if any does.
+#   release-checks.sh <Kata.app> <Kata.ipa> <version> <page folder>
+# Both apps carry the version and the Mac app an ad-hoc signature; neither
+# build, nor the built page they embed (app/dist), holds a source map or a
+# home folder's path, and the page holds no made-up core; the iPhone build
+# holds no provisioning profile or team id. The page is checked as built:
+# inside the apps it is compressed, where no search can read it. Prints
+# each check; fails if any does.
 set -uo pipefail
-[ $# = 3 ] || { echo "usage: release-checks.sh <Kata.app> <Kata.ipa> <version>" >&2; exit 2; }
-app="$1" ipa="$2" version="$3"
-[ -d "$app" ] && [ -f "$ipa" ] || { echo "release-checks: no app at $app or no ipa at $ipa" >&2; exit 2; }
+[ $# = 4 ] || { echo "usage: release-checks.sh <Kata.app> <Kata.ipa> <version> <page folder>" >&2; exit 2; }
+app="$1" ipa="$2" version="$3" page="$4"
+[ -d "$app" ] && [ -f "$ipa" ] && [ -f "$page/index.html" ] || { echo "release-checks: no app at $app, ipa at $ipa or built page at $page" >&2; exit 2; }
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 unzip -q "$ipa" -d "$work/ipa" || { echo "release-checks: $ipa isn't a zip" >&2; exit 2; }
@@ -19,6 +21,11 @@ fail() { echo "FAIL  $1"; failed=1; }
 
 shown="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)"
 [ "$shown" = "$version" ] && pass "the Mac app's version is $version" || fail "the Mac app's version is '$shown', not $version"
+phone=""
+for plist in "$work"/ipa/Payload/*.app/Info.plist; do
+  [ -f "$plist" ] && phone="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null)"
+done
+[ "$phone" = "$version" ] && pass "the iPhone build's version is $version" || fail "the iPhone build's version is '$phone', not $version"
 
 # Read in full before matching: `grep -q` stops early, and the writer's
 # broken pipe would fail the check under pipefail.
@@ -29,8 +36,12 @@ else
   fail "the Mac app has no valid ad-hoc signature"
 fi
 
-for where in "$app" "$work/ipa"; do
-  name="$( [ "$where" = "$app" ] && echo "the Mac app" || echo "the iPhone build" )"
+for where in "$app" "$work/ipa" "$page"; do
+  case "$where" in
+    "$app") name="the Mac app" ;;
+    "$page") name="the page" ;;
+    *) name="the iPhone build" ;;
+  esac
   maps="$(find "$where" -name '*.map' | head -3)"
   [ -z "$maps" ] && pass "$name holds no .map file" || fail "$name holds a .map file: $maps"
   # Every file's text, binaries included. Made-up names tests use aren't shipped,

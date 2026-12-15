@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Builds a release from a tagged version and checks it:
 #   scripts/release.sh v1.0.0        (or a candidate, v1.0.0-rc.1)
-# Run scripts/version.sh first; this refuses a tree with changes or a tag
-# that disagrees with the workspace's version. Writes release/<version>/:
+# Run scripts/version.sh first, then tag that commit; this refuses a tree
+# with changes, a tag that isn't on this commit, or one that disagrees with
+# the workspace's version. Writes release/<version>/:
 # the Mac app's .dmg (ad-hoc signed) and an unsigned iPhone .ipa for
 # SideStore, then runs release-checks.sh on both.
 set -euo pipefail
@@ -13,6 +14,9 @@ tag="${1:-}"
 version="${tag#v}"
 [[ "$tag" == v* && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "release: give a tag like v1.0.0 or v1.0.0-rc.1" >&2; exit 2; }
 [ -z "$(git status --porcelain)" ] || { echo "release: the tree has changes" >&2; exit 2; }
+tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
+[ -n "$tagged" ] || { echo "release: no tag $tag (tag this commit first)" >&2; exit 2; }
+[ "$tagged" = "$(git rev-parse HEAD)" ] || { echo "release: $tag isn't this commit (check out $tag first)" >&2; exit 2; }
 ours="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
 [ "$ours" = "$version" ] || { echo "release: the workspace says $ours, the tag $version (run scripts/version.sh $version)" >&2; exit 2; }
 plain="${version%%-*}"
@@ -23,25 +27,40 @@ rm -rf "$out" && mkdir -p "$out"
 
 # No path from this machine in any binary: the repo, cargo's folder and the
 # home folder are written as short names (the last match wins in rustc).
+# Passed unit-separated, since a path may hold a space.
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-export RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$root=kata"
+sep=$'\x1f'
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home$sep--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$root=kata"
+unset RUSTFLAGS
 # Its own target folder, so the remapped build doesn't undo the everyday one.
 export CARGO_TARGET_DIR="$root/target/release-build"
 tauri="$root/app/node_modules/.bin/tauri"
+
+bundle="$CARGO_TARGET_DIR/app/bundle"
+# Only this build's disk image: an earlier version's would be copied too.
+rm -rf "$bundle/dmg"
 
 echo "==> the Mac app"
 (cd crates/kata-app && "$tauri" build --bundles dmg \
   --config tauri.bundle.conf.json \
   --config "{\"bundle\":{\"macOS\":{\"bundleVersion\":\"$build\"}}}" \
   -- --profile app)
-bundle="$CARGO_TARGET_DIR/app/bundle"
 cp "$bundle"/dmg/*.dmg "$out/"
 app="$bundle/macos/Kata.app"
 
 echo "==> the iPhone build"
 # Generated afresh, so it carries this version; the build number goes into
-# its Info.plist. Archived unsigned: SideStore signs it on the phone.
-(cd crates/kata-app && rm -rf gen/apple && "$tauri" ios init --ci)
+# its Info.plist. Archived unsigned: SideStore signs it on the phone. A
+# project already generated here is set aside and put back afterwards.
+gen="crates/kata-app/gen/apple"
+kept=""
+if [ -e "$gen" ]; then
+  kept="$CARGO_TARGET_DIR/gen-apple-before-release"  # git-ignored, like target/
+  mkdir -p "$CARGO_TARGET_DIR" && rm -rf "$kept" && mv "$gen" "$kept"
+fi
+put_back() { if [ -n "$kept" ]; then rm -rf "$gen" && mv "$kept" "$gen"; fi; }
+trap put_back EXIT
+(cd crates/kata-app && "$tauri" ios init --ci)
 plist="crates/kata-app/gen/apple/kata-app_iOS/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $plain" -c "Set :CFBundleVersion $build" "$plist"
 archive="$CARGO_TARGET_DIR/Kata.xcarchive"
@@ -56,5 +75,5 @@ cp -R "$archive/Products/Applications/"*.app "$payload/Payload/"
 rm -rf "$payload"
 
 echo "==> checks"
-scripts/release-checks.sh "$app" "$out/Kata_${version}.ipa" "$plain"
+scripts/release-checks.sh "$app" "$out/Kata_${version}.ipa" "$plain" app/dist
 echo "Release $version is in release/$version."

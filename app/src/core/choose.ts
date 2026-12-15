@@ -14,7 +14,9 @@ export async function chooseCore(where: Window = window): Promise<CoreApi> {
     const { startWasmCore } = await import("./wasm");
     return startWasmCore();
   }
-  if ("__TAURI_INTERNALS__" in where) {
+  // A release's page (`vite build --mode app`, from tauri.conf.json) only
+  // ever runs in Kata, so the made-up core below is left out of it.
+  if (import.meta.env.MODE === "app" || "__TAURI_INTERNALS__" in where) {
     const { TauriCore } = await import("./tauri");
     return new TauriCore();
   }
