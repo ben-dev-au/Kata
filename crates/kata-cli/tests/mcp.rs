@@ -13,6 +13,7 @@ use kata_api::lock::LOCK_FILE;
 use kata_core::clock::SystemClock;
 use kata_core::ids::CardId;
 use kata_core::model::{CardKind, NewCard};
+use kata_core::settings::Setting;
 use kata_core::store::Library;
 use serde_json::{Value, json};
 
@@ -202,6 +203,27 @@ fn add_cards_arrive_as_drafts_named_for_the_client() {
         assert_eq!(note.source.as_deref(), Some("Cell notes"));
         assert!(note.passage.unwrap().contains("Golgi"));
     }
+}
+
+#[test]
+fn with_assistants_cards_straight_in_each_result_says_so() {
+    let (dir, id) = seeded();
+    library(dir.path()).set_setting(Setting::AssistantCards, "\"straight\"").unwrap();
+    let mut session = Session::opened(dir.path(), "Test Assistant");
+    let (added, refused) = session.call(
+        "add_cards",
+        json!({"deck": "Biology", "cards": [{"front": "Ribosome", "back": "Makes protein"}]}),
+    );
+    assert!(!refused, "{added}");
+    let note = added["note"].as_str().unwrap();
+    assert!(note.contains("straight in") && !note.contains("added to Kata's Drafts"), "{note}");
+    let (edited, refused) = session.call("edit_card", json!({"id": id.to_string(), "back": "Makes ATP"}));
+    assert!(!refused, "{edited}");
+    let note = edited["note"].as_str().unwrap();
+    assert!(note.starts_with("Changed") && !note.contains("unchanged"), "{note}");
+    let (read, _) = session.call("read_card", json!({"id": id.to_string()}));
+    assert_eq!(read["back"], "Makes ATP");
+    session.end();
 }
 
 #[test]

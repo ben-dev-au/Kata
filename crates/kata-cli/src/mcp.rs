@@ -49,7 +49,8 @@ const UNSUPPORTED_VERSION: i64 = -32_022;
 const NO_NAME: &str = "an assistant";
 
 const INSTRUCTIONS: &str = "Kata is a flashcard app. Cards you add arrive in Kata's Drafts, and \
-changes you make to a card arrive as suggestions, for the person to keep or discard. Fields are \
+changes you make to a card arrive as suggestions, for the person to keep or discard, unless they \
+have chosen to let them go straight in; each result says which happened. Fields are \
 Markdown. Pass `source` (a document's title or path) and `passage` (the text a card came from) so \
 the person can check each card against it. Kata's search: words, \"quoted phrases\", deck:Name \
 (decks inside it too), front:, back:, tag:, is:new, is:due, is:suspended, and - before any of them.";
@@ -264,7 +265,7 @@ fn tools() -> Vec<Value> {
         tool(
             "add_cards",
             "Add cards",
-            "Adds up to 500 cards to a deck. They arrive in Kata's Drafts for the person to keep, beside the source and passage given.",
+            "Adds up to 500 cards to a deck. Unless the person lets them go straight in, they arrive in Kata's Drafts for the person to keep, beside the source and passage given; the result says which.",
             json!({"deck": text("The deck's path, as list_decks gives it."), "cards": {"type": "array", "items": card, "maxItems": MOST_CARDS}, "source": source, "passage": passage}),
             &["deck", "cards"],
             false,
@@ -272,7 +273,7 @@ fn tools() -> Vec<Value> {
         tool(
             "edit_card",
             "Suggest a change",
-            "Suggests a change to a card: the fields given replace the card's own if the person keeps it in Kata's Drafts. The card is unchanged until then.",
+            "Changes a card's front, back, extra or tags. Unless the person lets changes go straight in, it waits in Kata's Drafts as a suggestion and the card is unchanged until they keep it; the result says which.",
             json!({"id": text("The card's id."), "front": text("A new front."), "back": text("A new back."), "extra": text("A new extra."), "tags": tags, "source": source, "passage": passage}),
             &["id"],
             false,
@@ -423,25 +424,58 @@ fn call(folder: &Path, name: Option<String>, params: &Value) -> Result<Value, Fa
     };
     let asked = request.clone();
     Ok(match ask(folder, &caller, request) {
-        Ok(answer) => result(shown(&asked, answer), false),
+        Ok(answer) => {
+            let waits = waits(folder, &caller, &asked, &answer);
+            result(shown(&asked, answer, waits), false)
+        }
         Err(e) => result(e.to_string(), true),
     })
+}
+
+/// For an add or an edit, whether it waits in Drafts (the person chooses,
+/// decision 67), read back from the card; `None` for other tools, or when
+/// the card couldn't be read.
+fn waits(folder: &Path, caller: &Caller, asked: &Request, answer: &Response) -> Option<bool> {
+    let id = match (asked, answer) {
+        (Request::AddCards { .. }, Response::Ids(ids)) => ids.first()?.clone(),
+        (Request::EditCard { id, .. }, _) => id.clone(),
+        _ => return None,
+    };
+    match ask(folder, caller, Request::Card { id }).ok()? {
+        Response::Card(card) => Some(match asked {
+            Request::AddCards { .. } => card.draft.is_some(),
+            _ => card.suggestion.is_some(),
+        }),
+        _ => None,
+    }
 }
 
 fn ask(folder: &Path, caller: &Caller, request: Request) -> Result<Response, ApiError> {
     reach::backend(folder)?.call(caller, request)
 }
 
-/// An answer as the assistant reads it.
-fn shown(asked: &Request, answer: Response) -> String {
+/// An answer as the assistant reads it; `waits` says whether an add or an
+/// edit waits in Drafts.
+fn shown(asked: &Request, answer: Response, waits: Option<bool>) -> String {
     let value = match (asked, answer) {
-        (Request::AddCards { cards, .. }, Response::Ids(ids)) => json!({
-            "ids": ids,
-            "note": format!("{} added to Kata's Drafts, for the person to keep or discard (unless they set assistants' cards to go straight in).", counted(cards.len())),
-        }),
-        (Request::EditCard { .. }, _) => {
-            json!({"note": "Suggested: the change waits in Kata's Drafts, and the card is unchanged until the person keeps it."})
+        (Request::AddCards { cards, .. }, Response::Ids(ids)) => {
+            let cards = counted(cards.len());
+            let note = match waits {
+                Some(true) => format!("{cards} added to Kata's Drafts, for the person to keep or discard."),
+                Some(false) => {
+                    format!("{cards} added to the deck: the person lets assistants' cards go straight in.")
+                }
+                None => {
+                    format!("{cards} added, to Kata's Drafts unless the person lets them go straight in.")
+                }
+            };
+            json!({"ids": ids, "note": note})
         }
+        (Request::EditCard { .. }, _) => json!({"note": match waits {
+            Some(true) => "Suggested: the change waits in Kata's Drafts, and the card is unchanged until the person keeps it.",
+            Some(false) => "Changed: the person lets assistants' changes go straight in.",
+            None => "Sent: read the card to see whether it changed or waits in Kata's Drafts.",
+        }}),
         (Request::CreateDeck { path }, Response::Ids(ids)) => json!({"id": ids.first(), "path": path}),
         (Request::Card { .. }, Response::Card(card)) => {
             let mut card = serde_json::to_value(*card).unwrap_or_default();
