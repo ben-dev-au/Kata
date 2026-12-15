@@ -37,8 +37,10 @@ Every check is made before a request's body is read, in this order:
    | An address on the allowed list | Yes | No, for AnkiConnect actions only |
    | `null`, or any other web page | No (403) | |
 
+   A web page can't claim an address that isn't its own, but any program on this computer can send any `Origin`, so it can claim a listed address and skip the key. That gives it nothing new: a program running as you can already read Kata's folder, the key included. The key guards against web pages, not against programs you run.
+
 4. **The key.** Kata's own operations need `Authorization: Bearer <key>` (401 without it). AnkiConnect actions carry it in the body as `"key"`.
-5. **Size.** A body needs `Content-Length` (chunked bodies get 411) and may be at most 64 MB (413). Each field may be at most 256 KB, and each image 20 MB.
+5. **Size.** A body needs `Content-Length` (chunked bodies get 411) and may be at most 64 MB (413; the `kata` command says so before sending). Each field may be at most 256 KB, and each image 20 MB.
 
 Other limits:
 
@@ -52,7 +54,7 @@ A refusal before the key is checked says nothing about the library.
 
 `POST /v1/<op>` with the operation's params as the JSON body. Add a `Kata-Assistant: <name>` header to act as an assistant (its cards follow "Cards from assistants"); without it, the request acts as the `kata` command, and its cards go straight in.
 
-A failure answers `{"kind", "message"}`, plus `"field"` for one too large. The kinds are `badInput`, `notFound`, `tooLarge`, `unsupported`, `busy` and `failed`.
+A failure answers `{"error": {"kind", "message"}}`, plus `"field"` inside it for one too large. The kinds are `badInput`, `notFound`, `tooLarge`, `unsupported`, `busy` and `failed`.
 
 | Op | Params | Answers |
 |---|---|---|

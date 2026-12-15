@@ -530,6 +530,8 @@ export class FakeCore implements CoreApi {
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
   readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
+  /** Ports another app listens on, as Anki with AnkiConnect does on 8765. */
+  readonly #takenPorts = new Set<number>();
   #connections: Connections = {
     on: false,
     port: 8765,
@@ -1529,6 +1531,11 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests: as if another app asked Kata to show `card`, or `query` in Browse. */
+  /** Another app starts listening on `port`. */
+  takePort(port: number): void {
+    this.#takenPorts.add(port);
+  }
+
   browseAsked(query: string, card: string | null = null): void {
     for (const listener of this.#browseAsked) listener(query, card);
   }
@@ -1549,7 +1556,8 @@ export class FakeCore implements CoreApi {
         }
         if (!kept.includes(address)) kept.push(address);
       }
-      this.#connections = { ...this.#connections, on, port, allowed: kept, state: on ? "listening" : "off" };
+      const state = !on ? "off" : this.#takenPorts.has(port) ? "portInUse" : "listening";
+      this.#connections = { ...this.#connections, on, port, allowed: kept, state };
       return { ...this.#connections, allowed: [...kept] };
     });
   }

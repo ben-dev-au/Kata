@@ -45,7 +45,8 @@
   const STATES = {
     off: () => "Off",
     listening: (p: number) => `On, at 127.0.0.1:${String(p)}`,
-    portInUse: (p: number) => `Port ${String(p)} is in use by another app. Choose another port below.`,
+    portInUse: (p: number) =>
+      `Port ${String(p)} is in use by another app, perhaps Anki with AnkiConnect. Quit it, or choose another port below.`,
     failed: () => "Kata couldn't start listening. Turn it off and on again.",
   } as const;
 

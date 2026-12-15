@@ -397,6 +397,10 @@ impl From<kata_core::CoreError> for ApiError {
             CoreError::Sqlite(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
                 Self::Busy("Kata is busy writing something else; try again in a moment.".into())
             }
+            // The window's write queue, waiting on an earlier change.
+            CoreError::Io(io) if io.kind() == std::io::ErrorKind::ResourceBusy => {
+                Self::Busy("Kata is busy writing something else; try again in a moment.".into())
+            }
             CoreError::InvalidInput(m) => Self::BadInput(m),
             CoreError::NotFound(m) => Self::NotFound(format!("Not found: {m}.")),
             CoreError::FieldTooLarge { .. }

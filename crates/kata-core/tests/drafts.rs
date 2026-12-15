@@ -357,6 +357,31 @@ fn a_change_to_a_draft_changes_the_draft_itself() {
 }
 
 #[test]
+fn suggestions_merged_from_two_assistants_name_both_and_stay_within_size() {
+    let (mut lib, _, kept, _) = with_drafts();
+    lib.suggest(kept, suggestion("Kept, better")).unwrap();
+    let other = |back: String| Suggestion {
+        front: None,
+        back: Some(back),
+        extra: None,
+        tags: None,
+        note: DraftNote { by: "Another Assistant".into(), source: None, passage: None },
+    };
+    lib.suggest(kept, other("A clearer back".into())).unwrap();
+    let waiting = lib.card(kept).unwrap().unwrap().suggestion.unwrap();
+    assert_eq!(waiting.note.by, "Claude Desktop and Another Assistant");
+    // Each fits alone; together they would pass the size of one field.
+    let half = "x".repeat(150 * 1024);
+    lib.suggest(kept, suggestion(&half)).unwrap();
+    let refused = lib.suggest(kept, other(half.clone())).unwrap_err();
+    let CoreError::InvalidInput(message) = refused else { panic!("{refused:?}") };
+    assert!(message.contains("already waiting"), "{message}");
+    // Nothing changed: the waiting one is as it was.
+    let waiting = lib.card(kept).unwrap().unwrap().suggestion.unwrap();
+    assert_eq!(waiting.back.as_deref(), Some("A clearer back"));
+}
+
+#[test]
 fn a_second_suggestion_keeps_what_the_first_changed() {
     let (mut lib, _, kept, _) = with_drafts();
     lib.suggest(kept, suggestion("Kept, better")).unwrap();

@@ -8,6 +8,7 @@ const BREAKPOINT = 760;
 
 interface Fake {
   connections(): Promise<{ on: boolean; port: number; key: string; allowed: string[] } | null>;
+  takePort(port: number): void;
   workload(): Promise<{ assistantCards: string; toolCards: string }>;
 }
 
@@ -113,4 +114,13 @@ test("the_port_offers_to_change_only_when_it_differs", async ({ page }) => {
   await expect(connections.getByRole("button", { name: /^Use port/ })).toHaveCount(0);
   await port.fill("");
   await expect(connections.getByRole("button", { name: /^Use port/ })).toHaveCount(0);
+});
+
+test("a_port_another_app_holds_names_the_likely_one", async ({ page }) => {
+  const screen = await openConnections(page);
+  await fake(page, (f) => Promise.resolve(f.takePort(8765)));
+  await screen.getByRole("button", { name: "Let other apps use Kata" }).click();
+  await expect(screen.locator("[data-connections-state]")).toHaveText(
+    "Port 8765 is in use by another app, perhaps Anki with AnkiConnect. Quit it, or choose another port below.",
+  );
 });

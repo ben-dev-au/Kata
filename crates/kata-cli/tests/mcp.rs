@@ -227,6 +227,24 @@ fn with_assistants_cards_straight_in_each_result_says_so() {
 }
 
 #[test]
+fn an_edit_straight_in_says_so_beside_an_older_waiting_suggestion() {
+    let (dir, id) = seeded();
+    let mut session = Session::opened(dir.path(), "Test Assistant");
+    let (waits, _) = session.call("edit_card", json!({"id": id.to_string(), "back": "Makes ATP"}));
+    assert!(waits["note"].as_str().unwrap().contains("unchanged"), "{waits}");
+    session.end();
+    // The person lets assistants' changes go straight in; the older one still waits.
+    library(dir.path()).set_setting(Setting::AssistantCards, "\"straight\"").unwrap();
+    let mut session = Session::opened(dir.path(), "Test Assistant");
+    let (edited, refused) =
+        session.call("edit_card", json!({"id": id.to_string(), "front": "Mitochondrion"}));
+    assert!(!refused, "{edited}");
+    let note = edited["note"].as_str().unwrap();
+    assert!(note.starts_with("Changed") && !note.contains("unchanged"), "{note}");
+    session.end();
+}
+
+#[test]
 fn edit_card_is_a_suggestion() {
     let (dir, id) = seeded();
     let mut session = Session::opened(dir.path(), "Test Assistant");

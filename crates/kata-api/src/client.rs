@@ -53,6 +53,16 @@ pub fn call(config: &Config, caller: &Caller, request: &Request) -> Result<Respo
     let wire = serde_json::to_value(request).map_err(|e| ApiError::Failed(e.to_string()))?;
     let op = wire.get("op").and_then(Value::as_str).unwrap_or_default();
     let body = wire.get("params").map_or_else(String::new, Value::to_string);
+    // Kata refuses it unread, and the refusal can be lost while the body is
+    // still being sent: said here instead.
+    let most = crate::server::Limits::DEFAULT.body_bytes;
+    if body.len() > most {
+        return Err(ApiError::BadInput(format!(
+            "This request is {} MB, and Kata takes at most {} MB in one: send fewer cards, or a smaller image, at a time.",
+            body.len().div_ceil(1024 * 1024),
+            most / (1024 * 1024)
+        )));
+    }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIME).map_err(|e| {
         ApiError::Busy(format!(

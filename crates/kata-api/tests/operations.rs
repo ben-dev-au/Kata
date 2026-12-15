@@ -531,3 +531,39 @@ fn an_import_takes_the_library_a_batch_at_a_time() {
     // Kata's window waits only for each step, never the whole import.
     assert!(stepped.steps.get() >= 3, "{} steps", stepped.steps.get());
 }
+
+/// The library as Kata's window holds it, busy from the `from`th step.
+struct BusyFrom {
+    lib: std::cell::RefCell<Library>,
+    steps: std::cell::Cell<usize>,
+    from: usize,
+}
+
+impl kata_import::apply::LibraryAccess for BusyFrom {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        self.steps.set(self.steps.get() + 1);
+        if self.steps.get() >= self.from {
+            let busy = std::io::Error::new(std::io::ErrorKind::ResourceBusy, "an earlier change is waiting");
+            return Err(kata_core::CoreError::Io(busy));
+        }
+        f(&mut self.lib.borrow_mut())
+    }
+}
+
+#[test]
+fn an_import_that_meets_a_busy_library_says_try_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words.csv");
+    let rows: String = (0..1_200).flat_map(|n| [format!("word {n},meaning {n}"), "\n".to_owned()]).collect();
+    std::fs::write(&file, rows).unwrap();
+    for busy_from in [1, 4] {
+        let busy = BusyFrom {
+            lib: std::cell::RefCell::new(library()),
+            steps: std::cell::Cell::new(0),
+            from: busy_from,
+        };
+        let refused = kata_api::import_with(&busy, &file, kata_api::ImportHow::Update).unwrap_err();
+        assert!(matches!(refused, ApiError::Busy(_)), "from step {busy_from}: {refused:?}");
+        assert!(refused.to_string().contains("try again"), "{refused}");
+    }
+}

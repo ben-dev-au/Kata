@@ -40,14 +40,17 @@ struct Token {
     unfinished: bool,
 }
 
-/// The plain words and phrases of `query`, read as Kata's search reads it:
-/// a field term, quoted or not, a term left out with `-`, and an unfinished
-/// one are dropped, and quotes go.
+/// The plain words and phrases of `query`, as the search itself reads
+/// them: field terms, terms left out with `-`, `and` and `*` go, and
+/// quotes with them. None for a search it refuses.
 pub(crate) fn plain_words(query: &str) -> Vec<String> {
-    tokens(query)
+    let Ok(Query(terms)) = parse(query) else { return Vec::new() };
+    terms
         .into_iter()
-        .filter(|t| !t.not && t.colon.is_none() && !t.unfinished && !t.text.is_empty())
-        .map(|t| t.text)
+        .filter_map(|(not, term)| match term {
+            Term::Text(words) if !not => Some(words),
+            _ => None,
+        })
         .collect()
 }
 
@@ -219,6 +222,15 @@ mod tests {
         assert!(glob("*verbs", "Lang::Verbs"));
         assert!(glob("*", ""));
         assert!(!glob("a*c", "abd"));
+    }
+
+    #[test]
+    fn plain_words_are_the_words_the_search_reads() {
+        assert_eq!(
+            plain_words(r#""Front:look up" -cat a\:b "x y" "deck:z" word cat* and dog * "and""#),
+            ["a:b", "x y", "word", "cat", "dog", "and"]
+        );
+        assert_eq!(plain_words(""), Vec::<String>::new());
     }
 
     #[test]

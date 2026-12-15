@@ -30,7 +30,14 @@ impl LibraryAccess for AppLibrary {
     fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
         self.0
             .write_after_writes(|lib| Ok(f(lib)))
-            .map_err(|e| kata_core::CoreError::Io(std::io::Error::other(crate::writes::message(&e))))?
+            // Busy: an earlier change waits to be written (or Kata is
+            // quitting), so the import can be tried again in a moment.
+            .map_err(|e| {
+                kata_core::CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::ResourceBusy,
+                    crate::writes::message(&e),
+                ))
+            })?
     }
 }
 

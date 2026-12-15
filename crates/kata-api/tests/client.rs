@@ -46,3 +46,12 @@ fn a_failure_whose_body_isnt_json_says_its_status() {
     assert!(refused.contains("502"), "{refused}");
     served.join().unwrap();
 }
+
+#[test]
+fn a_request_too_large_for_kata_says_so_before_sending() {
+    // Nothing listens: the size is told before Kata is reached at all.
+    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let image = Request::AddMedia { name: "big.png".into(), bytes: vec![0; 50 * 1024 * 1024] };
+    let refused = call(&config(port), &Caller::Cli, &image).unwrap_err().to_string();
+    assert!(refused.contains("at most 64 MB"), "{refused}");
+}

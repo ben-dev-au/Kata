@@ -80,7 +80,13 @@ pub fn import_with<L: LibraryAccess>(access: &L, path: &Path, how: ImportHow) ->
         Format::Text | Format::Excel | Format::Notes => None,
     };
     let done = apply::apply(&plan, files.as_mut(), access, &|_| {}, &AtomicBool::new(false))
-        .map_err(|e| ApiError::Failed(e.to_string()))?;
+        .map_err(|e| match e {
+            kata_import::ImportError::Io(io) if io.kind() == std::io::ErrorKind::ResourceBusy => ApiError::Busy(
+                "Kata is busy writing something else; try again in a moment. Cards already imported stay, and importing the file again brings in the rest."
+                    .into(),
+            ),
+            e => ApiError::Failed(e.to_string()),
+        })?;
     Ok(Response::Imported(ImportedView {
         added: done.added,
         updated: done.updated,

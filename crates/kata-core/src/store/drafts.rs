@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::codec::{card_field_value, from_optional_json};
 use super::{Library, Table};
 use crate::error::{CoreError, Result};
-use crate::event::{CardField, DraftNote, EntityRef, Op, Suggestion};
+use crate::event::{CardField, DRAFT_BY_CHARS, DraftNote, EntityRef, MAX_FIELD_BYTES, Op, Suggestion};
 use crate::ids::{ApiTable, CardId, DeckId};
 use crate::model::NewCard;
 
@@ -115,13 +115,21 @@ impl Library {
                 return lib.edit_card(id, fields);
             }
             let merged = match from_optional_json::<Suggestion>(before.as_deref())? {
-                Some(was) => Suggestion {
-                    front: front.or(was.front),
-                    back: back.or(was.back),
-                    extra: extra.or(was.extra),
-                    tags: tags.or(was.tags),
-                    note,
-                },
+                Some(was) => {
+                    let merged = Suggestion {
+                        front: front.or(was.front),
+                        back: back.or(was.back),
+                        extra: extra.or(was.extra),
+                        tags: tags.or(was.tags),
+                        note: DraftNote { by: both(&was.note.by, note.by), ..note },
+                    };
+                    if merged.bytes() > MAX_FIELD_BYTES {
+                        return Err(CoreError::InvalidInput(
+                            "This change and the one already waiting on this card are too large together; the person can keep or discard the waiting one first.".into(),
+                        ));
+                    }
+                    merged
+                }
                 None => Suggestion { front, back, extra, tags, note },
             };
             lib.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(merged))] }]).map(drop)
@@ -242,4 +250,14 @@ impl Library {
             .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?)
     }
+}
+
+/// Who a merged suggestion is from: both, when a second assistant adds to
+/// the first's, within the length a name may have.
+fn both(earlier: &str, later: String) -> String {
+    if earlier.split(" and ").any(|by| by == later) {
+        return earlier.to_owned();
+    }
+    let joined = format!("{earlier} and {later}");
+    if joined.chars().count() <= DRAFT_BY_CHARS { joined } else { later }
 }

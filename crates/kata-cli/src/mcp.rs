@@ -14,6 +14,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use kata_api::{ApiError, Caller, CardEdit, CardInput, DraftFrom, Request, Response};
+use kata_core::event::Suggestion;
 use kata_core::model::CardKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -472,12 +473,25 @@ fn waits(folder: &Path, caller: &Caller, asked: &Request, answer: &Response) -> 
         Response::Card(card) => Some(match asked {
             Request::AddCards { .. } if card.draft.is_some() => Landed::Waits,
             Request::AddCards { .. } => Landed::Straight,
-            _ if card.suggestion.is_some() => Landed::Waits,
+            Request::EditCard { edit, .. } if card.suggestion.as_ref().is_some_and(|s| holds(s, edit)) => {
+                Landed::Waits
+            }
             _ if card.draft.is_some() => Landed::DraftChanged,
             _ => Landed::Straight,
         }),
         _ => None,
     }
+}
+
+/// Whether the waiting suggestion holds what `edit` asked for: one left
+/// from before, when the person has since let changes go straight in,
+/// doesn't make this edit one that waits.
+fn holds(waiting: &Suggestion, edit: &CardEdit) -> bool {
+    let same = |asked: &Option<String>, held: &Option<String>| asked.is_none() || asked == held;
+    same(&edit.front, &waiting.front)
+        && same(&edit.back, &waiting.back)
+        && same(&edit.extra, &waiting.extra)
+        && (edit.tags.is_none() || edit.tags == waiting.tags)
 }
 
 fn ask(folder: &Path, caller: &Caller, request: Request) -> Result<Response, ApiError> {
