@@ -12,12 +12,17 @@
   let freed = $state<number | null>(null);
   let busy = $state(false);
   let problem = $state<string | null>(null);
+  // The count's own failure, cleared when it next reads.
+  let uncounted = $state(false);
 
   $effect(() => {
     void library.changes;
     library.core.unusedMedia().then(
-      (found) => (unused = found),
-      () => (problem = "Kata couldn't count the images no card uses."),
+      (found) => {
+        unused = found;
+        uncounted = false;
+      },
+      () => (uncounted = true),
     );
   });
 
@@ -55,6 +60,7 @@
     </div>
     {#if unused.count > 0}<p class="note">Removes them from this device. A rewind to before they went unused can't bring them back.</p>{/if}
   {/if}
+  {#if uncounted}<p class="note problem" role="alert">Kata couldn't count the images no card uses.</p>{/if}
   {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
 </section>
 

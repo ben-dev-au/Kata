@@ -16,6 +16,8 @@ interface Fake {
   decks(day: { zone: string; now: number }): Promise<{ decks: { name: string; total: number }[] }>;
   setSync(state: SyncState, more?: Partial<SyncStatus>): void;
   choicesNotKept(on: boolean): void;
+  syncListsFail(on: boolean): void;
+  changedElsewhere(): void;
   slowRewind(ms: number): void;
   setUnusedImages(count: number, bytes: number): void;
   cancelExport(cancel: boolean): void;
@@ -239,6 +241,20 @@ const BACKUPS = [
   { id: "2026-12-14.jsonl.gz", day: "2026-12-14", size: 1_200_000, partial: false },
   { id: "2026-12-13 partial.jsonl.gz", day: "2026-12-13", size: 900_000, partial: true },
 ];
+
+test("a_list_that_reads_again_clears_its_problem", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "syncListsFail", true);
+  await openSync(page);
+  await expect(page.getByText("Kata couldn't list the backups.")).toBeVisible();
+  await expect(page.getByText("Kata couldn't list the libraries on this device.")).toBeVisible();
+  await expect(page.getByText("Kata couldn't count the images no card uses.")).toBeVisible();
+  await fake(page, "syncListsFail", false);
+  await fake(page, "changedElsewhere");
+  await expect(page.getByText("Kata couldn't list the backups.")).toHaveCount(0);
+  await expect(page.getByText("Kata couldn't list the libraries on this device.")).toHaveCount(0);
+  await expect(page.getByText("Kata couldn't count the images no card uses.")).toHaveCount(0);
+});
 
 test("backups_list_by_day_with_their_size", async ({ page }) => {
   await start(page, "stacks");

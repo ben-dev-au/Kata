@@ -590,6 +590,7 @@ export class FakeCore implements CoreApi {
   readonly #drafts = new Map<string, FakeCard>();
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
+  #syncListsFail = false;
   readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
   /** Ports another app listens on, as Anki with AnkiConnect does on 8765. */
   readonly #takenPorts = new Set<number>();
@@ -1609,6 +1610,11 @@ export class FakeCore implements CoreApi {
     return () => this.#elsewhere.delete(listener);
   }
 
+  /** Tests: listing backups and libraries, and counting unused images, fail for now. */
+  syncListsFail(on: boolean): void {
+    this.#syncListsFail = on;
+  }
+
   /** As if another app changed the library through Connections. */
   changedElsewhere(): void {
     for (const listener of this.#elsewhere) {
@@ -2223,6 +2229,7 @@ export class FakeCore implements CoreApi {
   }
 
   unusedMedia(): Promise<UnusedImages> {
+    if (this.#syncListsFail) return Promise.reject(new Error("the images couldn't be counted"));
     return Promise.resolve({ ...this.#unused });
   }
 
@@ -2239,6 +2246,7 @@ export class FakeCore implements CoreApi {
   }
 
   backups(): Promise<BackupInfo[]> {
+    if (this.#syncListsFail) return Promise.reject(new Error("the backups couldn't be listed"));
     return Promise.resolve(this.#libraries.backups());
   }
 
@@ -2251,6 +2259,7 @@ export class FakeCore implements CoreApi {
   }
 
   libraries(): Promise<LibraryInfo[]> {
+    if (this.#syncListsFail) return Promise.reject(new Error("the libraries couldn't be listed"));
     return Promise.resolve(this.#libraries.list());
   }
 

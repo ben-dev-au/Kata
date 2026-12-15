@@ -17,12 +17,18 @@
   let failed = $state<string | null>(null);
   let busy = $state(false);
   let problem = $state<string | null>(null);
+  // Each list's own failure, cleared when that list next reads.
+  let backupsUnread = $state(false);
+  let librariesUnread = $state(false);
 
   $effect(() => {
     void library.changes;
     library.core.backups().then(
-      (found) => (backups = found),
-      () => (problem = "Kata couldn't list the backups."),
+      (found) => {
+        backups = found;
+        backupsUnread = false;
+      },
+      () => (backupsUnread = true),
     );
     void listLibraries();
   });
@@ -30,8 +36,9 @@
   async function listLibraries() {
     try {
       libraries = await library.core.libraries();
+      librariesUnread = false;
     } catch {
-      problem = "Kata couldn't list the libraries on this device.";
+      librariesUnread = true;
     }
   }
 
@@ -100,6 +107,8 @@
     </ul>
     <p class="note">Restoring makes a new library on this device, with sync off. The library open now is left as it is.</p>
   {/if}
+  {#if backupsUnread}<p class="note problem" role="alert">Kata couldn't list the backups.</p>{/if}
+  {#if librariesUnread}<p class="note problem" role="alert">Kata couldn't list the libraries on this device.</p>{/if}
   {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
 </section>
 
