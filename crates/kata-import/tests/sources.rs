@@ -864,6 +864,16 @@ fn two_columns_named_for_one_side_still_make_a_card() {
         text::guess_roles(&three(&["Word", "Kanji", "Notes"]), true),
         [Role::Front, Role::Back, Role::Extra]
     );
+    // A column named for something Kata doesn't know is a side before a
+    // second column named for the other one.
+    assert_eq!(
+        text::guess_roles(&three(&["Japanese", "Reading", "Meaning"]), true),
+        [Role::Front, Role::Back, Role::Back]
+    );
+    assert_eq!(
+        text::guess_roles(&three(&["Kanji", "Word", "Bedeutung"]), true),
+        [Role::Front, Role::Front, Role::Back]
+    );
     let source = text::read("Reading,Meaning\nyomu,to read\n".as_bytes(), "made-up.csv");
     assert!(source.header);
     assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);
