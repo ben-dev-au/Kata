@@ -80,7 +80,12 @@
         openMenu(active, from, anchor);
       }
     },
+    // A build that keeps no files (the web demo) leaves a dropped or pasted
+    // image alone, as it offers no Image button.
     files: (view, files) => {
+      if (!library.core.capabilities.files) {
+        return false;
+      }
       void addImages(view, files);
       return true;
     },
