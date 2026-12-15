@@ -123,12 +123,19 @@ fn the_kata_command_installs_as_a_link_and_leaves_others_alone() {
     fs::remove_file(&link).unwrap();
     let locked = dir.path().join("locked");
     fs::create_dir_all(&locked).unwrap();
+    // There, so the link is refused even where the folder can be looked in.
+    fs::write(locked.join("kata"), "another tool").unwrap();
     std::os::unix::fs::symlink(locked.join("kata"), &link).unwrap();
     fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
     let refused = install_cli_at(&home, &bundled);
     fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     assert!(refused.unwrap_err().contains("already"));
     assert_eq!(fs::read_link(&link).unwrap(), locked.join("kata"));
+    // Another tool's link to a command since deleted is replaced.
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("venv-gone/bin/kata"), &link).unwrap();
+    install_cli_at(&home, &bundled).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), bundled);
     // A link left by a Kata since deleted is replaced.
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(dir.path().join("Gone/Kata.app/Contents/MacOS/kata"), &link).unwrap();

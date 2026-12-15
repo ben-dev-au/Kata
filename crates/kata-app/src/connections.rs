@@ -279,7 +279,9 @@ pub fn install_cli_at(home: &Path, bundled: &Path) -> Result<PathBuf, String> {
     let link = command_at(home);
     let shown = link.display();
     if link.symlink_metadata().is_ok() && !kata_left(&link) {
-        return Err(format!("There's already a file at {shown}; Kata leaves it alone."));
+        return Err(format!(
+            "Something else is already at {shown}; Kata leaves it alone. Remove it to install Kata's."
+        ));
     }
     let folder = link.parent().unwrap_or(home);
     std::fs::create_dir_all(folder).map_err(|e| format!("{} can't be made: {e}.", folder.display()))?;
