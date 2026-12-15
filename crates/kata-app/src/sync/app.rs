@@ -216,14 +216,26 @@ impl SyncHandle {
     }
 
     /// A sync folder missing at start (a drive not yet mounted) is watched
-    /// once it is there.
+    /// once it is there. The folder is looked at outside the lock, and only
+    /// where folders can be watched at all.
     fn watch_if_back(&self) {
+        if !CAN_WATCH {
+            return;
+        }
+        let unwatched = lock(&self.running)
+            .as_ref()
+            .filter(|r| r.watch.is_none())
+            .and_then(|r| r.root.clone().map(|root| (root, Arc::clone(&r.service))));
+        let Some((root, service)) = unwatched else { return };
+        if !root.is_dir() {
+            return;
+        }
         let mut running = lock(&self.running);
         if let Some(r) = running.as_mut()
             && r.watch.is_none()
-            && let Some(root) = r.root.as_ref().filter(|root| root.is_dir())
+            && Arc::ptr_eq(&r.service, &service)
         {
-            r.watch = watch(root, &r.service);
+            r.watch = watch(&root, &r.service);
         }
     }
 
