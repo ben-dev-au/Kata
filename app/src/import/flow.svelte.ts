@@ -198,6 +198,14 @@ export class ImportFlow {
         this.problem = why;
         return;
       }
+      if (error instanceof CoreError && error.detail.kind === "badInput") {
+        // Another import is writing, or wrote since this plan: the plan
+        // is made again, and says why.
+        const why = error.detail.message;
+        await this.choose({});
+        this.problem = why;
+        return;
+      }
       this.problem = "Kata couldn't start the import. Try again.";
       return;
     }

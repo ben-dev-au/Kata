@@ -441,6 +441,56 @@ fn a_second_import_waits_for_the_one_running() {
     *gate.open.lock().unwrap() = true;
     gate.opened.notify_all();
     assert!(matches!(finished(&imports, first), RunView::Done { .. }));
+    // Planned again now the first has written.
+    let second_plan = imports.plan(second, &PlanOptions::default(), gate.as_ref()).unwrap();
     imports.start(second, second_plan.version, Arc::clone(&gate)).unwrap();
     assert!(matches!(finished(&imports, second), RunView::Done { .. }));
+}
+
+#[test]
+fn a_plan_made_before_another_import_wrote_is_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let path = csv(dir.path(), "words.csv", 3);
+    let first = imports.drop_path(&path).unwrap();
+    assert_eq!(imports.take_dropped(), Some(first));
+    let second = imports.drop_path(&path).unwrap();
+    let first_plan = imports.plan(first, &PlanOptions::default(), library.as_ref()).unwrap();
+    let second_plan = imports.plan(second, &PlanOptions::default(), library.as_ref()).unwrap();
+    imports.start(first, first_plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, first), RunView::Done { .. }));
+    assert!(
+        imports.start(second, second_plan.version, Arc::clone(&library)).is_err(),
+        "planned before the first wrote"
+    );
+    let again = imports.plan(second, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(again.cards, 0);
+    imports.start(second, again.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, second), RunView::Done { .. }));
+    assert_eq!(cards_in(&library.lock().unwrap()), 3);
+}
+
+#[test]
+fn an_import_let_go_while_writing_still_holds_the_next_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Mutex::new(open(dir.path()));
+    let first = imports.drop_path(&csv(dir.path(), "first.csv", 3)).unwrap();
+    assert_eq!(imports.take_dropped(), Some(first));
+    let second = imports.drop_path(&csv(dir.path(), "second.csv", 3)).unwrap();
+    let first_plan = imports.plan(first, &PlanOptions::default(), &library).unwrap();
+    let gate = Arc::new(Gate { library, open: Mutex::new(false), opened: std::sync::Condvar::new() });
+    imports.start(first, first_plan.version, Arc::clone(&gate)).unwrap();
+    imports.forget(first);
+    // Planned on a library of its own, since the first holds the gated one.
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let second_plan = imports.plan(second, &PlanOptions::default(), &Mutex::new(open(&other))).unwrap();
+    assert!(
+        imports.start(second, second_plan.version, Arc::clone(&gate)).is_err(),
+        "the first is still writing"
+    );
+    *gate.open.lock().unwrap() = true;
+    gate.opened.notify_all();
 }

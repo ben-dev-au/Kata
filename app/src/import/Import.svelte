@@ -27,7 +27,11 @@
   // screen asks for it while it waits for one.
   let dropTimer: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
-    dropTimer = setInterval(() => void flow.checkDropped(), DROP_POLL_MS);
+    dropTimer = setInterval(() => {
+      // An import left while it was still starting is carried once it answers.
+      flow.resume();
+      void flow.checkDropped();
+    }, DROP_POLL_MS);
   });
   onDestroy(() => {
     if (dropTimer !== null) clearInterval(dropTimer);

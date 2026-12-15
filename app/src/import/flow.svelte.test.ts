@@ -177,3 +177,21 @@ test("opening Import again while an import carries on shows it, to its end", asy
   expect(forget).not.toHaveBeenCalled();
   expect(new ImportFlow(core, written).resume()).toBe(false);
 });
+
+test("Import refused because the library changed says why and builds the plan again", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const stale = "Another import wrote to the library since this plan was made. Check it again, then import.";
+  const real = core.importStart.bind(core);
+  core.importStart = () => Promise.reject(new CoreError({ kind: "badInput", message: stale }));
+  const replan = vi.spyOn(core, "importPlan");
+  const before = flow.plan?.version;
+  await flow.start();
+  expect(flow.stage).toBe("plan");
+  expect(flow.problem).toBe(stale);
+  expect(replan).toHaveBeenCalled();
+  expect(flow.plan?.version).not.toBe(before);
+  core.importStart = real;
+  await flow.start();
+  expect(flow.stage).toBe("importing");
+});

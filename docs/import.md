@@ -91,7 +91,7 @@ Text has no ids, so each card from a file's row or note is marked with a key mad
 
 Cards are written 500 at a time, each batch with its images, text files and answers in one transaction. Stop finishes the batch in hand and leaves the rest; the summary says how many came in. Quitting mid-import or a crash leaves the same whole batches. Importing the file again with Add new only finishes the job.
 
-The library is held one batch at a time, never across a whole import, so the app stays usable while it runs. Leaving the Import screen mid-import lets it carry on to its end; the library shows its cards when it's done, and opening Import meanwhile shows its progress again. One import writes at a time: a second can't start until the first ends, so two plans made before either wrote can't both add the same cards. A bug that stops the import part way ends it as failed, keeping the whole batches before it.
+The library is held one batch at a time, never across a whole import, so the app stays usable while it runs. Leaving the Import screen mid-import lets it carry on to its end; the library shows its cards when it's done, and opening Import meanwhile shows its progress again. One import writes at a time: a second can't start until the first ends, and a plan made before another import wrote is made again before it can start, so the same cards are never added twice. A bug that stops the import part way ends it as failed, keeping the whole batches before it.
 
 ## Limits
 

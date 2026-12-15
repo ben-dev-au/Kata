@@ -286,7 +286,7 @@ export class FakeImports {
   start(id: ImportId, version: number): void {
     const found = this.#get(id);
     if (found.plan === null) throw new CoreError({ kind: "badInput", message: "no plan yet" });
-    if (found.plan.version !== version) throw new CoreError({ kind: "badInput", message: "the plan has changed since; check it again" });
+    if (found.plan.version !== version) throw new CoreError({ kind: "badInput", message: "The plan has changed since. Check it again, then import." });
     if (found.run.state !== "waiting") throw new CoreError({ kind: "badInput", message: "already started" });
     found.run = { state: "running", done: 0, total: found.rows.length, stage: "cards" };
   }

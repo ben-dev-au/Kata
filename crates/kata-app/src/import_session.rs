@@ -37,6 +37,9 @@ const SAMPLE_ROWS: usize = 3;
 /// oldest that isn't running.
 pub const MAX_OPEN: usize = 8;
 
+/// Start with a plan made before another import wrote.
+const STALE: &str =
+    "Another import wrote to the library since this plan was made. Check it again, then import.";
 /// Start while another import is writing.
 const RUNNING: &str = "Another import is still running. Wait for it to finish, then import this file.";
 /// A dropped package moved or replaced between its plan and Import.
@@ -113,8 +116,9 @@ struct Session {
     dir: PathBuf,
     input: Mutex<Input>,
     read: Mutex<Option<Read>>,
-    /// The latest plan built, with its version.
-    plan: Mutex<Option<(u32, Arc<ImportPlan>)>>,
+    /// The latest plan built, with its version and the imports' writes
+    /// count when it began.
+    plan: Mutex<Option<(u32, u32, Arc<ImportPlan>)>>,
     /// The last version handed out; each plan asked for takes the next.
     versions: AtomicU32,
     run: Mutex<Run>,
@@ -143,6 +147,11 @@ pub struct Imports {
     limits: Limits,
     next: AtomicU32,
     sessions: Mutex<HashMap<ImportId, Arc<Session>>>,
+    /// Imports writing now, let-go ones included.
+    writing: Arc<AtomicU32>,
+    /// Moved on as each import starts and ends writing: a plan begun at
+    /// another count may count as new what has been written since.
+    writes: Arc<AtomicU32>,
     /// The last file dropped on the window, waiting for the screen to ask.
     dropped: Mutex<Option<ImportId>>,
 }
@@ -159,6 +168,8 @@ impl Imports {
             limits,
             next: AtomicU32::new(1),
             sessions: Mutex::new(HashMap::new()),
+            writing: Arc::new(AtomicU32::new(0)),
+            writes: Arc::new(AtomicU32::new(0)),
             dropped: Mutex::new(None),
         }
     }
@@ -345,6 +356,7 @@ impl Imports {
         // Taken before waiting for the read, so a plan asked for later is
         // never replaced by one asked for earlier that finishes after it.
         let version = session.versions.fetch_add(1, Ordering::SeqCst) + 1;
+        let writes = self.writes.load(Ordering::SeqCst);
         let mut read = lock(&session.read);
         if read.is_none() {
             *read = Some(self.read(&session)?);
@@ -408,8 +420,8 @@ impl Imports {
             .map(|b| b.name)
             .collect();
         let mut latest = lock(&session.plan);
-        if latest.as_ref().is_none_or(|(v, _)| *v < version) {
-            *latest = Some((version, Arc::new(plan)));
+        if latest.as_ref().is_none_or(|(v, _, _)| *v < version) {
+            *latest = Some((version, writes, Arc::new(plan)));
         }
         Ok(PlanView { version, comes_back, ..view })
     }
@@ -463,12 +475,12 @@ impl Imports {
         library: Arc<L>,
     ) -> Result<(), CommandError> {
         let session = self.session(id)?;
-        let (latest, plan) = lock(&session.plan)
+        let (latest, planned_at, plan) = lock(&session.plan)
             .clone()
             .ok_or_else(|| CommandError::BadInput { message: "no plan yet".into() })?;
         if latest != version {
             return Err(CommandError::BadInput {
-                message: "the plan has changed since; check it again".into(),
+                message: "The plan has changed since. Check it again, then import.".into(),
             });
         }
         let path = match &*lock(&session.input) {
@@ -484,9 +496,12 @@ impl Imports {
         {
             // One import writes at a time: held while this one is marked
             // running, so two can't both find none running.
-            let sessions = lock(&self.sessions);
-            if sessions.iter().any(|(other, s)| *other != id && matches!(*lock(&s.run), Run::Running(_))) {
+            let _starting = lock(&self.sessions);
+            if self.writing.load(Ordering::SeqCst) > 0 {
                 return Err(CommandError::BadInput { message: RUNNING.into() });
+            }
+            if self.writes.load(Ordering::SeqCst) != planned_at {
+                return Err(CommandError::BadInput { message: STALE.into() });
             }
             let mut run = lock(&session.run);
             if session.let_go.load(Ordering::SeqCst) {
@@ -497,7 +512,10 @@ impl Imports {
             }
             let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
             *run = Run::Running(RunView::Running { done: 0, total, stage: "media" });
+            self.writing.fetch_add(1, Ordering::SeqCst);
+            self.writes.fetch_add(1, Ordering::SeqCst);
         }
+        let (writing, writes) = (Arc::clone(&self.writing), Arc::clone(&self.writes));
         let limits = self.limits;
         std::thread::spawn(move || {
             let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
@@ -513,6 +531,10 @@ impl Imports {
                 let progress = |p| *lock(&session.run) = Run::Running(import_view::running(p));
                 apply::apply(&plan, files.as_mut(), library.as_ref(), &progress, &session.stop)
             }));
+            // Written, before Done shows: a plan made once it shows counts
+            // this import's cards as here.
+            writes.fetch_add(1, Ordering::SeqCst);
+            writing.fetch_sub(1, Ordering::SeqCst);
             *lock(&session.run) = Run::Done(match result {
                 Ok(Ok(done)) => RunView::Done { summary: import_view::summary(&done, total) },
                 Ok(Err(e)) => RunView::Failed { message: e.to_string() },
