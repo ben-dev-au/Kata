@@ -13,7 +13,7 @@ use kata_sync::folder::LocalFolder;
 
 use super::folder_choice::{FolderChoice, SyncSettings, display_name};
 use super::schedule::Timing;
-use super::service::{OnChanges, Parts, Picked, SharedClock, SyncService};
+use super::service::{HeldPause, OnChanges, Parts, Picked, SharedClock, SyncService};
 use super::status::SyncStatus;
 
 /// The sync folder's own top folder, inside the one chosen.
@@ -187,6 +187,13 @@ impl SyncHandle {
         if let Some(s) = self.service() {
             if front { s.focus() } else { s.blur() }
         }
+    }
+
+    /// Hold sync still: the round in hand finishes, and none starts until
+    /// the pause is let go. `None` when no service runs.
+    #[must_use]
+    pub fn pause(&self) -> Option<HeldPause> {
+        self.service().map(|s| s.hold())
     }
 
     /// "Sync now".

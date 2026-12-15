@@ -70,12 +70,14 @@ pub async fn rewind_preview(
     after_own_writes(shared, timing, move |lib| Ok(lib.rewind_preview(&point)?.into())).await
 }
 
-/// Rewinds to `point`, once the writes queued before it are written.
+/// Rewinds to `point`, once the writes queued before it are written. Sync
+/// holds still meanwhile: a round would wait on the rewind's long write.
 #[tauri::command]
 pub async fn rewind(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     progress: tauri::State<'_, Arc<RewindProgress>>,
+    sync: tauri::State<'_, Arc<crate::sync::app::SyncHandle>>,
     point: String,
 ) -> Result<commands::RewindReportView, CommandError> {
     let progress = Arc::clone(&progress);
@@ -84,7 +86,9 @@ pub async fn rewind(
     }
     progress.set(0, 0);
     let told = Arc::clone(&progress);
+    let sync = Arc::clone(&sync);
     let report = after_writes(shared, timing, move |lib| {
+        let _still = sync.pause();
         Ok(lib.rewind(&point, &|done, total| told.set(done, total))?.into())
     })
     .await;

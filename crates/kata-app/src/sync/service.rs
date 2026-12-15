@@ -234,12 +234,23 @@ impl SyncService {
     /// pause is dropped: for a rewind, whose writes no round may wait on.
     /// What is asked meanwhile runs once it is.
     pub fn pause(&self) -> Paused<'_> {
+        self.hold_still();
+        Paused { service: self }
+    }
+
+    /// As [`SyncService::pause`], for one who shares the service.
+    #[must_use]
+    pub fn hold(self: &Arc<Self>) -> HeldPause {
+        self.hold_still();
+        HeldPause { service: Arc::clone(self) }
+    }
+
+    fn hold_still(&self) {
         let mut inbox = lock(&self.shared.inbox);
         inbox.paused += 1;
         while inbox.in_round {
             inbox = self.shared.idle.wait(inbox).unwrap_or_else(PoisonError::into_inner);
         }
-        Paused { service: self }
     }
 
     /// Rounds run so far.
@@ -280,6 +291,17 @@ impl SyncService {
 #[must_use = "sync resumes as soon as this is dropped"]
 pub struct Paused<'a> {
     service: &'a SyncService,
+}
+
+/// As [`Paused`], held by one who shares the service.
+pub struct HeldPause {
+    service: Arc<SyncService>,
+}
+
+impl Drop for HeldPause {
+    fn drop(&mut self) {
+        self.service.tell(|i| i.paused -= 1);
+    }
 }
 
 impl Drop for Paused<'_> {
