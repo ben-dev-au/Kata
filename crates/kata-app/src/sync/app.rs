@@ -250,6 +250,7 @@ impl SyncHandle {
             folder: root.as_ref().zip(folder).map(|(root, folder)| Picked {
                 folder: Box::new(LocalFolder::new(root.clone())),
                 name: display_name(folder),
+                may_lag: true,
             }),
             data_dir,
             study_writer: Some(writer),
@@ -279,7 +280,7 @@ impl SyncHandle {
         };
         let service = Arc::new(SyncService::start(Parts {
             library,
-            folder: Some(Picked { folder: Box::new(Unreachable), name: "the sync folder".to_string() }),
+            folder: Some(Picked { folder: Box::new(Unreachable), name: "the sync folder".to_string(), may_lag: false }),
             data_dir,
             study_writer: Some(writer),
             timing: timing_for(CAN_WATCH),

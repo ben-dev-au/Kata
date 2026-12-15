@@ -64,6 +64,10 @@ impl WallClock for SharedClock {
 pub struct Picked {
     pub folder: Box<dyn Folder>,
     pub name: String,
+    /// Whether it may list nothing for a while after launch (a provider
+    /// such as iCloud still starting), so a known folder looking new waits
+    /// a minute before it is called missing. One known unreachable doesn't.
+    pub may_lag: bool,
 }
 
 /// What the service is made from.
@@ -354,7 +358,9 @@ struct Worker {
     shared: Arc<Shared>,
     on_changes: Option<OnChanges>,
     /// When this worker started, by the service's clock.
-    started_ms: i64,
+    /// Until when a known folder that looks new is waited for (see
+    /// [`Picked::may_lag`]).
+    grace_until: i64,
 }
 
 impl Worker {
@@ -364,6 +370,7 @@ impl Worker {
             eprintln!("kata: sync settings couldn't be read: {e}");
             SyncSettings { install: uuid::Uuid::now_v7(), choice: None, seen_format: false }
         });
+        let may_lag = parts.folder.as_ref().is_some_and(|picked| picked.may_lag);
         let transport = parts.folder.map(|picked| {
             let progress = Arc::clone(&shared);
             let mut t = FolderTransport::new(AnyFolder(picked.folder), Box::new(parts.clock.clone()))
@@ -392,7 +399,7 @@ impl Worker {
             schedule: Schedule::new(parts.timing, now),
             shared,
             on_changes: parts.on_changes,
-            started_ms: now,
+            grace_until: if may_lag { now.saturating_add(START_GRACE_MS) } else { now },
         }
     }
 
@@ -474,7 +481,7 @@ impl Worker {
         if self.settings.seen_format {
             let gone = match format_there(transport.folder()) {
                 Some(true) => None,
-                Some(false) if now.saturating_sub(self.started_ms) >= START_GRACE_MS => Some(SyncState::FolderGone),
+                Some(false) if now >= self.grace_until => Some(SyncState::FolderGone),
                 Some(false) | None => Some(SyncState::Waiting),
             };
             if let Some(state) = gone {

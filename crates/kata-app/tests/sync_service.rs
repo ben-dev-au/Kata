@@ -113,7 +113,7 @@ fn start_in(dir: tempfile::TempDir, root: &Path, clock: &ManualClock, writes: &M
     let telling = Arc::clone(&told);
     let sync = SyncService::start(Parts {
         library: Library::open(&file, Box::new(clock.clone())).unwrap(),
-        folder: Some(Picked { folder: Box::new(folder), name: "Kata sync".into() }),
+        folder: Some(Picked { folder: Box::new(folder), name: "Kata sync".into(), may_lag: true }),
         data_dir: dir.path().to_path_buf(),
         study_writer: Some(study.device()),
         timing,

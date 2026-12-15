@@ -99,9 +99,10 @@ fn a_bookmark_that_no_longer_resolves_says_the_folder_is_missing() {
     sync.opened(dir.path(), writer);
     sync.settle();
     let status = sync.status();
-    // Waiting at first, as iCloud may still be starting; a minute on it
-    // says missing (the sync service's own tests move the clock).
-    assert_eq!(status.state, SyncState::Waiting, "{}", status.line);
+    // Missing at once: a bookmark that didn't resolve isn't a folder still
+    // listing, so it doesn't wait out the first minute (and every return
+    // to Kata tries the bookmark again).
+    assert_eq!(status.state, SyncState::FolderGone, "{}", status.line);
     // Backups still run, beside the library.
     assert_eq!(sync.backup_root(), Some(dir.path().to_path_buf()));
     assert_eq!(
