@@ -90,18 +90,11 @@ pub async fn open() -> Result<JsValue, JsValue> {
     .map_err(js)?;
     lib.time_renders(Box::new(RenderTimer));
     let mut demo = Demo::new(lib);
-    if !has_decks(&mut demo)? {
+    if demo.is_new().map_err(|e| to_page(&e).unwrap_or_else(|e| e))? {
         add_samples(&mut demo)?;
     }
     OPEN.with(|o| *o.borrow_mut() = Some(demo));
     to_page(&json!({ "kept": kept }))
-}
-
-fn has_decks(demo: &mut Demo) -> Result<bool, JsValue> {
-    let decks = demo
-        .call("decks", json!({ "day": { "zone": "UTC", "now": BrowserClock.now_ms() } }))
-        .map_err(|e| to_page(&e).unwrap_or_else(|e| e))?;
-    Ok(decks.get("decks").and_then(Value::as_array).is_some_and(|d| !d.is_empty()))
 }
 
 fn add_samples(demo: &mut Demo) -> Result<(), JsValue> {

@@ -278,3 +278,20 @@ fn an_answer_is_written_after_the_edit_before_it() {
     let state = call(&mut demo, "settle_writes", json!({}));
     assert_eq!(state["gone"], json!([queued["ticket"]]), "{state}");
 }
+
+/// The samples go into a new library only: one whose decks are all
+/// archived, or deleted and still restorable, is not new.
+#[test]
+fn a_library_is_new_until_it_has_a_deck_of_any_kind() {
+    let lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let mut demo = Demo::new(lib);
+    assert!(demo.is_new().unwrap());
+    let archived = call(&mut demo, "create_deck", json!({ "name": "Rivers", "collection": null }));
+    call(&mut demo, "set_archived", json!({ "kind": "deck", "id": archived, "archived": true }));
+    assert!(!demo.is_new().unwrap(), "an archived deck");
+
+    let mut demo = Demo::new(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap());
+    let deleted = call(&mut demo, "create_deck", json!({ "name": "Rivers", "collection": null }));
+    call(&mut demo, "delete_tree", json!({ "id": deleted }));
+    assert!(!demo.is_new().unwrap(), "a deck in Recently deleted");
+}

@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use kata_core::day::Day;
 use kata_core::event::CardField;
 use kata_core::ids::{CardId, EventId};
 use kata_core::store::Library;
@@ -161,6 +162,21 @@ impl Demo {
     #[must_use]
     pub fn into_library(self) -> Library {
         self.lib
+    }
+
+    /// Whether the library has never held a deck the person can see or
+    /// bring back: not live, archived or recently deleted. The page adds the
+    /// sample decks to a new library only, so archiving them all doesn't
+    /// bring them back.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn is_new(&self) -> Result<bool, CommandError> {
+        // Which day it is doesn't change whether a deck exists.
+        let day = Day::in_zone("UTC", self.lib.now_ms())?;
+        Ok(self.lib.decks(&day)?.is_empty()
+            && self.lib.hidden_decks(&day)?.is_empty()
+            && crate::recently_deleted(&self.lib)?.is_empty())
     }
 
     /// Whether an editor's edit is waiting to be written.
