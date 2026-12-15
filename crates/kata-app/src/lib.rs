@@ -690,7 +690,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 leave(app, &shared_at_exit);
                 // After the writes are settled, so the last round carries them.
-                sync_at_exit.stop();
+                sync_at_exit.finish();
             }
         });
 }

@@ -105,6 +105,12 @@ impl Schedule {
         .unwrap_or(self.last)
     }
 
+    /// Whether a write is still waiting for its round.
+    #[must_use]
+    pub const fn owes_write(&self) -> bool {
+        self.wrote.is_some()
+    }
+
     /// Whether a round is owed at `now_ms`.
     #[must_use]
     pub fn due(&self, now_ms: i64) -> bool {

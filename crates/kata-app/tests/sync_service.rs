@@ -501,6 +501,18 @@ fn a_relaunch_keeps_one_media_use_file() {
 }
 
 #[test]
+fn quitting_sends_a_write_still_waiting() {
+    let (_keep, clock, mut a, b) = pair();
+    after(&clock, 0, &[&a, &b]);
+    add(&mut a.study, 2);
+    a.sync.poke();
+    a.sync.finish();
+    b.sync.folder_changed();
+    after(&clock, 250, &[&b]);
+    assert_eq!(cards(&b.study), 2, "the last round carried them");
+}
+
+#[test]
 fn stop_finishes_the_round_in_hand() {
     let (_keep, _clock, a) = slowed();
     let before = a.sync.rounds();

@@ -108,7 +108,8 @@ struct Inbox {
     nudges: Vec<Nudge>,
     in_front: Option<bool>,
     use_folder: bool,
-    stop: bool,
+    /// Asked to stop, and how.
+    stop: Option<Stop>,
     /// Pauses held: no round starts while any is.
     paused: u32,
     /// A round is under way on the thread.
@@ -117,6 +118,15 @@ struct Inbox {
     asked: u64,
     settled: u64,
     rounds: u64,
+}
+
+/// How the thread stops.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// Once the round in hand (if any) finishes.
+    Now,
+    /// As `Now`, after a last round for a write still waiting (quitting).
+    SendingWaiting,
 }
 
 struct Shared {
@@ -225,7 +235,7 @@ impl SyncService {
         inbox.asked += 1;
         let want = inbox.asked;
         self.shared.wake.notify_all();
-        while inbox.settled < want && !inbox.stop {
+        while inbox.settled < want && inbox.stop.is_none() {
             inbox = self.shared.idle.wait(inbox).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -278,9 +288,21 @@ impl SyncService {
         }
     }
 
+    /// As [`SyncService::stop`], on quitting: a write still waiting for
+    /// its quiet goes out in one last round first.
+    pub fn finish(&self) {
+        self.end(Stop::SendingWaiting);
+    }
+
     /// Finishes the round in hand, then stops the thread.
     pub fn stop(&self) {
-        self.tell(|i| i.stop = true);
+        self.end(Stop::Now);
+    }
+
+    fn end(&self, how: Stop) {
+        self.tell(|i| {
+            i.stop.get_or_insert(how);
+        });
         if let Some(thread) = lock(&self.thread).take() {
             let _ = thread.join();
         }
@@ -391,7 +413,16 @@ impl Worker {
                 self.save_settings();
                 self.schedule.nudge(Nudge::Now, now);
             }
-            if inbox.stop {
+            if let Some(how) = inbox.stop {
+                let last = matches!(how, Stop::SendingWaiting) && inbox.paused == 0 && self.schedule.owes_write();
+                if last && self.transport.is_some() {
+                    inbox.in_round = true;
+                    drop(inbox);
+                    self.round(now);
+                    inbox = lock(&self.shared.inbox);
+                    inbox.in_round = false;
+                    inbox.rounds += 1;
+                }
                 inbox.settled = inbox.asked;
                 self.shared.idle.notify_all();
                 return;

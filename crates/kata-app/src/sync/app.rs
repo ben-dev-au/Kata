@@ -295,6 +295,15 @@ impl SyncHandle {
         }
     }
 
+    /// Stops the service on quitting: a write still waiting goes out in
+    /// one last round first.
+    pub fn finish(&self) {
+        let running = lock(&self.running).take();
+        if let Some(running) = running {
+            running.service.finish();
+        }
+    }
+
     /// Sync through `folder` from now on.
     pub fn choose(&self, folder: &Path) {
         // Stopped first: its thread saves `sync.json` too, and must not
