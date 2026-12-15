@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -226,6 +226,18 @@ const V9: &str = "ALTER TABLE collections ADD COLUMN delete_batch TEXT;
     ALTER TABLE decks ADD COLUMN delete_batch TEXT;
     ALTER TABLE cards ADD COLUMN delete_batch TEXT;";
 
+/// Version 10: importing (Phase 9). Where an imported card came from and
+/// the version of it the card last took, and the latest of the source's
+/// answer times it has taken in, so a file can come in again; indexed by
+/// source, deleted cards included, so a card deleted here is never brought
+/// back.
+const V10: &str = "
+ALTER TABLE cards ADD COLUMN source TEXT;
+ALTER TABLE cards ADD COLUMN source_version INTEGER;
+ALTER TABLE cards ADD COLUMN source_answers INTEGER;
+CREATE INDEX cards_by_source ON cards (source) WHERE source IS NOT NULL;
+";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -314,6 +326,11 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     // so each count read it from the file again (about 1 ms); 8 MB keeps it.
     // Pages are taken only as they are read, so a small library uses less.
     conn.pragma_update(None, "cache_size", -8_000)?;
+    // Within a transaction each write keeps an undo copy of the pages it
+    // changes; by default that copy goes to a temporary file, which was two
+    // thirds of applying a large sync (2.7 times slower). In memory, it is
+    // bounded by one statement's changes.
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     if found < SCHEMA_VERSION {
         upgrade(conn)?;
     }
@@ -382,6 +399,9 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
             tx.execute_batch("UPDATE decks SET edited = 0")?;
             super::apply::work_out_times(&tx)?;
         }
+    }
+    if found < 10 {
+        tx.execute_batch(V10)?;
     }
     // Last, on the whole schema: refreshing prompts writes every column a
     // prompt carries now.

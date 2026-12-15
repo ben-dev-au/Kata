@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, UNDO_V9, card, device_at, exchange};
+use common::{HOUR_MS, T0, UNDO_V9, UNDO_V10, card, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
@@ -208,7 +208,7 @@ fn a_version_8_files_deletes_still_list_and_restore() {
     };
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V9} PRAGMA user_version = 8;"))
+        .execute_batch(&format!("{UNDO_V10} {UNDO_V9} PRAGMA user_version = 8;"))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
     let deleted = lib.recently_deleted(T0).unwrap();

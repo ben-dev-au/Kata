@@ -8,7 +8,8 @@
 //! nothing changes, every device holds the same library and every event any
 //! device made, a new device gets them all from the folder alone, every
 //! backup restores, and the folder holds nothing outside the sync format's
-//! layout. Images added on any device reach every device, and a new one.
+//! layout. Images and text files added on any device reach every device,
+//! and a new one.
 
 mod sim;
 
@@ -32,7 +33,8 @@ use sim::{Faults, Sim, SimFolder};
 const FRONTS: [&str; 4] = ["a", "b", "{{c1::x}}", "{{c1::x}} {{c2::y}}"];
 const KINDS: [CardKind; 3] = [CardKind::Basic, CardKind::Reversed, CardKind::Cloze];
 const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
-/// How many different images the run adds: a PNG with 0 to 3 bytes after its end.
+/// How many different images the run adds: a PNG with 0 to 3 bytes after its
+/// end, or one of as many text files (a field too long for a card).
 const IMAGES: usize = 4;
 /// The most devices at once, counting copies.
 const MAX_DEVICES: usize = 6;
@@ -76,7 +78,8 @@ enum Step {
         deck: usize,
         on: bool,
     },
-    /// Add an image, as a card's picture would be.
+    /// Add an image, as a card's picture would be, or (for `which` past the
+    /// images) a text file, as an imported field too long for a card is.
     Image {
         device: usize,
         which: usize,
@@ -110,7 +113,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (d(), i(), 0..FRONTS.len()).prop_map(|(device, card, front)| Step::Edit { device, card, front }),
         1 => (d(), i()).prop_map(|(device, card)| Step::Delete { device, card }),
         3 => (d(), i(), 0..GRADES.len()).prop_map(|(device, prompt, grade)| Step::Review { device, prompt, grade }),
-        1 => (d(), 0..IMAGES).prop_map(|(device, which)| Step::Image { device, which }),
+        1 => (d(), 0..2 * IMAGES).prop_map(|(device, which)| Step::Image { device, which }),
         1 => d().prop_map(|device| Step::NewDeck { device }),
         2 => (d(), i(), prop::option::of(i())).prop_map(|(device, deck, parent)| Step::Nest { device, deck, parent }),
         1 => (d(), i(), any::<bool>()).prop_map(|(device, deck, on)| Step::Archive { device, deck, on }),
@@ -347,7 +350,12 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) -> BTreeSet<String> {
                 }
             }
             Step::Image { device, which } => {
-                let stored = devices[device % n].lib.add_media(&image(which)).unwrap();
+                let lib = &mut devices[device % n].lib;
+                let stored = if which < IMAGES {
+                    lib.add_media(&image(which)).unwrap()
+                } else {
+                    lib.add_text(&format!("made-up long field {which}\n").repeat(1_000)).unwrap()
+                };
                 images.insert(stored.trim_start_matches("media/").to_owned());
             }
             Step::Sync { device } => {

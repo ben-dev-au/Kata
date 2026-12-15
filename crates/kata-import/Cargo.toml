@@ -1,0 +1,30 @@
+[package]
+name = "kata-import"
+description = "Reads other apps' flashcard files (Anki, Mochi, text, spreadsheets, notes) into a plan Kata can import."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Read-only SQLite with Anki's own text order registered, a guard on how
+# long each statement runs (timed from its start), and a cap on any one value.
+rusqlite = { workspace = true, features = ["collation", "hooks", "limits", "trace"] }
+html5ever.workspace = true
+# The library's card types and the cards already imported, which a plan matches.
+kata-core.workspace = true
+quick-xml.workspace = true
+ruzstd.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
+peak_alloc = "=0.3.0"
+tempfile.workspace = true
+
+[lints]
+workspace = true

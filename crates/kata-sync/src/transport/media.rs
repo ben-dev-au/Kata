@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::fs;
 
 use kata_core::store::Library;
-use kata_core::store::media::{MEDIA_BYTES, MEDIA_DIR, is_media_name, name_for};
+use kata_core::store::media::{MEDIA_BYTES, MEDIA_DIR, holds, is_media_name};
 
 use super::{FolderTransport, PATIENCE, Strikes, SyncError, SyncReport, count_wait, failed, is_passing};
 use crate::folder::{Folder, Listed};
@@ -58,7 +58,8 @@ impl<F: Folder> FolderTransport<F> {
         Ok(())
     }
 
-    /// Read one image from the folder and keep it if it matches its name.
+    /// Read one stored file (an image or text) from the folder and keep it if
+    /// it matches its name.
     fn take_media(
         &mut self,
         library: &mut Library,
@@ -86,17 +87,17 @@ impl<F: Folder> FolderTransport<F> {
                 return;
             }
         };
-        if name_for(&bytes).as_deref() != Some(entry.name.as_str()) {
+        if !holds(&entry.name, &bytes) {
             count_wait(round.strike(before, &path) < PATIENCE, report);
             return;
         }
-        if library.add_media(&bytes).is_err() {
+        if library.add_stored(&entry.name, &bytes).is_err() {
             report.skipped += 1;
         }
     }
 }
 
-/// Copy one of this library's images into the folder, if its file still
+/// Copy one of this library's stored files into the folder, if it still
 /// matches its name.
 fn give_media<F: Folder>(
     folder: &F,
@@ -108,7 +109,7 @@ fn give_media<F: Folder>(
         report.skipped += 1;
         return Ok(());
     };
-    if name_for(&bytes).as_deref() != Some(name) {
+    if !holds(name, &bytes) {
         report.skipped += 1;
         return Ok(());
     }

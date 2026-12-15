@@ -1512,6 +1512,35 @@ export class FakeCore implements CoreApi {
     this.#reviewNow(prompt, grade, "flip", durationMs, at);
   }
 
+  /**
+   * For tests, until the import screens use it: basic cards from a file into
+   * `deckId`, each with its answers, as the core's import writes them. An
+   * answer given twice comes in once; those dated after `startedMs` move back
+   * to it, a millisecond apart, in their own order. Returns the new cards.
+   */
+  importCards(deckId: string, cards: { answers: { key: string; grade: Grade; at: number }[] }[], startedMs: number): string[] {
+    const made: string[] = [];
+    const answers: { card: string; key: string; grade: Grade; at: number }[] = [];
+    for (const c of cards) {
+      const id = this.addCard(deckId, "basic", `Q${String(made.length)}`, `a${String(made.length)}`);
+      made.push(id);
+      const seen = new Set<string>();
+      for (const a of c.answers) {
+        if (seen.has(`${a.key}@${String(a.at)}`)) continue;
+        seen.add(`${a.key}@${String(a.at)}`);
+        answers.push({ card: id, ...a });
+      }
+    }
+    // A stable sort: answers at one time keep the file's order.
+    answers.sort((a, b) => a.at - b.at);
+    let moved = 0;
+    for (const a of answers) {
+      const at = a.at > startedMs ? startedMs + moved++ : a.at;
+      this.#reviewNow({ card: a.card, key: a.key }, a.grade, "flip", 10_000, at);
+    }
+    return made;
+  }
+
   /** For tests, until a screen sets it: mark a card nice to learn, or not, as an edit elsewhere would. */
   markNice(cardId: string, value: boolean): void {
     const card = this.#cardsById.get(cardId);

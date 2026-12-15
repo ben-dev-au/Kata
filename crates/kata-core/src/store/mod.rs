@@ -11,6 +11,7 @@ mod codec;
 mod edit;
 mod export;
 pub(crate) mod fold;
+mod import;
 pub mod media;
 mod organise;
 mod queries;
@@ -34,7 +35,7 @@ use std::time::Duration;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use self::apply::{DECK_IS_LIVE, Table, apply_event, entity_clock, seq_value, target};
+use self::apply::{DECK_IS_LIVE, Pending, Table, apply_event, entity_clock, finish, seq_value, target};
 use self::codec::{card_field_value, collection_field_value, deck_field_value, hlc_key};
 use crate::clock::{Hlc, HlcClock, WallClock};
 use crate::error::{CoreError, Result};
@@ -48,6 +49,9 @@ use crate::version_vector::VersionVector;
 
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
+pub use self::import::{
+    BatchReport, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, SourceState,
+};
 pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
@@ -107,11 +111,12 @@ pub struct Library {
     render_after_write: BTreeSet<uuid::Uuid>,
 }
 
-/// Where `commit` writes: its own transaction, or a savepoint inside the
-/// one `in_write` holds.
+/// Where `commit` writes: its own transaction, a savepoint inside the one
+/// `in_write` holds, or straight into that one (`commit_whole`).
 enum Write<'c> {
     Own(rusqlite::Transaction<'c>),
     Within(rusqlite::Savepoint<'c>),
+    Open(&'c Connection),
 }
 
 impl std::ops::Deref for Write<'_> {
@@ -120,6 +125,7 @@ impl std::ops::Deref for Write<'_> {
         match self {
             Self::Own(tx) => tx,
             Self::Within(savepoint) => savepoint,
+            Self::Open(conn) => conn,
         }
     }
 }
@@ -129,6 +135,8 @@ impl Write<'_> {
         match self {
             Self::Own(tx) => tx.commit(),
             Self::Within(savepoint) => savepoint.commit(),
+            // `in_write` commits it, or rolls it back if anything fails.
+            Self::Open(_) => Ok(()),
         }
     }
 }
@@ -686,6 +694,7 @@ impl Library {
         let (mut hlc, _) = position(&tx, self.device)?;
         let mut report = ApplyReport::default();
         let mut applied = Vec::with_capacity(events.len());
+        let mut pending = Pending::default();
         for event in events {
             if event.id.seq == 0 || event.hlc.device != event.id.device {
                 return Err(CoreError::InvalidInput(format!(
@@ -701,11 +710,12 @@ impl Library {
                 continue;
             }
             hlc.observe(event.hlc, now);
-            apply_event(&tx, &self.scheduler, event)?;
+            apply_event(&tx, event, &mut pending)?;
             insert_event(&tx, event, Made::Elsewhere)?;
             report.applied += 1;
             applied.push(event);
         }
+        finish(&tx, &self.scheduler, pending)?;
         // Render each changed card once, however many of its edits arrived.
         let changed = render::cards_to_render(applied);
         render::invalidate(&tx, &changed)?;
@@ -728,11 +738,13 @@ impl Library {
         }
         tx.execute("DELETE FROM rendered", [])?;
         {
+            let mut pending = Pending::default();
             let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;
             for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 let event: Event = serde_json::from_str(&body?)?;
-                apply_event(&tx, &self.scheduler, &event)?;
+                apply_event(&tx, &event, &mut pending)?;
             }
+            finish(&tx, &self.scheduler, pending)?;
         }
         tx.commit()?;
         // Every render is gone, so a card held back as timed out renders
@@ -808,6 +820,25 @@ impl Library {
         ops: Vec<Op>,
         read: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<(Vec<Event>, T)> {
+        self.write_ops(ops, read, true)
+    }
+
+    /// As `commit`, inside `in_write`, writing straight into its transaction
+    /// with no savepoint: a failure anywhere rolls back all `in_write` did.
+    /// For one big write (an import batch): under a savepoint SQLite's
+    /// in-memory journal grows with the whole batch and is walked again at
+    /// the end of every statement, so the time grows with its square.
+    fn commit_whole(&mut self, ops: Vec<Op>) -> Result<Vec<Event>> {
+        debug_assert!(!self.conn.is_autocommit(), "commit_whole runs inside in_write");
+        self.write_ops(ops, |_| Ok(()), false).map(|(events, ())| events)
+    }
+
+    fn write_ops<T>(
+        &mut self,
+        ops: Vec<Op>,
+        read: impl FnOnce(&Connection) -> Result<T>,
+        savepoint: bool,
+    ) -> Result<(Vec<Event>, T)> {
         for op in &ops {
             if op.largest_field() > MAX_FIELD_BYTES {
                 return Err(CoreError::FieldTooLarge { limit: MAX_FIELD_BYTES });
@@ -815,13 +846,16 @@ impl Library {
         }
         let now = self.wall.now_ms();
         let within = !self.conn.is_autocommit();
-        let tx = if within {
+        let tx = if within && !savepoint {
+            Write::Open(&self.conn)
+        } else if within {
             Write::Within(self.conn.savepoint()?)
         } else {
             Write::Own(self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
         };
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
+        let mut pending = Pending::default();
         // One write is one change: its deletes are one delete.
         let first = EventId { device: self.device, seq };
         for mut op in ops {
@@ -838,11 +872,12 @@ impl Library {
                 None => hlc.tick(now),
             };
             let event = Event { id: EventId { device: self.device, seq }, hlc: reading, op };
-            apply_event(&tx, &self.scheduler, &event)?;
+            apply_event(&tx, &event, &mut pending)?;
             insert_event(&tx, &event, Made::Here)?;
             seq += 1;
             events.push(event);
         }
+        finish(&tx, &self.scheduler, pending)?;
         let changed = render::cards_to_render(&events);
         render::invalidate(&tx, &changed)?;
         save_hlc(&tx, &hlc)?;

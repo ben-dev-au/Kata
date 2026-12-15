@@ -11,10 +11,13 @@ use common::{device_at, send};
 use kata_core::CoreError;
 use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
-use kata_core::event::{CardField, DeckField, EntityRef};
+use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{Ask, EditOutcome, EditStamp, Library, Scope, StudyQuery};
+use kata_core::store::{
+    Ask, EditOutcome, EditStamp, ImportBatch, ImportCard, ImportCollection, ImportReview, Library, Scope,
+    StudyQuery,
+};
 use serde_json::Value;
 
 /// The fields a step sets, as an edit: any of `kind`, `front` and `back`.
@@ -121,6 +124,7 @@ impl Story {
                 self.answers.push(done.review);
             }
             "answerElsewhere" => self.answer_elsewhere(arg),
+            "import" => self.import(arg, at),
             "today" => self.today(arg, at),
             "undo" => {
                 let n = usize::try_from(arg.as_u64().unwrap()).unwrap();
@@ -163,6 +167,63 @@ impl Story {
             "study" => self.study(arg, at),
             other => panic!("{at}: no step {other}"),
         }
+    }
+
+    /// Basic cards from a file into the deck named, each with its answers
+    /// (`at` from now, so some can be dated after the import began).
+    fn import(&mut self, arg: &Value, at: &str) {
+        let deck = arg["deck"].as_str().unwrap().to_owned();
+        let now = self.clock.now_ms();
+        let first = self.cards.len();
+        let cards = arg["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let n = first + i;
+                let reviews = c["answers"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|a| ImportReview {
+                        key: match a["key"].as_str().unwrap_or("front") {
+                            "front" => PromptKey::Front,
+                            "back" => PromptKey::Back,
+                            other => panic!("{at}: no key {other}"),
+                        },
+                        grade: serde_json::from_value(a["grade"].clone()).unwrap(),
+                        at_ms: now + a["at"].as_i64().unwrap(),
+                        duration_ms: 10_000,
+                    })
+                    .collect();
+                ImportCard {
+                    matched: None,
+                    take_fields: true,
+                    keep_edits: false,
+                    deck: vec![deck.clone()],
+                    new: NewCard {
+                        kind: CardKind::Basic,
+                        front: format!("Q{n}"),
+                        back: format!("a{n}"),
+                        extra: String::new(),
+                        tags: vec![],
+                    },
+                    source: Some(SourceMark { id: format!("anki:{n}"), version: 1 }),
+                    added: None,
+                    suspended: false,
+                    reviews,
+                }
+            })
+            .collect();
+        let batch = ImportBatch { collection: ImportCollection::New("File".into()), cards, started_ms: now };
+        self.lib.import_batch(&batch).unwrap();
+        let made = self.lib.sources("anki:").unwrap();
+        for n in first..first + batch.cards.len() {
+            self.cards.push(made[&format!("anki:{n}")].card);
+        }
+        let id = self.lib.decks(&self.day()).unwrap().into_iter().find(|d| d.name == deck).unwrap().id;
+        self.decks.insert(deck, id);
     }
 
     /// Moving, archiving, deleting a tree and Recently deleted, by deck name.

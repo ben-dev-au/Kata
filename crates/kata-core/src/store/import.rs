@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Importing: a batch of cards from a file, with their answers, written in
+//! one go, and the marks that let the same file come in again.
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{OptionalExtension, params};
+use uuid::Uuid;
+
+use super::Library;
+use super::apply::{DECK_IS_LIVE, Table};
+use crate::error::{CoreError, Result};
+use crate::event::{CardField, CollectionField, DeckField, Op, Review, SourceMark};
+use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
+use crate::model::{Grade, NewCard, StudyMode};
+
+/// The longest source id a card keeps, in bytes.
+pub const MAX_SOURCE_ID_BYTES: usize = 200;
+
+/// The card fields a person edits; a later clock on any of them than on
+/// the source mark means the card was edited since it took the file's.
+const CONTENT_FIELDS: &str = "'kind', 'front', 'back', 'extra', 'tags', 'choices'";
+
+/// Where a batch's new cards go.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ImportCollection {
+    /// A collection made for the file, numbered (" 2") if the name is taken.
+    New(String),
+    /// One made by an earlier batch, or the one matched cards are in.
+    Existing(CollectionId),
+}
+
+/// Cards from a file, written in one transaction.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ImportBatch {
+    pub collection: ImportCollection,
+    pub cards: Vec<ImportCard>,
+    /// When the import began: an answer dated after it is moved back to it.
+    pub started_ms: i64,
+}
+
+/// One card from a file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ImportCard {
+    /// The library's card from the same source, if there is one.
+    pub matched: Option<CardId>,
+    /// A matched card takes the file's fields (and source mark) only when
+    /// set; its new answers come in either way.
+    pub take_fields: bool,
+    /// A matched card edited here since it last took the file's keeps the
+    /// edit instead, as decided when the batch is written: an edit made
+    /// after the plan was built is kept too (Update).
+    pub keep_edits: bool,
+    /// The deck path, top first, for a new card. A matched card stays put.
+    pub deck: Vec<String>,
+    pub new: NewCard,
+    /// Where it came from; none for text, which has no ids to match by.
+    pub source: Option<SourceMark>,
+    /// When the source made it, kept for a new card only.
+    pub added: Option<i64>,
+    /// For a new card only.
+    pub suspended: bool,
+    pub reviews: Vec<ImportReview>,
+}
+
+/// One answer from a file, at the source's own time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ImportReview {
+    pub key: PromptKey,
+    pub grade: Grade,
+    pub at_ms: i64,
+    pub duration_ms: u32,
+}
+
+/// What a batch wrote.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BatchReport {
+    /// The collection the batch's new cards went to, for the next batch.
+    pub collection: CollectionId,
+    pub added: u32,
+    pub updated: u32,
+    pub reviews: u32,
+    /// Answers dated after the import began, moved back to it.
+    pub moved_from_future: u32,
+}
+
+/// What the library holds from one source id.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SourceState {
+    pub card: CardId,
+    /// The collection the card's deck sits in, if any.
+    pub collection: Option<CollectionId>,
+    /// The source's version the card last took.
+    pub version: i64,
+    /// The latest source answer time the card has taken (0 for none).
+    pub answers_to: i64,
+    /// A content field was edited after the card last took the file's.
+    pub edited_since: bool,
+    pub deleted: bool,
+}
+
+impl Library {
+    /// Writes a batch of cards from a file in one transaction: nothing is
+    /// kept if any part fails. New cards go to the deck at their path in the
+    /// batch's collection, made (parents first) if missing. A matched card
+    /// takes the file's fields only when `take_fields` is set (and, with
+    /// `keep_edits`, it has no edit since), and one that is deleted is never
+    /// written. Answers at or before a card's mark, or
+    /// given twice, are skipped; the rest keep their own times, except those
+    /// after `started_ms`, which move back to it in order.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a source id that is empty or over 200 bytes, or a
+    /// new card with no deck; `NotFound` for a matched card or collection
+    /// that doesn't exist; `FieldTooLarge` past 256 KB.
+    pub fn import_batch(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
+        for c in &batch.cards {
+            if c.source.as_ref().is_some_and(|s| s.id.is_empty() || s.id.len() > MAX_SOURCE_ID_BYTES) {
+                return Err(CoreError::InvalidInput(format!(
+                    "a source id must be 1 to {MAX_SOURCE_ID_BYTES} bytes"
+                )));
+            }
+            if c.matched.is_none() && c.deck.is_empty() {
+                return Err(CoreError::InvalidInput("a new card needs a deck".into()));
+            }
+        }
+        self.in_write(|lib| lib.import_within(batch))
+    }
+
+    /// Every card whose source id starts with `prefix`, deleted ones
+    /// included, by source id; where two share one, the lowest card id.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT c.id, d.tree_collection, c.source, c.source_version, c.source_answers, c.live,
+                    EXISTS (SELECT 1 FROM field_clocks f
+                            WHERE f.entity = c.id AND f.field IN ({CONTENT_FIELDS})
+                              AND f.hlc > (SELECT s.hlc FROM field_clocks s
+                                           WHERE s.entity = c.id AND s.field = 'source'))
+             FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
+             WHERE c.source >= ?1 AND c.source < ?2
+             ORDER BY c.id"
+        ))?;
+        let mut found = HashMap::new();
+        let rows = stmt.query_map(params![prefix, format!("{prefix}\u{10FFFF}")], |r| {
+            Ok((
+                r.get::<_, String>(2)?,
+                SourceState {
+                    card: CardId::from_uuid(r.get(0)?),
+                    collection: r.get::<_, Option<Uuid>>(1)?.map(CollectionId::from_uuid),
+                    version: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    answers_to: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                    deleted: !r.get::<_, bool>(5)?,
+                    edited_since: r.get(6)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (source, state) = row?;
+            found.entry(source).or_insert(state);
+        }
+        Ok(found)
+    }
+
+    fn import_within(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
+        let mut ops = Vec::new();
+        let collection = match &batch.collection {
+            ImportCollection::Existing(id) => {
+                self.require_live(Table::Collections, id.as_uuid(), "collection")?;
+                *id
+            }
+            ImportCollection::New(name) => {
+                let id = CollectionId::new();
+                let name = self.free_collection_name(name)?;
+                ops.push(Op::SetCollection { id, fields: vec![CollectionField::Name(name)] });
+                id
+            }
+        };
+        let mut report = BatchReport { collection, added: 0, updated: 0, reviews: 0, moved_from_future: 0 };
+        let mut decks = HashMap::new();
+        // Every answer the batch takes, with its card, sorted by the
+        // source's own time below so those moved back keep their order.
+        let mut answers: Vec<(CardId, ImportReview)> = Vec::new();
+        for c in &batch.cards {
+            let (id, mark, mut fields) = if let Some(id) = c.matched {
+                let (live, mark) = self.matched_state(id)?;
+                if !live {
+                    continue;
+                }
+                let mut fields = Vec::new();
+                if c.take_fields && !(c.keep_edits && self.edited_since_import(id)?) {
+                    fields = content(&c.new);
+                    fields.extend(c.source.clone().map(CardField::Source));
+                    report.updated += 1;
+                }
+                (id, mark, fields)
+            } else {
+                let deck = self.import_deck(&mut ops, &mut decks, collection, &c.deck)?;
+                let mut fields = vec![CardField::Deck(deck)];
+                fields.extend(content(&c.new));
+                fields.extend([CardField::Suspended(c.suspended), CardField::Choices(Vec::new())]);
+                fields.extend(c.source.clone().map(CardField::Source));
+                fields.extend(c.added.map(CardField::Added));
+                report.added += 1;
+                (CardId::new(), None, fields)
+            };
+            let mut seen = HashSet::new();
+            let mut latest = mark;
+            for r in &c.reviews {
+                if mark.is_some_and(|m| r.at_ms <= m) || !seen.insert((r.key, r.at_ms)) {
+                    continue;
+                }
+                latest = Some(latest.map_or(r.at_ms, |l| l.max(r.at_ms)));
+                answers.push((id, *r));
+            }
+            if let Some(latest) = latest.filter(|&l| Some(l) != mark) {
+                fields.push(CardField::SourceAnswers(latest));
+            }
+            if !fields.is_empty() {
+                ops.push(Op::SetCard { id, fields });
+            }
+        }
+        answers.sort_by_key(|(_, r)| r.at_ms);
+        for (card, r) in answers {
+            let reviewed_at_ms = if r.at_ms > batch.started_ms {
+                // Each a millisecond after the last moved, in their own order.
+                let at = batch.started_ms.saturating_add(i64::from(report.moved_from_future));
+                report.moved_from_future += 1;
+                at
+            } else {
+                r.at_ms
+            };
+            ops.push(Op::Review(Review {
+                prompt: PromptRef { card, key: r.key },
+                grade: r.grade,
+                mode: StudyMode::Flip,
+                reviewed_at_ms,
+                duration_ms: r.duration_ms,
+            }));
+            report.reviews += 1;
+        }
+        self.commit_whole(ops)?;
+        Ok(report)
+    }
+
+    /// Whether a matched card is live, and its source answer mark.
+    fn matched_state(&self, id: CardId) -> Result<(bool, Option<i64>)> {
+        self.conn
+            .prepare_cached("SELECT live, source_answers FROM cards WHERE id = ?1")?
+            .query_row(params![id.as_uuid()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("card {id}")))
+    }
+
+    /// Whether a content field of the card was set after its source mark,
+    /// as `sources` reads it, now, inside the batch's transaction.
+    fn edited_since_import(&self, id: CardId) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM field_clocks f
+                                WHERE f.entity = ?1 AND f.field IN ({CONTENT_FIELDS})
+                                  AND f.hlc > (SELECT s.hlc FROM field_clocks s
+                                               WHERE s.entity = ?1 AND s.field = 'source'))"
+            ))?
+            .query_row(params![id.as_uuid()], |r| r.get(0))?)
+    }
+
+    /// `name`, or `name 2`, `name 3`... if a live collection has it.
+    fn free_collection_name(&self, name: &str) -> Result<String> {
+        let taken: HashSet<String> = self
+            .conn
+            .prepare_cached("SELECT name FROM collections WHERE live = 1")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // One of the first `taken.len() + 1` names is always free.
+        Ok((1..=taken.len() + 1)
+            .map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") })
+            .find(|candidate| !taken.contains(candidate))
+            .unwrap_or_else(|| name.to_string()))
+    }
+
+    /// The deck at `path` in `collection`: a live one already there, one made
+    /// earlier in this batch, or a new one (its parents first).
+    fn import_deck(
+        &self,
+        ops: &mut Vec<Op>,
+        made: &mut HashMap<Vec<String>, DeckId>,
+        collection: CollectionId,
+        path: &[String],
+    ) -> Result<DeckId> {
+        let mut parent: Option<DeckId> = None;
+        let mut find = self.conn.prepare_cached(&format!(
+            "SELECT d.id FROM decks d
+             WHERE d.tree_collection = ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
+             ORDER BY d.id LIMIT 1"
+        ))?;
+        for depth in 1..=path.len() {
+            let key = &path[..depth];
+            let id = if let Some(&id) = made.get(key) {
+                id
+            } else {
+                let name = &path[depth - 1];
+                let found: Option<Uuid> = find
+                    .query_row(params![collection.as_uuid(), parent.map(|p| p.as_uuid()), name], |r| r.get(0))
+                    .optional()?;
+                let id = found.map_or_else(
+                    || {
+                        let id = DeckId::new();
+                        let mut fields =
+                            vec![DeckField::Name(name.clone()), DeckField::Collection(Some(collection))];
+                        fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
+                        ops.push(Op::SetDeck { id, fields });
+                        id
+                    },
+                    DeckId::from_uuid,
+                );
+                made.insert(key.to_vec(), id);
+                id
+            };
+            parent = Some(id);
+        }
+        parent.ok_or_else(|| CoreError::InvalidInput("a new card needs a deck".into()))
+    }
+}
+
+/// A card's content fields as the file has them.
+fn content(card: &NewCard) -> Vec<CardField> {
+    vec![
+        CardField::Kind(card.kind),
+        CardField::Front(card.front.clone()),
+        CardField::Back(card.back.clone()),
+        CardField::Extra(card.extra.clone()),
+        CardField::Tags(card.tags.clone()),
+    ]
+}

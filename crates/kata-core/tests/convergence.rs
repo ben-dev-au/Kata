@@ -13,11 +13,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use kata_core::clock::{Hlc, MAX_DRIFT_MS, WallClock};
-use kata_core::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op};
-use kata_core::ids::{CardId, CollectionId, DeckId, PromptRef};
+use kata_core::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, SourceMark};
+use kata_core::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::Setting;
-use kata_core::store::Library;
+use kata_core::store::{ImportBatch, ImportCard, ImportCollection, ImportReview, Library};
 use kata_core::version_vector::VersionVector;
 use proptest::prelude::*;
 
@@ -125,6 +125,15 @@ enum Local {
     Set {
         setting: usize,
     },
+    /// Imports one card from a file: source `g<source>` at `version`, with
+    /// `answers` answers (some dated after now), matched to this device's
+    /// card from that source if it has one.
+    Import {
+        source: usize,
+        version: i64,
+        answers: usize,
+        take: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +194,8 @@ fn local() -> impl Strategy<Value = Local> {
         1 => (i(), any::<bool>()).prop_map(|(collection, on)| Local::ArchiveCollection { collection, on }),
         1 => (i(), any::<bool>()).prop_map(|(card, on)| Local::MarkNice { card, on }),
         2 => (0..SETTINGS.len()).prop_map(|setting| Local::Set { setting }),
+        2 => (0..3usize, 1..4i64, 0..5usize, any::<bool>())
+            .prop_map(|(source, version, answers, take)| Local::Import { source, version, answers, take }),
     ]
 }
 
@@ -387,11 +398,50 @@ impl Device {
                 self.organise(op);
             }
             Local::MarkNice { card, on } => self.edit(card, CardField::Nice(on)),
+            Local::Import { source, version, answers, take } => self.import(source, version, answers, take),
             Local::Set { setting } => {
                 let (setting, value) = SETTINGS[setting];
                 self.lib.set_setting(setting, value).unwrap();
             }
         }
+    }
+
+    fn import(&mut self, source: usize, version: i64, answers: usize, take: bool) {
+        let id = format!("anki:g{source}");
+        let state = self.lib.sources("anki:").unwrap().remove(&id);
+        let collection = state
+            .and_then(|s| s.collection)
+            .filter(|c| self.collections().contains(c))
+            .map_or_else(|| ImportCollection::New("File".into()), ImportCollection::Existing);
+        // The file's answers sit at fixed times, so a later version repeats
+        // the earlier ones; the last of them is after the import began.
+        let now = self.clock.now_ms();
+        let reviews = (0..answers)
+            .map(|i| ImportReview {
+                key: PromptKey::Front,
+                grade: GRADES[i % GRADES.len()],
+                at_ms: T0 + (i64::try_from(i).unwrap() - 3) * 600_000 + version * 60_000,
+                duration_ms: 1_000,
+            })
+            .collect();
+        let card = ImportCard {
+            matched: state.map(|s| s.card),
+            take_fields: take,
+            keep_edits: false,
+            deck: vec!["File".into(), ["a", "b"][source % 2].into()],
+            new: kata_core::model::NewCard {
+                kind: CardKind::Basic,
+                front: format!("v{version}"),
+                back: String::new(),
+                extra: String::new(),
+                tags: Vec::new(),
+            },
+            source: Some(SourceMark { id, version }),
+            added: Some(T0 - version * 86_400_000),
+            suspended: false,
+            reviews,
+        };
+        self.lib.import_batch(&ImportBatch { collection, cards: vec![card], started_ms: now }).unwrap();
     }
 
     fn edit(&mut self, card: usize, field: CardField) {

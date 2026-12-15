@@ -28,8 +28,13 @@ uuid = { workspace = true, features = ["js"] }
 # Entry points for other crates' tests only (`ids::seed_ids`). The app
 # never turns this on.
 testing = []
+# A count of folds, read by this crate's tests to check each batch folds a
+# prompt once. The app never turns this on.
+fold-count = []
 
 [dev-dependencies]
+# This crate's own tests see its test-only entry points.
+kata-core = { path = ".", features = ["fold-count"] }
 peak_alloc = "=0.3.0"
 proptest.workspace = true
 tempfile.workspace = true

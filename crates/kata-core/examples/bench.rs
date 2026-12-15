@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
-use kata_core::event::{CardField, DeckField, EntityRef};
-use kata_core::ids::{CardId, DeckId, PromptRef};
+use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
+use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
 use kata_core::settings::Setting;
-use kata_core::store::{Ask, Library, Scope, StudyQuery};
+use kata_core::store::{
+    Ask, ImportBatch, ImportCard, ImportCollection, ImportReview, Library, Scope, StudyQuery,
+};
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 50;
@@ -308,6 +310,83 @@ fn study(lib: &Library, decks: &[DeckId], day_start: i64, gate: &mut Gate) {
     );
 }
 
+/// Cards a file brings in per batch, as the import writes them.
+const IMPORT_BATCH: usize = 1_000;
+/// Answers a file brings in all, spread over its cards.
+const IMPORTED_ANSWERS: usize = 600_000;
+
+/// A file's cards as import batches: 35,000 cards in 50 sub-decks, with
+/// `answers` answers spread over them, the last a few dated after the
+/// import began.
+fn file_batches(answers: usize) -> Vec<Vec<ImportCard>> {
+    let per_card = answers / CARDS;
+    let started = T0 + 400 * DAY_MS;
+    let cards: Vec<ImportCard> = (0..CARDS)
+        .map(|n| {
+            let new = made_up(n);
+            let key = if new.kind == CardKind::Cloze {
+                PromptKey::Cloze(std::num::NonZeroU16::MIN)
+            } else {
+                PromptKey::Front
+            };
+            let first = T0 + i64::try_from(n).unwrap() * 1_000;
+            let reviews = (0..per_card)
+                .map(|r| ImportReview {
+                    key,
+                    grade: GRADES[(n + r) % 4],
+                    // A day apart, the last of every hundredth card tomorrow.
+                    at_ms: if r + 1 == per_card && n.is_multiple_of(100) {
+                        started + DAY_MS
+                    } else {
+                        first + i64::try_from(r).unwrap() * DAY_MS
+                    },
+                    duration_ms: 4_000,
+                })
+                .collect();
+            ImportCard {
+                matched: None,
+                take_fields: true,
+                keep_edits: false,
+                deck: vec!["File".into(), format!("Deck {}", n % DECKS)],
+                new,
+                source: Some(SourceMark { id: format!("anki:note{n}"), version: 1 }),
+                added: Some(first),
+                suspended: false,
+                reviews,
+            }
+        })
+        .collect();
+    cards.chunks(IMPORT_BATCH).map(<[ImportCard]>::to_vec).collect()
+}
+
+/// A file imported into a new library, batch by batch; the time taken.
+fn import_file(path: &Path, clock: &ManualClock, batches: &[Vec<ImportCard>]) -> Duration {
+    let mut lib = Library::open(path, Box::new(clock.clone())).unwrap();
+    let started = T0 + 400 * DAY_MS;
+    clock.set(started);
+    let start = Instant::now();
+    let mut collection = ImportCollection::New("File".into());
+    for cards in batches {
+        let batch = ImportBatch { collection: collection.clone(), cards: cards.clone(), started_ms: started };
+        let report = lib.import_batch(&batch).unwrap();
+        collection = ImportCollection::Existing(report.collection);
+    }
+    start.elapsed()
+}
+
+/// Importing a large file: its cards alone, then with a long history.
+fn imports(dir: &Path, clock: &ManualClock, gate: &mut Gate) {
+    let cards = file_batches(0);
+    gate.check(
+        "importing 35,000 cards",
+        import_file(&dir.join("import-cards.kata"), clock, &cards),
+        10_000.0,
+    );
+    let answered = file_batches(IMPORTED_ANSWERS);
+    let took = import_file(&dir.join("import-answers.kata"), clock, &answered);
+    gate.check("importing 600,000 answers", took, 25_000.0);
+}
+
 fn main() -> ExitCode {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bench.kata");
@@ -411,6 +490,8 @@ fn main() -> ExitCode {
 
     many_clozes(&clock, &mut gate);
     today_view(&mut lib, &clock, &decks, day_start, &mut gate);
+    drop(lib);
+    imports(dir.path(), &clock, &mut gate);
 
     if gate.missed {
         println!("A budget was missed.");

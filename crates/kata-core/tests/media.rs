@@ -175,3 +175,37 @@ fn the_core_and_the_webview_agree_on_names() {
         assert!(!kata_core::store::media::is_media_name(name.as_str().unwrap()), "{name}");
     }
 }
+
+#[test]
+fn a_long_field_is_kept_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = open(dir.path());
+    // 300 KB, past a field's 256 KB, with characters of every width.
+    let text: String = "line é 字 🦀\n".repeat(300 * 1024 / 16);
+    let name = lib.add_text(&text).unwrap();
+    assert_eq!(extension(&name), "txt");
+    let file = name.strip_prefix("media/").unwrap();
+    assert_eq!(std::fs::read_to_string(dir.path().join(&name)).unwrap(), text, "kept whole");
+    assert_eq!(lib.add_text(&text).unwrap(), name, "the same text, the same name");
+    assert!(lib.media_names().unwrap().contains(&file.to_owned()));
+    assert!(kata_core::store::media::holds(file, text.as_bytes()));
+    assert!(!kata_core::store::media::is_image_name(file), "never served as an image");
+    let over = "x".repeat(MEDIA_BYTES + 1);
+    assert!(matches!(lib.add_text(&over), Err(CoreError::FieldTooLarge { limit }) if limit == MEDIA_BYTES));
+}
+
+#[test]
+fn a_name_is_checked_by_its_own_kind() {
+    use kata_core::store::media::{holds, name_for};
+    // Text that starts as a GIF does is still text when named as text.
+    let text = b"GIF89a, then plain words";
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = open(dir.path());
+    let name = lib.add_text(std::str::from_utf8(text).unwrap()).unwrap();
+    let file = name.strip_prefix("media/").unwrap();
+    assert!(holds(file, text));
+    let png = name_for(PNG).unwrap();
+    assert!(holds(&png, PNG));
+    assert!(!holds(&png.replace(".png", ".txt"), PNG), "bytes that aren't UTF-8 are never text");
+    assert!(!holds(&png, text));
+}

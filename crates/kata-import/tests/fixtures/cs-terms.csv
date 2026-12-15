@@ -1,0 +1,8 @@
+Question,Answer,Tags
+What is the time complexity of binary search?,<b>O(log n)</b>,algorithms
+Which data structure is FIFO?,A queue,data-structures
+Which data structure is LIFO?,A stack,data-structures
+"What does ""idempotent"" mean?",Doing it twice has the same effect as doing it once.,concepts
+Big-O of inserting at the end of a dynamic array?,Amortised O(1),algorithms
+What is a hash collision?,"Two keys mapping to the same bucket.
+Handled by chaining or open addressing.",data-structures
