@@ -531,6 +531,9 @@ impl Imports {
                 let progress = |p| *lock(&session.run) = Run::Running(import_view::running(p));
                 apply::apply(&plan, files.as_mut(), library.as_ref(), &progress, &session.stop)
             }));
+            // Let go before Done shows, so whoever waits on it has the
+            // library to themselves.
+            drop(library);
             // Written, before Done shows: a plan made once it shows counts
             // this import's cards as here.
             writes.fetch_add(1, Ordering::SeqCst);

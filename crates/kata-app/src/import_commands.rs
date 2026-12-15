@@ -36,8 +36,14 @@ impl LibraryAccess for AppLibrary {
 
 /// The imports, kept in the app's cache folder.
 pub fn manage<R: Runtime>(app: &tauri::App<R>) {
-    let scratch = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir()).join("import");
+    let scratch = scratch_folder(app.path().app_cache_dir().ok());
     app.manage(Arc::new(Imports::new(scratch, Limits::DEFAULT)));
+}
+
+/// Where imports wait: the cache folder's `import`, else one in a folder of
+/// Kata's own in the system's temporary folder, since a start clears it.
+fn scratch_folder(cache: Option<PathBuf>) -> PathBuf {
+    cache.unwrap_or_else(|| std::env::temp_dir().join("au.ben-dev.kata")).join("import")
 }
 
 /// A file dropped on the window waits as an import for the screen to ask.
@@ -46,7 +52,9 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEven
         && let Some(imports) = window.try_state::<Arc<Imports>>()
         && let Some(path) = paths.first()
     {
-        imports.drop_path(path);
+        // Off the window's thread: taking a file in may clear an older import.
+        let (imports, path) = (Arc::clone(&imports), path.clone());
+        tauri::async_runtime::spawn_blocking(move || imports.drop_path(&path));
     }
 }
 
@@ -64,7 +72,8 @@ pub async fn import_begin(
     name: String,
     size: u64,
 ) -> Result<ImportId, CommandError> {
-    imports.begin(&name, size)
+    let imports = Arc::clone(&imports);
+    blocking(move || imports.begin(&name, size)).await
 }
 
 /// A chunk comes as the request's raw body, with its import in a header.
@@ -99,7 +108,8 @@ pub async fn import_text(
     imports: tauri::State<'_, Arc<Imports>>,
     text: String,
 ) -> Result<ImportId, CommandError> {
-    imports.text(text)
+    let imports = Arc::clone(&imports);
+    blocking(move || imports.text(text)).await
 }
 
 #[tauri::command]
@@ -173,4 +183,17 @@ pub fn media_text_of(shared: &Shared, name: &str) -> Result<String, CommandError
     let path: Option<PathBuf> = shared.with(|lib| Ok(lib.media_path(file)))?;
     let path = path.ok_or(CommandError::Gone)?;
     std::fs::read_to_string(path).map_err(|e| CommandError::Failed { message: e.to_string() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_cache_folder_imports_go_in_a_folder_of_kata_s_own() {
+        let cache = std::path::PathBuf::from("/cache/au.ben-dev.kata");
+        assert_eq!(scratch_folder(Some(cache.clone())), cache.join("import"));
+        let fallback = scratch_folder(None);
+        assert_eq!(fallback, std::env::temp_dir().join("au.ben-dev.kata").join("import"));
+    }
 }

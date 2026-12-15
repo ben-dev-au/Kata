@@ -71,9 +71,12 @@ fn a_dropped_path_never_reaches_the_page() {
 
     // Only a regular file of a kind Kata reads is taken.
     assert_eq!(imports.drop_path(&private), None, "a folder");
-    let link = dir.path().join("link.csv");
-    std::os::unix::fs::symlink(&path, &link).unwrap();
-    assert_eq!(imports.drop_path(&link), None, "a link");
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.csv");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(imports.drop_path(&link), None, "a link");
+    }
     let other = private.join("photo.heic");
     std::fs::write(&other, b"not a deck").unwrap();
     assert_eq!(imports.drop_path(&other), None, "a kind Kata doesn't read");
@@ -140,6 +143,24 @@ impl LibraryAccess for Killed {
             return Err(kata_core::CoreError::Io(std::io::Error::other("the app was killed")));
         }
         f(&mut self.library.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_finished_import_has_let_the_library_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = csv(dir.path(), "words.csv", 1);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    for _ in 0..50 {
+        let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+        let id = imports.drop_path(&path).unwrap();
+        let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+        imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+        // Read the moment it shows done, with no pause between looks.
+        while !matches!(imports.progress(id).unwrap(), RunView::Done { .. } | RunView::Failed { .. }) {
+            std::hint::spin_loop();
+        }
+        assert_eq!(Arc::strong_count(&library), 1, "the import still holds the library once done");
     }
 }
 
