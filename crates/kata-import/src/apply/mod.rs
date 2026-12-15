@@ -271,8 +271,14 @@ fn relink(field: &mut String, links: &HashMap<String, String>, dropped: &HashSet
     let gone = |target: &str| {
         target.strip_prefix("inline:").and_then(|n| n.parse().ok()).is_some_and(|n| dropped.contains(&n))
     };
+    let bracketed = links
+        .keys()
+        .filter(|k| k.contains('('))
+        .map(String::len)
+        .max()
+        .map(|longest| Bracketed { longest, links });
     if field.contains("](") {
-        *field = rewrite(field, "](", ')', |out, target| {
+        *field = rewrite(field, "](", ')', bracketed.as_ref(), |out, target| {
             if gone(target) {
                 // The whole `![alt](..)` goes.
                 if let Some(start) = out.rfind("![") {
@@ -281,12 +287,13 @@ fn relink(field: &mut String, links: &HashMap<String, String>, dropped: &HashSet
                 return Rewrite::Drop;
             }
             // A title after the name (`name "Title"`) stays as it is.
-            let (name, title) = target.split_at(target.find([' ', '\t']).unwrap_or(target.len()));
+            let name = name_of(target);
+            let title = &target[name.len()..];
             links.get(name).map_or(Rewrite::Keep, |to| Rewrite::To(format!("{to}{title}")))
         });
     }
     if field.contains("src=\"") {
-        *field = rewrite(field, "src=\"", '"', |out, target| {
+        *field = rewrite(field, "src=\"", '"', None, |out, target| {
             let target = target.replace("&amp;", "&");
             if gone(&target) {
                 // The whole `<img ..>` goes.
@@ -311,11 +318,17 @@ enum Rewrite {
 
 /// `text` with each target between `open` and `end` passed through `each`,
 /// which sees what's written so far.
-fn rewrite(text: &str, open: &str, end: char, mut each: impl FnMut(&mut String, &str) -> Rewrite) -> String {
+fn rewrite(
+    text: &str,
+    open: &str,
+    end: char,
+    bracketed: Option<&Bracketed<'_>>,
+    mut each: impl FnMut(&mut String, &str) -> Rewrite,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(start) = text[at..].find(open).map(|i| at + i + open.len()) {
-        let Some(stop) = closing(&text[start..], end).map(|i| start + i) else { break };
+        let Some(stop) = closing(&text[start..], end, bracketed).map(|i| start + i) else { break };
         out.push_str(&text[at..start]);
         match each(&mut out, &text[start..stop]) {
             Rewrite::Keep => {
@@ -335,23 +348,42 @@ fn rewrite(text: &str, open: &str, end: char, mut each: impl FnMut(&mut String, 
     out
 }
 
+/// The stored names holding a bracket, and the longest one's length.
+struct Bracketed<'a> {
+    longest: usize,
+    links: &'a HashMap<String, String>,
+}
+
 /// Where `end` closes a target in `text`. A Markdown link's target may
 /// hold brackets in balanced pairs (`a (1).png`), so its `)` is the one
-/// that closes them all; with none (`a(.png`), the first `)`.
-fn closing(text: &str, end: char) -> Option<usize> {
-    if end != ')' {
+/// that closes them all when that names a stored file; otherwise
+/// (`a(.png`) the first `)`. Brackets are paired only when a stored name
+/// holds one, and only as far as the longest such name, so a field is
+/// read once in all.
+fn closing(text: &str, end: char, bracketed: Option<&Bracketed<'_>>) -> Option<usize> {
+    let Some(bracketed) = bracketed.filter(|_| end == ')') else {
         return text.find(end);
-    }
+    };
     let mut depth = 0usize;
-    for (i, c) in text.char_indices() {
+    for (i, c) in text.char_indices().take_while(|&(i, _)| i <= bracketed.longest) {
         match c {
             '(' => depth += 1,
-            ')' if depth == 0 => return Some(i),
+            ')' if depth == 0 => {
+                if bracketed.links.contains_key(name_of(&text[..i])) {
+                    return Some(i);
+                }
+                break;
+            }
             ')' => depth -= 1,
             _ => {}
         }
     }
     text.find(end)
+}
+
+/// A link target's name, without the title after it (`name "Title"`).
+fn name_of(target: &str) -> &str {
+    target.split_at(target.find([' ', '\t']).unwrap_or(target.len())).0
 }
 
 /// A library failure as the import reports it.
@@ -404,6 +436,17 @@ mod tests {
             "![](media/ee.png) and ![x](media/ff.png) (aside)"
         );
         assert_eq!(relinked("![](a(.png) b", &[]), "![](media/gg.png) b");
+        // A later bracket closed by nothing leaves the name found.
+        assert_eq!(relinked("(see ![](a(.png))", &[]), "(see ![](media/gg.png))");
+        assert_eq!(relinked("![](a(.png) :)", &[]), "![](media/gg.png) :)");
+    }
+
+    #[test]
+    fn many_brackets_never_closed_relink_quickly() {
+        let mut field = "![](a(b)".repeat(32_000);
+        let started = std::time::Instant::now();
+        relink(&mut field, &links(), &HashSet::new());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]

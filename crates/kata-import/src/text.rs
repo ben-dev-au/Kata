@@ -477,6 +477,11 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
             let at = (0..width)
                 .find(|&i| open(&roles, i) && unnamed(i))
                 .or_else(|| (0..width).find(|&i| open(&roles, i)));
+            // Every column named for the back (`Reading,Meaning`): the first.
+            let at = at.or_else(|| {
+                let backs = roles.iter().filter(|r| **r == Role::Back).count();
+                roles.iter().position(|r| *r == Role::Back).filter(|_| backs > 1)
+            });
             if let Some(at) = at {
                 roles[at] = Role::Front;
             }
@@ -490,8 +495,11 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
                 .iter()
                 .find(|&&i| first.get(i).is_some_and(|n| names_language(n)))
                 .or_else(|| free.iter().find(|&&i| unnamed(i)))
-                .or_else(|| free.first());
-            if let Some(&at) = at {
+                .or_else(|| free.first())
+                .copied()
+                // Every column named for the front (`Word,Kanji`): the second.
+                .or_else(|| (0..width).filter(|&i| roles[i] == Role::Front).nth(1));
+            if let Some(at) = at {
                 roles[at] = Role::Back;
             }
         }

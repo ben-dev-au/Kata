@@ -842,3 +842,15 @@ fn a_column_named_for_one_side_is_never_taken_for_the_other() {
     assert_eq!(text::guess_roles(&rows(&["Answer", "Context"]), true), [Role::Back, Role::Front]);
     assert_eq!(text::guess_roles(&rows(&["Notes", "Question"]), true), [Role::Back, Role::Front]);
 }
+
+#[test]
+fn two_columns_named_for_one_side_still_make_a_card() {
+    let rows = |names: &[&str]| {
+        vec![names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>(), vec!["a".into(), "b".into()]]
+    };
+    assert_eq!(text::guess_roles(&rows(&["Reading", "Meaning"]), true), [Role::Front, Role::Back]);
+    assert_eq!(text::guess_roles(&rows(&["Word", "Kanji"]), true), [Role::Front, Role::Back]);
+    let source = text::read("Reading,Meaning\nyomu,to read\n".as_bytes(), "made-up.csv");
+    assert!(source.header);
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);
+}

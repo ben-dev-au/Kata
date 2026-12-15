@@ -107,6 +107,9 @@ fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> S
     let mut stop = Next::new(|c| c == ')' || c.is_whitespace());
     let mut quote = Next::new(|c| c == '"');
     let mut apostrophe = Next::new(|c| c == '\'');
+    // Where a run of spaces ends, before a title and after it.
+    let mut before = Next::new(not_space as fn(char) -> bool);
+    let mut after = Next::new(not_space as fn(char) -> bool);
     while let Some(bang) = text[from..].find("![").map(|i| from + i) {
         // Every `![` before the next `]` ends its words there.
         let Some(alt_end) = close.after(text, bang + 2) else { break };
@@ -122,7 +125,16 @@ fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> S
         let title = if text[target_end..].starts_with(')') {
             Some((target_end, target_end))
         } else {
-            title_after(text, target_end, &mut quote, &mut apostrophe)
+            title_after(
+                text,
+                target_end,
+                &mut Quotes {
+                    quote: &mut quote,
+                    apostrophe: &mut apostrophe,
+                    before: &mut before,
+                    after: &mut after,
+                },
+            )
         };
         let Some((title_start, close)) = title else {
             from = alt_end + 1;
@@ -154,22 +166,34 @@ fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> S
     out
 }
 
+fn not_space(c: char) -> bool {
+    c != ' ' && c != '\t'
+}
+
+/// The searches a title needs, each remembered across images so the text
+/// is searched once in all.
+struct Quotes<'a, Q, A, S> {
+    quote: &'a mut Next<Q>,
+    apostrophe: &'a mut Next<A>,
+    before: &'a mut Next<S>,
+    after: &'a mut Next<S>,
+}
+
 /// After an image's address, white space then a title in quotes then `)`:
 /// where the title's space starts and where its `)` is.
-fn title_after<F: Fn(char) -> bool, G: Fn(char) -> bool>(
+fn title_after<Q: Fn(char) -> bool, A: Fn(char) -> bool, S: Fn(char) -> bool>(
     text: &str,
     at: usize,
-    quote: &mut Next<F>,
-    apostrophe: &mut Next<G>,
+    find: &mut Quotes<'_, Q, A, S>,
 ) -> Option<(usize, usize)> {
-    let open = at + (text[at..].len() - text[at..].trim_start_matches([' ', '\t']).len());
+    let open = find.before.after(text, at)?;
     let shut = match text[open..].chars().next()? {
-        '"' => quote.after(text, open + 1)?,
-        '\'' => apostrophe.after(text, open + 1)?,
+        '"' => find.quote.after(text, open + 1)?,
+        '\'' => find.apostrophe.after(text, open + 1)?,
         _ => return None,
     };
-    let after = shut + 1 + (text[shut + 1..].len() - text[shut + 1..].trim_start_matches([' ', '\t']).len());
-    (open > at && text[after..].starts_with(')')).then_some((at, after))
+    let close = find.after.after(text, shut + 1)?;
+    (open > at && text[close..].starts_with(')')).then_some((at, close))
 }
 
 /// Where the next character matching a test is, remembered: asked from
@@ -292,6 +316,14 @@ mod tests {
         );
         // Many unclosed titles still read in one pass.
         let text = "![a](b.png \"".repeat(20_000);
+        let started = std::time::Instant::now();
+        let _ = convert(&text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn many_image_openers_before_one_run_of_spaces_convert_quickly() {
+        let text = format!("{}{}x", "![a](b".repeat(30_000), " ".repeat(180_000));
         let started = std::time::Instant::now();
         let _ = convert(&text);
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
