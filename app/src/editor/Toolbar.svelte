@@ -9,7 +9,8 @@
   interface Props {
     /** The field the buttons act on, or none yet. */
     target: () => FieldHandle | null;
-    onimage: () => void;
+    /** Left out where the build has no files: the Image button goes too. */
+    onimage?: (() => void) | undefined;
     /** Choose the language of the code block at the cursor. */
     onlanguage: (button: HTMLButtonElement) => void;
     /** Format the code block at the cursor. */
@@ -40,12 +41,14 @@
     { key: "image", label: "Image", keys: "", text: "Image" },
   ];
 
+  const shown = $derived(onimage ? TOOLS : TOOLS.filter((tool) => tool.key !== "image"));
+
   let current = $state(0);
   let bar: HTMLDivElement;
 
   function use(tool: Tool, button: HTMLButtonElement) {
     if (tool.key === "image") {
-      onimage();
+      onimage?.();
       return;
     }
     if (tool.key === "language") {
@@ -69,14 +72,14 @@
       return;
     }
     event.preventDefault();
-    const last = TOOLS.length - 1;
-    current = event.key === "Home" ? 0 : event.key === "End" ? last : (current + step + TOOLS.length) % TOOLS.length;
+    const last = shown.length - 1;
+    current = event.key === "Home" ? 0 : event.key === "End" ? last : (current + step + shown.length) % shown.length;
     bar.querySelectorAll<HTMLButtonElement>("button")[current]?.focus();
   }
 </script>
 
 <div class="toolbar" role="toolbar" aria-label="Formatting" tabindex="-1" bind:this={bar} {onkeydown}>
-  {#each TOOLS as tool, i (tool.key)}
+  {#each shown as tool, i (tool.key)}
     <button
       class={tool.key}
       data-tool={tool.key}

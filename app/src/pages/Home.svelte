@@ -156,7 +156,7 @@
 </script>
 
 {#snippet newMenu()}
-  <NewMenu onchoose={choose} />
+  <NewMenu canImport={library.core.capabilities.files} onchoose={choose} />
 {/snippet}
 
 <header class="head">

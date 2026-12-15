@@ -2,6 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   CoreError,
+  EVERY_CAPABILITY,
   type SyncStatus,
   type RewindDone,
   type RewindPoint,
@@ -89,6 +90,7 @@ const IMPORT_HEADER = "kata-import";
 type Elsewhere = { kind: "changed" } | { kind: "browse"; query: string; card: string | null };
 
 export class TauriCore implements CoreApi {
+  readonly capabilities = EVERY_CAPABILITY;
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
   readonly #browseAsked = new Set<(query: string, card: string | null) => void>();

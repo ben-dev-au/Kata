@@ -5,6 +5,8 @@
 // rules; schedules are simpler (a fixed interval for each grade).
 import {
   CoreError,
+  EVERY_CAPABILITY,
+  type Capabilities,
   MAX_EDITOR_LABEL,
   MAX_PAGE,
   MAX_TYPED,
@@ -102,6 +104,8 @@ export interface DeckSpec {
 }
 
 export interface FakeOptions {
+  /** What the build can do; every capability unless given. */
+  capabilities?: Capabilities;
   /** A new install: nothing chosen for sync, so the first launch asks where the cards live. */
   firstLaunch?: boolean;
   /** How many decks. */
@@ -674,7 +678,10 @@ export class FakeCore implements CoreApi {
   /** The library as each hour with writes ended, for Rewind. */
   readonly #rewinds = new FakeRewinds<FakeState>(() => this.#captured());
 
+  readonly capabilities: Capabilities;
+
   constructor(options: FakeOptions = SCREENSHOT) {
+    this.capabilities = options.capabilities ?? EVERY_CAPABILITY;
     this.#syncChosen = options.firstLaunch !== true;
     const decks = options.decks ?? 0;
     const cards = options.cards ?? 0;

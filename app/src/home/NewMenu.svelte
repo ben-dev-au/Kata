@@ -10,9 +10,11 @@
 
   interface Props {
     onchoose: (kind: NewKind, from: HTMLElement) => void;
+    /** Whether this build can read a file to import (decision 146). */
+    canImport?: boolean;
   }
 
-  const { onchoose }: Props = $props();
+  const { onchoose, canImport = true }: Props = $props();
 </script>
 
 <Menu label="New" icon="plus" word="New" name="new">
@@ -31,13 +33,15 @@
         onchoose("collection", button);
       }}>New collection</button
     >
-    <button
-      role="menuitem"
-      data-new-import
-      onclick={() => {
-        hide(false);
-        onchoose("import", button);
-      }}>Import…</button
-    >
+    {#if canImport}
+      <button
+        role="menuitem"
+        data-new-import
+        onclick={() => {
+          hide(false);
+          onchoose("import", button);
+        }}>Import…</button
+      >
+    {/if}
   {/snippet}
 </Menu>

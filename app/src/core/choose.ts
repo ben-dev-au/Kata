@@ -19,7 +19,10 @@ export async function chooseCore(where: Window = window): Promise<CoreApi> {
   const failure = params.get("fail");
   const preset = params.get("library") ?? "";
   const size = Object.hasOwn(PRESETS, preset) ? (PRESETS[preset] ?? SCREENSHOT) : SCREENSHOT;
-  const fake = new FakeCore(isFailure(failure) ? { ...size, failure } : size);
+  const { DEMO_CAPABILITIES } = await import("./api");
+  // `?build=demo`: the web demo's screens, over made-up data.
+  const capabilities = params.get("build") === "demo" ? DEMO_CAPABILITIES : undefined;
+  const fake = new FakeCore({ ...size, ...(isFailure(failure) ? { failure } : {}), ...(capabilities ? { capabilities } : {}) });
   // Only made-up data is reachable this way: tests change it as another window would.
   Object.defineProperty(where, "kataFake", { value: fake });
   return fake;

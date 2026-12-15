@@ -7,6 +7,7 @@ import { languageFor } from "../code-blocks";
 import type { LanguageDescription } from "@codemirror/language";
 import type { Parser } from "@lezer/common";
 import { protect, reveal } from "./protect";
+import type { OptionalFormatter } from "../../core/api";
 import { rust, type Rustfmt } from "./rustfmt";
 import { DEFAULT_WIDTH, type FormatOptions, type Run, Unavailable, Unreadable, type Width } from "./types";
 
@@ -19,6 +20,14 @@ export { DEFAULT_WIDTH, type Width } from "./types";
 export type FormatResult = { ok: true; code: string } | { ok: false; line: number | null; reason: string; fallback?: true };
 
 /** What some formatters need from the app. */
+/** The tools of `tools` this build has; formatting with one left out says why not. */
+export function offeredTools(tools: Tools, formatters: readonly OptionalFormatter[]): Tools {
+  const offered: Tools = {};
+  if (tools.rustfmt && formatters.includes("rustfmt")) offered.rustfmt = tools.rustfmt;
+  if (tools.clang && formatters.includes("clang")) offered.clang = tools.clang;
+  return offered;
+}
+
 export interface Tools {
   /** The computer's rustfmt; missing on phones and the web. */
   rustfmt?: Rustfmt;
