@@ -5,6 +5,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "tests",
+  // The demo runs on its own build: playwright.demo.config.ts.
+  testIgnore: "demo.spec.ts",
   fullyParallel: false,
   workers: 1,
   reporter: "line",

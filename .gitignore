@@ -6,6 +6,7 @@ dev/
 target/
 node_modules/
 dist/
+dist-demo/
 
 # OS and editor files
 .DS_Store
