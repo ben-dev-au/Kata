@@ -469,8 +469,9 @@ fn a_separator_inside_a_code_fence_makes_no_card() {
         cards("How do you print?\n?\n```\nprint(1)\n\nprint(2)\n```"),
         [card("How do you print?", "```\nprint(1)\n\nprint(2)\n```", Basic)]
     );
-    // A highlight in code is code, not a cloze.
-    assert_eq!(cards("```\nif a == b && c == d {}\n```").len(), 0);
+    // A highlight in code is code, not a cloze; outside code, it is one.
+    assert_eq!(cards("```\nThe ==answer== here\n```").len(), 0);
+    assert_eq!(cards("The ==answer== here").len(), 1);
 }
 
 #[test]

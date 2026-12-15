@@ -642,8 +642,10 @@ fn a_cloze_ordinal_past_u16_is_ignored() {
         "INSERT INTO notes VALUES (1, 'g1', 9, 5, '', '{{c1::Paris}} is in France' || char(31) || '');
          INSERT INTO cards VALUES (10, 1, 1, 0, 2, 0);
          INSERT INTO cards VALUES (11, 1, 1, 4294967295, 2, 0);
+         INSERT INTO cards VALUES (12, 1, 1, 65536, 2, 0);
          INSERT INTO revlog VALUES (1700000100000, 10, 3, 4000, 1);
-         INSERT INTO revlog VALUES (1700000200000, 11, 3, 4000, 1);",
+         INSERT INTO revlog VALUES (1700000200000, 11, 3, 4000, 1);
+         INSERT INTO revlog VALUES (1700000300000, 12, 3, 4000, 1);",
     );
     let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
     let keys: Vec<_> = plan.cards[0].card.reviews.iter().map(|r| r.key).collect();
@@ -800,7 +802,7 @@ fn a_plain_cell_with_angle_brackets_keeps_them() {
     assert_eq!(fronts[0], "Vec\\<String>");
     assert_eq!(fronts[1], "if a\\<b then");
     assert_eq!(fronts[2], "a **bold** word");
-    assert!(!fronts[3].contains("br"), "{}", fronts[3]);
+    assert_eq!(fronts[3], "one\ntwo");
     assert_eq!(fronts[4], "![i](inline:0)");
 }
 
