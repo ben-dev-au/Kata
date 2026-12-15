@@ -47,8 +47,10 @@ impl Ctx<'_> {
         let result = if action != "requestPermission" && !self.listed && !keyed {
             Err("valid api key must be provided".to_owned())
         } else {
+            // A scheme is the same in any case: `HTTP://` is a web page's.
             let web_page = matches!(&self.caller, Caller::Tool { origin: Some(o) }
-                if o.starts_with("http://") || o.starts_with("https://"));
+                if o.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+                    || o.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")));
             let this = Ctx { caller: self.caller.clone(), reads_paths: keyed || !web_page, ..*self };
             actions::run(&this, action, params)
         };

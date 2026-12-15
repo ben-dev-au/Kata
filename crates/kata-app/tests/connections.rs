@@ -14,7 +14,7 @@ use kata_api::{Backend, Caller, Request, Response};
 use kata_app::api_backend::{ApiBackend, Window};
 use kata_app::commands::CommandError;
 use kata_app::connections::{Connections, ConnectionsView};
-use kata_app::state::{LIBRARY_FILE, Shared, open_library};
+use kata_app::state::{LIBRARY_FILE, OpenFailed, OpenFailure, Shared, open_library};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 fn shared_in(dir: &tempfile::TempDir) -> Arc<Shared> {
@@ -187,6 +187,20 @@ fn an_import_through_the_api_tells_the_window_once() {
     let done = backend.call(&Caller::Cli, Request::Import { path: file, how: None }).unwrap();
     assert!(matches!(done, kata_api::Response::Imported(ref d) if d.added == 1_200), "{done:?}");
     assert_eq!(*told.lock().unwrap(), [r#"{"kind":"changed"}"#]);
+}
+
+#[test]
+fn an_import_into_a_library_that_didnt_open_says_so_as_every_request_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Err(OpenFailed { reason: OpenFailure::Damaged, folder: String::new() }));
+    let backend = ApiBackend::new(shared, Arc::new(Window::default()));
+    let file = dir.path().join("words.csv");
+    std::fs::write(&file, "word,meaning\n").unwrap();
+    let import = backend.call(&Caller::Cli, Request::Import { path: file, how: None }).unwrap_err();
+    let other = backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).unwrap_err();
+    assert_eq!(import.to_string(), other.to_string());
+    assert_eq!(import.to_string(), "Kata couldn't open its library; its window says why.");
 }
 
 #[test]

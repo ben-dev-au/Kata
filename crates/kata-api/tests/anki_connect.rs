@@ -609,6 +609,9 @@ fn a_listed_web_page_cant_have_kata_read_a_file_by_path() {
     let gone = k.raw(&store(&missing, None), page, true);
     assert!(there["error"].as_str().unwrap().contains("a web page"), "{there}");
     assert_eq!(there, gone);
+    // A web page's address in capitals is still a web page's.
+    let shouted = k.raw(&store(&image, None), Some("HTTP://LOCALHOST:3000"), true);
+    assert_eq!(shouted, gone);
     // A picture in addNote is the same.
     k.ok("createDeck", json!({ "deck": "Notes" }));
     let mut note = basic("Notes", "Q", "A");

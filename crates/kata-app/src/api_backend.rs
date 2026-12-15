@@ -86,6 +86,9 @@ impl Backend for ApiBackend {
             return Ok(Response::Done);
         }
         if let Request::Import { path, how } = request {
+            // A library that didn't open, or a queue that can't write yet,
+            // is refused in the words every other request gets.
+            self.shared.write_after_writes(|_| Ok(())).map_err(refused)?;
             // One import writes at a time, the screen's or this one, so a
             // plan never counts as new what another is writing.
             let turn = match &self.imports {
@@ -117,10 +120,10 @@ impl Backend for ApiBackend {
     }
 }
 
-/// Why the library couldn't be reached, for the app asking.
 /// What a tool is told when Kata's library didn't open.
 pub(crate) const LIBRARY_UNOPENED: &str = "Kata couldn't open its library; its window says why.";
 
+/// Why the library couldn't be reached, for the app asking.
 fn refused(e: CommandError) -> ApiError {
     match e {
         CommandError::OpenFailed(_) => ApiError::Failed(LIBRARY_UNOPENED.into()),
