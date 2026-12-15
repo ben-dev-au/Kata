@@ -52,6 +52,9 @@ out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a 
 # CI machine's (a library built on GitHub's runners keeps its paths).
 printf 'fetch("https://api.example/users/octocat/repos"); fetch("https://api.example/home/feed/"); fetch("/users/1/"); see /home/x and/or /home/runner/.cargo/x /Users/runner/work/x\n' >> "$dir/page/assets/index.js"
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a web address or prose failed the build: $out"; fail=1; }
+# A package built on a public CI runner names that runner's home, no one's.
+printf '\0\1/home/runner/.cargo/registry/src/x/lib.rs\0' > "$dir/page/assets/fmt_bg.wasm"
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a CI runner's path failed the build: $out"; fail=1; }
 
 expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa" 0.1.0; page; }
 
@@ -72,6 +75,7 @@ expect_ok_again; printf 'at /System/Volumes/Data/Users/maker/src\n' >> "$dir/pag
 expect_ok_again; printf 'src: "file://localhost/Users/maker/x" -isystem/home/maker/inc\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after localhost or -isystem" "the page holds a home folder"
 expect_ok_again; printf 'src: "file:///Users/maker/src/x"\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in a file URL" "the page holds a home folder"
 expect_ok_again; printf 'cc -I/home/maker/include\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after a flag" "the page holds a home folder"
+expect_ok_again; printf 'at /home/runners/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder named only like the runner's" "the page holds a home folder"
 expect_ok_again; printf 'HOME=/Users/maker\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with nothing after it" "the page holds a home folder"
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 2>&1)" && { echo "passed without the page folder"; fail=1; }
 expect_ok_again; printf 'x' > "$dir/page/assets/shut.js"; chmod 000 "$dir/page/assets/shut.js"
