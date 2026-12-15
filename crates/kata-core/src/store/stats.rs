@@ -97,7 +97,7 @@ pub(super) fn write_spans(conn: &Connection, card: Uuid, key: &str, spans: &[(i6
     Ok(())
 }
 
-/// For a file from before version 12: every answered prompt's strong
+/// For a file from before version 14: every answered prompt's strong
 /// spans, from its stored reviews.
 pub(super) fn fill_spans(conn: &Connection, scheduler: &Scheduler) -> Result<()> {
     let mut stmt = conn.prepare(&format!(

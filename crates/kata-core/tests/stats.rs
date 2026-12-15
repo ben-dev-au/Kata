@@ -309,7 +309,7 @@ fn master(l: &mut Lib, prompt: PromptRef, days_ago: i64) -> i64 {
     }
 }
 
-/// A version 11 file works out its prompts' strong spans when it opens, so
+/// A version 13 file works out its prompts' strong spans when it opens, so
 /// mastered over time has its history at once.
 #[test]
 fn upgrading_fills_mastered_over_time() {

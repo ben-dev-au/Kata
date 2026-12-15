@@ -638,7 +638,7 @@ fn a_card_deleted_elsewhere_is_set_aside_when_next_used() {
 }
 
 #[test]
-fn a_typed_card_changed_elsewhere_is_shown_and_set_aside() {
+fn a_typed_card_changed_elsewhere_shows_the_change() {
     let (_keep, clock, mut a, mut b) = pair();
     let deck = a.study.create_deck("Typed", None).unwrap();
     let card = NewCard {

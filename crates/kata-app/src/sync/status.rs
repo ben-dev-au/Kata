@@ -61,7 +61,8 @@ pub struct SyncStatus {
     pub asking: u32,
     /// A backup's date that says some device's clock looks wrong.
     pub clock_doubt: Option<String>,
-    /// The folder is only on this device for now (iCloud off, say).
+    /// Changes from before the last rewind arrived after it (decision
+    /// 92): rewinding again would set them back too.
     pub offline_note: bool,
     pub clock_ahead: Option<ClockAhead>,
 }
