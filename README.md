@@ -33,6 +33,10 @@ Widen or narrow the window to see the phone and desktop layouts.
 
 **To run the real Mac app** (your own library, empty for now): from `crates/kata-app`, `../../app/node_modules/.bin/tauri dev`. The first build takes a while; later ones are quick. The library is `~/Library/Application Support/au.ben-dev.kata/library.kata`.
 
+## Other apps and assistants
+
+Apps built for AnkiConnect (Yomitan, Obsidian_to_Anki), the `kata` command and assistants such as Claude Desktop reach your cards through You › Connections, on this computer only and off until you turn it on. [docs/api.md](docs/api.md) lists every operation, the safety rules and the setup lines.
+
 ## Building
 
 You need Rust (rustup installs the version in `rust-toolchain.toml`), `cargo-deny` (`cargo install --locked cargo-deny`), pnpm and, for the Apple apps, Xcode.
