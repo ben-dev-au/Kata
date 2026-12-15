@@ -175,9 +175,10 @@ fn starts_with_ignoring_case(c: &[char], prefix: &str) -> bool {
 
 /// Where a web address starting at `i` ends, if one starts there:
 /// `http://`, `https://` or `ftp://` not after a letter, or `www.` not after
-/// a letter or digit, then a letter or digit. It runs to white space, `<`
-/// or `>` (and, inside a cloze, to a brace or `::`, the cloze's parts), less the punctuation that ends a sentence and an unmatched `)`
-/// or `]`, as Markdown's own links are found.
+/// a letter or digit, then a letter or digit. It runs to white space, `<`,
+/// `>` or a cloze's opening (and, inside a cloze, to a brace or `::`, the
+/// cloze's parts), less the punctuation that ends a sentence and an
+/// unmatched `)` or `]`, as Markdown's own links are found.
 fn address_at(c: &[char], i: usize, cloze: bool) -> Option<usize> {
     let prev = i.checked_sub(1).map(|k| c[k]);
     let prefix = if starts_with_ignoring_case(&c[i..], "www.") {
@@ -199,6 +200,7 @@ fn address_at(c: &[char], i: usize, cloze: bool) -> Option<usize> {
         && !(space(c[end])
             || c[end].is_control()
             || matches!(c[end], '<' | '>' | '\u{fdd0}'..='\u{fdef}')
+            || (c[end] == '{' && opens_cloze(&c[end..]))
             || (cloze && (matches!(c[end], '{' | '}') || (c[end] == ':' && c.get(end + 1) == Some(&':')))))
     {
         end += 1;

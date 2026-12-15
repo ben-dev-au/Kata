@@ -1020,6 +1020,16 @@ fn a_repeat_download_of_a_file_is_the_same_file() {
 }
 
 #[test]
+fn a_column_named_for_tags_but_taken_for_a_side_is_part_of_the_key() {
+    let source = text::read(b"Tags,Back\nalpha,answer\nbeta,answer\n", "words.csv");
+    let roles = [text::Role::Front, text::Role::Back];
+    let plan = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
+    let keys: Vec<&str> = plan.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.as_str()).collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1], "two different cards share a key");
+}
+
+#[test]
 fn a_rows_deck_and_tags_are_not_part_of_its_key() {
     let key = |file: &str| -> String {
         let source = text::read(file.as_bytes(), "words.txt");

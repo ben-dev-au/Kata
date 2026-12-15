@@ -814,3 +814,13 @@ fn code_holding_maths_is_fenced_for_the_maths_as_written() {
     // Markdown drops the space inside each pair of backticks.
     assert_eq!(convert(r"<code>\(a`b`c\)</code>").markdown, r"`` \(a`b`c\) ``");
 }
+
+#[test]
+fn an_address_just_before_a_cloze_ends_where_the_cloze_begins() {
+    assert_eq!(
+        convert("https://example.test{{c1::answer}}").markdown,
+        "<https://example.test>{{c1::answer}}"
+    );
+    // A brace that opens no cloze is still part of the address.
+    assert_eq!(convert("https://example.test/{x}").markdown, "<https://example.test/{x}>");
+}
