@@ -205,6 +205,12 @@ impl SyncHandle {
 
     /// "Use this folder", though it looks new.
     pub fn use_folder(&self) {
+        // A kept bookmark that can't be reached isn't a folder that looks
+        // new: try it again, keeping the guard for when it comes back.
+        if std::mem::take(&mut *lock(&self.unreachable)) {
+            self.resume_bookmark();
+            return;
+        }
         if let Some(s) = self.service() {
             s.use_this_folder();
         }

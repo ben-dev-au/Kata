@@ -170,3 +170,23 @@ fn a_bookmark_that_resolves_later_syncs_when_kata_comes_to_the_front() {
     assert!(folder.join("Kata").join("format.json").is_file(), "synced into its Kata folder");
     sync.stop();
 }
+
+/// "Use this folder" on a bookmark that can't be reached tries the
+/// bookmark again; it never turns off the guard against writing into a
+/// folder that was emptied or swapped meanwhile.
+#[test]
+fn use_this_folder_on_an_unreachable_bookmark_keeps_the_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = data_folder(dir.path());
+    keep(dir.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
+    let fake = Fake { folder: PathBuf::from("/made/up"), fresh: None, asked: Mutex::default() };
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::new(fake));
+    sync.opened(dir.path(), writer);
+    sync.settle();
+    sync.use_folder();
+    sync.settle();
+    assert!(SyncSettings::load(dir.path()).unwrap().seen_format, "still guarded");
+    assert_eq!(sync.status().state, SyncState::FolderGone);
+    sync.stop();
+}
