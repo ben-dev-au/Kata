@@ -54,6 +54,9 @@ pub struct SyncHandle {
     bookmarks: Mutex<Option<Arc<dyn Bookmarks>>>,
     /// Told when a round brings changes in.
     on_changes: Mutex<Option<OnChanges>>,
+    /// The kept bookmark couldn't be resolved: tried again whenever Kata
+    /// comes to the front.
+    unreachable: Mutex<bool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -97,6 +100,15 @@ impl SyncHandle {
                 eprintln!("kata: sync settings couldn't be read: {e}");
                 self.start(None);
             }
+        }
+    }
+
+    /// Try the kept bookmark again: it syncs if its folder can now be
+    /// reached, and stays missing (tried again later) if not.
+    fn resume_bookmark(&self) {
+        let (Some(data_dir), Some(writer)) = (self.data_dir(), self.study_writer()) else { return };
+        if matches!(SyncSettings::load(&data_dir).map(|s| s.choice), Ok(Some(FolderChoice::Bookmark(_)))) {
+            self.opened(&data_dir, writer);
         }
     }
 
@@ -169,6 +181,9 @@ impl SyncHandle {
 
     /// The window came to the front, or went to the back.
     pub fn focus(&self, front: bool) {
+        if front && std::mem::take(&mut *lock(&self.unreachable)) {
+            self.resume_bookmark();
+        }
         if let Some(s) = self.service() {
             if front { s.focus() } else { s.blur() }
         }
@@ -202,6 +217,7 @@ impl SyncHandle {
     /// into the data folder, stopping any earlier service first.
     fn start(&self, folder: Option<&Path>) {
         self.stop();
+        *lock(&self.unreachable) = false;
         *lock(&self.folder) = folder.map(Path::to_path_buf);
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
@@ -240,6 +256,7 @@ impl SyncHandle {
     fn start_unreachable(&self) {
         self.stop();
         *lock(&self.folder) = None;
+        *lock(&self.unreachable) = true;
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
         };

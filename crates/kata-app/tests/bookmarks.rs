@@ -99,7 +99,9 @@ fn a_bookmark_that_no_longer_resolves_says_the_folder_is_missing() {
     sync.opened(dir.path(), writer);
     sync.settle();
     let status = sync.status();
-    assert_eq!(status.state, SyncState::FolderGone, "{}", status.line);
+    // Waiting at first, as iCloud may still be starting; a minute on it
+    // says missing (the sync service's own tests move the clock).
+    assert_eq!(status.state, SyncState::Waiting, "{}", status.line);
     // Backups still run, beside the library.
     assert_eq!(sync.backup_root(), Some(dir.path().to_path_buf()));
     assert_eq!(
@@ -125,5 +127,45 @@ fn a_picked_folder_is_kept_as_its_bookmark() {
     );
     assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
     assert_eq!(sync.backup_root(), Some(shared.path().join("Kata")));
+    sync.stop();
+}
+
+/// Bookmarks Files can't resolve until `ready`, as at a launch before
+/// iCloud has started.
+struct NotYet {
+    folder: PathBuf,
+    ready: std::sync::atomic::AtomicBool,
+}
+
+impl Bookmarks for NotYet {
+    fn resolve(&self, _bookmark: &[u8]) -> io::Result<Resolved> {
+        if self.ready.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(Resolved { path: self.folder.clone(), fresh: None })
+        } else {
+            Err(io::Error::new(io::ErrorKind::NotFound, "iCloud hasn't started"))
+        }
+    }
+}
+
+#[test]
+fn a_bookmark_that_resolves_later_syncs_when_kata_comes_to_the_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let folder = shared.path().join("Shared");
+    std::fs::create_dir(&folder).unwrap();
+    let writer = data_folder(dir.path());
+    keep(dir.path(), FolderChoice::Bookmark(b"kept".to_vec()), false);
+    let files = Arc::new(NotYet { folder: folder.clone(), ready: false.into() });
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::clone(&files) as Arc<dyn Bookmarks>);
+    sync.opened(dir.path(), writer);
+    sync.settle();
+    assert!(!folder.join("Kata").join("format.json").exists());
+    files.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+    sync.focus(true);
+    sync.settle();
+    let status = sync.status();
+    assert_eq!(status.state, SyncState::Synced, "{}", status.line);
+    assert!(folder.join("Kata").join("format.json").is_file(), "synced into its Kata folder");
     sync.stop();
 }

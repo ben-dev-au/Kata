@@ -134,6 +134,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The longest the thread sleeps before looking at the clock again.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
+/// How long after starting a folder without its format is still taken to
+/// be on its way: iCloud took 13.6 s to list a folder after a restart.
+const START_GRACE_MS: i64 = 60_000;
+
 /// A day, for the backup kept on this device only.
 const DAY_MS: i64 = 86_400_000;
 
@@ -305,6 +309,8 @@ struct Worker {
     schedule: Schedule,
     shared: Arc<Shared>,
     on_changes: Option<OnChanges>,
+    /// When this worker started, by the service's clock.
+    started_ms: i64,
 }
 
 impl Worker {
@@ -342,6 +348,7 @@ impl Worker {
             schedule: Schedule::new(parts.timing, now),
             shared,
             on_changes: parts.on_changes,
+            started_ms: now,
         }
     }
 
@@ -408,10 +415,19 @@ impl Worker {
     fn round(&mut self, now: i64) {
         let Some(transport) = self.transport.as_mut() else { return };
         // A folder that has held a format and no longer does was emptied
-        // or swapped: write nothing until the person says to use it.
-        if self.settings.seen_format && !holds_format(transport.folder()) {
-            self.set(|s| s.state = SyncState::FolderGone);
-            return;
+        // or swapped: write nothing until the person says to use it. Right
+        // after starting, a provider may list nothing yet, and a listing
+        // that fails for a moment says nothing either way: those wait.
+        if self.settings.seen_format {
+            let gone = match format_there(transport.folder()) {
+                Some(true) => None,
+                Some(false) if now.saturating_sub(self.started_ms) >= START_GRACE_MS => Some(SyncState::FolderGone),
+                Some(false) | None => Some(SyncState::Waiting),
+            };
+            if let Some(state) = gone {
+                self.set(|s| s.state = state);
+                return;
+            }
         }
         let mark = self.library.change_mark();
         let result = transport.sync(&mut self.library);
@@ -509,7 +525,17 @@ pub const ANOTHER_DEVICE: &str = "another device";
 
 /// Whether the folder's top level lists a `format.json`.
 fn holds_format(folder: &AnyFolder) -> bool {
-    folder.list("").is_ok_and(|listed| listed.iter().any(|l| l.name == "format.json"))
+    format_there(folder) == Some(true)
+}
+
+/// Whether the folder lists its `format.json`: `None` when the listing
+/// failed for a reason other than the folder not being there.
+fn format_there(folder: &AnyFolder) -> Option<bool> {
+    match folder.list("") {
+        Ok(listed) => Some(listed.iter().any(|l| l.name == "format.json")),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 fn full(kind: ErrorKind) -> bool {

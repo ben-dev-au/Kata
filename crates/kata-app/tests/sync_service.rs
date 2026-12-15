@@ -30,6 +30,8 @@ const T0: i64 = 1_800_000_000_000;
 struct Knobs {
     slow_ms: Arc<AtomicU64>,
     full: Arc<AtomicBool>,
+    /// Listing fails for a moment, as a provider still starting can.
+    list_fails: Arc<AtomicBool>,
 }
 
 struct Testing {
@@ -42,6 +44,9 @@ impl Folder for Testing {
         let slow = self.knobs.slow_ms.load(Ordering::SeqCst);
         if slow > 0 {
             std::thread::sleep(Duration::from_millis(slow));
+        }
+        if self.knobs.list_fails.load(Ordering::SeqCst) {
+            return Err(io::Error::new(ErrorKind::TimedOut, "the made-up provider is starting"));
         }
         self.inner.list(dir)
     }
@@ -246,6 +251,7 @@ fn a_folder_once_used_that_looks_new_is_never_written() {
     // Emptied, as a provider swapping folders might.
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::create_dir_all(&root).unwrap();
+    clock.advance(GRACE_MS);
     a.sync.now();
     after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::FolderGone);
@@ -253,6 +259,48 @@ fn a_folder_once_used_that_looks_new_is_never_written() {
     a.sync.use_this_folder();
     after(&clock, 0, &[&a]);
     assert!(root.join("format.json").exists());
+    assert_eq!(a.sync.status().state, SyncState::Synced);
+}
+
+/// How long after starting a folder without its format still counts as
+/// on its way (a provider listing nothing while it starts).
+const GRACE_MS: i64 = 60_000;
+
+#[test]
+fn a_folder_that_looks_new_right_after_launch_waits_before_saying_missing() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert!(root.join("format.json").exists());
+    // Restarted while the provider lists nothing yet.
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let a = relaunch(&root, &clock, a);
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::Waiting, "not the missing folder, yet");
+    assert!(!root.join("format.json").exists(), "nothing written");
+    clock.advance(GRACE_MS);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::FolderGone);
+    assert!(!root.join("format.json").exists(), "nothing written");
+}
+
+#[test]
+fn a_folder_that_cant_be_listed_for_now_is_waited_for_not_missing() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    a.knobs.list_fails.store(true, Ordering::SeqCst);
+    clock.advance(GRACE_MS);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::Waiting);
+    a.knobs.list_fails.store(false, Ordering::SeqCst);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::Synced);
 }
 
@@ -264,6 +312,7 @@ fn the_folder_gone_says_so_and_sync_resumes() {
     after(&clock, 0, &[&a]);
     let away = keep.path().join("moved away");
     std::fs::rename(root.parent().unwrap(), &away).unwrap();
+    clock.advance(GRACE_MS);
     a.sync.now();
     after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::FolderGone);
