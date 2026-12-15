@@ -127,12 +127,17 @@ fn connections_keep_only_what_can_be_used() {
         (8765, vec!["null".to_owned()]),
         (8765, vec!["https://example.com/path".to_owned()]),
         (8765, vec!["example.com".to_owned()]),
+        (8765, vec!["http://:3000".to_owned()]),
+        (8765, vec!["http://localhost:".to_owned()]),
+        (8765, vec!["http://localhost:30x0".to_owned()]),
         (8765, vec!["https://a.example".to_owned(); 101]),
     ] {
         let refused = connections.set(false, port, allowed.clone());
         assert!(matches!(refused, Err(CommandError::BadInput { .. })), "{port} {allowed:?}");
     }
     assert_eq!(connections.view(), before, "nothing changed");
+    let kept = connections.set(false, 8766, vec!["http://localhost:3000".into(), "http://[::1]:5173".into()]);
+    assert_eq!(kept.unwrap().allowed.len(), 2, "a host with a port, and an IPv6 one");
     let view = connections.set(false, 8766, vec![" app://obsidian.md ".into()]).unwrap();
     assert_eq!(
         (view.on, view.port, view.allowed.clone(), view.state),

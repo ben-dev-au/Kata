@@ -103,3 +103,14 @@ test("assistants_cards_arrive_as_chosen_and_the_setup_lines_copy", async ({ page
   await screen.getByRole("button", { name: "Install the kata command" }).click();
   await expect(screen.locator("[data-installed]")).toHaveText("Installed at /Users/someone/.local/bin/kata.");
 });
+
+test("the_port_offers_to_change_only_when_it_differs", async ({ page }) => {
+  const connections = await openConnections(page);
+  const port = connections.getByRole("spinbutton", { name: "Port" });
+  await port.fill("8766");
+  await expect(connections.getByRole("button", { name: "Use port 8766" })).toBeVisible();
+  await port.fill("8765");
+  await expect(connections.getByRole("button", { name: /^Use port/ })).toHaveCount(0);
+  await port.fill("");
+  await expect(connections.getByRole("button", { name: /^Use port/ })).toHaveCount(0);
+});

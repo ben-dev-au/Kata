@@ -250,8 +250,11 @@ fn two_thousand_cards_is_an_error_the_model_can_read() {
     let (answer, refused) = session.call("add_cards", json!({"deck": "Biology", "cards": cards}));
     assert!(refused);
     assert!(answer.as_str().unwrap().contains("500"), "{answer}");
-    let (found, _) = session.call("find_cards", json!({"query": "front:Q*"}));
-    assert_eq!(found["cards"].as_array().unwrap().len(), 0, "nothing was added");
+    session.end();
+    let lib = library(dir.path());
+    let day = kata_core::day::Day::utc(lib.now_ms());
+    let biology = lib.decks(&day).unwrap().into_iter().find(|d| d.name == "Biology").unwrap();
+    assert_eq!(biology.total, 1, "nothing was added");
 }
 
 #[test]

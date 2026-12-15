@@ -29,16 +29,19 @@ enum Term {
 pub(crate) struct Query(Vec<(bool, Term)>);
 
 /// A piece of the search as typed: whether a `-` turned it round, its
-/// text with quotes taken off, and whether it was quoted whole.
+/// text with quotes and escapes taken off, whether it was quoted whole,
+/// where its first `:` not escaped is, and whether a quote or escape in it
+/// was left unfinished.
 struct Token {
     not: bool,
     text: String,
     quoted: bool,
+    colon: Option<usize>,
+    unfinished: bool,
 }
 
 fn refused(what: &str) -> ApiError {
-    let shown: String = what.chars().take(40).collect();
-    ApiError::BadInput(format!("Kata's search doesn't understand `{shown}`."))
+    ApiError::BadInput(format!("Kata's search doesn't understand `{}`.", crate::ops::shown(what)))
 }
 
 fn tokens(query: &str) -> Vec<Token> {
@@ -49,7 +52,8 @@ fn tokens(query: &str) -> Vec<Token> {
             chars.next();
             continue;
         }
-        let mut token = Token { not: false, text: String::new(), quoted: false };
+        let mut token =
+            Token { not: false, text: String::new(), quoted: false, colon: None, unfinished: false };
         if c == '-' {
             chars.next();
             token.not = true;
@@ -63,10 +67,18 @@ fn tokens(query: &str) -> Vec<Token> {
             chars.next();
             match c {
                 '"' => in_quotes = !in_quotes,
-                '\\' => token.text.extend(chars.next()),
+                '\\' => match chars.next() {
+                    Some(escaped) => token.text.push(escaped),
+                    None => token.unfinished = true,
+                },
+                ':' if token.colon.is_none() => {
+                    token.colon = Some(token.text.len());
+                    token.text.push(':');
+                }
                 c => token.text.push(c),
             }
         }
+        token.unfinished |= in_quotes;
         out.push(token);
     }
     out
@@ -83,6 +95,11 @@ pub(crate) fn parse(query: &str) -> Result<Query, ApiError> {
     }
     let mut terms = Vec::new();
     for token in tokens(query) {
+        if token.unfinished {
+            return Err(ApiError::BadInput(
+                "A quote or `\\` in the search isn't finished: close the quote, or put something after the `\\`.".into(),
+            ));
+        }
         let typed = if token.not { format!("-{}", token.text) } else { token.text.clone() };
         if !token.quoted {
             if token.text.starts_with('(')
@@ -95,7 +112,8 @@ pub(crate) fn parse(query: &str) -> Result<Query, ApiError> {
                 continue;
             }
         }
-        let term = if let Some((name, value)) = token.text.split_once(':') {
+        let term = if let Some(at) = token.colon {
+            let (name, value) = (&token.text[..at], &token.text[at + 1..]);
             named(&name.to_lowercase(), value).ok_or_else(|| refused(&typed))?
         } else {
             let words = token.text.replace('*', "");

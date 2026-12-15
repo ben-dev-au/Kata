@@ -5,7 +5,7 @@
 //! beside it does neither.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use kata_api::Backend;
 use kata_api::config::Config;
@@ -57,6 +57,9 @@ pub struct Connections {
     switch: Switch,
     /// Whether this Kata holds the folder, and so may listen and change it.
     holds: bool,
+    /// Held through each change, read to applied: two at once (a new key
+    /// while the port changes) would otherwise lose one of them.
+    changing: Mutex<()>,
 }
 
 impl Connections {
@@ -81,7 +84,7 @@ impl Connections {
         if holds {
             switch.apply();
         }
-        Ok(Self { folder: folder.to_path_buf(), config, switch, holds })
+        Ok(Self { folder: folder.to_path_buf(), config, switch, holds, changing: Mutex::new(()) })
     }
 
     fn config(&self) -> Config {
@@ -91,8 +94,9 @@ impl Connections {
     #[must_use]
     pub fn view(&self) -> ConnectionsView {
         let Config { on, port, key, allowed } = self.config();
-        let command = home().map(|home| command_at(&home));
-        let installed = command.as_ref().is_some_and(|c| c.symlink_metadata().is_ok());
+        let home = home();
+        let command = home.as_deref().map(command_at);
+        let installed = home.as_deref().is_some_and(installed_at);
         ConnectionsView {
             on,
             port,
@@ -138,6 +142,7 @@ impl Connections {
                 message: "another copy of Kata has the library open; change Connections there".into(),
             });
         }
+        let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = self.config();
         f(&mut next);
         next.save(&self.folder).map_err(|e| failed(&e))?;
@@ -183,11 +188,30 @@ fn addresses(allowed: Vec<String>) -> Result<Vec<String>, CommandError> {
 }
 
 fn is_origin(address: &str) -> bool {
-    let Some((scheme, host)) = address.split_once("://") else { return false };
+    let Some((scheme, authority)) = address.split_once("://") else { return false };
     let scheme_ok = scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_graphic() && !"/?#@\\".contains(c));
-    address.chars().count() <= ADDRESS_CHARS && scheme_ok && host_ok
+    address.chars().count() <= ADDRESS_CHARS && scheme_ok && host_and_port(authority).is_some()
+}
+
+/// An origin's `host[:port]` split, or `None` when either is missing or
+/// malformed. An IPv6 host is in brackets: `[::1]:5173`.
+fn host_and_port(authority: &str) -> Option<(&str, Option<&str>)> {
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            let (inside, after) = rest.split_once(']')?;
+            let ok =
+                !inside.is_empty() && inside.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+            (ok.then_some(inside)?, if after.is_empty() { None } else { Some(after.strip_prefix(':')?) })
+        }
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_graphic() && !"/?#@\\[]".contains(c));
+    let port_ok = port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    (host_ok && port_ok).then_some((host, port))
 }
 
 /// The person's home folder.
@@ -231,11 +255,27 @@ pub fn install_cli_at(home: &Path, bundled: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(folder).map_err(|e| format!("{} can't be made: {e}.", folder.display()))?;
     // Made beside it, then moved over it, so a link already there is
     // never missing.
-    let next = link.with_file_name("kata.next");
-    let _ = std::fs::remove_file(&next);
+    // Its name is this attempt's own, so nothing already there is touched.
+    let next = link.with_file_name(format!(".kata.next-{}-{}", std::process::id(), unique()));
     link_to(bundled, &next).map_err(|e| format!("{shown} can't be written: {e}."))?;
-    std::fs::rename(&next, &link).map_err(|e| format!("{shown} can't be written: {e}."))?;
+    std::fs::rename(&next, &link).map_err(|e| {
+        let _ = std::fs::remove_file(&next);
+        format!("{shown} can't be written: {e}.")
+    })?;
     Ok(link)
+}
+
+/// Whether `kata` in `home` is a command that runs: a link that leads to a
+/// file (not one left behind by an app since moved or deleted).
+#[must_use]
+pub fn installed_at(home: &Path) -> bool {
+    command_at(home).metadata().is_ok_and(|m| m.is_file())
+}
+
+/// A number no other attempt in this process has used.
+fn unique() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(unix)]

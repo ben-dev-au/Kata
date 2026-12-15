@@ -30,13 +30,14 @@
   let copied = $state("");
   let address = $state("");
   let addressProblem = $state("");
-  let port = $state("");
+  /** The port typed; a number field gives `null` while it is empty. */
+  let port = $state<number | null>(null);
   let installed = $state<Installed | null>(null);
 
   library.core.connections().then(
     (read) => {
       now = read;
-      port = read === null ? "" : String(read.port);
+      port = read?.port ?? null;
     },
     () => (readFailed = true),
   );
@@ -59,7 +60,7 @@
     addressProblem = "";
     try {
       now = await library.core.setConnections(on, nextPort, allowed);
-      port = String(now.port);
+      port = now.port;
       return true;
     } catch (error) {
       if (forAddress) addressProblem = words(error);
@@ -141,11 +142,11 @@
       class="row"
       onsubmit={(e) => {
         e.preventDefault();
-        void change(c.on, Number(port), c.allowed);
+        if (port !== null && port !== c.port) void change(c.on, port, c.allowed);
       }}
     >
       <label class="field">Port <input type="number" inputmode="numeric" min="1024" max="65535" bind:value={port} /></label>
-      {#if port !== String(c.port)}<button class="plain" type="submit">Use port {port}</button>{/if}
+      {#if port !== null && port !== c.port}<button class="plain" type="submit">Use port {port}</button>{/if}
     </form>
     <p class="note">Only apps on this computer can connect. Tools built for AnkiConnect, such as Yomitan, use port 8765.</p>
     {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}

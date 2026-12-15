@@ -21,10 +21,13 @@
   let failed = $state(false);
   let asking = $state(false);
   let busy = $state(false);
+  /** Bumped by Try again: reads the list afresh. */
+  let tries = $state(0);
   let reads = 0;
 
   $effect(() => {
     void library.changes;
+    void tries;
     const want = showing;
     const read = ++reads;
     void (async () => {
@@ -80,7 +83,12 @@
 </script>
 
 {#if failed}
-  <p class="note" role="alert">Kata couldn't read the drafts. Try again soon.</p>
+  <!-- Reads again; a keep or discard that failed isn't repeated, as it may
+       have gone through before the failure. -->
+  <div class="failed" role="alert" data-drafts-failed>
+    <p>Kata couldn't read or change the drafts.</p>
+    <button onclick={() => ((failed = false), (tries += 1))}>Try again</button>
+  </div>
 {:else if ids !== null && total > 0}
   <section class="drafts" data-drafts aria-labelledby="drafts-heading">
     <div class="top">
@@ -324,6 +332,17 @@
 
   .more {
     margin-top: 0.75rem;
+  }
+
+  .failed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .failed p {
+    margin: 0;
   }
 
   .note {

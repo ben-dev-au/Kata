@@ -139,13 +139,12 @@ fn keeping_500_drafts_is_one_commit() {
     let fronts: Vec<String> = (0..500).map(|i| format!("Card {i}")).collect();
     let list: Vec<&str> = fronts.iter().map(String::as_str).collect();
     let drafts = lib.add_cards_as(deck, cards(&list), Some(&note())).unwrap();
-    let events = lib.events_since(&lib.version_vector().unwrap()).unwrap().len();
+    let before = lib.version_vector().unwrap();
     let started = std::time::Instant::now();
     assert_eq!(lib.keep_drafts(&drafts).unwrap().drafts, 500);
     assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
-    let other = device_at(T0).0;
-    let written = lib.events_since(&other.version_vector().unwrap()).unwrap().len();
-    assert!(written > events, "the keep was written");
+    let written = lib.events_since(&before).unwrap();
+    assert!(!written.is_empty(), "the keep was written");
     assert_eq!(summary(&lib, deck).total, 500);
 }
 
@@ -327,4 +326,21 @@ proptest! {
         exchange(&mut a, &mut b);
         prop_assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
     }
+}
+
+#[test]
+#[ignore = "times Recently deleted after a large discard; run in release at the phase gate"]
+fn recently_deleted_lists_2000_discarded_drafts_quickly() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Biology", None).unwrap();
+    let fronts: Vec<String> = (0..2_000).map(|i| format!("Draft {i}")).collect();
+    let fronts: Vec<&str> = fronts.iter().map(String::as_str).collect();
+    let drafts = lib.add_cards_as(deck, cards(&fronts), Some(&note())).unwrap();
+    lib.discard_drafts(&drafts).unwrap();
+    let started = std::time::Instant::now();
+    let deleted = lib.recently_deleted(T0 + HOUR_MS).unwrap();
+    let took = started.elapsed();
+    println!("Recently deleted, 2,000 drafts discarded together: {took:?}");
+    assert_eq!((deleted.len(), deleted[0].cards), (1, 2_000));
+    assert!(took.as_millis() < 200, "{took:?}");
 }

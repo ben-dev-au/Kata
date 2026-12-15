@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use kata_app::connections::install_cli_at;
+use kata_app::connections::{install_cli_at, installed_at};
 use kata_app::drafts::{discard_cards, draft_cards, draft_counts, draft_ids, keep_cards};
 use kata_core::clock::SystemClock;
 use kata_core::event::{DraftNote, Suggestion};
@@ -97,6 +97,16 @@ fn the_kata_command_installs_as_a_link_and_leaves_others_alone() {
     let refused = install_cli_at(&home, &bundled).unwrap_err();
     assert!(refused.contains("already"), "{refused}");
     assert_eq!(fs::read_to_string(&link).unwrap(), "another kata");
+    // Something else at the staging name beside it is left alone too.
+    fs::remove_file(&link).unwrap();
+    fs::write(link.with_file_name("kata.next"), "someone's").unwrap();
+    install_cli_at(&home, &bundled).unwrap();
+    assert_eq!(fs::read_to_string(link.with_file_name("kata.next")).unwrap(), "someone's");
+    assert!(installed_at(&home));
+    // A link to an app since moved or deleted isn't a command.
+    fs::remove_file(&bundled).unwrap();
+    assert!(!installed_at(&home), "a dangling link isn't installed");
+    fs::write(&bundled, "binary").unwrap();
     // A build without the command says so.
     let missing = install_cli_at(&dir.path().join("other"), &dir.path().join("nothing/kata")).unwrap_err();
     assert!(missing.contains("doesn't carry"), "{missing}");

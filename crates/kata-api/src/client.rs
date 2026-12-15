@@ -62,7 +62,7 @@ pub fn call(config: &Config, caller: &Caller, request: &Request) -> Result<Respo
     })?;
     stream.set_read_timeout(Some(ANSWER_TIME)).map_err(|e| lost(&e))?;
     let mut head = format!(
-        "POST /v1/{op} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        "POST /v1/{op} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         config.port,
         config.key,
         body.len()
@@ -88,21 +88,24 @@ pub fn call(config: &Config, caller: &Caller, request: &Request) -> Result<Respo
     };
     let status = parsed.code.unwrap_or_default();
     let body = &reply[len..];
-    let value: Value = if body.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(body)
-            .map_err(|e| ApiError::Failed(format!("Kata's answer couldn't be read: {e}.")))?
-    };
     match status {
-        200 => Response::read(request, value)
-            .map_err(|e| ApiError::Failed(format!("Kata's answer couldn't be read: {e}."))),
+        200 => {
+            let value: Value = if body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(body)
+                    .map_err(|e| ApiError::Failed(format!("Kata's answer couldn't be read: {e}.")))?
+            };
+            Response::read(request, value)
+                .map_err(|e| ApiError::Failed(format!("Kata's answer couldn't be read: {e}.")))
+        }
         401 => Err(ApiError::Unsupported(
             "Kata refused the key in connections.json; open You › Connections to see the key in use.".into(),
         )),
-        _ => Err(value.get("error").map_or_else(
-            || ApiError::Failed(format!("Kata refused the request ({status}).")),
-            ApiError::from_wire,
-        )),
+        // Kata's own refusals are JSON; anything else is told by its status.
+        _ => Err(serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v.get("error").map(ApiError::from_wire))
+            .unwrap_or_else(|| ApiError::Failed(format!("Kata refused the request ({status}).")))),
     }
 }

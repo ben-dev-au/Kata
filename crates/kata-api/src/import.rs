@@ -36,6 +36,12 @@ fn unreadable(e: &kata_import::ImportError) -> ApiError {
 pub(crate) fn import(lib: &mut Library, path: &Path, how: ImportHow) -> Result<Response, ApiError> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let format = Format::of(name).ok_or_else(|| ApiError::BadInput(NOT_A_FORMAT.into()))?;
+    // A pipe or a device would hold the request open waiting for bytes.
+    let what = std::fs::metadata(path)
+        .map_err(|e| ApiError::BadInput(format!("Kata can't read that file: {e}.")))?;
+    if !what.is_file() {
+        return Err(ApiError::BadInput("Kata can't import that: it isn't a file.".into()));
+    }
     let scratch =
         tempfile::tempdir().map_err(|e| ApiError::Failed(format!("No folder to unpack into: {e}")))?;
     let limits = Limits::DEFAULT;

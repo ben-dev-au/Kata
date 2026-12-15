@@ -73,6 +73,10 @@ pub fn parse(command_line: impl IntoIterator<Item = String>) -> Result<Args, Str
             a if a.starts_with("--") && a.len() > 2 => {
                 let name = a[2..].to_owned();
                 let value = if SWITCHES.contains(&name.as_str()) { None } else { rest.next() };
+                // Help asked for where a value was due is still help.
+                if matches!(value.as_deref(), Some("--help" | "-h")) {
+                    args.help = true;
+                }
                 named.push((name, value));
             }
             _ => positional.push(arg),
@@ -112,5 +116,19 @@ impl Args {
     #[must_use]
     pub fn switch(&self, name: &str) -> bool {
         self.switches.iter().any(|s| s == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_anywhere_is_help_even_where_a_value_was_due() {
+        let args = |words: &[&str]| parse(words.iter().map(|&w| w.to_owned())).unwrap();
+        assert!(args(&["add", "Biology", "--front", "--help"]).help);
+        assert!(args(&["find", "-h"]).help);
+        let plain = args(&["add", "Biology", "--front", "Text", "--back", "B"]);
+        assert!(!plain.help);
     }
 }

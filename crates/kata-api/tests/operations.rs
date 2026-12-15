@@ -444,3 +444,63 @@ fn a_deck_that_isnt_there_says_how_to_make_it() {
     let text = message(&refused.unwrap_err());
     assert!(text.contains("No deck is named `Nowhere`") && text.contains("create_deck"), "{text}");
 }
+
+#[test]
+fn refusals_never_echo_characters_that_reorder_text() {
+    let mut lib = library();
+    let deck =
+        call(&mut lib, &Caller::Cli, "addCards", json!({ "deck": "Gone\u{202e}txt.exe", "cards": [] }))
+            .unwrap_err()
+            .to_string();
+    assert!(deck.contains("Gonetxt.exe") && !deck.contains('\u{202e}'), "{deck}");
+    let search =
+        call(&mut lib, &Caller::Cli, "find", json!({ "query": "odd\u{202e}:x" })).unwrap_err().to_string();
+    assert!(search.contains("oddx") || search.contains("odd:x"), "{search}");
+    assert!(!search.contains('\u{202e}'), "{search}");
+}
+
+#[test]
+fn an_unfinished_quote_or_escape_is_refused_not_read_as_everything() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Cells" }));
+    add(&mut lib, &Caller::Cli, "Cells", &["Ribosome"]);
+    for query in ["\"", "\"Ribo", "Ribo\\"] {
+        let refused = call(&mut lib, &Caller::Cli, "find", json!({ "query": query })).unwrap_err();
+        assert!(matches!(refused, ApiError::BadInput(_)), "{query}: {refused}");
+    }
+    assert!(call(&mut lib, &Caller::Cli, "find", json!({ "query": "\"Ribo some\" a\\:b" })).is_ok());
+}
+
+#[test]
+fn a_path_naming_a_collection_takes_the_live_one_over_an_archived_namesake() {
+    let mut lib = library();
+    let archived = lib.create_collection("Uni").unwrap();
+    lib.set_archived(EntityRef::Collection(archived), true).unwrap();
+    let live = lib.create_collection("Uni").unwrap();
+    // Whichever id sorts first, the live collection takes the deck.
+    for name in ["Biology", "Chemistry"] {
+        ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": format!("Uni::{name}") }));
+    }
+    let day = kata_core::day::Day::utc(lib.now_ms());
+    let live_decks = lib.decks(&day).unwrap();
+    for name in ["Biology", "Chemistry"] {
+        let deck = live_decks.iter().find(|d| d.name == name);
+        assert_eq!(deck.map(|d| d.collection), Some(Some(live)), "{name} is live, in the live Uni");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn importing_a_path_that_isnt_a_file_is_refused_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("cards.csv");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lib = library();
+        let refused = call(&mut lib, &Caller::Cli, "import", json!({ "path": fifo })).unwrap_err();
+        drop(done.send(refused.to_string()));
+    });
+    let refused = answered.recv_timeout(std::time::Duration::from_secs(5)).expect("answered without waiting");
+    assert!(refused.contains("isn't a file"), "{refused}");
+}

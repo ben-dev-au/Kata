@@ -97,7 +97,14 @@ pub fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, ImportError> {
     if fs::metadata(path)?.len() > cap {
         return Err(ImportError::TooLarge { what: "the file" });
     }
-    Ok(fs::read(path)?)
+    // Read to one byte past the cap: a file grown since it was measured is
+    // still refused.
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(fs::File::open(path)?, cap + 1), &mut bytes)?;
+    if bytes.len() as u64 > cap {
+        return Err(ImportError::TooLarge { what: "the file" });
+    }
+    Ok(bytes)
 }
 
 /// The library's cards from rows of the file named `name`, by their key;

@@ -91,9 +91,8 @@ pub fn serve(folder: &Path) -> io::Result<()> {
             return Ok(());
         }
         if !line.ends_with(b"\n") && read as u64 == LINE_BYTES {
-            // Too long to be a message: skip the rest of it.
-            let mut rest = Vec::new();
-            input.read_until(b'\n', &mut rest)?;
+            // Too long to be a message: skip the rest of it, keeping none.
+            skip_line(&mut input)?;
             send(&mut out, &failure(&Value::Null, &Fault::new(INVALID_REQUEST, "The message is too long.")))?;
             continue;
         }
@@ -103,6 +102,22 @@ pub fn serve(folder: &Path) -> io::Result<()> {
         if let Some(reply) = answer(&mut session, folder, &line) {
             send(&mut out, &reply)?;
         }
+    }
+}
+
+/// Reads past the next newline (or to the end) without keeping what it reads.
+fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
+    loop {
+        let buf = input.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        if let Some(at) = buf.iter().position(|&b| b == b'\n') {
+            input.consume(at + 1);
+            return Ok(());
+        }
+        let n = buf.len();
+        input.consume(n);
     }
 }
 
@@ -555,6 +570,15 @@ fn find(folder: &Path, caller: &Caller, query: &str, after: Option<&str>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipping_a_line_stops_after_its_newline() {
+        let mut input = io::Cursor::new(format!("{}\nnext\n", "x".repeat(100_000)).into_bytes());
+        skip_line(&mut input).unwrap();
+        let mut rest = String::new();
+        io::Read::read_to_string(&mut input, &mut rest).unwrap();
+        assert_eq!(rest, "next\n");
+    }
 
     #[test]
     fn a_card_too_long_is_cut_and_says_so() {

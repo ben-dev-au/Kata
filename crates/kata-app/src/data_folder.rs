@@ -416,12 +416,14 @@ fn locked(
     loop {
         match lock(&file) {
             Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => return Err(()),
+            Err(TryLockError::WouldBlock) if tries == LOCK_TRIES => return Err(()),
             Err(TryLockError::Error(e)) if tries == LOCK_TRIES => {
                 eprintln!("kata: a lock on the data folder couldn't be taken: {e}");
                 return Ok(None);
             }
-            Err(TryLockError::Error(_)) => {
+            // Held: by another Kata, or by a `kata` command asking for a
+            // moment whether Kata is open; asked again before saying which.
+            Err(TryLockError::WouldBlock | TryLockError::Error(_)) => {
                 if !pause.is_zero() {
                     thread::sleep(pause);
                 }
@@ -545,6 +547,24 @@ fn plain_sync(file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_probe_holding_the_lock_for_a_moment_doesnt_stop_kata_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path()).unwrap();
+        File::create(dir.path().join(LOCK_FILE)).unwrap();
+        // A `kata` command asking whether Kata is open, as Kata starts.
+        let probe = File::open(dir.path().join(LOCK_FILE)).unwrap();
+        probe.try_lock_shared().unwrap();
+        let letting_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            drop(probe);
+        });
+        let held = DataFolder::hold_in(dir.path(), &[local.path()], File::try_lock);
+        letting_go.join().unwrap();
+        assert!(held.is_ok(), "a moment's probe isn't another Kata");
+    }
 
     #[cfg(unix)]
     #[test]

@@ -8,12 +8,13 @@ use std::path::Path;
 /// The lock file's name in Kata's folder.
 pub const LOCK_FILE: &str = "kata.lock";
 
-/// Whether a Kata holds the folder now. Asking takes the lock for a moment
-/// and lets go at once.
+/// Whether a Kata holds the folder now. Asking takes a shared lock for a
+/// moment and lets go at once: Kata's own is exclusive, so two commands
+/// asking together never take each other for Kata.
 #[must_use]
 pub fn kata_is_open(folder: &Path) -> bool {
     let Ok(file) = File::open(folder.join(LOCK_FILE)) else { return false };
-    match file.try_lock() {
+    match file.try_lock_shared() {
         Ok(()) => {
             drop(file.unlock());
             false

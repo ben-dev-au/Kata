@@ -18,6 +18,8 @@ pub(crate) struct Tree {
     pub(crate) decks: Vec<DeckSummary>,
     index: HashMap<DeckId, usize>,
     collections: HashMap<CollectionId, String>,
+    /// The collections in `collections` that are archived.
+    archived: std::collections::HashSet<CollectionId>,
 }
 
 /// The parts of a path, each trimmed.
@@ -40,12 +42,14 @@ impl Tree {
         let index = decks.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
         let mut collections: HashMap<CollectionId, String> =
             lib.collections()?.into_iter().map(|c| (c.id, c.name)).collect();
+        let mut hidden = std::collections::HashSet::new();
         for archived in lib.archived()? {
             if let EntityRef::Collection(id) = archived.what {
                 collections.insert(id, archived.name);
+                hidden.insert(id);
             }
         }
-        Ok(Self { decks, index, collections })
+        Ok(Self { decks, index, collections, archived: hidden })
     }
 
     /// Every deck with its path.
@@ -103,13 +107,16 @@ impl Tree {
             .map(|d| d.id)
     }
 
-    /// The collection named `name`, if one is.
+    /// The collection named `name`, if one is: a live one before an
+    /// archived namesake, then the oldest.
     pub(crate) fn collection(&self, name: &str) -> Option<CollectionId> {
         let name = key(name);
-        let mut named: Vec<(&CollectionId, &String)> =
-            self.collections.iter().filter(|(_, n)| key(n) == name).collect();
-        named.sort();
-        named.first().map(|&(&id, _)| id)
+        self.collections
+            .iter()
+            .filter(|(_, n)| key(n) == name)
+            .map(|(&id, _)| (self.archived.contains(&id), id))
+            .min()
+            .map(|(_, id)| id)
     }
 
     /// Whether `id` is a live deck.

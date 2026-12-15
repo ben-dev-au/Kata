@@ -8,12 +8,16 @@ cd "$(dirname "$0")/.."
 host=$(rustc -vV | sed -n 's/^host: //p')
 target=${TAURI_ENV_TARGET_TRIPLE:-$host}
 if [ "${TAURI_ENV_DEBUG:-false}" = true ]; then profile=debug; flag=; else profile=release; flag=--release; fi
-if [ "$target" = "$host" ]; then
+# Where Cargo writes, as it is told: CARGO_TARGET_DIR, or target/.
+dir=${CARGO_TARGET_DIR:-target}
+if [ "$target" = "$host" ] && [ -z "${CARGO_BUILD_TARGET:-}" ]; then
     cargo build -p kata-cli --bin kata $flag
-    built=target/$profile/kata
+    built=$dir/$profile/kata
 else
+    # A configured target puts the build in its own folder: name it, so the
+    # copy below finds this build and not an older one.
     cargo build -p kata-cli --bin kata $flag --target "$target"
-    built=target/$target/$profile/kata
+    built=$dir/$target/$profile/kata
 fi
 case $target in *windows*) ext=.exe ;; *) ext= ;; esac
 mkdir -p crates/kata-app/binaries

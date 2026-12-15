@@ -97,8 +97,9 @@ fn cards_by_api_id(lib: &Library, ids: &[i64]) -> Result<Response, ApiError> {
 }
 
 /// `text` as a refusal repeats it: control characters dropped, cut short.
-fn shown(text: &str) -> String {
-    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+pub(crate) fn shown(text: &str) -> String {
+    // No control characters, and none that reorder the message around it.
+    let clean: String = text.chars().filter(|&c| !c.is_control() && !crate::names::hides(c)).collect();
     if clean.chars().count() > SHOWN_CHARS {
         let cut: String = clean.chars().take(SHOWN_CHARS).collect();
         format!("{cut}…")

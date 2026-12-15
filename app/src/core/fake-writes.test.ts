@@ -779,3 +779,16 @@ test("an editor's own save still goes on after another editor's edit is refused"
   expect(outcomeOf(await core.flushEdit(card, A))?.kind).toBe("saved");
   expect((await core.cardForEdit(card))?.front).toBe("A2");
 });
+
+test("keeping or discarding drafts while writes fail changes nothing, and works once they recover", async () => {
+  const core = new FakeCore({ specs: [] });
+  const deck = await core.createDeck("Cells", null);
+  const note = { by: "Claude Desktop", source: null, passage: null };
+  const draft = core.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
+  core.failWrites(true);
+  await expect(core.keepCards([draft])).rejects.toMatchObject({ detail: { kind: "failed" } });
+  await expect(core.discardCards([draft])).rejects.toMatchObject({ detail: { kind: "failed" } });
+  expect(await core.draftIds()).toEqual([draft]);
+  core.failWrites(false);
+  expect(await core.keepCards([draft])).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
+});

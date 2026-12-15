@@ -1008,6 +1008,11 @@ export class FakeCore implements CoreApi {
         this.#cards.set(deck.id, []);
       }
       for (const c of binned.cards) {
+        // A discarded draft comes back a draft, as in the core.
+        if (c.draft) {
+          this.#drafts.set(c.id, c);
+          continue;
+        }
         const list = this.#cards.get(c.deck) ?? [];
         list.splice(firstAfter(list, c.id), 0, c);
         this.#cards.set(c.deck, list);
@@ -1609,6 +1614,7 @@ export class FakeCore implements CoreApi {
   keepCards(ids: string[]): Promise<KeepCounts> {
     return this.#answer(() => {
       ids.forEach(parsedId);
+      this.#writable();
       return this.keepDrafts(ids);
     });
   }
@@ -1616,6 +1622,7 @@ export class FakeCore implements CoreApi {
   discardCards(ids: string[]): Promise<KeepCounts> {
     return this.#answer(() => {
       ids.forEach(parsedId);
+      this.#writable();
       return this.discardDrafts(ids);
     });
   }
@@ -1705,18 +1712,22 @@ export class FakeCore implements CoreApi {
         counts.drafts += 1;
         this.#drafts.delete(cardId);
         delete draft.draft;
-        this.#cards.get(draft.deck)?.push(draft);
+        // In id order, as every deck's list is kept.
+        const list = this.#cards.get(draft.deck) ?? [];
+        list.splice(firstAfter(list, draft.id), 0, draft);
+        this.#cards.set(draft.deck, list);
         this.#cardsById.set(draft.id, draft);
       }
       const change = card.suggestion;
       if (change) {
         counts.suggestions += 1;
-        if (change.front !== null) card.front = change.front;
-        if (change.back !== null) card.back = change.back;
-        if (change.extra !== null) card.extra = change.extra;
-        card.folded = fold(`${card.front}\n${card.back}`);
-        card.edited = Date.now();
         delete card.suggestion;
+        // As an edit, so prompts, stamps and search follow the new text.
+        this.#set(card, {
+          ...(change.front === null ? {} : { front: change.front }),
+          ...(change.back === null ? {} : { back: change.back }),
+          ...(change.extra === null ? {} : { extra: change.extra }),
+        });
       }
     }
     return counts;

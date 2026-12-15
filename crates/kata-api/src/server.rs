@@ -70,6 +70,12 @@ pub enum ServeError {
     Io(io::Error),
 }
 
+/// How long a reply may take to be taken in by its client.
+const WRITE_TIME: Duration = Duration::from_secs(30);
+
+/// Body bytes made room for before they arrive.
+const BODY_ROOM: usize = 1024 * 1024;
+
 /// Header lines read, at most.
 const MAX_HEADERS: usize = 48;
 
@@ -150,7 +156,12 @@ impl ServerHandle {
     /// Stops listening, and waits for the requests under way to be
     /// answered.
     pub fn stop(mut self) {
-        self.stopping.store(true, Ordering::SeqCst);
+        {
+            // Under the slots' lock, so an acceptor about to wait for a
+            // slot either sees the flag or is waiting when told.
+            let _busy = self.slots.busy();
+            self.stopping.store(true, Ordering::SeqCst);
+        }
         self.slots.freed.notify_all();
         // Wake the accepting thread, which waits in `accept`.
         drop(TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)));
@@ -210,15 +221,28 @@ fn accept(listener: &TcpListener, context: &Arc<Context>, stopping: &AtomicBool,
         }
         let (context, held) = (Arc::clone(context), Arc::clone(slots));
         let spawned = thread::Builder::new().name("kata-api-request".into()).spawn(move || {
+            let _place = Place { slots: held, number };
             answer(stream, &context);
-            held.open().remove(&number);
-            held.give_back();
         });
         if spawned.is_err() {
             // No thread to answer on: the connection went with it.
             slots.open().remove(&number);
             slots.give_back();
         }
+    }
+}
+
+/// A request's place among the slots, given back when its thread ends,
+/// a panic included.
+struct Place {
+    slots: Arc<Slots>,
+    number: u64,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.slots.open().remove(&self.number);
+        self.slots.give_back();
     }
 }
 
@@ -259,12 +283,13 @@ const fn reason(status: u16) -> &'static str {
 }
 
 fn write_reply(stream: &mut TcpStream, reply: &Reply) {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        reply.status,
-        reason(reply.status),
-        reply.body.len()
-    );
+    let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", reply.status, reason(reply.status));
+    // A 204 carries no length (RFC 9110, 8.6).
+    if reply.status != 204 {
+        head.push_str("Content-Length: ");
+        head.push_str(&reply.body.len().to_string());
+        head.push_str("\r\n");
+    }
     if !reply.body.is_empty() {
         head.push_str("Content-Type: application/json\r\n");
     }
@@ -279,6 +304,8 @@ fn write_reply(stream: &mut TcpStream, reply: &Reply) {
         }
     }
     head.push_str("\r\n");
+    // A client that stops reading can't hold its place, and stopping, for ever.
+    drop(stream.set_write_timeout(Some(WRITE_TIME)));
     drop(stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&reply.body)));
     drop(stream.flush());
     drop(stream.shutdown(Shutdown::Write));
@@ -425,6 +452,10 @@ fn checked(stream: &mut TcpStream, deadline: Instant, context: &Context, head: H
     let Some(length) = head.header("Content-Length") else {
         return Some(Reply { origin, ..Reply::bare(411) });
     };
+    if head.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("Content-Length") && v.trim() != length.trim())
+    {
+        return Some(Reply { origin, ..Reply::bare(400) });
+    }
     let Ok(length) = length.trim().parse::<usize>() else {
         return Some(Reply { origin, ..Reply::bare(400) });
     };
@@ -432,6 +463,13 @@ fn checked(stream: &mut TcpStream, deadline: Instant, context: &Context, head: H
         return Some(Reply { origin, ..Reply::bare(413) });
     }
     let caller_name = head.header("Kata-Assistant").map(str::to_owned);
+    // Every check before the body is passed: a client waiting to be told
+    // so (curl, for a body over 1 KB) sends it now.
+    if head.header("Expect").is_some_and(|e| e.trim().eq_ignore_ascii_case("100-continue"))
+        && head.rest.len() < length
+    {
+        drop(stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"));
+    }
     let body = read_body(stream, deadline, head.rest, length)?;
     Some(match own {
         Some(op) => own_operation(context, &op, &body, caller_name, origin),
@@ -455,7 +493,9 @@ fn checked(stream: &mut TcpStream, deadline: Instant, context: &Context, head: H
 
 fn read_body(stream: &mut TcpStream, deadline: Instant, mut body: Vec<u8>, length: usize) -> Option<Vec<u8>> {
     body.truncate(length);
-    body.reserve(length - body.len());
+    // Room grows as bytes arrive: a body declared large and never sent
+    // holds no more than this.
+    body.reserve((length - body.len()).min(BODY_ROOM));
     let mut chunk = vec![0u8; 64 * 1024];
     while body.len() < length {
         let want = (length - body.len()).min(chunk.len());

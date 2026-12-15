@@ -163,6 +163,14 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
     };
     let check = !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
     let card = CardInput { kind, front: first, back, extra, choices: Vec::new(), tags };
+    // Checked here, before any note is written, so a batch is all or none.
+    crate::checks::check(&card).map_err(|e| crate::ApiError::from(e).to_string())?;
+    if let Some(tag) = crate::checks::bad_tag(&card.tags) {
+        return Err(format!(
+            "a tag is one word of at most 120 characters: `{}` isn't",
+            crate::ops::shown(tag)
+        ));
+    }
     Ok(Ready { deck: deck.clone(), card, scope, check })
 }
 
@@ -200,6 +208,9 @@ pub(super) fn checked(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<Result<Ready
 
 /// Adds the notes, all or none, giving each one's number.
 pub(super) fn add(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<i64>, String> {
+    if notes.len() > crate::MAX_CARDS {
+        return Err(format!("at most {} notes in one addNotes; send the rest in another", crate::MAX_CARDS));
+    }
     let checked = checked(ctx, notes)?;
     let refused: Vec<&str> = checked.iter().filter_map(|n| n.as_ref().err()).map(String::as_str).collect();
     if !refused.is_empty() {

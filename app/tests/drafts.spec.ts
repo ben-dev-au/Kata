@@ -17,6 +17,7 @@ interface Fake {
   suggestChange(id: string, change: { front: string | null; back: string | null; extra: string | null; tags: string[] | null; note: Note }): void;
   changedElsewhere(): void;
   draftIds(): Promise<string[]>;
+  failWrites(fail: boolean): void;
   browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ total: number | null }>;
 }
 
@@ -149,4 +150,17 @@ test("a_change_through_the_api_shows_at_once", async ({ page }) => {
     { deck, note: DESKTOP },
   );
   await expect(chip(page)).toHaveText("Drafts 1");
+});
+
+test("a_failed_keep_says_so_and_offers_to_try_again", async ({ page }) => {
+  await library(page, 2);
+  await openBrowse(page);
+  await chip(page).click();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(true));
+  await drafts(page).getByRole("button", { name: "Keep all" }).click();
+  const failed = page.locator("[data-page=browse] [data-drafts-failed]");
+  await expect(failed).toContainText("couldn't");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(false));
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect(drafts(page).locator("[data-draft]")).toHaveCount(2);
 });

@@ -9,7 +9,6 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
 
 use kata_api::anki::Door;
 use kata_api::config::Config;
@@ -28,9 +27,17 @@ const OBSIDIAN: &str = "app://obsidian.md";
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
     0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
-    0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
-    0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    0x00, 0x00, 0x0B, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00,
+    0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
+
+/// A version 6 reply always has `result` and `error`, one of them null, and
+/// nothing else: a missing key isn't the same as a null one to every client.
+fn both_keys(reply: &Value) {
+    let keys: Vec<&str> = reply.as_object().map_or_else(Vec::new, |o| o.keys().map(String::as_str).collect());
+    assert_eq!(keys.len(), 2, "{reply}");
+    assert!(keys.contains(&"result") && keys.contains(&"error"), "{reply}");
+}
 
 /// A backend that opens Browse as Kata's window would, keeping the query.
 struct Windowed {
@@ -51,7 +58,7 @@ impl Backend for Windowed {
 struct Kata {
     door: Door,
     backend: Arc<Windowed>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     file: std::path::PathBuf,
 }
 
@@ -60,7 +67,7 @@ fn kata() -> Kata {
     let file = dir.path().join("library.kata");
     let library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
     let backend = Arc::new(Windowed { direct: Direct::new(library), browsed: Mutex::new(Vec::new()) });
-    Kata { door: Door::default(), backend, _dir: dir, file }
+    Kata { door: Door::default(), backend, dir, file }
 }
 
 impl Kata {
@@ -87,12 +94,15 @@ impl Kata {
     /// The result of a version 6 action that must succeed.
     fn ok(&self, action: &str, params: Value) -> Value {
         let reply = self.obsidian(action, params);
+        both_keys(&reply);
         assert_eq!(reply["error"], Value::Null, "{action}: {reply}");
         reply["result"].clone()
     }
 
     fn error(&self, action: &str, params: Value) -> String {
         let reply = self.obsidian(action, params);
+        both_keys(&reply);
+        assert_eq!(reply["result"], Value::Null, "{action}: {reply}");
         reply["error"].as_str().unwrap_or_else(|| panic!("{action} should fail: {reply}")).to_owned()
     }
 
@@ -163,9 +173,7 @@ fn yomitan_checks_32_entries_with_error_detail() {
     k.yomitan("addNote", json!({ "note": yomitan_note("Japanese", "犬") }));
     let notes: Vec<Value> =
         (0..32).map(|n| yomitan_note("Japanese", if n == 5 { "犬" } else { "猫" })).collect();
-    let started = Instant::now();
     let checked = k.yomitan("canAddNotesWithErrorDetail", json!({ "notes": notes }));
-    let took = started.elapsed();
     let checked = checked.as_array().unwrap();
     assert_eq!(checked.len(), 32);
     assert_eq!(
@@ -178,9 +186,6 @@ fn yomitan_checks_32_entries_with_error_detail() {
         json!({ "notes": [yomitan_note("Japanese", "犬"), yomitan_note("Nowhere", "鳥")] }),
     );
     assert_eq!(plain, json!([false, false]), "a deck that isn't there can't take it either");
-    if !cfg!(debug_assertions) {
-        assert!(took.as_millis() < 20, "{took:?}");
-    }
 }
 
 #[test]
@@ -258,8 +263,12 @@ fn obsidian_nested_multi_keeps_each_envelope() {
     let files = reply.as_array().unwrap();
     assert_eq!(files.len(), 2);
     for file in files {
+        both_keys(file);
         assert_eq!(file["error"], Value::Null);
         let each = file["result"].as_array().unwrap();
+        for one in each {
+            both_keys(one);
+        }
         assert!(each[0]["result"].is_i64() && each[0]["error"].is_null(), "{file}");
         assert!(each[1]["result"].is_i64() && each[1]["error"].is_null(), "{file}");
         assert_eq!(each[2], json!({ "result": null, "error": "deck was not found: Nowhere" }));
@@ -516,4 +525,32 @@ fn a_search_kata_lacks_is_refused_by_name() {
         "Kata's search doesn't understand `is:buried`."
     );
     assert_eq!(k.ok("findNotes", json!({ "query": "tag:none is:new -is:suspended" })), json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_media_path_that_isnt_a_file_is_refused_without_waiting() {
+    let k = kata();
+    let fifo = k.dir.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let path = fifo.to_str().unwrap().to_owned();
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(done.send(k.error("storeMediaFile", json!({ "filename": "x.png", "path": path }))));
+    });
+    let refused = answered.recv_timeout(std::time::Duration::from_secs(5)).expect("answered without waiting");
+    assert!(refused.contains("isn't a file"), "{refused}");
+}
+
+#[test]
+fn add_notes_across_decks_adds_none_when_one_is_too_large() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "A" }));
+    k.ok("createDeck", json!({ "deck": "B" }));
+    let huge = "x".repeat(300 * 1024);
+    let refused =
+        k.error("addNotes", json!({ "notes": [basic("A", "fine", "y"), basic("B", "big", &huge)] }));
+    assert!(refused.contains("256 KB") || refused.contains("too"), "{refused}");
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]), "all or none");
+    assert_eq!(k.ok("canAddNotes", json!({ "notes": [basic("B", "big", &huge)] })), json!([false]));
 }

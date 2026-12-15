@@ -367,6 +367,16 @@ fn the_lock_says_whether_kata_is_open() {
 }
 
 #[test]
+fn another_probe_asking_at_the_same_moment_isnt_kata() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::File::create(dir.path().join(LOCK_FILE)).unwrap();
+    // Another `kata` asking whether Kata is open, caught mid-question.
+    let probe = std::fs::File::open(dir.path().join(LOCK_FILE)).unwrap();
+    probe.try_lock_shared().unwrap();
+    assert!(!kata_is_open(dir.path()));
+}
+
+#[test]
 fn stopping_drops_a_request_still_arriving_at_once() {
     let mut s = served(&[]);
     let mut slow = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
@@ -380,4 +390,77 @@ fn stopping_drops_a_request_still_arriving_at_once() {
     let _ = slow.read_to_end(&mut got);
     assert_eq!(got, b"", "dropped unanswered");
     assert_eq!(decks(&s), 0);
+}
+
+#[test]
+fn a_client_waiting_for_100_continue_is_told_to_go_on() {
+    let s = served(&[]);
+    let mut stream = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    write!(
+        stream,
+        "POST /v1/decks HTTP/1.1\r\n{}\r\n{}\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n",
+        host(s.port),
+        bearer()
+    )
+    .unwrap();
+    let mut first = [0u8; 25];
+    stream.read_exact(&mut first).expect("an answer before the body is sent");
+    assert_eq!(&first, b"HTTP/1.1 100 Continue\r\n\r\n");
+    stream.write_all(b"  ").unwrap();
+    let mut rest = String::new();
+    stream.read_to_string(&mut rest).unwrap();
+    assert!(rest.starts_with("HTTP/1.1 200"), "{rest}");
+}
+
+#[test]
+fn two_different_lengths_are_refused() {
+    let s = served(&[]);
+    let answer = post(
+        s.port,
+        "/v1/createDeck",
+        &[&host(s.port), &bearer(), "Content-Length: 99"],
+        r#"{"path":"Made"}"#,
+    );
+    assert_eq!(answer.status, 400);
+    assert_eq!(decks(&s), 0);
+}
+
+#[test]
+fn a_preflight_reply_has_no_length() {
+    let s = served(&["https://example.com"]);
+    let answer = send(
+        s.port,
+        format!("OPTIONS / HTTP/1.1\r\n{}\r\nOrigin: https://example.com\r\n\r\n", host(s.port)).as_bytes(),
+    );
+    assert_eq!(answer.status, 204);
+    assert!(!answer.head.to_ascii_lowercase().contains("content-length"), "{}", answer.head);
+}
+
+/// Panics on every request, as a bug in the library would.
+struct Panics;
+
+impl Backend for Panics {
+    fn call(&self, _: &kata_api::Caller, _: Request) -> Result<Response, kata_api::ApiError> {
+        panic!("a bug");
+    }
+}
+
+#[test]
+fn a_request_that_panics_gives_its_place_back() {
+    let limits = Limits { connections: 1, ..Limits::DEFAULT };
+    let server =
+        serve(Arc::new(RwLock::new(config(&[]))), Arc::new(Panics), Some(Arc::new(Echo)), limits).unwrap();
+    let port = server.port();
+    let first = post(port, "/v1/decks", &[&host(port), &bearer()], "");
+    assert_eq!(first.status, 0, "the connection closes unanswered");
+    // With its one place given back, the next request is read at all.
+    let echoed = post(port, "/", &[&host(port)], "{}");
+    assert!(echoed.body.contains("listed"), "{}", echoed.body);
+    let (done, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        server.stop();
+        let _ = done.send(());
+    });
+    assert!(stopped.recv_timeout(Duration::from_secs(5)).is_ok(), "stopping finished");
 }

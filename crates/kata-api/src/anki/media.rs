@@ -46,6 +46,11 @@ fn read_image(path: &Path) -> Result<Option<Vec<u8>>, String> {
     if !path.is_absolute() {
         return Err("Kata needs the file's full path.".into());
     }
+    // A pipe or a device would hold this request open waiting for bytes.
+    let what = std::fs::metadata(path).map_err(|e| format!("Kata can't read that file: {e}."))?;
+    if !what.is_file() {
+        return Err("Kata can't read that: it isn't a file.".into());
+    }
     let mut file = File::open(path).map_err(|e| format!("Kata can't read that file: {e}."))?;
     let mut head = Vec::with_capacity(SNIFF_BYTES);
     (&mut file).take(SNIFF_BYTES as u64).read_to_end(&mut head).map_err(|e| e.to_string())?;

@@ -1124,6 +1124,13 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     expect(await core.keepCards([one ?? "", card])).toEqual({ drafts: 1, suggestions: 1, gone: 0 });
     expect(await core.discardCards([two ?? ""])).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
     expect(await core.draftIds()).toEqual([]);
+    // A discarded draft comes back from Recently deleted as a draft, as in the core.
+    const [binned] = await core.recentlyDeleted();
+    if (!binned) throw new Error("nothing in Recently deleted");
+    await core.restoreDeleted(binned.what);
+    expect(await core.draftIds()).toEqual([two]);
+    expect(await core.draftCounts()).toEqual({ drafts: 1, suggestions: 0 });
+    await core.discardCards([two ?? ""]);
     expect((await failure(core.draftCards(["x"]))).kind).toBe("badId");
   });
 
