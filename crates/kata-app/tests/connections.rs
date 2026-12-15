@@ -246,3 +246,16 @@ fn an_import_through_the_api_waits_its_turn_behind_the_screens() {
     // And while the command's import writes, the screen's can't start.
     assert!(imports.claim().is_ok(), "the command's import let go when done");
 }
+
+#[test]
+fn once_stopped_for_quitting_a_change_doesnt_start_listening_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let connections = started(&dir, &shared_in(&dir));
+    let port = listening(&connections.view());
+    connections.stop();
+    // A change that was waiting behind the stop, or arrives during it.
+    assert!(connections.set(true, port, vec![]).is_err(), "Kata is quitting");
+    assert!(connections.new_key().is_err());
+    assert_eq!(connections.view().state, State::Off);
+    assert_eq!(kata_api::listening::port(dir.path()), None);
+}

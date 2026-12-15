@@ -484,8 +484,8 @@ fn ask(folder: &Path, caller: &Caller, request: Request) -> Result<Response, Api
     reach::backend(folder)?.call(caller, request)
 }
 
-/// An answer as the assistant reads it; `waits` says whether an add or an
-/// edit waits in Drafts.
+/// An answer as the assistant reads it; `waits` says where an add or an
+/// edit landed.
 fn shown(asked: &Request, answer: Response, waits: Option<Landed>) -> String {
     let value = match (asked, answer) {
         (Request::AddCards { cards, .. }, Response::Ids(ids)) => {

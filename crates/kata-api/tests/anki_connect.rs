@@ -228,24 +228,25 @@ fn yomitan_finds_by_field_and_views_by_nid() {
     let card = k.card(&id).id;
     // Several found: Browse, searching the plain words.
     k.yomitan("addNote", json!({ "note": yomitan_note("Japanese", "猫") }));
-    let shown = k.yomitan("guiBrowse", json!({ "query": "deck:Japanese 犬 猫" }));
+    let shown = k.yomitan("guiBrowse", json!({ "query": r#"deck:Japanese "reading""# }));
     let several = k.yomitan("findNotes", json!({ "query": "deck:Japanese" }));
     assert_eq!(several.as_array().unwrap().len(), 2);
-    assert_eq!(shown, json!([]), "both words must match");
+    assert_eq!(shown.as_array().unwrap().len(), 2, "{shown}");
     k.yomitan("guiBrowse", json!({ "query": "deck:Japanese" }));
     // Nothing found: the search as asked, which finds nothing in Browse
     // too, never an empty one showing every card.
     k.yomitan("guiBrowse", json!({ "query": "nid:999" }));
-    // Quotes go, as Browse reads plain words.
-    k.yomitan("guiBrowse", json!({ "query": r#""Front:犬" "pet""# }));
+    // A quoted field term is one term: nothing found, so the search as
+    // asked, never a word left over from inside the quotes.
+    k.yomitan("guiBrowse", json!({ "query": r#""deck:Japanese" "Front:look up""# }));
     assert_eq!(
         *k.backend.browsed.lock().unwrap(),
         [
             (String::new(), Some(card)),
-            ("犬 猫".to_owned(), None),
+            ("reading".to_owned(), None),
             (String::new(), None),
             ("nid:999".to_owned(), None),
-            ("pet".to_owned(), None),
+            (r#""deck:Japanese" "Front:look up""#.to_owned(), None),
         ]
     );
 }

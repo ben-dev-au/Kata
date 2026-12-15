@@ -40,6 +40,17 @@ struct Token {
     unfinished: bool,
 }
 
+/// The plain words and phrases of `query`, read as Kata's search reads it:
+/// a field term, quoted or not, a term left out with `-`, and an unfinished
+/// one are dropped, and quotes go.
+pub(crate) fn plain_words(query: &str) -> Vec<String> {
+    tokens(query)
+        .into_iter()
+        .filter(|t| !t.not && t.colon.is_none() && !t.unfinished && !t.text.is_empty())
+        .map(|t| t.text)
+        .collect()
+}
+
 fn refused(what: &str) -> ApiError {
     ApiError::BadInput(format!("Kata's search doesn't understand `{}`.", crate::ops::shown(what)))
 }

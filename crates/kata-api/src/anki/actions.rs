@@ -86,20 +86,14 @@ pub(super) fn run(ctx: &Ctx<'_>, action: &str, params: &Value) -> Result<Value, 
                 [one] => super::ids::card_ids(ctx, &[*one])?.pop(),
                 _ => None,
             };
-            let words: Vec<&str> = query
-                .split_whitespace()
-                .map(|w| w.trim_matches('"'))
-                .filter(|w| !w.is_empty() && !w.contains(':'))
-                .collect();
             let query = if card.is_some() {
                 String::new()
-            } else if !words.is_empty() {
-                words.join(" ")
             } else if found.is_empty() {
-                // Finds nothing in Browse too, rather than every card.
+                // As asked: it finds nothing in Browse too, as it found
+                // nothing here, rather than cards a word of it matches.
                 query.to_owned()
             } else {
-                String::new()
+                crate::search::plain_words(query).join(" ")
             };
             ctx.call(Request::Browse { query, card })?;
             Ok(json!(found))

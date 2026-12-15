@@ -641,4 +641,23 @@ mod tests {
         assert_eq!(Imports::claim_oldest_idle(&lock(&imports.sessions)), Some(id));
         assert!(imports.start(id, plan.version, library).is_err());
     }
+
+    #[test]
+    fn a_plan_made_before_an_import_from_elsewhere_is_stale_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+        let library = Arc::new(Mutex::new(
+            Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(0))).unwrap(),
+        ));
+        let id = imports.text("front,back\none,first\n".into()).unwrap();
+        let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+        // The kata command's import writes: the screen's can't start.
+        let elsewhere = imports.claim().unwrap();
+        let running = imports.start(id, plan.version, Arc::clone(&library)).unwrap_err();
+        assert!(matches!(&running, CommandError::BadInput { message } if message == RUNNING), "{running:?}");
+        drop(elsewhere);
+        // Its plan may count as new what that import wrote: plan again.
+        let stale = imports.start(id, plan.version, library).unwrap_err();
+        assert!(matches!(&stale, CommandError::BadInput { message } if message == STALE), "{stale:?}");
+    }
 }

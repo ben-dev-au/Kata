@@ -58,8 +58,10 @@ pub struct Connections {
     /// Whether this Kata holds the folder, and so may listen and change it.
     holds: bool,
     /// Held through each change, read to applied: two at once (a new key
-    /// while the port changes) would otherwise lose one of them.
-    changing: Mutex<()>,
+    /// while the port changes) would otherwise lose one of them. `true`
+    /// once stopped for quitting, so a change waiting behind the stop never
+    /// starts listening again.
+    changing: Mutex<bool>,
 }
 
 impl Connections {
@@ -82,7 +84,7 @@ impl Connections {
         let config = Arc::new(RwLock::new(config));
         let switch = Switch::new(Arc::clone(&config), backend, door, Limits::DEFAULT);
         let connections =
-            Self { folder: folder.to_path_buf(), config, switch, holds, changing: Mutex::new(()) };
+            Self { folder: folder.to_path_buf(), config, switch, holds, changing: Mutex::new(false) };
         if holds {
             connections.apply();
         }
@@ -161,7 +163,12 @@ impl Connections {
                 message: "another copy of Kata has the library open; change Connections there".into(),
             });
         }
-        let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let stopped = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        if *stopped {
+            return Err(CommandError::Failed {
+                message: "Kata is quitting; Connections can't change now".into(),
+            });
+        }
         let mut next = self.config();
         f(&mut next);
         next.save(&self.folder).map_err(|e| failed(&e))?;
@@ -172,8 +179,10 @@ impl Connections {
 
     /// Stop listening, once the requests under way are answered: quitting.
     pub fn stop(&self) {
-        // Not beside a change, which could keep its port after this clears it.
-        let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        // Not beside a change, which could keep its port after this clears
+        // it, and none after: quitting takes no more requests.
+        let mut stopped = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        *stopped = true;
         if self.holds {
             self.listening_on(None);
         }

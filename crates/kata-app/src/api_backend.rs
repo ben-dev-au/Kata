@@ -88,7 +88,7 @@ impl Backend for ApiBackend {
         if let Request::Import { path, how } = request {
             // One import writes at a time, the screen's or this one, so a
             // plan never counts as new what another is writing.
-            let _turn = match &self.imports {
+            let turn = match &self.imports {
                 Some(imports) => {
                     Some(imports.claim().map_err(|e| ApiError::Busy(crate::writes::message(&e)))?)
                 }
@@ -98,6 +98,9 @@ impl Backend for ApiBackend {
             // isn't held for the whole import.
             let library = crate::import_commands::AppLibrary(Arc::clone(&self.shared));
             let answer = kata_api::import_with(&library, &path, how.unwrap_or_default());
+            // Given back before the window hears, so a plan the screen makes
+            // once it reads again counts this import's cards as here.
+            drop(turn);
             // Told even when it failed part way: batches before stay written.
             self.window.tell(Elsewhere::Changed);
             return answer;
