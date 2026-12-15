@@ -8,25 +8,33 @@ import re
 import subprocess
 import sys
 
-# This check and its test hold the shapes they look for.
-OWN = {"scripts/leak-check.sh", "scripts/leak_check.py", "scripts/tests/leak-check.test.sh", "scripts/leak-check-allow.txt"}
+# This check holds the shapes it looks for (scanned for addresses and home
+# folders only); the tests of it and of the release checks plant leaks on
+# purpose (not scanned). The allow file is scanned like any other.
+OWN = {"scripts/leak-check.sh", "scripts/leak_check.py"}
+PLANTS = {"scripts/tests/leak-check.test.sh", "scripts/tests/release-checks.test.sh"}
 ALLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leak-check-allow.txt")
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".ico", ".icns")
 
-# Addresses kept for made-up data (RFC 2606 and 6761) and GitHub's private
-# commit addresses.
-MADE_UP_DOMAIN = re.compile(r"(^|\.)(example\.(com|org|net)|example|test|invalid|localhost)$|^users\.noreply\.github\.com$")
+# Addresses kept for made-up data: the names RFC 2606 and 6761 set aside,
+# and a one-letter name (`x.com`, `www.x.org`) as tests use for any site.
+MADE_UP_DOMAIN = re.compile(r"(^|\.)(example\.(com|org|net)|example|test|invalid|localhost)$|(^|\.)[a-z0-9]\.[a-z]{2,}$")
+# GitHub's own addresses: its merges, and its private commit addresses.
+GITHUB = re.compile(r"^noreply@github\.com$|@users\.noreply\.github\.com$")
 EMAIL = re.compile(rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # Home folders, except the made-up names tests and docs use.
-HOME = re.compile(rb"(/Users|/home)/([A-Za-z0-9._-]+)/")
-MADE_UP_HOMES = {b"someone", b"you", b"me", b"user", b"username", b"name", b"example", b"runner", b"Shared", b"person"}
+# A name with spaces counts only when a slash follows it, so prose after a
+# path ("in /Users/you and ...") isn't read as part of the name.
+HOME = re.compile(rb"(?<![\w.~/-])(?:/Users|/home)/(?:([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)+)/|([A-Za-z0-9._-]+))")
+WINDOWS_HOME = re.compile(rb"[A-Za-z]:\\{1,2}Users\\{1,2}([A-Za-z0-9._-]+)")
+MADE_UP_HOMES = {b"someone", b"you", b"me", b"user", b"username", b"name", b"example", b"runner", b"Shared", b"person", b"Public", b"Default"}
 SHAPES = [
-    ("an Apple team id", re.compile(rb"(DEVELOPMENT_TEAM|TeamIdentifier|developmentTeam)[^A-Za-z0-9\n]{1,20}[A-Z0-9]{10}\b")),
+    ("an Apple team id", re.compile(rb"(DEVELOPMENT_TEAM|TeamIdentifier|developmentTeam|teamID|team-identifier)(?:[^A-Za-z0-9\n]{1,20}|</key>\s*<string>)[A-Z0-9]{10}\b")),
     ("a private key", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("a token", re.compile(rb"\b(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{24,}|xox[abp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})")),
     ("an AI tooling header", re.compile(rb"For agentic workers|REQUIRED SUB-SKILL|superpowers:")),
 ]
-TRAILER = re.compile(r"^(Co-Authored-By:.*(Claude|Copilot|GPT|Codex|Gemini|[Aa]ssistant|anthropic|openai).*|.*Generated with \[?(Claude|Copilot|ChatGPT).*)$", re.M)
+TRAILER = re.compile(r"^(Co-Authored-By:.*(Claude|Copilot|GPT|Codex|Gemini|assistant|anthropic|openai).*|Claude-Session:.*|.*Generated with \[?(Claude|Copilot|ChatGPT).*)$", re.M | re.I)
 PROVENANCE = re.compile(rb"c2pa|contentauth|C2PA")
 
 
@@ -34,37 +42,53 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True).stdout
 
 
-def public_addresses():
-    """The addresses commits were made with (public in the history itself),
-    and the made-up ones tests use."""
-    made_up = [line.strip().lower() for line in open(ALLOW, encoding="utf-8") if line.strip() and not line.startswith("#")]
-    return {a.lower() for a in git("log", "--all", "--format=%ae%n%ce").decode().split()} | set(made_up)
+def public_addresses(identities):
+    """The addresses meant to be public: each one the allow file names that
+    commits are also made with. Listing an address makes nothing else
+    public: one that is no commit's address is still reported."""
+    listed = {line.strip().lower() for line in open(ALLOW, encoding="utf-8") if line.strip() and not line.startswith("#")}
+    return listed & identities
 
 
-def scan(path, data, public, hits):
+def text_of(data):
+    """The bytes as stored, and as UTF-8 when they are UTF-16 text."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return [data, data.decode("utf-16", "replace").encode("utf-8")]
+    return [data]
+
+
+def scan(path, data, public, hits, shapes=True):
     def hit(kind, shown=""):
         hits.add(f"{path}: {kind}{': ' + shown if shown else ''}")
 
-    for m in EMAIL.finditer(data):
-        address = m.group().decode("ascii", "replace")
-        domain = address.rsplit("@", 1)[1].lower()
-        # An image's `name@2x.png` is a file name, not an address.
-        if domain.endswith(IMAGES):
-            continue
-        if address.lower() not in public and not MADE_UP_DOMAIN.search(domain) and not address.lower().startswith("noreply@"):
-            hit("an email address", address)
-    for m in HOME.finditer(data):
-        if m.group(2) not in MADE_UP_HOMES:
-            hit("a home folder", m.group().decode("utf-8", "replace"))
-    for kind, shape in SHAPES:
-        if shape.search(data):
-            hit(kind)
+    for text in text_of(data):
+        for m in EMAIL.finditer(text):
+            address = m.group().decode("ascii", "replace").lower()
+            domain = address.rsplit("@", 1)[1]
+            # An image's `name@2x.png` is a file name, not an address.
+            if domain.endswith(IMAGES):
+                continue
+            if address not in public and not MADE_UP_DOMAIN.search(domain) and not GITHUB.search(address):
+                hit("an email address", address)
+        for m in HOME.finditer(text):
+            if (m.group(1) or m.group(2)) not in MADE_UP_HOMES:
+                hit("a home folder", m.group().decode("utf-8", "replace"))
+        for m in WINDOWS_HOME.finditer(text):
+            if m.group(1) not in MADE_UP_HOMES:
+                hit("a home folder", m.group().decode("utf-8", "replace"))
+        if shapes:
+            for kind, shape in SHAPES:
+                if shape.search(text):
+                    hit(kind)
     if path.lower().endswith(IMAGES) and PROVENANCE.search(data):
         hit("a provenance block")
 
 
 def main():
-    public = public_addresses()
+    identities = {a.lower() for a in git("log", "--all", "--format=%ae%n%ce").decode().split()}
+    tags = [t for t in git("for-each-ref", "refs/tags", "--format=%(objecttype) %(refname)").decode().splitlines() if t.startswith("tag ")]
+    identities |= {a.strip("<>").lower() for a in git("for-each-ref", "refs/tags", "--format=%(taggeremail)").decode().split() if a}
+    public = public_addresses(identities)
     hits = set()
     # Every object, with every path it was stored at (the same bytes can
     # be stored at several).
@@ -75,33 +99,48 @@ def main():
             paths.setdefault(sha, []).append(path)
     batch = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     for sha, stored in paths.items():
-        stored = [path for path in stored if path not in OWN]
+        stored = [path for path in stored if path not in PLANTS]
         if not stored:
             continue
-        path = stored[0]
+        theirs = [path for path in stored if path not in OWN]
         batch.stdin.write(sha.encode() + b"\n")
         batch.stdin.flush()
         header = batch.stdout.readline().split()
-        size = int(header[2]) if len(header) == 3 else 0
-        data = batch.stdout.read(size)
+        if len(header) != 3:
+            continue  # "missing": nothing follows the header
+        data = batch.stdout.read(int(header[2]))
         batch.stdout.read(1)
-        if len(header) == 3 and header[1] == b"blob":
-            scan(path, data, public, hits)
+        if header[1] == b"blob":
+            # This check's own files hold the shapes it looks for, but never
+            # an address or a home folder.
+            scan(theirs[0] if theirs else stored[0], data, public, hits, shapes=bool(theirs))
     batch.stdin.close()
     batch.wait()
     # Every path any commit ever touched (one object can sit at several).
     for path in set(git("log", "--all", "--name-only", "--format=").decode("utf-8", "replace").splitlines()):
         if "gen/apple/" in path:
             hits.add(f"{path}: a file under gen/apple")
-    for commit in git("log", "--all", "--format=%H%x00%B%x01").decode("utf-8", "replace").split("\x01"):
-        sha, _, message = commit.strip().partition("\x00")
+    messages = [
+        tuple(c.strip().split("\x00", 3))
+        for c in git("log", "--all", "--format=%H%x00%ae%x00%ce%x00%B%x01").decode("utf-8", "replace").split("\x01")
+        if c.strip()
+    ]
+    for tag in tags:
+        name = tag.split(" ", 1)[1]
+        messages.append((name, "", "", git("cat-file", "tag", name).decode("utf-8", "replace")))
+    for sha, author, committer, message in messages:
+        where = f"commit {sha[:12]}" if not sha.startswith("refs/") else sha
         for m in TRAILER.finditer(message):
-            hits.add(f"commit {sha[:12]}: an AI trailer: {m.group().strip()}")
-        scan(f"commit {sha[:12]}", message.encode(), public, hits)
+            hits.add(f"{where}: an AI trailer: {m.group().strip()}")
+        scan(where, f"{author}\n{committer}\n{message}".encode(), public, hits)
     for line in sorted(hits):
         print(line)
     return 1 if hits else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as error:  # the scan failed: never read as "possible leaks"
+        print(f"leak-check: {error!r}", file=sys.stderr)
+        sys.exit(2)

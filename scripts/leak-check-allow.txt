@@ -1,6 +1,5 @@
-# Made-up email addresses that tests use, one per line. Only made-up data
-# belongs here: a real address found by the leak check is removed from the
-# files instead.
-email@x.com
-john@www.x.org
-me@x.org
+# The addresses commits are published under, one per line. An address
+# counts as public only when it is listed here and commits are also made
+# with it, so listing any other address hides nothing. Made-up addresses
+# need no listing: the check knows them by shape.
+ben@ben-dev.au
