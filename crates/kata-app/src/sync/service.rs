@@ -370,8 +370,7 @@ impl Worker {
             if self.transport.is_none() || inbox.paused > 0 || !self.schedule.due(now) {
                 inbox.settled = inbox.asked;
                 self.shared.idle.notify_all();
-                let wait = u64::try_from(self.schedule.next_ms().saturating_sub(now)).unwrap_or(0).max(1);
-                let wait = Duration::from_millis(wait).min(LOOK_AGAIN);
+                let wait = idle_wait(&self.schedule, now, self.transport.is_some() && inbox.paused == 0);
                 let (inbox, _) =
                     self.shared.wake.wait_timeout(inbox, wait).unwrap_or_else(PoisonError::into_inner);
                 drop(inbox);
@@ -513,5 +512,30 @@ fn classify(e: &SyncError) -> SyncState {
         SyncError::Core(CoreError::Io(io)) if full(io.kind()) => SyncState::DiskFull,
         SyncError::Core(core) if core.to_string().contains("database or disk is full") => SyncState::DiskFull,
         _ => SyncState::Failed,
+    }
+}
+
+/// How long an idle worker waits before looking again, unless woken. One
+/// that can't run a round (no folder, or paused) has nothing to hurry for,
+/// even with a round owed: a nudge or the pause ending wakes it.
+fn idle_wait(schedule: &Schedule, now: i64, can_run: bool) -> Duration {
+    if !can_run {
+        return LOOK_AGAIN;
+    }
+    let wait = u64::try_from(schedule.next_ms().saturating_sub(now)).unwrap_or(0).max(1);
+    Duration::from_millis(wait).min(LOOK_AGAIN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::schedule::Timing;
+
+    #[test]
+    fn a_worker_that_cant_run_a_round_waits_a_whole_look_again() {
+        // A new schedule owes its opening round now.
+        let owed = Schedule::new(Timing::WATCHING, 1_000);
+        assert_eq!(idle_wait(&owed, 1_000, false), LOOK_AGAIN, "no folder, or paused: nothing to hurry for");
+        assert_eq!(idle_wait(&owed, 1_000, true), Duration::from_millis(1), "a round owed and runnable: at once");
     }
 }
