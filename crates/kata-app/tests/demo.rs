@@ -280,7 +280,8 @@ fn an_answer_is_written_after_the_edit_before_it() {
 }
 
 /// The samples go into a new library only: one whose decks are all
-/// archived, or deleted and still restorable, is not new.
+/// archived or deleted (however long ago), or that holds only a
+/// collection, is not new.
 #[test]
 fn a_library_is_new_until_it_has_a_deck_of_any_kind() {
     let lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
@@ -290,8 +291,15 @@ fn a_library_is_new_until_it_has_a_deck_of_any_kind() {
     call(&mut demo, "set_archived", json!({ "kind": "deck", "id": archived, "archived": true }));
     assert!(!demo.is_new().unwrap(), "an archived deck");
 
-    let mut demo = Demo::new(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap());
+    let clock = ManualClock::new(T0);
+    let mut demo = Demo::new(Library::open_in_memory(Box::new(clock.clone())).unwrap());
     let deleted = call(&mut demo, "create_deck", json!({ "name": "Rivers", "collection": null }));
     call(&mut demo, "delete_tree", json!({ "id": deleted }));
     assert!(!demo.is_new().unwrap(), "a deck in Recently deleted");
+    clock.advance(31 * 24 * 60 * 60 * 1000);
+    assert!(!demo.is_new().unwrap(), "a deck Recently deleted has forgotten");
+
+    let mut demo = Demo::new(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap());
+    call(&mut demo, "create_collection", json!({ "name": "Languages" }));
+    assert!(!demo.is_new().unwrap(), "a collection with no deck");
 }

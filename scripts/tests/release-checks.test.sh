@@ -112,6 +112,8 @@ grep -q "the disk image holds a home folder" <<<"$out" || { echo "the image's ot
 mkdir -p "$dir/scanned" && printf 'at /Users/maker/src
 ' > "$dir/scanned/a.js"
 [ "$("$here/home-folders.sh" "$dir/scanned")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder"; fail=1; }
+ln -s "$dir/scanned" "$dir/linked"
+[ "$("$here/home-folders.sh" "$dir/linked")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder in a folder given by a link"; fail=1; }
 
 [ "$fail" = 0 ] && echo "release check tests passed"
 exit "$fail"
