@@ -34,13 +34,17 @@ impl LibraryAccess for AppLibrary {
 
 /// Why the library couldn't be reached, for an import. Busy only for a
 /// queue still writing an earlier change (or Kata quitting), which trying
-/// again in a moment can pass; a library that didn't open is lasting.
+/// again in a moment can pass; a library that didn't open is lasting. A
+/// queue stopped by a lasting fault in its head also reads as busy, as it
+/// does for every other request through the API.
 fn unreached(e: &CommandError) -> kata_core::CoreError {
-    let kind = match e {
-        CommandError::Failed { .. } => std::io::ErrorKind::ResourceBusy,
-        _ => std::io::ErrorKind::Other,
+    use std::io::{Error, ErrorKind};
+    let error = match e {
+        CommandError::Failed { message } => Error::new(ErrorKind::ResourceBusy, message.clone()),
+        CommandError::OpenFailed(_) => Error::other(crate::api_backend::LIBRARY_UNOPENED),
+        other => Error::other(crate::writes::message(other)),
     };
-    kata_core::CoreError::Io(std::io::Error::new(kind, crate::writes::message(e)))
+    kata_core::CoreError::Io(error)
 }
 
 /// The imports, kept in the app's cache folder.
@@ -218,5 +222,7 @@ mod tests {
         });
         let kata_core::CoreError::Io(lasting) = unreached(&unopened) else { panic!("an I/O error") };
         assert_ne!(lasting.kind(), std::io::ErrorKind::ResourceBusy);
+        // Said as every other request through the API says it.
+        assert_eq!(lasting.to_string(), crate::api_backend::LIBRARY_UNOPENED);
     }
 }

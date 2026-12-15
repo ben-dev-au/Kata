@@ -118,11 +118,12 @@ impl Backend for ApiBackend {
 }
 
 /// Why the library couldn't be reached, for the app asking.
+/// What a tool is told when Kata's library didn't open.
+pub(crate) const LIBRARY_UNOPENED: &str = "Kata couldn't open its library; its window says why.";
+
 fn refused(e: CommandError) -> ApiError {
     match e {
-        CommandError::OpenFailed(_) => {
-            ApiError::Failed("Kata couldn't open its library; its window says why.".into())
-        }
+        CommandError::OpenFailed(_) => ApiError::Failed(LIBRARY_UNOPENED.into()),
         CommandError::Failed { .. } => ApiError::Busy(
             "Kata can't write yet: something written earlier is waiting, or Kata is quitting. Try again in a moment."
                 .into(),
