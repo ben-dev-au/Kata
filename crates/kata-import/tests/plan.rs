@@ -995,3 +995,26 @@ fn a_notes_card_with_no_front_is_listed_however_it_starts() {
         assert_eq!(plan.skipped, [(SkipWhy::EmptyFront, 1)], "{markdown:?}");
     }
 }
+
+#[test]
+fn a_row_keeps_its_key_whatever_its_columns_are_taken_for() {
+    let source = text::read(b"Term,Definition,Notes\nhola,hello,informal\nadios,goodbye,\n", "words.csv");
+    let keys = |roles: &[text::Role]| -> Vec<String> {
+        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new())
+            .cards
+            .iter()
+            .map(|c| c.card.source.as_ref().unwrap().id.clone())
+            .collect()
+    };
+    let guessed = keys(&text::guess_roles(&source.rows, source.header));
+    assert_eq!(guessed, keys(&[text::Role::Front, text::Role::Back, text::Role::Skip]));
+    assert_eq!(guessed, keys(&[text::Role::Back, text::Role::Front, text::Role::Extra]));
+}
+
+#[test]
+fn a_repeat_download_of_a_file_is_the_same_file() {
+    assert_eq!(plan::row_prefix("words (1)"), plan::row_prefix("Words"));
+    assert_eq!(plan::row_prefix("words (12)"), plan::row_prefix("words"));
+    assert_ne!(plan::row_prefix("Chapter 2"), plan::row_prefix("Chapter"));
+    assert_ne!(plan::row_prefix("(1)"), None);
+}

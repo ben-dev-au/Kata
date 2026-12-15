@@ -33,6 +33,15 @@ pub fn row_prefix(name: &str) -> Option<String> {
     if name.trim().is_empty() {
         return None;
     }
+    // A repeat download (`words (1).csv`) is the same file.
+    let name = name.trim();
+    let name = name
+        .strip_suffix(')')
+        .and_then(|n| n.rsplit_once(" ("))
+        .filter(|(stem, copy)| {
+            !stem.is_empty() && !copy.is_empty() && copy.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(name, |(stem, _)| stem);
     let mut prefix = String::from("row:");
     hex(&mut prefix, &Sha256::digest(name.to_lowercase().as_bytes())[..8]);
     prefix.push(':');
@@ -75,17 +84,11 @@ pub fn build_text(
     let mut plan = TextPlan::new(text.source, &text.name, text.html, known);
     for row in body {
         let mut row_card = Row::default();
-        // The cells the card is made of, with what each is for.
-        let mut parts = Vec::new();
         for (i, cell) in row.iter().enumerate() {
             if cell.is_empty() {
                 continue;
             }
-            let role = roles.get(i).copied().unwrap_or(Role::Skip);
-            if role != Role::Skip {
-                parts.push((role as u8, cell.as_str()));
-            }
-            match role {
+            match roles.get(i).copied().unwrap_or(Role::Skip) {
                 Role::Front => row_card.front.push(plan.cell(cell, &mut row_card.inline)),
                 Role::Back => row_card.back.push(plan.cell(cell, &mut row_card.inline)),
                 Role::Extra => {
@@ -114,7 +117,10 @@ pub fn build_text(
             extra: row_card.extra.join("\n\n"),
             tags: row_card.tags,
         };
-        let key = prefix.as_deref().map(|p| row_key(p, parts));
+        // The row's own cells, whatever each is taken for, so a column
+        // taken another way on the next import finds the same rows.
+        let cells = row.iter().rposition(|c| !c.is_empty()).map_or(&row[..0], |last| &row[..=last]);
+        let key = prefix.as_deref().map(|p| row_key(p, cells.iter().map(|c| (0, c.as_str()))));
         plan.card(new, row_card.inline, key);
     }
     plan.finish()
