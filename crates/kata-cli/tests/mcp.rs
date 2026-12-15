@@ -336,3 +336,23 @@ fn the_session_lets_go_of_the_library_once_kata_opens() {
     let (_, refused) = session.call("create_deck", json!({"path": "Chemistry"}));
     assert!(!refused, "Kata quit: the library again");
 }
+
+#[test]
+fn editing_its_own_draft_says_the_draft_changed_and_still_waits() {
+    let (dir, _) = seeded();
+    let mut session = Session::opened(dir.path(), "Test Assistant");
+    let (added, _) = session.call(
+        "add_cards",
+        json!({"deck": "Biology", "cards": [{"front": "Ribosom", "back": "Makes protein"}]}),
+    );
+    let id = added["ids"][0].as_str().unwrap().to_owned();
+    let (edited, refused) = session.call("edit_card", json!({"id": id, "front": "Ribosome"}));
+    assert!(!refused, "{edited}");
+    let note = edited["note"].as_str().unwrap();
+    assert!(note.contains("draft") && note.contains("waits"), "{note}");
+    assert!(!note.contains("straight in"), "{note}");
+    session.end();
+    let card = library(dir.path()).card(id.parse().unwrap()).unwrap().unwrap();
+    assert_eq!(card.front, "Ribosome");
+    assert!(card.draft.is_some());
+}

@@ -233,9 +233,20 @@ fn yomitan_finds_by_field_and_views_by_nid() {
     assert_eq!(several.as_array().unwrap().len(), 2);
     assert_eq!(shown, json!([]), "both words must match");
     k.yomitan("guiBrowse", json!({ "query": "deck:Japanese" }));
+    // Nothing found: the search as asked, which finds nothing in Browse
+    // too, never an empty one showing every card.
+    k.yomitan("guiBrowse", json!({ "query": "nid:999" }));
+    // Quotes go, as Browse reads plain words.
+    k.yomitan("guiBrowse", json!({ "query": r#""Front:犬" "pet""# }));
     assert_eq!(
         *k.backend.browsed.lock().unwrap(),
-        [(String::new(), Some(card)), ("犬 猫".to_owned(), None), (String::new(), None)]
+        [
+            (String::new(), Some(card)),
+            ("犬 猫".to_owned(), None),
+            (String::new(), None),
+            ("nid:999".to_owned(), None),
+            ("pet".to_owned(), None),
+        ]
     );
 }
 

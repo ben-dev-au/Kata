@@ -106,6 +106,20 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// How many [`Imports`] this run has made, so each has a scratch part of its own.
 static MADE: AtomicU32 = AtomicU32::new(0);
 
+/// An import's turn to write, given back when dropped.
+pub struct WriteClaim {
+    writing: Arc<AtomicU32>,
+    writes: Arc<AtomicU32>,
+}
+
+impl Drop for WriteClaim {
+    fn drop(&mut self) {
+        // Written, then let go: a plan made from now counts what it wrote.
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.writing.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Every import this run of the app holds.
 pub struct Imports {
     /// The folder every Kata's imports share.
@@ -140,6 +154,23 @@ impl Imports {
             writes: Arc::new(AtomicU32::new(0)),
             dropped: Mutex::new(None),
         }
+    }
+
+    /// The one turn to write, for an import planned and written in one go
+    /// elsewhere (the `kata` command's): held until the claim is dropped,
+    /// it keeps the screen's imports from starting meanwhile and makes a
+    /// plan begun before it stale, as an import of the screen's own does.
+    ///
+    /// # Errors
+    /// `BadInput` with the running words while another import writes.
+    pub fn claim(&self) -> Result<WriteClaim, CommandError> {
+        let _starting = lock(&self.sessions);
+        if self.writing.load(Ordering::SeqCst) > 0 {
+            return Err(CommandError::BadInput { message: RUNNING.into() });
+        }
+        self.writing.fetch_add(1, Ordering::SeqCst);
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Ok(WriteClaim { writing: Arc::clone(&self.writing), writes: Arc::clone(&self.writes) })
     }
 
     /// Clears what an import cut short by a quit left in the scratch folder.

@@ -172,6 +172,8 @@ impl Connections {
 
     /// Stop listening, once the requests under way are answered: quitting.
     pub fn stop(&self) {
+        // Not beside a change, which could keep its port after this clears it.
+        let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         if self.holds {
             self.listening_on(None);
         }
@@ -296,7 +298,19 @@ pub fn installed_at(home: &Path) -> bool {
 /// bundle, so another tool's `kata` (pipx and uv link theirs here too) is
 /// never taken for it.
 fn is_katas(link: &Path) -> bool {
-    std::fs::read_link(link).is_ok_and(|target| target.ends_with("Contents/MacOS/kata"))
+    is_katas_beside(link, carried().as_deref())
+}
+
+/// As [`is_katas`], with `carried` the command this Kata carries: a link
+/// to it is Kata's wherever the app is (a build being tried, or Linux).
+fn is_katas_beside(link: &Path, carried: Option<&Path>) -> bool {
+    std::fs::read_link(link)
+        .is_ok_and(|target| target.ends_with("Contents/MacOS/kata") || Some(target.as_path()) == carried)
+}
+
+/// The `kata` command this Kata carries, beside its own program.
+fn carried() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("kata")))
 }
 
 /// Whether what is at `link` is Kata's to replace: its own link, or a link
@@ -334,8 +348,7 @@ pub async fn install_cli() -> Result<Installed, CommandError> {
                 message: "No home folder is set, so there's nowhere to put it.".into(),
             };
         };
-        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("kata")));
-        let bundled = bundled.unwrap_or_default();
+        let bundled = carried().unwrap_or_default();
         match install_cli_at(&home, &bundled) {
             Ok(path) => Installed::Installed { path: path.display().to_string() },
             Err(message) => Installed::Refused { message },
@@ -365,7 +378,11 @@ pub fn manage<R: tauri::Runtime>(
         }
     });
     app.manage(Arc::clone(&window));
-    let backend = Arc::new(ApiBackend::new(Arc::clone(shared), window));
+    let backend = ApiBackend::new(Arc::clone(shared), window);
+    let backend = Arc::new(match app.try_state::<Arc<crate::import_session::Imports>>() {
+        Some(imports) => backend.with_imports(Arc::clone(&imports)),
+        None => backend,
+    });
     // Other apps reach Kata on a computer; a phone has no Connections.
     if cfg!(mobile) {
         return;
@@ -433,4 +450,21 @@ pub async fn connections_new_key(
 #[expect(clippy::needless_pass_by_value, reason = "Tauri hands a command its arguments by value")]
 pub fn watch_library(window: tauri::State<'_, Arc<Window>>, on_event: Channel<Elsewhere>) {
     window.watch(on_event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_command_this_kata_carries_is_katas_wherever_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let carried = dir.path().join("target/debug/kata");
+        let link = dir.path().join("kata");
+        std::os::unix::fs::symlink(&carried, &link).unwrap();
+        assert!(is_katas_beside(&link, Some(&carried)));
+        assert!(!is_katas_beside(&link, Some(&dir.path().join("elsewhere/kata"))));
+        assert!(!is_katas_beside(&link, None));
+    }
 }

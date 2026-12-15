@@ -105,6 +105,12 @@ impl Shared {
         let failed = |reason| OpenFailed { reason, folder: folder.display().to_string() };
         match DataFolder::hold(folder, local) {
             Ok(held) => {
+                // A port a Kata that crashed left behind: forgotten before
+                // anything else, so the `kata` command waits for this one to
+                // listen rather than send the key to whatever holds it now.
+                if let Err(e) = kata_api::listening::record(folder, None) {
+                    eprintln!("kata: the port the last Kata listened on can't be forgotten: {e}");
+                }
                 self.use_folder(held);
                 Ok(())
             }

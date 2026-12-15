@@ -3006,3 +3006,18 @@ fn a_file_that_cant_be_removed_is_told_until_the_page_has_heard() {
     // Heard: never told again.
     assert_eq!(session().opening_notices(), Ok(vec![]));
 }
+
+#[test]
+fn holding_the_folder_forgets_a_port_a_crashed_kata_left() {
+    let dir = tempfile::tempdir().unwrap();
+    kata_api::listening::record(dir.path(), Some(8765)).unwrap();
+    let shared = Shared::default();
+    shared.hold_folder(dir.path(), &locks(dir.path())).unwrap();
+    // Until this Kata listens, the command waits rather than sending the
+    // key to whatever holds that port now.
+    assert_eq!(kata_api::listening::port(dir.path()), None);
+    // A second Kata, refused the folder, leaves the first one's alone.
+    kata_api::listening::record(dir.path(), Some(8766)).unwrap();
+    assert!(Shared::default().hold_folder(dir.path(), &locks(dir.path())).is_err());
+    assert_eq!(kata_api::listening::port(dir.path()), Some(8766));
+}

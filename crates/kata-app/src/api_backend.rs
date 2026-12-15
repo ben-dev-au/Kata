@@ -11,6 +11,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 
 use crate::commands::CommandError;
+use crate::import_session::Imports;
 use crate::state::Shared;
 
 /// What the window hears from other apps.
@@ -61,12 +62,20 @@ impl Window {
 pub struct ApiBackend {
     shared: Arc<Shared>,
     window: Arc<Window>,
+    /// The Import screen's imports, which an import from here takes turns with.
+    imports: Option<Arc<Imports>>,
 }
 
 impl ApiBackend {
     #[must_use]
     pub const fn new(shared: Arc<Shared>, window: Arc<Window>) -> Self {
-        Self { shared, window }
+        Self { shared, window, imports: None }
+    }
+
+    /// Takes turns writing with `imports`, the screen's.
+    #[must_use]
+    pub fn with_imports(self, imports: Arc<Imports>) -> Self {
+        Self { imports: Some(imports), ..self }
     }
 }
 
@@ -77,13 +86,20 @@ impl Backend for ApiBackend {
             return Ok(Response::Done);
         }
         if let Request::Import { path, how } = request {
+            // One import writes at a time, the screen's or this one, so a
+            // plan never counts as new what another is writing.
+            let _turn = match &self.imports {
+                Some(imports) => {
+                    Some(imports.claim().map_err(|e| ApiError::Busy(crate::writes::message(&e)))?)
+                }
+                None => None,
+            };
             // A step at a time, as the Import screen's own, so the window
             // isn't held for the whole import.
             let library = crate::import_commands::AppLibrary(Arc::clone(&self.shared));
             let answer = kata_api::import_with(&library, &path, how.unwrap_or_default());
-            if answer.is_ok() {
-                self.window.tell(Elsewhere::Changed);
-            }
+            // Told even when it failed part way: batches before stay written.
+            self.window.tell(Elsewhere::Changed);
             return answer;
         }
         let writes = request.writes();

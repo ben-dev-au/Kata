@@ -100,28 +100,32 @@ impl Library {
     /// lengths; `FieldTooLarge` for a suggestion past 256 KB in all.
     pub fn suggest(&mut self, id: CardId, suggestion: Suggestion) -> Result<()> {
         check(&suggestion.note)?;
-        self.require_live(Table::Cards, id.as_uuid(), "card")?;
-        let (draft, before) = self.waiting(id.as_uuid())?.unwrap_or_default();
-        let Suggestion { front, back, extra, tags, note } = suggestion;
-        if draft.is_some() {
-            let mut fields = Vec::new();
-            fields.extend(front.map(CardField::Front));
-            fields.extend(back.map(CardField::Back));
-            fields.extend(extra.map(CardField::Extra));
-            fields.extend(tags.map(CardField::Tags));
-            return self.edit_card(id, fields);
-        }
-        let merged = match from_optional_json::<Suggestion>(before.as_deref())? {
-            Some(was) => Suggestion {
-                front: front.or(was.front),
-                back: back.or(was.back),
-                extra: extra.or(was.extra),
-                tags: tags.or(was.tags),
-                note,
-            },
-            None => Suggestion { front, back, extra, tags, note },
-        };
-        self.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(merged))] }]).map(drop)
+        // Read and written in one write transaction: a Keep another program
+        // commits between them would otherwise let this change in unseen.
+        self.in_write(|lib| {
+            lib.require_live(Table::Cards, id.as_uuid(), "card")?;
+            let (draft, before) = lib.waiting(id.as_uuid())?.unwrap_or_default();
+            let Suggestion { front, back, extra, tags, note } = suggestion;
+            if draft.is_some() {
+                let mut fields = Vec::new();
+                fields.extend(front.map(CardField::Front));
+                fields.extend(back.map(CardField::Back));
+                fields.extend(extra.map(CardField::Extra));
+                fields.extend(tags.map(CardField::Tags));
+                return lib.edit_card(id, fields);
+            }
+            let merged = match from_optional_json::<Suggestion>(before.as_deref())? {
+                Some(was) => Suggestion {
+                    front: front.or(was.front),
+                    back: back.or(was.back),
+                    extra: extra.or(was.extra),
+                    tags: tags.or(was.tags),
+                    note,
+                },
+                None => Suggestion { front, back, extra, tags, note },
+            };
+            lib.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(merged))] }]).map(drop)
+        })
     }
 
     /// Keeps drafts (they become ordinary cards) and suggested changes (their

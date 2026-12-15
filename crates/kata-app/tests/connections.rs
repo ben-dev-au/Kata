@@ -221,3 +221,28 @@ fn a_second_kata_leaves_the_first_ones_port_alone() {
     second.stop();
     assert_eq!(kata_api::listening::port(dir.path()), Some(8766));
 }
+
+#[test]
+fn an_import_through_the_api_waits_its_turn_behind_the_screens() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Arc::new(kata_app::import_session::Imports::new(
+        dir.path().join("scratch"),
+        kata_import::Limits::DEFAULT,
+    ));
+    let backend =
+        ApiBackend::new(shared_in(&dir), Arc::new(Window::default())).with_imports(Arc::clone(&imports));
+    let file = dir.path().join("words.csv");
+    std::fs::write(&file, "one,first\ntwo,second\n").unwrap();
+    // The Import screen's import is writing: planning now would count its
+    // cards as new, so the command's import is turned away to try again.
+    let screens = imports.claim().unwrap();
+    let refused = backend.call(&Caller::Cli, Request::Import { path: file.clone(), how: None }).unwrap_err();
+    assert!(refused.to_string().contains("Another import"), "{refused}");
+    assert!(matches!(refused, kata_api::ApiError::Busy(_)), "{refused:?}");
+    assert_eq!(decks(&backend), 0, "nothing was written");
+    drop(screens);
+    let done = backend.call(&Caller::Cli, Request::Import { path: file, how: None }).unwrap();
+    assert!(matches!(done, Response::Imported(ref d) if d.added == 2), "{done:?}");
+    // And while the command's import writes, the screen's can't start.
+    assert!(imports.claim().is_ok(), "the command's import let go when done");
+}
