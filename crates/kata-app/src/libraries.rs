@@ -218,9 +218,13 @@ impl Libraries {
         if !backup.ready {
             // Listed by the provider but not downloaded: ask for it, and say so.
             let _ = folder.request(&path);
+            folder.round_ends();
             return Err(CommandError::Unreadable { message: "the backup hasn't downloaded yet".into() });
         }
-        let bytes = folder.read(&path, MAX_FILE).map_err(|e| read_failure(&e))?;
+        let bytes = folder.read(&path, MAX_FILE);
+        // Nothing of the folder is held once the backup is read.
+        folder.round_ends();
+        let bytes = bytes.map_err(|e| read_failure(&e))?;
         let mut list = self.load_to_change().map_err(failed)?;
         let new = Uuid::now_v7();
         let place = self.folder(new);

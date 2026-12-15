@@ -30,6 +30,9 @@ impl Folder for AnyFolder {
     fn round_begins(&self) {
         self.0.round_begins();
     }
+    fn round_ends(&self) {
+        self.0.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -510,11 +513,20 @@ impl Worker {
         f(&mut lock(&self.shared.seen));
     }
 
+    /// One round: its format checks and its sync read the folder the path
+    /// names now (one replaced since the last round is used, not refused),
+    /// and nothing of the folder is held once it ends.
     fn round(&mut self, now: i64) {
-        let Some(transport) = self.transport.as_mut() else { return };
-        // The round, its format check included, reads the folder the path
-        // names now (one replaced since the last round is used, not refused).
+        let Some(transport) = self.transport.as_ref() else { return };
         transport.folder().round_begins();
+        self.round_in(now);
+        if let Some(transport) = self.transport.as_ref() {
+            transport.folder().round_ends();
+        }
+    }
+
+    fn round_in(&mut self, now: i64) {
+        let Some(transport) = self.transport.as_mut() else { return };
         // A folder that has held a format and no longer does was emptied
         // or swapped: write nothing until the person says to use it. Right
         // after starting, a provider may list nothing yet, and a listing

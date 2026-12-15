@@ -53,6 +53,11 @@ pub trait Folder: Send {
     /// that wraps another passes it on rather than dropping it.
     fn round_begins(&self);
 
+    /// The round has ended: nothing of the folder is held until the next
+    /// (a drive holding it can be ejected). Calls between rounds read the
+    /// folder the root's path names then. Required, like `round_begins`.
+    fn round_ends(&self);
+
     /// The entries in `dir` (`""` for the top level), files and folders
     /// alike. A missing `dir` lists as empty. Hidden entries (names starting
     /// with `.`) are left out, but a provider's placeholder for a file not

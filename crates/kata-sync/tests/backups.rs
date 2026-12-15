@@ -497,6 +497,9 @@ impl Folder for Shown<'_> {
     fn round_begins(&self) {
         self.folder.round_begins();
     }
+    fn round_ends(&self) {
+        self.folder.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let all = self.folder.list(dir)?;
         let shown = self.shown.borrow();

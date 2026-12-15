@@ -147,6 +147,8 @@ impl Folder for PathFolder {
     /// Each call checks its path afresh, so a round needs no setting up.
     fn round_begins(&self) {}
 
+    fn round_ends(&self) {}
+
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let here = self.dir(dir)?;
         let entries = match fs::read_dir(&here) {

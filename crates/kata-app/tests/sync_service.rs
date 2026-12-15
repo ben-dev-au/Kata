@@ -25,13 +25,24 @@ use kata_sync::folder::{Folder, Listed, LocalFolder};
 
 const T0: i64 = 1_800_000_000_000;
 
-/// A folder that can be made slow, or full.
+/// A folder that can be made slow, or full, and that counts what is asked
+/// of it outside any round.
 #[derive(Clone, Default)]
 struct Knobs {
     slow_ms: Arc<AtomicU64>,
     full: Arc<AtomicBool>,
     /// Listing fails for a moment, as a provider still starting can.
     list_fails: Arc<AtomicBool>,
+    rounds_open: Arc<AtomicU64>,
+    outside: Arc<AtomicU64>,
+}
+
+impl Knobs {
+    fn note(&self) {
+        if self.rounds_open.load(Ordering::SeqCst) == 0 {
+            self.outside.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 struct Testing {
@@ -41,9 +52,15 @@ struct Testing {
 
 impl Folder for Testing {
     fn round_begins(&self) {
+        self.knobs.rounds_open.fetch_add(1, Ordering::SeqCst);
         self.inner.round_begins();
     }
+    fn round_ends(&self) {
+        self.knobs.rounds_open.fetch_sub(1, Ordering::SeqCst);
+        self.inner.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.knobs.note();
         let slow = self.knobs.slow_ms.load(Ordering::SeqCst);
         if slow > 0 {
             std::thread::sleep(Duration::from_millis(slow));
@@ -54,21 +71,26 @@ impl Folder for Testing {
         self.inner.list(dir)
     }
     fn request(&self, path: &str) -> io::Result<()> {
+        self.knobs.note();
         self.inner.request(path)
     }
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.knobs.note();
         self.inner.read(path, limit)
     }
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.knobs.note();
         if self.knobs.full.load(Ordering::SeqCst) {
             return Err(io::Error::new(ErrorKind::StorageFull, "no space left on the made-up disk"));
         }
         self.inner.create(path, bytes)
     }
     fn remove(&self, path: &str) -> io::Result<()> {
+        self.knobs.note();
         self.inner.remove(path)
     }
     fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.knobs.note();
         self.inner.remove_dir(dir)
     }
     fn place(&self) -> String {
@@ -350,6 +372,22 @@ fn copy_tree(from: &Path, to: &Path) {
         } else {
             std::fs::copy(entry.path(), &target).unwrap();
         }
+    }
+}
+
+/// Every round, its format checks included, asks the folder only between
+/// its beginning and its end, and ends what it began (nothing is held
+/// between rounds, so a drive holding the folder can be ejected).
+#[test]
+fn every_round_ends_what_it_began() {
+    let (_keep, clock, mut a, b) = pair();
+    add(&mut a.study, 3);
+    carry(&clock, &a, &b);
+    a.sync.now();
+    after(&clock, 0, &[&a, &b]);
+    for d in [&a, &b] {
+        assert_eq!(d.knobs.outside.load(Ordering::SeqCst), 0, "asked of the folder outside a round");
+        assert_eq!(d.knobs.rounds_open.load(Ordering::SeqCst), 0, "a round left open");
     }
 }
 

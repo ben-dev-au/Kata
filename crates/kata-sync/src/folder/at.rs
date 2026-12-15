@@ -175,6 +175,10 @@ impl Folder for AtFolder {
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    fn round_ends(&self) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let dir = if dir.is_empty() { None } else { Some(checked(dir)?) };
         // A folder not made yet lists as empty, but only inside a picked

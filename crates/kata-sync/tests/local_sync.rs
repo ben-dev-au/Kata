@@ -65,6 +65,9 @@ impl Folder for CaseBlind {
     fn round_begins(&self) {
         self.0.round_begins();
     }
+    fn round_ends(&self) {
+        self.0.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -157,6 +160,9 @@ struct RequestsTimeOut(LocalFolder);
 impl Folder for RequestsTimeOut {
     fn round_begins(&self) {
         self.0.round_begins();
+    }
+    fn round_ends(&self) {
+        self.0.round_ends();
     }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
@@ -442,6 +448,9 @@ impl Folder for Refusing {
     fn round_begins(&self) {
         self.0.round_begins();
     }
+    fn round_ends(&self) {
+        self.0.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -575,4 +584,30 @@ fn a_replaced_sync_folder_is_used_from_the_next_sync() {
     add(&mut lib, 1);
     sync.sync(&mut lib).unwrap();
     assert!(!files(&root, "").is_empty(), "nothing was written to the new folder");
+}
+
+/// A finished round keeps no hold on the folder (a drive holding it can be
+/// ejected between rounds): the folder its path names afterwards is the one
+/// read, even before another round begins.
+#[test]
+fn a_finished_round_holds_no_folder() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    fs::create_dir(&root).unwrap();
+    let (mut lib, mut sync) = device(&root, &clock);
+    add(&mut lib, 2);
+    sync.sync(&mut lib).unwrap();
+    fs::rename(&root, dir.path().join("old")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert!(sync.folder().list("").is_ok_and(|l| l.is_empty()), "a sync round still holds the old folder");
+    // Listing the backups is a round of its own.
+    sync.folder().round_begins();
+    kata_sync::backup::list_backups(sync.folder()).unwrap();
+    fs::rename(&root, dir.path().join("older")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert!(
+        sync.folder().list("").is_ok_and(|l| l.is_empty()),
+        "listing the backups still holds the old folder"
+    );
 }
