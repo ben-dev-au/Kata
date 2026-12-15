@@ -47,4 +47,7 @@ echo "==> no raw invisible characters"
 scripts/no-invisibles.sh
 echo "==> every link in the docs resolves"
 scripts/check-docs.sh
+echo "==> nothing private in anything the repo has stored"
+scripts/tests/leak-check.test.sh
+scripts/leak-check.sh
 echo "All checks passed."

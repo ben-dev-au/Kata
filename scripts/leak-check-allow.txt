@@ -1,0 +1,6 @@
+# Made-up email addresses that tests use, one per line. Only made-up data
+# belongs here: a real address found by the leak check is removed from the
+# files instead.
+email@x.com
+john@www.x.org
+me@x.org
