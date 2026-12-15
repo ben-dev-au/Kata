@@ -889,6 +889,16 @@ fn two_columns_named_for_one_side_still_make_a_card() {
     assert_eq!(guess(&["Phrase", "Reading", "Meaning"]), [f, b, b]);
     assert_eq!(guess(&["Kana", "Reading", "Meaning"]), [f, b, b]);
     assert_eq!(guess(&["Sentence", "English", "Audio", "Notes"]), [f, b, e, e]);
+    // A reading or an example is extra beside a named front: it stands in
+    // only for a front nothing names.
+    assert_eq!(guess(&["Kanji", "Kana", "English"]), [f, e, b]);
+    assert_eq!(guess(&["Word", "Kana", "English"]), [f, e, b]);
+    assert_eq!(guess(&["Japanese", "Kana", "English"]), [f, e, b]);
+    assert_eq!(guess(&["Word", "Meaning", "Sentence"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Phrase", "Translation"]), [f, e, b]);
+    assert_eq!(guess(&["Sentence", "Translation"]), [f, b]);
+    let list = text::read("phrase,Satz,\nword,Wort,\nverb,Verb,noun\n".as_bytes(), "made-up.csv");
+    assert!(!list.header, "a list starting with such a word has no header");
     let source = text::read("Reading,Meaning\nyomu,to read\n".as_bytes(), "made-up.csv");
     assert!(source.header);
     assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);

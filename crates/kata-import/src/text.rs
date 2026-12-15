@@ -324,14 +324,6 @@ fn names_front(h: &str) -> bool {
         "verb",
         "infinitive",
         "concept",
-        "phrase",
-        "phrases",
-        "sentence",
-        "sentences",
-        "lemma",
-        "kana",
-        "hiragana",
-        "katakana",
     ]
     .contains(&h.as_str())
         || lettered(&h, 'q')
@@ -367,6 +359,13 @@ fn names_back(h: &str) -> bool {
     ]
     .contains(&h.as_str())
         || lettered(&h, 'a')
+}
+
+/// Names that may hold the word itself, or else its reading or an
+/// example: the front only where nothing names one.
+fn names_wordlike(h: &str) -> bool {
+    ["phrase", "phrases", "sentence", "sentences", "lemma", "kana", "hiragana", "katakana"]
+        .contains(&lower(h).as_str())
 }
 
 fn names_tags(h: &str) -> bool {
@@ -501,7 +500,8 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
         if !roles.contains(&Role::Front) {
             // Only names Kata knows steer: the first column left unnamed;
             // then, beside one named for the back, one named for a language
-            // (`Japanese,Reading,Meaning`; beside nothing named, as in
+            // or for something like a word (`Japanese,Reading,Meaning`,
+            // `Phrase,Reading,Meaning`; beside nothing named, as in
             // `Swahili,English`, the language is the back); or, with two
             // named for the back (`No.,Reading,Meaning`), the first of
             // those; or else the first open one.
@@ -510,7 +510,10 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
                 .find(|&i| open(&roles, i) && unnamed(i))
                 .or_else(|| {
                     (0..width)
-                        .find(|&i| open(&roles, i) && first.get(i).is_some_and(|n| names_language(n)))
+                        .find(|&i| {
+                            open(&roles, i)
+                                && first.get(i).is_some_and(|n| names_language(n) || names_wordlike(n))
+                        })
                         .filter(|_| backs > 0)
                 })
                 .or_else(|| roles.iter().position(|r| *r == Role::Back).filter(|_| backs > 1))
