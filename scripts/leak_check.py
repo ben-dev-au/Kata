@@ -3,10 +3,12 @@
 for things that mustn't go public. Everything is found by its shape, never
 by a list of anyone's names. Run through scripts/leak-check.sh."""
 
+import io
 import os
 import re
 import subprocess
 import sys
+import zipfile
 
 # This check holds the shapes it looks for (scanned for addresses and home
 # folders only); the tests of it and of the release checks plant leaks on
@@ -50,11 +52,25 @@ def public_addresses(identities):
     return listed & identities
 
 
+# Past this, a zip member is left as stored (a zip bomb stays small here).
+ZIP_MEMBER_LIMIT = 64 * 1024 * 1024
+
+
 def text_of(data):
-    """The bytes as stored, and as UTF-8 when they are UTF-16 text."""
+    """The bytes as stored; as UTF-8 when they are UTF-16 text; and each
+    member's, when they are a zip (Anki packages and spreadsheets are)."""
+    texts = [data]
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return [data, data.decode("utf-16", "replace").encode("utf-8")]
-    return [data]
+        texts.append(data.decode("utf-16", "replace").encode("utf-8"))
+    if data[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for member in archive.infolist():
+                    if member.file_size <= ZIP_MEMBER_LIMIT:
+                        texts.extend(text_of(archive.read(member)))
+        except (zipfile.BadZipFile, NotImplementedError, OSError, RuntimeError):
+            pass  # a member compressed in a way Python can't open stays as stored
+    return texts
 
 
 def scan(path, data, public, hits, shapes=True):

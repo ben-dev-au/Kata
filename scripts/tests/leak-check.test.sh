@@ -36,9 +36,11 @@ printf 'C:\\Users\\winname\\x\n' > note10.txt
 printf '<key>teamID</key>\n\t<string>ABCDE12345</string>\n' > note11.plist
 printf 'wide' | iconv -f UTF-8 -t UTF-16 > note12.txt
 printf 'reach me at wide.person%s%s\n' "$at" "$mail" | iconv -f UTF-8 -t UTF-16 >> note12.txt
+mkdir -p zipped && { for _ in $(seq 200); do echo "filler, so the file is deflated"; done; printf 'reach me at zipped.person%s%s\n' "$at" "$mail"; } > zipped/inside.txt
+(cd zipped && zip -q ../note13.zip inside.txt) && rm -r zipped
 mkdir -p scripts && printf 'listed.person%s%s\n' "$at" "$mail" > scripts/leak-check-allow.txt
 commit "Leaks"
-git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt
+git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt note13.zip
 commit "Gone again"
 printf 'x\n' > later.txt
 git add later.txt && git commit -qm "Later
@@ -67,6 +69,7 @@ expect "$home/barename" "a home folder with no slash after"
 expect "winname" "a Windows home folder"
 expect "note11.plist: an Apple team id" "a team id in a plist"
 expect "wide.person$at$mail" "an address in UTF-16 text"
+expect "note13.zip: an email address: zipped.person$at$mail" "an address inside a zip"
 expect "listed.person$at$mail" "a real address in the allow file"
 expect "noreply${at}anthropic.com" "an assistant's noreply address"
 expect "Co-authored-by" "a lower-case co-author trailer"
