@@ -132,8 +132,9 @@ pub enum CardField {
     Added(i64),
 }
 
-/// A card's source: `anki:<guid>` or `mochi:<id>` (at most 200 bytes), and
-/// the source's own modified time for it.
+/// A card's source: `anki:<guid>`, `mochi:<id>` or, for a row of text,
+/// `row:<file name hashed>:<row hashed>` (at most 200 bytes), and the
+/// source's own modified time for it (0 for a row).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceMark {

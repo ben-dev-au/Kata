@@ -69,7 +69,7 @@ Planning writes nothing. It is built again whenever a choice changes. It shows:
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
 - Anki's manual reschedules and resets (answers with no grade).
 
-**Left out, and counted on the plan:** notes over the field limit, notes with no cards, cloze notes with no cloze, empty fronts or backs, repeated rows, and rows whose front and back are already in the deck. So are Mochi cards with no id: a card that can't be matched again would come in twice on the next import, or match the wrong card.
+**Left out, and counted on the plan:** notes over the field limit, notes with no cards, cloze notes with no cloze, empty fronts or backs, repeated rows, rows already here, and rows whose card you deleted here (they stay deleted). So are Mochi cards with no id: a card that can't be matched again would come in twice on the next import, or match the wrong card.
 
 ## Importing again
 
@@ -83,9 +83,9 @@ In all three, progress and history stay. A matched card takes only the answers t
 
 **Import a file on one device.** Sync then carries it to the others. Two devices that import the same file before either has synced each add its new cards and answers, so after syncing they show twice. (See the data model's note on answer marks.)
 
-Text has no ids, so rows never match. Instead the plan skips rows whose front and back a card in the deck already has, and puts the cards in the collection that holds that deck.
+Text has no ids, so each card from a file's row or note is marked with a key made from the file's name and the cells the card is made of (`row:` then both hashed). Importing the file again skips every row whose key a card here holds, however that card reads now: edited here, moved to another deck, or with its long back or images stored apart. A row whose card you deleted stays deleted. A row changed in the file is a new row, and comes in as a new card. The new cards go to the collection holding most of the file's rows already here. Pasted text has no name, so it is never matched.
 
-**Archived places come back.** An import that adds to or updates an archived collection or deck restores it from Archived, with any archived deck above a card it writes, and the plan says so first ("Importing restores Biology from Archived."). A file with nothing new restores nothing. An archived deck's rows still count as in, so text is never brought in twice.
+**Archived places come back.** An import that adds to or updates an archived collection or deck restores it from Archived, with any archived deck above a card it writes, and the plan says so first ("Importing restores Biology from Archived."). A file with nothing new restores nothing. An archived deck's rows still count as here, so text is never brought in twice.
 
 ## Stop, quitting and crashes
 

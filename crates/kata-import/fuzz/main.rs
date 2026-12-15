@@ -308,7 +308,7 @@ fn check(input: &[u8], extension: &'static str, read: impl FnOnce()) -> Option<F
 
 fn plan_text(source: &text::TextSource) {
     let roles = text::guess_roles(&source.rows, source.header);
-    let _ = plan::build_text(source, &roles, CardKind::Basic, &HashSet::new());
+    let _ = plan::build_text(source, &roles, CardKind::Basic, &HashMap::new());
 }
 
 struct Seeds {
@@ -354,7 +354,7 @@ fn one(target: &str, rng: &mut Rng, seeds: &Seeds, scratch: &Path) -> Option<Fin
         "notes" => {
             let input = mutate_text(rng, &seeds.notes, &seeds.html.join("\n"));
             check(input.as_bytes(), "md", || {
-                let _ = plan::build_notes(&notes::read(&input, "fuzz.md"), &HashSet::new());
+                let _ = plan::build_notes(&notes::read(&input, "fuzz.md"), &HashMap::new());
             })
         }
         "convert" => {

@@ -52,6 +52,9 @@ test("counts_and_sizes_read_as_words", () => {
   expect(size(48_000)).toBe("48 KB");
   expect(size(1_250_000_000)).toBe("1.3 GB");
   expect(skipWords("repeat", 1)).toBe("1 row the same as one above.");
+  expect(skipWords("alreadyHere", 2)).toBe("2 rows already here.");
+  expect(skipWords("deletedHere", 1)).toBe("1 row you deleted here stays deleted.");
+  expect(skipWords("deletedHere", 3)).toBe("3 rows you deleted here stay deleted.");
 });
 
 test("the_plan_names_what_importing_restores_from_archived", () => {

@@ -5,17 +5,16 @@
 //! only by its number: a chosen file's bytes come in as chunks, a dropped
 //! file's path stays here, and nothing sent back names a path.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kata_core::day::Day;
 use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
-use kata_core::store::ImportCollection;
+use kata_core::store::SourceState;
 use kata_import::apply::{self, LibraryAccess};
 use kata_import::notes::{self, NotesSource};
 use kata_import::plan::{self, ImportPlan};
@@ -33,10 +32,6 @@ pub const EXTENSIONS: &[&str] = &["apkg", "colpkg", "mochi", "csv", "tsv", "txt"
 
 /// Rows shown to choose columns by.
 const SAMPLE_ROWS: usize = 3;
-
-/// Cards of a deck read at a time to find rows already there, each page
-/// taking the library on its own, so study isn't held up meanwhile.
-const KNOWN_ROWS: u32 = 1_000;
 
 /// How many imports may be open at once; opening another lets go of the
 /// oldest that isn't running.
@@ -364,9 +359,8 @@ impl Imports {
                     None => text::guess_roles(rows, header),
                 };
                 let kind = options.kind.unwrap_or(CardKind::Basic);
-                let (known, here) = known_rows(library, &source.name).map_err(CommandError::from)?;
-                let mut plan = plan::build_text(source, &roles, kind, &known);
-                join(&mut plan, here);
+                let known = known_rows(library, &source.name)?;
+                let plan = plan::build_text(source, &roles, kind, &known);
                 let names = if header {
                     rows.first().cloned().unwrap_or_default()
                 } else {
@@ -382,9 +376,8 @@ impl Imports {
                 (plan, Some(columns))
             }
             Read::Notes(source) => {
-                let (known, here) = known_rows(library, &source.name).map_err(CommandError::from)?;
-                let mut plan = plan::build_notes(source, &known);
-                join(&mut plan, here);
+                let known = known_rows(library, &source.name)?;
+                let plan = plan::build_notes(source, &known);
                 (plan, None)
             }
         };
@@ -580,16 +573,14 @@ fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, CommandError> {
     fs::read(path).map_err(|e| import_error(&e.into()))
 }
 
-/// The fronts and backs of cards already here.
-type KnownRows = HashSet<(String, String)>;
-
-/// A text plan whose rows are partly here already goes on in the
-/// collection that holds them, as a package's matched cards do, so an
-/// import cut short and done again ends up whole in one place.
-fn join(plan: &mut ImportPlan, here: Option<CollectionId>) {
-    if let Some(id) = here {
-        plan.collection = ImportCollection::Existing(id);
-    }
+/// The library's cards from rows of the file named `name`, by their key;
+/// none for pasted text.
+fn known_rows<L: LibraryAccess>(
+    library: &L,
+    name: &str,
+) -> Result<HashMap<String, SourceState>, CommandError> {
+    let Some(prefix) = plan::row_prefix(name) else { return Ok(HashMap::new()) };
+    library.with(|lib| lib.sources(&prefix)).map_err(CommandError::from)
 }
 
 /// The name of collection `id`, archived ones included.
@@ -604,53 +595,6 @@ fn collection_name<L: LibraryAccess>(library: &L, id: CollectionId) -> String {
             Ok(archived.map_or_else(String::new, |a| a.name))
         })
         .unwrap_or_default()
-}
-
-/// The fronts and backs of the cards in top-level decks named `name`,
-/// which a text import's rows already here are matched against, and the
-/// collection of the first such deck that holds one.
-fn known_rows<L: LibraryAccess>(
-    library: &L,
-    name: &str,
-) -> kata_core::Result<(KnownRows, Option<CollectionId>)> {
-    let mut known = HashSet::new();
-    let mut here = None;
-    if name.is_empty() {
-        return Ok((known, here));
-    }
-    // Archived decks too: their rows are in, and the import puts them back.
-    let decks = library.with(|lib| {
-        let day = Day::utc(lib.now_ms());
-        let mut all = lib.decks(&day)?;
-        all.extend(lib.hidden_decks(&day)?);
-        Ok(all)
-    })?;
-    for deck in decks.into_iter().filter(|d| d.parent.is_none() && d.name.eq_ignore_ascii_case(name)) {
-        let before = known.len();
-        let mut after = None;
-        loop {
-            let page = library.with(|lib| {
-                let rows = lib.cards_page(deck.id, after, KNOWN_ROWS)?;
-                let last = rows.last().map(|r| r.id);
-                let mut sides = Vec::with_capacity(rows.len());
-                for row in rows {
-                    if let Some(card) = lib.card_for_edit(row.id)? {
-                        sides.push((card.front, card.back));
-                    }
-                }
-                Ok((sides, last))
-            })?;
-            known.extend(page.0);
-            match page.1 {
-                Some(last) => after = Some(last),
-                None => break,
-            }
-        }
-        if here.is_none() && known.len() > before {
-            here = deck.collection;
-        }
-    }
-    Ok((known, here))
 }
 
 #[cfg(test)]

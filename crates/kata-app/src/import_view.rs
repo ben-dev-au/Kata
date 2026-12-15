@@ -246,6 +246,7 @@ pub enum SkipView {
     NoCloze,
     Repeat,
     AlreadyHere,
+    DeletedHere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -354,6 +355,7 @@ fn skipped(list: &[(SkipWhy, u32)]) -> Vec<Count<SkipView>> {
                 SkipWhy::NoCloze => SkipView::NoCloze,
                 SkipWhy::Repeat => SkipView::Repeat,
                 SkipWhy::AlreadyHere => SkipView::AlreadyHere,
+                SkipWhy::DeletedHere => SkipView::DeletedHere,
             },
             count,
         })

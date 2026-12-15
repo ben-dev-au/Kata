@@ -283,12 +283,7 @@ fn a_field_too_large_to_keep_is_skipped_and_the_rest_come_in() {
         html: None,
     };
     let roles = [kata_import::text::Role::Front, kata_import::text::Role::Back];
-    let plan = plan::build_text(
-        &source,
-        &roles,
-        kata_core::model::CardKind::Basic,
-        &std::collections::HashSet::new(),
-    );
+    let plan = plan::build_text(&source, &roles, kata_core::model::CardKind::Basic, &HashMap::new());
     assert!(plan.cards[0].card.new.back.len() > kata_core::store::MEDIA_BYTES);
     let summary = run(&plan, None, &lib, None);
     assert_eq!((summary.added, summary.skipped), (1, vec![(SkipWhy::TooLarge, 1)]));

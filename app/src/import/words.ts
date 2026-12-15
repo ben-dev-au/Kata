@@ -77,7 +77,9 @@ export function skipWords(why: SkipWhy, count: number): string {
     case "repeat":
       return `${plural(count, "row")} the same as one above.`;
     case "alreadyHere":
-      return `${plural(count, "row")} already in the deck.`;
+      return `${plural(count, "row")} already here.`;
+    case "deletedHere":
+      return `${plural(count, "row")} you deleted here ${count === 1 ? "stays" : "stay"} deleted.`;
   }
 }
 

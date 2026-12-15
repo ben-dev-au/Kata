@@ -350,3 +350,23 @@ fn only_the_latest_plan_can_be_imported() {
     imports.start(id, second.version, Arc::clone(&library)).unwrap();
     assert!(matches!(finished(&imports, id), RunView::Done { .. }));
 }
+
+#[test]
+fn a_row_whose_card_was_edited_here_never_comes_in_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = csv(dir.path(), "vocabulary.csv", 3);
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let id = imports.drop_path(&path).unwrap();
+    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Done { .. }));
+    {
+        let mut lib = library.lock().unwrap();
+        let deck = lib.decks(&Day::utc(NOW)).unwrap()[0].id;
+        let card = lib.cards_page(deck, None, 10).unwrap()[0].id;
+        lib.edit_card(card, vec![kata_core::event::CardField::Back("edited here".into())]).unwrap();
+    }
+    let again = imports.drop_path(&path).unwrap();
+    assert_eq!(imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap().cards, 0);
+}

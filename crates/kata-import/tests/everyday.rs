@@ -5,7 +5,7 @@
 //! Set `KATA_UPDATE_EVERYDAY=1` to write the current readings back after
 //! judging them.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use kata_core::model::CardKind;
 use kata_import::convert::{ConvertOptions, to_markdown};
@@ -25,7 +25,7 @@ fn reading(item: &Value) -> String {
         "text" => {
             let source = text::read(input.as_bytes(), item["name"].as_str().unwrap());
             let roles = text::guess_roles(&source.rows, source.header);
-            let planned = plan::build_text(&source, &roles, CardKind::Basic, &HashSet::new());
+            let planned = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
             let cards: Vec<String> = planned
                 .cards
                 .iter()

@@ -563,7 +563,7 @@ export interface PlanOptions {
 }
 
 /** Why something is left out of an import. */
-export type SkipWhy = "imageOcclusion" | "tooLarge" | "noCards" | "badId" | "emptyFront" | "emptyBack" | "noCloze" | "repeat" | "alreadyHere";
+export type SkipWhy = "imageOcclusion" | "tooLarge" | "noCards" | "badId" | "emptyFront" | "emptyBack" | "noCloze" | "repeat" | "alreadyHere" | "deletedHere";
 
 /** A file a card uses that doesn't come in, and why. */
 export interface NotKept {

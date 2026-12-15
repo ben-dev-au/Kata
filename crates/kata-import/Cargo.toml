@@ -17,6 +17,8 @@ kata-core.workspace = true
 quick-xml.workspace = true
 ruzstd.workspace = true
 serde_json.workspace = true
+# Each imported row's key: its file's name and cells, hashed.
+sha2.workspace = true
 thiserror.workspace = true
 zip.workspace = true
 
