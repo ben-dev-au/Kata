@@ -850,6 +850,20 @@ fn two_columns_named_for_one_side_still_make_a_card() {
     };
     assert_eq!(text::guess_roles(&rows(&["Reading", "Meaning"]), true), [Role::Front, Role::Back]);
     assert_eq!(text::guess_roles(&rows(&["Word", "Kanji"]), true), [Role::Front, Role::Back]);
+    let three = |names: &[&str]| {
+        vec![
+            names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>(),
+            vec!["a".into(), "b".into(), "c".into()],
+        ]
+    };
+    assert_eq!(
+        text::guess_roles(&three(&["Reading", "Meaning", "Notes"]), true),
+        [Role::Front, Role::Back, Role::Extra]
+    );
+    assert_eq!(
+        text::guess_roles(&three(&["Word", "Kanji", "Notes"]), true),
+        [Role::Front, Role::Back, Role::Extra]
+    );
     let source = text::read("Reading,Meaning\nyomu,to read\n".as_bytes(), "made-up.csv");
     assert!(source.header);
     assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);

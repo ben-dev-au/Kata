@@ -473,32 +473,32 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
         let unnamed = |i: usize| first.get(i).is_none_or(|n| n.trim().is_empty());
         let open = |roles: &[Role], i: usize| roles[i] == Role::Extra;
         if !roles.contains(&Role::Front) {
-            // The first column left unnamed, or else the first open one.
+            // The first column left unnamed; or, with two named for the
+            // back (`Reading,Meaning,Notes`), the first of those; or else
+            // the first open one.
+            let backs = roles.iter().filter(|r| **r == Role::Back).count();
             let at = (0..width)
                 .find(|&i| open(&roles, i) && unnamed(i))
+                .or_else(|| roles.iter().position(|r| *r == Role::Back).filter(|_| backs > 1))
                 .or_else(|| (0..width).find(|&i| open(&roles, i)));
-            // Every column named for the back (`Reading,Meaning`): the first.
-            let at = at.or_else(|| {
-                let backs = roles.iter().filter(|r| **r == Role::Back).count();
-                roles.iter().position(|r| *r == Role::Back).filter(|_| backs > 1)
-            });
             if let Some(at) = at {
                 roles[at] = Role::Front;
             }
         }
         if !roles.contains(&Role::Back) {
             // A column named for a language (`Word,Gender,English`), then
-            // one left unnamed, then the first open one.
+            // one left unnamed; or, with two named for the front
+            // (`Word,Kanji,Notes`), the second of those; or else the first
+            // open one.
             let front = roles.iter().position(|r| *r == Role::Front);
             let free: Vec<usize> = (0..width).filter(|&i| Some(i) != front && open(&roles, i)).collect();
             let at = free
                 .iter()
                 .find(|&&i| first.get(i).is_some_and(|n| names_language(n)))
                 .or_else(|| free.iter().find(|&&i| unnamed(i)))
-                .or_else(|| free.first())
                 .copied()
-                // Every column named for the front (`Word,Kanji`): the second.
-                .or_else(|| (0..width).filter(|&i| roles[i] == Role::Front).nth(1));
+                .or_else(|| (0..width).filter(|&i| roles[i] == Role::Front).nth(1))
+                .or_else(|| free.first().copied());
             if let Some(at) = at {
                 roles[at] = Role::Back;
             }
