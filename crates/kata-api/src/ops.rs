@@ -61,8 +61,8 @@ pub fn run(library: &mut Library, caller: &Caller, request: Request) -> Result<R
                 return Err(too_many());
             }
             let deck = deck.map(|d| deck_named(library, caller, &d)).transpose()?;
-            let known = library.fronts(deck, children)?;
-            Ok(Response::Flags(fronts.iter().map(|f| known.contains(f)).collect()))
+            let taken = library.fronts_taken(deck, children, &fronts)?;
+            Ok(Response::Flags(fronts.iter().map(|f| taken.contains(f)).collect()))
         }
         Request::Browse { .. } => {
             Err(ApiError::Unsupported("Browse opens in Kata's window, and Kata isn't open.".into()))

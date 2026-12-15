@@ -98,9 +98,24 @@ fn fronts_in_a_deck_and_the_decks_inside_it() {
     lib.add_cards(other, vec![card(CardKind::Basic, "other")]).unwrap();
     let note = DraftNote { by: "a tool".into(), source: None, passage: None };
     lib.add_cards_as(top, vec![(card(CardKind::Basic, "draft"), vec![])], Some(&note)).unwrap();
+    let gone = lib.add_cards(other, vec![card(CardKind::Basic, "gone")]).unwrap();
+    lib.delete(EntityRef::Card(gone[0])).unwrap();
     let set = |fronts: &[&str]| fronts.iter().map(|&f| f.to_owned()).collect::<HashSet<_>>();
-    assert_eq!(lib.fronts(Some(top), false).unwrap(), set(&["top", "draft"]));
-    assert_eq!(lib.fronts(Some(top), true).unwrap(), set(&["top", "inner", "draft"]));
-    assert_eq!(lib.fronts(None, false).unwrap(), set(&["top", "inner", "other", "draft"]));
-    assert_eq!(lib.fronts(Some(DeckId::new()), true).unwrap(), set(&[]));
+    let asked: Vec<String> = ["top", "inner", "other", "draft", "gone", "absent"].map(str::to_owned).to_vec();
+    assert_eq!(lib.fronts_taken(Some(top), false, &asked).unwrap(), set(&["top", "draft"]));
+    assert_eq!(lib.fronts_taken(Some(top), true, &asked).unwrap(), set(&["top", "inner", "draft"]));
+    assert_eq!(lib.fronts_taken(None, false, &asked).unwrap(), set(&["top", "inner", "other", "draft"]));
+    assert_eq!(lib.fronts_taken(Some(DeckId::new()), true, &asked).unwrap(), set(&[]));
+    assert_eq!(lib.fronts_taken(None, false, &[]).unwrap(), set(&[]));
+}
+
+#[test]
+fn fronts_taken_answers_for_more_fronts_than_one_query_holds() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Many", None).unwrap();
+    let fronts: Vec<String> = (0..1_200).map(|i| format!("front {i}")).collect();
+    lib.add_cards(deck, fronts.iter().step_by(2).map(|f| card(CardKind::Basic, f)).collect()).unwrap();
+    let taken = lib.fronts_taken(None, false, &fronts).unwrap();
+    assert_eq!(taken.len(), 600);
+    assert!(taken.contains("front 1198") && !taken.contains("front 1199"));
 }

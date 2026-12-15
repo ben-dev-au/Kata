@@ -5,8 +5,6 @@
 
 use std::collections::HashSet;
 
-use rusqlite::params;
-
 use super::codec::card_field_value;
 use super::{Library, Table};
 use crate::error::Result;
@@ -78,30 +76,44 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The fronts of the live cards (drafts included) in `deck`, with the
-    /// decks inside it when `children`, or in the whole library for `None`:
-    /// read once, so checking many cards against them is a lookup each.
+    /// Which of `among` are the front of a live card (drafts included) in
+    /// `deck`, with the decks inside it when `children`, or in the whole
+    /// library for `None`. Only the fronts asked about are looked for, so a
+    /// check of one note doesn't read every front in the library.
     ///
     /// # Errors
     /// Database errors.
-    pub fn fronts(&self, deck: Option<DeckId>, children: bool) -> Result<HashSet<String>> {
-        let sql = match (deck, children) {
-            (None, _) => "SELECT front FROM cards WHERE live = 1".to_owned(),
-            (Some(_), false) => "SELECT front FROM cards WHERE live = 1 AND deck = ?1".to_owned(),
-            (Some(_), true) => {
-                format!(
-                    "SELECT front FROM cards WHERE live = 1 AND deck IN ({})",
-                    super::tree::subtree_sql("?1")
-                )
-            }
+    pub fn fronts_taken(
+        &self,
+        deck: Option<DeckId>,
+        children: bool,
+        among: &[String],
+    ) -> Result<HashSet<String>> {
+        /// Fronts looked for in one query, well inside SQLite's limit on bound values.
+        const AT_ONCE: usize = 500;
+        let scope = match (deck, children) {
+            (None, _) => String::new(),
+            (Some(_), false) => " AND deck = ?1".to_owned(),
+            (Some(_), true) => format!(" AND deck IN ({})", super::tree::subtree_sql("?1")),
         };
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = match deck {
-            None => stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?,
-            Some(deck) => {
-                stmt.query_map(params![deck.as_uuid()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        let first = usize::from(deck.is_some()) + 1;
+        let mut taken = HashSet::new();
+        for chunk in among.chunks(AT_ONCE) {
+            let marks: Vec<String> = (first..first + chunk.len()).map(|n| format!("?{n}")).collect();
+            let sql =
+                format!("SELECT front FROM cards WHERE live = 1{scope} AND front IN ({})", marks.join(","));
+            let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            let uuid = deck.map(|d| d.as_uuid());
+            if let Some(uuid) = &uuid {
+                values.push(uuid);
             }
-        };
-        Ok(rows)
+            values.extend(chunk.iter().map(|f| f as &dyn rusqlite::ToSql));
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(values.as_slice(), |r| r.get::<_, String>(0))?;
+            for front in rows {
+                taken.insert(front?);
+            }
+        }
+        Ok(taken)
     }
 }
