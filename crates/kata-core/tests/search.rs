@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashSet;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10};
+use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11};
 use kata_core::CoreError;
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
@@ -35,7 +35,7 @@ fn note(front: &str, back: &str, extra: &str) -> NewCard {
 }
 
 fn text(words: &str) -> BrowseQuery {
-    BrowseQuery { text: words.into(), state: None, deck: None, own: false }
+    BrowseQuery { text: words.into(), state: None, deck: None, own: false, drafts: false }
 }
 
 /// Every card the query finds, following `next` to the end. Bounded: a
@@ -229,7 +229,7 @@ fn rebuild_and_upgrade_fill_the_index() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
+            "{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
         ))
         .unwrap();
     let mut lib = open(&path, &clock);
@@ -309,12 +309,30 @@ fn pages_join_without_gaps_or_repeats() {
     expected.sort_by_key(|(id, d)| (rank(*d), *id));
 
     let queries = [
-        BrowseQuery { text: String::new(), state: None, deck: None, own: false },
-        BrowseQuery { text: "seven".into(), state: None, deck: None, own: false },
-        BrowseQuery { text: String::new(), state: Some(CardState::New), deck: None, own: false },
-        BrowseQuery { text: String::new(), state: Some(CardState::Learning), deck: None, own: false },
-        BrowseQuery { text: String::new(), state: Some(CardState::Mastered), deck: None, own: false },
-        BrowseQuery { text: String::new(), state: None, deck: Some(decks[2]), own: false },
+        BrowseQuery { text: String::new(), state: None, deck: None, own: false, drafts: false },
+        BrowseQuery { text: "seven".into(), state: None, deck: None, own: false, drafts: false },
+        BrowseQuery {
+            text: String::new(),
+            state: Some(CardState::New),
+            deck: None,
+            own: false,
+            drafts: false,
+        },
+        BrowseQuery {
+            text: String::new(),
+            state: Some(CardState::Learning),
+            deck: None,
+            own: false,
+            drafts: false,
+        },
+        BrowseQuery {
+            text: String::new(),
+            state: Some(CardState::Mastered),
+            deck: None,
+            own: false,
+            drafts: false,
+        },
+        BrowseQuery { text: String::new(), state: None, deck: Some(decks[2]), own: false, drafts: false },
     ];
     for query in &queries {
         let want: Vec<CardId> = expected
@@ -347,7 +365,11 @@ fn a_due_card_is_listed_as_due_only() {
         .review(PromptRef { card: ids[0], key: PromptKey::Front }, Grade::Good, StudyMode::Flip, 2_000)
         .unwrap();
     let by = |state| {
-        set(&all(&lib, &BrowseQuery { text: String::new(), state: Some(state), deck: None, own: false }, 10))
+        set(&all(
+            &lib,
+            &BrowseQuery { text: String::new(), state: Some(state), deck: None, own: false, drafts: false },
+            10,
+        ))
     };
     assert_eq!((by(CardState::Learning), by(CardState::Due)), (set(&ids[..1]), set(&[])));
     clock.set(due.schedule.due_ms.unwrap());
@@ -400,7 +422,7 @@ fn browse_orders_accented_decks_with_their_letters() {
             (0..3).map(|i| lib.add_card(deck, note(&format!("{name} {i}"), "b", "")).unwrap()).collect();
         expected.push((name, cards));
     }
-    let query = BrowseQuery { text: String::new(), state: None, deck: None, own: false };
+    let query = BrowseQuery { text: String::new(), state: None, deck: None, own: false, drafts: false };
     let order: Vec<_> = ["apple", "Ébène", "zebra"]
         .iter()
         .flat_map(|n| {
@@ -561,8 +583,13 @@ fn a_decks_due_cards_are_those_the_due_filter_lists() {
     let summary = lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap();
     assert_eq!(summary.due, 7, "prompts due");
     assert_eq!(summary.due_cards, 4, "cards due");
-    let filtered =
-        BrowseQuery { text: String::new(), state: Some(CardState::Due), deck: Some(deck), own: false };
+    let filtered = BrowseQuery {
+        text: String::new(),
+        state: Some(CardState::Due),
+        deck: Some(deck),
+        own: false,
+        drafts: false,
+    };
     assert_eq!(lib.browse(&filtered, None, MAX_PAGE).unwrap().total, Some(4));
 }
 
@@ -583,10 +610,16 @@ fn a_page_at_a_row_number_is_the_page_a_walk_reaches() {
     }
     clock.set(T0 + 86_400_000);
     let queries = [
-        BrowseQuery { text: String::new(), state: None, deck: None, own: false },
+        BrowseQuery { text: String::new(), state: None, deck: None, own: false, drafts: false },
         text("four"),
-        BrowseQuery { text: String::new(), state: Some(CardState::Due), deck: None, own: false },
-        BrowseQuery { text: String::new(), state: None, deck: Some(decks[2]), own: false },
+        BrowseQuery {
+            text: String::new(),
+            state: Some(CardState::Due),
+            deck: None,
+            own: false,
+            drafts: false,
+        },
+        BrowseQuery { text: String::new(), state: None, deck: Some(decks[2]), own: false, drafts: false },
     ];
     for query in &queries {
         let every = all(&lib, query, 37);
@@ -752,7 +785,8 @@ fn browse_in_a_parent_lists_its_sub_decks_cards_in_tree_order() {
     let a = lib.add_card(anatomy, note("a", "", "")).unwrap();
     let c = lib.add_card(course, note("c", "", "")).unwrap();
     lib.add_card(elsewhere, note("e", "", "")).unwrap();
-    let query = BrowseQuery { text: String::new(), state: None, deck: Some(course), own: false };
+    let query =
+        BrowseQuery { text: String::new(), state: None, deck: Some(course), own: false, drafts: false };
     let ids = |page: &BrowsePage| page.rows.iter().map(|r| r.id).collect::<Vec<_>>();
     let all = lib.browse(&query, None, 10).unwrap();
     assert_eq!(ids(&all), [c, a, z]);

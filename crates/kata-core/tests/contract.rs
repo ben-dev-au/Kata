@@ -11,7 +11,7 @@ use common::{device_at, send};
 use kata_core::CoreError;
 use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
-use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
+use kata_core::event::{CardField, DeckField, DraftNote, EntityRef, SourceMark, Suggestion};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::{
@@ -83,6 +83,52 @@ impl Story {
         self.decks[name]
     }
 
+    /// An assistant's drafts and suggested changes, and keeping or discarding them.
+    fn drafts(&mut self, verb: &str, arg: &Value) {
+        let note = DraftNote { by: "an assistant".into(), source: None, passage: None };
+        match verb {
+            "addDraft" => {
+                let deck = self.deck(arg["deck"].as_str().unwrap());
+                let kind: CardKind = serde_json::from_value(arg["kind"].clone()).unwrap();
+                let first = self.cards.len();
+                let count = usize::try_from(arg["count"].as_u64().unwrap()).unwrap();
+                let cards = (first..first + count)
+                    .map(|n| {
+                        let card = NewCard {
+                            kind,
+                            front: format!("Q{n}"),
+                            back: format!("a{n}"),
+                            extra: String::new(),
+                            tags: vec![],
+                        };
+                        (card, vec![])
+                    })
+                    .collect();
+                self.cards.extend(self.lib.add_cards_as(deck, cards, Some(&note)).unwrap());
+            }
+            "suggest" => {
+                let text = |key: &str| arg[key].as_str().map(str::to_owned);
+                let suggestion = Suggestion {
+                    front: text("front"),
+                    back: text("back"),
+                    extra: None,
+                    tags: None,
+                    note: note.clone(),
+                };
+                self.lib.suggest(self.card(&arg["card"]), suggestion).unwrap();
+            }
+            "keep" | "discard" => {
+                let ids: Vec<CardId> = arg.as_array().unwrap().iter().map(|n| self.card(n)).collect();
+                if verb == "keep" {
+                    self.lib.keep_drafts(&ids).unwrap();
+                } else {
+                    self.lib.discard_drafts(&ids).unwrap();
+                }
+            }
+            _ => unreachable!("{verb}"),
+        }
+    }
+
     fn card(&self, step: &Value) -> CardId {
         self.cards[usize::try_from(step.as_u64().unwrap()).unwrap()]
     }
@@ -143,6 +189,7 @@ impl Story {
             }
             "editFrom" => self.edit_from(arg, at),
             "suspend" => self.lib.edit_card(self.card(arg), vec![CardField::Suspended(true)]).unwrap(),
+            "addDraft" | "suggest" | "keep" | "discard" => self.drafts(verb, arg),
             "deckField" => self.deck_field(arg),
             "setting" => {
                 let setting = arg["name"].as_str().unwrap().parse().unwrap();

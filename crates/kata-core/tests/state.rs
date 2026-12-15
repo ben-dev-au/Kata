@@ -7,7 +7,7 @@ mod common;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10};
+use common::{UNDO_V4, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11};
 use kata_core::clock::{ManualClock, WallClock};
 use kata_core::day::Day;
 use kata_core::event::CardField;
@@ -115,7 +115,8 @@ fn a_prompt_no_longer_asked_does_not_make_a_card_due() {
     assert_eq!(lib.card_state(id).unwrap(), Some(CardState::New));
     assert_eq!(summary(&lib, deck).due, 0);
     let listed = |state| {
-        let query = BrowseQuery { text: String::new(), state: Some(state), deck: None, own: false };
+        let query =
+            BrowseQuery { text: String::new(), state: Some(state), deck: None, own: false, drafts: false };
         lib.browse(&query, None, 10).unwrap().rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
     };
     assert_eq!((listed(CardState::Due), listed(CardState::New)), (vec![], vec![id]));
@@ -195,7 +196,7 @@ fn a_version_three_file_gains_progress() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
+            "{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} {UNDO_V4} PRAGMA user_version = 3;"
         ))
         .unwrap();
     let lib = open(&path, &clock);

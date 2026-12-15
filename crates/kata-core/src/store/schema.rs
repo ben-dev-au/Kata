@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -238,6 +238,26 @@ ALTER TABLE cards ADD COLUMN source_answers INTEGER;
 CREATE INDEX cards_by_source ON cards (source) WHERE source IS NOT NULL;
 ";
 
+/// Version 11: the local API (Phase 10). A card written by an assistant
+/// waits as a draft, and an assistant's change waits beside its card, each
+/// as JSON (`NULL` for none); and each row's number for AnkiConnect tools
+/// ([`crate::ids::api_id`]), worked out from its id when the row is made,
+/// indexed for lookup. A deck's progress counts leave drafts out, so their
+/// index does too.
+const V11: &str = "
+ALTER TABLE cards ADD COLUMN draft TEXT;
+ALTER TABLE cards ADD COLUMN suggestion TEXT;
+ALTER TABLE collections ADD COLUMN api_id INTEGER;
+ALTER TABLE decks ADD COLUMN api_id INTEGER;
+ALTER TABLE cards ADD COLUMN api_id INTEGER;
+CREATE INDEX collections_by_api_id ON collections (api_id);
+CREATE INDEX decks_by_api_id ON decks (api_id);
+CREATE INDEX cards_by_api_id ON cards (api_id);
+CREATE INDEX cards_waiting ON cards (deck) WHERE live = 1 AND (draft IS NOT NULL OR suggestion IS NOT NULL);
+DROP INDEX cards_by_progress;
+CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1 AND draft IS NULL;
+";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -402,6 +422,12 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
     }
     if found < 10 {
         tx.execute_batch(V10)?;
+    }
+    if found < 11 {
+        tx.execute_batch(V11)?;
+        if found >= 1 {
+            super::apply::fill_api_ids(&tx)?;
+        }
     }
     // Last, on the whole schema: refreshing prompts writes every column a
     // prompt carries now.

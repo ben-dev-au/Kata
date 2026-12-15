@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, device_at, exchange};
+use common::{HOUR_MS, T0, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11, device_at, exchange};
 use kata_core::CoreError;
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef, MAX_FIELD_BYTES};
@@ -251,7 +251,7 @@ fn a_version_5_file_gains_an_empty_language() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} PRAGMA user_version = 5;"
+            "{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} PRAGMA user_version = 5;"
         ))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
@@ -287,7 +287,7 @@ fn a_version_5_file_stops_offering_a_card_whose_deck_has_not_arrived() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} DELETE FROM decks; UPDATE prompts SET studyable = 1; PRAGMA user_version = 5;"
+            "{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} DELETE FROM decks; UPDATE prompts SET studyable = 1; PRAGMA user_version = 5;"
         ))
         .unwrap();
     let lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();

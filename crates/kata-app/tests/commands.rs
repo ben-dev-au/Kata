@@ -142,15 +142,17 @@ fn deck_named(lib: &Library, name: &str) -> kata_core::store::DeckSummary {
 }
 
 fn all_cards() -> BrowseInput {
-    BrowseInput { text: String::new(), state: None, deck: None, own: false }
+    BrowseInput { text: String::new(), state: None, deck: None, own: false, drafts: false }
 }
 
 #[test]
 fn each_new_command_matches_the_library() {
     let mut lib = library();
-    let query = BrowseInput { text: "q".into(), state: Some(CardState::New), deck: None, own: false };
+    let query =
+        BrowseInput { text: "q".into(), state: Some(CardState::New), deck: None, own: false, drafts: false };
     let page = commands::browse(&lib, query.clone(), None, 2).unwrap();
-    let core = BrowseQuery { text: "q".into(), state: Some(CardState::New), deck: None, own: false };
+    let core =
+        BrowseQuery { text: "q".into(), state: Some(CardState::New), deck: None, own: false, drafts: false };
     assert_eq!(page, lib.browse(&core, None, 2).unwrap());
     let rest = commands::browse(&lib, query.clone(), page.next.as_deref(), 2).unwrap();
     assert_eq!((rest.rows.len(), rest.next), (1, None));

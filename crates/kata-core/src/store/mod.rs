@@ -8,6 +8,7 @@
 mod apply;
 mod catching_up;
 mod codec;
+mod drafts;
 mod edit;
 mod export;
 pub(crate) mod fold;
@@ -47,6 +48,7 @@ use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
+pub use self::drafts::{DraftCounts, KeepCounts};
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::import::{
@@ -325,30 +327,7 @@ impl Library {
         deck: DeckId,
         cards: Vec<(NewCard, Vec<String>)>,
     ) -> Result<Vec<CardId>> {
-        self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
-        let mut ids = Vec::with_capacity(cards.len());
-        let ops = cards
-            .into_iter()
-            .map(|(card, choices)| {
-                let id = CardId::new();
-                ids.push(id);
-                Op::SetCard {
-                    id,
-                    fields: vec![
-                        CardField::Deck(deck),
-                        CardField::Kind(card.kind),
-                        CardField::Front(card.front),
-                        CardField::Back(card.back),
-                        CardField::Extra(card.extra),
-                        CardField::Tags(card.tags),
-                        CardField::Suspended(false),
-                        CardField::Choices(choices),
-                    ],
-                }
-            })
-            .collect();
-        self.commit(ops)?;
-        Ok(ids)
+        self.add_cards_as(deck, cards, None)
     }
 
     /// # Errors

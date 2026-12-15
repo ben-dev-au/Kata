@@ -17,6 +17,9 @@ import {
   type BrowsePage,
   type BrowseQuery,
   type BrowseRow,
+  type DraftNote,
+  type KeepCounts,
+  type Suggestion,
   type CardEdit,
   type CardInput,
   type CardPreview,
@@ -221,6 +224,10 @@ interface FakeCard {
   added: number;
   /** When it last changed (ms), when that is after it was made. */
   edited?: number;
+  /** Who wrote it, while it is a draft: drafts wait in their own map until kept. */
+  draft?: DraftNote;
+  /** An assistant's change waiting beside it. */
+  suggestion?: Suggestion;
 }
 
 /** One answer the fake recorded, with what it replaced, so it can be undone. */
@@ -514,6 +521,8 @@ export class FakeCore implements CoreApi {
   /** Each deck's cards in list order (by id). */
   readonly #cards = new Map<string, FakeCard[]>();
   readonly #cardsById = new Map<string, FakeCard>();
+  /** Drafts waiting to be kept, apart from the decks' cards. */
+  readonly #drafts = new Map<string, FakeCard>();
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
@@ -778,7 +787,7 @@ export class FakeCore implements CoreApi {
           continue;
         }
         if (rows.length < limit) {
-          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(card.front), state: this.#state(card) });
+          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(card.front), state: this.#state(card), draft: null });
         } else {
           more = true;
           if (cursor !== null) {
@@ -1519,6 +1528,87 @@ export class FakeCore implements CoreApi {
     if (!list) {
       throw new Error("no such deck");
     }
+    const card = this.#madeCard(deckId, kind, front, back);
+    list.push(card);
+    this.#cardsById.set(card.id, card);
+    return card.id;
+  }
+
+  /** For tests: add a card as an assistant's draft. It waits apart from the deck's cards, so nothing studies or counts it, until kept. */
+  addDraftCard(deckId: string, kind: CardKind, front: string, back: string, note: DraftNote): string {
+    if (!this.#cards.has(deckId)) {
+      throw new Error("no such deck");
+    }
+    const card = this.#madeCard(deckId, kind, front, back);
+    card.draft = note;
+    this.#drafts.set(card.id, card);
+    return card.id;
+  }
+
+  /** For tests: an assistant suggests a change to a card. */
+  suggestChange(cardId: string, change: Suggestion): void {
+    const card = this.#cardsById.get(cardId) ?? this.#drafts.get(cardId);
+    if (!card) throw new Error(`no card ${cardId}`);
+    card.suggestion = change;
+  }
+
+  /** For tests: keep drafts (they join their decks) and suggested changes (their fields replace the card's). */
+  keepDrafts(ids: string[]): KeepCounts {
+    const counts: KeepCounts = { drafts: 0, suggestions: 0, gone: 0 };
+    for (const cardId of ids) {
+      const draft = this.#drafts.get(cardId);
+      const card = draft ?? this.#cardsById.get(cardId);
+      if (!card) {
+        counts.gone += 1;
+        continue;
+      }
+      if (draft) {
+        counts.drafts += 1;
+        this.#drafts.delete(cardId);
+        delete draft.draft;
+        this.#cards.get(draft.deck)?.push(draft);
+        this.#cardsById.set(draft.id, draft);
+      }
+      const change = card.suggestion;
+      if (change) {
+        counts.suggestions += 1;
+        if (change.front !== null) card.front = change.front;
+        if (change.back !== null) card.back = change.back;
+        if (change.extra !== null) card.extra = change.extra;
+        card.folded = fold(`${card.front}\n${card.back}`);
+        card.edited = Date.now();
+        delete card.suggestion;
+      }
+    }
+    return counts;
+  }
+
+  /** For tests: discard drafts (one entry in Recently deleted) and suggested changes. */
+  discardDrafts(ids: string[]): KeepCounts {
+    const counts: KeepCounts = { drafts: 0, suggestions: 0, gone: 0 };
+    const gone: FakeCard[] = [];
+    for (const cardId of ids) {
+      const draft = this.#drafts.get(cardId);
+      const card = this.#cardsById.get(cardId);
+      if (draft) {
+        counts.drafts += 1;
+        this.#drafts.delete(cardId);
+        gone.push(draft);
+      } else if (card?.suggestion) {
+        counts.suggestions += 1;
+        delete card.suggestion;
+      } else if (!card) {
+        counts.gone += 1;
+      }
+    }
+    const first = gone[0];
+    if (first) {
+      this.#bin.push({ what: { kind: "card", id: first.id }, at: Date.now(), name: firstLine(first.front), decks: [], cards: gone, members: [] });
+    }
+    return counts;
+  }
+
+  #madeCard(deckId: string, kind: CardKind, front: string, back: string): FakeCard {
     this.#made += 1;
     const card: FakeCard = {
       id: id(6, this.#made),
@@ -1534,9 +1624,7 @@ export class FakeCore implements CoreApi {
       folded: fold(`${front}\n${back}`),
       added: Date.now(),
     };
-    list.push(card);
-    this.#cardsById.set(card.id, card);
-    return card.id;
+    return card;
   }
 
   /** For tests: each answer recorded and not undone, oldest first. */

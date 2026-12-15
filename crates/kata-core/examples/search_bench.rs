@@ -147,7 +147,7 @@ fn size(path: &Path) -> u64 {
 }
 
 fn query(text: &str, state: Option<CardState>) -> BrowseQuery {
-    BrowseQuery { text: text.into(), state, deck: None, own: false }
+    BrowseQuery { text: text.into(), state, deck: None, own: false, drafts: false }
 }
 
 /// Each state's list: its first page (which counts), its last page by

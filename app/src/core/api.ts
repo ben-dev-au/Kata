@@ -71,6 +71,34 @@ export interface BrowseQuery {
   state: CardState | null;
   deck: string | null;
   own?: boolean;
+  /** Only drafts and cards with a suggested change; left out, drafts are left out. */
+  drafts?: boolean;
+}
+
+/** Who wrote a draft or a suggested change, and what from. */
+export interface DraftNote {
+  /** The tool's name, at most 120 characters. */
+  by: string;
+  /** A document's title or path, at most 300 characters. */
+  source: string | null;
+  /** The passage the card came from, at most 4,000 characters. */
+  passage: string | null;
+}
+
+/** An assistant's change to a card: the fields it names replace the card's own when kept. */
+export interface Suggestion {
+  front: string | null;
+  back: string | null;
+  extra: string | null;
+  tags: string[] | null;
+  note: DraftNote;
+}
+
+/** What keeping or discarding did; `gone` counts cards deleted meanwhile. */
+export interface KeepCounts {
+  drafts: number;
+  suggestions: number;
+  gone: number;
 }
 
 export interface BrowseRow {
@@ -80,6 +108,8 @@ export interface BrowseRow {
   /** The first non-empty line of the front as typed, at most 200 characters. Show as text, never as HTML. */
   front: string;
   state: CardState;
+  /** Who wrote it, while it is a draft. */
+  draft: DraftNote | null;
 }
 
 export interface BrowsePage {

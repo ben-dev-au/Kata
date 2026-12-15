@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{T0, UNDO_V8, UNDO_V9, UNDO_V10, device_at, exchange};
+use common::{T0, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11, device_at, exchange};
 use kata_core::event::{CollectionField, DeckField, EntityRef};
 use kata_core::ids::DeckId;
 use kata_core::model::CardKind;
@@ -214,7 +214,7 @@ fn a_version_7_file_works_out_its_tree() {
     };
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V10} {UNDO_V9} {UNDO_V8} PRAGMA user_version = 7;"))
+        .execute_batch(&format!("{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} PRAGMA user_version = 7;"))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
     let key = |deck| match deck_column(&lib, deck, "path_key") {

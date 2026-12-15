@@ -12,10 +12,11 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::{DECK_IS_LIVE, NOT_RETRACTED};
-use super::codec::{kind_from_text, list_from_json};
+use super::codec::{from_optional_json, kind_from_text, list_from_json};
 use super::render::{self, CardHtml, CardText};
 use crate::day::Day;
 use crate::error::{CoreError, Result};
+use crate::event::{DraftNote, Suggestion};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::CardKind;
 use crate::scheduler::{Memory, PromptSchedule};
@@ -43,6 +44,10 @@ pub struct CardDetail {
     pub unhideable_clozes: Vec<NonZeroU16>,
     /// Active prompts in card order: front, back, then clozes by number.
     pub prompts: Vec<(PromptKey, PromptSchedule)>,
+    /// Who wrote it, while it is a draft.
+    pub draft: Option<DraftNote>,
+    /// A change waiting to be kept or discarded.
+    pub suggestion: Option<Suggestion>,
 }
 
 /// A live deck with its counts. Counts leave out suspended cards, and are
@@ -303,23 +308,22 @@ impl Library {
         let snapshot = self.read_snapshot()?;
         let row = snapshot
             .prepare_cached(
-                "SELECT deck, kind, front, back, extra, tags, suspended, choices FROM cards
+                "SELECT deck, kind, front, back, extra, tags, suspended, choices, draft, suggestion FROM cards
                  WHERE id = ?1 AND live = 1 AND deck IS NOT NULL AND kind IS NOT NULL",
             )?
             .query_row(params![id.as_uuid()], |r| {
                 Ok((
-                    r.get::<_, Uuid>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
+                    (r.get::<_, Uuid>(0)?, r.get::<_, String>(1)?),
+                    [r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?],
                     r.get::<_, String>(5)?,
                     r.get::<_, bool>(6)?,
                     r.get::<_, String>(7)?,
+                    (r.get::<_, Option<String>>(8)?, r.get::<_, Option<String>>(9)?),
                 ))
             })
             .optional()?;
-        let Some((deck, kind, front, back, extra, tags, suspended, choices)) = row else {
+        let Some(((deck, kind), [front, back, extra], tags, suspended, choices, (draft, suggestion))) = row
+        else {
             return Ok(None);
         };
         let mut stmt = snapshot.prepare_cached(&format!(
@@ -350,6 +354,8 @@ impl Library {
             choices_html: html.choices,
             unhideable_clozes: html.unhideable,
             prompts,
+            draft: from_optional_json(draft.as_deref())?,
+            suggestion: from_optional_json(suggestion.as_deref())?,
         }))
     }
 
@@ -388,7 +394,7 @@ impl Library {
             "WITH groups AS (
                SELECT deck, suspended, progress, COUNT(*) AS n
                FROM cards INDEXED BY cards_by_progress
-               WHERE live = 1 GROUP BY deck, suspended, progress
+               WHERE live = 1 AND draft IS NULL GROUP BY deck, suspended, progress
              ),
              progress AS (
                SELECT deck, SUM(n) AS total,
