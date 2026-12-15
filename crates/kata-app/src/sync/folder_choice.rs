@@ -39,15 +39,22 @@ pub struct SyncSettings {
 const FILE: &str = "sync.json";
 
 impl SyncSettings {
-    /// The settings in `dir`; a missing or unreadable file gives fresh ones
-    /// (a new install id, no folder), saved at once.
+    /// The settings in `dir`; a missing or damaged file gives fresh ones
+    /// (a new install id, no folder), saved at once, the damaged file kept
+    /// aside as `sync.json.damaged`.
     ///
     /// # Errors
-    /// Writing fresh settings failed.
+    /// The file couldn't be read (it is left as it is), or writing fresh
+    /// settings failed.
     pub fn load(dir: &Path) -> io::Result<SyncSettings> {
-        let read = fs::read(dir.join(FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        if let Some(settings) = read {
-            return Ok(settings);
+        let path = dir.join(FILE);
+        match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(settings) => return Ok(settings),
+                Err(_) => fs::rename(&path, dir.join(format!("{FILE}.damaged")))?,
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
         let fresh = SyncSettings { install: Uuid::now_v7(), choice: None, seen_format: false };
         fresh.save(dir)?;
@@ -135,6 +142,29 @@ mod tests {
         fs::write(dir.path().join(FILE), b"{ not json").unwrap();
         let s = SyncSettings::load(dir.path()).unwrap();
         assert_eq!(s.choice, None);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_for_now_is_left_as_it_is() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mut kept = SyncSettings::load(dir.path()).unwrap();
+        kept.choose(FolderChoice::Path(PathBuf::from("/made/up/folder")));
+        kept.save(dir.path()).unwrap();
+        let file = dir.path().join(FILE);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let read = SyncSettings::load(dir.path());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read.is_err(), "not taken for no settings");
+        assert_eq!(SyncSettings::load(dir.path()).unwrap().choice, kept.choice, "the choice is still there");
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(FILE), b"{ not json").unwrap();
+        SyncSettings::load(dir.path()).unwrap();
+        assert_eq!(fs::read(dir.path().join("sync.json.damaged")).unwrap(), b"{ not json");
     }
 
     #[test]
