@@ -7,7 +7,8 @@
 // card editor: basic, cloze in code, maths, multiple choice, preview, the
 // size meter, many cards, and the code tools; your time, a deck's
 // course, Home with a daily time, on a holiday and before one, a deck's
-// part of today, and a session past the daily time),
+// part of today, and a session past the daily time; Sync and backups, a
+// rewind's preview, and first launch),
 // light and dark, at the phone and desktop sizes, in WebKit as on the Mac
 // and iPhone. Saved only when KATA_SCREENS
 // names a folder:
@@ -444,6 +445,53 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
       }
       await expect(note).toBeVisible();
       await still(page);
+    },
+  },
+  {
+    name: "sync-backups",
+    show: async (page) => {
+      await home(page);
+      await place(page, "you");
+      await page.locator("[data-page-link=sync]").click();
+      await expect(top(page)).toHaveAttribute("data-page", "sync");
+      await still(page);
+    },
+  },
+  {
+    name: "rewind-preview",
+    show: async (page) => {
+      // A morning's work, an hour at a time, so there are points to rewind to.
+      await page.clock.install({ time: new Date("2026-12-14T09:10:00Z") });
+      await home(page, "/?library=empty");
+      await page.evaluate(async () => {
+        type Fake = { createDeck(name: string, collection: null): Promise<string>; addCard(deck: string, kind: string, front: string, back: string): Promise<unknown> };
+        const fake = (window as unknown as { kataFake: Fake }).kataFake;
+        (window as unknown as { rewindDeck: string }).rewindDeck = await fake.createDeck("French words", null);
+      });
+      for (const [front, back] of [["one", "un"], ["two", "deux"], ["three", "trois"]] as const) {
+        await page.clock.fastForward("01:00:00");
+        await page.evaluate(
+          async ([f, b]) => {
+            type Fake = { addCard(deck: string, kind: string, front: string, back: string): Promise<unknown> };
+            const w = window as unknown as { kataFake: Fake; rewindDeck: string };
+            await w.kataFake.addCard(w.rewindDeck, "basic", f, b);
+          },
+          [front, back] as const,
+        );
+      }
+      await place(page, "you");
+      await page.locator("[data-page-link=sync]").click();
+      const point = page.locator("[data-rewind-point]").first();
+      await point.click();
+      await expect(page.locator("[data-rewind-preview]")).toBeVisible();
+      await still(page);
+    },
+  },
+  {
+    name: "first-launch",
+    show: async (page) => {
+      await page.goto("/?library=new");
+      await expect(page.locator("[data-first-launch]")).toBeVisible();
     },
   },
   {
