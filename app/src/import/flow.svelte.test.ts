@@ -3,6 +3,7 @@
 // out of order, and leaving the screen part way.
 import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
+import { CoreError } from "../core/api";
 import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
 import { ImportFlow } from "./flow.svelte";
 
@@ -139,4 +140,14 @@ test("leaving while a start that fails is pending lets the import go", async () 
   await starting;
   await leaving;
   expect(forget).toHaveBeenCalled();
+});
+
+test("a file that moved since its plan says so, and the screen waits for it again", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const moved = "The file has moved or changed since it was read. Drop it again.";
+  core.importStart = () => Promise.reject(new CoreError({ kind: "unreadable", message: moved }));
+  await flow.start();
+  expect(flow.stage).toBe("choose");
+  expect(flow.problem).toBe(moved);
 });

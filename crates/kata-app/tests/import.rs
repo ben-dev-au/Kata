@@ -370,3 +370,38 @@ fn a_row_whose_card_was_edited_here_never_comes_in_again() {
     let again = imports.drop_path(&path).unwrap();
     assert_eq!(imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap().cards, 0);
 }
+
+#[test]
+fn a_dropped_package_moved_or_changed_after_its_plan_is_refused_with_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kata-import/tests/fixtures/sample.mochi");
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let path = dir.path().join("deck.mochi");
+    // Dropped and planned, then the file at its path moved or replaced.
+    let planned = || {
+        std::fs::copy(&fixture, &path).unwrap();
+        let id = imports.drop_path(&path).unwrap();
+        (id, imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap().version)
+    };
+    let refused = |id, version| match imports.start(id, version, Arc::clone(&library)) {
+        Err(kata_app::commands::CommandError::Unreadable { message }) => {
+            assert!(message.contains("moved or changed"), "{message}");
+        }
+        other => panic!("started anyway: {other:?}"),
+    };
+    let (id, version) = planned();
+    std::fs::rename(&path, dir.path().join("moved.mochi")).unwrap();
+    refused(id, version);
+
+    let (id, version) = planned();
+    let mut bytes = std::fs::read(&fixture).unwrap();
+    bytes.extend_from_slice(b"another file now");
+    std::fs::write(&path, bytes).unwrap();
+    refused(id, version);
+
+    // Left where it was, it imports.
+    let (id, version) = planned();
+    imports.start(id, version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Done { .. }));
+}

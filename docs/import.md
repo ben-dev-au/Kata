@@ -116,7 +116,7 @@ The SQLite database inside an Anki package is unpacked to a scratch folder and o
 
 ## Files never reach the page
 
-A chosen file reaches the app in 8 MB chunks; a dropped file's path stays in Rust. The page only knows an import by its number, and sees the plan and its examples, never a path or the file's bytes.
+A chosen file reaches the app in 8 MB chunks; a dropped file's path stays in Rust. A dropped Anki or Mochi file is read where it lies, and opened again to import: if it has moved, or its size or modified time changed, since the plan read it, Import writes nothing and says "The file has moved or changed since it was read. Drop it again." The page only knows an import by its number, and sees the plan and its examples, never a path or the file's bytes.
 
 ## Speed
 

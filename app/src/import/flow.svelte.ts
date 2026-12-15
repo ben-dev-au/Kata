@@ -178,7 +178,14 @@ export class ImportFlow {
     this.stopping = false;
     try {
       await this.#core.importStart(this.#id, plan.version);
-    } catch {
+    } catch (error) {
+      if (error instanceof CoreError && error.detail.kind === "unreadable") {
+        // The file is no longer the one planned: it's chosen again.
+        const why = error.detail.message;
+        await this.restart();
+        this.problem = why;
+        return;
+      }
       this.problem = "Kata couldn't start the import. Try again.";
       return;
     }

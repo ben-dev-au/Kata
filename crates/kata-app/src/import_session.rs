@@ -37,6 +37,8 @@ const SAMPLE_ROWS: usize = 3;
 /// oldest that isn't running.
 pub const MAX_OPEN: usize = 8;
 
+/// A dropped package moved or replaced between its plan and Import.
+const MOVED: &str = "The file has moved or changed since it was read. Drop it again.";
 const TOO_MANY: &str = "Too many imports are running. Wait for one to finish, then try again.";
 
 const PANICKED: &str =
@@ -114,6 +116,9 @@ struct Session {
     /// The last version handed out; each plan asked for takes the next.
     versions: AtomicU32,
     run: Mutex<Run>,
+    /// The file's size and modified time when it was read, so a package
+    /// reopened to import is known to be the one planned.
+    stamp: Mutex<Option<Stamp>>,
     stop: AtomicBool,
     /// Set, under the run lock, once the import is chosen to be let go, so
     /// it never starts after that.
@@ -187,6 +192,7 @@ impl Imports {
             plan: Mutex::new(None),
             versions: AtomicU32::new(0),
             run: Mutex::new(Run::Waiting),
+            stamp: Mutex::new(None),
             stop: AtomicBool::new(false),
             let_go: AtomicBool::new(false),
         };
@@ -416,6 +422,7 @@ impl Imports {
             Input::File(path) => path.clone(),
         };
         drop(input);
+        *lock(&session.stamp) = Some(stamp_of(&path)?);
         let limits = &self.limits;
         // A chosen file is kept here under a name of Kata's own, so what it
         // holds is named after the file the person chose.
@@ -462,6 +469,16 @@ impl Imports {
                 message: "the plan has changed since; check it again".into(),
             });
         }
+        let path = match &*lock(&session.input) {
+            Input::File(path) => Some(path.clone()),
+            _ => None,
+        };
+        // A package is opened again to import: it must be the file planned.
+        if let (Format::Anki | Format::Mochi, Some(path)) = (session.format, &path)
+            && stamp_of(path).ok() != *lock(&session.stamp)
+        {
+            return Err(unreadable(MOVED));
+        }
         {
             let mut run = lock(&session.run);
             if session.let_go.load(Ordering::SeqCst) {
@@ -473,10 +490,6 @@ impl Imports {
             let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
             *run = Run::Running(RunView::Running { done: 0, total, stage: "media" });
         }
-        let path = match &*lock(&session.input) {
-            Input::File(path) => Some(path.clone()),
-            _ => None,
-        };
         let limits = self.limits;
         std::thread::spawn(move || {
             let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
@@ -564,6 +577,14 @@ fn file_name(name: &str) -> String {
 
 /// The longest file name kept, in characters.
 const NAME_CHARS: usize = 200;
+
+/// A file's size and modified time.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+fn stamp_of(path: &Path) -> Result<Stamp, CommandError> {
+    let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;
+    Ok((meta.len(), meta.modified().ok()))
+}
 
 fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, CommandError> {
     let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;
