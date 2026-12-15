@@ -267,9 +267,17 @@ test("removing_images_says_only_what_failed", async ({ page }) => {
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("Kata couldn't count the images no card uses.")).toBeVisible();
   await expect(page.getByText("Kata couldn't remove them. Try again.")).toHaveCount(0);
-  // A count that reads again clears its line.
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  // Two more unused, counted; then a count that fails leaves them shown.
   await fake(page, "syncListsFail", false);
   await fake(page, "setUnusedImages", 2, 1_000_000);
+  await fake(page, "changedElsewhere");
+  await expect(page.locator("[data-unused]")).toContainText("2 images");
+  await fake(page, "syncListsFail", true);
+  await fake(page, "changedElsewhere");
+  await expect(page.getByText("Kata couldn't count the images no card uses.")).toBeVisible();
+  // The removal's own count, read again, clears the line.
+  await fake(page, "syncListsFail", false);
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.locator("[data-unused]")).toContainText("Removed 1 MB");
   await expect(page.getByText("Kata couldn't count the images no card uses.")).toHaveCount(0);

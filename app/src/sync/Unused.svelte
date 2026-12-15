@@ -32,6 +32,8 @@
     problem = null;
     try {
       freed = await library.core.removeUnused();
+      // Every unused image went: shown as gone even if the count after fails.
+      unused = { count: 0, bytes: 0 };
     } catch {
       problem = "Kata couldn't remove them. Try again.";
       busy = false;
