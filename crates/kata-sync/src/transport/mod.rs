@@ -319,6 +319,9 @@ pub struct FolderTransport<F: Folder> {
     study_writer: Option<DeviceId>,
     /// Told how far a round has got, as each file is applied.
     progress: Option<Arc<dyn Fn(RoundProgress) + Send + Sync>>,
+    /// The install whose notes of image use this device writes, which
+    /// outlives each opening's writer id.
+    install: Option<String>,
 }
 
 /// How far a round has got taking changes in.
@@ -351,6 +354,7 @@ impl<F: Folder> FolderTransport<F> {
             thresholds: Thresholds::default(),
             study_writer: None,
             progress: None,
+            install: None,
         }
     }
 
@@ -367,6 +371,14 @@ impl<F: Folder> FolderTransport<F> {
     #[must_use]
     pub fn answering_for(mut self, writer: DeviceId) -> Self {
         self.study_writer = Some(writer);
+        self
+    }
+
+    /// Name this device's notes of image use by `install`, the id kept with
+    /// the app's sync settings, so a relaunch carries on its own notes.
+    #[must_use]
+    pub fn for_install(mut self, install: uuid::Uuid) -> Self {
+        self.install = Some(install.to_string());
         self
     }
 

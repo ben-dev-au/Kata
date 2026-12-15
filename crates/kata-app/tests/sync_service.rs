@@ -84,7 +84,20 @@ fn device(root: &Path, clock: &ManualClock, timing: Timing) -> Device {
 /// A device whose study writes by `writes`, a clock that may be set wrong,
 /// while its service keeps time by `clock`.
 fn device_writing_at(root: &Path, clock: &ManualClock, writes: &ManualClock, timing: Timing) -> Device {
-    let dir = tempfile::tempdir().unwrap();
+    start_in(tempfile::tempdir().unwrap(), root, clock, writes, timing)
+}
+
+/// Quit, then open again on the same data folder: new writers, the same
+/// install.
+fn relaunch(root: &Path, clock: &ManualClock, old: Device) -> Device {
+    let Device { study, sync, dir, .. } = old;
+    sync.stop();
+    drop(sync);
+    drop(study);
+    start_in(dir, root, clock, clock, WATCHING)
+}
+
+fn start_in(dir: tempfile::TempDir, root: &Path, clock: &ManualClock, writes: &ManualClock, timing: Timing) -> Device {
     let file = dir.path().join("library.kata");
     let study = Library::open(&file, Box::new(writes.clone())).unwrap();
     let knobs = Knobs::default();
@@ -391,6 +404,23 @@ fn study_never_waits_on_a_round() {
     a.study.today(&Day::utc(T0)).unwrap();
     add(&mut a.study, 1);
     assert!(started.elapsed() < Duration::from_millis(50), "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_relaunch_keeps_one_media_use_file() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    for _ in 0..3 {
+        a.sync.now();
+        after(&clock, 0, &[&a]);
+        clock.advance(24 * 3_600_000);
+        a = relaunch(&root, &clock, a);
+    }
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    let notes: Vec<_> = std::fs::read_dir(root.join("media-use")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(notes.len(), 1, "one note per install, however often it opens: {notes:?}");
 }
 
 #[test]

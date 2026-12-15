@@ -6,6 +6,7 @@
 mod sim;
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
@@ -13,6 +14,7 @@ use kata_sync::backup::day_of;
 use kata_sync::transport::media_use::{MediaUse, removable};
 use kata_sync::{FolderTransport, SyncReport, Transport};
 use sim::{Faults, START_MS, Sim, SimFolder};
+use uuid::Uuid;
 
 const DAY_MS: i64 = 24 * 3_600_000;
 
@@ -26,14 +28,39 @@ fn gif(n: usize) -> Vec<u8> {
 struct Device {
     lib: Library,
     sync: FolderTransport<SimFolder>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Device {
     fn new(sim: &Sim) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let lib = Library::open(&dir.path().join("library.kata"), Box::new(sim.clock())).unwrap();
-        Self { lib, sync: FolderTransport::new(sim.device(), Box::new(sim.clock())), _dir: dir }
+        Self { lib, sync: FolderTransport::new(sim.device(), Box::new(sim.clock())), dir }
+    }
+
+    /// A device whose notes are named by `install`, as the app's are.
+    fn installed(sim: &Sim, install: Uuid) -> Self {
+        let mut device = Self::new(sim);
+        device.sync = FolderTransport::new(sim.device(), Box::new(sim.clock())).for_install(install);
+        device
+    }
+
+    /// Quit and open again: the library gets a new writer id, the install
+    /// stays, and the folder as this device last saw it stays too.
+    fn relaunch(&mut self, sim: &Sim, install: Uuid) {
+        let path = self.dir.path().join("library.kata");
+        let spare = tempfile::tempdir().unwrap();
+        let old = std::mem::replace(
+            &mut self.lib,
+            Library::open(&spare.path().join("spare.kata"), Box::new(sim.clock())).unwrap(),
+        );
+        let before = old.device();
+        drop(old);
+        self.lib = Library::open(&path, Box::new(sim.clock())).unwrap();
+        assert_ne!(self.lib.device(), before, "each opening writes as a new writer");
+        let folder = std::mem::replace(&mut self.sync, FolderTransport::new(sim.device(), Box::new(sim.clock())));
+        drop(folder);
+        self.sync = FolderTransport::new(sim.device(), Box::new(sim.clock())).for_install(install);
     }
 
     fn round(&mut self) -> SyncReport {
@@ -106,6 +133,64 @@ fn one_media_use_file_per_install_per_day() {
     let tomorrow = use_files(&sim);
     assert_eq!(tomorrow.len(), 1, "yesterday's is removed: {tomorrow:?}");
     assert_ne!(today, tomorrow);
+}
+
+fn remove_marks(sim: &Sim) -> Vec<String> {
+    sim.paths().into_iter().filter(|p| p.starts_with("media-remove/")).collect()
+}
+
+#[test]
+fn a_relaunch_keeps_one_media_use_file() {
+    let sim = Sim::new(11, Faults::NONE);
+    let install = Uuid::now_v7();
+    let mut a = Device::installed(&sim, install);
+    rounds(&sim, &mut [&mut a], 3);
+    for _ in 0..3 {
+        sim.clock().advance(DAY_MS);
+        a.relaunch(&sim, install);
+        rounds(&sim, &mut [&mut a], 3);
+    }
+    let files = use_files(&sim);
+    assert_eq!(files.len(), 1, "one note per install, however often it opens: {files:?}");
+}
+
+#[test]
+fn a_relaunch_still_clears_its_own_remove_marks() {
+    let sim = Sim::new(12, Faults::NONE);
+    let install = Uuid::now_v7();
+    let (mut a, mut b) = (Device::installed(&sim, install), Device::installed(&sim, Uuid::now_v7()));
+    let stored = image_dropped(&sim, &mut a, &mut b);
+    a.remove_unused();
+    rounds(&sim, &mut [&mut a, &mut b], 5);
+    assert_eq!(remove_marks(&sim).len(), 1, "{:?}", sim.paths());
+    a.relaunch(&sim, install);
+    for _ in 0..4 {
+        sim.clock().advance(8 * DAY_MS);
+        rounds(&sim, &mut [&mut a, &mut b], 3);
+    }
+    assert!(!sim.paths().contains(&stored), "{:?}", sim.paths());
+    assert_eq!(remove_marks(&sim), Vec::<String>::new(), "the mark goes once its image has");
+}
+
+#[test]
+fn an_old_note_from_a_gone_install_is_removed_not_waited_on() {
+    let sim = Sim::new(13, Faults::NONE);
+    let mut a = Device::installed(&sim, Uuid::now_v7());
+    let long_ago = day_of(START_MS - 70 * DAY_MS);
+    let old = format!("media-use/{}-{long_ago}.json", Uuid::now_v7());
+    sim.put(&old, br#"{"names":[]}"#);
+    // Notes are read only once someone has pressed Remove.
+    sim.put(&format!("media-remove/{}-1.json", Uuid::now_v7()), br#"{"names":{}}"#);
+    sim.step();
+    // A note the provider can't fetch now, as an evicted file can be.
+    sim.fail(&old, ErrorKind::TimedOut);
+    let mut waited = 0;
+    for _ in 0..3 {
+        waited += a.round().waiting;
+        sim.step();
+    }
+    assert_eq!(waited, 0, "a note past its 30 days counts for nothing, so isn't waited for");
+    assert!(!sim.paths().contains(&old), "and it leaves the folder: {:?}", sim.paths());
 }
 
 #[test]

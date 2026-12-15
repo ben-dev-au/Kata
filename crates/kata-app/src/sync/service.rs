@@ -310,6 +310,7 @@ impl Worker {
         let transport = parts.folder.map(|picked| {
             let progress = Arc::clone(&shared);
             let mut t = FolderTransport::new(AnyFolder(picked.folder), Box::new(parts.clock.clone()))
+                .for_install(settings.install)
                 .with_progress(move |p: RoundProgress| {
                     lock(&progress.seen).state =
                         SyncState::Syncing { applied: p.applied, claimed: p.claimed };
