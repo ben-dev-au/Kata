@@ -204,14 +204,14 @@ test("Import refused because the library changed says why and builds the plan ag
 test("a file chosen while the last import is still being let go never undoes a newer choice", async () => {
   const core = new FakeCore();
   const flow = await planned(core);
-  const forgetting = held<void>();
+  const forgetting = held<undefined>();
   const real = core.importForget.bind(core);
   core.importForget = (id: ImportId) => forgetting.promise.then(() => real(id));
   const older = flow.pasteText("Term,Definition\nuno,one\n");
   core.importForget = real;
   await flow.pasteText("Term,Definition\ndos,two\ntres,three\n");
   expect(flow.stage).toBe("plan");
-  forgetting.resolve();
+  forgetting.resolve(undefined);
   await older;
   expect(flow.stage).toBe("plan");
   expect(flow.plan?.cards).toBe(2);
@@ -241,7 +241,7 @@ test("upload progress from a file replaced since is not shown", async () => {
 test("Choose another file while Import is still starting leaves the screen on choosing", async () => {
   const core = new FakeCore();
   const flow = await planned(core);
-  const starting = held<void>();
+  const starting = held<undefined>();
   const real = core.importStart.bind(core);
   // The core starts it at once; its answer comes late.
   core.importStart = (id: ImportId, version: number) => {
@@ -250,7 +250,7 @@ test("Choose another file while Import is still starting leaves the screen on ch
   };
   const start = flow.start();
   await flow.restart();
-  starting.resolve();
+  starting.resolve(undefined);
   await start.catch(() => undefined);
   expect(flow.stage).toBe("choose");
 });
