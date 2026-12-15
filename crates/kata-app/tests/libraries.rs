@@ -127,7 +127,7 @@ fn a_restored_backup_opens_in_its_own_folder_with_sync_off() {
         lib.decks(&kata_core::day::Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect();
     assert_eq!(decks, ["Words"]);
     assert_eq!(SyncSettings::load(&folder).unwrap().choice, Some(FolderChoice::DeviceOnly));
-    let listed: Vec<(String, bool)> = libraries.list().into_iter().map(|l| (l.label, l.open)).collect();
+    let listed: Vec<(String, bool)> = libraries.list(None).into_iter().map(|l| (l.label, l.open)).collect();
     assert_eq!(listed, [("Your library".into(), true), ("Backup of 15 Jan 2027".into(), false)]);
 }
 
@@ -146,7 +146,7 @@ fn two_restores_on_one_day_both_keep() {
     for restored in [&first, &second] {
         assert!(libraries.folder_of(&restored.id).unwrap().join(LIBRARY_FILE).is_file());
     }
-    assert_eq!(libraries.list().len(), 3);
+    assert_eq!(libraries.list(None).len(), 3);
     let missing = libraries.restore(&folder, "2027-01-15 partial.jsonl.gz", &main, Box::new(clock.clone()));
     assert!(matches!(missing, Err(CommandError::BadId { .. })), "{missing:?}");
 }
@@ -168,7 +168,7 @@ fn a_list_that_cant_be_read_for_now_isnt_written_over() {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(refused.is_err(), "not taken for an empty list");
     assert_eq!(std::fs::read(&file).unwrap(), before, "the first restore is still listed");
-    assert_eq!(libraries.list().len(), 2);
+    assert_eq!(libraries.list(None).len(), 2);
     let kept = std::fs::read_dir(dir.path().join("libraries")).unwrap().count();
     assert_eq!(kept, 1, "the refused restore leaves no folder behind");
 }
@@ -334,6 +334,40 @@ fn a_failed_switch_resumes_the_library_open_not_the_one_listed() {
     let refused = kata_app::libraries::switch(&shared, &sync, &libraries, &second.id, local.path(), None);
     assert!(refused.is_err());
     assert_eq!(sync.data_dir(), Some(first_folder), "the library open still syncs");
+    sync.stop();
+}
+
+/// After a switch the list couldn't record, the list names a library that
+/// isn't open. Switching back to it really switches, and "Open now" marks
+/// the library actually open.
+#[test]
+fn a_switch_the_list_missed_still_goes_by_the_library_open() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let backups = LocalFolder::new(dir.path().to_path_buf());
+    let restored = libraries.restore(&backups, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let unrecorded = kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(unrecorded.is_err());
+    let open_now = |listed: Vec<kata_app::libraries::LibraryInfo>| {
+        listed.into_iter().filter(|l| l.open).map(|l| l.id).collect::<Vec<_>>()
+    };
+    assert_eq!(open_now(libraries.list(shared.open_folder().as_deref())), vec![restored.id.clone()]);
+    kata_app::libraries::switch(&shared, &sync, &libraries, MAIN, local.path(), None).unwrap();
+    assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()), "back on the main library");
+    assert_eq!(shared.open_folder(), Some(dir.path().to_path_buf()));
+    assert_eq!(open_now(libraries.list(shared.open_folder().as_deref())), vec![MAIN.to_string()]);
     sync.stop();
 }
 

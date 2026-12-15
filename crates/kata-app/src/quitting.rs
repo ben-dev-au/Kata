@@ -7,7 +7,7 @@
 //! Where the quit can't be held (the system ending the app), what is left
 //! is kept in that file all the same.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -129,6 +129,13 @@ impl Shared {
                 Err(failed(OpenFailure::Disk))
             }
         }
+    }
+
+    /// The data folder held now: the library actually open, whatever the
+    /// libraries list says.
+    #[must_use]
+    pub fn open_folder(&self) -> Option<PathBuf> {
+        self.quitting.folder().map(|f| f.path().to_path_buf())
     }
 
     /// Keep what is left on quitting anyway in `held`, the data folder

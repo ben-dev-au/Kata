@@ -225,8 +225,11 @@ pub async fn restore_backup<R: Runtime>(
 
 /// The libraries: the main one, then each restored one.
 #[tauri::command]
-pub async fn libraries<R: Runtime>(app: tauri::AppHandle<R>) -> Result<Vec<LibraryInfo>, CommandError> {
-    Ok(Libraries::new(&data_root(&app)?).list())
+pub async fn libraries<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+) -> Result<Vec<LibraryInfo>, CommandError> {
+    Ok(Libraries::new(&data_root(&app)?).list(shared.open_folder().as_deref()))
 }
 
 /// Close the open library and open `id` in its place; the page then

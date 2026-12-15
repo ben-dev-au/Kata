@@ -143,15 +143,18 @@ impl Libraries {
         self.root.join(DIR).join(id.to_string())
     }
 
-    /// The main library first, then each restored one, oldest first.
+    /// The main library first, then each restored one, oldest first. The
+    /// one in `open`, the folder held now, is marked open; with none, the
+    /// one the list names.
     #[must_use]
-    pub fn list(&self) -> Vec<LibraryInfo> {
+    pub fn list(&self, open: Option<&Path>) -> Vec<LibraryInfo> {
         let list = self.load();
-        let open = self.open_id();
-        std::iter::once(LibraryInfo { id: MAIN.into(), label: "Your library".into(), open: open == MAIN })
+        let listed = self.open_id();
+        let is_open = |id: &str, folder: &Path| open.map_or(id == listed, |open| open == folder);
+        std::iter::once(LibraryInfo { id: MAIN.into(), label: "Your library".into(), open: is_open(MAIN, &self.root) })
             .chain(list.restored.into_iter().map(|r| {
                 let id = r.id.to_string();
-                LibraryInfo { open: id == open, id, label: r.label }
+                LibraryInfo { open: is_open(&id, &self.folder(r.id)), id, label: r.label }
             }))
             .collect()
     }
@@ -303,7 +306,9 @@ pub fn switch(
     logs: Option<&Path>,
 ) -> Result<(), CommandError> {
     let folder = libraries.folder_of(id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
-    if libraries.open_id() == id {
+    // Already open: by the folder held, as the list may not name it if it
+    // couldn't record an earlier switch.
+    if shared.open_folder().map_or_else(|| libraries.open_id() == id, |open| open == folder) {
         return Ok(());
     }
     let waiting = shared.unsaved();
