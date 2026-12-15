@@ -4,6 +4,7 @@
 //! local server, the `kata` command, the assistants' MCP server) translate
 //! onto it, and reach a library through a [`Backend`].
 
+pub mod anki;
 mod backend;
 pub mod base64;
 pub mod checks;
@@ -13,6 +14,7 @@ pub mod lock;
 pub mod names;
 mod ops;
 mod request;
+mod search;
 pub mod server;
 mod tree;
 

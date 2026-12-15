@@ -14,6 +14,7 @@ mod edit;
 mod export;
 pub(crate) mod fold;
 mod import;
+mod matching;
 pub mod media;
 mod organise;
 mod queries;
@@ -56,6 +57,7 @@ pub use self::import::{
     BatchReport, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, PutBack,
     SourceState,
 };
+pub use self::matching::{CardMatch, MatchField};
 pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};

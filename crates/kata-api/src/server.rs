@@ -27,10 +27,18 @@ use crate::request::{ApiError, Request};
 
 /// The AnkiConnect door: the server checks the address, and the door the
 /// key in the body, for each action in it.
-pub trait Door: Send + Sync {
-    /// Answers `body`. `listed` when the address is on the allowed list and
-    /// needs no key; otherwise each action must carry `key`.
-    fn answer(&self, body: &[u8], listed: bool, key: &str, backend: &dyn Backend) -> Vec<u8>;
+pub trait AnkiDoor: Send + Sync {
+    /// Answers `body` sent from `origin`. `listed` when the address is on
+    /// the allowed list and needs no key; otherwise each action must carry
+    /// `key`.
+    fn answer(
+        &self,
+        body: &[u8],
+        origin: Option<&str>,
+        listed: bool,
+        key: &str,
+        backend: &dyn Backend,
+    ) -> Vec<u8>;
 }
 
 /// How much one request may ask of the server.
@@ -119,7 +127,7 @@ impl Slots {
 struct Context {
     config: Arc<RwLock<Config>>,
     backend: Arc<dyn Backend>,
-    door: Option<Arc<dyn Door>>,
+    door: Option<Arc<dyn AnkiDoor>>,
     limits: Limits,
     port: u16,
 }
@@ -162,7 +170,7 @@ impl ServerHandle {
 pub fn serve(
     config: Arc<RwLock<Config>>,
     backend: Arc<dyn Backend>,
-    door: Option<Arc<dyn Door>>,
+    door: Option<Arc<dyn AnkiDoor>>,
     limits: Limits,
 ) -> Result<ServerHandle, ServeError> {
     let wanted = config.read().unwrap_or_else(PoisonError::into_inner).port;
@@ -363,7 +371,7 @@ fn admit(origin: Option<&str>, allowed: &[String]) -> Admit {
 }
 
 /// Equal, taking as long whatever bytes differ.
-fn same_key(sent: &str, key: &str) -> bool {
+pub(crate) fn same_key(sent: &str, key: &str) -> bool {
     let (sent, key) = (sent.as_bytes(), key.as_bytes());
     sent.len() == key.len() && !key.is_empty() && sent.iter().zip(key).fold(0, |d, (a, b)| d | (a ^ b)) == 0
 }
@@ -430,7 +438,13 @@ fn checked(stream: &mut TcpStream, deadline: Instant, context: &Context, head: H
         None => match &context.door {
             Some(door) => Reply {
                 status: 200,
-                body: door.answer(&body, admitted == Admit::Listed, &config.key, context.backend.as_ref()),
+                body: door.answer(
+                    &body,
+                    origin.as_deref(),
+                    admitted == Admit::Listed,
+                    &config.key,
+                    context.backend.as_ref(),
+                ),
                 origin,
                 preflight: false,
             },
@@ -516,7 +530,7 @@ pub enum State {
 pub struct Switch {
     config: Arc<RwLock<Config>>,
     backend: Arc<dyn Backend>,
-    door: Option<Arc<dyn Door>>,
+    door: Option<Arc<dyn AnkiDoor>>,
     limits: Limits,
     running: Mutex<(Option<ServerHandle>, State)>,
 }
@@ -526,7 +540,7 @@ impl Switch {
     pub fn new(
         config: Arc<RwLock<Config>>,
         backend: Arc<dyn Backend>,
-        door: Option<Arc<dyn Door>>,
+        door: Option<Arc<dyn AnkiDoor>>,
         limits: Limits,
     ) -> Self {
         Self { config, backend, door, limits, running: Mutex::new((None, State::Off)) }

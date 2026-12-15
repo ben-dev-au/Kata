@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use kata_api::Backend;
 use kata_api::config::Config;
-use kata_api::server::{Door, Limits, State, Switch};
+use kata_api::server::{AnkiDoor, Limits, State, Switch};
 use serde::{Serialize, Serializer};
 use tauri::ipc::Channel;
 
@@ -64,7 +64,7 @@ impl Connections {
     pub fn start(
         folder: &Path,
         backend: Arc<dyn Backend>,
-        door: Option<Arc<dyn Door>>,
+        door: Option<Arc<dyn AnkiDoor>>,
         holds: bool,
     ) -> std::io::Result<Self> {
         let config = match Config::load(folder) {
@@ -187,7 +187,9 @@ pub fn manage<R: tauri::Runtime>(
     let window = Arc::new(Window::default());
     app.manage(Arc::clone(&window));
     let backend = Arc::new(ApiBackend::new(Arc::clone(shared), window));
-    if let Some(Ok(connections)) = folder.map(|folder| Connections::start(folder, backend, None, holds)) {
+    if let Some(Ok(connections)) = folder.map(|folder| {
+        Connections::start(folder, backend, Some(Arc::new(kata_api::anki::Door::default())), holds)
+    }) {
         app.manage(Arc::new(connections));
     }
 }

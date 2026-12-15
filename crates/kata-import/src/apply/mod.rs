@@ -263,6 +263,31 @@ impl<L: LibraryAccess> Store<'_, L> {
     }
 }
 
+/// Points a field converted from HTML at images stored for it, as the
+/// import does: `stored` maps an image's name, as the field named it, to
+/// its stored file; `inline[n]` is where the field's `n`th written-in image
+/// went, `None` leaving it out.
+pub fn link_images<S: std::hash::BuildHasher>(
+    field: &mut String,
+    stored: &HashMap<String, String, S>,
+    inline: &[Option<String>],
+) {
+    let mut links: HashMap<String, String> =
+        stored.iter().map(|(name, link)| (encode_uri(name), link.clone())).collect();
+    let mut dropped = HashSet::new();
+    for (n, link) in inline.iter().enumerate() {
+        match link {
+            Some(link) => {
+                links.insert(format!("inline:{n}"), link.clone());
+            }
+            None => {
+                dropped.insert(n);
+            }
+        }
+    }
+    relink(field, &links, &dropped);
+}
+
 /// Points a field's image links at the stored files, in one pass for its
 /// Markdown links and one for kept HTML's sources, and leaves out the
 /// written-in images that couldn't be kept. `links` maps a link's target

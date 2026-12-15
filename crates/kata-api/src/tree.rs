@@ -48,6 +48,11 @@ impl Tree {
         Ok(Self { decks, index, collections })
     }
 
+    /// Every deck with its path.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = (DeckId, String)> + '_ {
+        self.decks.iter().map(|d| (d.id, self.path(d.id)))
+    }
+
     fn get(&self, id: DeckId) -> Option<&DeckSummary> {
         self.index.get(&id).map(|&i| &self.decks[i])
     }

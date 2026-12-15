@@ -2,15 +2,20 @@
 //! Each operation, written once: every door's requests end here.
 
 use kata_core::event::{CardField, DraftNote, EntityRef, Suggestion};
-use kata_core::ids::{CardId, CollectionId, DeckId, api_id};
+use std::collections::HashSet;
+
+use kata_core::ids::{ApiTable, CardId, CollectionId, DeckId, api_id};
 use kata_core::model::NewCard;
 use kata_core::settings::Arrival;
-use kata_core::store::{BrowseQuery, ImageKind, Library, MAX_PAGE, MAX_SEARCH_CHARS, MEDIA_BYTES};
+use kata_core::store::{
+    BrowseQuery, CardDetail, ImageKind, Library, MAX_PAGE, MAX_SEARCH_CHARS, MEDIA_BYTES,
+};
 
 use crate::backend::{Caller, Hint};
 use crate::checks::{self, CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS};
 use crate::names::{NameProblem, checked_name};
 use crate::request::{ApiError, CardLine, CardView, DeckLine, DraftFrom, Request, Response};
+use crate::search;
 use crate::tree::{Tree, parts};
 
 /// A page of matches when none is asked for.
@@ -60,7 +65,33 @@ pub fn run(library: &mut Library, caller: &Caller, request: Request) -> Result<R
         Request::Browse { .. } => {
             Err(ApiError::Unsupported("Browse opens in Kata's window, and Kata isn't open.".into()))
         }
+        Request::FindIds { query } => find_ids(library, &query),
+        Request::CardsByApiId { ids } => cards_by_api_id(library, &ids),
     }
+}
+
+/// The numbers of the cards `query` finds, each once, in the order added.
+fn find_ids(lib: &Library, query: &str) -> Result<Response, ApiError> {
+    let condition = search::parse(query)?.to_match(&Tree::read(lib)?);
+    let mut seen = HashSet::new();
+    let ids = lib.match_cards(&condition)?.into_iter().map(|(_, n)| n).filter(|&n| seen.insert(n)).collect();
+    Ok(Response::ApiIds(ids))
+}
+
+fn cards_by_api_id(lib: &Library, ids: &[i64]) -> Result<Response, ApiError> {
+    if ids.len() > MAX_IDS {
+        return Err(too_many());
+    }
+    let tree = Tree::read(lib)?;
+    let mut views = Vec::with_capacity(ids.len());
+    for &n in ids {
+        for id in lib.by_api_id(ApiTable::Cards, n)? {
+            if let Some(card) = lib.card(CardId::from_uuid(id))? {
+                views.push(view(card, &tree));
+            }
+        }
+    }
+    Ok(Response::Cards(views))
 }
 
 /// `text` as a refusal repeats it: control characters dropped, cut short.
@@ -247,8 +278,11 @@ fn find(lib: &Library, query: String, after: Option<&str>, limit: Option<u32>) -
 
 fn card(lib: &Library, caller: &Caller, id: &str) -> Result<Response, ApiError> {
     let card = lib.card(card_id(caller, id)?)?.ok_or_else(|| gone(caller, id))?;
-    let tree = Tree::read(lib)?;
-    Ok(Response::Card(Box::new(CardView {
+    Ok(Response::Card(Box::new(view(card, &Tree::read(lib)?))))
+}
+
+fn view(card: CardDetail, tree: &Tree) -> CardView {
+    CardView {
         id: card.id.to_string(),
         api_id: api_id(&card.id.as_uuid()),
         deck: card.deck.to_string(),
@@ -265,7 +299,7 @@ fn card(lib: &Library, caller: &Caller, id: &str) -> Result<Response, ApiError> 
         extra_html: card.extra_html,
         draft: card.draft,
         suggestion: card.suggestion,
-    })))
+    }
 }
 
 fn check_tags(tags: &[String]) -> Result<(), ApiError> {

@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Anki notes as Kata cards: the note types Kata has, fields from HTML to
+//! Markdown (as an Anki import converts them), and AnkiConnect's checks
+//! before adding: the deck, the note type, an empty first field, and
+//! duplicates of the first field within the deck or the whole library.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use kata_core::model::CardKind;
+use kata_core::store::ImageKind;
+use kata_import::apply::link_images;
+use kata_import::convert::{ConvertOptions, language_from_deck, to_markdown_after};
+use serde_json::{Value, json};
+
+use super::envelope::Ctx;
+use super::ids::number;
+use crate::checks::CardInput;
+use crate::request::{Request, Response};
+use crate::tree::parts;
+
+/// The note types Kata has, their fields in order, and the kind each makes.
+pub(super) const MODELS: [(&str, [&str; 2], CardKind); 3] = [
+    ("Basic", ["Front", "Back"], CardKind::Basic),
+    ("Basic (and reversed card)", ["Front", "Back"], CardKind::Reversed),
+    ("Cloze", ["Text", "Back Extra"], CardKind::Cloze),
+];
+
+pub(super) const DUPLICATE: &str = "cannot create note because it is a duplicate";
+pub(super) const EMPTY: &str = "cannot create note because it is empty";
+
+/// The note type named `name`, as its fields and kind.
+pub(super) fn model(name: &str) -> Result<([&'static str; 2], CardKind), String> {
+    MODELS.iter().find(|(n, ..)| *n == name).map(|&(_, fields, kind)| (fields, kind)).ok_or_else(|| {
+        let shown: String = name.chars().take(120).collect();
+        format!("model was not found: {shown}")
+    })
+}
+
+/// The note type a card shows as, and its fields' HTML in order.
+pub(super) fn shown_as(card: &crate::request::CardView) -> (&'static str, [(&'static str, &str); 2]) {
+    match card.kind {
+        CardKind::Cloze => ("Cloze", [("Text", &card.front_html), ("Back Extra", &card.extra_html)]),
+        CardKind::Reversed => {
+            ("Basic (and reversed card)", [("Front", &card.front_html), ("Back", &card.back_html)])
+        }
+        _ => ("Basic", [("Front", &card.front_html), ("Back", &card.back_html)]),
+    }
+}
+
+/// Where a note's duplicates are looked for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Scope {
+    /// `None` for the whole library.
+    deck: Option<String>,
+    children: bool,
+}
+
+/// A note made ready to add: its deck's path, the card, and the checks.
+pub(super) struct Ready {
+    deck: String,
+    card: CardInput,
+    scope: Scope,
+    check: bool,
+}
+
+/// The decks as they stand, by path ignoring case.
+pub(super) struct Decks(HashMap<String, (String, String)>);
+
+impl Decks {
+    pub(super) fn read(ctx: &Ctx<'_>) -> Result<Self, String> {
+        let Response::Decks(lines) = ctx.call(Request::Decks)? else {
+            return Err("Kata gave an answer it shouldn't have.".into());
+        };
+        Ok(Self(lines.into_iter().map(|d| (d.path.to_lowercase(), (d.path, d.id))).collect()))
+    }
+
+    /// The deck's path as Kata writes it, and its id.
+    pub(super) fn get(&self, path: &str) -> Option<&(String, String)> {
+        self.0.get(&parts(path).join("::").to_lowercase())
+    }
+}
+
+/// A field's text, whether sent as text, a number, or not at all.
+fn field<'a>(fields: &'a Value, name: &str) -> &'a str {
+    fields.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Converts a field's HTML as an import does, storing images written into
+/// it and pointing named ones at those stored under that name.
+pub(super) fn markdown(ctx: &Ctx<'_>, html: &str, deck: &str) -> Result<String, String> {
+    let names = ctx.door.names().links.clone();
+    let known: BTreeSet<String> = names.keys().cloned().collect();
+    let deck_parts: Vec<String> = parts(deck).into_iter().map(str::to_owned).collect();
+    let options =
+        ConvertOptions { media: &known, code_field: false, language_hint: language_from_deck(&deck_parts) };
+    let mut inline = Vec::new();
+    let (mut markdown, _) = to_markdown_after(html, &options, &mut inline);
+    let mut stored = Vec::with_capacity(inline.len());
+    for bytes in inline {
+        stored.push(if ImageKind::of(&bytes).is_some() {
+            match ctx.call(Request::AddMedia { name: "inline".into(), bytes })? {
+                Response::Media { link } => Some(link),
+                _ => None,
+            }
+        } else {
+            None
+        });
+    }
+    link_images(&mut markdown, &names, &stored);
+    Ok(markdown.trim().to_owned())
+}
+
+/// Images a note lists to add (`picture`), each appended to its fields.
+fn with_pictures(ctx: &Ctx<'_>, note: &Value, fields: &mut HashMap<String, String>) -> Result<(), String> {
+    for picture in note.get("picture").and_then(Value::as_array).into_iter().flatten() {
+        let stored = super::media::store(ctx, picture)?;
+        let name = stored.as_str().unwrap_or_default();
+        for target in picture.get("fields").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(target) = target.as_str()
+                && let Some(html) = fields.get_mut(target)
+            {
+                html.push_str("<img src=\"");
+                html.push_str(&name.replace('"', "&quot;"));
+                html.push_str("\">");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `note` made ready, or why AnkiConnect would refuse it.
+pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready, String> {
+    let (names, kind) = model(note.get("modelName").and_then(Value::as_str).unwrap_or_default())?;
+    let deck = note.get("deckName").and_then(Value::as_str).unwrap_or_default();
+    let (deck, _) = decks.get(deck).ok_or_else(|| {
+        let shown: String = deck.chars().take(120).collect();
+        format!("deck was not found: {shown}")
+    })?;
+    let sent = note.get("fields").cloned().unwrap_or_else(|| json!({}));
+    let mut html: HashMap<String, String> =
+        names.iter().map(|&n| (n.to_owned(), field(&sent, n).to_owned())).collect();
+    with_pictures(ctx, note, &mut html)?;
+    let first = markdown(ctx, &html[names[0]], deck)?;
+    let second = markdown(ctx, &html[names[1]], deck)?;
+    if first.is_empty() || (kind == CardKind::Cloze && !first.contains("{{c")) {
+        return Err(super::notes::EMPTY.into());
+    }
+    let (back, extra) =
+        if kind == CardKind::Cloze { (String::new(), second) } else { (second, String::new()) };
+    let tags = match note.get("tags") {
+        Some(Value::Array(tags)) => tags.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        Some(Value::String(tags)) => tags.split_whitespace().map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    let options = note.get("options").cloned().unwrap_or_else(|| json!({}));
+    let scope_options = options.get("duplicateScopeOptions").cloned().unwrap_or_else(|| json!({}));
+    let in_deck = options.get("duplicateScope").and_then(Value::as_str) == Some("deck");
+    let scope_deck =
+        scope_options.get("deckName").and_then(Value::as_str).map_or_else(|| deck.clone(), str::to_owned);
+    let scope = Scope {
+        deck: in_deck.then_some(scope_deck),
+        children: scope_options.get("checkChildren").and_then(Value::as_bool).unwrap_or(false),
+    };
+    let check = !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
+    let card = CardInput { kind, front: first, back, extra, choices: Vec::new(), tags };
+    Ok(Ready { deck: deck.clone(), card, scope, check })
+}
+
+/// Each note's answer to "may it be added?": `Ok` or why not. Duplicates
+/// are looked for once per scope, and among the notes themselves.
+pub(super) fn checked(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<Result<Ready, String>>, String> {
+    let decks = Decks::read(ctx)?;
+    let mut out: Vec<Result<Ready, String>> = notes.iter().map(|note| ready(ctx, &decks, note)).collect();
+    let mut scopes: HashMap<Scope, Vec<usize>> = HashMap::new();
+    for (i, note) in out.iter().enumerate() {
+        if let Ok(note) = note
+            && note.check
+        {
+            scopes.entry(note.scope.clone()).or_default().push(i);
+        }
+    }
+    for (scope, at) in scopes {
+        let fronts: Vec<String> =
+            at.iter().filter_map(|&i| out[i].as_ref().ok()).map(|n| n.card.front.clone()).collect();
+        let Response::Flags(taken) =
+            ctx.call(Request::Duplicates { fronts, deck: scope.deck, children: scope.children })?
+        else {
+            return Err("Kata gave an answer it shouldn't have.".into());
+        };
+        let mut seen = HashSet::new();
+        for (&i, taken) in at.iter().zip(taken) {
+            let front = out[i].as_ref().map_or_else(|_| String::new(), |n| n.card.front.clone());
+            if taken || !seen.insert(front) {
+                out[i] = Err(DUPLICATE.into());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Adds the notes, all or none, giving each one's number.
+pub(super) fn add(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<i64>, String> {
+    let checked = checked(ctx, notes)?;
+    let refused: Vec<&str> = checked.iter().filter_map(|n| n.as_ref().err()).map(String::as_str).collect();
+    if !refused.is_empty() {
+        return Err(refused.join("; "));
+    }
+    let ready: Vec<Ready> = checked.into_iter().filter_map(Result::ok).collect();
+    let mut ids = vec![0; ready.len()];
+    // One add for each deck, in the order the notes came.
+    let mut by_deck: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, note) in ready.iter().enumerate() {
+        match by_deck.iter_mut().find(|(deck, _)| *deck == note.deck) {
+            Some((_, at)) => at.push(i),
+            None => by_deck.push((note.deck.clone(), vec![i])),
+        }
+    }
+    let mut ready: Vec<Option<Ready>> = ready.into_iter().map(Some).collect();
+    for (deck, at) in by_deck {
+        let cards = at.iter().filter_map(|&i| ready[i].take()).map(|n| n.card).collect();
+        let Response::Ids(made) = ctx.call(Request::AddCards { deck, cards, draft: None })? else {
+            return Err("Kata gave an answer it shouldn't have.".into());
+        };
+        for (&i, id) in at.iter().zip(made) {
+            ids[i] = number(&id).unwrap_or_default();
+        }
+    }
+    Ok(ids)
+}

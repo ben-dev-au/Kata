@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The AnkiConnect door, in the shapes its two best-known clients send.
+//! Yomitan (a browser extension) sends version 2 with a key and reads bare
+//! results; `Obsidian_to_Anki` sends version 6 as `text/plain`, nests `multi`
+//! one entry per file, and wants exactly `result` and `error` back. Decks
+//! and cards are made up.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
+
+use kata_api::anki::Door;
+use kata_api::config::Config;
+use kata_api::server::{Limits, serve};
+use kata_api::{ApiError, Backend, Caller, Direct, Request, Response};
+use kata_core::clock::ManualClock;
+use kata_core::store::Library;
+use serde_json::{Value, json};
+
+const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const T0: i64 = 1_764_800_000_000;
+const YOMITAN: &str = "chrome-extension://likgccmbimhjbgkjambclfkhldnlhbnn";
+const OBSIDIAN: &str = "app://obsidian.md";
+
+/// The smallest valid PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
+    0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+    0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// A backend that opens Browse as Kata's window would, keeping the query.
+struct Windowed {
+    direct: Direct,
+    browsed: Mutex<Vec<String>>,
+}
+
+impl Backend for Windowed {
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+        if let Request::Browse { query } = request {
+            self.browsed.lock().unwrap().push(query);
+            return Ok(Response::Done);
+        }
+        self.direct.call(caller, request)
+    }
+}
+
+struct Kata {
+    door: Door,
+    backend: Arc<Windowed>,
+    _dir: tempfile::TempDir,
+    file: std::path::PathBuf,
+}
+
+fn kata() -> Kata {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.kata");
+    let library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    let backend = Arc::new(Windowed { direct: Direct::new(library), browsed: Mutex::new(Vec::new()) });
+    Kata { door: Door::default(), backend, _dir: dir, file }
+}
+
+impl Kata {
+    /// The reply to `body` from `origin`, listed or not.
+    fn raw(&self, body: &str, origin: Option<&str>, listed: bool) -> Value {
+        let reply = self.door.answer(body.as_bytes(), origin, listed, KEY, self.backend.as_ref());
+        serde_json::from_slice(&reply).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&reply)))
+    }
+
+    /// `Obsidian_to_Anki`'s envelope: version 6, no key, its address listed.
+    fn obsidian(&self, action: &str, params: Value) -> Value {
+        let mut body = json!({ "action": action, "version": 6 });
+        body["params"] = params;
+        self.raw(&body.to_string(), Some(OBSIDIAN), true)
+    }
+
+    /// Yomitan's envelope: version 2 with the key, from an extension.
+    fn yomitan(&self, action: &str, params: Value) -> Value {
+        let mut body = json!({ "action": action, "version": 2, "key": KEY });
+        body["params"] = params;
+        self.raw(&body.to_string(), Some(YOMITAN), false)
+    }
+
+    /// The result of a version 6 action that must succeed.
+    fn ok(&self, action: &str, params: Value) -> Value {
+        let reply = self.obsidian(action, params);
+        assert_eq!(reply["error"], Value::Null, "{action}: {reply}");
+        reply["result"].clone()
+    }
+
+    fn error(&self, action: &str, params: Value) -> String {
+        let reply = self.obsidian(action, params);
+        reply["error"].as_str().unwrap_or_else(|| panic!("{action} should fail: {reply}")).to_owned()
+    }
+
+    fn card(&self, id: &Value) -> kata_api::CardView {
+        let found =
+            self.backend.call(&Caller::Cli, Request::CardsByApiId { ids: vec![id.as_i64().unwrap()] });
+        match found.unwrap() {
+            Response::Cards(mut cards) => cards.remove(0),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn basic(deck: &str, front: &str, back: &str) -> Value {
+    json!({ "deckName": deck, "modelName": "Basic", "fields": { "Front": front, "Back": back }, "tags": [] })
+}
+
+/// A note as Yomitan sends it, its duplicate check across the library.
+fn yomitan_note(deck: &str, front: &str) -> Value {
+    json!({
+        "deckName": deck,
+        "modelName": "Basic",
+        "fields": { "Front": front, "Back": "<i>a reading</i>" },
+        "tags": ["yomitan"],
+        "options": {
+            "allowDuplicate": false,
+            "duplicateScope": "collection",
+            "duplicateScopeOptions": { "deckName": null, "checkChildren": false, "checkAllModels": false }
+        }
+    })
+}
+
+#[test]
+fn an_empty_body_says_which_api_this_is() {
+    let k = kata();
+    assert_eq!(k.raw("", None, false), json!({ "apiVersion": "AnkiConnect v.6" }));
+}
+
+#[test]
+fn yomitan_version_2_gets_bare_results() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Japanese" }));
+    assert_eq!(k.yomitan("version", json!({})), json!(6));
+    assert_eq!(k.yomitan("deckNames", json!({})), json!(["Japanese"]));
+    assert_eq!(k.yomitan("modelNames", json!({})), json!(["Basic", "Basic (and reversed card)", "Cloze"]));
+    assert_eq!(k.yomitan("modelFieldNames", json!({ "modelName": "Cloze" })), json!(["Text", "Back Extra"]));
+    // A failure still comes in an envelope, which is how Yomitan tells it apart.
+    assert_eq!(
+        k.yomitan("modelFieldNames", json!({ "modelName": "Vocab" })),
+        json!({ "result": null, "error": "model was not found: Vocab" })
+    );
+    let without_key = json!({ "action": "deckNames", "version": 2 }).to_string();
+    assert_eq!(
+        k.raw(&without_key, Some(YOMITAN), false),
+        json!({ "result": null, "error": "valid api key must be provided" })
+    );
+    let asked = json!({ "action": "requestPermission", "version": 2 }).to_string();
+    assert_eq!(
+        k.raw(&asked, Some(YOMITAN), false),
+        json!({ "permission": "granted", "requireApikey": true, "version": 6 })
+    );
+}
+
+#[test]
+fn yomitan_checks_32_entries_with_error_detail() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Japanese" }));
+    k.yomitan("addNote", json!({ "note": yomitan_note("Japanese", "犬") }));
+    let notes: Vec<Value> =
+        (0..32).map(|n| yomitan_note("Japanese", if n == 5 { "犬" } else { "猫" })).collect();
+    let started = Instant::now();
+    let checked = k.yomitan("canAddNotesWithErrorDetail", json!({ "notes": notes }));
+    let took = started.elapsed();
+    let checked = checked.as_array().unwrap();
+    assert_eq!(checked.len(), 32);
+    assert_eq!(
+        checked[5],
+        json!({ "canAdd": false, "error": "cannot create note because it is a duplicate" })
+    );
+    assert_eq!(checked[0], json!({ "canAdd": true }));
+    let plain = k.yomitan(
+        "canAddNotes",
+        json!({ "notes": [yomitan_note("Japanese", "犬"), yomitan_note("Nowhere", "鳥")] }),
+    );
+    assert_eq!(plain, json!([false, false]), "a deck that isn't there can't take it either");
+    if !cfg!(debug_assertions) {
+        assert!(took.as_millis() < 20, "{took:?}");
+    }
+}
+
+#[test]
+fn yomitan_adds_a_note_with_a_stored_image() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Japanese" }));
+    let stored = k.yomitan(
+        "storeMediaFile",
+        json!({ "filename": "yomitan_dictionary_media_1.png", "data": kata_api::base64::encode(PNG) }),
+    );
+    assert_eq!(stored, json!("yomitan_dictionary_media_1.png"));
+    let mut note = yomitan_note("Japanese", "犬");
+    note["fields"]["Back"] = json!(r#"dog <img src="yomitan_dictionary_media_1.png">"#);
+    let id = k.yomitan("addNote", json!({ "note": note }));
+    assert!(id.is_i64(), "{id}");
+    let card = k.card(&id);
+    assert!(card.back.contains("](media/"), "{}", card.back);
+    assert!(!card.back.contains("yomitan_dictionary_media_1"), "{}", card.back);
+    assert_eq!(card.tags, ["yomitan"]);
+    assert_eq!(card.draft, None, "tools' cards go straight in");
+}
+
+#[test]
+fn yomitan_finds_by_field_and_views_by_nid() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Japanese" }));
+    k.ok("createDeck", json!({ "deck": "Other" }));
+    let id = k.yomitan("addNote", json!({ "note": yomitan_note("Japanese", "犬") }));
+    k.yomitan("addNote", json!({ "note": yomitan_note("Other", "犬") }));
+    // As Yomitan writes it: each term quoted, the field's name inside.
+    let found = k.yomitan("findNotes", json!({ "query": r#""deck:Japanese" "Front:犬""# }));
+    assert_eq!(found, json!([id]));
+    let shown = k.yomitan("guiBrowse", json!({ "query": format!("nid:{id}") }));
+    assert_eq!(shown, json!([id]));
+    assert_eq!(*k.backend.browsed.lock().unwrap(), [format!("nid:{id}")]);
+}
+
+#[test]
+fn an_unknown_action_is_unsupported_so_yomitan_falls_back() {
+    let k = kata();
+    for action in ["guiBrowseNote", "apiReflect", "deleteDecks", ""] {
+        assert_eq!(
+            k.yomitan(action, json!({})),
+            json!({ "result": null, "error": "unsupported action" }),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn obsidian_gets_exactly_result_and_error() {
+    let k = kata();
+    let reply = k.obsidian("deckNamesAndIds", json!({}));
+    assert_eq!(reply, json!({ "result": {}, "error": null }));
+    let reply = k.obsidian("changeDeck", json!({ "cards": [1], "deck": "Nowhere" }));
+    assert_eq!(reply.as_object().unwrap().len(), 2);
+    assert_eq!(reply["result"], Value::Null);
+    assert_eq!(
+        k.obsidian("requestPermission", json!({})),
+        json!({ "result": { "permission": "granted", "requireApikey": false, "version": 6 }, "error": null })
+    );
+}
+
+#[test]
+fn obsidian_nested_multi_keeps_each_envelope() {
+    let k = kata();
+    let file = |deck: &str, front: &str| {
+        json!({ "action": "multi", "version": 6, "params": { "actions": [
+            { "action": "createDeck", "version": 6, "params": { "deck": deck } },
+            { "action": "addNote", "version": 6, "params": { "note": basic(deck, front, "b") } },
+            { "action": "addNote", "version": 6, "params": { "note": basic("Nowhere", front, "b") } },
+        ] } })
+    };
+    let reply = k.ok("multi", json!({ "actions": [file("Notes::Week 1", "a"), file("Notes::Week 2", "b")] }));
+    let files = reply.as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    for file in files {
+        assert_eq!(file["error"], Value::Null);
+        let each = file["result"].as_array().unwrap();
+        assert!(each[0]["result"].is_i64() && each[0]["error"].is_null(), "{file}");
+        assert!(each[1]["result"].is_i64() && each[1]["error"].is_null(), "{file}");
+        assert_eq!(each[2], json!({ "result": null, "error": "deck was not found: Nowhere" }));
+    }
+    assert_eq!(k.ok("deckNames", json!({})), json!(["Notes", "Notes::Week 1", "Notes::Week 2"]));
+}
+
+#[test]
+fn obsidian_text_plain_body_reads() {
+    let k = kata();
+    let config = Config { on: true, port: 0, key: KEY.into(), allowed: vec![OBSIDIAN.into()] };
+    let server = serve(
+        Arc::new(RwLock::new(config)),
+        Arc::clone(&k.backend) as Arc<dyn Backend>,
+        Some(Arc::new(Door::default())),
+        Limits::DEFAULT,
+    )
+    .unwrap();
+    let port = server.port();
+    let body = json!({ "action": "createDeck", "version": 6, "params": { "deck": "Notes" } }).to_string();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {OBSIDIAN}\r\nContent-Type: text/plain;charset=UTF-8\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut got = String::new();
+    stream.read_to_string(&mut got).unwrap();
+    server.stop();
+    let reply: Value = serde_json::from_str(got.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(reply["result"].is_i64() && reply["error"].is_null(), "{reply}");
+    assert_eq!(k.ok("deckNames", json!({})), json!(["Notes"]));
+}
+
+#[test]
+fn obsidian_find_notes_empty_finds_every_card() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "A" }));
+    k.ok("createDeck", json!({ "deck": "B" }));
+    let a = k.ok("addNote", json!({ "note": basic("A", "one", "x") }));
+    let b = k.ok("addNote", json!({ "note": basic("B", "two", "y") }));
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([a, b]));
+    assert_eq!(k.ok("findNotes", json!({ "query": "deck:A" })), json!([a]));
+    assert_eq!(k.ok("findNotes", json!({ "query": "-deck:A" })), json!([b]));
+}
+
+#[test]
+fn obsidian_stores_media_by_path_images_only() {
+    let k = kata();
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("diagram.png");
+    std::fs::write(&image, PNG).unwrap();
+    let text = dir.path().join("notes.md");
+    std::fs::write(&text, "not an image").unwrap();
+    let path = |p: &Path| p.to_str().unwrap().to_owned();
+    assert_eq!(
+        k.ok("storeMediaFile", json!({ "filename": "diagram.png", "path": path(&image) })),
+        json!("diagram.png")
+    );
+    // Accepted, as Obsidian expects, and not kept.
+    assert_eq!(
+        k.ok("storeMediaFile", json!({ "filename": "notes.md", "path": path(&text) })),
+        json!("notes.md")
+    );
+    assert!(
+        k.error("storeMediaFile", json!({ "filename": "x.png", "path": "relative/x.png" }))
+            .contains("full path")
+    );
+    k.ok("createDeck", json!({ "deck": "Notes" }));
+    let id = k.ok("addNote", json!({ "note": basic("Notes", "Q", r#"<img src="diagram.png">"#) }));
+    assert!(k.card(&id).back.contains("](media/"), "{}", k.card(&id).back);
+}
+
+#[test]
+fn obsidian_delete_notes_go_to_recently_deleted() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Notes" }));
+    let id = k.ok("addNote", json!({ "note": basic("Notes", "Gone soon", "b") }));
+    assert_eq!(k.ok("deleteNotes", json!({ "notes": [id] })), Value::Null);
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]));
+    let lib = Library::open(&k.file, Box::new(ManualClock::new(T0))).unwrap();
+    let deleted = lib.recently_deleted(T0).unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].name, "Gone soon");
+}
+
+#[test]
+fn ids_are_json_numbers_everywhere() {
+    let k = kata();
+    let deck = k.ok("createDeck", json!({ "deck": "Notes" }));
+    assert!(deck.is_i64());
+    assert_eq!(k.ok("deckNamesAndIds", json!({})), json!({ "Notes": deck }));
+    let id = k.ok("addNote", json!({ "note": basic("Notes", "Q", "A") }));
+    let info = k.ok("notesInfo", json!({ "notes": [id, 7] }));
+    assert_eq!(info[0]["noteId"], id);
+    assert_eq!(info[0]["cards"], json!([id]));
+    assert_eq!(info[0]["modelName"], "Basic");
+    assert_eq!(info[0]["fields"]["Front"], json!({ "value": "<p>Q</p>", "order": 0 }));
+    assert_eq!(info[1], json!({}), "a note not there");
+    assert_eq!(k.ok("findNotes", json!({ "query": "Q" })), json!([id]));
+    let by_query = k.ok("notesInfo", json!({ "query": "front:Q" }));
+    assert_eq!(by_query[0]["noteId"], id);
+    assert_eq!(k.ok("addTags", json!({ "notes": [id], "tags": "biology cells" })), Value::Null);
+    assert_eq!(k.ok("getTags", json!({})), json!(["biology", "cells"]));
+    k.ok("removeTags", json!({ "notes": [id], "tags": "cells" }));
+    assert_eq!(k.ok("getTags", json!({})), json!(["biology"]));
+    k.ok("createDeck", json!({ "deck": "Other" }));
+    assert_eq!(k.ok("changeDeck", json!({ "cards": [id], "deck": "Other" })), Value::Null);
+    assert_eq!(k.card(&id).deck_path, "Other");
+    k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": { "Back": "<b>new</b>" } } }));
+    assert_eq!(k.card(&id).back, "**new**");
+}
+
+#[test]
+fn duplicates_in_the_deck_and_with_children() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Lang::Verbs" }));
+    k.ok("addNote", json!({ "note": basic("Lang::Verbs", "to run", "x") }));
+    let into_lang = |scope: &str, children: bool| {
+        let mut note = basic("Lang", "to run", "y");
+        note["options"] =
+            json!({ "duplicateScope": scope, "duplicateScopeOptions": { "checkChildren": children } });
+        note
+    };
+    assert_eq!(k.ok("canAddNotes", json!({ "notes": [into_lang("deck", false)] })), json!([true]));
+    assert_eq!(k.ok("canAddNotes", json!({ "notes": [into_lang("deck", true)] })), json!([false]));
+    assert_eq!(k.ok("canAddNotes", json!({ "notes": [into_lang("collection", false)] })), json!([false]));
+    assert_eq!(
+        k.error("addNote", json!({ "note": basic("Lang::Verbs", "<span>to run</span>", "z") })),
+        "cannot create note because it is a duplicate",
+        "compared after conversion"
+    );
+    let notes = json!({ "notes": [basic("Lang", "to walk", "a"), basic("Lang::Verbs", "to run", "b")] });
+    assert!(k.error("addNotes", notes).contains("cannot create note because it is a duplicate"));
+    assert_eq!(k.ok("findNotes", json!({ "query": "front:\"to walk\"" })), json!([]), "all or none");
+    assert_eq!(
+        k.error("addNote", json!({ "note": basic("Lang", "", "b") })),
+        "cannot create note because it is empty"
+    );
+}
+
+#[test]
+fn allow_duplicate_skips_the_check() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "D" }));
+    k.ok("addNote", json!({ "note": basic("D", "same", "x") }));
+    let mut again = basic("D", "same", "y");
+    again["options"] = json!({ "allowDuplicate": true });
+    assert!(k.ok("addNote", json!({ "note": again })).is_i64());
+    assert_eq!(k.ok("findNotes", json!({ "query": "front:same" })).as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_note_type_kata_lacks_is_refused_by_name() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "D" }));
+    let mut note = basic("D", "a", "b");
+    note["modelName"] = json!("Japanese (recognition)");
+    assert_eq!(k.error("addNote", json!({ "note": note })), "model was not found: Japanese (recognition)");
+    let mut cloze = basic("D", "", "");
+    cloze["modelName"] = json!("Cloze");
+    cloze["fields"] = json!({ "Text": "The {{c1::heart}} pumps", "Back Extra": "<i>organ</i>" });
+    let id = k.ok("addNote", json!({ "note": cloze }));
+    let card = k.card(&id);
+    assert_eq!((card.front.as_str(), card.extra.as_str()), ("The {{c1::heart}} pumps", "*organ*"));
+    assert_eq!(
+        k.error("addNote", json!({ "note": basic("Nowhere", "a", "b") })),
+        "deck was not found: Nowhere"
+    );
+}
+
+#[test]
+fn html_fields_arrive_as_markdown() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "D" }));
+    k.ok("storeMediaFile", json!({ "filename": "name.png", "data": kata_api::base64::encode(PNG) }));
+    let note = basic("D", "<b>bold</b><br>next line", r#"<img src="name.png"> [sound:x.mp3]"#);
+    let card = k.card(&k.ok("addNote", json!({ "note": note })));
+    assert!(
+        card.front.contains("**bold**") && card.front.contains("next line") && !card.front.contains('<'),
+        "{}",
+        card.front
+    );
+    assert!(card.back.contains("](media/") && !card.back.contains("sound"), "{}", card.back);
+}
+
+#[test]
+fn a_url_media_source_is_refused() {
+    let k = kata();
+    let error = k.error("storeMediaFile", json!({ "filename": "a.png", "url": "https://example.com/a.png" }));
+    assert!(error.contains("send the image's bytes as data"), "{error}");
+    // Sounds are accepted and not kept, as Yomitan expects.
+    assert_eq!(k.ok("storeMediaFile", json!({ "filename": "a.mp3", "data": "SUQz" })), json!("a.mp3"));
+}
+
+#[test]
+fn multi_children_check_their_own_key() {
+    let k = kata();
+    let body = json!({ "action": "multi", "version": 6, "key": KEY, "params": { "actions": [
+        { "action": "deckNames", "version": 6, "key": KEY },
+        { "action": "deckNames", "version": 6 },
+        { "action": "deckNames" },
+    ] } });
+    let reply = k.raw(&body.to_string(), Some(YOMITAN), false);
+    assert_eq!(
+        reply["result"],
+        json!([
+            { "result": [], "error": null },
+            { "result": null, "error": "valid api key must be provided" },
+            { "result": null, "error": "valid api key must be provided" },
+        ])
+    );
+}
+
+#[test]
+fn ten_thousand_and_one_actions_are_refused() {
+    let k = kata();
+    let actions: Vec<Value> = (0..10_001).map(|_| json!({ "action": "version", "version": 6 })).collect();
+    let error = k.error("multi", json!({ "actions": actions }));
+    assert!(error.contains("10,000"), "{error}");
+    let actions: Vec<Value> = (0..10_000).map(|_| json!({ "action": "version", "version": 6 })).collect();
+    assert_eq!(k.ok("multi", json!({ "actions": actions })).as_array().unwrap().len(), 10_000);
+}
+
+#[test]
+fn multi_nested_five_deep_is_refused() {
+    let k = kata();
+    let nest = |depth: usize| {
+        let mut action = json!({ "action": "version", "version": 6 });
+        for _ in 0..depth {
+            action = json!({ "action": "multi", "version": 6, "params": { "actions": [action] } });
+        }
+        action
+    };
+    assert!(k.raw(&nest(4).to_string(), Some(OBSIDIAN), true)["error"].is_null());
+    let reply = k.raw(&nest(5).to_string(), Some(OBSIDIAN), true);
+    assert!(reply["error"].as_str().unwrap().contains("4 deep"), "{reply}");
+}
+
+#[test]
+fn a_search_kata_lacks_is_refused_by_name() {
+    let k = kata();
+    assert_eq!(
+        k.error("findNotes", json!({ "query": "prop:ivl>10" })),
+        "Kata's search doesn't understand `prop:ivl>10`."
+    );
+    assert_eq!(
+        k.error("findNotes", json!({ "query": "(a or b)" })),
+        "Kata's search doesn't understand `(a`."
+    );
+    assert_eq!(
+        k.error("findNotes", json!({ "query": "is:buried" })),
+        "Kata's search doesn't understand `is:buried`."
+    );
+    assert_eq!(k.ok("findNotes", json!({ "query": "tag:none is:new -is:suspended" })), json!([]));
+}

@@ -107,6 +107,15 @@ pub enum Request {
     Browse {
         query: String,
     },
+    /// The cards `query` finds (Kata's search, as AnkiConnect tools write
+    /// it), as the numbers those tools know them by, in the order added.
+    FindIds {
+        query: String,
+    },
+    /// The cards with these numbers; a number nothing has finds nothing.
+    CardsByApiId {
+        ids: Vec<i64>,
+    },
 }
 
 impl Request {
@@ -176,6 +185,8 @@ pub enum Response {
     Counts(KeepCounts),
     Tags(Vec<String>),
     Flags(Vec<bool>),
+    ApiIds(Vec<i64>),
+    Cards(Vec<CardView>),
     Done,
 }
 

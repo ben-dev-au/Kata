@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use kata_api::config::Config;
 use kata_api::lock::{LOCK_FILE, kata_is_open};
-use kata_api::server::{Door, Limits, ServeError, ServerHandle, State, Switch, serve};
+use kata_api::server::{AnkiDoor, Limits, ServeError, ServerHandle, State, Switch, serve};
 use kata_api::{Backend, Direct, Request, Response};
 use kata_core::clock::ManualClock;
 use kata_core::store::Library;
@@ -22,8 +22,8 @@ const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 /// test sees what reached it.
 struct Echo;
 
-impl Door for Echo {
-    fn answer(&self, body: &[u8], listed: bool, key: &str, _: &dyn Backend) -> Vec<u8> {
+impl AnkiDoor for Echo {
+    fn answer(&self, body: &[u8], _: Option<&str>, listed: bool, key: &str, _: &dyn Backend) -> Vec<u8> {
         format!(r#"{{"listed":{listed},"keyKnown":{},"body":{}}}"#, key == KEY, body.len()).into_bytes()
     }
 }
