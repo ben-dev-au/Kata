@@ -55,4 +55,5 @@ scripts/tests/licences.test.sh
 scripts/licences.sh
 echo "==> the release checks catch what they should"
 scripts/tests/release-checks.test.sh
+scripts/tests/version.test.sh
 echo "All checks passed."
