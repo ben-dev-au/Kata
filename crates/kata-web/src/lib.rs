@@ -59,8 +59,6 @@ impl kata_render::RenderClock for RenderTimer {
 
 thread_local! {
     static OPEN: RefCell<Option<Demo>> = const { RefCell::new(None) };
-    /// The library is in the browser's private storage, not memory.
-    static KEPT: Cell<bool> = const { Cell::new(false) };
     /// Counts the edit timers set: only the last one set writes.
     static EDITS: Cell<u64> = const { Cell::new(0) };
 }
@@ -96,7 +94,6 @@ pub async fn open() -> Result<JsValue, JsValue> {
         add_samples(&mut demo)?;
     }
     OPEN.with(|o| *o.borrow_mut() = Some(demo));
-    KEPT.with(|k| k.set(kept));
     to_page(&json!({ "kept": kept }))
 }
 
@@ -131,15 +128,16 @@ fn add_samples(demo: &mut Demo) -> Result<(), JsValue> {
 
 /// Remove the demo's library, so the next `open` starts again on the
 /// sample decks. The library is closed first, so nothing of it is held.
+/// The storage is cleared whatever the last open came to, so a kept
+/// library that can't be opened is cleared too.
 ///
 /// # Errors
-/// The storage's own, as text.
+/// The storage's own, as text. A browser with no private storage has
+/// nothing to clear.
 #[wasm_bindgen]
 pub async fn reset() -> Result<(), JsValue> {
     OPEN.with(|o| o.borrow_mut().take());
-    if KEPT.with(Cell::get) {
-        let pool =
-            install::<sqlite_wasm_rs::WasmOsCallback>(&OpfsSAHPoolCfg::default(), true).await.map_err(js)?;
+    if let Ok(pool) = install::<sqlite_wasm_rs::WasmOsCallback>(&OpfsSAHPoolCfg::default(), true).await {
         pool.clear().map_err(js)?;
     }
     Ok(())

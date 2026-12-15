@@ -8,8 +8,9 @@
 //! page. A browser worker has no threads, so here answers are written at
 //! once, keeping their tickets, and an editor's edits wait until a command
 //! the app runs after its queue (the same commands, by [`AFTER_WRITES`]),
-//! the editor's settle, or [`Demo::write_waiting`] once the page's timer
-//! fires. Leaving without saving still saves nothing.
+//! an answer or an undo (written after them, as queued behind them in the
+//! app), the editor's settle, or [`Demo::write_waiting`] once the page's
+//! timer fires. Leaving without saving still saves nothing.
 
 use std::collections::BTreeMap;
 
@@ -52,6 +53,8 @@ pub const NOT_IN_THE_DEMO: &[&str] = &[
     "sync_use_folder",
     "backups",
     "restore_backup",
+    "unused_media",
+    "remove_unused",
     "libraries",
     "open_library",
     "export_library",
@@ -80,13 +83,11 @@ pub const AFTER_WRITES: &[&str] = &[
     "rewind_points",
     "rewind_preview",
     "rewinds",
-    "unused_media",
     "study",
     "today",
     "catching_up",
     "study_card",
     "rewind",
-    "remove_unused",
     "card_for_edit",
     "keep_cards",
     "discard_cards",
@@ -196,7 +197,9 @@ impl Demo {
     /// The command's own; `BadInput` for arguments that aren't its;
     /// `Failed` for a command only the app offers, or one no build has.
     pub fn call(&mut self, name: &str, value: Value) -> Result<Value, CommandError> {
-        if AFTER_WRITES.contains(&name) {
+        // An answer or an undo is queued behind any waiting edit in the app,
+        // so it is written after it here too.
+        if AFTER_WRITES.contains(&name) || matches!(name, "review" | "retract") {
             self.write_waiting()?;
         }
         match name {
@@ -391,8 +394,6 @@ fn studying(lib: &mut Library, name: &str, value: Value) -> Result<Value, Comman
         // between calls: the app's answer when it is idle.
         "rewind_progress" => answer(Option::<()>::None),
         "rewinds" => answer(crate::rewinds(lib)?),
-        "unused_media" => answer(crate::unused(lib)?),
-        "remove_unused" => answer(crate::remove_unused(lib)?),
         // The app's life: nothing to wait for, notice or start here.
         "retry_writes" | "launched" | "watch_library" => answer(()),
         "opening_notices" | "kept_written" => answer(Vec::<()>::new()),

@@ -251,3 +251,30 @@ fn card_writes(demo: Demo) -> usize {
     let events = demo.into_library().events_since(&VersionVector::default()).unwrap();
     events.into_iter().filter(|e| matches!(e.op, Op::SetCard { .. })).count()
 }
+
+/// An answer given while an edit of its card waits is written after the
+/// edit, as in the app: one to a cloze the edit removed is told gone.
+#[test]
+fn an_answer_is_written_after_the_edit_before_it() {
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let deck = commands::create_deck(&mut lib, "Rivers", None).unwrap();
+    let card = CardInput {
+        kind: CardKind::Cloze,
+        front: "{{c1::Nile}} and {{c2::Amazon}}".into(),
+        back: String::new(),
+        extra: String::new(),
+        choices: vec![],
+        tags: vec![],
+    };
+    let id = commands::add_cards(&mut lib, &deck, vec![card]).unwrap().remove(0);
+    let mut demo = Demo::new(lib);
+    let seen = seen(&mut demo, &id);
+    edit_later(&mut demo, &id, "editor-a", &seen, "{{c1::Nile}} and the Amazon");
+    let queued = call(
+        &mut demo,
+        "review",
+        json!({ "prompt": { "card": id, "key": "c2" }, "grade": "good", "mode": "flip", "durationMs": 4000 }),
+    );
+    let state = call(&mut demo, "settle_writes", json!({}));
+    assert_eq!(state["gone"], json!([queued["ticket"]]), "{state}");
+}
