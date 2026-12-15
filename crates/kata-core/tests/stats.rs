@@ -142,6 +142,28 @@ fn answers_from_a_clock_a_year_ahead_stay_out_of_the_30_days() {
     assert_eq!(s.studied, [0; 30]);
 }
 
+/// A card mastered on a clock a year ahead adds nothing after today: the
+/// graph ends at today, and its last point is today's.
+#[test]
+fn mastered_with_a_clock_a_year_ahead_stops_at_today() {
+    let mut l = Lib::new();
+    let p = l.cards(1, 10);
+    let mut at = NOW + 365 * DAY_MS;
+    loop {
+        l.clock.set(at);
+        l.lib.review(p[0], Grade::Easy, StudyMode::Flip, 5_000).unwrap();
+        let view = l.lib.card(p[0].card).unwrap().unwrap();
+        let (_, schedule) = view.prompts.iter().find(|(k, _)| *k == p[0].key).unwrap();
+        if f64::from(schedule.memory.unwrap().stability) >= MASTERED_DAYS {
+            break;
+        }
+        at = schedule.due_ms.unwrap().max(at + DAY_MS);
+    }
+    let s = l.stats();
+    let today = i32::try_from(NOW.div_euclid(DAY_MS)).unwrap();
+    assert!(s.mastered.iter().all(|&(d, _)| d <= today), "{:?}", s.mastered);
+}
+
 /// An answer is filed by the day it fell on in the zone the stats are asked
 /// in: near midnight, the same answer is on different days in two zones.
 #[test]
