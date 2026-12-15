@@ -459,6 +459,10 @@ pub struct WorkloadView {
     pub final_days: u32,
     /// `"likely_forget"` or `"every_card"`.
     pub final_cards: &'static str,
+    /// How cards from assistants and from other apps arrive: `"drafts"` or
+    /// `"straight"`.
+    pub assistant_cards: &'static str,
+    pub tool_cards: &'static str,
 }
 
 /// The workload settings as they stand.
@@ -481,6 +485,8 @@ pub fn workload(lib: &Library) -> Result<WorkloadView, CommandError> {
             FinalCards::LikelyForget => "likely_forget",
             FinalCards::EveryCard => "every_card",
         },
+        assistant_cards: w.assistant_cards.name(),
+        tool_cards: w.tool_cards.name(),
     })
 }
 

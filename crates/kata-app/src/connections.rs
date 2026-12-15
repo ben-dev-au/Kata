@@ -34,6 +34,11 @@ pub struct ConnectionsView {
     pub allowed: Vec<String>,
     #[serde(serialize_with = "state_name")]
     pub state: State,
+    /// Where `kata` installs to, written out in full for an assistant's
+    /// settings; `None` with no home folder.
+    pub command: Option<String>,
+    /// Whether `kata` is there.
+    pub installed: bool,
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde hands a field over by reference")]
@@ -86,7 +91,17 @@ impl Connections {
     #[must_use]
     pub fn view(&self) -> ConnectionsView {
         let Config { on, port, key, allowed } = self.config();
-        ConnectionsView { on, port, key, allowed, state: self.switch.state() }
+        let command = home().map(|home| command_at(&home));
+        let installed = command.as_ref().is_some_and(|c| c.symlink_metadata().is_ok());
+        ConnectionsView {
+            on,
+            port,
+            key,
+            allowed,
+            state: self.switch.state(),
+            command: command.map(|c| c.display().to_string()),
+            installed,
+        }
     }
 
     /// Turn the server on or off, on `port`, letting `allowed` connect
@@ -175,6 +190,87 @@ fn is_origin(address: &str) -> bool {
     address.chars().count() <= ADDRESS_CHARS && scheme_ok && host_ok
 }
 
+/// The person's home folder.
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// Where `kata` goes in `home`: a folder for a person's own commands.
+fn command_at(home: &Path) -> PathBuf {
+    home.join(".local/bin/kata")
+}
+
+/// What installing the `kata` command did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Installed {
+    Installed { path: String },
+    Refused { message: String },
+}
+
+/// Links `kata` in `home`'s `.local/bin` to `bundled`, the command the app
+/// carries, replacing a link already there (the app may have moved);
+/// where the link is.
+///
+/// # Errors
+/// In words for the person: the app carries no command, something else
+/// is there already, or the folder can't be written.
+pub fn install_cli_at(home: &Path, bundled: &Path) -> Result<PathBuf, String> {
+    if !bundled.is_file() {
+        return Err("This copy of Kata doesn't carry the kata command.".into());
+    }
+    let link = command_at(home);
+    let shown = link.display();
+    match link.symlink_metadata() {
+        Ok(found) if !found.file_type().is_symlink() => {
+            return Err(format!("There's already a file at {shown}; Kata leaves it alone."));
+        }
+        _ => {}
+    }
+    let folder = link.parent().unwrap_or(home);
+    std::fs::create_dir_all(folder).map_err(|e| format!("{} can't be made: {e}.", folder.display()))?;
+    // Made beside it, then moved over it, so a link already there is
+    // never missing.
+    let next = link.with_file_name("kata.next");
+    let _ = std::fs::remove_file(&next);
+    link_to(bundled, &next).map_err(|e| format!("{shown} can't be written: {e}."))?;
+    std::fs::rename(&next, &link).map_err(|e| format!("{shown} can't be written: {e}."))?;
+    Ok(link)
+}
+
+#[cfg(unix)]
+fn link_to(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn link_to(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("the kata command is for the Mac"))
+}
+
+/// Installs the `kata` command the app carries; see [`install_cli_at`].
+///
+/// # Errors
+/// Only if the worker thread fails; a refusal is an answer.
+#[tauri::command]
+pub async fn install_cli() -> Result<Installed, CommandError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Some(home) = home() else {
+            return Installed::Refused {
+                message: "No home folder is set, so there's nowhere to put it.".into(),
+            };
+        };
+        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("kata")));
+        let bundled = bundled.unwrap_or_default();
+        match install_cli_at(&home, &bundled) {
+            Ok(path) => Installed::Installed { path: path.display().to_string() },
+            Err(message) => Installed::Refused { message },
+        }
+    })
+    .await
+    .map_err(|e| CommandError::Failed { message: e.to_string() })
+}
+
 /// Connections for the app: the window's channel always, and the
 /// connections in `folder` (none without one: the library can't open then).
 pub fn manage<R: tauri::Runtime>(
@@ -187,6 +283,10 @@ pub fn manage<R: tauri::Runtime>(
     let window = Arc::new(Window::default());
     app.manage(Arc::clone(&window));
     let backend = Arc::new(ApiBackend::new(Arc::clone(shared), window));
+    // Other apps reach Kata on a computer; a phone has no Connections.
+    if cfg!(mobile) {
+        return;
+    }
     if let Some(Ok(connections)) = folder.map(|folder| {
         Connections::start(folder, backend, Some(Arc::new(kata_api::anki::Door::default())), holds)
     }) {
@@ -206,15 +306,18 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| CommandError::Failed { message: e.to_string() })?
 }
 
-/// Connections as they stand.
+/// Connections as they stand; `None` where there are none (a phone, or
+/// no data folder).
 ///
 /// # Errors
 /// Only if the worker thread fails.
 #[tauri::command]
-pub async fn connections_get(
-    connections: tauri::State<'_, Arc<Connections>>,
-) -> Result<ConnectionsView, CommandError> {
-    blocking(&connections, |c| Ok(c.view())).await
+pub async fn connections_get<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Option<ConnectionsView>, CommandError> {
+    use tauri::Manager;
+    let Some(connections) = app.try_state::<Arc<Connections>>() else { return Ok(None) };
+    blocking(&connections, |c| Ok(c.view())).await.map(Some)
 }
 
 /// Change Connections; see [`Connections::set`].

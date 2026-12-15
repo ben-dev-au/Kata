@@ -101,6 +101,57 @@ export interface KeepCounts {
   gone: number;
 }
 
+/** How many drafts and suggested changes wait. */
+export interface DraftCounts {
+  drafts: number;
+  suggestions: number;
+}
+
+/** A suggested change: the fields it sets, as safe HTML (`null` for one it leaves), and who wrote it. */
+export interface SuggestionView {
+  frontHtml: string | null;
+  backHtml: string | null;
+  extraHtml: string | null;
+  tags: string[] | null;
+  note: DraftNote;
+}
+
+/** A card waiting in Drafts: a draft (`draft` set), or a card with a suggested change. */
+export interface DraftCard {
+  id: string;
+  deck: string;
+  kind: CardKind;
+  frontHtml: string;
+  backHtml: string;
+  extraHtml: string;
+  tags: string[];
+  draft: DraftNote | null;
+  suggestion: SuggestionView | null;
+}
+
+/** The most cards one `draftCards` shows. */
+export const MOST_DRAFTS_SHOWN = 100;
+
+/** Whether the local server is answering: off, listening, its port taken by another app, or failed to start. */
+export type ConnectionsState = "off" | "listening" | "portInUse" | "failed";
+
+/** You › Connections: the local server other apps reach Kata through, on this computer only. */
+export interface Connections {
+  on: boolean;
+  port: number;
+  /** What other apps send to be let in. */
+  key: string;
+  /** Web addresses let in without the key. */
+  allowed: string[];
+  state: ConnectionsState;
+  /** Where the `kata` command installs to, in full; `null` with no home folder. */
+  command: string | null;
+  installed: boolean;
+}
+
+/** What installing the `kata` command did. */
+export type Installed = { kind: "installed"; path: string } | { kind: "refused"; message: string };
+
 export interface BrowseRow {
   id: string;
   deck: string;
@@ -204,7 +255,7 @@ export type Ask = "today" | "allDue" | "early";
 export const DAILY_MINUTES: readonly number[] = [5, 10, 15, 20, 30, 45, 60];
 
 /** A setting that syncs, by its stored name. */
-export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days" | "final_days" | "final_cards";
+export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days" | "final_days" | "final_cards" | "assistant_cards" | "tool_cards";
 
 /** What an assessment's last days offer besides what's due, weakest first (decision 96). */
 export type FinalCards = "likely_forget" | "every_card";
@@ -230,7 +281,14 @@ export interface Workload {
   /** The last days before an assessment, kept for review: its deck's new cards are spread over the days before them. */
   finalDays: number;
   finalCards: FinalCards;
+  /** How cards from assistants (through MCP) arrive (decision 67). */
+  assistantCards: Arrival;
+  /** How cards from other apps (through the AnkiConnect door) arrive. */
+  toolCards: Arrival;
 }
+
+/** Drafts wait to be kept; straight cards are studied at once, and an edit is made at once. */
+export type Arrival = "drafts" | "straight";
 
 /** What today offers, and what Home says about it. */
 export interface Today {
@@ -813,4 +871,23 @@ export interface CoreApi {
   mediaText(name: string): Promise<string>;
   /** Calls `listener` each time another app changes the library through Connections; returns the function that stops. */
   onChangedElsewhere(listener: () => void): () => void;
+  /** Calls `listener` with a search each time another app asks to show it in Browse; returns the function that stops. */
+  onBrowseAsked(listener: (query: string) => void): () => void;
+  /** Connections as they stand; `null` on a device without them (a phone). */
+  connections(): Promise<Connections | null>;
+  /** Turn the server on or off, on `port`, letting `allowed` in without the key; `badInput` for a port below 1024 or an address that isn't one. */
+  setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections>;
+  /** A new key; apps holding the old one are refused from now. */
+  newConnectionsKey(): Promise<Connections>;
+  /** Puts the `kata` command where a terminal finds it. */
+  installCli(): Promise<Installed>;
+  draftCounts(): Promise<DraftCounts>;
+  /** Every draft and card with a suggested change, in Browse's order. */
+  draftIds(): Promise<string[]>;
+  /** The cards `ids` names that still wait, at most `MOST_DRAFTS_SHOWN`. */
+  draftCards(ids: string[]): Promise<DraftCard[]>;
+  /** Keeps drafts (they join their decks) and suggested changes (their fields replace the card's). */
+  keepCards(ids: string[]): Promise<KeepCounts>;
+  /** Discards drafts (to Recently deleted, together) and suggested changes (the card stays as it is). */
+  discardCards(ids: string[]): Promise<KeepCounts>;
 }

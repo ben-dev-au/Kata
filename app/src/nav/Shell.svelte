@@ -52,6 +52,13 @@
   let noticesPx = $state(0);
 
   onMount(() => onBackSwipe(pages, back));
+  // Another app asked to show a search (AnkiConnect's guiBrowse).
+  onMount(() =>
+    library.core.onBrowseAsked((query) => {
+      browse.search(query);
+      router.go("browse");
+    }),
+  );
 
   const section = (key: number | undefined) => pages.querySelector<HTMLElement>(`[data-key="${String(key)}"]`);
 

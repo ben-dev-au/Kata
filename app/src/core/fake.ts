@@ -17,7 +17,11 @@ import {
   type BrowsePage,
   type BrowseQuery,
   type BrowseRow,
+  type Connections,
+  type DraftCard,
+  type DraftCounts,
   type DraftNote,
+  type Installed,
   type KeepCounts,
   type Suggestion,
   type CardEdit,
@@ -525,6 +529,18 @@ export class FakeCore implements CoreApi {
   readonly #drafts = new Map<string, FakeCard>();
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
+  readonly #browseAsked = new Set<(query: string) => void>();
+  #connections: Connections = {
+    on: false,
+    port: 8765,
+    key: "4f1c".repeat(16),
+    allowed: [],
+    state: "off",
+    command: "/Users/someone/.local/bin/kata",
+    installed: false,
+  };
+  /** Keys made so far, so each new one differs. */
+  #keys = 0;
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
@@ -1500,6 +1516,115 @@ export class FakeCore implements CoreApi {
     for (const listener of this.#elsewhere) {
       listener();
     }
+  }
+
+  onBrowseAsked(listener: (query: string) => void): () => void {
+    this.#browseAsked.add(listener);
+    return () => this.#browseAsked.delete(listener);
+  }
+
+  /** For tests: as if another app asked Kata to show `query` in Browse. */
+  browseAsked(query: string): void {
+    for (const listener of this.#browseAsked) listener(query);
+  }
+
+  connections(): Promise<Connections | null> {
+    return this.#answer(() => ({ ...this.#connections, allowed: [...this.#connections.allowed] }));
+  }
+
+  setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections> {
+    return this.#answer(() => {
+      if (!Number.isInteger(port) || port < 1024 || port > 65_535) {
+        throw new CoreError({ kind: "badInput", message: `Port ${String(port)} is kept for the system; choose one from 1024 to 65535.` });
+      }
+      const kept: string[] = [];
+      for (const address of allowed.map((a) => a.trim())) {
+        if (!/^[a-z][a-z0-9+.-]*:\/\/[^/\s:]+(:\d+)?$/i.test(address) || address.length > 200) {
+          throw new CoreError({ kind: "badInput", message: `${address} isn't a web address like https://example.com.` });
+        }
+        if (!kept.includes(address)) kept.push(address);
+      }
+      this.#connections = { ...this.#connections, on, port, allowed: kept, state: on ? "listening" : "off" };
+      return { ...this.#connections, allowed: [...kept] };
+    });
+  }
+
+  newConnectionsKey(): Promise<Connections> {
+    return this.#answer(() => {
+      this.#keys += 1;
+      const key = Array.from({ length: 64 }, (_, i) => ((i * 7 + this.#keys * 13) % 16).toString(16)).join("");
+      this.#connections = { ...this.#connections, key };
+      return { ...this.#connections };
+    });
+  }
+
+  installCli(): Promise<Installed> {
+    return this.#answer(() => {
+      this.#connections = { ...this.#connections, installed: true };
+      return { kind: "installed", path: this.#connections.command ?? "" } as const;
+    });
+  }
+
+  draftCounts(): Promise<DraftCounts> {
+    return this.#answer(() => ({ drafts: this.#drafts.size, suggestions: [...this.#cardsById.values()].filter((c) => c.suggestion).length }));
+  }
+
+  draftIds(): Promise<string[]> {
+    return this.#answer(() => this.#waiting().map((c) => c.id));
+  }
+
+  draftCards(ids: string[]): Promise<DraftCard[]> {
+    return this.#answer(() => {
+      if (ids.length > 100) throw new CoreError({ kind: "badInput", message: "at most 100 drafts at once" });
+      const shown: DraftCard[] = [];
+      for (const cardId of ids) {
+        parsedId(cardId);
+        const card = this.#drafts.get(cardId) ?? this.#cardsById.get(cardId);
+        if (!card || (!card.draft && !card.suggestion)) continue;
+        const change = card.suggestion;
+        shown.push({
+          id: card.id,
+          deck: card.deck,
+          kind: card.kind,
+          frontHtml: html(card.front),
+          backHtml: html(card.back),
+          extraHtml: html(card.extra),
+          tags: [],
+          draft: card.draft ?? null,
+          suggestion: change
+            ? {
+                frontHtml: change.front === null ? null : html(change.front),
+                backHtml: change.back === null ? null : html(change.back),
+                extraHtml: change.extra === null ? null : html(change.extra),
+                tags: change.tags,
+                note: change.note,
+              }
+            : null,
+        });
+      }
+      return shown;
+    });
+  }
+
+  keepCards(ids: string[]): Promise<KeepCounts> {
+    return this.#answer(() => {
+      ids.forEach(parsedId);
+      return this.keepDrafts(ids);
+    });
+  }
+
+  discardCards(ids: string[]): Promise<KeepCounts> {
+    return this.#answer(() => {
+      ids.forEach(parsedId);
+      return this.discardDrafts(ids);
+    });
+  }
+
+  /** Drafts and cards with a suggested change, by deck as Home lists them, then oldest first. */
+  #waiting(): FakeCard[] {
+    const order = new Map(this.#decks.map((d, i) => [d.id, i]));
+    const waiting = [...this.#drafts.values(), ...[...this.#cardsById.values()].filter((c) => c.suggestion)];
+    return waiting.sort((a, b) => (order.get(a.deck) ?? 0) - (order.get(b.deck) ?? 0) || a.added - b.added || a.id.localeCompare(b.id));
   }
 
   mediaText(name: string): Promise<string> {

@@ -605,6 +605,7 @@ describe("Back and the controls that open pages", () => {
     { file: "nav/library-pages.ts", page: "import", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=import]")) },
     { file: "nav/library-pages.ts", page: "archived", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=archived]")) },
     { file: "nav/library-pages.ts", page: "deleted", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=deleted]")) },
+    { file: "nav/library-pages.ts", page: "connections", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=connections]")) },
   ];
 
   async function openBrowse(app: Mounted): Promise<HTMLElement> {

@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Every card: search as you type, filter by state or deck. With nothing
-     searched, the collections come first. -->
+     searched, the collections come first. While drafts or suggested
+     changes wait, a Drafts chip shows them in place of the cards. -->
 <script lang="ts">
   import { MAX_SEARCH, type BrowseRow, type CardState } from "../core/api";
   import CardList from "../list/CardList.svelte";
+  import Drafts from "../list/Drafts.svelte";
   import { listOf } from "../list/pages";
   import Icon from "../nav/Icon.svelte";
   import { useApp } from "../nav/context";
@@ -23,6 +25,22 @@
   ];
 
   let field = $state<HTMLInputElement>();
+  /** Drafts and suggested changes waiting, read again with each change. */
+  let waiting = $state(0);
+  let countReads = 0;
+
+  $effect(() => {
+    void library.changes;
+    const read = ++countReads;
+    library.core.draftCounts().then(
+      (counts) => {
+        if (read === countReads) waiting = counts.drafts + counts.suggestions;
+      },
+      () => undefined,
+    );
+  });
+
+  const showingDrafts = $derived(browse.drafts && waiting > 0);
   let count = $state<number | null>(null);
   let failed = $state(false);
   /** The last count answered, kept while the next search is on its way. */
@@ -89,15 +107,18 @@
 <PageHead title="Browse" />
 <label class="search">
   <Icon name="search" />
-  <input type="search" placeholder="Search cards" aria-label="Search cards" maxlength={MAX_SEARCH} bind:value={browse.text} bind:this={field} />
+  <input type="search" placeholder="Search cards" aria-label="Search cards" maxlength={MAX_SEARCH} bind:value={browse.text} bind:this={field} oninput={() => (browse.drafts = false)} />
 </label>
 <div class="chips">
   <fieldset>
     <legend class="hidden">Show</legend>
     {#each CHIPS as [state, label] (label)}
-      <label class="chip"><input type="radio" name="browse-state" checked={browse.state === state} onchange={() => (browse.state = state)} />{label}</label>
+      <label class="chip"><input type="radio" name="browse-state" checked={browse.state === state && !showingDrafts} onchange={() => ((browse.state = state), (browse.drafts = false))} />{label}</label>
     {/each}
   </fieldset>
+  {#if waiting > 0}
+    <button class="chip waiting" aria-pressed={showingDrafts} data-drafts-chip onclick={() => (browse.drafts = !showingDrafts)}>Drafts <b>{waiting.toLocaleString("en-AU")}</b></button>
+  {/if}
   {#if browse.deck !== null}
     <span class="chip deck" data-deck-chip>
       <span dir="auto">{filterDeck}</span>
@@ -106,18 +127,22 @@
   {/if}
 </div>
 
-{#if !searching}
-  <h2 class="section">Collections</h2>
-  <Rows {rows} kind="collection" />
-{/if}
+{#if showingDrafts}
+  <Drafts onempty={() => (browse.drafts = false)} />
+{:else}
+  {#if !searching}
+    <h2 class="section">Collections</h2>
+    <Rows {rows} kind="collection" />
+  {/if}
 
-<h2 class="section count" data-count-heading aria-live="polite">{shown === null ? "Cards" : cards(shown)}</h2>
-{#if failed}
-  <p class="note" data-search-failed role="alert">Kata couldn't search. Try again.</p>
-{:else if count === 0}
-  <p class="note" data-no-matches>{searched.trim() !== "" ? "No cards match. Try fewer words." : filtered ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
+  <h2 class="section count" data-count-heading aria-live="polite">{shown === null ? "Cards" : cards(shown)}</h2>
+  {#if failed}
+    <p class="note" data-search-failed role="alert">Kata couldn't search. Try again.</p>
+  {:else if count === 0}
+    <p class="note" data-no-matches>{searched.trim() !== "" ? "No cards match. Try fewer words." : filtered ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
+  {/if}
+  <CardList {source} changes={library.changes} label="Cards" {deckName} onopen={openCard} bind:count bind:failed />
 {/if}
-<CardList {source} changes={library.changes} label="Cards" {deckName} onopen={openCard} bind:count bind:failed />
 
 <style>
   .search {
@@ -203,6 +228,29 @@
     background: var(--ink);
     box-shadow: none;
     color: var(--surface);
+  }
+
+  /* Waiting to be kept: the chip's edge is dashed, as each draft's is. */
+  .waiting {
+    border: 0;
+    box-shadow: none;
+    outline: 1.5px dashed var(--line);
+    outline-offset: -1.5px;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+
+  .waiting[aria-pressed="true"] {
+    outline: 0;
+    background: var(--ink);
+    color: var(--surface);
+  }
+
+  .waiting:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
   }
 
   .chip:has(input:focus-visible) {

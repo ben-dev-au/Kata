@@ -67,4 +67,10 @@ pub const COMMANDS: &[&str] = &[
     "connections_set",
     "connections_new_key",
     "watch_library",
+    "install_cli",
+    "draft_counts",
+    "draft_ids",
+    "draft_cards",
+    "keep_cards",
+    "discard_cards",
 ];

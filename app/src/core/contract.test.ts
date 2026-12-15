@@ -145,6 +145,24 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.keepClangFormat(args as Uint8Array);
         case "rustfmt":
           return await fake.rustfmt();
+        case "connections_get":
+          return await fake.connections();
+        case "connections_set":
+          return await fake.setConnections(a["on"] as boolean, a["port"] as number, a["allowed"] as string[]);
+        case "connections_new_key":
+          return await fake.newConnectionsKey();
+        case "install_cli":
+          return await fake.installCli();
+        case "draft_counts":
+          return await fake.draftCounts();
+        case "draft_ids":
+          return await fake.draftIds();
+        case "draft_cards":
+          return await fake.draftCards(a["ids"] as string[]);
+        case "keep_cards":
+          return await fake.keepCards(a["ids"] as string[]);
+        case "discard_cards":
+          return await fake.discardCards(a["ids"] as string[]);
         default:
           throw new Error(`no command ${command}`);
       }
@@ -692,6 +710,8 @@ describe.each(studyCores)("%s study", (_, over) => {
       nearDays: 5,
       finalDays: 2,
       finalCards: "likely_forget",
+      assistantCards: "drafts",
+      toolCards: "straight",
     });
     await core.setSetting("daily_minutes", "20");
     await core.setSetting("easy_days", "[7,6,6]");
@@ -700,8 +720,10 @@ describe.each(studyCores)("%s study", (_, over) => {
     expect([set.dailyMinutes, set.easyDays, set.holidays]).toEqual([20, [6, 7], [{ from: "2027-01-04", to: "2027-01-08" }]]);
     await core.setSetting("final_days", "3");
     await core.setSetting("final_cards", '"every_card"');
+    await core.setSetting("assistant_cards", '"straight"');
+    await core.setSetting("tool_cards", '"drafts"');
     const last = await core.workload();
-    expect([last.finalDays, last.finalCards]).toEqual([3, "every_card"]);
+    expect([last.finalDays, last.finalCards, last.assistantCards, last.toolCards]).toEqual([3, "every_card", "straight", "drafts"]);
     const bad = [
       ["daily_minutes", "-5"],
       ["daily_minutes", "7"],
@@ -714,6 +736,8 @@ describe.each(studyCores)("%s study", (_, over) => {
       ["final_days", "15"],
       ["final_cards", '"all"'],
       ["final_cards", "1"],
+      ["assistant_cards", '"later"'],
+      ["tool_cards", "true"],
       ["no_such", "1"],
     ] as const;
     for (const [name, value] of bad) {
@@ -1078,4 +1102,40 @@ test("the large library's first study page comes quickly", async () => {
   const page = await core.study({ scope: { kind: "all" }, mode: "multiple_choice", day: todayHere(), cards: 20 }, null, 20);
   expect(page.prompts).toHaveLength(20);
   expect(performance.now() - started).toBeLessThan(2_000);
+});
+
+describe.each(studyCores)("%s drafts and connections", (_, over) => {
+  const note = { by: "Claude Desktop", source: "Notes", passage: null };
+
+  test("drafts and suggestions are listed, shown, kept and discarded", async () => {
+    const fake = new FakeCore({ decks: 0, cards: 0 });
+    const core = over(fake);
+    const deck = await core.createDeck("Cells", null);
+    const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
+    const [one, two] = [fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note), fake.addDraftCard(deck, "basic", "Golgi", "Packs", note)];
+    fake.suggestChange(card, { front: null, back: "Power plant", extra: null, tags: null, note: { ...note, by: "Claude Code" } });
+    expect(await core.draftCounts()).toEqual({ drafts: 2, suggestions: 1 });
+    const ids = await core.draftIds();
+    expect(new Set(ids)).toEqual(new Set([one, two, card]));
+    const shown = await core.draftCards(ids);
+    const change = shown.find((c) => c.id === card)?.suggestion;
+    expect([change?.frontHtml, change?.backHtml?.includes("Power plant"), change?.note.by]).toEqual([null, true, "Claude Code"]);
+    expect(shown.find((c) => c.id === one)?.draft?.by).toBe("Claude Desktop");
+    expect(await core.keepCards([one ?? "", card])).toEqual({ drafts: 1, suggestions: 1, gone: 0 });
+    expect(await core.discardCards([two ?? ""])).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
+    expect(await core.draftIds()).toEqual([]);
+    expect((await failure(core.draftCards(["x"]))).kind).toBe("badId");
+  });
+
+  test("connections turn on, keep addresses and renew the key", async () => {
+    const core = over(new FakeCore({ decks: 0, cards: 0 }));
+    const before = await core.connections();
+    expect([before?.on, before?.state, before?.port]).toEqual([false, "off", 8765]);
+    const on = await core.setConnections(true, 8765, [" https://example.com", "https://example.com"]);
+    expect([on.on, on.state, on.allowed]).toEqual([true, "listening", ["https://example.com"]]);
+    expect((await core.newConnectionsKey()).key).not.toBe(on.key);
+    expect((await failure(core.setConnections(true, 80, []))).kind).toBe("badInput");
+    expect((await failure(core.setConnections(true, 8765, ["example"]))).kind).toBe("badInput");
+    expect(await core.installCli()).toEqual({ kind: "installed", path: "/Users/someone/.local/bin/kata" });
+  });
 });

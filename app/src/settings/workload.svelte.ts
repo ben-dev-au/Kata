@@ -3,7 +3,7 @@
 // that sync. They sync with the library, so each change is saved as it's
 // made, one after another so the last one chosen lands last. A save that
 // fails reads the library again.
-import type { CoreApi, FinalCards, Holiday, SettingName, Workload } from "../core/api";
+import type { Arrival, CoreApi, FinalCards, Holiday, SettingName, Workload } from "../core/api";
 
 const COULD_NOT_SAVE = "Kata couldn't save that. Try again.";
 
@@ -55,6 +55,13 @@ export class WorkloadSettings {
 
   setFinalCards(cards: FinalCards): Promise<void> {
     return this.#save({ finalCards: cards }, "final_cards", JSON.stringify(cards));
+  }
+
+  /** How cards from assistants, or from other apps, arrive. */
+  setArrival(from: "assistants" | "tools", arrival: Arrival): Promise<void> {
+    return from === "assistants"
+      ? this.#save({ assistantCards: arrival }, "assistant_cards", JSON.stringify(arrival))
+      : this.#save({ toolCards: arrival }, "tool_cards", JSON.stringify(arrival));
   }
 
   toggleEasyDay(day: number): Promise<void> {

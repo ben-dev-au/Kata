@@ -7,6 +7,7 @@ pub mod app_quit;
 pub mod commands;
 pub mod connections;
 pub mod data_folder;
+pub mod drafts;
 mod editor_commands;
 pub mod formatter_store;
 mod import_commands;
@@ -297,6 +298,49 @@ async fn restore_deleted(
     id: String,
 ) -> Result<(), CommandError> {
     on_library(shared, timing, move |lib| commands::restore_deleted(lib, &kind, &id)).await
+}
+
+#[tauri::command]
+async fn draft_counts(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<kata_core::store::DraftCounts, CommandError> {
+    after_own_writes(shared, timing, |lib| drafts::draft_counts(lib)).await
+}
+
+#[tauri::command]
+async fn draft_ids(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<Vec<String>, CommandError> {
+    after_own_writes(shared, timing, |lib| drafts::draft_ids(lib)).await
+}
+
+#[tauri::command]
+async fn draft_cards(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    ids: Vec<String>,
+) -> Result<Vec<drafts::DraftCard>, CommandError> {
+    after_own_writes(shared, timing, move |lib| drafts::draft_cards(lib, &ids)).await
+}
+
+#[tauri::command]
+async fn keep_cards(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    ids: Vec<String>,
+) -> Result<kata_core::store::KeepCounts, CommandError> {
+    write_after_writes(shared, timing, move |lib| drafts::keep_cards(lib, &ids)).await
+}
+
+#[tauri::command]
+async fn discard_cards(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    ids: Vec<String>,
+) -> Result<kata_core::store::KeepCounts, CommandError> {
+    write_after_writes(shared, timing, move |lib| drafts::discard_cards(lib, &ids)).await
 }
 
 #[tauri::command]
@@ -598,7 +642,13 @@ fn commands_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bo
         connections::connections_get,
         connections::connections_set,
         connections::connections_new_key,
-        connections::watch_library
+        connections::watch_library,
+        connections::install_cli,
+        draft_counts,
+        draft_ids,
+        draft_cards,
+        keep_cards,
+        discard_cards
     ]
 }
 
