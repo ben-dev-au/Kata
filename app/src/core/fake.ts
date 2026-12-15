@@ -523,6 +523,8 @@ export class FakeCore implements CoreApi {
   readonly #cardsById = new Map<string, FakeCard>();
   /** Drafts waiting to be kept, apart from the decks' cards. */
   readonly #drafts = new Map<string, FakeCard>();
+  /** Told when another app changes the library. */
+  readonly #elsewhere = new Set<() => void>();
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
@@ -1486,6 +1488,18 @@ export class FakeCore implements CoreApi {
   importForget(id: ImportId): Promise<void> {
     this.#imports.forget(id);
     return Promise.resolve();
+  }
+
+  onChangedElsewhere(listener: () => void): () => void {
+    this.#elsewhere.add(listener);
+    return () => this.#elsewhere.delete(listener);
+  }
+
+  /** As if another app changed the library through Connections. */
+  changedElsewhere(): void {
+    for (const listener of this.#elsewhere) {
+      listener();
+    }
   }
 
   mediaText(name: string): Promise<string> {

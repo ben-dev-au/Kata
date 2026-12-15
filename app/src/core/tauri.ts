@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   CoreError,
   type Accents,
@@ -69,7 +69,14 @@ const IMPORT_CHUNK = 8 * 1024 * 1024;
 /** The header a chunk names its import by, as the core reads it. */
 const IMPORT_HEADER = "kata-import";
 
+/** What the window hears from other apps through Connections. */
+type Elsewhere = { kind: "changed" } | { kind: "browse"; query: string };
+
 export class TauriCore implements CoreApi {
+  /** Told when another app changes the library. */
+  readonly #elsewhere = new Set<() => void>();
+  #watching = false;
+
   appInfo(): Promise<AppInfo> {
     return call("app_info");
   }
@@ -316,4 +323,29 @@ export class TauriCore implements CoreApi {
   previewCard(card: CardInput): Promise<CardPreview> {
     return call("preview_card", { card });
   }
+
+  onChangedElsewhere(listener: () => void): () => void {
+    this.#elsewhere.add(listener);
+    if (!this.#watching) {
+      this.#watching = true;
+      // A channel opened by a command of Kata's own: the window needs no
+      // permission to listen beyond Kata's commands.
+      const channel = new Channel<Elsewhere>();
+      channel.onmessage = (event) => {
+        if (event.kind === "changed") {
+          for (const told of this.#elsewhere) {
+            told();
+          }
+        }
+      };
+      call("watch_library", { onEvent: channel }).catch(() => {
+        // Without it the window still reads again on focus; the next listener asks again.
+        this.#watching = false;
+      });
+    }
+    return () => {
+      this.#elsewhere.delete(listener);
+    };
+  }
+
 }

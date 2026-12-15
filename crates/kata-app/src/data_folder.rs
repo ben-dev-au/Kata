@@ -50,8 +50,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The lock file's name in the data folder.
-pub const LOCK_FILE: &str = "kata.lock";
+/// The lock file's name in the data folder; the `kata` command tries it to
+/// learn whether Kata is open.
+pub use kata_api::lock::LOCK_FILE;
 
 /// How often a lock that fails is tried, and the pause before each retry.
 const LOCK_TRIES: u32 = 3;

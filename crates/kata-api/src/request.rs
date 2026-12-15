@@ -244,8 +244,7 @@ pub struct ImportedView {
 
 /// Why a request was refused, in words for whoever sent it: what was wrong,
 /// and what to do.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
     BadInput(String),
     NotFound(String),
@@ -279,6 +278,31 @@ impl fmt::Display for ApiError {
 }
 
 impl std::error::Error for ApiError {}
+
+impl ApiError {
+    /// What kind of refusal, by name.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::BadInput(_) => "badInput",
+            Self::NotFound(_) => "notFound",
+            Self::TooLarge { .. } => "tooLarge",
+            Self::Unsupported(_) => "unsupported",
+            Self::Busy(_) => "busy",
+            Self::Failed(_) => "failed",
+        }
+    }
+
+    /// As sent: `{"kind", "message"}`, and `"field"` for one too large.
+    #[must_use]
+    pub fn wire(&self) -> serde_json::Value {
+        let mut wire = serde_json::json!({ "kind": self.kind(), "message": self.to_string() });
+        if let Self::TooLarge { field } = self {
+            wire["field"] = serde_json::json!(field);
+        }
+        wire
+    }
+}
 
 impl From<crate::checks::TooLarge> for ApiError {
     fn from(e: crate::checks::TooLarge) -> Self {

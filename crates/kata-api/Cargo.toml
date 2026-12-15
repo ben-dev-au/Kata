@@ -8,6 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The key's random bytes. Already in the build through uuid.
+getrandom.workspace = true
+# Reading a request's head; no dependencies of its own.
+httparse.workspace = true
 kata-core.workspace = true
 # Importing a file someone names.
 kata-import.workspace = true

@@ -811,4 +811,6 @@ export interface CoreApi {
   importForget(id: ImportId): Promise<void>;
   /** A long field's text kept as a file when it came in, by its `media/<name>.txt` link ("Show all"). */
   mediaText(name: string): Promise<string>;
+  /** Calls `listener` each time another app changes the library through Connections; returns the function that stops. */
+  onChangedElsewhere(listener: () => void): () => void;
 }

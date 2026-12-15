@@ -220,7 +220,8 @@ export class Library {
    * open (a new zone reads again at once, its day or not). The day's end is
    * the core's, never one worked out here. Read
    * the library again whenever the app comes back (window focus, or into
-   * view on a phone), as another window may have changed it, or the
+   * view on a phone), as another window may have changed it, or another
+   * app changes it through Connections, or the
    * computer slept through midnight. Returns the function that stops
    * watching.
    */
@@ -249,10 +250,13 @@ export class Library {
       }
     };
     arm();
+    // Another app (through Connections) changed it.
+    const stopElsewhere = this.core.onChangedElsewhere(read);
     const minutely = setInterval(check, MINUTE_MS);
     window.addEventListener("focus", read);
     document.addEventListener("visibilitychange", shown);
     return () => {
+      stopElsewhere();
       this.#onRead = null;
       clearTimeout(timer);
       clearInterval(minutely);

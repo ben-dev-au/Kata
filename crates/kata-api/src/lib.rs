@@ -7,10 +7,13 @@
 mod backend;
 pub mod base64;
 pub mod checks;
+pub mod config;
 mod import;
+pub mod lock;
 pub mod names;
 mod ops;
 mod request;
+pub mod server;
 mod tree;
 
 pub use backend::{Backend, Caller, Direct};

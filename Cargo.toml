@@ -43,6 +43,9 @@ crc32fast = "1.5"
 # Naming images by their content (SHA-256). Already in the app's build
 # through Tauri's code generation.
 sha2 = "0.11"
+# Reading an HTTP request's head for the local API: no dependencies of its
+# own (hyper's parser, without hyper).
+httparse = "1"
 # Searching bytes for a word. Already in the build through syntect.
 memchr = "2.8"
 # Folding accents for search, as the index does. Already in the build

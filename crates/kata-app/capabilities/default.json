@@ -64,6 +64,10 @@
     "allow-import-progress",
     "allow-import-stop",
     "allow-import-forget",
-    "allow-media-text"
+    "allow-media-text",
+    "allow-connections-get",
+    "allow-connections-set",
+    "allow-connections-new-key",
+    "allow-watch-library"
   ]
 }

@@ -63,4 +63,8 @@ pub const COMMANDS: &[&str] = &[
     "import_stop",
     "import_forget",
     "media_text",
+    "connections_get",
+    "connections_set",
+    "connections_new_key",
+    "watch_library",
 ];
