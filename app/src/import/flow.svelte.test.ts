@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
 import { CoreError } from "../core/api";
 import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
-import { ImportFlow } from "./flow.svelte";
+import { ImportFlow, POLL_MS } from "./flow.svelte";
 
 /** A reply held until the test lets it go. */
 function held<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -150,4 +150,30 @@ test("a file that moved since its plan says so, and the screen waits for it agai
   await flow.start();
   expect(flow.stage).toBe("choose");
   expect(flow.problem).toBe(moved);
+});
+
+test("opening Import again while an import carries on shows it, to its end", async () => {
+  const core = new FakeCore();
+  const written = vi.fn(() => Promise.resolve());
+  const flow = new ImportFlow(core, written);
+  const rows = Array.from({ length: 450 }, (_, i) => `term ${String(i)},meaning ${String(i)}`).join("\n");
+  await flow.pasteText(`Term,Definition\n${rows}\n`);
+  core.pauseImportAfter(1);
+  await flow.start();
+  await flow.leave();
+  expect(new ImportFlow(new FakeCore(), written).resume()).toBe(false);
+  const again = new ImportFlow(core, written);
+  expect(again.resume()).toBe(true);
+  expect(again.stage).toBe("importing");
+  expect(again.plan?.cards).toBe(450);
+  const forget = vi.spyOn(core, "importForget");
+  core.resumeImport();
+  await vi.waitFor(() => expect(again.stage).toBe("done"), { timeout: 5_000 });
+  expect(again.summary?.added).toBe(450);
+  // The background follow stood down: the library heard once, and the
+  // import stays until this screen lets it go.
+  await new Promise((settle) => setTimeout(settle, POLL_MS * 3));
+  expect(written).toHaveBeenCalledTimes(1);
+  expect(forget).not.toHaveBeenCalled();
+  expect(new ImportFlow(core, written).resume()).toBe(false);
 });

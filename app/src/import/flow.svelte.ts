@@ -23,6 +23,18 @@ export function problemOf(error: unknown): string {
   return "Kata couldn't read that. Try again.";
 }
 
+/** An import left running when its screen closed, followed to its end;
+ * the next Import screen on the same core takes it back. */
+interface Carried {
+  core: CoreApi;
+  id: ImportId;
+  plan: ImportPlan | null;
+  run: ImportRun | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+let carried: Carried | null = null;
+
 export class ImportFlow {
   stage: Stage = $state("choose");
   plan: ImportPlan | null = $state.raw(null);
@@ -241,22 +253,48 @@ export class ImportFlow {
     this.#generation += 1;
     const core = this.#core;
     const written = this.#written;
+    const mine: Carried = { core, id, plan: this.plan, run: this.run, timer: null };
+    carried = mine;
+    // Each step stands down once another screen has taken the import back.
     const follow = (): void => {
-      setTimeout(() => {
+      mine.timer = setTimeout(() => {
+        mine.timer = null;
         void core.importProgress(id).then(
           async (run) => {
+            if (carried !== mine) return;
+            mine.run = run;
             if (run.state === "running" || run.state === "waiting") {
               follow();
               return;
             }
+            carried = null;
             await written();
             await core.importForget(id).catch(() => undefined);
           },
-          () => undefined,
+          () => {
+            // Gone, or the core can't say: nothing left to follow.
+            if (carried === mine) carried = null;
+          },
         );
       }, POLL_MS);
     };
     follow();
+  }
+
+  /** Takes back an import a closed Import screen left running, showing
+   * its progress to its end; `false` when there is none. */
+  resume(): boolean {
+    const mine = carried;
+    if (mine?.core !== this.#core || this.stage !== "choose" || this.#id !== null) return false;
+    carried = null;
+    if (mine.timer !== null) clearTimeout(mine.timer);
+    this.#generation += 1;
+    this.#id = mine.id;
+    this.plan = mine.plan;
+    this.run = mine.run;
+    this.stage = "importing";
+    this.#poll();
+    return true;
   }
 
   async stop(): Promise<void> {

@@ -405,3 +405,42 @@ fn a_dropped_package_moved_or_changed_after_its_plan_is_refused_with_why() {
     imports.start(id, version, Arc::clone(&library)).unwrap();
     assert!(matches!(finished(&imports, id), RunView::Done { .. }));
 }
+
+/// The library held shut until the test opens it: an import started on it
+/// stays running meanwhile.
+struct Gate {
+    library: Mutex<Library>,
+    open: Mutex<bool>,
+    opened: std::sync::Condvar,
+}
+
+impl LibraryAccess for Gate {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.opened.wait(open).unwrap();
+        }
+        drop(open);
+        f(&mut self.library.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_second_import_waits_for_the_one_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Mutex::new(open(dir.path()));
+    let first = imports.drop_path(&csv(dir.path(), "first.csv", 3)).unwrap();
+    assert_eq!(imports.take_dropped(), Some(first));
+    let second = imports.drop_path(&csv(dir.path(), "second.csv", 3)).unwrap();
+    let first_plan = imports.plan(first, &PlanOptions::default(), &library).unwrap();
+    let second_plan = imports.plan(second, &PlanOptions::default(), &library).unwrap();
+    let gate = Arc::new(Gate { library, open: Mutex::new(false), opened: std::sync::Condvar::new() });
+    imports.start(first, first_plan.version, Arc::clone(&gate)).unwrap();
+    assert!(imports.start(second, second_plan.version, Arc::clone(&gate)).is_err(), "one import at a time");
+    *gate.open.lock().unwrap() = true;
+    gate.opened.notify_all();
+    assert!(matches!(finished(&imports, first), RunView::Done { .. }));
+    imports.start(second, second_plan.version, Arc::clone(&gate)).unwrap();
+    assert!(matches!(finished(&imports, second), RunView::Done { .. }));
+}

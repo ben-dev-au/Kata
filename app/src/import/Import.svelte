@@ -16,6 +16,8 @@
   const { params: _params }: { params: Params } = $props();
   const { library, router } = useApp();
   const flow = new ImportFlow(library.core, () => library.settle());
+  // An import left writing when this screen last closed shows again.
+  flow.resume();
   let pasting = $state(false);
   let pasted = $state("");
   const id = $props.id();

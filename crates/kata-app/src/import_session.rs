@@ -37,6 +37,8 @@ const SAMPLE_ROWS: usize = 3;
 /// oldest that isn't running.
 pub const MAX_OPEN: usize = 8;
 
+/// Start while another import is writing.
+const RUNNING: &str = "Another import is still running. Wait for it to finish, then import this file.";
 /// A dropped package moved or replaced between its plan and Import.
 const MOVED: &str = "The file has moved or changed since it was read. Drop it again.";
 const TOO_MANY: &str = "Too many imports are running. Wait for one to finish, then try again.";
@@ -480,6 +482,12 @@ impl Imports {
             return Err(unreadable(MOVED));
         }
         {
+            // One import writes at a time: held while this one is marked
+            // running, so two can't both find none running.
+            let sessions = lock(&self.sessions);
+            if sessions.iter().any(|(other, s)| *other != id && matches!(*lock(&s.run), Run::Running(_))) {
+                return Err(CommandError::BadInput { message: RUNNING.into() });
+            }
             let mut run = lock(&session.run);
             if session.let_go.load(Ordering::SeqCst) {
                 return Err(CommandError::BadId { id: id.to_string() });
