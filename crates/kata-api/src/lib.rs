@@ -8,6 +8,7 @@ pub mod anki;
 mod backend;
 pub mod base64;
 pub mod checks;
+pub mod client;
 pub mod config;
 mod import;
 pub mod lock;
@@ -19,6 +20,9 @@ pub mod server;
 mod tree;
 
 pub use backend::{Backend, Caller, Direct};
+
+/// The library's file in Kata's folder.
+pub const LIBRARY_FILE: &str = "library.kata";
 pub use checks::{CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS, TooLarge};
 pub use ops::run;
 pub use request::{

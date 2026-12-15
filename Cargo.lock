@@ -1965,6 +1965,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-cli"
+version = "0.1.0"
+dependencies = [
+ "kata-api",
+ "kata-core",
+ "kata-import",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kata-core"
 version = "0.1.0"
 dependencies = [

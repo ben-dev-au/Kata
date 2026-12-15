@@ -191,7 +191,7 @@ pub enum Response {
 }
 
 /// A deck, by its path: its collection first, then each deck above it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckLine {
     pub id: String,
@@ -205,7 +205,7 @@ pub struct DeckLine {
 }
 
 /// A card in a page of matches.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardLine {
     pub id: String,
@@ -218,7 +218,7 @@ pub struct CardLine {
 }
 
 /// A card in full.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardView {
     pub id: String,
@@ -241,7 +241,7 @@ pub struct CardView {
 }
 
 /// What an import did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedView {
     pub added: u32,
@@ -290,7 +290,73 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// A page of matches as sent.
+#[derive(Deserialize)]
+struct PageWire {
+    cards: Vec<CardLine>,
+    after: Option<String>,
+    left: u32,
+}
+
+#[derive(Deserialize)]
+struct MediaWire {
+    link: String,
+}
+
+impl Response {
+    /// The answer to `request` as sent over the wire: which shape it takes
+    /// depends on what was asked.
+    ///
+    /// # Errors
+    /// When `value` isn't that shape.
+    pub fn read(request: &Request, value: serde_json::Value) -> Result<Self, serde_json::Error> {
+        use serde_json::from_value as from;
+        Ok(match request {
+            Request::Decks => Self::Decks(from(value)?),
+            Request::CreateDeck { .. } | Request::AddCards { .. } => Self::Ids(from(value)?),
+            Request::Find { .. } => {
+                let PageWire { cards, after, left } = from(value)?;
+                Self::Page { cards, after, left }
+            }
+            Request::Card { .. } => Self::Card(from(value)?),
+            Request::AddMedia { .. } => Self::Media { link: from::<MediaWire>(value)?.link },
+            Request::Import { .. } => Self::Imported(from(value)?),
+            Request::Keep { .. } | Request::Discard { .. } => Self::Counts(from(value)?),
+            Request::Tags => Self::Tags(from(value)?),
+            Request::Duplicates { .. } => Self::Flags(from(value)?),
+            Request::FindIds { .. } => Self::ApiIds(from(value)?),
+            Request::CardsByApiId { .. } => Self::Cards(from(value)?),
+            Request::EditCard { .. }
+            | Request::DeleteCards { .. }
+            | Request::SetTags { .. }
+            | Request::MoveCards { .. }
+            | Request::Browse { .. } => Self::Done,
+        })
+    }
+}
+
 impl ApiError {
+    /// A refusal as sent over the wire: `{kind, message, field?}`.
+    #[must_use]
+    pub fn from_wire(wire: &serde_json::Value) -> Self {
+        let message = wire
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Kata refused that.")
+            .to_owned();
+        match wire.get("kind").and_then(serde_json::Value::as_str) {
+            Some("notFound") => Self::NotFound(message),
+            Some("tooLarge") => match wire.get("field").cloned().map(serde_json::from_value) {
+                Some(Ok(field)) => Self::TooLarge { field },
+                _ => Self::BadInput(message),
+            },
+            Some("unsupported") => Self::Unsupported(message),
+            Some("busy") => Self::Busy(message),
+            Some("failed") => Self::Failed(message),
+            _ => Self::BadInput(message),
+        }
+    }
+
     /// What kind of refusal, by name.
     #[must_use]
     pub const fn kind(&self) -> &'static str {

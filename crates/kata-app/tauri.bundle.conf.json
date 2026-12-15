@@ -1,0 +1,8 @@
+{
+  "build": {
+    "beforeBuildCommand": { "script": "sh ../scripts/build-cli.sh && pnpm build", "cwd": "../../app" }
+  },
+  "bundle": {
+    "externalBin": ["binaries/kata"]
+  }
+}

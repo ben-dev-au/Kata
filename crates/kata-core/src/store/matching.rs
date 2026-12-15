@@ -10,8 +10,9 @@ use rusqlite::types::Value;
 
 use super::Library;
 use super::fold::fold;
-use super::state::DUE_CARDS;
-use crate::error::Result;
+use super::search::{BrowseRow, ROW_READ_CHARS, StoredRow};
+use super::state::{DUE_CARDS, STATE_OF_K};
+use crate::error::{CoreError, Result};
 use crate::ids::{CardId, DeckId};
 
 /// A field a condition looks at.
@@ -153,5 +154,43 @@ impl Library {
             found.push((CardId::from_uuid(id), api));
         }
         Ok(found)
+    }
+
+    /// The cards as Browse lists them, in the order given; cards not live
+    /// are left out.
+    ///
+    /// # Errors
+    /// SQLite's own.
+    pub fn rows(&self, ids: &[CardId]) -> Result<Vec<BrowseRow>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, x'', k.draft
+             FROM cards k WHERE k.id = ?2 AND k.live = 1"
+        ))?;
+        let now = self.now_ms();
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            let found = stmt.query_map(rusqlite::params![now, id.as_uuid()], StoredRow::read)?;
+            for row in found {
+                rows.push(row?.decode()?.0);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The live cards whose id starts with `prefix` (hex digits, dashes
+    /// ignored), at most `most` of them.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a prefix that isn't hex digits.
+    pub fn cards_starting(&self, prefix: &str, most: u32) -> Result<Vec<CardId>> {
+        let digits: String = prefix.chars().filter(|&c| c != '-').collect::<String>().to_uppercase();
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(CoreError::InvalidInput(format!("`{prefix}` isn't the start of an id.")));
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM cards WHERE live = 1 AND substr(hex(id), 1, length(?1)) = ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let ids = stmt.query_map(rusqlite::params![digits, most], |r| r.get::<_, uuid::Uuid>(0))?;
+        Ok(ids.map(|id| id.map(CardId::from_uuid)).collect::<rusqlite::Result<_>>()?)
     }
 }

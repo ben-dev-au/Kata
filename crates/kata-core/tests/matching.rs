@@ -98,3 +98,23 @@ fn deleted_cards_never_match() {
     lib.delete_cards(&ids[..1]).unwrap();
     assert_eq!(found(&lib, &CardMatch::All(vec![])), [ids[1]]);
 }
+
+#[test]
+fn rows_and_id_starts_find_cards() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib
+        .add_cards(deck, vec![card(CardKind::Basic, "First\nmore"), card(CardKind::Basic, "Second")])
+        .unwrap();
+    let rows = lib.rows(&[ids[1], ids[0]]).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| (r.id, r.front.as_str())).collect::<Vec<_>>(),
+        [(ids[1], "Second"), (ids[0], "First")]
+    );
+    let start = &ids[0].to_string()[..8];
+    assert_eq!(lib.cards_starting(start, 10).unwrap(), ids, "added together, so alike at the start");
+    assert_eq!(lib.cards_starting(&ids[1].to_string(), 10).unwrap(), [ids[1]], "a whole id, dashes and all");
+    assert!(lib.cards_starting("zz", 10).is_err());
+    lib.delete_cards(&ids[..1]).unwrap();
+    assert_eq!(lib.rows(&ids).unwrap().len(), 1);
+}

@@ -20,7 +20,7 @@ use crate::quitting::Quitting;
 use crate::writes::Writes;
 
 /// The library's file name in the app's data folder.
-pub const LIBRARY_FILE: &str = "library.kata";
+pub use kata_api::LIBRARY_FILE;
 
 /// Why the library couldn't be opened, in the words the screen explains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

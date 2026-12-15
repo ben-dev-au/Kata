@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Kata's own operations over the local server, for the `kata` command and
+//! the assistants' door while Kata is open: one request a connection, as
+//! the server takes them, the key in `Authorization`.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::backend::{Backend, Caller};
+use crate::config::Config;
+use crate::request::{ApiError, Request, Response};
+
+/// How long to wait for Kata to take the connection.
+const CONNECT_TIME: Duration = Duration::from_secs(2);
+
+/// How long an answer may take: an import of a large file is the longest.
+const ANSWER_TIME: Duration = Duration::from_secs(600);
+
+/// The most an assistant's name sent in a header may hold.
+const NAME_CHARS: usize = 120;
+
+/// The local server, as `connections.json` describes it.
+pub struct Client {
+    config: Config,
+}
+
+impl Client {
+    #[must_use]
+    pub const fn new(config: Config) -> Self {
+        Self { config }
+    }
+}
+
+impl Backend for Client {
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+        call(&self.config, caller, &request)
+    }
+}
+
+fn lost(e: &std::io::Error) -> ApiError {
+    ApiError::Busy(format!("Kata stopped answering ({e}); try again in a moment."))
+}
+
+/// `request` answered by the Kata `config` describes.
+///
+/// # Errors
+/// The request refused, in Kata's words; `Busy` when Kata can't be
+/// reached.
+pub fn call(config: &Config, caller: &Caller, request: &Request) -> Result<Response, ApiError> {
+    let wire = serde_json::to_value(request).map_err(|e| ApiError::Failed(e.to_string()))?;
+    let op = wire.get("op").and_then(Value::as_str).unwrap_or_default();
+    let body = wire.get("params").map_or_else(String::new, Value::to_string);
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
+    let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIME).map_err(|e| {
+        ApiError::Busy(format!(
+            "Kata isn't answering on 127.0.0.1:{} ({e}); try again in a moment.",
+            config.port
+        ))
+    })?;
+    stream.set_read_timeout(Some(ANSWER_TIME)).map_err(|e| lost(&e))?;
+    let mut head = format!(
+        "POST /v1/{op} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        config.port,
+        config.key,
+        body.len()
+    );
+    if let Caller::Assistant { name } = caller {
+        // Only what a header can hold: no line breaks, nothing unprintable.
+        let name: String = name.chars().filter(|c| !c.is_control()).take(NAME_CHARS).collect();
+        head.push_str("Kata-Assistant: ");
+        head.push_str(&name);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(body.as_bytes()))
+        .map_err(|e| lost(&e))?;
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).map_err(|e| lost(&e))?;
+    let mut headers = [httparse::EMPTY_HEADER; 32];
+    let mut parsed = httparse::Response::new(&mut headers);
+    let Ok(httparse::Status::Complete(len)) = parsed.parse(&reply) else {
+        return Err(ApiError::Failed("Kata's answer couldn't be read.".into()));
+    };
+    let status = parsed.code.unwrap_or_default();
+    let body = &reply[len..];
+    let value: Value = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(body)
+            .map_err(|e| ApiError::Failed(format!("Kata's answer couldn't be read: {e}.")))?
+    };
+    match status {
+        200 => Response::read(request, value)
+            .map_err(|e| ApiError::Failed(format!("Kata's answer couldn't be read: {e}."))),
+        401 => Err(ApiError::Unsupported(
+            "Kata refused the key in connections.json; open You › Connections to see the key in use.".into(),
+        )),
+        _ => Err(value.get("error").map_or_else(
+            || ApiError::Failed(format!("Kata refused the request ({status}).")),
+            ApiError::from_wire,
+        )),
+    }
+}

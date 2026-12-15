@@ -17,7 +17,7 @@ pub const MAX_CARDS: usize = 1_000;
 pub const MAX_IDS: usize = 10_000;
 
 /// A field a card is written with, named when it is too large.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldName {
     Front,

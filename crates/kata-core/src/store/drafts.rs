@@ -16,7 +16,7 @@ use crate::ids::{ApiTable, CardId, DeckId};
 use crate::model::NewCard;
 
 /// What keeping or discarding did.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeepCounts {
     pub drafts: u32,
