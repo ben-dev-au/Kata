@@ -46,6 +46,9 @@ app "$dir/Kata.app" 0.1.0 && codesign -fs - "$dir/Kata.app" 2>/dev/null
 ipa "$dir/Kata.ipa" 0.1.0
 page
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")" || { echo "a clean build failed: $out"; fail=1; }
+# A web address's path, or prose after a path, is no home folder.
+printf 'fetch("https://api.example/users/octocat/repos"); see /home/x and/or\n' >> "$dir/page/assets/index.js"
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")" || { echo "a web address or prose failed the build: $out"; fail=1; }
 
 expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa" 0.1.0; page; }
 
@@ -62,6 +65,8 @@ expect_ok_again; printf '{}' > "$dir/page/assets/index.js.map"; expect_fail "a s
 expect_ok_again; printf 'at /Users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in the page" "the page holds a home folder"
 expect_ok_again; printf 'at /Users/Some Maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with a space in its name" "the page holds a home folder"
 expect_ok_again; printf 'at /users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder spelt in lower case" "the page holds a home folder"
+expect_ok_again; printf 'src: "file:///Users/maker/src/x"\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in a file URL" "the page holds a home folder"
+expect_ok_again; printf 'cc -I/home/maker/include\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after a flag" "the page holds a home folder"
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 2>&1)" && { echo "passed without the page folder"; fail=1; }
 
 [ "$fail" = 0 ] && echo "release check tests passed"

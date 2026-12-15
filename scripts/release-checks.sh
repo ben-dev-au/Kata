@@ -46,7 +46,12 @@ for where in "$app" "$work/ipa" "$page"; do
   [ -z "$maps" ] && pass "$name holds no .map file" || fail "$name holds a .map file: $maps"
   # Every file's text, binaries included. Made-up names tests use aren't shipped,
   # so any home folder here is a real one.
-  homes="$(find "$where" -type f -exec strings -a {} + 2>/dev/null | grep -oiE '/(users|home)/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*/' | grep -viE '^/users/shared/' | sort -u | head -3)"
+  # A home folder starts a path (not mid-way through a web address's path,
+  # but after `file://` or a flag like `-I`). Only a Mac's names hold spaces.
+  start='(^|[^A-Za-z0-9._~/-]|//|-[A-Za-z])'
+  homes="$(find "$where" -type f -exec strings -a {} + 2>/dev/null \
+    | grep -oE -e "$start/[Uu][Ss][Ee][Rr][Ss]/[A-Za-z0-9._-]+/" -e "$start/[Hh][Oo][Mm][Ee]/[A-Za-z0-9._-]+/" -e "$start/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+/" \
+    | grep -oiE '/(users|home)/.*' | grep -viE '^/users/shared/' | sort -u | head -3)"
   [ -z "$homes" ] && pass "$name holds no home folder's path" || fail "$name holds a home folder's path: $(echo $homes)"
   if grep -rqa 'kata-made-up-core' "$where"; then fail "$name holds the made-up core"; else pass "$name holds no made-up core"; fi
 done
