@@ -583,6 +583,30 @@ fn changes_from_before_the_last_rewind_are_noticed_as_they_arrive() {
     assert_eq!(a.lib.late_for_rewind(mark).unwrap(), None);
 }
 
+/// A device that was offline takes in another device's changes and the
+/// rewind that undid them together: none came late, so nothing is said.
+#[test]
+fn changes_the_rewinder_had_and_undid_arent_late_on_a_device_that_was_offline() {
+    let (mut a, mut b, mut c) = (open(), open(), open());
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let ids = a.lib.add_cards(deck, vec![card(CardKind::Basic, "Q1"), card(CardKind::Basic, "Q2")]).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    exchange(&mut a.lib, &mut c.lib);
+    let point = a.now_point();
+    b.at(T0 + HOUR_MS);
+    b.lib.edit_card(ids[1], vec![CardField::Extra("Note from b".into())]).unwrap();
+    // An answer too, which the rewind undoes.
+    b.answer(ids[0], Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert_eq!(a.lib.card(ids[1]).unwrap().unwrap().extra, "", "the rewind undid b's note");
+    let c_mark = c.lib.change_mark().unwrap();
+    exchange(&mut a.lib, &mut c.lib);
+    assert_eq!(c.lib.card(ids[1]).unwrap().unwrap().extra, "");
+    assert_eq!(c.lib.late_for_rewind(c_mark).unwrap(), None, "b's work was undone by the rewind, not late");
+}
+
 #[test]
 fn a_rewind_on_one_of_three_devices_converges() {
     let (mut a, mut b, mut c) = (open(), open(), open());

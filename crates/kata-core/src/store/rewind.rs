@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::Library;
-use super::apply::{Table, target};
+use super::apply::{SETTING_ENTITY, Table, target};
 use super::codec::{HLC_KEY_LEN, hlc_from_key, hlc_key};
 use super::media::named_media;
 use crate::clock::Hlc;
@@ -497,13 +497,61 @@ impl Library {
     pub fn late_for_rewind(&self, mark: i64) -> Result<Option<String>> {
         let Some(latest) = self.rewinds()?.pop() else { return Ok(None) };
         let first = point_key(&latest.first_change)?;
+        let point = point_key(&latest.point)?;
         let rewinder = hlc_from_key(&first)?.device;
-        let late: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE rowid > ?1 AND hlc < ?2 AND device != ?3)",
-            params![mark, first, rewinder.as_uuid()],
-            |r| r.get(0),
-        )?;
-        Ok(late.then_some(latest.first_change))
+        // Changes from before the point were meant to stay; of those between
+        // it and the rewind, only one that still has its effect came late
+        // (one the rewinder had, it undid).
+        let bodies: Vec<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT body FROM events WHERE rowid > ?1 AND hlc > ?2 AND hlc < ?3 AND device != ?4",
+            )?
+            .query_map(params![mark, point, first, rewinder.as_uuid()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for body in bodies {
+            if self.still_counts(&serde_json::from_str(&body)?)? {
+                return Ok(Some(latest.first_change));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `event` still has its effect: an answer not undone, a field
+    /// or setting it set still holding its value, a delete still standing.
+    /// An undo of an answer counts as having none (rare, and the answer
+    /// list shows it).
+    fn still_counts(&self, event: &Event) -> Result<bool> {
+        let key = hlc_key(&event.hlc);
+        let holds = |entity: &[u8], field: &str| -> Result<bool> {
+            Ok(self
+                .conn
+                .prepare_cached("SELECT 1 FROM field_clocks WHERE entity = ?1 AND field = ?2 AND hlc = ?3")?
+                .query_row(params![entity, field, key.as_slice()], |_| Ok(()))
+                .optional()?
+                .is_some())
+        };
+        let any_holds = |id: Uuid, names: &mut dyn Iterator<Item = &'static str>| -> Result<bool> {
+            for name in names {
+                if holds(id.as_bytes(), name)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        match &event.op {
+            Op::Review(_) => Ok(!self.is_retracted(event.id)?),
+            Op::SetCollection { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(CollectionField::name)),
+            Op::SetDeck { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(DeckField::name)),
+            Op::SetCard { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(CardField::name)),
+            Op::Setting { name, .. } => holds(SETTING_ENTITY, name),
+            Op::Delete { .. } => {
+                let Some((table, id)) = target(&event.op) else { return Ok(false) };
+                let sql = format!("SELECT 1 FROM {} WHERE id = ?1 AND live = 0 AND deleted = ?2", table.name());
+                Ok(self.conn.query_row(&sql, params![id.as_bytes(), key.as_slice()], |_| Ok(())).optional()?.is_some())
+            }
+            Op::Retract { .. } => Ok(false),
+        }
     }
 
     /// The point that undoes `record`: just before its first change.
