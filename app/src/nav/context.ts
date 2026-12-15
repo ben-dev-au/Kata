@@ -27,6 +27,11 @@ export function provideApp(app: AppContext): void {
   setContext(KEY, app);
 }
 
+/** The shell's context where there is one: a card shown outside the shell (a test) has none. */
+export function appIfAny(): AppContext | undefined {
+  return getContext<AppContext | undefined>(KEY);
+}
+
 export function useApp(): AppContext {
   const app = getContext<AppContext | undefined>(KEY);
   if (!app) {

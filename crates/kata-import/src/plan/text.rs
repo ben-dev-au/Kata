@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The plan for text: rows of a pasted list, a text file or a spreadsheet,
-//! or the cards found in Markdown notes. Text has no ids, so it never
-//! matches cards already here; rows a deck already holds are skipped.
+//! or the cards found in Markdown notes. Text has no ids, so each row's
+//! card is marked with a key made from its file's name and the row's own
+//! cells; a row whose key a card here holds is skipped, however that card
+//! reads now (edited, or its long back or images stored apart).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use kata_core::event::SourceMark;
+use kata_core::ids::CollectionId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::prompts::prompt_keys;
-use kata_core::store::{ImportCard, ImportCollection};
+use kata_core::store::{ImportCard, ImportCollection, SourceState};
+use sha2::{Digest, Sha256};
 
 use super::{
     Example, ImportPlan, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, dedupe, example,
@@ -19,20 +25,63 @@ use crate::convert::{Changes, ConvertOptions, to_markdown_after};
 use crate::notes::{NoteKind, NotesSource};
 use crate::text::{Role, TextSource};
 
-/// The plan for rows of text. `roles` says what each column is; `kind` is
-/// the card kind for rows without a cloze; `skip_known` holds the fronts
-/// and backs already in the target deck.
+/// The start of the keys of rows from a file named `name`, as
+/// `Library::sources` is asked for them; `None` for pasted text, which has
+/// no name and isn't matched. The name is hashed, so any name fits a key.
 #[must_use]
-#[allow(clippy::implicit_hasher, reason = "the app's lookups use the standard hasher")]
+pub fn row_prefix(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    // A repeat download (`words (1).csv`) is the same file.
+    let name = name.trim();
+    let name = name
+        .strip_suffix(')')
+        .and_then(|n| n.rsplit_once(" ("))
+        .filter(|(stem, copy)| {
+            !stem.is_empty() && !copy.is_empty() && copy.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(name, |(stem, _)| stem);
+    let mut prefix = String::from("row:");
+    hex(&mut prefix, &Sha256::digest(name.to_lowercase().as_bytes())[..8]);
+    prefix.push(':');
+    Some(prefix)
+}
+
+/// A row's key: `prefix` then its parts, hashed.
+fn row_key<'a>(prefix: &str, parts: impl IntoIterator<Item = (u8, &'a str)>) -> String {
+    let mut hasher = Sha256::new();
+    for (what, part) in parts {
+        hasher.update([what]);
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let mut key = prefix.to_string();
+    hex(&mut key, &hasher.finalize()[..16]);
+    key
+}
+
+fn hex(out: &mut String, bytes: &[u8]) {
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+}
+
+/// The plan for rows of text. `roles` says what each column is; `kind` is
+/// the card kind for rows without a cloze; `known` is the library's cards
+/// from this file, by key (`Library::sources` for [`row_prefix`]).
+#[must_use]
+#[allow(clippy::implicit_hasher, reason = "the library's lookups use the standard hasher")]
 pub fn build_text(
     text: &TextSource,
     roles: &[Role],
     kind: CardKind,
-    skip_known: &HashSet<(String, String)>,
+    known: &HashMap<String, SourceState>,
 ) -> ImportPlan {
     let header = if text.header { text.rows.first() } else { None };
     let body = &text.rows[usize::from(text.header).min(text.rows.len())..];
-    let mut plan = TextPlan::new(text.source, &text.name, text.html, skip_known);
+    let prefix = row_prefix(&text.name);
+    let mut plan = TextPlan::new(text.source, &text.name, text.html, known);
     for row in body {
         let mut row_card = Row::default();
         for (i, cell) in row.iter().enumerate() {
@@ -68,22 +117,34 @@ pub fn build_text(
             extra: row_card.extra.join("\n\n"),
             tags: row_card.tags,
         };
-        plan.card(new, row_card.inline);
+        // The row's own cells, whatever each is taken for, so a column
+        // taken another way on the next import finds the same rows.
+        // Its tags, deck and the like are left out: retagging a card or
+        // renaming its deck where the file came from keeps the key.
+        let about = |i: usize| header.and_then(|h| h.get(i)).is_some_and(|n| crate::text::names_about(n));
+        let cells: Vec<&str> =
+            row.iter().enumerate().filter(|&(i, _)| !about(i)).map(|(_, c)| c.as_str()).collect();
+        let cells = &cells[..cells.iter().rposition(|c| !c.is_empty()).map_or(0, |last| last + 1)];
+        let key = prefix.as_deref().map(|p| row_key(p, cells.iter().map(|c| (0, *c))));
+        plan.card(new, row_card.inline, key);
     }
     plan.finish()
 }
 
 /// The plan for the cards found in Markdown notes.
 #[must_use]
-#[allow(clippy::implicit_hasher, reason = "the app's lookups use the standard hasher")]
-pub fn build_notes(notes: &NotesSource, skip_known: &HashSet<(String, String)>) -> ImportPlan {
-    let mut plan = TextPlan::new("Markdown notes", &notes.name, None, skip_known);
+#[allow(clippy::implicit_hasher, reason = "the library's lookups use the standard hasher")]
+pub fn build_notes(notes: &NotesSource, known: &HashMap<String, SourceState>) -> ImportPlan {
+    let prefix = row_prefix(&notes.name);
+    let mut plan = TextPlan::new("Markdown notes", &notes.name, None, known);
     for c in &notes.cards {
         let kind = match c.kind {
             NoteKind::Basic => CardKind::Basic,
             NoteKind::Reversed => CardKind::Reversed,
             NoteKind::Cloze => CardKind::Cloze,
         };
+        let key =
+            prefix.as_deref().map(|p| row_key(p, [(kind as u8, c.front.as_str()), (0, c.back.as_str())]));
         let new = NewCard {
             kind,
             front: c.front.clone(),
@@ -91,7 +152,7 @@ pub fn build_notes(notes: &NotesSource, skip_known: &HashSet<(String, String)>) 
             extra: String::new(),
             tags: Vec::new(),
         };
-        plan.card(new, Vec::new());
+        plan.card(new, Vec::new(), key);
     }
     // Paragraphs that held no card are prose, not cards left out.
     plan.finish()
@@ -112,7 +173,10 @@ struct TextPlan<'a> {
     name: String,
     /// Every cell HTML, none, or (`None`) each judged by what it holds.
     html: Option<bool>,
-    skip_known: &'a HashSet<(String, String)>,
+    known: &'a HashMap<String, SourceState>,
+    /// Rows found here, by the collection holding their card: the plan
+    /// goes on in the one holding most.
+    here: BTreeMap<CollectionId, u32>,
     /// Each card's front and back, lower-cased, and its written-in images,
     /// hashed: the same text with another image isn't a repeat.
     seen: HashSet<(String, String, u64)>,
@@ -130,13 +194,14 @@ impl<'a> TextPlan<'a> {
         source: &'static str,
         name: &str,
         html: Option<bool>,
-        skip_known: &'a HashSet<(String, String)>,
+        known: &'a HashMap<String, SourceState>,
     ) -> Self {
         TextPlan {
             source,
             name: if name.is_empty() { source.to_string() } else { name.to_string() },
             html,
-            skip_known,
+            known,
+            here: BTreeMap::new(),
             seen: HashSet::new(),
             skips: Skips::default(),
             content: Changes::default(),
@@ -160,19 +225,26 @@ impl<'a> TextPlan<'a> {
         markdown
     }
 
-    fn card(&mut self, new: NewCard, inline: Vec<Vec<u8>>) {
+    fn card(&mut self, new: NewCard, inline: Vec<Vec<u8>>, key: Option<String>) {
         let changes = std::mem::take(&mut self.pending);
-        let key = (new.front.clone(), new.back.clone());
+        let sides = (new.front.clone(), new.back.clone());
         let why = if new.front.is_empty() {
             Some(SkipWhy::EmptyFront)
         } else if new.back.is_empty() && new.kind != CardKind::Cloze {
             Some(SkipWhy::EmptyBack)
         } else if new.kind == CardKind::Cloze && prompt_keys(new.kind, &new.front).is_empty() {
             Some(SkipWhy::NoCloze)
-        } else if !self.seen.insert((key.0.to_lowercase(), key.1.to_lowercase(), hashed(&inline))) {
+        } else if !self.seen.insert((sides.0.to_lowercase(), sides.1.to_lowercase(), hashed(&inline))) {
             Some(SkipWhy::Repeat)
-        } else if self.skip_known.contains(&key) {
-            Some(SkipWhy::AlreadyHere)
+        } else if let Some(state) = key.as_ref().and_then(|k| self.known.get(k)) {
+            if state.deleted {
+                Some(SkipWhy::DeletedHere)
+            } else {
+                if let Some(c) = state.collection {
+                    *self.here.entry(c).or_insert(0) += 1;
+                }
+                Some(SkipWhy::AlreadyHere)
+            }
         } else {
             None
         };
@@ -190,7 +262,7 @@ impl<'a> TextPlan<'a> {
             keep_edits: false,
             deck: vec![self.name.clone()],
             new,
-            source: None,
+            source: key.map(|id| SourceMark { id, version: 0 }),
             added: None,
             suspended: false,
             reviews: Vec::new(),
@@ -199,7 +271,11 @@ impl<'a> TextPlan<'a> {
     }
 
     fn finish(self) -> ImportPlan {
-        let TextPlan { source, name, skips, mut content, examples, cards, .. } = self;
+        let TextPlan { source, name, skips, mut content, examples, cards, here, .. } = self;
+        let collection = here
+            .iter()
+            .max_by_key(|(id, n)| (**n, std::cmp::Reverse(**id)))
+            .map_or_else(|| ImportCollection::New(name.clone()), |(id, _)| ImportCollection::Existing(*id));
         dedupe(&mut content.missing);
         let total = u32::try_from(cards.len()).unwrap_or(u32::MAX);
         let decks = if cards.is_empty() {
@@ -212,7 +288,7 @@ impl<'a> TextPlan<'a> {
         media.not_kept.extend(content.missing.iter().map(|n| (n.clone(), super::Why::Missing)));
         ImportPlan {
             source: source.to_string(),
-            collection: ImportCollection::New(name),
+            collection,
             decks,
             types: Vec::new(),
             content,

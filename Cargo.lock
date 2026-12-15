@@ -1935,6 +1935,7 @@ name = "kata-app"
 version = "0.1.0"
 dependencies = [
  "kata-core",
+ "kata-import",
  "kata-render",
  "rusqlite",
  "rustix",
@@ -1982,6 +1983,7 @@ dependencies = [
  "rusqlite",
  "ruzstd",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "zip",

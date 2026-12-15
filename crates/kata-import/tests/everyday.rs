@@ -5,7 +5,7 @@
 //! Set `KATA_UPDATE_EVERYDAY=1` to write the current readings back after
 //! judging them.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use kata_core::model::CardKind;
 use kata_import::convert::{ConvertOptions, to_markdown};
@@ -25,7 +25,7 @@ fn reading(item: &Value) -> String {
         "text" => {
             let source = text::read(input.as_bytes(), item["name"].as_str().unwrap());
             let roles = text::guess_roles(&source.rows, source.header);
-            let planned = plan::build_text(&source, &roles, CardKind::Basic, &HashSet::new());
+            let planned = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
             let cards: Vec<String> = planned
                 .cards
                 .iter()
@@ -33,12 +33,13 @@ fn reading(item: &Value) -> String {
                 .collect();
             format!("header={}\n{}", source.header, cards.join("\n"))
         }
-        _ => {
+        "notes" => {
             let source = notes::read(input, "n.md");
             let cards: Vec<String> =
                 source.cards.iter().map(|c| format!("{:?}: [{}] / [{}]", c.kind, c.front, c.back)).collect();
             format!("skipped={}\n{}", source.skipped, cards.join("\n"))
         }
+        other => panic!("no reader for the kind {other}"),
     }
 }
 
@@ -56,7 +57,7 @@ fn everyday_inputs_read_as_they_did() {
             case["expected"] = Value::String(now);
         }
     }
-    if std::env::var_os("KATA_UPDATE_EVERYDAY").is_some() {
+    if std::env::var("KATA_UPDATE_EVERYDAY").as_deref() == Ok("1") {
         let mut json = escape_invisibles(&serde_json::to_string_pretty(&cases).unwrap());
         json.push('\n');
         std::fs::write(CASES, json).unwrap();

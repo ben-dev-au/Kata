@@ -752,6 +752,7 @@ fn each_error() -> Vec<CommandError> {
         CommandError::TooLarge { field: commands::FieldName::Front },
         CommandError::NotAnImage,
         CommandError::Failed { message: String::new() },
+        CommandError::Unreadable { message: String::new() },
         CommandError::AnswersWaiting { answers: 1, elsewhere: false, unlocked: 0 },
     ];
     let mut seen = std::collections::HashSet::new();
@@ -766,7 +767,8 @@ fn each_error() -> Vec<CommandError> {
             CommandError::TooLarge { .. } => 6,
             CommandError::NotAnImage => 7,
             CommandError::Failed { .. } => 8,
-            CommandError::AnswersWaiting { .. } => 9,
+            CommandError::Unreadable { .. } => 9,
+            CommandError::AnswersWaiting { .. } => 10,
         };
         seen.insert(kind);
     }

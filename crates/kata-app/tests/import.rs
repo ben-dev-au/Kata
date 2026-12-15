@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The Import screen's imports: a dropped file stays here, scratch folders
+//! go, and an import cut short by a quit finishes when it's done again.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kata_app::import_session::{ImportId, Imports};
+use kata_app::import_view::{PlanOptions, RunView};
+use kata_core::clock::ManualClock;
+use kata_core::day::Day;
+use kata_core::store::Library;
+use kata_import::Limits;
+use kata_import::apply::LibraryAccess;
+
+const NOW: i64 = 1_803_945_600_000;
+
+fn open(dir: &Path) -> Library {
+    Library::open(&dir.join("library.kata"), Box::new(ManualClock::new(NOW))).unwrap()
+}
+
+fn cards_in(lib: &Library) -> u32 {
+    lib.decks(&Day::utc(NOW)).unwrap().iter().map(|d| d.total).sum()
+}
+
+/// `rows` made-up rows of a two-column CSV, written as `name` in `dir`.
+fn csv(dir: &Path, name: &str, rows: u32) -> std::path::PathBuf {
+    let mut text = String::from("Term,Definition\n");
+    for i in 0..rows {
+        writeln!(text, "term {i},meaning {i}").unwrap();
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// Waits for the import to finish, as the screen's polling does.
+fn finished(imports: &Imports, id: ImportId) -> RunView {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let run = imports.progress(id).unwrap();
+        if matches!(run, RunView::Done { .. } | RunView::Failed { .. }) {
+            return run;
+        }
+        assert!(Instant::now() < until, "the import never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_dropped_path_never_reaches_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("a-folder-only-this-machine-knows");
+    std::fs::create_dir_all(&private).unwrap();
+    let path = csv(&private, "words.csv", 3);
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let id = imports.drop_path(&path).expect("a CSV file is taken");
+    assert_eq!(imports.take_dropped(), Some(id));
+    assert_eq!(imports.take_dropped(), None, "told once");
+
+    let library = Mutex::new(open(dir.path()));
+    let plan = imports.plan(id, &PlanOptions::default(), &library).unwrap();
+    assert_eq!(plan.cards, 3);
+    assert_eq!(plan.file, "words.csv");
+    let sent = serde_json::to_string(&plan).unwrap();
+    assert!(!sent.contains("a-folder-only-this-machine-knows"), "{sent}");
+    assert!(!sent.contains(&dir.path().display().to_string()));
+
+    // Only a regular file of a kind Kata reads is taken.
+    assert_eq!(imports.drop_path(&private), None, "a folder");
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.csv");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(imports.drop_path(&link), None, "a link");
+    }
+    let other = private.join("photo.heic");
+    std::fs::write(&other, b"not a deck").unwrap();
+    assert_eq!(imports.drop_path(&other), None, "a kind Kata doesn't read");
+    assert_eq!(imports.take_dropped(), None);
+}
+
+#[test]
+fn the_scratch_folder_goes_when_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let imports = Imports::new(scratch.clone(), Limits::DEFAULT);
+    let bytes = b"Term,Definition\nmitochondria,makes energy\n";
+    let id = imports.begin("words.csv", bytes.len() as u64).unwrap();
+    let folder = imports.scratch_of(id).unwrap();
+    imports.chunk(id, &bytes[..10]).unwrap();
+    imports.chunk(id, &bytes[10..]).unwrap();
+    assert!(imports.chunk(id, b"more").is_err(), "the file is whole");
+    let library = Mutex::new(open(dir.path()));
+    assert_eq!(imports.plan(id, &PlanOptions::default(), &library).unwrap().cards, 1);
+    assert!(folder.is_dir());
+
+    imports.forget(id);
+    assert!(!folder.exists(), "forgetting removes its folder");
+    assert!(imports.progress(id).is_err(), "and the import");
+
+    // A folder left by an import cut short goes once the next Kata holds
+    // the library; one that can't (a second Kata) leaves it alone.
+    let left = imports.begin("again.csv", 4).unwrap();
+    let left = imports.scratch_of(left).unwrap();
+    let second = Imports::new(scratch, Limits::DEFAULT);
+    assert!(left.is_dir(), "a second Kata starting clears nothing");
+    // Nor do its own imports, numbered as the first's are.
+    for name in ["one.csv", "two.csv"] {
+        let id = second.begin(name, 4).unwrap();
+        second.forget(id);
+    }
+    assert!(left.is_dir(), "a second Kata's imports leave the first's alone");
+    drop(imports);
+    second.clear_left();
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_long_file_name_keeps_its_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let name = format!("{}.csv", "a".repeat(250));
+    let id = imports.begin(&name, 4).unwrap();
+    imports.chunk(id, b"a,b\n").unwrap();
+    let library = Mutex::new(open(dir.path()));
+    assert_eq!(imports.plan(id, &PlanOptions::default(), &library).unwrap().cards, 1);
+}
+
+/// The library as an app killed mid-import leaves it: `left` more steps
+/// are written, then nothing is.
+struct Killed {
+    library: Mutex<Library>,
+    left: AtomicI32,
+}
+
+impl LibraryAccess for Killed {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        if self.left.fetch_sub(1, Ordering::SeqCst) <= 0 {
+            return Err(kata_core::CoreError::Io(std::io::Error::other("the app was killed")));
+        }
+        f(&mut self.library.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_finished_import_has_let_the_library_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = csv(dir.path(), "words.csv", 1);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    for _ in 0..50 {
+        let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+        let id = imports.drop_path(&path).unwrap();
+        let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+        imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+        // Read the moment it shows done, with no pause between looks.
+        while !matches!(imports.progress(id).unwrap(), RunView::Done { .. } | RunView::Failed { .. }) {
+            std::hint::spin_loop();
+        }
+        assert_eq!(Arc::strong_count(&library), 1, "the import still holds the library once done");
+    }
+}
+
+#[test]
+fn an_import_after_a_quit_mid_import_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let path = csv(dir.path(), "vocabulary.csv", 1_200);
+
+    let imports = Imports::new(scratch.clone(), Limits::DEFAULT);
+    let killed = Arc::new(Killed { library: Mutex::new(open(dir.path())), left: AtomicI32::new(i32::MAX) });
+    let id = imports.drop_path(&path).unwrap();
+    let plan = imports.plan(id, &PlanOptions::default(), killed.as_ref()).unwrap();
+    assert_eq!(plan.cards, 1_200);
+    // The start time, then one batch; killed before the second.
+    killed.left.store(2, Ordering::SeqCst);
+    imports.start(id, plan.version, Arc::clone(&killed)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Failed { .. }));
+    drop(imports);
+    let Ok(killed) = Arc::try_unwrap(killed) else { panic!("the import thread let the library go") };
+    drop(killed);
+
+    // Opened again, the same file brings in just the rest.
+    let imports = Imports::new(scratch, Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    assert_eq!(cards_in(&library.lock().unwrap()), 500, "whole batches only");
+    let id = imports.drop_path(&path).unwrap();
+    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(plan.cards, 700);
+    imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+    let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
+    assert_eq!(summary.added, 700);
+    assert_eq!(summary.stopped_at, None);
+    let lib = library.lock().unwrap();
+    assert_eq!(cards_in(&lib), 1_200);
+    assert_eq!(lib.collections().unwrap().len(), 1, "the rest joins the same collection");
+}
+
+/// Sends `bytes` as the screen does: begun under its own name, then in chunks.
+fn chosen(imports: &Imports, name: &str, bytes: &[u8]) -> ImportId {
+    let id = imports.begin(name, bytes.len() as u64).unwrap();
+    for part in bytes.chunks(4096) {
+        imports.chunk(id, part).unwrap();
+    }
+    id
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../kata-import/tests/fixtures").join(name))
+        .unwrap()
+}
+
+#[test]
+fn a_chosen_file_is_named_after_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Mutex::new(open(dir.path()));
+    for (name, fixture_name, expected) in [
+        ("Made-up anatomy.apkg", "sample-modern.apkg", "Made-up anatomy"),
+        ("Made-up cells.mochi", "sample.mochi", "Made-up cells"),
+        ("Made-up words.xlsx", "french.xlsx", "Made-up words"),
+    ] {
+        let id = chosen(&imports, name, &fixture(fixture_name));
+        let plan = imports.plan(id, &PlanOptions::default(), &library).unwrap();
+        assert_eq!(plan.collection, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_text_file_imported_again_skips_every_row_already_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    // More rows than one page of the deck's cards.
+    let path = csv(dir.path(), "made-up terms.csv", 5_100);
+    let bytes = std::fs::read(&path).unwrap();
+    let first = chosen(&imports, "made-up terms.csv", &bytes);
+    let plan = imports.plan(first, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(plan.cards, 5_100);
+    imports.start(first, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, first), RunView::Done { .. }));
+    imports.forget(first);
+
+    let again = chosen(&imports, "made-up terms.csv", &bytes);
+    let plan = imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(plan.cards, 0, "every row is already in the deck");
+}
+
+/// Imports `bytes` as `name` and waits for it to finish.
+fn import_whole(imports: &Imports, library: &Arc<Mutex<Library>>, name: &str, bytes: &[u8]) {
+    let id = chosen(imports, name, bytes);
+    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    imports.start(id, plan.version, Arc::clone(library)).unwrap();
+    assert!(matches!(finished(imports, id), RunView::Done { .. }));
+    imports.forget(id);
+}
+
+fn archived_names(library: &Mutex<Library>) -> Vec<String> {
+    library.lock().unwrap().archived().unwrap().into_iter().map(|a| a.name).collect()
+}
+
+#[test]
+fn a_text_file_imported_again_after_its_deck_was_archived_adds_only_new_rows_and_puts_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let bytes = std::fs::read(csv(dir.path(), "made-up terms.csv", 3)).unwrap();
+    import_whole(&imports, &library, "made-up terms.csv", &bytes);
+    {
+        let mut lib = library.lock().unwrap();
+        let deck = lib.decks(&Day::utc(NOW)).unwrap().into_iter().find(|d| d.parent.is_none()).unwrap();
+        lib.set_archived(kata_core::event::EntityRef::Deck(deck.id), true).unwrap();
+    }
+    let grown = std::fs::read(csv(dir.path(), "made-up terms.csv", 4)).unwrap();
+    let again = chosen(&imports, "made-up terms.csv", &grown);
+    let plan = imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(plan.cards, 1, "the rows already in its archived deck are known");
+    assert_eq!(plan.comes_back, archived_names(&library));
+    assert_ne!(plan.comes_back, Vec::<String>::new());
+    imports.start(again, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, again), RunView::Done { .. }));
+    assert_eq!(archived_names(&library), Vec::<String>::new());
+    assert_eq!(cards_in(&library.lock().unwrap()), 4);
+}
+
+#[test]
+fn a_file_imported_again_names_its_archived_collection_and_says_it_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let bytes = std::fs::read(csv(dir.path(), "made-up terms.csv", 3)).unwrap();
+    import_whole(&imports, &library, "made-up terms.csv", &bytes);
+    let collection = {
+        let mut lib = library.lock().unwrap();
+        let collection = lib.collections().unwrap().remove(0);
+        lib.set_archived(kata_core::event::EntityRef::Collection(collection.id), true).unwrap();
+        collection.name
+    };
+    let grown = std::fs::read(csv(dir.path(), "made-up terms.csv", 4)).unwrap();
+    let again = chosen(&imports, "made-up terms.csv", &grown);
+    let plan = imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(plan.collection, collection);
+    assert_eq!(plan.comes_back, [collection]);
+    imports.start(again, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, again), RunView::Done { .. }));
+    assert_eq!(archived_names(&library), Vec::<String>::new());
+    assert_eq!(library.lock().unwrap().collections().unwrap().len(), 1);
+}
+
+/// A library whose every use panics, as a bug on the import thread would.
+struct Panics;
+
+impl LibraryAccess for Panics {
+    fn with<T>(&self, _: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        panic!("a bug while importing");
+    }
+}
+
+#[test]
+fn a_panic_while_importing_ends_the_run_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let id = imports.text("a,b\nc,d\n".into()).unwrap();
+    let library = Mutex::new(open(dir.path()));
+    let plan = imports.plan(id, &PlanOptions::default(), &library).unwrap();
+    imports.start(id, plan.version, Arc::new(Panics)).unwrap();
+    let RunView::Failed { message } = finished(&imports, id) else { panic!("not failed") };
+    assert!(message.contains("went wrong"), "{message}");
+}
+
+#[test]
+fn only_so_many_imports_are_open_at_once_and_the_oldest_idle_one_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let first = imports.text("a,b\n".into()).unwrap();
+    let mut ids = vec![first];
+    for _ in 1..kata_app::import_session::MAX_OPEN {
+        ids.push(imports.text("a,b\n".into()).unwrap());
+    }
+    let first_dir = imports.scratch_of(first).unwrap();
+    let next = imports.text("a,b\n".into()).unwrap();
+    assert!(imports.progress(first).is_err(), "the oldest is let go");
+    assert!(!first_dir.exists());
+    assert!(imports.progress(next).is_ok());
+    assert!(imports.progress(ids[1]).is_ok());
+}
+
+#[test]
+fn a_drop_the_screen_never_took_goes_when_another_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let first = imports.drop_path(&csv(dir.path(), "one.csv", 2)).unwrap();
+    let second = imports.drop_path(&csv(dir.path(), "two.csv", 2)).unwrap();
+    assert!(imports.progress(first).is_err(), "the untaken drop is let go");
+    assert_eq!(imports.take_dropped(), Some(second));
+}
+
+#[test]
+fn only_the_latest_plan_can_be_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let id = imports.text("a,b\nc,d\n".into()).unwrap();
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let first = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    let second = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert!(second.version > first.version);
+    assert!(imports.start(id, first.version, Arc::clone(&library)).is_err(), "a plan no longer shown");
+    imports.start(id, second.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Done { .. }));
+}
+
+#[test]
+fn a_row_whose_card_was_edited_here_never_comes_in_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = csv(dir.path(), "vocabulary.csv", 3);
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let id = imports.drop_path(&path).unwrap();
+    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Done { .. }));
+    {
+        let mut lib = library.lock().unwrap();
+        let deck = lib.decks(&Day::utc(NOW)).unwrap()[0].id;
+        let card = lib.cards_page(deck, None, 10).unwrap()[0].id;
+        lib.edit_card(card, vec![kata_core::event::CardField::Back("edited here".into())]).unwrap();
+    }
+    let again = imports.drop_path(&path).unwrap();
+    assert_eq!(imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap().cards, 0);
+}
+
+#[test]
+fn a_dropped_package_moved_or_changed_after_its_plan_is_refused_with_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kata-import/tests/fixtures/sample.mochi");
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let path = dir.path().join("deck.mochi");
+    // Dropped and planned, then the file at its path moved or replaced.
+    let planned = || {
+        std::fs::copy(&fixture, &path).unwrap();
+        let id = imports.drop_path(&path).unwrap();
+        (id, imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap().version)
+    };
+    let refused = |id, version| match imports.start(id, version, Arc::clone(&library)) {
+        Err(kata_app::commands::CommandError::Unreadable { message }) => {
+            assert!(message.contains("moved or changed"), "{message}");
+        }
+        other => panic!("started anyway: {other:?}"),
+    };
+    let (id, version) = planned();
+    std::fs::rename(&path, dir.path().join("moved.mochi")).unwrap();
+    refused(id, version);
+
+    let (id, version) = planned();
+    let mut bytes = std::fs::read(&fixture).unwrap();
+    bytes.extend_from_slice(b"another file now");
+    std::fs::write(&path, bytes).unwrap();
+    refused(id, version);
+
+    // Left where it was, it imports.
+    let (id, version) = planned();
+    imports.start(id, version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Done { .. }));
+}
+
+/// The library held shut until the test opens it: an import started on it
+/// stays running meanwhile.
+struct Gate {
+    library: Mutex<Library>,
+    open: Mutex<bool>,
+    opened: std::sync::Condvar,
+}
+
+impl LibraryAccess for Gate {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.opened.wait(open).unwrap();
+        }
+        drop(open);
+        f(&mut self.library.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_second_import_waits_for_the_one_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Mutex::new(open(dir.path()));
+    let first = imports.drop_path(&csv(dir.path(), "first.csv", 3)).unwrap();
+    assert_eq!(imports.take_dropped(), Some(first));
+    let second = imports.drop_path(&csv(dir.path(), "second.csv", 3)).unwrap();
+    let first_plan = imports.plan(first, &PlanOptions::default(), &library).unwrap();
+    let second_plan = imports.plan(second, &PlanOptions::default(), &library).unwrap();
+    let gate = Arc::new(Gate { library, open: Mutex::new(false), opened: std::sync::Condvar::new() });
+    imports.start(first, first_plan.version, Arc::clone(&gate)).unwrap();
+    assert!(imports.start(second, second_plan.version, Arc::clone(&gate)).is_err(), "one import at a time");
+    *gate.open.lock().unwrap() = true;
+    gate.opened.notify_all();
+    assert!(matches!(finished(&imports, first), RunView::Done { .. }));
+    // Planned again now the first has written.
+    let second_plan = imports.plan(second, &PlanOptions::default(), gate.as_ref()).unwrap();
+    imports.start(second, second_plan.version, Arc::clone(&gate)).unwrap();
+    assert!(matches!(finished(&imports, second), RunView::Done { .. }));
+}
+
+#[test]
+fn a_plan_made_before_another_import_wrote_is_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let path = csv(dir.path(), "words.csv", 3);
+    let first = imports.drop_path(&path).unwrap();
+    assert_eq!(imports.take_dropped(), Some(first));
+    let second = imports.drop_path(&path).unwrap();
+    let first_plan = imports.plan(first, &PlanOptions::default(), library.as_ref()).unwrap();
+    let second_plan = imports.plan(second, &PlanOptions::default(), library.as_ref()).unwrap();
+    imports.start(first, first_plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, first), RunView::Done { .. }));
+    assert!(
+        imports.start(second, second_plan.version, Arc::clone(&library)).is_err(),
+        "planned before the first wrote"
+    );
+    let again = imports.plan(second, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(again.cards, 0);
+    imports.start(second, again.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, second), RunView::Done { .. }));
+    assert_eq!(cards_in(&library.lock().unwrap()), 3);
+}
+
+#[test]
+fn an_import_let_go_while_writing_still_holds_the_next_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Mutex::new(open(dir.path()));
+    let first = imports.drop_path(&csv(dir.path(), "first.csv", 3)).unwrap();
+    assert_eq!(imports.take_dropped(), Some(first));
+    let second = imports.drop_path(&csv(dir.path(), "second.csv", 3)).unwrap();
+    let first_plan = imports.plan(first, &PlanOptions::default(), &library).unwrap();
+    let gate = Arc::new(Gate { library, open: Mutex::new(false), opened: std::sync::Condvar::new() });
+    imports.start(first, first_plan.version, Arc::clone(&gate)).unwrap();
+    imports.forget(first);
+    // Planned on a library of its own, since the first holds the gated one.
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let second_plan = imports.plan(second, &PlanOptions::default(), &Mutex::new(open(&other))).unwrap();
+    assert!(
+        imports.start(second, second_plan.version, Arc::clone(&gate)).is_err(),
+        "the first is still writing"
+    );
+    *gate.open.lock().unwrap() = true;
+    gate.opened.notify_all();
+}

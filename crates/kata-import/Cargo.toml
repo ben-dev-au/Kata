@@ -17,6 +17,8 @@ kata-core.workspace = true
 quick-xml.workspace = true
 ruzstd.workspace = true
 serde_json.workspace = true
+# Each imported row's key: its file's name and cells, hashed.
+sha2.workspace = true
 thiserror.workspace = true
 zip.workspace = true
 
@@ -25,6 +27,11 @@ crc32fast.workspace = true
 flate2.workspace = true
 peak_alloc = "=0.3.0"
 tempfile.workspace = true
+
+# Fuzzing on the stable toolchain: see fuzz/main.rs.
+[[example]]
+name = "fuzz"
+path = "fuzz/main.rs"
 
 [lints]
 workspace = true

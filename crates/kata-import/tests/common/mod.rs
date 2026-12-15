@@ -221,13 +221,24 @@ pub fn with_media_list(package: &[u8], media: Vec<u8>, extra: Vec<Entry>) -> Vec
 pub fn proto_media_list(names: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     for name in names {
-        let mut record = vec![0x0a, name.len() as u8];
+        let mut record = vec![0x0a];
+        varint(name.len(), &mut record);
         record.extend(name.as_bytes());
         record.extend([0x10, 0x01]);
-        out.extend([0x0a, record.len() as u8]);
+        out.push(0x0a);
+        varint(record.len(), &mut out);
         out.extend(record);
     }
     out
+}
+
+/// A protobuf length: seven bits a byte, low bits first.
+fn varint(mut n: usize, out: &mut Vec<u8>) {
+    while n >= 0x80 {
+        out.push((n & 0x7f) as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
 }
 
 /// `n` made-up notes, "question {i}" and "answer {i}".

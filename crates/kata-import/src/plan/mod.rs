@@ -16,7 +16,7 @@ use kata_core::model::CardKind;
 use kata_core::store::{ImportCard, ImportCollection};
 
 pub use anki::build;
-pub use text::{build_notes, build_text};
+pub use text::{build_notes, build_text, row_prefix};
 
 use crate::convert::Changes;
 use crate::package::SourceKind;
@@ -70,8 +70,10 @@ pub enum SkipWhy {
     NoCloze,
     /// The same note or row twice in one file.
     Repeat,
-    /// A row whose front and back a card in the deck already has.
+    /// A row a card here came from already.
     AlreadyHere,
+    /// A row whose card was deleted here: it stays deleted.
+    DeletedHere,
 }
 
 /// Why a media file isn't kept.

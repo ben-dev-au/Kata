@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// One import's flow against the stand-in core: replies that arrive late or
+// out of order, and leaving the screen part way.
+import { expect, test, vi } from "vitest";
+import { FakeCore } from "../core/fake";
+import { CoreError } from "../core/api";
+import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
+import { ImportFlow, POLL_MS } from "./flow.svelte";
+
+/** A reply held until the test lets it go. */
+function held<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const TEXT = "Term,Definition\nhola,hello\nadiós,goodbye\n";
+
+async function planned(core: FakeCore): Promise<ImportFlow> {
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  await flow.pasteText(TEXT);
+  expect(flow.stage).toBe("plan");
+  return flow;
+}
+
+test("a slower, older plan never replaces a newer one, and each change builds on the last asked for", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const real = core.importPlan.bind(core);
+  // Hold each reply: let the second through first.
+  const order: (() => void)[] = [];
+  core.importPlan = (id: ImportId, options: PlanOptions) => {
+    const reply = real(id, options);
+    return new Promise<ImportPlan>((resolve) => {
+      order.push(() => void reply.then(resolve));
+    });
+  };
+  const first = flow.role(0, "back");
+  const second = flow.role(1, "front");
+  expect(flow.planning).toBe(true);
+  // Import waits while a plan is being built.
+  await flow.start();
+  expect(flow.stage).toBe("plan");
+  order[1]?.();
+  await second;
+  order[0]?.();
+  await first;
+  expect(flow.planning).toBe(false);
+  expect(flow.plan?.columns?.roles).toEqual(["back", "front"]);
+  expect(flow.options.roles).toEqual(["back", "front"]);
+  await flow.start();
+  expect(flow.stage).toBe("importing");
+});
+
+test("Import names the plan shown, so a newer one built since is refused", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const start = vi.spyOn(core, "importStart");
+  await flow.start();
+  expect(start).toHaveBeenCalledWith(expect.any(Number), flow.plan?.version);
+});
+
+test("leaving while a file is still being sent lets it go once its id is known", async () => {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  const sent = held<ImportId>();
+  let sending = false;
+  core.importFile = () => {
+    sending = true;
+    return sent.promise;
+  };
+  const forget = vi.spyOn(core, "importForget");
+  const choosing = flow.chooseFile(new File(["a,b\n"], "words.csv"));
+  await vi.waitFor(() => expect(sending).toBe(true));
+  await flow.leave();
+  const id = core.dropFile("other.csv", "a,b\n");
+  void core.importDropped();
+  sent.resolve(id);
+  await choosing;
+  expect(forget).toHaveBeenCalledWith(id);
+  await expect(core.importProgress(id)).rejects.toThrow();
+});
+
+test("a file dropped while another is being sent doesn't take its place", async () => {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  const dropped = held<ImportId | null>();
+  core.importDropped = () => dropped.promise;
+  const checking = flow.checkDropped();
+  await flow.chooseFile(new File([TEXT], "words.csv"));
+  const other = core.dropFile("other.csv", TEXT);
+  dropped.resolve(other);
+  expect(await checking).toBe(false);
+  expect(flow.plan?.file).toBe("words.csv");
+  await expect(core.importProgress(other)).rejects.toThrow();
+});
+
+test("leaving mid-import lets it finish, and the library hears when it does", async () => {
+  const core = new FakeCore();
+  const written = vi.fn(() => Promise.resolve());
+  const flow = new ImportFlow(core, written);
+  const rows = Array.from({ length: 450 }, (_, i) => `term ${String(i)},meaning ${String(i)}`).join("\n");
+  await flow.pasteText(`Term,Definition\n${rows}\n`);
+  core.pauseImportAfter(1);
+  await flow.start();
+  expect(flow.stage).toBe("importing");
+  const stop = vi.spyOn(core, "importStop");
+  const forget = vi.spyOn(core, "importForget");
+  await flow.leave();
+  expect(stop).not.toHaveBeenCalled();
+  core.resumeImport();
+  await vi.waitFor(() => expect(written).toHaveBeenCalled(), { timeout: 5_000 });
+  await vi.waitFor(() => expect(forget).toHaveBeenCalled());
+});
+
+test("leaving while Import is still being started lets the import finish, and the library hears", async () => {
+  const core = new FakeCore();
+  const written = vi.fn(() => Promise.resolve());
+  const flow = new ImportFlow(core, written);
+  await flow.pasteText(TEXT);
+  const real = core.importStart.bind(core);
+  const reply = held<undefined>();
+  core.importStart = (id: ImportId, version: number) => real(id, version).then(() => reply.promise);
+  const forget = vi.spyOn(core, "importForget");
+  const starting = flow.start();
+  const leaving = flow.leave();
+  reply.resolve(undefined);
+  await starting;
+  await leaving;
+  await vi.waitFor(() => expect(written).toHaveBeenCalled(), { timeout: 5_000 });
+  await vi.waitFor(() => expect(forget).toHaveBeenCalled());
+  // It was let go only once it had finished.
+  expect(written.mock.invocationCallOrder[0]).toBeLessThan(forget.mock.invocationCallOrder[0] ?? 0);
+});
+
+test("leaving while a start that fails is pending lets the import go", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const reply = held<undefined>();
+  core.importStart = () => reply.promise.then(() => Promise.reject(new Error("made-up failure")));
+  const forget = vi.spyOn(core, "importForget");
+  const starting = flow.start();
+  const leaving = flow.leave();
+  reply.resolve(undefined);
+  await starting;
+  await leaving;
+  expect(forget).toHaveBeenCalled();
+});
+
+test("a file that moved since its plan says so, and the screen waits for it again", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const moved = "The file has moved or changed since it was read. Drop it again.";
+  core.importStart = () => Promise.reject(new CoreError({ kind: "unreadable", message: moved }));
+  await flow.start();
+  expect(flow.stage).toBe("choose");
+  expect(flow.problem).toBe(moved);
+});
+
+test("opening Import again while an import carries on shows it, to its end", async () => {
+  const core = new FakeCore();
+  const written = vi.fn(() => Promise.resolve());
+  const flow = new ImportFlow(core, written);
+  const rows = Array.from({ length: 450 }, (_, i) => `term ${String(i)},meaning ${String(i)}`).join("\n");
+  await flow.pasteText(`Term,Definition\n${rows}\n`);
+  core.pauseImportAfter(1);
+  await flow.start();
+  await flow.leave();
+  expect(new ImportFlow(new FakeCore(), written).resume()).toBe(false);
+  const again = new ImportFlow(core, written);
+  expect(again.resume()).toBe(true);
+  expect(again.stage).toBe("importing");
+  expect(again.plan?.cards).toBe(450);
+  const forget = vi.spyOn(core, "importForget");
+  core.resumeImport();
+  await vi.waitFor(() => expect(again.stage).toBe("done"), { timeout: 5_000 });
+  expect(again.summary?.added).toBe(450);
+  // The background follow stood down: the library heard once, and the
+  // import stays until this screen lets it go.
+  await new Promise((settle) => setTimeout(settle, POLL_MS * 3));
+  expect(written).toHaveBeenCalledTimes(1);
+  expect(forget).not.toHaveBeenCalled();
+  expect(new ImportFlow(core, written).resume()).toBe(false);
+});
+
+test("Import refused because the library changed says why and builds the plan again", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const stale = "Another import wrote to the library since this plan was made. Check it again, then import.";
+  const real = core.importStart.bind(core);
+  core.importStart = () => Promise.reject(new CoreError({ kind: "badInput", message: stale }));
+  const replan = vi.spyOn(core, "importPlan");
+  const before = flow.plan?.version;
+  await flow.start();
+  expect(flow.stage).toBe("plan");
+  expect(flow.problem).toBe(stale);
+  expect(replan).toHaveBeenCalled();
+  expect(flow.plan?.version).not.toBe(before);
+  core.importStart = real;
+  await flow.start();
+  expect(flow.stage).toBe("importing");
+});
+
+test("a file chosen while the last import is still being let go never undoes a newer choice", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const forgetting = held<undefined>();
+  const real = core.importForget.bind(core);
+  core.importForget = (id: ImportId) => forgetting.promise.then(() => real(id));
+  const older = flow.pasteText("Term,Definition\nuno,one\n");
+  core.importForget = real;
+  await flow.pasteText("Term,Definition\ndos,two\ntres,three\n");
+  expect(flow.stage).toBe("plan");
+  forgetting.resolve(undefined);
+  await older;
+  expect(flow.stage).toBe("plan");
+  expect(flow.plan?.cards).toBe(2);
+});
+
+test("upload progress from a file replaced since is not shown", async () => {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  const first = held<ImportId>();
+  let report: (sent: number) => void = () => undefined;
+  core.importFile = (_file: File, progress?: (sent: number) => void) => {
+    report = progress ?? report;
+    return first.promise;
+  };
+  const choosing = flow.chooseFile(new File(["a,b\n".repeat(1_000)], "big.csv"));
+  await vi.waitFor(() => expect(report.length).toBe(1));
+  const stale = report;
+  core.importFile = FakeCore.prototype.importFile.bind(core);
+  await flow.chooseFile(new File(["a,b\n"], "small.csv"));
+  stale(4_000);
+  expect(flow.sent).not.toBe(4_000);
+  first.resolve(core.dropFile("big.csv", "a,b\n"));
+  void core.importDropped();
+  await choosing;
+});
+
+test("Choose another file while Import is still starting leaves the screen on choosing", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const starting = held<undefined>();
+  const real = core.importStart.bind(core);
+  // The core starts it at once; its answer comes late.
+  core.importStart = (id: ImportId, version: number) => {
+    const reply = real(id, version);
+    return starting.promise.then(() => reply);
+  };
+  const start = flow.start();
+  await flow.restart();
+  starting.resolve(undefined);
+  await start.catch(() => undefined);
+  expect(flow.stage).toBe("choose");
+});
+
+test("an import left running is still followed after a progress request fails", async () => {
+  const core = new FakeCore();
+  const written = vi.fn(() => Promise.resolve());
+  const flow = new ImportFlow(core, written);
+  const rows = Array.from({ length: 450 }, (_, i) => `term ${String(i)},meaning ${String(i)}`).join("\n");
+  await flow.pasteText(`Term,Definition\n${rows}\n`);
+  core.pauseImportAfter(1);
+  await flow.start();
+  const real = core.importProgress.bind(core);
+  let failOnce = true;
+  core.importProgress = (id: ImportId) => {
+    if (failOnce) {
+      failOnce = false;
+      return Promise.reject(new CoreError({ kind: "failed", message: "busy" }));
+    }
+    return real(id);
+  };
+  await flow.leave();
+  await new Promise((settle) => setTimeout(settle, POLL_MS * 2));
+  core.resumeImport();
+  await vi.waitFor(() => expect(written).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+});

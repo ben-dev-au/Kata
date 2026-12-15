@@ -449,7 +449,7 @@ impl Library {
     }
 
     /// A deck's or collection's name, or a card's front's first line.
-    fn name_of(&self, target: EntityRef) -> Result<String> {
+    pub(super) fn name_of(&self, target: EntityRef) -> Result<String> {
         let (table, id) = Table::of(target);
         let column = if matches!(target, EntityRef::Card(_)) { "front" } else { "name" };
         let sql = format!("SELECT {column} FROM {} WHERE id = ?1", table.name());

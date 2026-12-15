@@ -8,7 +8,7 @@
 
 mod fit;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -166,25 +166,27 @@ impl<L: LibraryAccess> Store<'_, L> {
         not_kept: &mut Vec<(String, Why)>,
     ) -> Result<Ready, ImportError> {
         let mut card = planned.card.clone();
-        let mut links = BTreeMap::new();
+        let mut links = HashMap::new();
         for name in &planned.images {
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(Ready::Stopped);
             }
             if let Some(link) = self.image(name, not_kept)? {
-                links.insert(format!("]({})", encode_uri(name)), format!("]({link})"));
+                links.insert(encode_uri(name), link);
             }
         }
-        let mut dropped = Vec::new();
+        let mut dropped = HashSet::new();
         for (i, bytes) in planned.inline.iter().enumerate() {
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(Ready::Stopped);
             }
             match self.library.with(|lib| lib.add_media(bytes)) {
                 Ok(link) => {
-                    links.insert(format!("](inline:{i})"), format!("]({link})"));
+                    links.insert(format!("inline:{i}"), link);
                 }
-                Err(CoreError::InvalidInput(_) | CoreError::FieldTooLarge { .. }) => dropped.push(i),
+                Err(CoreError::InvalidInput(_) | CoreError::FieldTooLarge { .. }) => {
+                    dropped.insert(i);
+                }
                 Err(e) => return Err(core_error(e)),
             }
         }
@@ -261,24 +263,132 @@ impl<L: LibraryAccess> Store<'_, L> {
     }
 }
 
-/// Points a field's image links at the stored files, and drops the
-/// written-in images that couldn't be kept.
-fn relink(field: &mut String, links: &BTreeMap<String, String>, dropped: &[usize]) {
-    if !field.contains("](") {
-        return;
+/// Points a field's image links at the stored files, in one pass for its
+/// Markdown links and one for kept HTML's sources, and leaves out the
+/// written-in images that couldn't be kept. `links` maps a link's target
+/// as written (an encoded name, or `inline:<n>`) to the stored file's.
+fn relink(field: &mut String, links: &HashMap<String, String>, dropped: &HashSet<usize>) {
+    let gone = |target: &str| {
+        target.strip_prefix("inline:").and_then(|n| n.parse().ok()).is_some_and(|n| dropped.contains(&n))
+    };
+    // A file's name is at most 255 bytes, 765 once encoded: a longer one
+    // isn't paired, so no name makes the pairing slow.
+    let bracketed = links
+        .keys()
+        .filter(|k| k.contains('(') && k.len() <= LONGEST_NAME)
+        .map(String::len)
+        .max()
+        .map(|longest| Bracketed { longest, links });
+    if field.contains("](") {
+        *field = rewrite(field, "](", ')', bracketed.as_ref(), |out, target| {
+            if gone(target) {
+                // The whole `![alt](..)` goes.
+                if let Some(start) = out.rfind("![") {
+                    out.truncate(start);
+                }
+                return Rewrite::Drop;
+            }
+            // A title after the name (`name "Title"`) stays as it is.
+            let name = name_of(target);
+            let title = &target[name.len()..];
+            links.get(name).map_or(Rewrite::Keep, |to| Rewrite::To(format!("{to}{title}")))
+        });
     }
-    for (from, to) in links {
-        if field.contains(from.as_str()) {
-            *field = field.replace(from.as_str(), to);
+    if field.contains("src=\"") {
+        *field = rewrite(field, "src=\"", '"', None, |out, target| {
+            let target = target.replace("&amp;", "&");
+            if gone(&target) {
+                // The whole `<img ..>` goes.
+                if let Some(start) = out.rfind('<') {
+                    out.truncate(start);
+                }
+                return Rewrite::DropTag;
+            }
+            links.get(&target).map_or(Rewrite::Keep, |to| Rewrite::To(to.clone()))
+        });
+    }
+}
+
+enum Rewrite {
+    Keep,
+    To(String),
+    /// Leave out the target and its closing mark.
+    Drop,
+    /// Leave out the rest of the tag too, to its `>`.
+    DropTag,
+}
+
+/// `text` with each target between `open` and `end` passed through `each`,
+/// which sees what's written so far.
+fn rewrite(
+    text: &str,
+    open: &str,
+    end: char,
+    bracketed: Option<&Bracketed<'_>>,
+    mut each: impl FnMut(&mut String, &str) -> Rewrite,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(start) = text[at..].find(open).map(|i| at + i + open.len()) {
+        let Some(stop) = closing(&text[start..], end, bracketed).map(|i| start + i) else { break };
+        out.push_str(&text[at..start]);
+        match each(&mut out, &text[start..stop]) {
+            Rewrite::Keep => {
+                out.push_str(&text[start..=stop]);
+                at = stop + 1;
+            }
+            Rewrite::To(to) => {
+                out.push_str(&to);
+                out.push(end);
+                at = stop + 1;
+            }
+            Rewrite::Drop => at = stop + 1,
+            Rewrite::DropTag => at = text[stop..].find('>').map_or(text.len(), |i| stop + i + 1),
         }
     }
-    for i in dropped {
-        let target = format!("](inline:{i})");
-        while let Some(end) = field.find(&target) {
-            let start = field[..end].rfind("![").unwrap_or(end);
-            field.replace_range(start..end + target.len(), "");
+    out.push_str(&text[at..]);
+    out
+}
+
+/// The longest encoded file name whose brackets are paired.
+const LONGEST_NAME: usize = 768;
+
+/// The stored names holding a bracket, and the longest one's length.
+struct Bracketed<'a> {
+    longest: usize,
+    links: &'a HashMap<String, String>,
+}
+
+/// Where `end` closes a target in `text`. A Markdown link's target may
+/// hold brackets in balanced pairs (`a (1).png`), so its `)` is the one
+/// that closes them all when that names a stored file; otherwise
+/// (`a(.png`) the first `)`. Brackets are paired only when a stored name
+/// holds one, and only as far as the longest such name, so a field is
+/// read once in all.
+fn closing(text: &str, end: char, bracketed: Option<&Bracketed<'_>>) -> Option<usize> {
+    let Some(bracketed) = bracketed.filter(|_| end == ')') else {
+        return text.find(end);
+    };
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices().take_while(|&(i, _)| i <= bracketed.longest) {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                if bracketed.links.contains_key(name_of(&text[..i])) {
+                    return Some(i);
+                }
+                break;
+            }
+            ')' => depth -= 1,
+            _ => {}
         }
     }
+    text.find(end)
+}
+
+/// A link target's name, without the title after it (`name "Title"`).
+fn name_of(target: &str) -> &str {
+    target.split_at(target.find([' ', '\t']).unwrap_or(target.len())).0
 }
 
 /// A library failure as the import reports it.
@@ -286,5 +396,110 @@ fn core_error(e: CoreError) -> ImportError {
     match e {
         CoreError::Io(io) => ImportError::Io(io),
         other => ImportError::Library(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::*;
+
+    fn links() -> HashMap<String, String> {
+        [
+            ("heart.png", "media/aa.png"),
+            ("a%20b.png", "media/bb.png"),
+            ("inline:0", "media/cc.png"),
+            ("x&y.png", "media/dd.png"),
+            ("a%20(1).png", "media/ee.png"),
+            ("a(b(c)).png", "media/ff.png"),
+            ("a(.png", "media/gg.png"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+    }
+
+    fn relinked(field: &str, dropped: &[usize]) -> String {
+        let mut field = field.to_string();
+        relink(&mut field, &links(), &dropped.iter().copied().collect());
+        field
+    }
+
+    #[test]
+    fn an_image_keeps_its_title_when_relinked() {
+        assert_eq!(
+            relinked(r#"![h](heart.png "A heart") ![](a%20b.png 'b')"#, &[]),
+            r#"![h](media/aa.png "A heart") ![](media/bb.png 'b')"#
+        );
+    }
+
+    #[test]
+    fn a_name_holding_brackets_is_relinked_whole() {
+        assert_eq!(
+            relinked("![](a%20(1).png) and ![x](a(b(c)).png) (aside)", &[]),
+            "![](media/ee.png) and ![x](media/ff.png) (aside)"
+        );
+        assert_eq!(relinked("![](a(.png) b", &[]), "![](media/gg.png) b");
+        // A later bracket closed by nothing leaves the name found.
+        assert_eq!(relinked("(see ![](a(.png))", &[]), "(see ![](media/gg.png))");
+        assert_eq!(relinked("![](a(.png) :)", &[]), "![](media/gg.png) :)");
+    }
+
+    #[test]
+    fn a_huge_bracketed_name_never_slows_relinking() {
+        let mut links = links();
+        links.insert(format!("{}(.png", "a".repeat(20_000)), "media/zz.png".into());
+        let mut field = "](()".repeat(50_000);
+        let started = std::time::Instant::now();
+        relink(&mut field, &links, &HashSet::new());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn many_brackets_never_closed_relink_quickly() {
+        let mut field = "![](a(b)".repeat(32_000);
+        let started = std::time::Instant::now();
+        relink(&mut field, &links(), &HashSet::new());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn markdown_links_point_at_stored_files() {
+        assert_eq!(
+            relinked("![h](heart.png) ![](a%20b.png) ![w](https://e.com/x.png) ![i](inline:0)", &[]),
+            "![h](media/aa.png) ![](media/bb.png) ![w](https://e.com/x.png) ![i](media/cc.png)"
+        );
+    }
+
+    #[test]
+    fn kept_html_sources_point_at_stored_files() {
+        assert_eq!(
+            relinked(
+                "<table><tr><td><img src=\"heart.png\" alt=\"h\"><img src=\"x&amp;y.png\"></td></tr></table>",
+                &[]
+            ),
+            "<table><tr><td><img src=\"media/aa.png\" alt=\"h\"><img src=\"media/dd.png\"></td></tr></table>"
+        );
+    }
+
+    #[test]
+    fn written_in_images_that_couldnt_be_kept_are_left_out() {
+        assert_eq!(relinked("a ![i](inline:1) b", &[1]), "a  b");
+        assert_eq!(relinked("<td>a <img alt=\"i\" src=\"inline:1\"> b</td>", &[1]), "<td>a  b</td>");
+    }
+
+    #[test]
+    fn many_links_take_one_pass() {
+        let mut links = HashMap::new();
+        let mut field = String::new();
+        for i in 0..20_000 {
+            links.insert(format!("{i}.png"), format!("media/{i}.png"));
+            let _ = write!(field, "![]({i}.png) ");
+        }
+        let started = std::time::Instant::now();
+        relink(&mut field, &links, &HashSet::new());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(field.starts_with("![](media/0.png) ![](media/1.png)"));
     }
 }

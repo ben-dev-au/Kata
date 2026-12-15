@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The Import screens' words: counts, the Import button, and why something
+// is left out, each said once here.
+import type { AgainChoice, CardKind, ColumnRole, ImportPlan, NotKept, SkipWhy } from "../core/api";
+
+export const n = (count: number): string => count.toLocaleString("en-AU");
+
+/** "1 card", "1,200 cards". */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${n(count)} ${count === 1 ? one : many}`;
+}
+
+/** The kinds of file Kata reads, in words. */
+export const FORMATS = "Anki, Mochi, Quizlet, CSV, Excel or Markdown notes";
+
+/** What the file picker offers. */
+export const ACCEPT = ".apkg,.colpkg,.mochi,.csv,.tsv,.txt,.xlsx,.md";
+
+/** The cards each way in adds and updates, as the plan counts them. */
+export function againCounts(plan: ImportPlan, choice: AgainChoice): { add: number; update: number } {
+  const again = plan.again;
+  if (again === null) return { add: plan.cards, update: 0 };
+  return { add: again.added, update: choice === "addNewOnly" ? 0 : again.changed };
+}
+
+/** The Import button's words; `null` when there is nothing to import. */
+export function importLabel(plan: ImportPlan): string | null {
+  if (plan.again === null) {
+    return plan.cards > 0 ? `Import ${plural(plan.cards, "card")}` : null;
+  }
+  const { add, update } = againCounts(plan, plan.chosen);
+  if (add > 0 && update > 0) return `Add ${n(add)}, update ${n(update)}`;
+  if (add > 0) return `Add ${plural(add, "card")}`;
+  if (update > 0) return `Update ${plural(update, "card")}`;
+  // Cards already here that bring only the reviews done in the file since.
+  if (plan.again.newAnswers > 0) return `Bring in ${plural(plan.again.newAnswers, "review")}`;
+  return null;
+}
+
+/** Each way in again (decision 85): its name, and what it does. */
+export const AGAIN_WAYS: readonly { choice: AgainChoice; label: string; says: (plan: ImportPlan) => string }[] = [
+  {
+    choice: "update",
+    label: "Update them",
+    says: (plan) => `Changed cards take ${plan.source}'s version. A card you've edited here keeps your edit.`,
+  },
+  {
+    choice: "replace",
+    label: "Replace them",
+    says: (plan) => `Changed cards take ${plan.source}'s version, edits made here included.`,
+  },
+  {
+    choice: "addNewOnly",
+    label: "Add new only",
+    says: () => "Only new cards come in. Cards already here stay as they are.",
+  },
+];
+
+/** Why something was left out, for a count of them. */
+export function skipWords(why: SkipWhy, count: number): string {
+  const cards = plural(count, "card");
+  switch (why) {
+    case "imageOcclusion":
+      return `${plural(count, "image occlusion note")}: image occlusion can't be studied here yet, so ${count === 1 ? "it's" : "they're"} left out.`;
+    case "tooLarge":
+      return `${cards} too large to bring in, even cut short.`;
+    case "noCards":
+      return `${plural(count, "note")} with no cards.`;
+    case "badId":
+      return `${plural(count, "note")} without an id Kata can read.`;
+    case "emptyFront":
+      return `${plural(count, "row")} with nothing on the front.`;
+    case "emptyBack":
+      return `${plural(count, "row")} with nothing on the back.`;
+    case "noCloze":
+      return `${cards} of a cloze type with no cloze in them.`;
+    case "repeat":
+      return `${plural(count, "row")} the same as one above.`;
+    case "alreadyHere":
+      return `${plural(count, "row")} already here.`;
+    case "deletedHere":
+      return `${plural(count, "row")} you deleted here ${count === 1 ? "stays" : "stay"} deleted.`;
+  }
+}
+
+/** Why a file a card uses doesn't come in. */
+export function notKeptWords(item: NotKept): string {
+  switch (item.why) {
+    case "sound":
+      return "a sound: sounds can't be played here yet";
+    case "notAnImage":
+      return "not an image Kata can show";
+    case "tooLarge":
+      return "larger than 20 MB";
+    case "missing":
+      return "not in the file";
+  }
+}
+
+/** A card kind in words. */
+export function kindWords(kind: CardKind | "imageOcclusion"): string {
+  switch (kind) {
+    case "basic":
+      return "Basic";
+    case "reversed":
+      return "Basic and reversed";
+    case "cloze":
+      return "Cloze";
+    case "typed":
+      return "Typed answer";
+    case "multiple_choice":
+      return "Multiple choice";
+    case "imageOcclusion":
+      return "Image occlusion";
+  }
+}
+
+/** The kinds a row of text can make. */
+export const ROW_KINDS: readonly CardKind[] = ["basic", "reversed", "typed"];
+
+export const ROLE_WORDS: Readonly<Record<ColumnRole, string>> = {
+  front: "Front",
+  back: "Back",
+  extra: "Extra",
+  tags: "Tags",
+  skip: "Leave out",
+};
+
+/** A kind of change the examples show, in words. */
+export const EXAMPLE_WORDS: Readonly<Record<string, string>> = {
+  code: "Code",
+  maths: "Maths",
+  colour: "Coloured text",
+  keptHtml: "Kept as HTML",
+  sound: "Sounds",
+  removed: "Left out",
+  missingImage: "Missing images",
+  readAsText: "Read as text",
+  custom: "Your own card types",
+  styled: "Your own styling",
+  partlySuspended: "Partly paused",
+};
+
+/** A size in words: "48 KB", "1.2 GB". */
+export function size(bytes: number): string {
+  if (bytes < 1_000_000) return `${n(Math.max(1, Math.round(bytes / 1_000)))} KB`;
+  if (bytes < 1_000_000_000) return `${(bytes / 1_000_000).toLocaleString("en-AU", { maximumFractionDigits: 1 })} MB`;
+  return `${(bytes / 1_000_000_000).toLocaleString("en-AU", { maximumFractionDigits: 1 })} GB`;
+}
+
+const AND = new Intl.ListFormat("en-AU", { type: "conjunction" });
+
+/** What importing puts back from Archived, top first; empty when nothing is archived. */
+export function restoresWords(names: readonly string[]): string {
+  return names.length === 0 ? "" : `Importing restores ${AND.format(names)} from Archived.`;
+}

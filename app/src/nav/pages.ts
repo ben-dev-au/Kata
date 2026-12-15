@@ -11,6 +11,7 @@ import Deleted from "../pages/Deleted.svelte";
 import DeckSettings from "../pages/DeckSettings.svelte";
 import Editor from "../pages/Editor.svelte";
 import Home from "../pages/Home.svelte";
+import Import from "../import/Import.svelte";
 import Stats from "../pages/Stats.svelte";
 import You from "../pages/You.svelte";
 import type { PageName, Params, Place } from "./router.svelte";
@@ -28,6 +29,7 @@ export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: 
   editor: Editor,
   archived: Archived,
   deleted: Deleted,
+  import: Import,
 };
 
 export function isOpened(page: PageName): page is Opened {

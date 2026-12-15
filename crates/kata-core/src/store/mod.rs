@@ -50,7 +50,8 @@ use crate::version_vector::VersionVector;
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::import::{
-    BatchReport, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, SourceState,
+    BatchReport, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, PutBack,
+    SourceState,
 };
 pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};

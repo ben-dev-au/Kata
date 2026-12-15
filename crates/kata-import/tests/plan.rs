@@ -13,7 +13,7 @@ use common::{
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
-use kata_core::ids::CardId;
+use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
 use kata_core::store::{ImportBatch, ImportCollection, Library, SourceState};
 use kata_import::plan::{self, Again, ImportPlan, Side, SkipWhy, TypeKind};
@@ -349,27 +349,27 @@ fn another_files_same_deck_names_go_to_its_own_collection() {
     assert_eq!(medicine.len(), 2, "a Medicine deck in each collection");
 }
 
-fn text_plan(name: &str, skip_known: &HashSet<(String, String)>) -> ImportPlan {
+fn text_plan(name: &str, known: &HashMap<String, SourceState>) -> ImportPlan {
     let source = text::read(&std::fs::read(fixture(name)).unwrap(), name);
     let roles = text::guess_roles(&source.rows, source.header);
-    plan::build_text(&source, &roles, CardKind::Basic, skip_known)
+    plan::build_text(&source, &roles, CardKind::Basic, known)
 }
 
 #[test]
 fn the_quizlet_plan_skips_an_empty_back_and_a_repeat() {
-    let plan = text_plan("quizlet-export.txt", &HashSet::new());
+    let plan = text_plan("quizlet-export.txt", &HashMap::new());
     assert_eq!(plan.cards.len(), 10, "10 of 12 rows ready");
     assert_eq!(skipped(&plan, SkipWhy::EmptyBack), 1);
     assert_eq!(skipped(&plan, SkipWhy::Repeat), 1);
     let first = &plan.cards[0].card;
     assert_eq!((first.new.front.as_str(), first.new.kind), ("photosynthesis", CardKind::Basic));
-    assert!(first.source.is_none(), "text has no ids to match by");
+    assert!(first.source.as_ref().is_some_and(|s| s.id.starts_with("row:")), "a row is marked with its key");
     assert_eq!(plan.collection, ImportCollection::New("quizlet-export".into()));
 }
 
 #[test]
 fn the_spreadsheet_plan_reads_tags() {
-    let plan = text_plan("cs-terms.csv", &HashSet::new());
+    let plan = text_plan("cs-terms.csv", &HashMap::new());
     assert_eq!(plan.cards.len(), 6);
     let first = &plan.cards[0].card.new;
     assert_eq!(first.tags, ["algorithms"]);
@@ -381,21 +381,60 @@ fn the_spreadsheet_plan_reads_tags() {
 }
 
 #[test]
-fn rows_already_in_the_deck_are_skipped() {
-    let here = HashSet::from([(
-        "photosynthesis".to_string(),
-        "how plants turn light, water and CO2 into sugar and oxygen".to_string(),
-    )]);
-    let plan = text_plan("quizlet-export.txt", &here);
-    assert_eq!(plan.cards.len(), 9);
-    assert_eq!(skipped(&plan, SkipWhy::AlreadyHere), 1);
+fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
+    let first = text_plan("quizlet-export.txt", &HashMap::new());
+    let keys: Vec<String> = first.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.clone()).collect();
+    let prefix = plan::row_prefix("Quizlet-Export").unwrap();
+    assert!(keys.iter().all(|k| k.starts_with(&prefix) && k.len() <= 200), "{keys:?}");
+    assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len(), "each row its own key");
+    let state = |collection, deleted| SourceState {
+        card: CardId::new(),
+        collection,
+        version: 0,
+        answers_to: 0,
+        edited_since: false,
+        deleted,
+    };
+    let (most, fewer) = (CollectionId::new(), CollectionId::new());
+    let known = HashMap::from([
+        (keys[0].clone(), state(Some(fewer), false)),
+        (keys[1].clone(), state(Some(most), false)),
+        (keys[2].clone(), state(Some(most), false)),
+        (keys[3].clone(), state(Some(fewer), true)),
+    ]);
+    let again = text_plan("quizlet-export.txt", &known);
+    assert_eq!(again.cards.len(), first.cards.len() - 4);
+    assert_eq!(skipped(&again, SkipWhy::AlreadyHere), 3);
+    assert_eq!(skipped(&again, SkipWhy::DeletedHere), 1, "a row deleted here stays deleted");
+    assert!(matches!(again.collection, ImportCollection::Existing(c) if c == most));
+}
+
+#[test]
+fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
+    let source = text::read(b"hola,hello\n", "");
+    let roles = text::guess_roles(&source.rows, source.header);
+    let pasted = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
+    assert!(pasted.cards[0].card.source.is_none(), "pasted text has no name to match by");
+    let notes = notes::read("hola::hello\n\nadios::goodbye\n", "words.md");
+    let first = plan::build_notes(&notes, &HashMap::new());
+    let key = first.cards[0].card.source.as_ref().unwrap().id.clone();
+    let state = SourceState {
+        card: CardId::new(),
+        collection: None,
+        version: 0,
+        answers_to: 0,
+        edited_since: false,
+        deleted: false,
+    };
+    let again = plan::build_notes(&notes, &HashMap::from([(key, state)]));
+    assert_eq!((again.cards.len(), skipped(&again, SkipWhy::AlreadyHere)), (1, 1));
 }
 
 #[test]
 fn the_notes_plan_reads() {
     let source =
         notes::read(&std::fs::read_to_string(fixture("obsidian-notes.md")).unwrap(), "obsidian-notes.md");
-    let plan = plan::build_notes(&source, &HashSet::new());
+    let plan = plan::build_notes(&source, &HashMap::new());
     assert_eq!(plan.cards.len(), source.cards.len());
     assert!(plan.cards.iter().any(|c| c.card.new.kind == CardKind::Cloze));
 }
@@ -493,7 +532,7 @@ fn a_row_with_a_cloze_is_a_cloze_card_and_extras_keep_their_heading() {
         html: None,
     };
     let roles = [text::Role::Front, text::Role::Back, text::Role::Extra];
-    let plan = plan::build_text(&source, &roles, CardKind::Basic, &HashSet::new());
+    let plan = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
     let cards: Vec<_> = plan.cards.iter().map(|c| (c.card.new.kind, c.card.new.extra.as_str())).collect();
     assert_eq!(cards, [(CardKind::Cloze, "**Note**\n\na capital"), (CardKind::Basic, "")]);
 }
@@ -520,7 +559,7 @@ fn only_answers_the_file_gained_come_in_and_not_under_add_new_only() {
 fn prose_paragraphs_are_not_called_empty_fronts() {
     let source = notes::read("Q::\n\nJust some prose here.", "n.md");
     assert_eq!(source.skipped, 1, "the prose");
-    let plan = plan::build_notes(&source, &HashSet::new());
+    let plan = plan::build_notes(&source, &HashMap::new());
     assert_eq!(plan.skipped, [(SkipWhy::EmptyBack, 1)]);
 }
 
@@ -603,8 +642,10 @@ fn a_cloze_ordinal_past_u16_is_ignored() {
         "INSERT INTO notes VALUES (1, 'g1', 9, 5, '', '{{c1::Paris}} is in France' || char(31) || '');
          INSERT INTO cards VALUES (10, 1, 1, 0, 2, 0);
          INSERT INTO cards VALUES (11, 1, 1, 4294967295, 2, 0);
+         INSERT INTO cards VALUES (12, 1, 1, 65536, 2, 0);
          INSERT INTO revlog VALUES (1700000100000, 10, 3, 4000, 1);
-         INSERT INTO revlog VALUES (1700000200000, 11, 3, 4000, 1);",
+         INSERT INTO revlog VALUES (1700000200000, 11, 3, 4000, 1);
+         INSERT INTO revlog VALUES (1700000300000, 12, 3, 4000, 1);",
     );
     let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
     let keys: Vec<_> = plan.cards[0].card.reviews.iter().map(|r| r.key).collect();
@@ -722,7 +763,7 @@ fn rows(rows: &[[&str; 2]]) -> text::TextSource {
 }
 
 fn plan_rows(source: &text::TextSource) -> ImportPlan {
-    plan::build_text(source, &[text::Role::Front, text::Role::Back], CardKind::Basic, &HashSet::new())
+    plan::build_text(source, &[text::Role::Front, text::Role::Back], CardKind::Basic, &HashMap::new())
 }
 
 #[test]
@@ -761,7 +802,7 @@ fn a_plain_cell_with_angle_brackets_keeps_them() {
     assert_eq!(fronts[0], "Vec\\<String>");
     assert_eq!(fronts[1], "if a\\<b then");
     assert_eq!(fronts[2], "a **bold** word");
-    assert!(!fronts[3].contains("br"), "{}", fronts[3]);
+    assert_eq!(fronts[3], "one\ntwo");
     assert_eq!(fronts[4], "![i](inline:0)");
 }
 
@@ -873,4 +914,155 @@ fn entities_are_read_only_when_the_export_says_its_cells_are_html() {
     let mut source = rows(&[["<b>tag</b>", "x"]]);
     source.html = Some(false);
     assert_eq!(plan_rows(&source).cards[0].card.new.front, "\\<b>tag\\</b>");
+}
+
+#[test]
+fn mochi_markdown_keeps_its_shape_and_its_hidden_text() {
+    let package = kata_import::mochi::read(&fixture("sample.mochi"), &Limits::DEFAULT).unwrap();
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    assert!(
+        !plan.skipped.iter().any(|(why, _)| *why == SkipWhy::NoCloze),
+        "hidden text becomes clozes: {:?}",
+        plan.skipped
+    );
+    let fronts: Vec<&str> = plan.cards.iter().map(|c| c.card.new.front.as_str()).collect();
+    // `{{1::x}}` keeps its group; `{{x}}` hides with the next group free.
+    assert!(
+        fronts.iter().any(|f| f.contains("{{c1::goroutine}}") && f.contains("{{c2::channel}}")),
+        "{fronts:?}"
+    );
+    assert!(fronts.iter().any(|f| f.contains("{{c1::nucleus}}")), "{fronts:?}");
+    // Markdown stays Markdown: a code block keeps its lines, a heading its mark.
+    assert!(fronts.iter().any(|f| f.contains("```go\nfor i := range 3")), "{fronts:?}");
+    let all: Vec<String> =
+        plan.cards.iter().map(|c| format!("{}\n{}", c.card.new.front, c.card.new.back)).collect();
+    assert!(all.iter().any(|t| t.contains("# Defer")), "{all:?}");
+    assert!(!all.iter().any(|t| t.contains("\\#")), "{all:?}");
+    // Attachments, old and new, are linked for the import to store; a link
+    // to another Mochi card keeps its words.
+    assert!(all.iter().any(|t| t.contains("![Cell](cell.png)")), "{all:?}");
+    assert!(all.iter().any(|t| t.contains("](mito.png)")), "{all:?}");
+    assert!(!all.iter().any(|t| t.contains("@media") || t.contains("[[")), "{all:?}");
+    assert!(plan.cards.iter().any(|c| c.images.contains(&"mito.png".to_string())));
+}
+
+#[test]
+fn a_file_imported_again_after_its_collection_was_deleted_comes_in() {
+    let mut lib = library();
+    let modern = read("sample-modern.apkg");
+    let first = plan::build(&modern, &HashMap::new(), Again::Update, NOW);
+    import(&mut lib, &first);
+    let ImportCollection::Existing(collection) =
+        plan::build(&modern, &known(&lib), Again::Update, NOW).collection
+    else {
+        panic!("imported once, the file joins its collection");
+    };
+    lib.delete(EntityRef::Collection(collection)).unwrap();
+
+    let again = plan::build(&modern, &known(&lib), Again::Update, NOW);
+    assert!(matches!(again.collection, ImportCollection::New(_)), "{:?}", again.collection);
+    let cards = again.cards.iter().map(|c| c.card.clone()).collect();
+    lib.import_batch(&ImportBatch { collection: again.collection.clone(), cards, started_ms: NOW })
+        .expect("the import writes");
+}
+
+#[test]
+fn mochi_history_stays_when_hidden_groups_start_above_one() {
+    let data = r#"{:cards [{:id "m1" :content "{{2::a}} and {{5::b}}\n---\nback"
+                            :reviews [{:date #inst "2026-01-02T00:00:00Z" :remembered? true :duration 4}]}]}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let file = common::write(
+        dir.path(),
+        "made-up.mochi",
+        &common::zip(&[common::Entry::stored("data.edn", data.as_bytes().to_vec())]),
+    );
+    let package = kata_import::mochi::read(&file, &Limits::DEFAULT).unwrap();
+    let ords: Vec<u32> = package.cards.iter().map(|c| c.ord).collect();
+    assert_eq!(ords, [1, 4], "one card for each group the Markdown holds");
+    let plan = plan::build(&package, &HashMap::new(), Again::AddNewOnly, NOW);
+    let keys: Vec<_> = plan.cards[0].card.reviews.iter().map(|r| r.key).collect();
+    assert_eq!(
+        keys,
+        [kata_core::ids::PromptKey::Cloze(2.try_into().unwrap())],
+        "{}",
+        plan.cards[0].card.new.front
+    );
+}
+
+#[test]
+fn a_notes_card_with_no_front_is_listed_however_it_starts() {
+    for markdown in ["::Back", " ::Back", "?\nBack"] {
+        let source = notes::read(markdown, "n.md");
+        let plan = plan::build_notes(&source, &HashMap::new());
+        assert_eq!(plan.skipped, [(SkipWhy::EmptyFront, 1)], "{markdown:?}");
+    }
+}
+
+#[test]
+fn a_row_keeps_its_key_whatever_its_columns_are_taken_for() {
+    let source = text::read(b"Term,Definition,Notes\nhola,hello,informal\nadios,goodbye,\n", "words.csv");
+    let keys = |roles: &[text::Role]| -> Vec<String> {
+        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new())
+            .cards
+            .iter()
+            .map(|c| c.card.source.as_ref().unwrap().id.clone())
+            .collect()
+    };
+    let guessed = keys(&text::guess_roles(&source.rows, source.header));
+    assert_eq!(guessed, keys(&[text::Role::Front, text::Role::Back, text::Role::Skip]));
+    assert_eq!(guessed, keys(&[text::Role::Back, text::Role::Front, text::Role::Extra]));
+}
+
+#[test]
+fn a_repeat_download_of_a_file_is_the_same_file() {
+    assert_eq!(plan::row_prefix("words (1)"), plan::row_prefix("Words"));
+    assert_eq!(plan::row_prefix("words (12)"), plan::row_prefix("words"));
+    assert_ne!(plan::row_prefix("Chapter 2"), plan::row_prefix("Chapter"));
+    assert_ne!(plan::row_prefix("(1)"), None);
+}
+
+#[test]
+fn a_tags_column_taken_another_way_keeps_its_rows_keys() {
+    use text::Role::{Back, Extra, Front, Skip, Tags};
+    let source = text::read(b"Front,Back,Tags\nq,a,t1\n", "words.csv");
+    let key = |roles: &[text::Role]| {
+        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new()).cards[0]
+            .card
+            .source
+            .clone()
+            .unwrap()
+            .id
+    };
+    let default = key(&[Front, Back, Tags]);
+    assert_eq!(key(&[Front, Back, Extra]), default);
+    assert_eq!(key(&[Front, Back, Skip]), default);
+}
+
+#[test]
+fn a_rows_deck_and_tags_are_not_part_of_its_key() {
+    let key = |file: &str| -> String {
+        let source = text::read(file.as_bytes(), "words.txt");
+        let roles = text::guess_roles(&source.rows, source.header);
+        plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new()).cards[0]
+            .card
+            .source
+            .as_ref()
+            .unwrap()
+            .id
+            .clone()
+    };
+    let before =
+        key("#separator:tab\n#html:false\n#deck column:3\n#tags column:4\nhola\thello\tSpanish\tverb\n");
+    assert_eq!(
+        before,
+        key(
+            "#separator:tab\n#html:false\n#deck column:3\n#tags column:4\nhola\thello\tSpanish::Vocab\tverb common\n"
+        )
+    );
+    assert_ne!(
+        before,
+        key("#separator:tab\n#html:false\n#deck column:3\n#tags column:4\nhola\thi\tSpanish\tverb\n")
+    );
+    let sheet = |tags: &str| key(&format!("Term,Definition,Tags\nhola,hello,{tags}\n"));
+    assert_eq!(sheet("verb"), sheet("verb common"));
 }

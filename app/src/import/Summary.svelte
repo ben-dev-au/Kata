@@ -1,0 +1,117 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- What an import wrote: added, updated, reviews, and what wasn't kept.
+     A stopped import says how far it got, in whole batches. -->
+<script lang="ts">
+  import type { ImportPlan, ImportSummary } from "../core/api";
+  import { n, notKeptWords, plural, skipWords } from "./words";
+
+  const { summary, plan, onagain, ondone }: { summary: ImportSummary; plan: ImportPlan | null; onagain: () => void; ondone: () => void } = $props();
+  const id = $props.id();
+  const stopped = $derived(summary.stoppedAt !== null);
+</script>
+
+<section class="panel" aria-labelledby="{id}-done" data-import-summary={stopped ? "stopped" : "done"}>
+  <h2 id="{id}-done">{stopped ? "Stopped" : "Imported"}</h2>
+  {#if stopped}
+    <p class="lead" data-stopped>
+      {n(summary.stoppedAt ?? 0)} of {plural(summary.total, "card")} came in, each one whole. To bring in the rest, import the same file again and choose Add new only.
+    </p>
+  {/if}
+  <p class="row"><span>Cards added</span><b data-count="added">{n(summary.added)}</b></p>
+  {#if summary.updated > 0}<p class="row"><span>Cards updated</span><b data-count="updated">{n(summary.updated)}</b></p>{/if}
+  {#if summary.answers > 0}<p class="row"><span>Reviews</span><b data-count="answers">{n(summary.answers)}</b></p>{/if}
+  {#if summary.movedFromFuture > 0}
+    <p class="note" data-moved-from-future>
+      {plural(summary.movedFromFuture, "answer")} {summary.movedFromFuture === 1 ? "was" : "were"} dated in the future and now count as today's.
+    </p>
+  {/if}
+  {#if plan && plan.decks.length > 0}<p class="note">In {plan.collection}.</p>{/if}
+
+  {#if summary.notKept.length > 0 || summary.skipped.length > 0}
+    <h3>Not kept</h3>
+    <ul class="facts" data-not-kept>
+      {#each summary.skipped as s, i (i)}<li>{skipWords(s.why, s.count)}</li>{/each}
+      {#each summary.notKept as item, i (i)}<li><code>{item.name}</code>: {notKeptWords(item)}.</li>{/each}
+    </ul>
+  {/if}
+
+  <div class="acts">
+    <button type="button" class="btn go" onclick={ondone}>Done</button>
+    <button type="button" class="btn" onclick={onagain}>Import another file</button>
+  </div>
+</section>
+
+<style>
+  .panel {
+    padding: 1.125rem 1.25rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  h2 {
+    margin: 0 0 0.5rem;
+    font-size: 1.1875rem;
+    font-weight: 700;
+  }
+
+  h3 {
+    margin: 1rem 0 0.25rem;
+    font-size: 0.9375rem;
+  }
+
+  .lead {
+    margin: 0 0 0.75rem;
+    line-height: 1.45;
+  }
+
+  .row {
+    display: flex;
+    justify-content: space-between;
+    margin: 0;
+    padding: 0.375rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .row b {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .note {
+    margin: 0.5rem 0 0;
+    color: var(--muted);
+  }
+
+  .facts {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    line-height: 1.45;
+  }
+
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.625rem;
+    margin-top: 1.25rem;
+  }
+
+  .btn {
+    min-height: 2.75rem;
+    padding: 0 1.125rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sunk);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .go {
+    background: var(--action);
+    box-shadow: none;
+    color: var(--action-ink);
+  }
+</style>

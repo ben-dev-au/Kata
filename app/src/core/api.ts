@@ -502,6 +502,8 @@ export type CoreErrorDetail =
   /** Bytes that aren't a PNG, JPEG, GIF or WebP image. */
   | { kind: "notAnImage" }
   | { kind: "failed"; message: string }
+  /** A file to import that can't be read: what's wrong and what to do, in words to show as they are. */
+  | { kind: "unreadable"; message: string }
   /**
    * A read that offers cards, refused while `answers` given can't be saved
    * yet (a write failed): it would offer them again. Saving them first
@@ -543,6 +545,106 @@ export function unknownZone(error: unknown): string | null {
 export function isGone(error: unknown): boolean {
   return error instanceof CoreError && error.detail.kind === "gone";
 }
+
+/** An import under way, as the core knows it. */
+export type ImportId = number;
+
+/** How a file's cards already here come in again (decision 85). */
+export type AgainChoice = "update" | "replace" | "addNewOnly";
+
+/** What a text file's column holds. */
+export type ColumnRole = "front" | "back" | "extra" | "tags" | "skip";
+
+/** The choices a plan is built with; for text, what each column holds and the kind of card a row makes. */
+export interface PlanOptions {
+  again?: AgainChoice;
+  roles?: ColumnRole[];
+  kind?: CardKind;
+}
+
+/** Why something is left out of an import. */
+export type SkipWhy = "imageOcclusion" | "tooLarge" | "noCards" | "badId" | "emptyFront" | "emptyBack" | "noCloze" | "repeat" | "alreadyHere" | "deletedHere";
+
+/** A file a card uses that doesn't come in, and why. */
+export interface NotKept {
+  name: string;
+  why: "sound" | "notAnImage" | "tooLarge" | "missing";
+}
+
+/** A source card as it comes in, for `previewCard`. */
+export interface AfterCard {
+  kind: CardKind;
+  front: string;
+  back: string;
+  extra: string;
+  deck: string[];
+}
+
+/** What a file holds and what importing it would do. Building one writes nothing. */
+export interface ImportPlan {
+  /** Which plan this is: Import names it, so only the plan shown is written. */
+  version: number;
+  /** The file's name, or empty for pasted text. */
+  file: string;
+  /** Where the cards come from, in words: "Anki", "Mochi", "Quizlet"… */
+  source: string;
+  collection: string;
+  /** The collection is one already here. */
+  joins: boolean;
+  /** Cards that will be written, new and already here. */
+  cards: number;
+  decks: { path: string[]; name: string; cards: number; due: number }[];
+  types: { name: string; kind: CardKind | "imageOcclusion"; stock: boolean; styled: boolean; notes: number; fields: { name: string; side: "front" | "back" | "extra" | "out" }[] }[];
+  content: {
+    codeBlocks: number;
+    codeStated: number;
+    codeFromDeck: number;
+    codeGuessed: number;
+    maths: number;
+    colour: number;
+    keptHtml: number;
+    sounds: number;
+    removed: number;
+    images: number;
+    links: number;
+    readAsText: number;
+    missing: string[];
+  };
+  /** Up to six cards for each kind of change, each with its source's own fields (none for text) and the card as it comes in. */
+  examples: { what: string; cards: { before: { name: string; text: string }[]; after: AfterCard }[] }[];
+  progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; overdue: number; answers: number };
+  media: { images: number; sounds: number; keptBytes: number; notKept: NotKept[] };
+  /** Only when the file matches cards already here: what each way in would change. */
+  again: { same: number; changed: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
+  /** The way in this plan was built for. */
+  chosen: AgainChoice;
+  /** The archived collection and decks the import adds to or updates, top first; importing restores them. */
+  comesBack: string[];
+  skipped: { why: SkipWhy; count: number }[];
+  /** For text: its columns, what each holds, a few rows, and the kind of card a row makes. */
+  columns: { names: string[]; roles: ColumnRole[]; sample: string[][]; kind: CardKind } | null;
+}
+
+/** What an import wrote. */
+export interface ImportSummary {
+  added: number;
+  updated: number;
+  answers: number;
+  movedFromFuture: number;
+  notKept: NotKept[];
+  skipped: { why: SkipWhy; count: number }[];
+  /** Cards written when Stop was pressed; `null` when it finished. */
+  stoppedAt: number | null;
+  /** The cards the plan held. */
+  total: number;
+}
+
+/** How an import is going. */
+export type ImportRun =
+  | { state: "waiting" }
+  | { state: "running"; done: number; total: number; stage: "media" | "cards" }
+  | { state: "done"; summary: ImportSummary }
+  | { state: "failed"; message: string };
 
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
@@ -661,4 +763,22 @@ export interface CoreApi {
   clangFormat(): Promise<Uint8Array | null>;
   /** Keep a downloaded clang-format; `badInput` unless it is exactly the pinned file. */
   keepClangFormat(bytes: Uint8Array): Promise<void>;
+  /** Send a chosen file to be imported, in chunks, telling `sent` the bytes sent so far; its import. `unreadable` for a kind of file Kata doesn't read, or one too large. */
+  importFile(file: File, sent?: (bytes: number) => void): Promise<ImportId>;
+  /** A file dropped on the window since last asked, once; `null` when none was. */
+  importDropped(): Promise<ImportId | null>;
+  /** Pasted text to import. */
+  importText(text: string): Promise<ImportId>;
+  /** The import's plan for `options`, read from its file the first time; `unreadable` with words to show for a file that can't be read. */
+  importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan>;
+  /** Start writing the import's plan `version`; `badInput` if a newer plan has been built since. */
+  importStart(id: ImportId, version: number): Promise<void>;
+  /** How the import is going. */
+  importProgress(id: ImportId): Promise<ImportRun>;
+  /** Stop after the batch being written: only whole batches are kept. */
+  importStop(id: ImportId): Promise<void>;
+  /** Let the import go, and the copy of its file. */
+  importForget(id: ImportId): Promise<void>;
+  /** A long field's text kept as a file when it came in, by its `media/<name>.txt` link ("Show all"). */
+  mediaText(name: string): Promise<string>;
 }

@@ -5,8 +5,9 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
-use common::{Entry, fixture, write, zip};
+use common::{Entry, entries, fixture, write, zip};
 use kata_import::notes::NoteKind::{Basic, Cloze, Reversed};
 use kata_import::text::{self, Role, Separator};
 use kata_import::{ImportError, Limits, Package, PackageFiles, SourceKind, mochi, notes, xlsx};
@@ -468,8 +469,9 @@ fn a_separator_inside_a_code_fence_makes_no_card() {
         cards("How do you print?\n?\n```\nprint(1)\n\nprint(2)\n```"),
         [card("How do you print?", "```\nprint(1)\n\nprint(2)\n```", Basic)]
     );
-    // A highlight in code is code, not a cloze.
-    assert_eq!(cards("```\nif a == b && c == d {}\n```").len(), 0);
+    // A highlight in code is code, not a cloze; outside code, it is one.
+    assert_eq!(cards("```\nThe ==answer== here\n```").len(), 0);
+    assert_eq!(cards("The ==answer== here").len(), 1);
 }
 
 #[test]
@@ -723,4 +725,182 @@ fn a_tags_column_is_never_taken_for_the_front_or_back() {
 fn any_anki_header_line_keeps_a_one_line_file_from_splitting_at_semicolons() {
     let source = text::read(b"#html:true\na;b;c\n", "notes.txt");
     assert_eq!(source.rows, [["a", "b", "c"]]);
+}
+
+#[test]
+fn a_mochi_file_repeating_one_long_cached_string_is_refused() {
+    // One 100 KB keyword, then a thousand short codes standing for it.
+    let mut data = format!("[\"^ \",\"~:decks\",[\"~:{}\"", "k".repeat(100_000));
+    for _ in 0..1_000 {
+        data.push_str(",\"^1\"");
+    }
+    data.push_str("]]");
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "bomb.mochi", &zip(&[Entry::deflated("data.json", data.into_bytes())]));
+    let err = mochi::read(&path, &Limits::DEFAULT).unwrap_err();
+    assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+}
+
+/// French.xlsx with its sheet replaced by `rows` (the `<row>` elements).
+fn sheet_with(rows: &str, strings: Option<&str>) -> std::path::PathBuf {
+    let sheet = format!(
+        "<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+         <sheetData>{rows}</sheetData></worksheet>"
+    );
+    let mut parts: Vec<Entry> = entries(&fixture("french.xlsx"))
+        .into_iter()
+        .filter(|(name, _)| name != "xl/sharedStrings.xml")
+        .map(|(name, data)| match name.as_str() {
+            "xl/worksheets/sheet1.xml" => Entry::deflated(&name, sheet.clone().into_bytes()),
+            _ => Entry::deflated(&name, data),
+        })
+        .collect();
+    if let Some(strings) = strings {
+        parts.push(Entry::deflated("xl/sharedStrings.xml", strings.as_bytes().to_vec()));
+    }
+    let dir = tempfile::tempdir().unwrap().keep();
+    write(&dir, "made-up.xlsx", &zip(&parts))
+}
+
+#[test]
+fn a_sheet_reaching_its_last_column_is_refused() {
+    let mut rows = String::new();
+    for n in 1..=100 {
+        let _ = write!(rows, "<row r=\"{n}\"><c r=\"XFD{n}\"/></row>");
+    }
+    let err = xlsx::read(&sheet_with(&rows, None), &Limits::DEFAULT).unwrap_err();
+    assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+}
+
+#[test]
+fn a_sheet_repeating_one_long_shared_string_is_refused() {
+    let strings = format!(
+        "<?xml version=\"1.0\"?><sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+         <si><t>{}</t></si></sst>",
+        "s".repeat(100_000)
+    );
+    let mut rows = String::new();
+    for n in 1..=1_000 {
+        let _ = write!(rows, "<row r=\"{n}\"><c r=\"A{n}\" t=\"s\"><v>0</v></c></row>");
+    }
+    let err = xlsx::read(&sheet_with(&rows, Some(&strings)), &Limits::DEFAULT).unwrap_err();
+    assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+}
+
+#[test]
+fn a_long_chain_of_mochi_decks_reads_quickly_and_stops_nesting() {
+    // Each deck the parent of the next, 20,000 deep.
+    let mut decks = String::new();
+    for i in 0..20_000 {
+        let parent = if i == 0 { String::new() } else { format!(" :parent-id \"d{}\"", i - 1) };
+        let _ = write!(decks, "{{:id \"d{i}\" :name \"n{i}\"{parent}}} ");
+    }
+    let data = format!("{{:version 2 :decks [{decks}]}}");
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "chain.mochi", &zip(&[Entry::deflated("data.edn", data.into_bytes())]));
+    let started = std::time::Instant::now();
+    let p = mochi::read(&path, &Limits::DEFAULT).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    let deepest = p.decks.values().map(Vec::len).max().unwrap();
+    assert_eq!(deepest, kata_core::MAX_DECK_LEVELS);
+    assert!(p.decks.values().any(|d| d.last().is_some_and(|n| n.ends_with("n19999"))));
+}
+
+#[test]
+fn a_mochi_file_whose_deck_paths_would_outgrow_it_is_refused() {
+    // One long deck name, copied into the path of each deck under it.
+    let mut data = format!("{{:decks [{{:id \"top\" :name \"{}\"}}", "n".repeat(128 << 10));
+    for i in 0..400 {
+        let _ = write!(data, " {{:id \"d{i}\" :name \"x\" :parent-id \"top\"}}");
+    }
+    data.push_str("] :cards []}");
+    let refused = mochi_with("data.edn", &data).err();
+    assert!(matches!(refused, Some(ImportError::TooLarge { .. })), "{refused:?}");
+    // A few decks under a long name still read.
+    let small = format!(
+        "{{:decks [{{:id \"top\" :name \"{}\"}} {{:id \"d\" :name \"x\" :parent-id \"top\"}}] :cards []}}",
+        "n".repeat(1_000)
+    );
+    assert_eq!(mochi_with("data.edn", &small).unwrap().decks.len(), 2);
+}
+
+#[test]
+fn an_anki_export_keeps_its_rows_to_lines() {
+    let source =
+        text::read(b"#separator:tab\nfront one####literal\tback one\nfront two\tback two\n", "notes.txt");
+    assert_eq!(
+        source.rows,
+        [vec!["front one####literal", "back one"], vec!["front two", "back two"]],
+        "Quizlet's #### marker splits only Quizlet's text"
+    );
+}
+
+#[test]
+fn a_column_named_for_one_side_is_never_taken_for_the_other() {
+    let rows = |names: &[&str]| {
+        vec![names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>(), vec!["a".into(), "b".into()]]
+    };
+    assert_eq!(text::guess_roles(&rows(&["Answer", "Context"]), true), [Role::Back, Role::Front]);
+    assert_eq!(text::guess_roles(&rows(&["Notes", "Question"]), true), [Role::Back, Role::Front]);
+}
+
+#[test]
+fn two_columns_named_for_one_side_still_make_a_card() {
+    let rows = |names: &[&str]| {
+        vec![names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>(), vec!["a".into(), "b".into()]]
+    };
+    assert_eq!(text::guess_roles(&rows(&["Reading", "Meaning"]), true), [Role::Front, Role::Back]);
+    assert_eq!(text::guess_roles(&rows(&["Word", "Kanji"]), true), [Role::Front, Role::Back]);
+    let three = |names: &[&str]| {
+        vec![
+            names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>(),
+            vec!["a".into(), "b".into(), "c".into()],
+        ]
+    };
+    assert_eq!(
+        text::guess_roles(&three(&["Reading", "Meaning", "Notes"]), true),
+        [Role::Front, Role::Back, Role::Extra]
+    );
+    assert_eq!(
+        text::guess_roles(&three(&["Word", "Kanji", "Notes"]), true),
+        [Role::Front, Role::Back, Role::Extra]
+    );
+    // Only names Kata knows steer the guess: a language's name is the word
+    // itself, and a column named for nothing it knows (an index, a lesson,
+    // an example) never takes a side from a named one.
+    let guess = |names: &[&str]| {
+        let mut rows = vec![names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>()];
+        rows.push((0..names.len()).map(|i| format!("cell {i}")).collect());
+        text::guess_roles(&rows, true)
+    };
+    let (f, b, e) = (Role::Front, Role::Back, Role::Extra);
+    assert_eq!(guess(&["Japanese", "Reading", "Meaning"]), [f, b, b]);
+    assert_eq!(guess(&["Lesson", "Japanese", "Reading", "Meaning"]), [e, f, b, b]);
+    assert_eq!(guess(&["No.", "Reading", "Meaning"]), [e, f, b]);
+    assert_eq!(guess(&["Kanji", "Word", "Bedeutung"]), [f, f, b]);
+    assert_eq!(guess(&["Front", "Example", "Audio"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Example", "Category"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Kanji", "Lesson"]), [f, b, e]);
+    assert_eq!(guess(&["Kanji", "Word", "JLPT"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Gender", "English"]), [f, e, b]);
+    // A language's name is the word only beside a column named for the
+    // back; beside nothing named it is the back.
+    assert_eq!(guess(&["Swahili", "English", "Notes"]), [f, b, e]);
+    assert_eq!(guess(&["Ukrainian", "English", "Example"]), [f, b, e]);
+    assert_eq!(guess(&["Phrase", "Reading", "Meaning"]), [f, b, b]);
+    assert_eq!(guess(&["Kana", "Reading", "Meaning"]), [f, b, b]);
+    assert_eq!(guess(&["Sentence", "English", "Audio", "Notes"]), [f, b, e, e]);
+    // A reading or an example is extra beside a named front: it stands in
+    // only for a front nothing names.
+    assert_eq!(guess(&["Kanji", "Kana", "English"]), [f, e, b]);
+    assert_eq!(guess(&["Word", "Kana", "English"]), [f, e, b]);
+    assert_eq!(guess(&["Japanese", "Kana", "English"]), [f, e, b]);
+    assert_eq!(guess(&["Word", "Meaning", "Sentence"]), [f, b, e]);
+    assert_eq!(guess(&["Word", "Phrase", "Translation"]), [f, e, b]);
+    assert_eq!(guess(&["Sentence", "Translation"]), [f, b]);
+    let list = text::read("phrase,Satz,\nword,Wort,\nverb,Verb,noun\n".as_bytes(), "made-up.csv");
+    assert!(!list.header, "a list starting with such a word has no header");
+    let source = text::read("Reading,Meaning\nyomu,to read\n".as_bytes(), "made-up.csv");
+    assert!(source.header);
+    assert_eq!(text::guess_roles(&source.rows, source.header), [Role::Front, Role::Back]);
 }

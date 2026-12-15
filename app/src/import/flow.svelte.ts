@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// One import, from choosing a file to its summary. The core reads and plans
+// it; nothing is written until Import. A plan is built again whenever a
+// choice changes; progress is asked for while it runs.
+import { CoreError, type AgainChoice, type CardKind, type ColumnRole, type CoreApi, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type PlanOptions } from "../core/api";
+
+export type Stage = "choose" | "reading" | "plan" | "importing" | "done";
+
+/** How often a running import is asked how it's going. */
+export const POLL_MS = 250;
+
+/** How often the Import screen asks for a file dropped on the window. */
+export const DROP_POLL_MS = 500;
+
+/** What to do about a file that can't be read, after the core's words for what's wrong. */
+export const UNREADABLE_NEXT = "Export it again from the app it came from, then choose the new file. Or choose another file.";
+
+/** A problem in words to show: the core's own for a file it can't read. */
+export function problemOf(error: unknown): string {
+  if (error instanceof CoreError && error.detail.kind === "unreadable") {
+    return `${error.detail.message} ${UNREADABLE_NEXT}`;
+  }
+  return "Kata couldn't read that. Try again.";
+}
+
+/** An import left running when its screen closed, followed to its end;
+ * the next Import screen on the same core takes it back. */
+interface Carried {
+  core: CoreApi;
+  id: ImportId;
+  plan: ImportPlan | null;
+  run: ImportRun | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+let carried: Carried | null = null;
+
+export class ImportFlow {
+  stage: Stage = $state("choose");
+  plan: ImportPlan | null = $state.raw(null);
+  run: ImportRun | null = $state.raw(null);
+  summary: ImportSummary | null = $state.raw(null);
+  problem = $state("");
+  /** Bytes of the chosen file sent so far, and its size, while reading. */
+  sent = $state(0);
+  size = $state(0);
+  /** The file's name while reading; empty for text. */
+  reading = $state("");
+  options: PlanOptions = $state.raw({});
+  /** Asked to stop; it stops after the batch being written. */
+  stopping = $state(false);
+  /** A plan is being built again; Import waits for it. */
+  planning = $state(false);
+
+  #id: ImportId | null = null;
+  /** Import pressed and not yet answered: leaving waits for it. */
+  #starting: Promise<void> | null = null;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  /** Counts each let-go, so a reply for an import let go since is dropped. */
+  #generation = 0;
+  /** Counts each plan asked for, so only the latest reply is shown. */
+  #asked = 0;
+  /** The choices last asked for, which the next change builds on. */
+  #wanted: PlanOptions = {};
+  readonly #core: CoreApi;
+  readonly #written: () => Promise<void>;
+
+  /** `written` is told once cards are written, so the library reads again. */
+  constructor(core: CoreApi, written: () => Promise<void>) {
+    this.#core = core;
+    this.#written = written;
+  }
+
+  async chooseFile(file: File): Promise<void> {
+    await this.#begin(file.name, file.size, (current) =>
+      this.#core.importFile(file, (sent) => {
+        if (current()) this.sent = sent;
+      }),
+    );
+  }
+
+  async pasteText(text: string): Promise<void> {
+    if (text.trim() === "") {
+      this.problem = "Paste some text first: one card on each line.";
+      return;
+    }
+    await this.#begin("", text.length, () => this.#core.importText(text));
+  }
+
+  /** A file dropped on the window, if one was; `true` when it was taken. */
+  async checkDropped(): Promise<boolean> {
+    if (this.stage !== "choose") return false;
+    const generation = this.#generation;
+    const id = await this.#core.importDropped();
+    if (id === null) return false;
+    // Something else began while asking: the drop isn't wanted.
+    if (this.stage !== "choose" || generation !== this.#generation) {
+      await this.#core.importForget(id).catch(() => undefined);
+      return false;
+    }
+    await this.#begin("", 0, () => Promise.resolve(id));
+    return true;
+  }
+
+  async #begin(
+    name: string,
+    size: number,
+    start: (current: () => boolean) => Promise<ImportId>,
+  ): Promise<void> {
+    const generation = ++this.#generation;
+    const current = () => generation === this.#generation;
+    await this.#letGo();
+    // Another choice made while the last import was let go is the one shown.
+    if (!current()) return;
+    this.problem = "";
+    this.reading = name;
+    this.size = size;
+    this.sent = 0;
+    this.options = {};
+    this.#wanted = {};
+    this.stage = "reading";
+    let id: ImportId | null = null;
+    try {
+      id = await start(current);
+      if (!current()) {
+        // Let go while it was still being sent.
+        await this.#core.importForget(id).catch(() => undefined);
+        return;
+      }
+      this.#id = id;
+      const plan = await this.#core.importPlan(id, {});
+      if (!current()) return;
+      this.plan = plan;
+      this.stage = "plan";
+    } catch (error) {
+      if (!current()) {
+        if (id !== null) await this.#core.importForget(id).catch(() => undefined);
+        return;
+      }
+      this.problem = problemOf(error);
+      this.stage = "choose";
+      await this.forget();
+    }
+  }
+
+  /** Build the plan again with a choice changed; only the latest reply is shown. */
+  async choose(change: PlanOptions): Promise<void> {
+    const id = this.#id;
+    if (id === null || this.stage !== "plan") return;
+    const options = { ...this.#wanted, ...change };
+    this.#wanted = options;
+    const asked = ++this.#asked;
+    this.planning = true;
+    const latest = () => asked === this.#asked && id === this.#id && this.stage === "plan";
+    try {
+      const plan = await this.#core.importPlan(id, options);
+      if (!latest()) return;
+      this.plan = plan;
+      this.options = options;
+      this.problem = "";
+    } catch (error) {
+      if (latest()) this.problem = problemOf(error);
+    } finally {
+      if (asked === this.#asked) this.planning = false;
+    }
+  }
+
+  again(choice: AgainChoice): Promise<void> {
+    return this.choose({ again: choice });
+  }
+
+  role(column: number, role: ColumnRole): Promise<void> {
+    const roles = [...(this.#wanted.roles ?? this.plan?.columns?.roles ?? [])];
+    roles[column] = role;
+    return this.choose({ roles });
+  }
+
+  kind(kind: CardKind): Promise<void> {
+    return this.choose({ kind });
+  }
+
+  /** Writes the plan shown; pressed again while starting, the same start. */
+  start(): Promise<void> {
+    if (this.#starting !== null) return this.#starting;
+    const starting = this.#start().finally(() => {
+      this.#starting = null;
+    });
+    this.#starting = starting;
+    return starting;
+  }
+
+  async #start(): Promise<void> {
+    const plan = this.plan;
+    if (this.#id === null || this.stage !== "plan" || this.planning || plan === null) return;
+    this.problem = "";
+    this.stopping = false;
+    const generation = this.#generation;
+    try {
+      await this.#core.importStart(this.#id, plan.version);
+    } catch (error) {
+      // Let go while starting (another file chosen): nothing to show.
+      if (generation !== this.#generation) return;
+      if (error instanceof CoreError && error.detail.kind === "unreadable") {
+        // The file is no longer the one planned: it's chosen again.
+        const why = error.detail.message;
+        await this.restart();
+        this.problem = why;
+        return;
+      }
+      if (error instanceof CoreError && error.detail.kind === "badInput") {
+        // Another import is writing, or wrote since this plan: the plan
+        // is made again, and says why.
+        const why = error.detail.message;
+        await this.choose({});
+        this.problem = why;
+        return;
+      }
+      this.problem = "Kata couldn't start the import. Try again.";
+      return;
+    }
+    // Let go while starting: letting go stopped it, and the screen has moved on.
+    if (generation !== this.#generation) return;
+    this.run = { state: "running", done: 0, total: this.plan?.cards ?? 0, stage: "media" };
+    this.stage = "importing";
+    this.#poll();
+  }
+
+  #poll(): void {
+    const id = this.#id;
+    if (id === null) return;
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      void this.#core.importProgress(id).then(
+        async (run) => {
+          if (this.#id !== id) return;
+          this.run = run;
+          if (run.state === "done") {
+            this.summary = run.summary;
+            this.stage = "done";
+            await this.#written();
+          } else if (run.state === "failed") {
+            this.problem = `The import stopped: ${run.message} Cards written before it stay; import the file again to bring in the rest.`;
+            this.stage = "done";
+            await this.#written();
+          } else {
+            this.#poll();
+          }
+        },
+        () => {
+          if (this.#id === id) this.#poll();
+        },
+      );
+    }, POLL_MS);
+  }
+
+  /** Leaving the screen: an import running carries on to its end, then
+   * the library reads again and the import goes; any other is let go. */
+  async leave(): Promise<void> {
+    // An import being started is either running once it answers, and
+    // carries on, or never started, and goes.
+    if (this.#starting !== null) await this.#starting;
+    const id = this.#id;
+    if (id === null || this.stage !== "importing") {
+      await this.forget();
+      return;
+    }
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#id = null;
+    this.#generation += 1;
+    const core = this.#core;
+    const written = this.#written;
+    const mine: Carried = { core, id, plan: this.plan, run: this.run, timer: null };
+    carried = mine;
+    // Each step stands down once another screen has taken the import back.
+    const follow = (): void => {
+      mine.timer = setTimeout(() => {
+        mine.timer = null;
+        void core.importProgress(id).then(
+          async (run) => {
+            if (carried !== mine) return;
+            mine.run = run;
+            if (run.state === "running" || run.state === "waiting") {
+              follow();
+              return;
+            }
+            carried = null;
+            await written();
+            await core.importForget(id).catch(() => undefined);
+          },
+          (error: unknown) => {
+            if (carried !== mine) return;
+            // Gone: nothing left to follow. Any other failure may pass, so ask again.
+            if (error instanceof CoreError && error.detail.kind === "badId") carried = null;
+            else follow();
+          },
+        );
+      }, POLL_MS);
+    };
+    follow();
+  }
+
+  /** Takes back an import a closed Import screen left running, showing
+   * its progress to its end; `false` when there is none. */
+  resume(): boolean {
+    const mine = carried;
+    if (mine?.core !== this.#core || this.stage !== "choose" || this.#id !== null) return false;
+    carried = null;
+    if (mine.timer !== null) clearTimeout(mine.timer);
+    this.#generation += 1;
+    this.#id = mine.id;
+    this.plan = mine.plan;
+    this.run = mine.run;
+    this.stage = "importing";
+    this.#poll();
+    return true;
+  }
+
+  async stop(): Promise<void> {
+    if (this.#id === null || this.stage !== "importing") return;
+    this.stopping = true;
+    await this.#core.importStop(this.#id);
+  }
+
+  /** Back to choosing a file; the import and its copy of the file go. */
+  async restart(): Promise<void> {
+    await this.forget();
+    this.plan = null;
+    this.run = null;
+    this.summary = null;
+    this.problem = "";
+    this.stage = "choose";
+  }
+
+  /** Let the import go, stopping one that is running. */
+  async forget(): Promise<void> {
+    this.#generation += 1;
+    await this.#letGo();
+  }
+
+  async #letGo(): Promise<void> {
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    const id = this.#id;
+    this.#id = null;
+    this.planning = false;
+    if (id !== null) await this.#core.importForget(id).catch(() => undefined);
+  }
+}

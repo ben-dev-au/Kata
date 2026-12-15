@@ -316,3 +316,81 @@ fn a_deck_whose_only_note_quotes_the_update_message_imports() {
         [("Please update to the latest Anki version".to_string(), "Then export again".to_string())];
     assert_eq!(read_bytes(&basic_package(&answered), &Limits::DEFAULT).unwrap().notes.len(), 1);
 }
+
+#[test]
+fn a_card_in_a_filtered_deck_comes_from_its_home_deck() {
+    let bytes = legacy_with(|c| {
+        c.execute_batch(&LEGACY_SCHEMA.replace(
+            "CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, type integer, queue integer);",
+            "CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, type integer, queue integer, odid integer);",
+        ))
+        .unwrap();
+        // Card 200 is in a filtered deck (5) for now; its home is deck 1.
+        c.execute_batch(
+            "INSERT INTO notes VALUES (100, 'g1', 7, 5, '', 'a' || char(31) || 'b');
+             INSERT INTO notes VALUES (101, 'g2', 7, 5, '', 'c' || char(31) || 'd');
+             INSERT INTO cards VALUES (200, 100, 5, 0, 2, 2, 1);
+             INSERT INTO cards VALUES (201, 101, 1, 0, 2, 2, 0);",
+        )
+        .unwrap();
+    });
+    let p = read_bytes(&bytes, &Limits::DEFAULT).unwrap();
+    let decks: Vec<(i64, i64)> = p.cards.iter().map(|c| (c.id, c.deck)).collect();
+    assert_eq!(decks, vec![(200, 1), (201, 1)]);
+}
+
+#[test]
+fn tags_count_towards_the_text_limit() {
+    let bytes = legacy_with(|c| {
+        c.execute_batch(LEGACY_SCHEMA).unwrap();
+        for i in 0..30 {
+            c.execute(
+                "INSERT INTO notes VALUES (?1, ?2, 7, 5, ?3, 'a' || char(31) || 'b')",
+                rusqlite::params![100 + i, format!("g{i}"), "t".repeat(400_000)],
+            )
+            .unwrap();
+        }
+    });
+    let limits = Limits { text_bytes: 5_000_000, ..Limits::DEFAULT };
+    let err = read_bytes(&bytes, &limits).unwrap_err();
+    assert!(matches!(err, ImportError::TooLarge { .. }), "{err:?}");
+    // A note whose tags alone pass the field limit is skipped and listed.
+    let limits = Limits { field_bytes: 100_000, ..Limits::DEFAULT };
+    let p = read_bytes(&bytes, &limits).unwrap();
+    assert_eq!((p.notes.len(), p.skipped.len()), (0, 30));
+}
+
+#[test]
+fn a_deck_nested_too_deep_sits_at_the_deepest_level() {
+    let levels: Vec<String> = (1..=40).map(|i| format!("l{i}")).collect();
+    let name = levels.join("::");
+    let bytes = legacy_with(|c| {
+        c.execute_batch(LEGACY_SCHEMA).unwrap();
+        c.execute("UPDATE col SET decks = ?1", [format!("{{\"1\": {{\"id\": 1, \"name\": \"{name}\"}}}}")])
+            .unwrap();
+    });
+    let p = read_bytes(&bytes, &Limits::DEFAULT).unwrap();
+    let path = &p.decks[&1];
+    let max = kata_core::MAX_DECK_LEVELS;
+    assert_eq!(path.len(), max);
+    assert_eq!(path[..max - 1], levels[..max - 1]);
+    assert_eq!(path[max - 1], "l40");
+}
+
+#[test]
+fn a_note_with_no_tags_or_guid_written_is_still_read() {
+    let bytes = legacy_with(|c| {
+        c.execute_batch(LEGACY_SCHEMA).unwrap();
+        c.execute_batch(
+            "INSERT INTO notes VALUES (10, 'g1', 7, 5, NULL, 'front' || char(31) || 'back');
+             INSERT INTO notes VALUES (11, NULL, 7, 5, '', 'two' || char(31) || 'sides');
+             INSERT INTO cards VALUES (20, 10, 1, 0, 0, 0);
+             INSERT INTO cards VALUES (21, 11, 1, 0, 0, 0);",
+        )
+        .unwrap();
+    });
+    let package = read_bytes(&bytes, &Limits::DEFAULT).unwrap();
+    // Each note is read, or else listed as skipped: never lost unsaid.
+    assert_eq!(package.notes.len() + package.skipped.len(), 2, "{:?}", package.skipped);
+    assert_eq!(package.notes[0].fields, ["front", "back"]);
+}

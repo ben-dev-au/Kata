@@ -38,6 +38,10 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type ImportId,
+  type ImportPlan,
+  type ImportRun,
+  type PlanOptions,
   type Workload,
 } from "./api";
 
@@ -51,13 +55,19 @@ function isDetail(value: unknown): value is CoreErrorDetail {
 }
 
 /** Call a command, turning the core's errors into `CoreError`. */
-async function call<T>(command: string, args?: Record<string, unknown> | Uint8Array): Promise<T> {
+async function call<T>(command: string, args?: Record<string, unknown> | Uint8Array, headers?: Record<string, string>): Promise<T> {
   try {
-    return await invoke<T>(command, args);
+    return await invoke<T>(command, args, headers === undefined ? undefined : { headers });
   } catch (error) {
     throw new CoreError(isDetail(error) ? error : { kind: "failed", message: String(error) });
   }
 }
+
+/** A chosen file goes to the core in pieces this size, so a large one never sits whole in memory. */
+const IMPORT_CHUNK = 8 * 1024 * 1024;
+
+/** The header a chunk names its import by, as the core reads it. */
+const IMPORT_HEADER = "kata-import";
 
 export class TauriCore implements CoreApi {
   appInfo(): Promise<AppInfo> {
@@ -249,6 +259,54 @@ export class TauriCore implements CoreApi {
 
   keepClangFormat(bytes: Uint8Array): Promise<void> {
     return call("keep_clang_format", bytes);
+  }
+
+  async importFile(file: File, sent?: (bytes: number) => void): Promise<ImportId> {
+    const id = await call<ImportId>("import_begin", { name: file.name, size: file.size });
+    try {
+      for (let at = 0; at < file.size; at += IMPORT_CHUNK) {
+        const end = Math.min(file.size, at + IMPORT_CHUNK);
+        const bytes = new Uint8Array(await file.slice(at, end).arrayBuffer());
+        await call<undefined>("import_chunk", bytes, { [IMPORT_HEADER]: String(id) });
+        sent?.(end);
+      }
+    } catch (error) {
+      await call<undefined>("import_forget", { id }).catch(() => undefined);
+      throw error;
+    }
+    return id;
+  }
+
+  importDropped(): Promise<ImportId | null> {
+    return call("import_dropped");
+  }
+
+  importText(text: string): Promise<ImportId> {
+    return call("import_text", { text });
+  }
+
+  importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan> {
+    return call("import_plan", { id, options });
+  }
+
+  importStart(id: ImportId, version: number): Promise<void> {
+    return call("import_start", { id, version });
+  }
+
+  importProgress(id: ImportId): Promise<ImportRun> {
+    return call("import_progress", { id });
+  }
+
+  importStop(id: ImportId): Promise<void> {
+    return call("import_stop", { id });
+  }
+
+  importForget(id: ImportId): Promise<void> {
+    return call("import_forget", { id });
+  }
+
+  mediaText(name: string): Promise<string> {
+    return call("media_text", { name });
   }
 
   rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome> {

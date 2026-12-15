@@ -15,9 +15,11 @@
     items: Snippet<[hide: (refocus: boolean) => void, button: HTMLButtonElement]>;
     /** In place of the round icon button: what the button shows, unstyled, and the menu opens from its start edge. */
     trigger?: Snippet;
+    /** What the button is known by when drawn again, for a page it opens to give focus back to. */
+    name?: string;
   }
 
-  const { label, icon, word, items, trigger }: Props = $props();
+  const { label, icon, word, items, trigger, name }: Props = $props();
   let open = $state(false);
   let button = $state<HTMLButtonElement>();
   let menu: HTMLDivElement | undefined = $state();
@@ -63,6 +65,7 @@
     bind:this={button}
     class={trigger ? "plain" : "open"}
     aria-label={label}
+    data-menu={name}
     aria-haspopup="menu"
     aria-expanded={open}
     aria-controls={open ? `${id}-menu` : undefined}

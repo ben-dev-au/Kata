@@ -134,7 +134,7 @@ pub fn read(bytes: &[u8], name: &str) -> TextSource {
     let framed = ext == "csv" || ext == "tsv";
     let row_sep = if framed {
         "\n"
-    } else if marks_rows(text) {
+    } else if !anki.seen && marks_rows(text) {
         "####"
     } else if lines.len() == 1 && !anki.seen && !text.contains('\t') && text.matches(';').count() > 1 {
         ";"
@@ -178,7 +178,9 @@ pub(crate) fn extension(name: &str) -> String {
     name.rsplit_once('.').map_or_else(String::new, |(_, e)| e.to_ascii_lowercase())
 }
 
-pub(crate) fn stem(name: &str) -> String {
+/// A file name without its folders or its extension.
+#[must_use]
+pub fn stem(name: &str) -> String {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     file.rsplit_once('.').map_or(file, |(s, _)| s).to_string()
 }
@@ -342,14 +344,39 @@ fn names_back(h: &str) -> bool {
         "meanings",
         "translation",
         "reading",
+        // Meaning and translation in the languages a word list is most
+        // often made from.
+        "bedeutung",
+        "übersetzung",
+        "signification",
+        "traduction",
+        "significado",
+        "traducción",
+        "significato",
+        "traduzione",
+        "tradução",
         "response",
     ]
     .contains(&h.as_str())
         || lettered(&h, 'a')
 }
 
+/// Names that may hold the word itself, or else its reading or an
+/// example: the front only where nothing names one.
+fn names_wordlike(h: &str) -> bool {
+    ["phrase", "phrases", "sentence", "sentences", "lemma", "kana", "hiragana", "katakana"]
+        .contains(&lower(h).as_str())
+}
+
 fn names_tags(h: &str) -> bool {
     matches!(lower(h).as_str(), "tag" | "tags")
+}
+
+/// Whether a column's header names something about a card rather than
+/// part of it (its tags, deck, note type or id), which can change in the
+/// file without the card changing.
+pub(crate) fn names_about(h: &str) -> bool {
+    names_tags(h) || names_skip(h)
 }
 
 /// Columns that hold no part of a card: which note type or deck it came
@@ -466,13 +493,30 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
                 *role = Role::Extra;
             }
         }
-        // A column named for tags, or for none of a card, is never a side.
+        // A column named for tags, or for none of a card, is never a side,
+        // nor is one named for the other side.
         let unnamed = |i: usize| first.get(i).is_none_or(|n| n.trim().is_empty());
-        let open = |roles: &[Role], i: usize| !matches!(roles[i], Role::Tags | Role::Skip);
+        let open = |roles: &[Role], i: usize| roles[i] == Role::Extra;
         if !roles.contains(&Role::Front) {
-            // The first column left unnamed, or else the first open one.
+            // Only names Kata knows steer: the first column left unnamed;
+            // then, beside one named for the back, one named for a language
+            // or for something like a word (`Japanese,Reading,Meaning`,
+            // `Phrase,Reading,Meaning`; beside nothing named, as in
+            // `Swahili,English`, the language is the back); or, with two
+            // named for the back (`No.,Reading,Meaning`), the first of
+            // those; or else the first open one.
+            let backs = roles.iter().filter(|r| **r == Role::Back).count();
             let at = (0..width)
                 .find(|&i| open(&roles, i) && unnamed(i))
+                .or_else(|| {
+                    (0..width)
+                        .find(|&i| {
+                            open(&roles, i)
+                                && first.get(i).is_some_and(|n| names_language(n) || names_wordlike(n))
+                        })
+                        .filter(|_| backs > 0)
+                })
+                .or_else(|| roles.iter().position(|r| *r == Role::Back).filter(|_| backs > 1))
                 .or_else(|| (0..width).find(|&i| open(&roles, i)));
             if let Some(at) = at {
                 roles[at] = Role::Front;
@@ -480,15 +524,19 @@ pub fn guess_roles(rows: &[Vec<String>], header: bool) -> Vec<Role> {
         }
         if !roles.contains(&Role::Back) {
             // A column named for a language (`Word,Gender,English`), then
-            // one left unnamed, then the first open one.
+            // one left unnamed; or, with two named for the front
+            // (`Word,Kanji,Lesson`), the second of those; or else the first
+            // open one.
             let front = roles.iter().position(|r| *r == Role::Front);
             let free: Vec<usize> = (0..width).filter(|&i| Some(i) != front && open(&roles, i)).collect();
             let at = free
                 .iter()
                 .find(|&&i| first.get(i).is_some_and(|n| names_language(n)))
                 .or_else(|| free.iter().find(|&&i| unnamed(i)))
-                .or_else(|| free.first());
-            if let Some(&at) = at {
+                .copied()
+                .or_else(|| (0..width).filter(|&i| roles[i] == Role::Front).nth(1))
+                .or_else(|| free.first().copied());
+            if let Some(at) = at {
                 roles[at] = Role::Back;
             }
         }

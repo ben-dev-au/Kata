@@ -8,6 +8,7 @@ mod code;
 mod dom;
 pub(crate) mod escape;
 mod maths;
+pub mod mochi;
 mod walk;
 
 use std::collections::BTreeSet;
@@ -16,7 +17,7 @@ pub use code::{guess_language, language_from_deck};
 
 use dom::Dom;
 use escape::{space, trim};
-use maths::{Kept, as_written, protect, strip_tags, tag_end};
+use maths::{Kept, protect, strip_tags, tag_end};
 use walk::{Walker, stated_language};
 
 /// The most one image written into a field may hold.
@@ -124,7 +125,7 @@ pub fn to_markdown_after(
     let mut kept = Kept::default();
     let protected = protect(html, &mut kept, &mut changes);
     if options.code_field {
-        let markdown = code_field(&protected, options, &mut changes)
+        let markdown = code_field(&protected, &kept, options, &mut changes)
             .map_or_else(String::new, |m| kept.restore(&m, &mut changes.maths));
         return (markdown, changes);
     }
@@ -132,20 +133,18 @@ pub fn to_markdown_after(
         // HTML too costly to read as a browser would: its text, line by line.
         changes.read_as_text += 1;
         let text = strip_tags(&protected);
-        let cloze = escape::holds_cloze(&text);
+        let mut open = 0;
         let lines: Vec<String> =
-            text.split('\n').map(|line| escape::escape_in(&escape::collapse(line), cloze)).collect();
+            text.split('\n').map(|line| escape::escape_in(&escape::collapse(line), &mut open)).collect();
         return (kept.restore(trim(&tidy_lines(&lines.join("\n"))), &mut changes.maths), changes);
     };
-    // Decided on the text as shown, entities read.
-    let cloze = escape::holds_cloze(&dom.text_content(dom.body(), false));
-    let markdown = Walker::new(&dom, options, &mut changes, images, cloze).block(dom.body());
+    let markdown = Walker::new(&dom, options, &mut changes, images, &kept).block(dom.body());
     (kept.restore(trim(&tidy_lines(&markdown)), &mut changes.maths), changes)
 }
 
 /// A field the note type shows as code: its lines and indents kept exactly.
-fn code_field(html: &str, options: &ConvertOptions, changes: &mut Changes) -> Option<String> {
-    let text = as_written(&strip_tags(&divs_as_lines(html))).replace('\u{a0}', " ");
+fn code_field(html: &str, kept: &Kept, options: &ConvertOptions, changes: &mut Changes) -> Option<String> {
+    let text = kept.written(&strip_tags(&divs_as_lines(html))).replace('\u{a0}', " ");
     let code = text.trim_start_matches('\n').trim_end_matches(space);
     if trim(code).is_empty() {
         return None;

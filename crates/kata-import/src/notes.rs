@@ -6,7 +6,7 @@
 //! - a paragraph, a line holding `?` (`??` for both ways), then the answer;
 //! - a paragraph with `==highlighted==` text, which becomes a cloze.
 //!
-//! Headings are passed over; other paragraphs are counted, not imported.
+//! Headings, and paragraphs with no card in them, are passed over.
 //! Fenced code is part of its paragraph but never holds a card's marker.
 
 /// A card found in the notes, its sides still Markdown.
@@ -58,13 +58,14 @@ pub fn read(markdown: &str, name: &str) -> NotesSource {
     let mut skipped: u32 = 0;
     for block in paragraphs(&text) {
         let asks = block.iter().position(|l| !l.code && matches!(l.text.trim(), "?" | "??"));
-        if let Some(at) = asks.filter(|at| *at > 0) {
-            cards.push(NoteCard {
-                front: join(&block[..at]),
-                back: join(&block[at + 1..]),
-                kind: if block[at].text.trim() == "??" { NoteKind::Reversed } else { NoteKind::Basic },
-            });
-            continue;
+        if let Some(at) = asks {
+            let (front, back) = (join(&block[..at]), join(&block[at + 1..]));
+            // A side may be empty, for the plan to list; a lone `?` is no card.
+            if !front.is_empty() || !back.is_empty() {
+                let kind = if block[at].text.trim() == "??" { NoteKind::Reversed } else { NoteKind::Basic };
+                cards.push(NoteCard { front, back, kind });
+                continue;
+            }
         }
         let found: Vec<NoteCard> = block.iter().filter(|l| !l.code).filter_map(|l| inline(l.text)).collect();
         // A line with an empty side is listed, but only a whole card makes
@@ -129,7 +130,7 @@ fn paragraphs(text: &str) -> Vec<Vec<Line<'_>>> {
 /// `Front:::Back` (both ways) or `Front::Back` on one line, split at its
 /// first separator; a side may be empty, for the plan to list.
 fn inline(line: &str) -> Option<NoteCard> {
-    let at = separator(line).filter(|at| *at > 0)?;
+    let at = separator(line)?;
     let (len, kind) =
         if line[at..].starts_with(":::") { (3, NoteKind::Reversed) } else { (2, NoteKind::Basic) };
     let (front, back) = (line[..at].trim(), line[at + len..].trim());

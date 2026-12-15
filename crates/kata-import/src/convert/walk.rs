@@ -12,8 +12,8 @@ use super::dom::{Dom, Id};
 use super::escape::{
     collapse, decode_uri_component, encode_uri, escape_in, escape_label, space, split_space, trim, wrap,
 };
-use super::maths::as_written;
-use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
+use super::maths::Kept;
+use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, closes_fence, opens_fence};
 
 /// Elements that start a block of their own.
 const BLOCK: [&str; 17] = [
@@ -58,6 +58,8 @@ pub(crate) struct Walker<'a> {
     pub(crate) options: &'a ConvertOptions<'a>,
     pub(crate) changes: &'a mut Changes,
     pub(crate) images: &'a mut Vec<Vec<u8>>,
+    /// The field's maths kept aside, for code's text as written.
+    kept: &'a Kept,
     depth: usize,
     /// Structural blocks written so far (code, tables, lists, quotes,
     /// headings, rules), so formatting around one can tell it holds one: a
@@ -67,8 +69,9 @@ pub(crate) struct Walker<'a> {
     /// Links being walked into: their text is escaped in full, since
     /// Markdown links no web address inside a link.
     in_link: usize,
-    /// Whether the field holds a cloze, whose `::` and braces end an address.
-    cloze: bool,
+    /// How many clozes are open where the text written so far ends: inside
+    /// one, its `::` and braces end an address.
+    clozes: std::cell::Cell<u32>,
     /// Each node's place among its parent's children, filled a parent at a
     /// time, so finding an element's neighbours costs no search.
     places: HashMap<Id, usize>,
@@ -86,17 +89,18 @@ impl<'a> Walker<'a> {
         options: &'a ConvertOptions<'a>,
         changes: &'a mut Changes,
         images: &'a mut Vec<Vec<u8>>,
-        cloze: bool,
+        kept: &'a Kept,
     ) -> Self {
         Walker {
             dom,
             options,
             changes,
             images,
+            kept,
             depth: 0,
             structures: 0,
             in_link: 0,
-            cloze,
+            clozes: std::cell::Cell::new(0),
             places: HashMap::new(),
             image_shown: RefCell::new(HashMap::new()),
         }
@@ -136,10 +140,18 @@ impl<'a> Walker<'a> {
         None
     }
 
+    /// `text`, the next run of the field's text, escaped.
+    fn escaped(&self, text: &str) -> String {
+        let mut open = self.clozes.get();
+        let out = escape_in(text, &mut open);
+        self.clozes.set(open);
+        out
+    }
+
     /// Text below `id`, collapsed and escaped, for content too deep to walk.
     fn flat(&self, id: Id) -> String {
         let text = collapse(&self.dom.text_content(id, false));
-        if self.in_link > 0 { escape_label(&text) } else { escape_in(&text, self.cloze) }
+        if self.in_link > 0 { escape_label(&text) } else { self.escaped(&text) }
     }
 
     /// Markdown for a run of inline nodes.
@@ -148,7 +160,7 @@ impl<'a> Walker<'a> {
         for &n in nodes {
             if let Some(t) = self.dom.text(n) {
                 let t = collapse(t);
-                out.push_str(&if self.in_link > 0 { escape_label(&t) } else { escape_in(&t, self.cloze) });
+                out.push_str(&if self.in_link > 0 { escape_label(&t) } else { self.escaped(&t) });
                 continue;
             }
             let Some(any) = self.dom.any_tag(n) else { continue };
@@ -186,7 +198,14 @@ impl<'a> Walker<'a> {
                     if self.structures != before {
                         // Formatting around a structural block is left off:
                         // a marker on a fence line would leave the fence open.
-                        out.push_str(&inner);
+                        // A link round a lone heading links the heading's text.
+                        match heading(trim(&inner)).filter(|_| link) {
+                            Some((marks, text)) => {
+                                let linked = self.formatted(n, tag, text.to_string());
+                                out.push_str(&inner.replacen(trim(&inner), &format!("{marks} {linked}"), 1));
+                            }
+                            None => out.push_str(&inner),
+                        }
                     } else if inner.split('\n').skip(1).any(|line| trim(line).is_empty()) {
                         // Paragraphs each take the formatting, since a marker
                         // can't span a blank line (even one of `&nbsp;`);
@@ -378,6 +397,8 @@ impl<'a> Walker<'a> {
             }
             match self.dom.tag(n) {
                 Some("br") => return Some(('\n', n)),
+                // A web link is written `[words](address)`, words or not.
+                Some("a") if self.web_link(n).is_some() => return Some((if first { '[' } else { ')' }, n)),
                 Some("img") if !self.image_shows(n) => {}
                 Some("img") => return Some((if first { '!' } else { ')' }, n)),
                 Some(t) if is_block(t) => return Some(('\n', n)),
@@ -410,7 +431,7 @@ impl<'a> Walker<'a> {
 
     /// An element's text as inline code.
     fn code_span(&self, n: Id) -> String {
-        let text = as_written(&self.dom.text_content(n, false));
+        let text = self.kept.written(&self.dom.text_content(n, false));
         if trim(&text).is_empty() {
             return String::new();
         }
@@ -451,17 +472,25 @@ impl<'a> Walker<'a> {
     /// An image's Markdown: a file in the package, a web address, or
     /// image bytes written into the field itself.
     fn image(&mut self, n: Id) -> Option<String> {
+        let target = self.image_target(n)?;
+        let alt = escape_label(self.dom.attr(n, "alt").unwrap_or(""));
+        Some(format!("![{alt}]({target})"))
+    }
+
+    /// Where an image points once imported, counted and listed: a file in
+    /// the package (linked, or missing), a web address, or `inline:<n>` for
+    /// image bytes written into the field. `None` when it can't be kept.
+    fn image_target(&mut self, n: Id) -> Option<String> {
         let src = self.dom.attr(n, "src").unwrap_or("");
         if src.is_empty() {
             return None;
         }
         self.changes.images += 1;
-        let alt = escape_label(self.dom.attr(n, "alt").unwrap_or(""));
         if let Some(data) = src.strip_prefix("data:") {
             return match inline_image(data) {
                 Inline::Bytes(bytes) => {
                     self.images.push(bytes);
-                    Some(format!("![{alt}](inline:{})", self.images.len() - 1))
+                    Some(format!("inline:{}", self.images.len() - 1))
                 }
                 Inline::TooLarge => {
                     self.changes.inline_too_large += 1;
@@ -482,7 +511,7 @@ impl<'a> Walker<'a> {
                 self.changes.missing.push(name.clone());
             }
         }
-        Some(format!("![{alt}]({})", encode_uri(&name)))
+        Some(encode_uri(&name))
     }
 
     /// A block element's Markdown: its paragraphs, lists, tables and code.
@@ -526,7 +555,8 @@ impl<'a> Walker<'a> {
                 let mut lines = Vec::new();
                 while let Some(&m) = kids.get(k) {
                     if matches!(self.dom.tag(m), Some("div" | "p")) && self.mono(m) {
-                        lines.push(as_written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
+                        lines
+                            .push(self.kept.written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
                     } else if !self.dom.text(m).is_some_and(|t| trim(t).is_empty()) {
                         break;
                     }
@@ -623,7 +653,7 @@ impl<'a> Walker<'a> {
                 .or_else(|| self.find(el, |d| self.dom.tag(d) == Some("pre")))
                 .unwrap_or(el)
         };
-        let text = as_written(&self.dom.text_content(pre, true)).replace('\u{a0}', " ");
+        let text = self.kept.written(&self.dom.text_content(pre, true)).replace('\u{a0}', " ");
         let code = text.strip_prefix('\n').unwrap_or(&text).trim_end_matches(space).to_string();
         self.changes.code_blocks += 1;
         let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
@@ -698,7 +728,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Tables Markdown can't hold stay as plain HTML: structure only, no styles or scripts.
-    fn clean(&self, el: Id) -> String {
+    fn clean(&mut self, el: Id) -> String {
         let keep = |root: bool, name: &str| {
             if root {
                 matches!(name, "rowspan" | "colspan")
@@ -706,41 +736,67 @@ impl<'a> Walker<'a> {
                 matches!(name, "rowspan" | "colspan" | "src" | "href" | "alt")
             }
         };
-        let html = self.dom.outer_html(el, &keep, &|name| DROP.contains(&name.to_ascii_lowercase().as_str()));
+        // Its images are kept as the Markdown ones are: stored, listed, or
+        // left out, each pointing where it will once imported.
+        let images: HashMap<Id, Option<String>> = self
+            .dom
+            .descendants(el)
+            .into_iter()
+            .filter(|&d| self.dom.tag(d) == Some("img"))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|d| (d, self.image_target(d)))
+            .collect();
+        let html = self.dom.outer_html(
+            el,
+            &keep,
+            &|name| DROP.contains(&name.to_ascii_lowercase().as_str()),
+            &images,
+        );
         drop_line_breaks(&html)
     }
 
     /// A list, its nested lists indented below each item.
     fn list(&mut self, el: Id, depth: usize) -> String {
         let ordered = self.dom.tag(el) == Some("ol");
-        let mut i = 0;
+        // Numbered from `start` (Markdown reads up to nine digits).
+        let mut next = self
+            .dom
+            .attr(el, "start")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(1)
+            .min(999_999_999);
         let mut out = Vec::new();
         for li in self.dom.elements(el).collect::<Vec<_>>() {
             if self.dom.tag(li) != Some("li") {
                 continue;
             }
-            i += 1;
+            let number = next;
+            next += 1;
             let nested: Vec<Id> =
                 self.dom.elements(li).filter(|&c| matches!(self.dom.tag(c), Some("ul" | "ol"))).collect();
             let kids: Vec<Id> =
                 self.dom.children(li).iter().copied().filter(|c| !nested.contains(c)).collect();
             let text = if self.depth >= MAX_DEPTH {
-                escape_in(
-                    &collapse(&kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>()),
-                    self.cloze,
-                )
+                self.escaped(&collapse(
+                    &kids.iter().map(|&k| self.dom.text_content(k, false)).collect::<String>(),
+                ))
             } else {
                 self.depth += 1;
                 let t = self.item(&kids);
                 self.depth -= 1;
                 t
             };
-            let marker = if ordered { format!("{i}. ") } else { "- ".to_string() };
+            let marker = if ordered { format!("{number}. ") } else { "- ".to_string() };
             let indent = "  ".repeat(depth);
             // Later lines are indented two spaces, as the prototype did; code
             // and tables go past the marker, or under a numbered item they
             // would end the list.
-            let width = if text.contains("\n```") || text.contains("\n|") { marker.len() } else { 2 };
+            let width = if text.contains("\n```") || text.contains("\n|") || text.contains("<table") {
+                marker.len()
+            } else {
+                2
+            };
             let body = trim(&text).replace('\n', &format!("\n{indent}{}", " ".repeat(width)));
             out.push(format!("{indent}{marker}{body}"));
             for c in nested {
@@ -794,18 +850,34 @@ fn declares(style: &str, property: &str, values: &[&str]) -> bool {
     })
 }
 
-/// Spaces and tabs before each line break taken out.
+/// Spaces and tabs before each line break taken out, outside code blocks.
 fn trailing_space_before_breaks(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    // A code block written into the line keeps its lines exactly.
+    let mut fence = None;
     for (i, piece) in s.split('\n').enumerate() {
         if i > 0 {
-            let kept = out.trim_end_matches([' ', '\t']).len();
-            out.truncate(kept);
+            if fence.is_none() {
+                let kept = out.trim_end_matches([' ', '\t']).len();
+                out.truncate(kept);
+            }
             out.push('\n');
         }
+        fence = match fence {
+            Some(ticks) if closes_fence(piece, ticks) => None,
+            Some(ticks) => Some(ticks),
+            None => opens_fence(piece),
+        };
         out.push_str(piece);
     }
     out
+}
+
+/// A one-line heading's marks and text.
+fn heading(line: &str) -> Option<(&str, &str)> {
+    let (marks, text) = line.split_once(' ')?;
+    (!line.contains('\n') && (1..=6).contains(&marks.len()) && marks.bytes().all(|b| b == b'#'))
+        .then_some((marks, text))
 }
 
 /// Every line break, and the space around it, taken out.

@@ -427,17 +427,11 @@ fn code_or_a_table_inside_bold_or_a_link_never_opens_a_fence() {
         let name = wrap.split(' ').next().unwrap();
         for inner in ["<pre>x = 1\ny = 2</pre>", table] {
             let got = convert(&format!("<{wrap}>{inner}</{name}><div>After text</div>")).markdown;
-            // The block keeps its shape, stands on lines of its own, and
+            // The block keeps its shape, with no formatting round it, and
             // what follows it is text again.
             let shape =
-                if inner == table { "| a | b |\n| --- | --- |\n| 1 | 2 |" } else { "x = 1\ny = 2\n```" };
-            assert!(got.contains(shape), "{wrap} {inner}: {got:?}");
-            assert!(
-                got.lines()
-                    .all(|l| !(l.starts_with("```") || l.starts_with('|')) || !l.contains(['*', '<', '['])),
-                "{got:?}"
-            );
-            assert!(got.ends_with("\n\nAfter text"), "{wrap} {inner}: {got:?}");
+                if inner == table { "| a | b |\n| --- | --- |\n| 1 | 2 |" } else { "```\nx = 1\ny = 2\n```" };
+            assert_eq!(got, format!("{shape}\n\nAfter text"), "{wrap} {inner}");
         }
     }
 }
@@ -447,15 +441,15 @@ fn code_and_tables_inside_plain_wrappers_keep_their_shape() {
     for wrap in ["span", "font face=\"Arial\"", "span style=\"font-family: Arial\"", "center", "label"] {
         let name = wrap.split(' ').next().unwrap();
         let got = convert(&format!("<{wrap}><pre>line1\n    line2</pre></{name}>")).markdown;
-        assert!(got.contains("line1\n    line2\n```"), "{wrap}: {got:?}");
+        assert_eq!(got, "```\nline1\n    line2\n```", "{wrap}");
         let got = convert(&format!(
             "<{wrap}><table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table></{name}>"
         ))
         .markdown;
-        assert!(got.contains("| a | b |\n| --- | --- |\n| 1 | 2 |"), "{wrap}: {got:?}");
+        assert_eq!(got, "| a | b |\n| --- | --- |\n| 1 | 2 |", "{wrap}");
     }
     let got = convert("<ul><li><b><pre>a\n  b</pre></b></li></ul>").markdown;
-    assert!(got.contains("a\n    b\n  ```"), "{got:?}");
+    assert_eq!(got, "- ```\n  a\n    b\n  ```");
 }
 
 #[test]
@@ -498,20 +492,16 @@ fn lines_that_only_look_like_markdown_stay_text() {
 
 #[test]
 fn code_inside_a_div_inside_bold_never_opens_a_fence() {
-    for html in [
-        "<b><div><pre>x = 1</pre></div></b><div>After text</div>",
-        "<a href=\"https://x.org\"><div><table><tr><td>a</td><td>b</td></tr></table></div></a><div>After text</div>",
+    // Fence and table lines stand alone, with no marker on them, and
+    // nothing of either is lost.
+    for (html, markdown) in [
+        ("<b><div><pre>x = 1</pre></div></b><div>After text</div>", "```\nx = 1\n```\n\nAfter text"),
+        (
+            "<a href=\"https://x.org\"><div><table><tr><td>a</td><td>b</td></tr></table></div></a><div>After text</div>",
+            "| a | b |\n| --- | --- |\n\nAfter text",
+        ),
     ] {
-        let got = convert(html);
-        // Fence and table lines stand alone, with no marker on them.
-        for line in got.markdown.lines() {
-            let alone = (line.starts_with("```") && !line.contains('*'))
-                || (line.starts_with('|') && line.ends_with('|'))
-                || !line.contains(['`', '|']);
-            assert!(alone, "{html}: {:?}", got.markdown);
-        }
-        assert_eq!(got.markdown.matches("```").count() % 2, 0, "{html}: {:?}", got.markdown);
-        assert!(got.markdown.ends_with("\n\nAfter text"), "{html}: {:?}", got.markdown);
+        assert_eq!(convert(html).markdown, markdown, "{html}");
     }
 }
 
@@ -742,4 +732,102 @@ fn an_image_that_writes_nothing_leaves_formatting_side_by_side() {
 fn formatting_with_very_deep_nesting_inside_still_keeps_markers_apart() {
     let html = format!("<b>{}a{}</b><b>c</b>", "<span>".repeat(200), "</span>".repeat(200));
     assert_eq!(convert(&html).markdown, "**a**<b>c</b>");
+}
+
+#[test]
+fn images_in_a_table_kept_as_html_are_stored_and_listed() {
+    let got = convert(&format!(
+        "<table><tr><td colspan=\"2\"><img src=\"heart.png\" alt=\"a heart\"> <img src=\"gone.png\"> \
+         <img src=\"data:image/png;base64,{PNG}\"></td></tr></table>"
+    ));
+    assert_eq!(got.changes.kept_html, 1, "{}", got.markdown);
+    assert_eq!(got.changes.linked, ["heart.png"]);
+    assert_eq!(got.changes.missing, ["gone.png"]);
+    assert_eq!(got.inline_images.len(), 1);
+    assert!(got.markdown.contains("src=\"heart.png\""), "{}", got.markdown);
+    assert!(got.markdown.contains("src=\"inline:0\""), "{}", got.markdown);
+    assert!(!got.markdown.contains("data:"), "{}", got.markdown);
+}
+
+#[test]
+fn many_empty_links_in_formatting_convert_quickly() {
+    let html = r#"<b><a href="https://x.org"></a></b>"#.repeat(4_000);
+    let started = std::time::Instant::now();
+    let got = convert(&html).markdown;
+    assert!(got.starts_with("**[https://x.org](https://x.org)**"), "{}", &got[..80]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+}
+
+#[test]
+fn an_ordered_list_keeps_its_starting_number() {
+    assert_eq!(convert(r#"<ol start="3"><li>three</li><li>four</li></ol>"#).markdown, "3. three\n4. four");
+}
+
+#[test]
+fn a_table_kept_as_html_stays_inside_its_list_item() {
+    let table = r#"<table><tr><td colspan="2">x</td></tr></table>"#;
+    for html in [
+        format!("<ol><li>text{table}</li><li>next</li></ol>"),
+        format!("<ol><li>{table}</li><li>next</li></ol>"),
+    ] {
+        let md = convert(&html).markdown;
+        // Each later line sits past the `1. ` marker, so the list goes on.
+        assert!(
+            md.lines().skip(1).all(|l| l.is_empty() || l.starts_with("   ") || l.starts_with("2. ")),
+            "{md}"
+        );
+        assert!(md.ends_with("\n2. next"), "{md}");
+    }
+}
+
+#[test]
+fn an_ordered_list_may_start_at_nought() {
+    assert_eq!(convert(r#"<ol start="0"><li>a</li><li>b</li></ol>"#).markdown, "0. a\n1. b");
+}
+
+#[test]
+fn an_address_outside_a_cloze_runs_past_a_double_colon() {
+    assert_eq!(convert("{{c1::x}}<br>https://a.org/x::y").markdown, "{{c1::x}}\n<https://a.org/x::y>");
+    // Inside one, the cloze's own parts still end it, split by tags or not.
+    assert_eq!(convert("{{c1::https://a.org::hint}}").markdown, "{{c1::<https://a.org>::hint}}");
+    assert_eq!(
+        convert("{{c1::<b>https://a.org</b>}} https://b.org::c").markdown,
+        "{{c1::**<https://a.org>**}} <https://b.org::c>"
+    );
+}
+
+#[test]
+fn maths_inside_maths_is_written_whole() {
+    let md = convert(r"\(a \[b\] c\)").markdown;
+    assert!(!md.contains(['\u{fdd0}', '\u{fdd1}', '\u{fdd2}']), "{md:?}");
+    assert_eq!(md, r"$a \[b\] c$");
+}
+
+#[test]
+fn code_holding_maths_is_fenced_for_the_maths_as_written() {
+    // Markdown drops the space inside each pair of backticks.
+    assert_eq!(convert(r"<code>\(a`b`c\)</code>").markdown, r"`` \(a`b`c\) ``");
+}
+
+#[test]
+fn an_address_just_before_a_cloze_ends_where_the_cloze_begins() {
+    assert_eq!(
+        convert("https://example.test{{c1::answer}}").markdown,
+        "<https://example.test>{{c1::answer}}"
+    );
+    // A brace that opens no cloze is still part of the address.
+    assert_eq!(convert("https://example.test/{x}").markdown, "<https://example.test/{x}>");
+}
+
+#[test]
+fn code_inside_inline_formatting_keeps_its_trailing_spaces() {
+    assert_eq!(convert("<span><pre>a  \nb</pre></span>").markdown, "```\na  \nb\n```");
+}
+
+#[test]
+fn a_link_round_a_heading_stays_a_link() {
+    assert_eq!(
+        convert(r#"<a href="https://example.org"><h2>Title</h2></a>"#).markdown,
+        "## [Title](https://example.org)"
+    );
 }

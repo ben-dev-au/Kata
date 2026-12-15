@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
+use crate::convert::mochi::groups;
 use crate::edn::{self, Value};
 use crate::{
     ImportError, Limits, MediaEntry, Note, NoteType, Package, PackageFiles, SourceCard, SourceKind,
@@ -42,7 +44,8 @@ pub fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError> {
     let data = if files.unpack("data.json", &mut bytes, limits.text_bytes)?.is_some() {
         let json: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| ImportError::Damaged(format!("its data isn't JSON: {e}")))?;
-        transit::decode(&json)?
+        // Its cache codes may stand for as much as an entry may unpack to.
+        transit::decode(&json, budget(bytes.len(), limits))?
     } else if files.unpack("data.edn", &mut bytes, limits.text_bytes)?.is_some() {
         edn::parse(
             std::str::from_utf8(&bytes).map_err(|_| ImportError::Damaged("its data isn't UTF-8".into()))?,
@@ -50,8 +53,10 @@ pub fn read(path: &Path, limits: &Limits) -> Result<Package, ImportError> {
     } else {
         return Err(not_mochi());
     };
+    // Deck paths repeat their parents' names, within the same bound.
+    let paths = budget(bytes.len(), limits);
     drop(bytes);
-    let mut package = Builder::new(limits).build(&data)?;
+    let mut package = Builder::new(limits, paths).build(&data)?;
     package.media = files
         .entries()
         .into_iter()
@@ -72,8 +77,16 @@ struct Tpl {
     field_ids: Vec<String>,
 }
 
+/// What `len` bytes of data may stand for once read: as much as an entry
+/// may unpack to, and never past the text limit.
+fn budget(len: usize, limits: &Limits) -> u64 {
+    (len as u64).saturating_mul(limits.ratio).min(limits.text_bytes)
+}
+
 struct Builder<'a> {
     limits: &'a Limits,
+    /// Bytes the decks' paths may take, in all.
+    path_bytes: u64,
     package: Package,
     /// Mochi's deck ids to ours.
     decks: HashMap<String, i64>,
@@ -85,7 +98,7 @@ fn key(v: Option<&Value>) -> Option<String> {
 }
 
 impl<'a> Builder<'a> {
-    fn new(limits: &'a Limits) -> Builder<'a> {
+    fn new(limits: &'a Limits, path_bytes: u64) -> Builder<'a> {
         let mut types = BTreeMap::new();
         types.insert(
             PLAIN,
@@ -117,6 +130,7 @@ impl<'a> Builder<'a> {
         );
         Builder {
             limits,
+            path_bytes,
             package: Package {
                 source: SourceKind::Mochi,
                 name: String::new(),
@@ -138,7 +152,7 @@ impl<'a> Builder<'a> {
             return Err(not_mochi());
         }
         let decks = data.get("decks").map_or(&[][..], Value::items);
-        self.decks(decks);
+        self.decks(decks)?;
         for t in data.get("templates").map_or(&[][..], Value::items) {
             self.template(t);
         }
@@ -156,35 +170,70 @@ impl<'a> Builder<'a> {
     }
 
     /// Each deck's path, through its parents; a loop stops where it repeats.
-    fn decks(&mut self, decks: &[Value]) {
-        let by_id: HashMap<String, &Value> = decks
+    /// A deck nested deeper than the library allows sits at the deepest
+    /// level, under its top ancestors. Each deck's top levels are worked out
+    /// once and shared, so a long chain of decks reads in linear time. Paths
+    /// that would take more than `path_bytes` in all refuse the file.
+    fn decks(&mut self, decks: &[Value]) -> Result<(), ImportError> {
+        let ids: Vec<String> = decks
             .iter()
             .enumerate()
-            .map(|(i, d)| (key(d.get("id")).unwrap_or_else(|| format!("#{i}")), d))
+            .map(|(i, d)| key(d.get("id")).unwrap_or_else(|| format!("#{i}")))
             .collect();
-        for (i, d) in decks.iter().enumerate() {
-            let mut path = Vec::new();
-            let mut seen = HashSet::new();
-            let mut at = Some(d);
-            while let Some(deck) = at {
-                let id = key(deck.get("id"));
-                if !seen.insert(id.clone()) {
+        let by_id: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+        let name = |i: usize| {
+            decks[i]
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or("Untitled")
+        };
+        let parent = |i: usize| key(decks[i].get("parent-id")).and_then(|p| by_id.get(p.as_str()).copied());
+        // Each deck's path cut to the levels a deck under it keeps.
+        let top = kata_core::MAX_DECK_LEVELS - 1;
+        let mut tops: Vec<Option<Rc<Vec<String>>>> = vec![None; decks.len()];
+        // The levels each deck sits under, once known.
+        let mut under: Vec<Option<Rc<Vec<String>>>> = vec![None; decks.len()];
+        let mut spent = 0u64;
+        let mut path_under = |above: Option<&Rc<Vec<String>>>, i: usize| {
+            let mut path = above.map_or_else(Vec::new, |a| a.as_ref().clone());
+            path.push(name(i).to_string());
+            spent = spent.saturating_add(path.iter().map(|n| n.len() as u64).sum());
+            if spent > self.path_bytes {
+                return Err(ImportError::TooLarge { what: "the deck names" });
+            }
+            Ok(path)
+        };
+        for start in 0..decks.len() {
+            // Walk up to a deck already done, the top, or a repeat.
+            let mut chain = Vec::new();
+            let mut on_chain = HashSet::new();
+            let mut at = Some(start);
+            while let Some(i) = at {
+                if tops[i].is_some() || !on_chain.insert(i) {
                     break;
                 }
-                path.push(
-                    deck.get("name")
-                        .and_then(Value::as_str)
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or("Untitled")
-                        .to_string(),
-                );
-                at = key(deck.get("parent-id")).and_then(|p| by_id.get(&p).copied());
+                chain.push(i);
+                at = parent(i);
             }
-            path.reverse();
-            let ours = i64::try_from(self.package.decks.len()).unwrap_or(i64::MAX) + 1;
-            self.package.decks.insert(ours, path);
-            self.decks.insert(key(d.get("id")).unwrap_or_else(|| format!("#{i}")), ours);
+            let mut above = at.and_then(|i| tops[i].clone());
+            for &i in chain.iter().rev() {
+                let kept = match &above {
+                    Some(a) if a.len() >= top => Rc::clone(a),
+                    _ => Rc::new(path_under(above.as_ref(), i)?),
+                };
+                under[i] = above;
+                tops[i] = Some(Rc::clone(&kept));
+                above = Some(kept);
+            }
         }
+        for (i, id) in ids.into_iter().enumerate() {
+            let ours = i64::try_from(self.package.decks.len()).unwrap_or(i64::MAX) + 1;
+            let path = path_under(under[i].as_ref(), i)?;
+            self.package.decks.insert(ours, path);
+            self.decks.insert(id, ours);
+        }
+        Ok(())
     }
 
     /// A template's fields go in their `pos` order; the front shows those
@@ -207,7 +256,8 @@ impl<'a> Builder<'a> {
         let content = t.get("content").and_then(Value::as_str).unwrap_or("");
         let (front, back) = content.split_once("\n---\n").unwrap_or((content, ""));
         let shows = |side: &str| {
-            fields.iter().filter(|f| mentions(side, &f.1)).fold(String::new(), |mut out, f| {
+            let named = mentioned(side);
+            fields.iter().filter(|f| named.contains(f.1.as_str())).fold(String::new(), |mut out, f| {
                 out.push_str("{{");
                 out.push_str(&f.1);
                 out.push_str("}}");
@@ -248,9 +298,18 @@ impl<'a> Builder<'a> {
             let mut sides = content.split("\n---\n");
             let front = sides.next().unwrap_or("").to_string();
             let back = sides.collect::<Vec<_>>().join("\n\n---\n\n");
-            (if has_hidden(&front) { HIDDEN } else { PLAIN }, vec![front, back])
+            (if groups(&front).is_empty() { PLAIN } else { HIDDEN }, vec![front, back])
         };
-        let count = if mid == HIDDEN { hidden_cards(&fields[0]) } else { 1 };
+        // One card for each group the Markdown holds, numbered as its cloze.
+        let mut ords: Vec<u32> = if mid == HIDDEN {
+            groups(&fields[0]).into_iter().filter_map(|g| g.checked_sub(1)).collect()
+        } else {
+            Vec::new()
+        };
+        if ords.is_empty() {
+            ords.push(0);
+        }
+        let count = u32::try_from(ords.len()).unwrap_or(u32::MAX);
         if self.package.notes.len() >= self.limits.notes as usize {
             return Err(ImportError::TooLarge { what: "too many notes" });
         }
@@ -292,9 +351,9 @@ impl<'a> Builder<'a> {
             .filter(|r| r.get("date").and_then(Value::as_ms).is_some())
             .collect();
         let first = i64::try_from(self.package.cards.len()).unwrap_or(i64::MAX) + 1;
-        for ord in 0..count {
+        for (at, &ord) in (0..).zip(&ords) {
             self.package.cards.push(SourceCard {
-                id: first + i64::from(ord),
+                id: first + at,
                 note,
                 deck,
                 ord,
@@ -302,7 +361,8 @@ impl<'a> Builder<'a> {
                 suspended: archived,
             });
         }
-        // Mochi keeps one history per note: it goes to the note's first card.
+        // Mochi keeps one history per note: it goes to the note's first card,
+        // its lowest group.
         if self.package.reviews.len() + answers.len() > self.limits.reviews as usize {
             return Err(ImportError::TooLarge { what: "too many answers" });
         }
@@ -342,77 +402,62 @@ fn text(v: &Value) -> String {
 }
 
 /// Whether `side` names field `name` as `<< name >>`.
+/// Each name a side shows as `<< name >>`, read in one pass: each `>>`
+/// closes the nearest `<<` before it.
+fn mentioned(side: &str) -> HashSet<&str> {
+    let mut names = HashSet::new();
+    let mut from = 0;
+    while let Some(end) = side[from..].find(">>").map(|i| from + i) {
+        if let Some(open) = side[from..end].rfind("<<") {
+            names.insert(side[from + open + 2..end].trim());
+        }
+        from = end + 2;
+    }
+    names
+}
+
+#[cfg(test)]
 fn mentions(side: &str, name: &str) -> bool {
-    let mut rest = side;
-    while let Some(at) = rest.find("<<") {
-        let inner = &rest[at + 2..];
-        if let Some(end) = inner.find(">>")
-            && inner[..end].trim() == name
-        {
-            return true;
-        }
-        rest = inner;
-    }
-    false
-}
-
-/// Each `{{...}}` in `s`: whether it starts with a group number (`{{1::`),
-/// and that number. Anki's own `{{c1::` isn't Mochi's hidden text.
-fn hidden_spans(s: &str) -> Vec<Option<u32>> {
-    let mut spans = Vec::new();
-    let mut rest = s;
-    while let Some(at) = rest.find("{{") {
-        let inner = &rest[at + 2..];
-        let Some(end) = inner.find("}}") else { break };
-        let body = &inner[..end];
-        rest = &inner[end + 2..];
-        if body.is_empty() || body.contains('}') {
-            continue;
-        }
-        if body.strip_prefix('c').and_then(group).is_some() {
-            continue;
-        }
-        spans.push(group(body));
-    }
-    spans
-}
-
-/// The group number `body` starts with, as `12::`.
-fn group(body: &str) -> Option<u32> {
-    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0 && body[digits..].starts_with("::") { body[..digits].parse().ok() } else { None }
-}
-
-fn has_hidden(s: &str) -> bool {
-    !hidden_spans(s).is_empty()
-}
-
-/// How many cards a note with hidden text makes: one per numbered group,
-/// and one more for the text hidden without a number, when there are groups.
-fn hidden_cards(s: &str) -> u32 {
-    let spans = hidden_spans(s);
-    let groups: HashSet<u32> = spans.iter().flatten().copied().collect();
-    let plain = spans.iter().any(Option::is_none);
-    let n = u32::try_from(groups.len()).unwrap_or(u32::MAX) + u32::from(plain && !groups.is_empty());
-    n.max(1)
+    mentioned(side).contains(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::fmt::Write as _;
+
     #[test]
     fn hidden_text_counts_its_cards() {
-        assert_eq!(hidden_cards("A `{{1::goroutine}}` and a `{{2::channel}}`."), 2);
-        assert_eq!(hidden_cards("Close with {{close(ch)}} and {{range}}."), 1);
-        assert_eq!(hidden_cards("{{1::a}} and {{b}}"), 2);
-        assert!(!has_hidden("Anki's {{c1::cloze}} isn't Mochi's"));
-        assert!(!has_hidden("no braces"));
+        assert_eq!(groups("A `{{1::goroutine}}` and a `{{2::channel}}`."), [1, 2]);
+        assert_eq!(groups("Close with {{close(ch)}} and {{range}}."), [1]);
+        assert_eq!(groups("{{1::a}} and {{b}}"), [1, 2]);
+        assert_eq!(groups("{{2::a}} and {{5::b}}"), [2, 5]);
+        assert_eq!(groups("Anki's {{c1::cloze}} isn't Mochi's"), Vec::<u32>::new());
+        assert_eq!(groups("no braces"), Vec::<u32>::new());
     }
 
     #[test]
     fn a_side_names_its_fields() {
         assert!(mentions("# << Word >>", "Word"));
         assert!(!mentions("<< Meaning >>", "Word"));
+    }
+
+    #[test]
+    fn a_long_template_with_many_fields_is_read_in_one_pass() {
+        let mut fields = String::new();
+        for i in 0..5_000 {
+            let _ = write!(fields, "\"f{i}\" {{:id \"f{i}\" :name \"F{i}\" :pos \"{i:05}\"}} ");
+        }
+        let content = format!("{}<< F1 >>\n---\n<< F2 >>", "<<".repeat(100_000));
+        let edn = format!("{{:id \"t\" :name \"T\" :content \"{content}\" :fields {{{fields}}}}}");
+        let value = crate::edn::parse(&edn).unwrap();
+        let limits = Limits::DEFAULT;
+        let mut b = Builder::new(&limits, limits.text_bytes);
+        let started = std::time::Instant::now();
+        b.template(&value);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+        let t = &b.package.types.values().last().unwrap().templates[0];
+        assert_eq!((t.front.as_str(), t.back.as_str()), ("{{F1}}", "{{F2}}"));
     }
 }

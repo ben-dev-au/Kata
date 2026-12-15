@@ -1,0 +1,674 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The imports under way: each file or text the Import screen is given,
+//! read once into its own scratch folder, planned as often as a choice
+//! changes, then applied on a thread of its own. The page knows an import
+//! only by its number: a chosen file's bytes come in as chunks, a dropped
+//! file's path stays here, and nothing sent back names a path.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use kata_core::ids::CollectionId;
+use kata_core::model::CardKind;
+use kata_core::store::SourceState;
+use kata_import::apply::{self, LibraryAccess};
+use kata_import::notes::{self, NotesSource};
+use kata_import::plan::{self, ImportPlan};
+use kata_import::text::{self, TextSource};
+use kata_import::{ImportError, Limits, Package, PackageFiles, anki, mochi, xlsx};
+
+use crate::commands::CommandError;
+use crate::import_view::{self, ColumnRole, ColumnsView, PlanOptions, PlanView, RunView};
+
+/// What an import is known by to the page.
+pub type ImportId = u32;
+
+/// The files Kata reads, by extension.
+pub const EXTENSIONS: &[&str] = &["apkg", "colpkg", "mochi", "csv", "tsv", "txt", "xlsx", "md"];
+
+/// Rows shown to choose columns by.
+const SAMPLE_ROWS: usize = 3;
+
+/// How many imports may be open at once; opening another lets go of the
+/// oldest that isn't running.
+pub const MAX_OPEN: usize = 8;
+
+/// Start with a plan made before another import wrote.
+const STALE: &str =
+    "Another import wrote to the library since this plan was made. Check it again, then import.";
+/// Start while another import is writing.
+const RUNNING: &str = "Another import is still running. Wait for it to finish, then import this file.";
+/// A dropped package moved or replaced between its plan and Import.
+const MOVED: &str = "The file has moved or changed since it was read. Drop it again.";
+const TOO_MANY: &str = "Too many imports are running. Wait for one to finish, then try again.";
+
+const PANICKED: &str =
+    "Something went wrong while importing. The cards that came in before it are kept; try the rest again.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Anki,
+    Mochi,
+    Text,
+    Excel,
+    Notes,
+}
+
+fn format_of(name: &str) -> Option<Format> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "apkg" | "colpkg" => Some(Format::Anki),
+        "mochi" => Some(Format::Mochi),
+        "csv" | "tsv" | "txt" => Some(Format::Text),
+        "xlsx" => Some(Format::Excel),
+        "md" => Some(Format::Notes),
+        _ => None,
+    }
+}
+
+/// The words for a file Kata doesn't read.
+pub const NOT_A_FORMAT: &str = "Kata can't read this kind of file. Choose an Anki package (.apkg or .colpkg), a Mochi file (.mochi), CSV, TSV or text, an Excel sheet (.xlsx) or Markdown notes (.md).";
+
+fn unreadable(message: impl Into<String>) -> CommandError {
+    CommandError::Unreadable { message: message.into() }
+}
+
+fn import_error(e: &ImportError) -> CommandError {
+    unreadable(e.to_string())
+}
+
+/// Where an import's input stands.
+enum Input {
+    /// A chosen file arriving in chunks.
+    Receiving {
+        file: fs::File,
+        path: PathBuf,
+        size: u64,
+        got: u64,
+    },
+    /// A whole file: received, or dropped.
+    File(PathBuf),
+    Text(String),
+}
+
+/// The input as read, kept for planning again.
+enum Read {
+    Package(Box<Package>),
+    Text(TextSource),
+    Notes(NotesSource),
+}
+
+enum Run {
+    Waiting,
+    Running(RunView),
+    Done(RunView),
+}
+
+struct Session {
+    /// The file's name, as the page shows it; empty for pasted text.
+    name: String,
+    format: Format,
+    /// Its own scratch folder.
+    dir: PathBuf,
+    input: Mutex<Input>,
+    read: Mutex<Option<Read>>,
+    /// The latest plan built, with its version and the imports' writes
+    /// count when it began.
+    plan: Mutex<Option<(u32, u32, Arc<ImportPlan>)>>,
+    /// The last version handed out; each plan asked for takes the next.
+    versions: AtomicU32,
+    run: Mutex<Run>,
+    /// The file's size and modified time when it was read, so a package
+    /// reopened to import is known to be the one planned.
+    stamp: Mutex<Option<Stamp>>,
+    stop: AtomicBool,
+    /// Set, under the run lock, once the import is chosen to be let go, so
+    /// it never starts after that.
+    let_go: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many [`Imports`] this run has made, so each has a scratch part of its own.
+static MADE: AtomicU32 = AtomicU32::new(0);
+
+/// Every import this run of the app holds.
+pub struct Imports {
+    /// The folder every Kata's imports share.
+    shared: PathBuf,
+    /// This Kata's own part of it, so a second one never touches its files.
+    scratch: PathBuf,
+    limits: Limits,
+    next: AtomicU32,
+    sessions: Mutex<HashMap<ImportId, Arc<Session>>>,
+    /// Imports writing now, let-go ones included.
+    writing: Arc<AtomicU32>,
+    /// Moved on as each import starts and ends writing: a plan begun at
+    /// another count may count as new what has been written since.
+    writes: Arc<AtomicU32>,
+    /// The last file dropped on the window, waiting for the screen to ask.
+    dropped: Mutex<Option<ImportId>>,
+}
+
+impl Imports {
+    /// Imports kept in `scratch`. What an import cut short left there is
+    /// cleared by [`Imports::clear_left`], once this Kata holds the library
+    /// (a second Kata, which can't, never clears the first's).
+    #[must_use]
+    pub fn new(scratch: PathBuf, limits: Limits) -> Imports {
+        Imports {
+            scratch: scratch.join(format!("{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::SeqCst))),
+            shared: scratch,
+            limits,
+            next: AtomicU32::new(1),
+            sessions: Mutex::new(HashMap::new()),
+            writing: Arc::new(AtomicU32::new(0)),
+            writes: Arc::new(AtomicU32::new(0)),
+            dropped: Mutex::new(None),
+        }
+    }
+
+    /// Clears what an import cut short by a quit left in the scratch folder.
+    pub fn clear_left(&self) {
+        let _ = fs::remove_dir_all(&self.shared);
+    }
+
+    fn add(
+        &self,
+        name: String,
+        format: Format,
+        input: impl FnOnce(&Path) -> Result<Input, CommandError>,
+    ) -> Result<ImportId, CommandError> {
+        self.make_room()?;
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let dir = self.scratch.join(id.to_string());
+        fs::create_dir_all(&dir).map_err(|e| CommandError::Failed { message: e.to_string() })?;
+        let input = match input(&dir) {
+            Ok(input) => input,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        let session = Session {
+            name,
+            format,
+            dir,
+            input: Mutex::new(input),
+            read: Mutex::new(None),
+            plan: Mutex::new(None),
+            versions: AtomicU32::new(0),
+            run: Mutex::new(Run::Waiting),
+            stamp: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            let_go: AtomicBool::new(false),
+        };
+        lock(&self.sessions).insert(id, Arc::new(session));
+        Ok(id)
+    }
+
+    /// Lets go of the oldest import that isn't running while
+    /// [`MAX_OPEN`] are open.
+    fn make_room(&self) -> Result<(), CommandError> {
+        loop {
+            let oldest = {
+                let sessions = lock(&self.sessions);
+                if sessions.len() < MAX_OPEN {
+                    return Ok(());
+                }
+                Self::claim_oldest_idle(&sessions)
+            };
+            let Some(oldest) = oldest else {
+                return Err(CommandError::BadInput { message: TOO_MANY.into() });
+            };
+            self.forget(oldest);
+        }
+    }
+
+    /// The oldest import that isn't running, marked to be let go while its
+    /// run is locked, so a Start racing this is refused rather than run
+    /// unseen once the import has gone.
+    fn claim_oldest_idle(sessions: &HashMap<ImportId, Arc<Session>>) -> Option<ImportId> {
+        let mut ids: Vec<ImportId> = sessions.keys().copied().collect();
+        ids.sort_unstable();
+        ids.into_iter().find(|id| {
+            let session = &sessions[id];
+            let run = lock(&session.run);
+            let idle = !matches!(*run, Run::Running(_));
+            if idle {
+                session.let_go.store(true, Ordering::SeqCst);
+            }
+            idle
+        })
+    }
+
+    fn largest(&self, format: Format) -> u64 {
+        match format {
+            Format::Anki | Format::Mochi | Format::Excel => self.limits.package_bytes,
+            Format::Text | Format::Notes => self.limits.text_bytes,
+        }
+    }
+
+    /// Start receiving a chosen file of `size` bytes named `name`.
+    ///
+    /// # Errors
+    /// `Unreadable` for a kind of file Kata doesn't read, or one too large.
+    pub fn begin(&self, name: &str, size: u64) -> Result<ImportId, CommandError> {
+        let name = file_name(name);
+        let format = format_of(&name).ok_or_else(|| unreadable(NOT_A_FORMAT))?;
+        if size > self.largest(format) {
+            return Err(import_error(&ImportError::TooLarge { what: "the file" }));
+        }
+        let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_ascii_lowercase();
+        self.add(name, format, |dir| {
+            let path = dir.join(format!("file.{ext}"));
+            let file =
+                fs::File::create(&path).map_err(|e| CommandError::Failed { message: e.to_string() })?;
+            // An empty file is whole at once; the reader says what's wrong with it.
+            Ok(if size == 0 { Input::File(path) } else { Input::Receiving { file, path, size, got: 0 } })
+        })
+    }
+
+    /// The next chunk of a chosen file; the last one makes it whole.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` past the size it was begun with, or once whole.
+    pub fn chunk(&self, id: ImportId, bytes: &[u8]) -> Result<(), CommandError> {
+        let session = self.session(id)?;
+        let mut input = lock(&session.input);
+        let Input::Receiving { file, path, size, got } = &mut *input else {
+            return Err(CommandError::BadInput { message: "the file is already whole".into() });
+        };
+        let len = bytes.len() as u64;
+        if *got + len > *size {
+            return Err(CommandError::BadInput { message: "more bytes than the file was begun with".into() });
+        }
+        file.write_all(bytes).map_err(|e| CommandError::Failed { message: e.to_string() })?;
+        *got += len;
+        if *got == *size {
+            file.sync_all().map_err(|e| CommandError::Failed { message: e.to_string() })?;
+            *input = Input::File(path.clone());
+        }
+        Ok(())
+    }
+
+    /// A file dropped on the window: kept here as a waiting import if it
+    /// is a regular file (not a link) of a kind Kata reads, within the
+    /// limit. Its path never leaves this struct.
+    pub fn drop_path(&self, path: &Path) -> Option<ImportId> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        let name = file_name(path.file_name()?.to_str()?);
+        let format = format_of(&name)?;
+        if meta.len() > self.largest(format) {
+            return None;
+        }
+        let path = path.to_path_buf();
+        let id = self.add(name, format, |_| Ok(Input::File(path))).ok()?;
+        // One the screen never took is let go: only the last drop is asked for.
+        let untaken = lock(&self.dropped).replace(id);
+        if let Some(untaken) = untaken {
+            self.forget(untaken);
+        }
+        Some(id)
+    }
+
+    /// The file dropped since the screen last asked, once.
+    pub fn take_dropped(&self) -> Option<ImportId> {
+        lock(&self.dropped).take()
+    }
+
+    /// Pasted text, read as a text file is.
+    ///
+    /// # Errors
+    /// `Unreadable` past the text limit.
+    pub fn text(&self, text: String) -> Result<ImportId, CommandError> {
+        if text.len() as u64 > self.limits.text_bytes {
+            return Err(import_error(&ImportError::TooLarge { what: "too much text" }));
+        }
+        self.add(String::new(), Format::Text, |_| Ok(Input::Text(text)))
+    }
+
+    fn session(&self, id: ImportId) -> Result<Arc<Session>, CommandError> {
+        lock(&self.sessions).get(&id).cloned().ok_or_else(|| CommandError::BadId { id: id.to_string() })
+    }
+
+    /// The import's plan for `options`, read from its file the first time.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` while the file is still arriving; `Unreadable`
+    /// with the reader's words for a file it can't read; the library's own.
+    pub fn plan<L: LibraryAccess>(
+        &self,
+        id: ImportId,
+        options: &PlanOptions,
+        library: &L,
+    ) -> Result<PlanView, CommandError> {
+        let session = self.session(id)?;
+        // Taken before waiting for the read, so a plan asked for later is
+        // never replaced by one asked for earlier that finishes after it.
+        let version = session.versions.fetch_add(1, Ordering::SeqCst) + 1;
+        let writes = self.writes.load(Ordering::SeqCst);
+        let mut read = lock(&session.read);
+        if read.is_none() {
+            *read = Some(self.read(&session)?);
+        }
+        let Some(read) = read.as_ref() else { unreachable!("read just above") };
+        let (plan, columns) = match read {
+            Read::Package(package) => {
+                let prefix = plan::source_prefix(package.source);
+                let (known, now) = library
+                    .with(|lib| Ok((lib.sources(prefix)?, lib.now_ms())))
+                    .map_err(CommandError::from)?;
+                (plan::build(package, &known, options.again.into(), now), None)
+            }
+            Read::Text(source) => {
+                let header = source.header;
+                let rows: &[Vec<String>] = &source.rows;
+                let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+                let roles: Vec<text::Role> = match &options.roles {
+                    Some(roles) => roles.iter().map(|&r| r.into()).collect(),
+                    None => text::guess_roles(rows, header),
+                };
+                let kind = options.kind.unwrap_or(CardKind::Basic);
+                let known = known_rows(library, &source.name)?;
+                let plan = plan::build_text(source, &roles, kind, &known);
+                let names = if header {
+                    rows.first().cloned().unwrap_or_default()
+                } else {
+                    (1..=width).map(|i| format!("Column {i}")).collect()
+                };
+                let sample = rows.iter().skip(usize::from(header)).take(SAMPLE_ROWS).cloned().collect();
+                let columns = ColumnsView {
+                    names,
+                    roles: roles.into_iter().map(ColumnRole::from).collect(),
+                    sample,
+                    kind,
+                };
+                (plan, Some(columns))
+            }
+            Read::Notes(source) => {
+                let known = known_rows(library, &source.name)?;
+                let plan = plan::build_notes(source, &known);
+                (plan, None)
+            }
+        };
+        let package = match read {
+            Read::Package(p) => Some(p.as_ref()),
+            _ => None,
+        };
+        let view = import_view::plan_view(
+            &plan,
+            &session.name,
+            options.again,
+            package,
+            |id| collection_name(library, id),
+            columns,
+        );
+        let comes_back = library
+            .with(|lib| lib.import_puts_back(&plan.collection, plan.cards.iter().map(|p| &p.card)))
+            .map_err(CommandError::from)?
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        let mut latest = lock(&session.plan);
+        if latest.as_ref().is_none_or(|(v, _, _)| *v < version) {
+            *latest = Some((version, writes, Arc::new(plan)));
+        }
+        Ok(PlanView { version, comes_back, ..view })
+    }
+
+    fn read(&self, session: &Session) -> Result<Read, CommandError> {
+        let input = lock(&session.input);
+        let path = match &*input {
+            Input::Receiving { .. } => {
+                return Err(CommandError::BadInput { message: "the file is still arriving".into() });
+            }
+            Input::Text(text) => return Ok(Read::Text(text::read(text.as_bytes(), ""))),
+            Input::File(path) => path.clone(),
+        };
+        drop(input);
+        *lock(&session.stamp) = Some(stamp_of(&path)?);
+        let limits = &self.limits;
+        // A chosen file is kept here under a name of Kata's own, so what it
+        // holds is named after the file the person chose.
+        let named = |mut package: Package| {
+            package.name = text::stem(&session.name);
+            Read::Package(Box::new(package))
+        };
+        let read = match session.format {
+            Format::Anki => named(anki::read(&path, limits, &session.dir).map_err(|e| import_error(&e))?),
+            Format::Mochi => named(mochi::read(&path, limits).map_err(|e| import_error(&e))?),
+            Format::Excel => {
+                let mut source = xlsx::read(&path, limits).map_err(|e| import_error(&e))?;
+                source.name = text::stem(&session.name);
+                Read::Text(source)
+            }
+            Format::Text => Read::Text(text::read(&read_capped(&path, limits.text_bytes)?, &session.name)),
+            Format::Notes => {
+                let bytes = read_capped(&path, limits.text_bytes)?;
+                let markdown = String::from_utf8(bytes)
+                    .map_err(|_| unreadable("This file isn't text Kata can read (it isn't UTF-8)."))?;
+                Read::Notes(notes::read(&markdown, &session.name))
+            }
+        };
+        Ok(read)
+    }
+
+    /// Start writing the import's plan `version`, on a thread of its own.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` with no plan yet, for a version that isn't the
+    /// latest (the page shows a plan since built again), or once started.
+    pub fn start<L: LibraryAccess + Send + Sync + 'static>(
+        &self,
+        id: ImportId,
+        version: u32,
+        library: Arc<L>,
+    ) -> Result<(), CommandError> {
+        let session = self.session(id)?;
+        let (latest, planned_at, plan) = lock(&session.plan)
+            .clone()
+            .ok_or_else(|| CommandError::BadInput { message: "no plan yet".into() })?;
+        if latest != version {
+            return Err(CommandError::BadInput {
+                message: "The plan has changed since. Check it again, then import.".into(),
+            });
+        }
+        let path = match &*lock(&session.input) {
+            Input::File(path) => Some(path.clone()),
+            _ => None,
+        };
+        // A package is opened again to import: it must be the file planned.
+        if let (Format::Anki | Format::Mochi, Some(path)) = (session.format, &path)
+            && stamp_of(path).ok() != *lock(&session.stamp)
+        {
+            return Err(unreadable(MOVED));
+        }
+        {
+            // One import writes at a time: held while this one is marked
+            // running, so two can't both find none running.
+            let _starting = lock(&self.sessions);
+            if self.writing.load(Ordering::SeqCst) > 0 {
+                return Err(CommandError::BadInput { message: RUNNING.into() });
+            }
+            if self.writes.load(Ordering::SeqCst) != planned_at {
+                return Err(CommandError::BadInput { message: STALE.into() });
+            }
+            let mut run = lock(&session.run);
+            if session.let_go.load(Ordering::SeqCst) {
+                return Err(CommandError::BadId { id: id.to_string() });
+            }
+            if !matches!(*run, Run::Waiting) {
+                return Err(CommandError::BadInput { message: "already started".into() });
+            }
+            let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
+            *run = Run::Running(RunView::Running { done: 0, total, stage: "media" });
+            self.writing.fetch_add(1, Ordering::SeqCst);
+            self.writes.fetch_add(1, Ordering::SeqCst);
+        }
+        let (writing, writes) = (Arc::clone(&self.writing), Arc::clone(&self.writes));
+        let limits = self.limits;
+        std::thread::spawn(move || {
+            let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
+            // A bug that panics ends the run as failed, never leaving it
+            // running for ever; each batch is one transaction, so what came
+            // in before it stays whole.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut files = match (session.format, &path) {
+                    (Format::Anki, Some(path)) => Some(PackageFiles::open(path, &limits)?),
+                    (Format::Mochi, Some(path)) => Some(PackageFiles::open_attachments(path, &limits)?),
+                    _ => None,
+                };
+                let progress = |p| *lock(&session.run) = Run::Running(import_view::running(p));
+                apply::apply(&plan, files.as_mut(), library.as_ref(), &progress, &session.stop)
+            }));
+            // Let go before Done shows, so whoever waits on it has the
+            // library to themselves.
+            drop(library);
+            // Written, before Done shows: a plan made once it shows counts
+            // this import's cards as here.
+            writes.fetch_add(1, Ordering::SeqCst);
+            writing.fetch_sub(1, Ordering::SeqCst);
+            *lock(&session.run) = Run::Done(match result {
+                Ok(Ok(done)) => RunView::Done { summary: import_view::summary(&done, total) },
+                Ok(Err(e)) => RunView::Failed { message: e.to_string() },
+                Err(_) => RunView::Failed { message: PANICKED.into() },
+            });
+        });
+        Ok(())
+    }
+
+    /// How the import is going.
+    ///
+    /// # Errors
+    /// `BadId`.
+    pub fn progress(&self, id: ImportId) -> Result<RunView, CommandError> {
+        let session = self.session(id)?;
+        Ok(match &*lock(&session.run) {
+            Run::Waiting => RunView::Waiting,
+            Run::Running(view) | Run::Done(view) => view.clone(),
+        })
+    }
+
+    /// Stop the import after the batch being written.
+    ///
+    /// # Errors
+    /// `BadId`.
+    pub fn stop(&self, id: ImportId) -> Result<(), CommandError> {
+        self.session(id)?.stop.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Let the import go, and its scratch folder with it. One still
+    /// running is stopped after its batch; its thread keeps the files it
+    /// has open until then.
+    pub fn forget(&self, id: ImportId) {
+        let session = lock(&self.sessions).remove(&id);
+        if let Some(session) = session {
+            session.let_go.store(true, Ordering::SeqCst);
+            session.stop.store(true, Ordering::SeqCst);
+            let _ = fs::remove_dir_all(&session.dir);
+        }
+        let mut dropped = lock(&self.dropped);
+        if *dropped == Some(id) {
+            *dropped = None;
+        }
+    }
+
+    /// The import's scratch folder, for tests.
+    #[must_use]
+    pub fn scratch_of(&self, id: ImportId) -> Option<PathBuf> {
+        lock(&self.sessions).get(&id).map(|s| s.dir.clone())
+    }
+}
+
+/// The last part of a name as the page gave it, so a name can't reach
+/// outside the scratch folder, cut to [`NAME_CHARS`] with its extension
+/// (which says what kind of file it is) kept.
+fn file_name(name: &str) -> String {
+    let last: String =
+        name.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    if last.chars().count() <= NAME_CHARS {
+        return last;
+    }
+    let ext = Path::new(&last)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| e.chars().count() < NAME_CHARS / 2)
+        .map_or_else(String::new, |e| format!(".{e}"));
+    last.chars().take(NAME_CHARS - ext.chars().count()).chain(ext.chars()).collect()
+}
+
+/// The longest file name kept, in characters.
+const NAME_CHARS: usize = 200;
+
+/// A file's size and modified time.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+fn stamp_of(path: &Path) -> Result<Stamp, CommandError> {
+    let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;
+    Ok((meta.len(), meta.modified().ok()))
+}
+
+fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, CommandError> {
+    let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;
+    if meta.len() > cap {
+        return Err(import_error(&ImportError::TooLarge { what: "the file" }));
+    }
+    fs::read(path).map_err(|e| import_error(&e.into()))
+}
+
+/// The library's cards from rows of the file named `name`, by their key;
+/// none for pasted text.
+fn known_rows<L: LibraryAccess>(
+    library: &L,
+    name: &str,
+) -> Result<HashMap<String, SourceState>, CommandError> {
+    let Some(prefix) = plan::row_prefix(name) else { return Ok(HashMap::new()) };
+    library.with(|lib| lib.sources(&prefix)).map_err(CommandError::from)
+}
+
+/// The name of collection `id`, archived ones included.
+fn collection_name<L: LibraryAccess>(library: &L, id: CollectionId) -> String {
+    library
+        .with(|lib| {
+            if let Some(c) = lib.collections()?.into_iter().find(|c| c.id == id) {
+                return Ok(c.name);
+            }
+            let archived =
+                lib.archived()?.into_iter().find(|a| a.what == kata_core::event::EntityRef::Collection(id));
+            Ok(archived.map_or_else(String::new, |a| a.name))
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use kata_core::clock::ManualClock;
+    use kata_core::store::Library;
+
+    use super::*;
+
+    #[test]
+    fn an_import_let_go_to_make_room_never_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+        let library = Arc::new(Mutex::new(
+            Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(0))).unwrap(),
+        ));
+        let id = imports.text("front,back\n".into()).unwrap();
+        let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+        // Chosen to be let go, then started before it has gone.
+        assert_eq!(Imports::claim_oldest_idle(&lock(&imports.sessions)), Some(id));
+        assert!(imports.start(id, plan.version, library).is_err());
+    }
+}

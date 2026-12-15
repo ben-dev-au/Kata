@@ -26,6 +26,10 @@ import {
   type CardView,
   type CollectionSummary,
   type CoreApi,
+  type ImportId,
+  type ImportPlan,
+  type ImportRun,
+  type PlanOptions,
   type Day,
   type DeckList,
   type NextDue,
@@ -56,6 +60,7 @@ import { fold, sortKey } from "./fake-fold";
 import { inheritedDates, recent, sameThing, subtree, type Binned } from "./fake-organise";
 import { compareKeys, placeDecks, type Place } from "./fake-tree";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
+import { FakeImports } from "./fake-import";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { INTERVAL_MS } from "./fake-catching-up";
 import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
@@ -274,6 +279,7 @@ function escapeHtml(text: string): string {
 function html(text: string): string {
   const marked = escapeHtml(text)
     .replace(/!\[([^\]\n]*)\]\((media\/[0-9a-f]{64}\.(?:png|jpg|gif|webp))\)/g, '<img src="$2" alt="$1">')
+    .replace(/\[([^\]\n]*)\]\((media\/[0-9a-f]{64}\.txt)\)/g, '<a href="$2">$1</a>')
     .replace(/\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs, (_, n: string, answer: string, hint?: string) => {
     const hinted = hint === undefined ? "" : ` data-hint="${hint}"`;
     return `<span class="kata-cloze" data-cloze="${n}" data-first=""${hinted}>${answer}</span>`;
@@ -1413,6 +1419,86 @@ export class FakeCore implements CoreApi {
   keepClangFormat(bytes: Uint8Array): Promise<void> {
     this.#clang = bytes;
     return Promise.resolve();
+  }
+
+  readonly #imports = new FakeImports();
+  /** The archived collection each import's plan restores, by import. */
+  readonly #importRestores = new Map<ImportId, string>();
+
+  importFile(file: File, sent?: (bytes: number) => void): Promise<ImportId> {
+    return this.#imports.file(file, sent);
+  }
+
+  importDropped(): Promise<ImportId | null> {
+    return Promise.resolve(this.#imports.dropped());
+  }
+
+  importText(text: string): Promise<ImportId> {
+    try {
+      return Promise.resolve(this.#imports.text(text));
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+  }
+
+  importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan> {
+    try {
+      const plan = this.#imports.plan(id, options);
+      // Joining an archived collection with cards to write restores it, as the core does.
+      const archived = plan.joins && plan.cards > 0 ? this.#collections.find((c) => c.name === plan.collection && this.#archivedCollections.has(c.id)) : undefined;
+      if (archived !== undefined) this.#importRestores.set(id, archived.id);
+      else this.#importRestores.delete(id);
+      return Promise.resolve(archived === undefined ? plan : { ...plan, comesBack: [archived.name] });
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+  }
+
+  importStart(id: ImportId, version: number): Promise<void> {
+    try {
+      this.#imports.start(id, version);
+      const restores = this.#importRestores.get(id);
+      if (restores !== undefined) this.#archivedCollections.delete(restores);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+  }
+
+  importProgress(id: ImportId): Promise<ImportRun> {
+    return this.#imports.progress(id, this);
+  }
+
+  importStop(id: ImportId): Promise<void> {
+    this.#imports.stop(id);
+    return Promise.resolve();
+  }
+
+  importForget(id: ImportId): Promise<void> {
+    this.#imports.forget(id);
+    return Promise.resolve();
+  }
+
+  mediaText(name: string): Promise<string> {
+    try {
+      return Promise.resolve(this.#imports.mediaText(name));
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+  }
+
+  /** Tests: a file dropped on the window, named `name`; text files carry `text`. */
+  dropFile(name: string, text: string | null = null): ImportId {
+    return this.#imports.drop(name, text);
+  }
+
+  /** Tests: imports write `batches` and then wait, until `resumeImport`. */
+  pauseImportAfter(batches: number): void {
+    this.#imports.pauseAfter(batches);
+  }
+
+  resumeImport(): void {
+    this.#imports.resume();
   }
 
   /** No computer to run rustfmt on, as on a phone or the web. */
