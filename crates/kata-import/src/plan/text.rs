@@ -120,11 +120,8 @@ pub fn build_text(
         // The row's own cells, whatever each is taken for, so a column
         // taken another way on the next import finds the same rows.
         // Its tags, deck and the like are left out: retagging a card or
-        // renaming its deck where the file came from keeps the key. A
-        // column so named but taken for a side is the card's own text.
-        let side = |i: usize| matches!(roles.get(i), Some(Role::Front | Role::Back | Role::Extra));
-        let about =
-            |i: usize| !side(i) && header.and_then(|h| h.get(i)).is_some_and(|n| crate::text::names_about(n));
+        // renaming its deck where the file came from keeps the key.
+        let about = |i: usize| header.and_then(|h| h.get(i)).is_some_and(|n| crate::text::names_about(n));
         let cells: Vec<&str> =
             row.iter().enumerate().filter(|&(i, _)| !about(i)).map(|(_, c)| c.as_str()).collect();
         let cells = &cells[..cells.iter().rposition(|c| !c.is_empty()).map_or(0, |last| last + 1)];

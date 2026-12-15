@@ -1022,13 +1022,20 @@ fn a_repeat_download_of_a_file_is_the_same_file() {
 }
 
 #[test]
-fn a_column_named_for_tags_but_taken_for_a_side_is_part_of_the_key() {
-    let source = text::read(b"Tags,Back\nalpha,answer\nbeta,answer\n", "words.csv");
-    let roles = [text::Role::Front, text::Role::Back];
-    let plan = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
-    let keys: Vec<&str> = plan.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.as_str()).collect();
-    assert_eq!(keys.len(), 2);
-    assert_ne!(keys[0], keys[1], "two different cards share a key");
+fn a_tags_column_taken_another_way_keeps_its_rows_keys() {
+    use text::Role::{Back, Extra, Front, Skip, Tags};
+    let source = text::read(b"Front,Back,Tags\nq,a,t1\n", "words.csv");
+    let key = |roles: &[text::Role]| {
+        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new()).cards[0]
+            .card
+            .source
+            .clone()
+            .unwrap()
+            .id
+    };
+    let default = key(&[Front, Back, Tags]);
+    assert_eq!(key(&[Front, Back, Extra]), default);
+    assert_eq!(key(&[Front, Back, Skip]), default);
 }
 
 #[test]
