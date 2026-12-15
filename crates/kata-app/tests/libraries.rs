@@ -302,6 +302,41 @@ fn a_switch_that_cant_hold_the_folder_keeps_syncing_the_open_library() {
     sync.stop();
 }
 
+/// After a switch the list couldn't record, a later switch that fails
+/// keeps syncing the library actually open, not the one the list names.
+#[test]
+fn a_failed_switch_resumes_the_library_open_not_the_one_listed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let backups = LocalFolder::new(dir.path().to_path_buf());
+    let first = libraries.restore(&backups, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
+    let second = libraries.restore(&backups, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    // The list can't be written for now: the switch happens, unrecorded.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let unrecorded = kata_app::libraries::switch(&shared, &sync, &libraries, &first.id, local.path(), None);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(unrecorded.is_err());
+    let first_folder = libraries.folder_of(&first.id).unwrap();
+    assert_eq!(sync.data_dir(), Some(first_folder.clone()));
+    // Another Kata has the second open.
+    let other = Shared::default();
+    other.hold_folder(&libraries.folder_of(&second.id).unwrap(), local.path()).unwrap();
+    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, &second.id, local.path(), None);
+    assert!(refused.is_err());
+    assert_eq!(sync.data_dir(), Some(first_folder), "the library open still syncs");
+    sync.stop();
+}
+
 #[test]
 fn a_switch_waits_for_no_answer() {
     let dir = tempfile::tempdir().unwrap();

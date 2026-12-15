@@ -315,10 +315,13 @@ pub fn switch(
         });
     }
     let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
+    // The library open now: the list may not name it, if it couldn't
+    // record an earlier switch.
+    let open = sync.data_dir();
     sync.stop();
     if let Err(e) = shared.hold_folder(&folder, local) {
         // The open library stays open, and syncs on.
-        if let Some(open) = libraries.folder_of(&libraries.open_id()) {
+        if let Some(open) = open {
             crate::start_sync(shared, sync, &open);
         }
         return Err(CommandError::OpenFailed(e));
