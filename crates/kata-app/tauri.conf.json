@@ -18,7 +18,8 @@
         "width": 1280,
         "height": 800,
         "minWidth": 360,
-        "minHeight": 560
+        "minHeight": 560,
+        "zoomHotkeysEnabled": true
       }
     ],
     "security": {
@@ -32,6 +33,8 @@
     "targets": "all",
     "category": "Education",
     "copyright": "Kata contributors, AGPL-3.0-or-later",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": { "minimumSystemVersion": "11.0" },
+    "iOS": { "minimumSystemVersion": "14.0" }
   }
 }
