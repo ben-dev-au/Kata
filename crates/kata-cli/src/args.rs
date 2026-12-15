@@ -26,7 +26,7 @@ struct Shape {
 
 fn shape(command: &str) -> Option<Shape> {
     let (words, flags, switches): (usize, &[&str], &[&str]) = match command {
-        "decks" => (0, &[], &[]),
+        "decks" | "mcp" => (0, &[], &[]),
         "find" => (1, &["after", "limit"], &[]),
         "card" | "create-deck" => (1, &[], &[]),
         "add" => (1, &["front", "back", "extra", "tags", "kind", "file", "format"], &[]),
@@ -51,6 +51,7 @@ pub const USAGE: &str = "Usage: kata <command> [--json]
   kata add <deck> --file F [--format md|csv|tsv|json]
   kata edit <id> [--front T] [--back T] [--extra T] [--tags a,b] [--kind K] [--deck D]
   kata import <file> [--add-new-only | --replace]
+  kata mcp                         Kata's MCP server, for an assistant to start
 
 A value of `-` is read from standard input. With Kata open, the command goes
 through You › Connections; with Kata closed, it opens the library itself.";

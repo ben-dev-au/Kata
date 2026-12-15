@@ -5,6 +5,7 @@
 mod args;
 mod cards;
 mod commands;
+mod mcp;
 mod reach;
 
 use std::process::ExitCode;
@@ -19,6 +20,21 @@ fn main() -> ExitCode {
     if args.help {
         println!("{}", args::USAGE);
         return ExitCode::SUCCESS;
+    }
+    if args.command == "mcp" {
+        return match reach::folder() {
+            Ok(folder) => match mcp::serve(&folder) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("The assistant's connection closed: {e}.");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let mut input = Input::default();
     let outcome = commands::requests(&args, &mut input).and_then(|requests| {
