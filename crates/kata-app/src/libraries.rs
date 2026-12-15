@@ -333,12 +333,37 @@ pub fn switch(
     }
     shared.replay_kept(&mut library);
     shared.replace(library);
-    // It is open now, so it syncs, even if the list can't record it.
-    let recorded = libraries.set_open(id);
+    // It is open now, so it syncs, and the page goes to it, even if the
+    // list can't record it (the next launch then opens the one listed).
+    if let Err(e) = libraries.set_open(id) {
+        eprintln!("kata: the library opened couldn't be recorded as open: {e}");
+    }
     crate::start_sync(shared, sync, &folder);
-    recorded.map_err(failed)
+    Ok(())
 }
 
 fn failed(e: impl std::fmt::Display) -> CommandError {
     CommandError::Failed { message: e.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    #[test]
+    fn an_open_isnt_recorded_over_a_list_that_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let libraries = Libraries::new(dir.path());
+        let id = Uuid::now_v7();
+        libraries.save(&List { open: None, restored: vec![Restored { id, label: "Restored".into() }] }).unwrap();
+        let file = dir.path().join(LIST_FILE);
+        let before = std::fs::read(&file).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = libraries.set_open(&id.to_string());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(refused.is_err(), "not taken for an empty list");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "the restored library is still listed");
+    }
 }

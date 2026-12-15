@@ -325,7 +325,7 @@ fn a_failed_switch_resumes_the_library_open_not_the_one_listed() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
     let unrecorded = kata_app::libraries::switch(&shared, &sync, &libraries, &first.id, local.path(), None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(unrecorded.is_err());
+    assert!(unrecorded.is_ok(), "it is open, so the page reloads into it: {unrecorded:?}");
     let first_folder = libraries.folder_of(&first.id).unwrap();
     assert_eq!(sync.data_dir(), Some(first_folder.clone()));
     // Another Kata has the second open.
@@ -359,7 +359,7 @@ fn a_switch_the_list_missed_still_goes_by_the_library_open() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
     let unrecorded = kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(unrecorded.is_err());
+    assert!(unrecorded.is_ok(), "it is open, so the page reloads into it: {unrecorded:?}");
     let open_now = |listed: Vec<kata_app::libraries::LibraryInfo>| {
         listed.into_iter().filter(|l| l.open).map(|l| l.id).collect::<Vec<_>>()
     };
