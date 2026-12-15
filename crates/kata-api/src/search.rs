@@ -133,7 +133,7 @@ pub(crate) fn parse(query: &str) -> Result<Query, ApiError> {
             let words = token.text.replace('*', "");
             if words.is_empty() {
                 // `*` matches every card, so `-*` leaves out every card.
-                if token.not {
+                if token.not && token.text.contains('*') {
                     return Err(ApiError::BadInput(format!(
                         "`{}` leaves out every card, so it finds none; leave it out.",
                         crate::ops::shown(&typed)

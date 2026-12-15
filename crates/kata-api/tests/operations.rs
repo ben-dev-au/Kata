@@ -604,3 +604,14 @@ fn leaving_out_every_card_finds_none() {
         Err(refused) => assert!(message(&refused).contains("-*"), "{}", message(&refused)),
     }
 }
+
+#[test]
+fn a_lone_dash_between_words_is_still_ignored() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Words" }));
+    add(&mut lib, &Caller::Cli, "Words", &["hablar comer"]);
+    for query in ["hablar - comer", "hablar -", "-\"\""] {
+        let found = call(&mut lib, &Caller::Cli, "find", json!({ "query": query }));
+        assert!(found.is_ok(), "{query}: {found:?}");
+    }
+}

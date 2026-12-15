@@ -4,7 +4,7 @@
 //! before adding: the deck, the note type, an empty first field, and
 //! duplicates of the first field within the deck or the whole library.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use kata_core::model::CardKind;
 use kata_core::store::ImageKind;
@@ -55,6 +55,20 @@ struct Scope {
     children: bool,
 }
 
+impl Scope {
+    /// Whether a card in the deck at `path` is one this scope looks at.
+    fn holds(&self, path: &str) -> bool {
+        let Some(deck) = &self.deck else { return true };
+        let (path, deck) = (deck_key(path), deck_key(deck));
+        path == deck || (self.children && path.starts_with(&format!("{deck}::")))
+    }
+}
+
+/// A deck's path as the door matches it: its parts, ignoring case.
+fn deck_key(path: &str) -> String {
+    parts(path).join("::").to_lowercase()
+}
+
 /// A note made ready to add: its deck's path, the card, and the checks.
 pub(super) struct Ready {
     deck: String,
@@ -82,7 +96,7 @@ impl Decks {
 
     /// The deck's path as Kata writes it, and its id.
     pub(super) fn get(&self, path: &str) -> Option<&(String, String)> {
-        self.0.get(&parts(path).join("::").to_lowercase())
+        self.0.get(&deck_key(path))
     }
 }
 
@@ -161,8 +175,12 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
     let options = note.get("options").cloned().unwrap_or_else(|| json!({}));
     let scope_options = options.get("duplicateScopeOptions").cloned().unwrap_or_else(|| json!({}));
     let in_deck = options.get("duplicateScope").and_then(Value::as_str) == Some("deck");
-    let scope_deck =
-        scope_options.get("deckName").and_then(Value::as_str).map_or_else(|| deck.clone(), str::to_owned);
+    // Spelt as Kata does, so scopes named differently but meaning one deck
+    // are checked as one.
+    let scope_deck = scope_options.get("deckName").and_then(Value::as_str).map_or_else(
+        || deck.clone(),
+        |named| decks.get(named).map_or_else(|| named.to_owned(), |(path, _)| path.clone()),
+    );
     let scope = Scope {
         deck: in_deck.then_some(scope_deck),
         // Across the whole library, children mean nothing (as in the core).
@@ -215,12 +233,25 @@ pub(super) fn checked(
         else {
             return Err("Kata gave an answer it shouldn't have.".into());
         };
-        let mut seen = HashSet::new();
         for (&i, taken) in at.iter().zip(taken) {
-            let front = out[i].as_ref().map_or_else(|_| String::new(), |n| n.card.front.clone());
-            if taken || (among == Among::LibraryAndEachOther && !seen.insert(front)) {
+            if taken {
                 out[i] = Err(DUPLICATE.into());
             }
+        }
+    }
+    if among == Among::LibraryAndEachOther {
+        // Added in turn, so each note sees those before it that its scope
+        // holds, whatever scope they were checked in.
+        let mut earlier: HashMap<String, Vec<String>> = HashMap::new();
+        for slot in &mut out {
+            let Ok(note) = slot else { continue };
+            let seen =
+                earlier.get(&note.card.front).is_some_and(|decks| decks.iter().any(|d| note.scope.holds(d)));
+            if note.check && seen {
+                *slot = Err(DUPLICATE.into());
+                continue;
+            }
+            earlier.entry(note.card.front.clone()).or_default().push(note.deck.clone());
         }
     }
     Ok(out)

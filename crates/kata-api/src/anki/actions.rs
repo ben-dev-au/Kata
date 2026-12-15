@@ -122,10 +122,10 @@ fn list<'a>(params: &'a Value, name: &str) -> Result<&'a [Value], String> {
 fn deck_lines(ctx: &Ctx<'_>) -> Result<Vec<(String, i64)>, String> {
     let Response::Decks(lines) = ctx.call(Request::Decks)? else { return Err(odd()) };
     let mut lines: Vec<(String, i64)> = lines.into_iter().map(|d| (d.path, d.api_id)).collect();
-    // Stable, so of decks sharing a path the first (the one cards go to)
-    // stays first and alone.
+    // Stable, so of decks sharing a path, ignoring case as the door finds
+    // them, the first (the one cards go to) stays first and alone.
     lines.sort_by_cached_key(|(path, _)| path.to_lowercase());
-    lines.dedup_by(|later, first| later.0 == first.0);
+    lines.dedup_by(|later, first| later.0.to_lowercase() == first.0.to_lowercase());
     Ok(lines)
 }
 
@@ -186,7 +186,7 @@ fn notes_info(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
 /// The note's fields sent replace its own; fields its type lacks are left.
 fn update_fields(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     let note = params.get("note").ok_or("updateNoteFields needs a `note`.")?;
-    if note.get("picture").is_some_and(|p| !p.is_null()) {
+    if note.get("picture").is_some_and(|p| !p.is_null() && p.as_array().is_none_or(|list| !list.is_empty())) {
         return Err("updateNoteFields doesn't keep a `picture`; store the image with storeMediaFile and put <img src=\"its name\"> in the field.".into());
     }
     let id = note.get("id").and_then(Value::as_i64).ok_or("The note needs its `id`.")?;

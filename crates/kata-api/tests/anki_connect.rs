@@ -742,3 +742,66 @@ fn a_picture_sent_with_an_update_isnt_dropped_in_silence() {
     );
     assert!(refused.contains("storeMediaFile"), "{refused}");
 }
+
+#[test]
+fn an_empty_picture_list_with_an_update_is_nothing_to_refuse() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let id = k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let fields = json!({ "Front": "hablar", "Back": "to talk" });
+    k.ok(
+        "updateNoteFields",
+        json!({ "note": { "id": id, "fields": fields, "picture": [], "audio": [], "video": [] } }),
+    );
+}
+
+#[test]
+fn decks_named_alike_but_for_capitals_name_the_deck_cards_go_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.kata");
+    let mut library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    library.create_deck("Words", None).unwrap();
+    library.create_deck("words", None).unwrap();
+    library.create_deck("Words", None).unwrap();
+    let direct = Direct::new(library);
+    let Response::Decks(lines) = direct.call(&Caller::Cli, Request::Decks).unwrap() else { panic!() };
+    let backend = Arc::new(Windowed { direct, browsed: Mutex::new(Vec::new()) });
+    let k = Kata { door: Door::default(), backend, dir, file };
+    k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let find = Request::Find { query: "hablar".into(), after: None, limit: None };
+    let Response::Page { cards, .. } = k.backend.call(&Caller::Cli, find).unwrap() else { panic!() };
+    let Response::Card(card) =
+        k.backend.call(&Caller::Cli, Request::Card { id: cards[0].id.clone() }).unwrap()
+    else {
+        panic!()
+    };
+    let landed = lines.iter().find(|d| d.id == card.deck).unwrap().api_id;
+    let names = k.ok("deckNamesAndIds", json!({}));
+    assert_eq!(names.as_object().unwrap().len(), 1, "{names}");
+    assert_eq!(names.as_object().unwrap().values().next(), Some(&json!(landed)), "{names}");
+}
+
+#[test]
+fn notes_in_one_batch_see_each_other_whatever_their_scopes_are_called() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let scoped = |options: Value| {
+        let mut n = basic("Words", "hablar", "to speak");
+        n["options"] = options;
+        n
+    };
+    let pairs = [
+        (
+            json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "deckName": "words" } }),
+            json!({ "duplicateScope": "deck" }),
+        ),
+        (json!({ "duplicateScope": "deck" }), json!({})),
+        (json!({}), json!({ "duplicateScope": "deck" })),
+    ];
+    for (first, second) in pairs {
+        let refused =
+            k.error("addNotes", json!({ "notes": [scoped(first.clone()), scoped(second.clone())] }));
+        assert!(refused.contains("duplicate"), "{first} then {second}: {refused}");
+    }
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]));
+}

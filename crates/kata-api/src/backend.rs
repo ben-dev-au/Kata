@@ -34,9 +34,13 @@ impl Caller {
     /// Who wrote a draft, as it shows beside the draft: at most 120
     /// characters.
     pub(crate) fn by(&self) -> String {
-        // Control characters out first, so a name of nothing else falls back.
+        // Control characters and those that reorder text out first, so a
+        // name of nothing else, or of nothing that shows, falls back.
         let plain = |name: &str| -> String {
-            let kept: String = name.chars().filter(|c| !c.is_control()).collect();
+            let kept: String = name.chars().filter(|&c| !c.is_control() && !crate::names::hides(c)).collect();
+            if kept.chars().all(|c| c.is_whitespace() || crate::names::unseen(c)) {
+                return String::new();
+            }
             kept.trim().chars().take(kata_core::event::DRAFT_BY_CHARS).collect()
         };
         let (given, fallback) = match self {
@@ -110,5 +114,12 @@ mod tests {
         assert_eq!(Caller::Assistant { name: "\u{7}".into() }.by(), "an assistant");
         assert_eq!(Caller::Tool { origin: Some("\u{80} ".into()) }.by(), "another app");
         assert_eq!(Caller::Assistant { name: " Claude\u{7} ".into() }.by(), "Claude");
+    }
+
+    #[test]
+    fn a_name_that_shows_nothing_falls_back_and_none_reorders_the_drafts_line() {
+        assert_eq!(Caller::Assistant { name: "\u{200B}\u{200B}".into() }.by(), "an assistant");
+        assert_eq!(Caller::Tool { origin: Some("\u{FEFF}".into()) }.by(), "another app");
+        assert_eq!(Caller::Assistant { name: "\u{202E}Claude".into() }.by(), "Claude");
     }
 }

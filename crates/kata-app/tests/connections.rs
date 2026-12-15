@@ -227,7 +227,7 @@ fn an_assistant_cant_import_through_kata() {
     let dir = tempfile::tempdir().unwrap();
     let backend = ApiBackend::new(shared_in(&dir), Arc::new(Window::default()));
     let file = dir.path().join("words.csv");
-    std::fs::write(&file, "word,meaning\n").unwrap();
+    std::fs::write(&file, "hablar,to speak\n").unwrap();
     let assistant = Caller::Assistant { name: "Claude Desktop".into() };
     let refused = backend.call(&assistant, Request::Import { path: file, how: None }).unwrap_err();
     assert!(refused.to_string().contains("for the person"), "{refused}");

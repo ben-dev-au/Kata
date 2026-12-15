@@ -300,7 +300,7 @@ fn relink(field: &mut String, links: &HashMap<String, String>, dropped: &HashSet
     // isn't paired, so no name makes the pairing slow.
     let bracketed = links
         .keys()
-        .filter(|k| k.contains(['(', ')']) && k.len() <= LONGEST_NAME)
+        .filter(|k| k.contains('(') && k.len() <= LONGEST_NAME)
         .map(String::len)
         .max()
         .map(|longest| Bracketed { longest, links });
@@ -378,8 +378,7 @@ fn rewrite(
 /// The longest encoded file name whose brackets are paired.
 const LONGEST_NAME: usize = 768;
 
-/// The stored names holding a bracket of either kind, and the longest
-/// one's length.
+/// The stored names holding a bracket, and the longest one's length.
 struct Bracketed<'a> {
     longest: usize,
     links: &'a HashMap<String, String>,
@@ -388,10 +387,9 @@ struct Bracketed<'a> {
 /// Where `end` closes a target in `text`. A Markdown link's target may
 /// hold brackets in balanced pairs (`a (1).png`), so its `)` is the one
 /// that closes them all when that names a stored file; otherwise
-/// (`a(.png`) the first `)`. A `)` closing nothing that names no stored
-/// file is passed over, so a name holding a lone `)` (`a).png`) is found
-/// whole. Brackets are paired only when a stored name holds one, and only
-/// as far as the longest such name, so a field is read once in all.
+/// (`a(.png`) the first `)`. Brackets are paired only when a stored name
+/// holds one, and only as far as the longest such name, so a field is
+/// read once in all.
 fn closing(text: &str, end: char, bracketed: Option<&Bracketed<'_>>) -> Option<usize> {
     let Some(bracketed) = bracketed.filter(|_| end == ')') else {
         return text.find(end);
@@ -404,6 +402,7 @@ fn closing(text: &str, end: char, bracketed: Option<&Bracketed<'_>>) -> Option<u
                 if bracketed.links.contains_key(name_of(&text[..i])) {
                     return Some(i);
                 }
+                break;
             }
             ')' => depth -= 1,
             _ => {}
@@ -440,7 +439,6 @@ mod tests {
             ("a%20(1).png", "media/ee.png"),
             ("a(b(c)).png", "media/ff.png"),
             ("a(.png", "media/gg.png"),
-            ("a).png", "media/hh.png"),
         ]
         .into_iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -471,8 +469,6 @@ mod tests {
         // A later bracket closed by nothing leaves the name found.
         assert_eq!(relinked("(see ![](a(.png))", &[]), "(see ![](media/gg.png))");
         assert_eq!(relinked("![](a(.png) :)", &[]), "![](media/gg.png) :)");
-        // A lone closing bracket in a stored name (as storeMediaFile keeps).
-        assert_eq!(relinked("![](a).png) b", &[]), "![](media/hh.png) b");
     }
 
     #[test]
@@ -480,6 +476,16 @@ mod tests {
         let mut links = links();
         links.insert(format!("{}(.png", "a".repeat(20_000)), "media/zz.png".into());
         let mut field = "](()".repeat(50_000);
+        let started = std::time::Instant::now();
+        relink(&mut field, &links, &HashSet::new());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_run_of_closing_brackets_relinks_quickly() {
+        let mut links = links();
+        links.insert(format!("{}(.png", "a".repeat(700)), "media/zz.png".into());
+        let mut field = "]()))".repeat(200_000);
         let started = std::time::Instant::now();
         relink(&mut field, &links, &HashSet::new());
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());

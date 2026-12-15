@@ -52,7 +52,7 @@ A refusal before the key is checked says nothing about the library.
 
 ## Kata's own operations
 
-`POST /v1/<op>` with the operation's params as the JSON body. Add a `Kata-Assistant: <name>` header to act as an assistant (its cards follow "Cards from assistants", and it can't `import`, `keep` or `discard`: those are the person's); without it, the request acts as the `kata` command, and its cards go straight in.
+`POST /v1/<op>` with the operation's params as the JSON body. Add a `Kata-Assistant: <name>` header to act as an assistant (its cards follow "Cards from assistants", and it can't `import`, `keep` or `discard`: those are the person's); without it, the request acts as the `kata` command, and its cards go straight in. The header is the tool's own word: it keeps a well-behaved assistant's cards waiting for you, but it can't stop a program that holds the key and leaves it out.
 
 A failure answers `{"error": {"kind", "message"}}`, plus `"field"` inside it for one too large. The kinds are `badInput`, `notFound`, `tooLarge`, `unsupported`, `busy` and `failed`.
 

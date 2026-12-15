@@ -54,7 +54,7 @@ pub(crate) const fn hides(c: char) -> bool {
 /// [`hides`] refuses). Fine inside a name (joiners make emoji and Persian
 /// words), but a name of only these looks empty. The form holds the same
 /// list.
-const fn unseen(c: char) -> bool {
+pub(crate) const fn unseen(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
