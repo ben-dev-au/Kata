@@ -9,7 +9,7 @@ use kata_core::CoreError;
 use kata_core::clock::Hlc;
 use kata_core::event::{Event, Op};
 use kata_core::ids::{DeviceId, EventId};
-use kata_core::settings::{FinalCards, Holiday, Setting, Workload};
+use kata_core::settings::{Arrival, FinalCards, Holiday, Setting, Workload};
 use kata_core::store::Library;
 
 /// A change made by a device this test stands in for, as sync brings it.
@@ -176,7 +176,9 @@ fn every_setting_has_its_name() {
             "current_days",
             "near_days",
             "final_days",
-            "final_cards"
+            "final_cards",
+            "assistant_cards",
+            "tool_cards"
         ]
     );
 }
@@ -210,4 +212,18 @@ fn the_last_days_settings_take_their_values_only() {
     }
     lib.set_setting(Setting::FinalCards, r#""likely_forget""#).unwrap();
     assert_eq!(lib.workload().unwrap().final_cards, FinalCards::LikelyForget);
+}
+
+#[test]
+fn cards_from_assistants_arrive_as_drafts_and_from_tools_straight_in() {
+    let (mut lib, _) = device_at(T0);
+    let w = lib.workload().unwrap();
+    assert_eq!((w.assistant_cards, w.tool_cards), (Arrival::Drafts, Arrival::Straight));
+    lib.set_setting(Setting::AssistantCards, r#""straight""#).unwrap();
+    lib.set_setting(Setting::ToolCards, r#""drafts""#).unwrap();
+    let w = lib.workload().unwrap();
+    assert_eq!((w.assistant_cards, w.tool_cards), (Arrival::Straight, Arrival::Drafts));
+    for value in [r#""draft""#, "true", "1"] {
+        assert!(lib.set_setting(Setting::ToolCards, value).is_err(), "{value} refused");
+    }
 }

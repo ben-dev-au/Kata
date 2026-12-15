@@ -14,6 +14,7 @@ mod walk;
 use std::collections::BTreeSet;
 
 pub use code::{guess_language, language_from_deck};
+pub use walk::decode_base64;
 
 use dom::Dom;
 use escape::{space, trim};

@@ -205,6 +205,7 @@ fn queueing(gate: &mut Gate, lib: Library, clock: &ManualClock, flip: &StudyInpu
                 extra: None,
                 choices: None,
                 nice: None,
+                tags: None,
             };
             serialised(shared.edit_card_later(&card, "bench", &seen, edit).unwrap());
         }),

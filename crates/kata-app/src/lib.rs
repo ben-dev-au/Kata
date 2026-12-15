@@ -13,7 +13,7 @@ pub mod import_view;
 pub mod launch;
 pub mod logging;
 pub mod media_scheme;
-pub mod names;
+pub use kata_api::names;
 pub mod navigation;
 #[cfg(debug_assertions)]
 mod queue_test;

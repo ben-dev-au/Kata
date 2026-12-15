@@ -16,10 +16,10 @@ use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
 use kata_core::store::SourceState;
 use kata_import::apply::{self, LibraryAccess};
-use kata_import::notes::{self, NotesSource};
+use kata_import::file::{self, Format, Source};
 use kata_import::plan::{self, ImportPlan};
-use kata_import::text::{self, TextSource};
-use kata_import::{ImportError, Limits, Package, PackageFiles, anki, mochi, xlsx};
+use kata_import::text;
+use kata_import::{ImportError, Limits, PackageFiles};
 
 use crate::commands::CommandError;
 use crate::import_view::{self, ColumnRole, ColumnsView, PlanOptions, PlanView, RunView};
@@ -27,8 +27,7 @@ use crate::import_view::{self, ColumnRole, ColumnsView, PlanOptions, PlanView, R
 /// What an import is known by to the page.
 pub type ImportId = u32;
 
-/// The files Kata reads, by extension.
-pub const EXTENSIONS: &[&str] = &["apkg", "colpkg", "mochi", "csv", "tsv", "txt", "xlsx", "md"];
+pub use kata_import::file::{EXTENSIONS, NOT_A_FORMAT};
 
 /// Rows shown to choose columns by.
 const SAMPLE_ROWS: usize = 3;
@@ -48,30 +47,6 @@ const TOO_MANY: &str = "Too many imports are running. Wait for one to finish, th
 
 const PANICKED: &str =
     "Something went wrong while importing. The cards that came in before it are kept; try the rest again.";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Anki,
-    Mochi,
-    Text,
-    Excel,
-    Notes,
-}
-
-fn format_of(name: &str) -> Option<Format> {
-    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "apkg" | "colpkg" => Some(Format::Anki),
-        "mochi" => Some(Format::Mochi),
-        "csv" | "tsv" | "txt" => Some(Format::Text),
-        "xlsx" => Some(Format::Excel),
-        "md" => Some(Format::Notes),
-        _ => None,
-    }
-}
-
-/// The words for a file Kata doesn't read.
-pub const NOT_A_FORMAT: &str = "Kata can't read this kind of file. Choose an Anki package (.apkg or .colpkg), a Mochi file (.mochi), CSV, TSV or text, an Excel sheet (.xlsx) or Markdown notes (.md).";
 
 fn unreadable(message: impl Into<String>) -> CommandError {
     CommandError::Unreadable { message: message.into() }
@@ -95,13 +70,6 @@ enum Input {
     Text(String),
 }
 
-/// The input as read, kept for planning again.
-enum Read {
-    Package(Box<Package>),
-    Text(TextSource),
-    Notes(NotesSource),
-}
-
 enum Run {
     Waiting,
     Running(RunView),
@@ -115,7 +83,7 @@ struct Session {
     /// Its own scratch folder.
     dir: PathBuf,
     input: Mutex<Input>,
-    read: Mutex<Option<Read>>,
+    read: Mutex<Option<Source>>,
     /// The latest plan built, with its version and the imports' writes
     /// count when it began.
     plan: Mutex<Option<(u32, u32, Arc<ImportPlan>)>>,
@@ -261,7 +229,7 @@ impl Imports {
     /// `Unreadable` for a kind of file Kata doesn't read, or one too large.
     pub fn begin(&self, name: &str, size: u64) -> Result<ImportId, CommandError> {
         let name = file_name(name);
-        let format = format_of(&name).ok_or_else(|| unreadable(NOT_A_FORMAT))?;
+        let format = Format::of(&name).ok_or_else(|| unreadable(NOT_A_FORMAT))?;
         if size > self.largest(format) {
             return Err(import_error(&ImportError::TooLarge { what: "the file" }));
         }
@@ -307,7 +275,7 @@ impl Imports {
             return None;
         }
         let name = file_name(path.file_name()?.to_str()?);
-        let format = format_of(&name)?;
+        let format = Format::of(&name)?;
         if meta.len() > self.largest(format) {
             return None;
         }
@@ -363,14 +331,14 @@ impl Imports {
         }
         let Some(read) = read.as_ref() else { unreachable!("read just above") };
         let (plan, columns) = match read {
-            Read::Package(package) => {
+            Source::Package(package) => {
                 let prefix = plan::source_prefix(package.source);
                 let (known, now) = library
                     .with(|lib| Ok((lib.sources(prefix)?, lib.now_ms())))
                     .map_err(CommandError::from)?;
                 (plan::build(package, &known, options.again.into(), now), None)
             }
-            Read::Text(source) => {
+            Source::Text(source) => {
                 let header = source.header;
                 let rows: &[Vec<String>] = &source.rows;
                 let width = rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -395,14 +363,14 @@ impl Imports {
                 };
                 (plan, Some(columns))
             }
-            Read::Notes(source) => {
+            Source::Notes(source) => {
                 let known = known_rows(library, &source.name)?;
                 let plan = plan::build_notes(source, &known);
                 (plan, None)
             }
         };
         let package = match read {
-            Read::Package(p) => Some(p.as_ref()),
+            Source::Package(p) => Some(p.as_ref()),
             _ => None,
         };
         let view = import_view::plan_view(
@@ -426,41 +394,21 @@ impl Imports {
         Ok(PlanView { version, comes_back, ..view })
     }
 
-    fn read(&self, session: &Session) -> Result<Read, CommandError> {
+    fn read(&self, session: &Session) -> Result<Source, CommandError> {
         let input = lock(&session.input);
         let path = match &*input {
             Input::Receiving { .. } => {
                 return Err(CommandError::BadInput { message: "the file is still arriving".into() });
             }
-            Input::Text(text) => return Ok(Read::Text(text::read(text.as_bytes(), ""))),
+            Input::Text(text) => return Ok(Source::Text(text::read(text.as_bytes(), ""))),
             Input::File(path) => path.clone(),
         };
         drop(input);
         *lock(&session.stamp) = Some(stamp_of(&path)?);
-        let limits = &self.limits;
         // A chosen file is kept here under a name of Kata's own, so what it
         // holds is named after the file the person chose.
-        let named = |mut package: Package| {
-            package.name = text::stem(&session.name);
-            Read::Package(Box::new(package))
-        };
-        let read = match session.format {
-            Format::Anki => named(anki::read(&path, limits, &session.dir).map_err(|e| import_error(&e))?),
-            Format::Mochi => named(mochi::read(&path, limits).map_err(|e| import_error(&e))?),
-            Format::Excel => {
-                let mut source = xlsx::read(&path, limits).map_err(|e| import_error(&e))?;
-                source.name = text::stem(&session.name);
-                Read::Text(source)
-            }
-            Format::Text => Read::Text(text::read(&read_capped(&path, limits.text_bytes)?, &session.name)),
-            Format::Notes => {
-                let bytes = read_capped(&path, limits.text_bytes)?;
-                let markdown = String::from_utf8(bytes)
-                    .map_err(|_| unreadable("This file isn't text Kata can read (it isn't UTF-8)."))?;
-                Read::Notes(notes::read(&markdown, &session.name))
-            }
-        };
-        Ok(read)
+        file::read(&path, &session.name, session.format, &self.limits, &session.dir)
+            .map_err(|e| import_error(&e))
     }
 
     /// Start writing the import's plan `version`, on a thread of its own.
@@ -619,22 +567,13 @@ fn stamp_of(path: &Path) -> Result<Stamp, CommandError> {
     Ok((meta.len(), meta.modified().ok()))
 }
 
-fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, CommandError> {
-    let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;
-    if meta.len() > cap {
-        return Err(import_error(&ImportError::TooLarge { what: "the file" }));
-    }
-    fs::read(path).map_err(|e| import_error(&e.into()))
-}
-
 /// The library's cards from rows of the file named `name`, by their key;
 /// none for pasted text.
 fn known_rows<L: LibraryAccess>(
     library: &L,
     name: &str,
 ) -> Result<HashMap<String, SourceState>, CommandError> {
-    let Some(prefix) = plan::row_prefix(name) else { return Ok(HashMap::new()) };
-    library.with(|lib| lib.sources(&prefix)).map_err(CommandError::from)
+    file::known_rows(library, name).map_err(CommandError::from)
 }
 
 /// The name of collection `id`, archived ones included.

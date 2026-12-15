@@ -234,6 +234,7 @@ fn adding_to_or_moving_into_a_deleted_deck_is_gone() {
         back: "A".into(),
         extra: String::new(),
         choices: vec![],
+        tags: vec![],
     };
     let card = commands::add_cards(&mut lib, &home, vec![input()]).unwrap().remove(0);
     let seen = commands::card_for_edit(&lib, &card).unwrap().unwrap().seen;
@@ -247,6 +248,7 @@ fn adding_to_or_moving_into_a_deleted_deck_is_gone() {
         extra: None,
         choices: None,
         nice: None,
+        tags: None,
     };
     assert!(gone(commands::edit_card(&mut lib, &card, &seen, edit).map(|_| ())));
 }

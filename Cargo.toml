@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kata-app", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync"]
+members = ["crates/kata-api", "crates/kata-app", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+kata-api = { path = "crates/kata-api" }
 kata-core = { path = "crates/kata-core" }
 kata-import = { path = "crates/kata-import" }
 kata-render = { path = "crates/kata-render" }

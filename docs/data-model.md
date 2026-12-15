@@ -147,6 +147,8 @@ Settings that sync are kept by name in the `settings` table, each value JSON tex
 | `near_days` | Days before an assessment its deck's cards come first, 0 to 60 | 5 |
 | `final_days` | The last days before an assessment, kept for review (decision 96), 0 to 14 | 2 |
 | `final_cards` | What those days offer besides what's due: `"likely_forget"` or `"every_card"` | `"likely_forget"` |
+| `assistant_cards` | How cards from assistants (through MCP) arrive: `"drafts"` (kept by you before they're studied; an edit is a suggested change) or `"straight"` | `"drafts"` |
+| `tool_cards` | How cards from other apps (through the AnkiConnect door) arrive: `"straight"` or `"drafts"` | `"straight"` |
 
 A value this device can't hold is refused when set here. From another device, a name this Kata doesn't know is kept and ignored, and a known name's value that doesn't read counts as its default.
 

@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Who is asking, and the one trait every door calls through: the app's
+//! backend while Kata is open, [`Direct`] on the library file while it isn't.
+
+use std::sync::{Mutex, PoisonError};
+
+use kata_core::settings::Arrival;
+use kata_core::store::Library;
+
+use crate::request::{ApiError, Request, Response};
+
+/// Who sent a request: it decides whether cards arrive as drafts, and how
+/// refusals name what to do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// The `kata` command, run by the person themselves.
+    Cli,
+    /// An assistant through MCP, by the name it gave.
+    Assistant { name: String },
+    /// Another app through the AnkiConnect door, by the address it sent.
+    Tool { origin: Option<String> },
+}
+
+/// What a refusal points to, in the words of each door.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Hint {
+    /// Where to find card ids.
+    FindIds,
+    /// Where to find decks.
+    ListDecks,
+}
+
+impl Caller {
+    /// Who wrote a draft, as it shows beside the draft: at most 120
+    /// characters.
+    pub(crate) fn by(&self) -> String {
+        let name = match self {
+            Self::Cli => "the kata command",
+            Self::Assistant { name } if !name.trim().is_empty() => name.trim(),
+            Self::Assistant { .. } => "an assistant",
+            Self::Tool { origin: Some(origin) } if !origin.trim().is_empty() => origin.trim(),
+            Self::Tool { .. } => "another app",
+        };
+        name.chars().filter(|c| !c.is_control()).take(kata_core::event::DRAFT_BY_CHARS).collect()
+    }
+
+    /// How this caller's cards arrive, by the settings: the person's own go
+    /// straight in.
+    pub(crate) fn arrival(&self, lib: &Library) -> Result<Arrival, ApiError> {
+        Ok(match self {
+            Self::Cli => Arrival::Straight,
+            Self::Assistant { .. } => lib.workload()?.assistant_cards,
+            Self::Tool { .. } => lib.workload()?.tool_cards,
+        })
+    }
+
+    /// The next step a refusal names, in this door's words.
+    pub(crate) const fn hint(&self, hint: Hint) -> &'static str {
+        match (self, hint) {
+            (Self::Cli, Hint::FindIds) => "`kata find` lists ids.",
+            (Self::Assistant { .. }, Hint::FindIds) => "find_cards lists ids.",
+            (Self::Tool { .. }, Hint::FindIds) => "findNotes lists ids.",
+            (Self::Cli, Hint::ListDecks) => "`kata decks` lists decks.",
+            (Self::Assistant { .. }, Hint::ListDecks) => "list_decks lists decks; create_deck makes one.",
+            (Self::Tool { .. }, Hint::ListDecks) => "deckNames lists decks; createDeck makes one.",
+        }
+    }
+}
+
+/// Where requests are answered.
+pub trait Backend: Send + Sync {
+    /// Answers `request` from `caller`.
+    ///
+    /// # Errors
+    /// The request refused, in words for the caller.
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError>;
+}
+
+/// The library opened directly: for the `kata` command while Kata is
+/// closed, and for tests.
+pub struct Direct {
+    library: Mutex<Library>,
+}
+
+impl Direct {
+    #[must_use]
+    pub const fn new(library: Library) -> Self {
+        Self { library: Mutex::new(library) }
+    }
+}
+
+impl Backend for Direct {
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+        // A panic while it was held left nothing half-written: every write
+        // is one transaction.
+        let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::ops::run(&mut library, caller, request)
+    }
+}

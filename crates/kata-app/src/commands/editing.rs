@@ -4,53 +4,18 @@
 //! code language.
 
 use kata_core::CoreError;
-use kata_core::event::{CardField, DeckField, MAX_FIELD_BYTES};
+use kata_core::event::{CardField, DeckField};
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::{CardKind, NewCard, StudyMode};
 use kata_core::store::{EditOutcome, EditStamp, EditableCard, Library, StudyPrompt};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{CommandError, card_id, deck_id};
 
 /// The longest deck code language name, in bytes.
 pub const MAX_LANGUAGE: usize = 32;
 
-/// A field the editor writes, named when it is too large.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FieldName {
-    Front,
-    Back,
-    Extra,
-    Choices,
-    /// An image past `MEDIA_BYTES`.
-    Image,
-}
-
-/// A card to add, as the editor sends it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CardInput {
-    pub kind: CardKind,
-    pub front: String,
-    pub back: String,
-    pub extra: String,
-    pub choices: Vec<String>,
-}
-
-/// What an edit changes; a field left out is left as it is.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CardEdit {
-    pub deck: Option<String>,
-    pub kind: Option<CardKind>,
-    pub front: Option<String>,
-    pub back: Option<String>,
-    pub extra: Option<String>,
-    pub choices: Option<Vec<String>>,
-    /// Nice to learn by its own mark (decision 83).
-    pub nice: Option<bool>,
-}
+pub use kata_api::{CardEdit, CardInput, FieldName};
 
 /// A card as the editor shows it. `seen` goes back with the next edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -96,22 +61,9 @@ pub enum EditOutcomeView {
     Gone,
 }
 
-/// Refuse a field past 256 KB by its name, before the core's own check,
-/// which can't say which field.
-fn fits(field: FieldName, bytes: usize) -> Result<(), CommandError> {
-    if bytes > MAX_FIELD_BYTES { Err(CommandError::TooLarge { field }) } else { Ok(()) }
-}
-
-fn list_bytes(items: &[String]) -> usize {
-    items.iter().map(String::len).sum()
-}
-
 /// Refuse a card with a field past 256 KB, by the field's name.
 fn check(card: &CardInput) -> Result<(), CommandError> {
-    fits(FieldName::Front, card.front.len())?;
-    fits(FieldName::Back, card.back.len())?;
-    fits(FieldName::Extra, card.extra.len())?;
-    fits(FieldName::Choices, list_bytes(&card.choices))
+    Ok(kata_api::checks::check(card)?)
 }
 
 /// A card's fields as HTML, for the editor's preview.
@@ -152,7 +104,7 @@ pub fn add_cards(lib: &mut Library, deck: &str, cards: Vec<CardInput>) -> Result
     let cards = cards
         .into_iter()
         .map(|c| {
-            (NewCard { kind: c.kind, front: c.front, back: c.back, extra: c.extra, tags: vec![] }, c.choices)
+            (NewCard { kind: c.kind, front: c.front, back: c.back, extra: c.extra, tags: c.tags }, c.choices)
         })
         .collect();
     let ids = lib.add_cards_with_choices(deck, cards).map_err(CommandError::or_gone)?;
@@ -196,30 +148,7 @@ pub(crate) fn checked_edit(
 ) -> Result<(CardId, String, Vec<CardField>), CommandError> {
     let id = card_id(id)?;
     EditStamp::from_token(seen)?;
-    let mut fields = Vec::new();
-    if let Some(deck) = edit.deck {
-        fields.push(CardField::Deck(deck_id(&deck)?));
-    }
-    if let Some(kind) = edit.kind {
-        fields.push(CardField::Kind(kind));
-    }
-    for (name, text, field) in [
-        (FieldName::Front, edit.front, CardField::Front as fn(String) -> CardField),
-        (FieldName::Back, edit.back, CardField::Back),
-        (FieldName::Extra, edit.extra, CardField::Extra),
-    ] {
-        if let Some(text) = text {
-            fits(name, text.len())?;
-            fields.push(field(text));
-        }
-    }
-    if let Some(choices) = edit.choices {
-        fits(FieldName::Choices, list_bytes(&choices))?;
-        fields.push(CardField::Choices(choices));
-    }
-    if let Some(nice) = edit.nice {
-        fields.push(CardField::Nice(nice));
-    }
+    let fields = kata_api::checks::edit_fields(edit, deck_id)?;
     Ok((id, seen.to_owned(), fields))
 }
 

@@ -53,6 +53,7 @@ fn add(lib: &mut Library, cards: usize) -> Vec<String> {
             back: format!("City {i}"),
             extra: String::new(),
             choices: vec![],
+            tags: vec![],
         })
         .collect();
     commands::add_cards(lib, &deck, inputs).unwrap()
@@ -77,6 +78,7 @@ fn edit_front(text: &str) -> CardEdit {
         extra: None,
         choices: None,
         nice: None,
+        tags: None,
     }
 }
 

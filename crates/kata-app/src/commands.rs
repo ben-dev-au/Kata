@@ -96,6 +96,12 @@ impl From<CoreError> for CommandError {
     }
 }
 
+impl From<kata_api::TooLarge> for CommandError {
+    fn from(e: kata_api::TooLarge) -> Self {
+        Self::TooLarge { field: e.field }
+    }
+}
+
 impl From<NameProblem> for CommandError {
     fn from(reason: NameProblem) -> Self {
         Self::BadName { reason }

@@ -937,7 +937,8 @@ fn decode_percent(s: &str) -> Vec<u8> {
 }
 
 /// Standard base64, white space ignored and padding optional.
-fn decode_base64(s: &str) -> Option<Vec<u8>> {
+#[must_use]
+pub fn decode_base64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0u32);
     for b in s.bytes() {

@@ -8,6 +8,7 @@ pub mod apply;
 pub mod convert;
 mod edn;
 mod error;
+pub mod file;
 mod files;
 mod limits;
 pub mod mochi;

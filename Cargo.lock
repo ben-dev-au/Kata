@@ -1931,9 +1931,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-api"
+version = "0.1.0"
+dependencies = [
+ "kata-core",
+ "kata-import",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kata-app"
 version = "0.1.0"
 dependencies = [
+ "kata-api",
  "kata-core",
  "kata-import",
  "kata-render",
