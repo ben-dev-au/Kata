@@ -17,6 +17,7 @@ interface Fake {
   setSync(state: SyncState, more?: Partial<SyncStatus>): void;
   choicesNotKept(on: boolean): void;
   syncListsFail(on: boolean): void;
+  restoresFail(kind: "unreadable" | "failed" | null): void;
   changedElsewhere(): void;
   slowRewind(ms: number): void;
   setUnusedImages(count: number, bytes: number): void;
@@ -272,6 +273,19 @@ test("removing_images_says_only_what_failed", async ({ page }) => {
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.locator("[data-unused]")).toContainText("Removed 1 MB");
   await expect(page.getByText("Kata couldn't count the images no card uses.")).toHaveCount(0);
+});
+
+test("a_restore_that_fails_says_why", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  const first = page.locator("[data-backup]").first();
+  await fake(page, "restoresFail", "unreadable");
+  await first.getByRole("button", { name: "Restore to a new library" }).click();
+  await expect(first.getByRole("alert")).toHaveText("Kata couldn't restore this backup. It may still be downloading; try again soon.");
+  await fake(page, "restoresFail", "failed");
+  await first.getByRole("button", { name: "Restore to a new library" }).click();
+  await expect(first.getByRole("alert")).toHaveText("Kata couldn't restore this backup. Try again.");
 });
 
 test("backups_list_by_day_with_their_size", async ({ page }) => {

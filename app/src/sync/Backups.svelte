@@ -4,7 +4,7 @@
      place of the other. Opening one reloads the page, so every screen reads
      the library now open. -->
 <script lang="ts">
-  import { answersWaiting, type BackupInfo, type LibraryInfo, type RestoredLibrary } from "../core/api";
+  import { answersWaiting, CoreError, type BackupInfo, type LibraryInfo, type RestoredLibrary } from "../core/api";
   import { useApp } from "../nav/context";
   import { dateWords } from "../nav/days";
   import { sizeWords } from "./words";
@@ -14,7 +14,9 @@
   let libraries = $state.raw<LibraryInfo[]>([]);
   // What restoring gave, shown in the row of the backup restored.
   let restored = $state.raw<{ from: string; library: RestoredLibrary } | null>(null);
-  let failed = $state<string | null>(null);
+  // The backup a restore failed for, and whether it didn't read whole
+  // (it may still be downloading).
+  let failed = $state<{ id: string; unread: boolean } | null>(null);
   let busy = $state(false);
   let problem = $state<string | null>(null);
   // Each list's own failure, cleared when that list next reads.
@@ -51,8 +53,8 @@
     try {
       restored = { from: backup.id, library: await library.core.restoreBackup(backup.id) };
       await listLibraries();
-    } catch {
-      failed = backup.id;
+    } catch (error) {
+      failed = { id: backup.id, unread: error instanceof CoreError && error.detail.kind === "unreadable" };
     } finally {
       busy = false;
     }
@@ -99,8 +101,10 @@
                 restored.library.missingImages,
               )}
             </p>
-          {:else if failed === backup.id}
-            <p class="result problem" role="alert">Kata couldn't restore this backup. It may still be downloading; try again soon.</p>
+          {:else if failed?.id === backup.id}
+            <p class="result problem" role="alert">
+              Kata couldn't restore this backup. {failed.unread ? "It may still be downloading; try again soon." : "Try again."}
+            </p>
           {/if}
         </li>
       {/each}

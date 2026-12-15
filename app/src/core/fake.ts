@@ -591,6 +591,7 @@ export class FakeCore implements CoreApi {
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
   #syncListsFail = false;
+  #restoresFail: "unreadable" | "failed" | null = null;
   readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
   /** Ports another app listens on, as Anki with AnkiConnect does on 8765. */
   readonly #takenPorts = new Set<number>();
@@ -1615,6 +1616,11 @@ export class FakeCore implements CoreApi {
     this.#syncListsFail = on;
   }
 
+  /** Tests: each restore fails: a backup that doesn't read whole, or for any other reason. */
+  restoresFail(kind: "unreadable" | "failed" | null): void {
+    this.#restoresFail = kind;
+  }
+
   /** As if another app changed the library through Connections. */
   changedElsewhere(): void {
     for (const listener of this.#elsewhere) {
@@ -2251,6 +2257,7 @@ export class FakeCore implements CoreApi {
   }
 
   restoreBackup(id: string): Promise<RestoredLibrary> {
+    if (this.#restoresFail) return Promise.reject(new CoreError({ kind: this.#restoresFail, message: "the backup couldn't be restored" }));
     try {
       return Promise.resolve(this.#libraries.restore(id));
     } catch (error) {
