@@ -53,4 +53,6 @@ scripts/leak-check.sh
 echo "==> every shipped licence fits AGPL, and the list is current"
 scripts/tests/licences.test.sh
 scripts/licences.sh
+echo "==> the release checks catch what they should"
+scripts/tests/release-checks.test.sh
 echo "All checks passed."

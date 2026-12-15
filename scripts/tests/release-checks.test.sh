@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The release checks against made-up bundles: a clean Mac app and iPhone
+# build pass, and each planted fault is named.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+dir="$(mktemp -d)"
+trap 'rm -rf "$dir"' EXIT
+fail=0
+# An unsigned program to sign (system ones carry Apple's signature).
+printf 'int main(void) { return 0; }\n' | cc -x c - -o "$dir/stub"
+
+app() { # a made-up Mac app at $1 with version $2
+  mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
+  cat > "$1/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>kata</string>
+<key>CFBundleIdentifier</key><string>test.made-up.kata</string>
+<key>CFBundleShortVersionString</key><string>$2</string>
+</dict></plist>
+PLIST
+  cp "$dir/stub" "$1/Contents/MacOS/kata"
+  printf 'console.log("cards")\n' > "$1/Contents/Resources/app.js"
+}
+ipa() { # a made-up iPhone build at $1, its app holding $2 (a file name) if given
+  rm -rf "$dir/ipa" && mkdir -p "$dir/ipa/Payload/Kata.app"
+  printf 'binary\n' > "$dir/ipa/Payload/Kata.app/Kata"
+  [ -n "${2:-}" ] && printf '%s\n' "${3:-x}" > "$dir/ipa/Payload/Kata.app/$2"
+  (cd "$dir/ipa" && zip -qr "$1" Payload)
+}
+check() { "$here/release-checks.sh" "$@" 2>&1; }
+expect_fail() { # what, then the output it should name
+  if out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0)"; then echo "passed with $1"; fail=1
+  elif ! grep -q -- "$2" <<<"$out"; then echo "didn't name $1: $out"; fail=1; fi
+}
+
+app "$dir/Kata.app" 0.1.0 && codesign -fs - "$dir/Kata.app" 2>/dev/null
+ipa "$dir/Kata.ipa"
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0)" || { echo "a clean build failed: $out"; fail=1; }
+
+expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa"; }
+
+app "$dir/Kata.app" 0.0.9 && codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "the wrong version" "version"
+expect_ok_again; rm -rf "$dir/Kata.app/Contents/_CodeSignature"; codesign --remove-signature "$dir/Kata.app/Contents/MacOS/kata" 2>/dev/null; expect_fail "no signature" "ad-hoc"
+expect_ok_again; printf '{}' > "$dir/Kata.app/Contents/Resources/app.js.map"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a source map" ".map"
+expect_ok_again; printf 'at /Users/maker/src/kata\n' >> "$dir/Kata.app/Contents/Resources/app.js"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a home folder" "home folder"
+expect_ok_again; printf 'kata-made-up-core\n' >> "$dir/Kata.app/Contents/Resources/app.js"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "the made-up core" "made-up core"
+expect_ok_again; ipa "$dir/Kata.ipa" embedded.mobileprovision; expect_fail "a provisioning profile" "provisioning"
+expect_ok_again; ipa "$dir/Kata.ipa" Info.plist "<key>DEVELOPMENT_TEAM</key><string>ABCDE12345</string>"; expect_fail "a team id" "team id"
+
+[ "$fail" = 0 ] && echo "release check tests passed"
+exit "$fail"
