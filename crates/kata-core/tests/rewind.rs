@@ -275,6 +275,77 @@ fn rewind_past_a_big_import() {
     assert!(report.deleted >= 600, "{report:?}");
 }
 
+/// One card from a made-up file, as its `version`, kept edits and all.
+fn from_file(collection: ImportCollection, matched: Option<CardId>, front: &str, version: i64) -> ImportBatch {
+    ImportBatch {
+        collection,
+        cards: vec![ImportCard {
+            matched,
+            take_fields: true,
+            keep_edits: true,
+            deck: vec!["Imported".into()],
+            new: card(CardKind::Basic, front),
+            source: Some(kata_core::event::SourceMark { id: "made-up:one".into(), version }),
+            added: None,
+            suspended: false,
+            reviews: Vec::new(),
+        }],
+        started_ms: T0,
+    }
+}
+
+fn only_card(lib: &Kept) -> CardId {
+    let conn = Connection::open(&lib.path).unwrap();
+    let id: Vec<u8> = conn.query_row("SELECT id FROM cards WHERE live = 1", [], |r| r.get(0)).unwrap();
+    CardId::from_uuid(uuid::Uuid::from_slice(&id).unwrap())
+}
+
+fn front_of(lib: &Kept, id: CardId) -> String {
+    lib.lib.card(id).unwrap().unwrap().front
+}
+
+#[test]
+fn rewind_past_an_import_that_updated_a_card_leaves_it_unedited() {
+    let mut lib = open();
+    let first = lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here.clone(), Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "Two");
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(front_of(&lib, id), "One");
+    lib.at(T0 + 4 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "Two", "not edited here, so importing again takes the file's fields");
+}
+
+#[test]
+fn rewind_past_an_import_keeps_an_edit_made_before_the_point() {
+    let mut lib = open();
+    let first = lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("Mine".into())]).unwrap();
+    lib.at(T0 + 2 * HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 3 * HOUR_MS);
+    // Taking the file's fields over the edit: asked for without keeping edits.
+    let mut over = from_file(here.clone(), Some(id), "Two", 2);
+    over.cards[0].keep_edits = false;
+    lib.lib.import_batch(&over).unwrap();
+    lib.at(T0 + 4 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(front_of(&lib, id), "Mine");
+    lib.at(T0 + 5 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "Mine", "edited here before the point, so the edit is kept");
+}
+
 #[test]
 fn rewind_to_before_a_deck_was_made() {
     let mut lib = open();

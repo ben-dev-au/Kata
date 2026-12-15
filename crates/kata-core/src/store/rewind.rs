@@ -155,7 +155,18 @@ impl State {
     fn value(&self, name: &str) -> Option<&Field> {
         self.fields.get(name).map(|(_, field)| field)
     }
+
+    /// A card's import mark, when no content field was set after it: not
+    /// edited here since it last took the file's fields.
+    fn unedited_source(&self) -> Option<&Field> {
+        let (at, source) = self.fields.get("source")?;
+        let edited = CONTENT.iter().any(|name| self.fields.get(name).is_some_and(|(key, _)| key > at));
+        (!edited).then_some(source)
+    }
 }
+
+/// A card's content fields, as importing counts an edit (`CONTENT_FIELDS`).
+const CONTENT: [&str; 6] = ["kind", "front", "back", "extra", "tags", "choices"];
 
 /// A field's value before anything sets it. Fields with none (a card's
 /// kind and deck, which every card has, and import marks, which only grow)
@@ -382,7 +393,7 @@ impl Library {
                     past.fields.keys().chain(now.fields.keys()).copied().collect();
                 names.sort_unstable();
                 names.dedup();
-                let fields: Vec<Field> = names
+                let mut fields: Vec<Field> = names
                     .into_iter()
                     .filter(|name| set_back(name))
                     .filter_map(|name| {
@@ -391,6 +402,15 @@ impl Library {
                         (!is || now.value(name) != Some(&want)).then_some(want)
                     })
                     .collect();
+                // Content written back is the rewind's, not an edit: a card
+                // that hadn't been edited since its import at the point
+                // takes its import mark again with it, so importing again
+                // still takes the file's fields.
+                if fields.iter().any(|f| CONTENT.contains(&f.name()))
+                    && let Some(source) = past.unedited_source()
+                {
+                    fields.push(source.clone());
+                }
                 if !fields.is_empty() {
                     sets.push(set_op(table, id, fields));
                 }
