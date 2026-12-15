@@ -271,9 +271,11 @@ fn relink(field: &mut String, links: &HashMap<String, String>, dropped: &HashSet
     let gone = |target: &str| {
         target.strip_prefix("inline:").and_then(|n| n.parse().ok()).is_some_and(|n| dropped.contains(&n))
     };
+    // A file's name is at most 255 bytes, 765 once encoded: a longer one
+    // isn't paired, so no name makes the pairing slow.
     let bracketed = links
         .keys()
-        .filter(|k| k.contains('('))
+        .filter(|k| k.contains('(') && k.len() <= LONGEST_NAME)
         .map(String::len)
         .max()
         .map(|longest| Bracketed { longest, links });
@@ -347,6 +349,9 @@ fn rewrite(
     out.push_str(&text[at..]);
     out
 }
+
+/// The longest encoded file name whose brackets are paired.
+const LONGEST_NAME: usize = 768;
 
 /// The stored names holding a bracket, and the longest one's length.
 struct Bracketed<'a> {
@@ -439,6 +444,16 @@ mod tests {
         // A later bracket closed by nothing leaves the name found.
         assert_eq!(relinked("(see ![](a(.png))", &[]), "(see ![](media/gg.png))");
         assert_eq!(relinked("![](a(.png) :)", &[]), "![](media/gg.png) :)");
+    }
+
+    #[test]
+    fn a_huge_bracketed_name_never_slows_relinking() {
+        let mut links = links();
+        links.insert(format!("{}(.png", "a".repeat(20_000)), "media/zz.png".into());
+        let mut field = "](()".repeat(50_000);
+        let started = std::time::Instant::now();
+        relink(&mut field, &links, &HashSet::new());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]
