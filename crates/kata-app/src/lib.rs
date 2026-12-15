@@ -581,6 +581,10 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     connections::manage(app, shared, folder.as_deref(), holds);
     let replaying = Arc::clone(shared);
     let sync = (!testing).then(|| Arc::clone(app.state::<Arc<sync::app::SyncHandle>>().inner()));
+    if let Some(sync) = &sync {
+        let window = Arc::clone(app.state::<Arc<api_backend::Window>>().inner());
+        sync.tell_changes_with(Arc::new(move || window.changed()));
+    }
     let data_dir = folder.clone();
     if let (Some(sync), Some(data_dir)) = (&sync, &data_dir) {
         sync.will_open(data_dir);

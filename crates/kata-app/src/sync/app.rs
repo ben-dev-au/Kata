@@ -13,7 +13,7 @@ use kata_sync::folder::LocalFolder;
 
 use super::folder_choice::{FolderChoice, SyncSettings, display_name};
 use super::schedule::Timing;
-use super::service::{Parts, Picked, SharedClock, SyncService};
+use super::service::{OnChanges, Parts, Picked, SharedClock, SyncService};
 use super::status::SyncStatus;
 
 /// The sync folder's own top folder, inside the one chosen.
@@ -52,6 +52,8 @@ pub struct SyncHandle {
     /// Where a kept bookmark leads, once resolved this run.
     folder: Mutex<Option<PathBuf>>,
     bookmarks: Mutex<Option<Arc<dyn Bookmarks>>>,
+    /// Told when a round brings changes in.
+    on_changes: Mutex<Option<OnChanges>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -59,6 +61,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SyncHandle {
+    /// Tell `on_changes` after each round that brings changes in, from the
+    /// next start on.
+    pub fn tell_changes_with(&self, on_changes: OnChanges) {
+        *lock(&self.on_changes) = Some(on_changes);
+    }
+
     /// How bookmarks are resolved, on the iPhone.
     pub fn bookmarks(&self, bookmarks: Arc<dyn Bookmarks>) {
         *lock(&self.bookmarks) = Some(bookmarks);
@@ -221,6 +229,7 @@ impl SyncHandle {
             study_writer: Some(writer),
             timing: Timing::WATCHING,
             clock: SharedClock(Arc::new(SystemClock)),
+            on_changes: lock(&self.on_changes).clone(),
         }));
         let watch = root.as_ref().and_then(|root| watch(root, &service));
         *lock(&self.running) = Some(Running { service, _watch: watch });
@@ -248,6 +257,7 @@ impl SyncHandle {
             study_writer: Some(writer),
             timing: Timing::WATCHING,
             clock: SharedClock(Arc::new(SystemClock)),
+            on_changes: lock(&self.on_changes).clone(),
         }));
         *lock(&self.running) = Some(Running { service, _watch: None });
     }

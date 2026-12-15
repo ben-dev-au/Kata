@@ -75,6 +75,8 @@ struct Device {
     sync: SyncService,
     knobs: Knobs,
     dir: tempfile::TempDir,
+    /// How often a round told the page the library changed.
+    told: Arc<AtomicU64>,
 }
 
 fn device(root: &Path, clock: &ManualClock, timing: Timing) -> Device {
@@ -102,6 +104,8 @@ fn start_in(dir: tempfile::TempDir, root: &Path, clock: &ManualClock, writes: &M
     let study = Library::open(&file, Box::new(writes.clone())).unwrap();
     let knobs = Knobs::default();
     let folder = Testing { inner: LocalFolder::new(root.to_path_buf()), knobs: knobs.clone() };
+    let told = Arc::new(AtomicU64::new(0));
+    let telling = Arc::clone(&told);
     let sync = SyncService::start(Parts {
         library: Library::open(&file, Box::new(clock.clone())).unwrap(),
         folder: Some(Picked { folder: Box::new(folder), name: "Kata sync".into() }),
@@ -109,8 +113,11 @@ fn start_in(dir: tempfile::TempDir, root: &Path, clock: &ManualClock, writes: &M
         study_writer: Some(study.device()),
         timing,
         clock: SharedClock(Arc::new(clock.clone())),
+        on_changes: Some(Arc::new(move || {
+            telling.fetch_add(1, Ordering::SeqCst);
+        })),
     });
-    Device { study, sync, knobs, dir }
+    Device { study, sync, knobs, dir, told }
 }
 
 /// A shared folder's `Kata` root inside a made-up provider folder.
@@ -186,6 +193,27 @@ fn two_services_on_one_folder_converge() {
     after(&clock, 250, &[&b]);
     assert_eq!(cards(&b.study), 3);
     assert_eq!(b.sync.status().state, SyncState::Synced);
+}
+
+#[test]
+fn a_round_that_brings_changes_tells_the_page() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    let b = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a, &b]);
+    let before = b.told.load(Ordering::SeqCst);
+    add(&mut a.study, 3);
+    a.sync.poke();
+    after(&clock, 2_000, &[&a]);
+    b.sync.folder_changed();
+    after(&clock, 250, &[&b]);
+    assert_eq!(cards(&b.study), 3);
+    assert_eq!(b.told.load(Ordering::SeqCst), before + 1, "B's round took in A's cards");
+    b.sync.now();
+    after(&clock, 0, &[&b]);
+    assert_eq!(b.told.load(Ordering::SeqCst), before + 1, "a round with nothing new says nothing");
+    assert_eq!(a.told.load(Ordering::SeqCst), 0, "A's own writes bring A nothing new");
 }
 
 #[test]

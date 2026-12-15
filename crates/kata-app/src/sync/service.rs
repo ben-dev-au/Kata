@@ -78,7 +78,13 @@ pub struct Parts {
     pub study_writer: Option<DeviceId>,
     pub timing: Timing,
     pub clock: SharedClock,
+    /// Told after a round that brought changes into the library, so the
+    /// page reads it again.
+    pub on_changes: Option<OnChanges>,
 }
+
+/// What a round that brought changes tells.
+pub type OnChanges = Arc<dyn Fn() + Send + Sync>;
 
 /// What the page reads, kept between rounds.
 #[derive(Clone)]
@@ -298,6 +304,7 @@ struct Worker {
     data_dir: PathBuf,
     schedule: Schedule,
     shared: Arc<Shared>,
+    on_changes: Option<OnChanges>,
 }
 
 impl Worker {
@@ -334,6 +341,7 @@ impl Worker {
             data_dir: parts.data_dir,
             schedule: Schedule::new(parts.timing, now),
             shared,
+            on_changes: parts.on_changes,
         }
     }
 
@@ -407,6 +415,14 @@ impl Worker {
         }
         let mark = self.library.change_mark();
         let result = transport.sync(&mut self.library);
+        // Changes stored by the round, even one that then stopped, are
+        // in the library now: the page reads it again.
+        if let (Ok(before), Ok(after)) = (&mark, self.library.change_mark())
+            && after > *before
+            && let Some(tell) = &self.on_changes
+        {
+            tell();
+        }
         match result {
             Ok(report) => {
                 if !self.settings.seen_format && holds_format(transport.folder()) {

@@ -45,6 +45,7 @@ fn device_only_still_backs_up_daily() {
         study_writer: Some(study.device()),
         timing: Timing::WATCHING,
         clock: SharedClock(Arc::new(clock.clone())),
+        on_changes: None,
     });
     sync.settle();
     assert_eq!(backup_names(dir.path()), ["2027-01-15.jsonl.gz"]);
