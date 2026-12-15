@@ -33,7 +33,10 @@ pub(crate) fn opening(text: &str) -> &str {
                 blank.offer(at);
             }
         }
-        let trimmed = row.trim();
+        // A fence may follow a list item's marker or a quote's.
+        let trimmed = row.trim().trim_start_matches(|c: char| {
+            matches!(c, ' ' | '>' | '-' | '*' | '+' | '.' | ')') || c.is_ascii_digit()
+        });
         let mark = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
         let run = mark.map_or(0, |c| trimmed.chars().take_while(|&x| x == c).count());
         match (fence, mark) {
@@ -50,7 +53,7 @@ pub(crate) fn opening(text: &str) -> &str {
         if fence.is_none() {
             clozes = cloze_depth(row, clozes);
         }
-        previous_blank = trimmed.is_empty();
+        previous_blank = row.trim().is_empty();
         at += row.len();
     }
     let cut = blank.best().or_else(|| line.best()).unwrap_or(0);
@@ -146,6 +149,15 @@ mod tests {
         let text = format!("```x``` is inline code.\n\n{rest}");
         let cut = opening(&text);
         assert!(cut.len() > 1_900 && cut.ends_with("is here."), "{}", cut.len());
+    }
+
+    #[test]
+    fn never_inside_a_code_block_in_a_list_item_or_quote() {
+        let code: String = (0..300).map(|i| format!("   let x{i} = {i};\n\n")).collect();
+        for marker in ["- ", "1. ", "> "] {
+            let text = format!("Intro.\n\n{marker}```rust\n{code}   ```\n\nAfter.\n");
+            assert_eq!(opening(&text), "Intro.", "{marker:?}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::escape::{
     collapse, decode_uri_component, encode_uri, escape_in, escape_label, space, split_space, trim, wrap,
 };
 use super::maths::Kept;
-use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
+use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, closes_fence, opens_fence};
 
 /// Elements that start a block of their own.
 const BLOCK: [&str; 17] = [
@@ -198,7 +198,14 @@ impl<'a> Walker<'a> {
                     if self.structures != before {
                         // Formatting around a structural block is left off:
                         // a marker on a fence line would leave the fence open.
-                        out.push_str(&inner);
+                        // A link round a lone heading links the heading's text.
+                        match heading(trim(&inner)).filter(|_| link) {
+                            Some((marks, text)) => {
+                                let linked = self.formatted(n, tag, text.to_string());
+                                out.push_str(&inner.replacen(trim(&inner), &format!("{marks} {linked}"), 1));
+                            }
+                            None => out.push_str(&inner),
+                        }
                     } else if inner.split('\n').skip(1).any(|line| trim(line).is_empty()) {
                         // Paragraphs each take the formatting, since a marker
                         // can't span a blank line (even one of `&nbsp;`);
@@ -843,18 +850,34 @@ fn declares(style: &str, property: &str, values: &[&str]) -> bool {
     })
 }
 
-/// Spaces and tabs before each line break taken out.
+/// Spaces and tabs before each line break taken out, outside code blocks.
 fn trailing_space_before_breaks(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    // A code block written into the line keeps its lines exactly.
+    let mut fence = None;
     for (i, piece) in s.split('\n').enumerate() {
         if i > 0 {
-            let kept = out.trim_end_matches([' ', '\t']).len();
-            out.truncate(kept);
+            if fence.is_none() {
+                let kept = out.trim_end_matches([' ', '\t']).len();
+                out.truncate(kept);
+            }
             out.push('\n');
         }
+        fence = match fence {
+            Some(ticks) if closes_fence(piece, ticks) => None,
+            Some(ticks) => Some(ticks),
+            None => opens_fence(piece),
+        };
         out.push_str(piece);
     }
     out
+}
+
+/// A one-line heading's marks and text.
+fn heading(line: &str) -> Option<(&str, &str)> {
+    let (marks, text) = line.split_once(' ')?;
+    (!line.contains('\n') && (1..=6).contains(&marks.len()) && marks.bytes().all(|b| b == b'#'))
+        .then_some((marks, text))
 }
 
 /// Every line break, and the space around it, taken out.

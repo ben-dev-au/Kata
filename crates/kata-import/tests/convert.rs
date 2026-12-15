@@ -427,17 +427,11 @@ fn code_or_a_table_inside_bold_or_a_link_never_opens_a_fence() {
         let name = wrap.split(' ').next().unwrap();
         for inner in ["<pre>x = 1\ny = 2</pre>", table] {
             let got = convert(&format!("<{wrap}>{inner}</{name}><div>After text</div>")).markdown;
-            // The block keeps its shape, stands on lines of its own, and
+            // The block keeps its shape, with no formatting round it, and
             // what follows it is text again.
             let shape =
-                if inner == table { "| a | b |\n| --- | --- |\n| 1 | 2 |" } else { "x = 1\ny = 2\n```" };
-            assert!(got.contains(shape), "{wrap} {inner}: {got:?}");
-            assert!(
-                got.lines()
-                    .all(|l| !(l.starts_with("```") || l.starts_with('|')) || !l.contains(['*', '<', '['])),
-                "{got:?}"
-            );
-            assert!(got.ends_with("\n\nAfter text"), "{wrap} {inner}: {got:?}");
+                if inner == table { "| a | b |\n| --- | --- |\n| 1 | 2 |" } else { "```\nx = 1\ny = 2\n```" };
+            assert_eq!(got, format!("{shape}\n\nAfter text"), "{wrap} {inner}");
         }
     }
 }
@@ -447,15 +441,15 @@ fn code_and_tables_inside_plain_wrappers_keep_their_shape() {
     for wrap in ["span", "font face=\"Arial\"", "span style=\"font-family: Arial\"", "center", "label"] {
         let name = wrap.split(' ').next().unwrap();
         let got = convert(&format!("<{wrap}><pre>line1\n    line2</pre></{name}>")).markdown;
-        assert!(got.contains("line1\n    line2\n```"), "{wrap}: {got:?}");
+        assert_eq!(got, "```\nline1\n    line2\n```", "{wrap}");
         let got = convert(&format!(
             "<{wrap}><table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table></{name}>"
         ))
         .markdown;
-        assert!(got.contains("| a | b |\n| --- | --- |\n| 1 | 2 |"), "{wrap}: {got:?}");
+        assert_eq!(got, "| a | b |\n| --- | --- |\n| 1 | 2 |", "{wrap}");
     }
     let got = convert("<ul><li><b><pre>a\n  b</pre></b></li></ul>").markdown;
-    assert!(got.contains("a\n    b\n  ```"), "{got:?}");
+    assert_eq!(got, "- ```\n  a\n    b\n  ```");
 }
 
 #[test]
@@ -823,4 +817,17 @@ fn an_address_just_before_a_cloze_ends_where_the_cloze_begins() {
     );
     // A brace that opens no cloze is still part of the address.
     assert_eq!(convert("https://example.test/{x}").markdown, "<https://example.test/{x}>");
+}
+
+#[test]
+fn code_inside_inline_formatting_keeps_its_trailing_spaces() {
+    assert_eq!(convert("<span><pre>a  \nb</pre></span>").markdown, "```\na  \nb\n```");
+}
+
+#[test]
+fn a_link_round_a_heading_stays_a_link() {
+    assert_eq!(
+        convert(r#"<a href="https://example.org"><h2>Title</h2></a>"#).markdown,
+        "## [Title](https://example.org)"
+    );
 }
