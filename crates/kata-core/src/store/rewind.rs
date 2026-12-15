@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::Library;
-use super::apply::{SETTING_ENTITY, Table, target};
+use super::apply::{DECK_IS_LIVE, SETTING_ENTITY, Table, target};
 use super::codec::{HLC_KEY_LEN, hlc_from_key, hlc_key};
 use super::media::named_media;
 use crate::clock::Hlc;
@@ -519,10 +519,20 @@ impl Library {
 
     /// Whether `event` still has its effect: an answer not undone, a field
     /// or setting it set still holding its value, a delete still standing.
-    /// An undo of an answer counts as having none (rare, and the answer
-    /// list shows it).
+    /// An answer or a field on something since deleted (as a rewind removes
+    /// what was added after its point) has none. An undo of an answer counts
+    /// as having none (rare, and the answer list shows it).
     fn still_counts(&self, event: &Event) -> Result<bool> {
         let key = hlc_key(&event.hlc);
+        if !matches!(event.op, Op::Delete { .. })
+            && let Some((table, id)) = target(&event.op)
+        {
+            let live = if matches!(table, Table::Decks) { DECK_IS_LIVE } else { "d.live = 1" };
+            let sql = format!("SELECT 1 FROM {} d WHERE d.id = ?1 AND {live}", table.name());
+            if self.conn.query_row(&sql, params![id.as_bytes()], |_| Ok(())).optional()?.is_none() {
+                return Ok(false);
+            }
+        }
         let holds = |entity: &[u8], field: &str| -> Result<bool> {
             Ok(self
                 .conn

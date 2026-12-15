@@ -607,6 +607,29 @@ fn changes_the_rewinder_had_and_undid_arent_late_on_a_device_that_was_offline() 
     assert_eq!(c.lib.late_for_rewind(c_mark).unwrap(), None, "b's work was undone by the rewind, not late");
 }
 
+/// Cards and decks another device added after the point, and its answers
+/// on them, are removed by the rewind's deletes: not late either.
+#[test]
+fn what_another_device_added_and_the_rewind_removed_isnt_late() {
+    let (mut a, mut b, mut c) = (open(), open(), open());
+    let deck = a.lib.create_deck("D", None).unwrap();
+    a.lib.add_cards(deck, vec![card(CardKind::Basic, "Q1")]).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    exchange(&mut a.lib, &mut c.lib);
+    let point = a.now_point();
+    b.at(T0 + HOUR_MS);
+    let added = b.lib.add_cards(deck, vec![card(CardKind::Basic, "New on b")]).unwrap();
+    b.answer(added[0], Grade::Good);
+    b.lib.create_deck("New deck on b", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert!(a.lib.card(added[0]).unwrap().is_none(), "the rewind removed b's card");
+    let c_mark = c.lib.change_mark().unwrap();
+    exchange(&mut a.lib, &mut c.lib);
+    assert_eq!(c.lib.late_for_rewind(c_mark).unwrap(), None, "b's additions were undone by the rewind, not late");
+}
+
 #[test]
 fn a_rewind_on_one_of_three_devices_converges() {
     let (mut a, mut b, mut c) = (open(), open(), open());
