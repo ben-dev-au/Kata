@@ -114,6 +114,24 @@ impl Libraries {
         }
     }
 
+    /// The list to change and save back. A missing one is the main library
+    /// alone, and a damaged one too, kept aside as `libraries.json.damaged`;
+    /// one that can't be read now is an error, so nothing is saved over it.
+    fn load_to_change(&self) -> io::Result<List> {
+        let path = self.root.join(LIST_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                if let Ok(list) = serde_json::from_slice(&bytes) {
+                    return Ok(list);
+                }
+                std::fs::rename(&path, self.root.join(format!("{LIST_FILE}.damaged")))?;
+                Ok(List::default())
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(List::default()),
+            Err(e) => Err(e),
+        }
+    }
+
     fn save(&self, list: &List) -> io::Result<()> {
         let path = self.root.join(LIST_FILE);
         let part = self.root.join(format!("{LIST_FILE}.part"));
@@ -165,7 +183,7 @@ impl Libraries {
     }
 
     fn set_open(&self, id: &str) -> io::Result<()> {
-        let mut list = self.load();
+        let mut list = self.load_to_change()?;
         list.open = Uuid::try_parse(id).ok();
         self.save(&list)
     }
@@ -189,6 +207,7 @@ impl Libraries {
         let backup =
             listed.iter().find(|b| b.name == id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
         let bytes = folder.read(&format!("backups/{}", backup.name), MAX_FILE).map_err(failed)?;
+        let mut list = self.load_to_change().map_err(failed)?;
         let new = Uuid::now_v7();
         let place = self.folder(new);
         let made = (|| {
@@ -209,7 +228,6 @@ impl Libraries {
                 return Err(e);
             }
         };
-        let mut list = self.load();
         let label = unique_label(&list, &format!("Backup of {}", date_words(&backup.day.to_string())));
         list.restored.push(Restored { id: new, label: label.clone() });
         self.save(&list).map_err(failed)?;

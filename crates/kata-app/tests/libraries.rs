@@ -152,6 +152,40 @@ fn two_restores_on_one_day_both_keep() {
 }
 
 #[test]
+fn a_list_that_cant_be_read_for_now_isnt_written_over() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    let id = backup_id(dir.path());
+    libraries.restore(&folder, &id, &main, Box::new(clock.clone())).unwrap();
+    let file = dir.path().join("libraries.json");
+    let before = std::fs::read(&file).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = libraries.restore(&folder, &id, &main, Box::new(clock.clone()));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(refused.is_err(), "not taken for an empty list");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the first restore is still listed");
+    assert_eq!(libraries.list().len(), 2);
+    let kept = std::fs::read_dir(dir.path().join("libraries")).unwrap().count();
+    assert_eq!(kept, 1, "the refused restore leaves no folder behind");
+}
+
+#[test]
+fn a_damaged_list_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    std::fs::write(dir.path().join("libraries.json"), b"{ not json").unwrap();
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    libraries.restore(&folder, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
+    assert_eq!(std::fs::read(dir.path().join("libraries.json.damaged")).unwrap(), b"{ not json");
+}
+
+#[test]
 fn removing_images_in_a_restored_library_leaves_the_main_ones() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
