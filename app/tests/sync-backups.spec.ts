@@ -15,6 +15,7 @@ interface Fake {
   addCard(deck: string, kind: string, front: string, back: string): string;
   decks(day: { zone: string; now: number }): Promise<{ decks: { name: string; total: number }[] }>;
   setSync(state: SyncState, more?: Partial<SyncStatus>): void;
+  choicesNotKept(on: boolean): void;
   slowRewind(ms: number): void;
   setUnusedImages(count: number, bytes: number): void;
   cancelExport(cancel: boolean): void;
@@ -108,6 +109,24 @@ test("choosing_a_folder_and_keeping_to_this_device", async ({ page }) => {
   await expect(page.locator("[data-sync-line]")).toHaveText("Synced just now");
   await page.getByRole("button", { name: "Keep on this device only" }).click();
   await expect(page.locator("[data-sync-line]")).toHaveText("Not syncing. This library is on this device only.");
+  await expect(page.locator("[data-sync-folder]")).toHaveCount(0);
+});
+
+test("a_choice_that_cant_be_kept_says_so_and_sync_stays", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await page.getByRole("button", { name: "Choose a folder" }).click();
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await fake(page, "choicesNotKept", true);
+  await page.getByRole("button", { name: "Keep on this device only" }).click();
+  await expect(page.locator("[data-sync-not-kept]")).toHaveText("Kata couldn't keep that choice, so sync is as it was. Try again.");
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  // Still said after the next reads, until the next try.
+  await page.waitForTimeout(2_500);
+  await expect(page.locator("[data-sync-not-kept]")).toHaveCount(1);
+  await fake(page, "choicesNotKept", false);
+  await page.getByRole("button", { name: "Keep on this device only" }).click();
+  await expect(page.locator("[data-sync-not-kept]")).toHaveCount(0);
   await expect(page.locator("[data-sync-folder]")).toHaveCount(0);
 });
 

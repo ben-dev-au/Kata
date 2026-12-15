@@ -1780,6 +1780,7 @@ export class FakeCore implements CoreApi {
   #syncChosen: boolean;
   #pickerCancels = false;
   #icloudOff = false;
+  #choicesNotKept = false;
 
   syncStatus(): Promise<SyncStatus> {
     // The line is as of when it is asked for, as the app's is.
@@ -1787,6 +1788,7 @@ export class FakeCore implements CoreApi {
   }
 
   syncChoose(): Promise<SyncStatus> {
+    if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
     if (this.#pickerCancels) return this.syncStatus();
     this.#syncChosen = true;
     this.#sync = { ...this.#sync, folder: "Kata sync" };
@@ -1796,6 +1798,7 @@ export class FakeCore implements CoreApi {
 
   syncIcloud(): Promise<SyncStatus | null> {
     if (this.#icloudOff) return Promise.resolve(null);
+    if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
     // On the iPhone, iCloud Drive is chosen in Files' picker too.
     if (this.#pickerCancels) return this.syncStatus();
     this.#syncChosen = true;
@@ -1809,6 +1812,7 @@ export class FakeCore implements CoreApi {
   }
 
   syncDeviceOnly(): Promise<SyncStatus> {
+    if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
     this.#syncChosen = true;
     this.#sync = { ...this.#sync, folder: null, state: { kind: "off" }, line: SYNC_OFF, lastOkMs: null };
     return this.syncStatus();
@@ -1817,6 +1821,11 @@ export class FakeCore implements CoreApi {
   /** Tests: the folder picker cancelled, as the person closing it would. */
   cancelPicker(cancel: boolean): void {
     this.#pickerCancels = cancel;
+  }
+
+  /** Tests: sync choices can't be saved, as a data folder that can't be written; sync stays as it was. */
+  choicesNotKept(on: boolean): void {
+    this.#choicesNotKept = on;
   }
 
   /** Tests: iCloud Drive turned off on this device. */
