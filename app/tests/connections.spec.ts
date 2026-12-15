@@ -123,4 +123,11 @@ test("a_port_another_app_holds_names_the_likely_one", async ({ page }) => {
   await expect(screen.locator("[data-connections-state]")).toHaveText(
     "Port 8765 is in use by another app, perhaps Anki with AnkiConnect. Quit it, or choose another port below.",
   );
+  // Anki is named only on its own port.
+  await fake(page, (f) => Promise.resolve(f.takePort(9000)));
+  await screen.getByRole("spinbutton", { name: "Port" }).fill("9000");
+  await screen.getByRole("button", { name: "Use port 9000" }).click();
+  await expect(screen.locator("[data-connections-state]")).toHaveText(
+    "Port 9000 is in use by another app. Quit it, or choose another port below.",
+  );
 });

@@ -37,7 +37,7 @@ Every check is made before a request's body is read, in this order:
    | An address on the allowed list | Yes | No, for AnkiConnect actions only |
    | `null`, or any other web page | No (403) | |
 
-   A web page can't claim an address that isn't its own, but any program on this computer can send any `Origin`, so it can claim a listed address and skip the key. That gives it nothing new: a program running as you can already read Kata's folder, the key included. The key guards against web pages, not against programs you run.
+   A web page can't claim an address that isn't its own, but any program on this computer can send any `Origin`, so it can claim a listed address and use AnkiConnect actions without the key. For your own programs that changes little: they can already read Kata's folder, the key included. A program another account on the same computer runs can't read your key, but can reach the server and claim a listed address. So list addresses only on a computer no one else signs in to.
 
 4. **The key.** Kata's own operations need `Authorization: Bearer <key>` (401 without it). AnkiConnect actions carry it in the body as `"key"`.
 5. **Size.** A body needs `Content-Length` (chunked bodies get 411) and may be at most 64 MB (413; the `kata` command says so before sending). Each field may be at most 256 KB, and each image 20 MB.

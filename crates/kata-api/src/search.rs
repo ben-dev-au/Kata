@@ -42,7 +42,7 @@ struct Token {
 
 /// The plain words and phrases of `query`, as the search itself reads
 /// them: field terms, terms left out with `-`, `and` and `*` go, and
-/// quotes with them. None for a search it refuses.
+/// quotes with them. Empty for a search it refuses.
 pub(crate) fn plain_words(query: &str) -> Vec<String> {
     let Ok(Query(terms)) = parse(query) else { return Vec::new() };
     terms

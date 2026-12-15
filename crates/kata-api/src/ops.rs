@@ -445,15 +445,17 @@ fn set_tags(
 ) -> Result<Response, ApiError> {
     check_tags(add)?;
     let ids = live_cards(lib, caller, ids)?;
-    // Capitals aside, as Anki reads tags: removing "Cells" takes "cells".
+    // Capitals aside, as Anki reads tags: removing "Cells" takes "cells",
+    // and adding it beside "cells" adds nothing.
     let remove: HashSet<String> = remove.iter().map(|t| t.to_lowercase()).collect();
     let mut edits = Vec::with_capacity(ids.len());
     for id in ids {
         let Some(card) = lib.card(id)? else { return Err(gone(caller, &id.to_string())) };
         let mut tags: Vec<String> =
             card.tags.into_iter().filter(|t| !remove.contains(&t.to_lowercase())).collect();
+        let mut held: HashSet<String> = tags.iter().map(|t| t.to_lowercase()).collect();
         for tag in add {
-            if !tags.contains(tag) {
+            if held.insert(tag.to_lowercase()) {
                 tags.push(tag.clone());
             }
         }

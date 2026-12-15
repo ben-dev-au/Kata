@@ -28,17 +28,19 @@ pub struct AppLibrary(pub Arc<Shared>);
 
 impl LibraryAccess for AppLibrary {
     fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
-        self.0
-            .write_after_writes(|lib| Ok(f(lib)))
-            // Busy: an earlier change waits to be written (or Kata is
-            // quitting), so the import can be tried again in a moment.
-            .map_err(|e| {
-                kata_core::CoreError::Io(std::io::Error::new(
-                    std::io::ErrorKind::ResourceBusy,
-                    crate::writes::message(&e),
-                ))
-            })?
+        self.0.write_after_writes(|lib| Ok(f(lib))).map_err(|e| unreached(&e))?
     }
+}
+
+/// Why the library couldn't be reached, for an import. Busy only for a
+/// queue still writing an earlier change (or Kata quitting), which trying
+/// again in a moment can pass; a library that didn't open is lasting.
+fn unreached(e: &CommandError) -> kata_core::CoreError {
+    let kind = match e {
+        CommandError::Failed { .. } => std::io::ErrorKind::ResourceBusy,
+        _ => std::io::ErrorKind::Other,
+    };
+    kata_core::CoreError::Io(std::io::Error::new(kind, crate::writes::message(e)))
 }
 
 /// The imports, kept in the app's cache folder.
@@ -202,5 +204,19 @@ mod tests {
         assert_eq!(scratch_folder(Some(cache.clone())), cache.join("import"));
         let fallback = scratch_folder(None);
         assert_eq!(fallback, std::env::temp_dir().join("au.ben-dev.kata").join("import"));
+    }
+
+    #[test]
+    fn only_a_queue_still_writing_reads_as_busy() {
+        let stopped = CommandError::Failed { message: "an earlier change is waiting".into() };
+        let kata_core::CoreError::Io(busy) = unreached(&stopped) else { panic!("an I/O error") };
+        assert_eq!(busy.kind(), std::io::ErrorKind::ResourceBusy);
+        // A library that couldn't be opened won't open by trying again.
+        let unopened = CommandError::OpenFailed(crate::state::OpenFailed {
+            reason: crate::state::OpenFailure::Damaged,
+            folder: "/made/up".into(),
+        });
+        let kata_core::CoreError::Io(lasting) = unreached(&unopened) else { panic!("an I/O error") };
+        assert_ne!(lasting.kind(), std::io::ErrorKind::ResourceBusy);
     }
 }

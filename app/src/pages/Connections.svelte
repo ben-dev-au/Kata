@@ -45,8 +45,9 @@
   const STATES = {
     off: () => "Off",
     listening: (p: number) => `On, at 127.0.0.1:${String(p)}`,
+    // 8765 is AnkiConnect's own port, so Anki is the likely one there.
     portInUse: (p: number) =>
-      `Port ${String(p)} is in use by another app, perhaps Anki with AnkiConnect. Quit it, or choose another port below.`,
+      `Port ${String(p)} is in use by another app${p === 8765 ? ", perhaps Anki with AnkiConnect" : ""}. Quit it, or choose another port below.`,
     failed: () => "Kata couldn't start listening. Turn it off and on again.",
   } as const;
 

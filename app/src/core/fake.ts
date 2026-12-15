@@ -1530,12 +1530,12 @@ export class FakeCore implements CoreApi {
     return () => this.#browseAsked.delete(listener);
   }
 
-  /** For tests: as if another app asked Kata to show `card`, or `query` in Browse. */
-  /** Another app starts listening on `port`. */
+  /** For tests: another app starts listening on `port`. */
   takePort(port: number): void {
     this.#takenPorts.add(port);
   }
 
+  /** For tests: as if another app asked Kata to show `card`, or `query` in Browse. */
   browseAsked(query: string, card: string | null = null): void {
     for (const listener of this.#browseAsked) listener(query, card);
   }

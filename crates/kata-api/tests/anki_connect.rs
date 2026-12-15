@@ -402,7 +402,9 @@ fn ids_are_json_numbers_everywhere() {
     assert_eq!(by_query[0]["noteId"], id);
     assert_eq!(k.ok("addTags", json!({ "notes": [id], "tags": "biology cells" })), Value::Null);
     assert_eq!(k.ok("getTags", json!({})), json!(["biology", "cells"]));
-    // Capitals aside, as Anki reads tags.
+    // Capitals aside, as Anki reads tags: one already there isn't added again.
+    k.ok("addTags", json!({ "notes": [id], "tags": "Biology" }));
+    assert_eq!(k.ok("getTags", json!({})), json!(["biology", "cells"]));
     k.ok("removeTags", json!({ "notes": [id], "tags": "Cells" }));
     assert_eq!(k.ok("getTags", json!({})), json!(["biology"]));
     k.ok("createDeck", json!({ "deck": "Other" }));
