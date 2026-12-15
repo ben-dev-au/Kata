@@ -96,3 +96,28 @@ fn a_choice_that_cant_be_kept_changes_nothing() {
     );
     sync.stop();
 }
+
+/// A chosen folder missing at launch (a drive not yet mounted) is watched
+/// once it is there and Kata comes to the front, so changes from other
+/// devices don't wait for the safety round all session.
+#[test]
+fn a_folder_that_comes_back_is_watched_from_the_next_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata sync");
+    std::fs::create_dir(&chosen).unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(chosen.clone()));
+    settings.save(dir.path()).unwrap();
+    std::fs::remove_dir(&chosen).unwrap();
+    let sync = SyncHandle::default();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    assert!(!sync.watching(), "nothing to watch yet");
+    // The drive is mounted, its Kata folder with it.
+    std::fs::create_dir_all(chosen.join("Kata")).unwrap();
+    sync.focus(true);
+    assert!(sync.watching());
+    sync.stop();
+}

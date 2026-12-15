@@ -22,8 +22,10 @@ const ROOT: &str = "Kata";
 /// What runs while a folder is chosen.
 struct Running {
     service: Arc<SyncService>,
+    /// The sync folder, to watch once it is there if it wasn't at start.
+    root: Option<PathBuf>,
     /// Dropped with the service, which ends the watch.
-    _watch: Option<Watch>,
+    watch: Option<Watch>,
 }
 
 /// A kept bookmark made a folder again.
@@ -184,8 +186,23 @@ impl SyncHandle {
         if front && std::mem::take(&mut *lock(&self.unreachable)) {
             self.resume_bookmark();
         }
+        if front {
+            self.watch_if_back();
+        }
         if let Some(s) = self.service() {
             if front { s.focus() } else { s.blur() }
+        }
+    }
+
+    /// A sync folder missing at start (a drive not yet mounted) is watched
+    /// once it is there.
+    fn watch_if_back(&self) {
+        let mut running = lock(&self.running);
+        if let Some(r) = running.as_mut()
+            && r.watch.is_none()
+            && let Some(root) = r.root.as_ref().filter(|root| root.is_dir())
+        {
+            r.watch = watch(root, &r.service);
         }
     }
 
@@ -214,6 +231,12 @@ impl SyncHandle {
         if let Some(s) = self.service() {
             s.use_this_folder();
         }
+    }
+
+    /// Whether the sync folder is watched for changes.
+    #[must_use]
+    pub fn watching(&self) -> bool {
+        lock(&self.running).as_ref().is_some_and(|r| r.watch.is_some())
     }
 
     /// How sync stands.
@@ -265,7 +288,7 @@ impl SyncHandle {
             on_changes: lock(&self.on_changes).clone(),
         }));
         let watch = root.as_ref().and_then(|root| watch(root, &service));
-        *lock(&self.running) = Some(Running { service, _watch: watch });
+        *lock(&self.running) = Some(Running { service, root, watch });
     }
 
     /// The kept folder can't be reached: say it's missing, and keep the
@@ -293,7 +316,7 @@ impl SyncHandle {
             clock: SharedClock(Arc::new(SystemClock)),
             on_changes: lock(&self.on_changes).clone(),
         }));
-        *lock(&self.running) = Some(Running { service, _watch: None });
+        *lock(&self.running) = Some(Running { service, root: None, watch: None });
     }
 
     /// Stops the service: the round in hand finishes first. Never holds the
