@@ -834,3 +834,49 @@ fn settings_that_cant_be_read_arent_written_over_by_a_round() {
     assert_eq!(std::fs::read(&file).unwrap(), before, "the choice and install are still there");
     d.sync.stop();
 }
+
+/// A clock that counts how often it is read: a worker that spins reads it
+/// every millisecond.
+struct Counting {
+    inner: ManualClock,
+    reads: Arc<AtomicU64>,
+}
+
+impl kata_core::clock::WallClock for Counting {
+    fn now_ms(&self) -> i64 {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        kata_core::clock::WallClock::now_ms(&self.inner)
+    }
+}
+
+#[test]
+fn a_paused_worker_with_a_write_owed_waits_rather_than_spins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_keep, root) = shared_root("spin");
+    let clock = ManualClock::new(T0);
+    let reads = Arc::new(AtomicU64::new(0));
+    let file = dir.path().join("library.kata");
+    let study = Library::open(&file, Box::new(clock.clone())).unwrap();
+    let sync = SyncService::start(Parts {
+        library: Library::open(&file, Box::new(clock.clone())).unwrap(),
+        folder: Some(Picked { folder: Box::new(LocalFolder::new(root.clone())), name: "Kata sync".into(), may_lag: true }),
+        data_dir: dir.path().to_path_buf(),
+        study_writer: Some(study.device()),
+        timing: WATCHING,
+        clock: SharedClock(Arc::new(Counting { inner: clock.clone(), reads: Arc::clone(&reads) })),
+        on_changes: None,
+    });
+    sync.settle();
+    let held = sync.pause();
+    sync.poke();
+    sync.settle();
+    // The write is due now, but the pause holds it.
+    clock.advance(10_000);
+    sync.settle();
+    let before = reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(500));
+    let during = reads.load(Ordering::SeqCst) - before;
+    drop(held);
+    sync.stop();
+    assert!(during < 20, "the clock was read {during} times in half a second");
+}
