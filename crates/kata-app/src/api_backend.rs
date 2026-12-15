@@ -30,6 +30,9 @@ pub enum Elsewhere {
 #[derive(Default)]
 pub struct Window {
     channel: Mutex<Option<Channel<Elsewhere>>>,
+    /// A change no window heard (none listening yet, or it had gone), told
+    /// to the next that listens so it reads again.
+    missed: Mutex<bool>,
     /// Brings the window to the front, once the app has one.
     forward: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -37,7 +40,11 @@ pub struct Window {
 impl Window {
     /// Tell `channel` from now on (a page loaded again opens a new one).
     pub fn watch(&self, channel: Channel<Elsewhere>) {
-        *self.channel.lock().unwrap_or_else(PoisonError::into_inner) = Some(channel);
+        let mut listening = self.channel.lock().unwrap_or_else(PoisonError::into_inner);
+        if std::mem::take(&mut *self.missed.lock().unwrap_or_else(PoisonError::into_inner)) {
+            drop(channel.send(Elsewhere::Changed));
+        }
+        *listening = Some(channel);
     }
 
     /// How to bring the window to the front when another app asks to show
@@ -52,9 +59,11 @@ impl Window {
         {
             forward();
         }
-        if let Some(channel) = &*self.channel.lock().unwrap_or_else(PoisonError::into_inner) {
-            // A window gone (closing) has nothing to read again.
-            drop(channel.send(what));
+        let changed = what == Elsewhere::Changed;
+        let listening = self.channel.lock().unwrap_or_else(PoisonError::into_inner);
+        let heard = listening.as_ref().is_some_and(|channel| channel.send(what).is_ok());
+        if !heard && changed {
+            *self.missed.lock().unwrap_or_else(PoisonError::into_inner) = true;
         }
     }
 }
@@ -85,6 +94,7 @@ impl Backend for ApiBackend {
             self.window.tell(Elsewhere::Browse { query, card });
             return Ok(Response::Done);
         }
+        kata_api::for_the_person(caller, &request)?;
         if let Request::Import { path, how } = request {
             // A library that didn't open, or a queue that can't write yet,
             // is refused in the words every other request gets.

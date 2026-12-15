@@ -34,14 +34,17 @@ impl Caller {
     /// Who wrote a draft, as it shows beside the draft: at most 120
     /// characters.
     pub(crate) fn by(&self) -> String {
-        let name = match self {
-            Self::Cli => "the kata command",
-            Self::Assistant { name } if !name.trim().is_empty() => name.trim(),
-            Self::Assistant { .. } => "an assistant",
-            Self::Tool { origin: Some(origin) } if !origin.trim().is_empty() => origin.trim(),
-            Self::Tool { .. } => "another app",
+        // Control characters out first, so a name of nothing else falls back.
+        let plain = |name: &str| -> String {
+            let kept: String = name.chars().filter(|c| !c.is_control()).collect();
+            kept.trim().chars().take(kata_core::event::DRAFT_BY_CHARS).collect()
         };
-        name.chars().filter(|c| !c.is_control()).take(kata_core::event::DRAFT_BY_CHARS).collect()
+        let (given, fallback) = match self {
+            Self::Cli => return "the kata command".to_string(),
+            Self::Assistant { name } => (plain(name), "an assistant"),
+            Self::Tool { origin } => (origin.as_deref().map_or_else(String::new, plain), "another app"),
+        };
+        if given.is_empty() { fallback.to_string() } else { given }
     }
 
     /// How this caller's cards arrive, by the settings: the person's own go
@@ -95,5 +98,17 @@ impl Backend for Direct {
         // is one transaction.
         let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         crate::ops::run(&mut library, caller, request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Caller;
+
+    #[test]
+    fn a_name_of_only_control_characters_falls_back() {
+        assert_eq!(Caller::Assistant { name: "\u{7}".into() }.by(), "an assistant");
+        assert_eq!(Caller::Tool { origin: Some("\u{80} ".into()) }.by(), "another app");
+        assert_eq!(Caller::Assistant { name: " Claude\u{7} ".into() }.by(), "Claude");
     }
 }

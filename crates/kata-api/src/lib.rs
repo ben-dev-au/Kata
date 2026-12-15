@@ -26,7 +26,7 @@ pub use backend::{Backend, Caller, Direct};
 pub const LIBRARY_FILE: &str = "library.kata";
 pub use checks::{CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS, TooLarge};
 pub use import::import_with;
-pub use ops::run;
+pub use ops::{for_the_person, run};
 pub use request::{
     ApiError, CardLine, CardView, DeckLine, DraftFrom, ImportHow, ImportedView, Request, Response,
 };

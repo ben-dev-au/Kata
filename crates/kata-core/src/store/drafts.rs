@@ -146,7 +146,9 @@ impl Library {
         self.in_write(|lib| {
             let mut counts = KeepCounts::default();
             let mut ops = Vec::new();
-            for &id in ids {
+            // Each card once, though it is named twice.
+            let mut seen = std::collections::HashSet::new();
+            for &id in ids.iter().filter(|id| seen.insert(**id)) {
                 let Some((draft, suggestion)) = lib.waiting(id.as_uuid())? else {
                     counts.gone += 1;
                     continue;
@@ -188,7 +190,9 @@ impl Library {
         self.in_write(|lib| {
             let mut counts = KeepCounts::default();
             let mut ops = Vec::new();
-            for &id in ids {
+            // Each card once, though it is named twice.
+            let mut seen = std::collections::HashSet::new();
+            for &id in ids.iter().filter(|id| seen.insert(**id)) {
                 let Some((draft, suggestion)) = lib.waiting(id.as_uuid())? else {
                     counts.gone += 1;
                     continue;

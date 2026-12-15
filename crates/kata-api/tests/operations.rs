@@ -567,3 +567,40 @@ fn an_import_that_meets_a_busy_library_says_try_again() {
         assert!(refused.to_string().contains("try again"), "{refused}");
     }
 }
+
+#[test]
+fn an_assistant_cant_import_or_keep_or_discard_what_waits_for_the_person() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Spanish" }));
+    let made = add(&mut lib, &assistant(), "Spanish", &["hablar", "comer"]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words.tsv");
+    std::fs::write(&file, "beber\tto drink\n").unwrap();
+    for (op, params) in [
+        ("import", json!({ "path": file })),
+        ("keep", json!({ "ids": [made[0]] })),
+        ("discard", json!({ "ids": [made[1]] })),
+    ] {
+        let refused = call(&mut lib, &assistant(), op, params).unwrap_err();
+        assert!(matches!(refused, ApiError::BadInput(_)), "{op}: {refused:?}");
+        assert!(message(&refused).contains("the person"), "{op}: {}", message(&refused));
+    }
+    // Both still waiting, and nothing imported.
+    assert_eq!(lib.drafts().unwrap().drafts, 2);
+    let Response::Page { cards, .. } = ok(&mut lib, &Caller::Cli, "find", json!({ "query": "beber" })) else {
+        panic!()
+    };
+    assert_eq!(cards.len(), 0, "{cards:?}");
+}
+
+#[test]
+fn leaving_out_every_card_finds_none() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Words" }));
+    add(&mut lib, &Caller::Cli, "Words", &["hablar"]);
+    match call(&mut lib, &Caller::Cli, "find", json!({ "query": "-*" })) {
+        Ok(Response::Page { cards, .. }) => assert!(cards.is_empty(), "{cards:?}"),
+        Ok(other) => panic!("{other:?}"),
+        Err(refused) => assert!(message(&refused).contains("-*"), "{}", message(&refused)),
+    }
+}

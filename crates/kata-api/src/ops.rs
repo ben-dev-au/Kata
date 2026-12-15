@@ -22,6 +22,26 @@ const PAGE: u32 = 50;
 /// The longest piece of what was sent that a refusal repeats, in characters.
 const SHOWN_CHARS: usize = 40;
 
+/// What only the person decides: whether an assistant's cards are kept,
+/// and importing a whole file (which would put cards in straight, past
+/// "Cards from assistants"). An assistant is refused both.
+///
+/// # Errors
+/// The refusal, for an assistant.
+pub fn for_the_person(caller: &Caller, request: &Request) -> Result<(), ApiError> {
+    let what = match request {
+        Request::Import { .. } => "Importing a file",
+        Request::Keep { .. } | Request::Discard { .. } => "Keeping or discarding drafts",
+        _ => return Ok(()),
+    };
+    if matches!(caller, Caller::Assistant { .. }) {
+        return Err(ApiError::BadInput(format!(
+            "{what} is for the person, in Kata's window or with the kata command. An assistant adds cards, and the person keeps them."
+        )));
+    }
+    Ok(())
+}
+
 /// Answers `request` from `caller` on `library`: the one place each
 /// operation is written.
 ///
@@ -29,6 +49,7 @@ const SHOWN_CHARS: usize = 40;
 /// The request refused, in words for the caller: what was wrong, and what
 /// to do.
 pub fn run(library: &mut Library, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+    for_the_person(caller, &request)?;
     match request {
         Request::Decks => decks(library),
         Request::CreateDeck { path } => create_deck(library, &path),

@@ -403,3 +403,12 @@ fn a_second_suggestion_keeps_what_the_first_changed() {
     assert_eq!(waiting.front.as_deref(), Some("Kept, best"));
     assert_eq!(waiting.back.as_deref(), Some("A clearer back"));
 }
+
+#[test]
+fn the_same_draft_twice_is_kept_or_discarded_once() {
+    let (mut lib, _, _, drafts) = with_drafts();
+    let kept = lib.keep_drafts(&[drafts[0], drafts[0]]).unwrap();
+    assert_eq!(kept, KeepCounts { drafts: 1, ..KeepCounts::default() });
+    let gone = lib.discard_drafts(&[drafts[1], drafts[1]]).unwrap();
+    assert_eq!(gone, KeepCounts { drafts: 1, ..KeepCounts::default() });
+}

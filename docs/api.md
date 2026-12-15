@@ -52,7 +52,7 @@ A refusal before the key is checked says nothing about the library.
 
 ## Kata's own operations
 
-`POST /v1/<op>` with the operation's params as the JSON body. Add a `Kata-Assistant: <name>` header to act as an assistant (its cards follow "Cards from assistants"); without it, the request acts as the `kata` command, and its cards go straight in.
+`POST /v1/<op>` with the operation's params as the JSON body. Add a `Kata-Assistant: <name>` header to act as an assistant (its cards follow "Cards from assistants", and it can't `import`, `keep` or `discard`: those are the person's); without it, the request acts as the `kata` command, and its cards go straight in.
 
 A failure answers `{"error": {"kind", "message"}}`, plus `"field"` inside it for one too large. The kinds are `badInput`, `notFound`, `tooLarge`, `unsupported`, `busy` and `failed`.
 
@@ -94,7 +94,7 @@ Any `POST` other than `/v1/...` is the AnkiConnect door, in AnkiConnect's versio
 | `addNote`, `addNotes` | Adds cards; fields arrive as HTML and are converted to Markdown |
 | `canAddNotes`, `canAddNotesWithErrorDetail` | Checks each note, duplicates included |
 | `findNotes`, `notesInfo` | Kata's search, and each card's fields |
-| `updateNoteFields` | Edits a card's fields |
+| `updateNoteFields` | Edits a card's fields; a `picture` is refused (store it with `storeMediaFile` first) |
 | `getTags`, `addTags`, `removeTags` | Tags |
 | `changeDeck` | Moves cards |
 | `deleteNotes` | Deletes cards, to Recently deleted |

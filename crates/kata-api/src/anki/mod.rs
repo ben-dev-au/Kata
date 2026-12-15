@@ -43,6 +43,10 @@ impl MediaNames {
 #[derive(Default)]
 pub struct Door {
     names: Mutex<MediaNames>,
+    /// One add at a time, so a duplicate check still holds when its cards
+    /// are written: two tools adding the same front at once add it once,
+    /// as Anki, answering one request at a time, would.
+    pub(super) adding: Mutex<()>,
 }
 
 impl Door {

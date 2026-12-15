@@ -85,16 +85,14 @@ impl Sql {
             }
             CardMatch::Decks(decks) if decks.is_empty() => "0".into(),
             CardMatch::Decks(decks) => {
-                let mut sql = String::from("k.deck IN (");
+                // One walk down from every deck named, seeded by one VALUES
+                // list: SQLite caps a UNION at 500 arms, not VALUES' rows.
+                let mut seeds = String::new();
                 for (i, deck) in decks.iter().enumerate() {
                     let deck = self.value(Value::Blob(deck.as_uuid().as_bytes().to_vec()));
-                    if i > 0 {
-                        sql.push_str(" UNION ");
-                    }
-                    let _ = write!(sql, "SELECT id FROM ({})", super::tree::subtree_sql(&deck));
+                    let _ = write!(seeds, "{}({deck})", if i > 0 { "," } else { "" });
                 }
-                sql.push(')');
-                sql
+                format!("k.deck IN ({})", super::tree::subtree_of_sql(&seeds))
             }
             CardMatch::Tag(pattern) => {
                 let exact = self.value(Value::Text(like(pattern)));

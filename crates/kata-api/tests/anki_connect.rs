@@ -626,3 +626,119 @@ fn a_listed_web_page_cant_have_kata_read_a_file_by_path() {
     assert_eq!(k.raw(&store(&image, Some(KEY)), page, true)["result"], "x.png");
     assert_eq!(k.raw(&store(&image, None), Some(OBSIDIAN), true)["result"], "x.png");
 }
+
+/// Holds the first add until a second duplicate check has been made (or a
+/// second passes), so two adds at once meet as badly as they can.
+struct Gated {
+    direct: Direct,
+    checks: Mutex<u32>,
+    checked: std::sync::Condvar,
+}
+
+impl Backend for Gated {
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+        match request {
+            Request::Duplicates { .. } => {
+                let answer = self.direct.call(caller, request);
+                *self.checks.lock().unwrap() += 1;
+                self.checked.notify_all();
+                answer
+            }
+            Request::AddCards { .. } => {
+                let checks = self.checks.lock().unwrap();
+                drop(
+                    self.checked
+                        .wait_timeout_while(checks, std::time::Duration::from_secs(1), |n| *n < 2)
+                        .unwrap(),
+                );
+                self.direct.call(caller, request)
+            }
+            other => self.direct.call(caller, other),
+        }
+    }
+}
+
+#[test]
+fn two_add_notes_at_once_add_the_front_once() {
+    let mut library = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    library.create_deck("Words", None).unwrap();
+    let backend =
+        Gated { direct: Direct::new(library), checks: Mutex::new(0), checked: std::sync::Condvar::new() };
+    let door = Door::default();
+    let body = json!({ "action": "addNote", "version": 6, "params": { "note": basic("Words", "hablar", "to speak") } })
+        .to_string();
+    let replies: Vec<Value> = std::thread::scope(|s| {
+        let adds: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    serde_json::from_slice::<Value>(&door.answer(
+                        body.as_bytes(),
+                        Some(OBSIDIAN),
+                        true,
+                        KEY,
+                        &backend,
+                    ))
+                    .unwrap()
+                })
+            })
+            .collect();
+        adds.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let added = replies.iter().filter(|r| r["error"].is_null()).count();
+    assert_eq!(added, 1, "{replies:?}");
+    let refused = replies.iter().find(|r| !r["error"].is_null()).unwrap();
+    assert!(refused["error"].as_str().unwrap().contains("duplicate"), "{refused}");
+}
+
+#[test]
+fn notes_differing_only_in_check_children_are_duplicates_across_the_library() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let note = |children: bool| {
+        let mut n = basic("Words", "hablar", "to speak");
+        n["options"] =
+            json!({ "duplicateScope": "collection", "duplicateScopeOptions": { "checkChildren": children } });
+        n
+    };
+    let refused = k.error("addNotes", json!({ "notes": [note(false), note(true)] }));
+    assert!(refused.contains("duplicate"), "{refused}");
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]));
+}
+
+#[test]
+fn a_path_two_decks_share_names_the_deck_cards_go_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.kata");
+    let mut library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    // Two decks can share a name, as after merging two libraries.
+    library.create_deck("Words", None).unwrap();
+    library.create_deck("Words", None).unwrap();
+    let direct = Direct::new(library);
+    let Response::Decks(lines) = direct.call(&Caller::Cli, Request::Decks).unwrap() else { panic!() };
+    let backend = Arc::new(Windowed { direct, browsed: Mutex::new(Vec::new()) });
+    let k = Kata { door: Door::default(), backend, dir, file };
+    k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let find = Request::Find { query: "hablar".into(), after: None, limit: None };
+    let Response::Page { cards, .. } = k.backend.call(&Caller::Cli, find).unwrap() else { panic!() };
+    let Response::Card(card) =
+        k.backend.call(&Caller::Cli, Request::Card { id: cards[0].id.clone() }).unwrap()
+    else {
+        panic!()
+    };
+    let landed = lines.iter().find(|d| d.id == card.deck).unwrap().api_id;
+    assert_eq!(k.ok("createDeck", json!({ "deck": "Words" })), json!(landed));
+    assert_eq!(k.ok("deckNamesAndIds", json!({}))["Words"], json!(landed));
+}
+
+#[test]
+fn a_picture_sent_with_an_update_isnt_dropped_in_silence() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let id = k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let picture = json!([{ "filename": "x.png", "data": kata_api::base64::encode(PNG), "fields": ["Back"] }]);
+    let refused = k.error(
+        "updateNoteFields",
+        json!({ "note": { "id": id, "fields": { "Front": "hablar" }, "picture": picture } }),
+    );
+    assert!(refused.contains("storeMediaFile"), "{refused}");
+}

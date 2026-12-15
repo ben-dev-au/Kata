@@ -1134,6 +1134,33 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     expect((await failure(core.draftCards(["x"]))).kind).toBe("badId");
   });
 
+  test("a draft kept joins its deck in card order, so paging finds it", async () => {
+    const fake = new FakeCore({ decks: 0, cards: 0 });
+    const core = over(fake);
+    const deck = await core.createDeck("Cells", null);
+    const draft = fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
+    const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
+    await core.keepCards([draft]);
+    const query = { text: "", state: null, deck };
+    const first = await core.browse(query, null, 1);
+    const second = await core.browse(query, first.next, 1);
+    expect([...first.rows, ...second.rows].map((r) => r.id)).toEqual([draft, card]);
+  });
+
+  test("a suggestion kept is an edit: an older read can't save over it, and its extra is searched", async () => {
+    const fake = new FakeCore({ decks: 0, cards: 0 });
+    const core = over(fake);
+    const deck = await core.createDeck("Cells", null);
+    const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
+    const read = await core.cardForEdit(card);
+    fake.suggestChange(card, { front: null, back: "Power plant", extra: "Has its own genome", tags: null, note });
+    await core.keepCards([card]);
+    const stale = await core.editCard(card, read?.seen ?? "", { back: "Energy" });
+    expect(stale).toMatchObject({ kind: "changedElsewhere", card: { back: "Power plant" } });
+    const found = await core.browse({ text: "genome", state: null, deck: null }, null, 10);
+    expect(found.rows.map((r) => r.id)).toEqual([card]);
+  });
+
   test("connections turn on, keep addresses and renew the key", async () => {
     const core = over(new FakeCore({ decks: 0, cards: 0 }));
     const before = await core.connections();

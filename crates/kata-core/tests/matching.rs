@@ -118,3 +118,11 @@ fn rows_and_id_starts_find_cards() {
     lib.delete_cards(&ids[..1]).unwrap();
     assert_eq!(lib.rows(&ids).unwrap().len(), 1);
 }
+
+#[test]
+fn a_match_over_more_decks_than_sqlite_unions_answers() {
+    let (mut lib, _) = device_at(T0);
+    let decks: Vec<_> = (0..501).map(|n| lib.create_deck(&format!("Deck {n}"), None).unwrap()).collect();
+    let last = lib.add_card(decks[500], card(CardKind::Basic, "Q")).unwrap();
+    assert_eq!(found(&lib, &CardMatch::Decks(decks)), [last]);
+}

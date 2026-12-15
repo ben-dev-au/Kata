@@ -26,6 +26,13 @@ pub fn encode(bytes: &[u8]) -> String {
 /// The bytes `text` holds, or `None` if it isn't base64.
 #[must_use]
 pub fn decode(text: &str) -> Option<Vec<u8>> {
+    // The importer's reader stops at the first `=`; here nothing but more
+    // padding and spaces may follow it, so a damaged value is refused.
+    if let Some(at) = text.find('=')
+        && !text[at..].chars().all(|c| c == '=' || c.is_ascii_whitespace())
+    {
+        return None;
+    }
     kata_import::convert::decode_base64(text)
 }
 
@@ -49,6 +56,14 @@ pub mod serde {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nothing_but_padding_may_follow_the_padding() {
+        assert_eq!(super::decode("aGVsbG8=!invalid"), None);
+        assert_eq!(super::decode("aGVsbG8="), Some(b"hello".to_vec()));
+        assert_eq!(super::decode("aGVsbG8"), Some(b"hello".to_vec()), "padding left out");
+        assert_eq!(super::decode("aGVs\nbG8=\n"), Some(b"hello".to_vec()), "lines broken");
+    }
+
     use super::*;
 
     #[test]

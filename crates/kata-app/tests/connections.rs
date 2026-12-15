@@ -25,8 +25,14 @@ fn shared_in(dir: &tempfile::TempDir) -> Arc<Shared> {
 
 /// A window that keeps what it was told.
 fn window() -> (Arc<Window>, Arc<Mutex<Vec<String>>>) {
-    let told = Arc::new(Mutex::new(Vec::new()));
     let window = Arc::new(Window::default());
+    let told = listen(&window);
+    (window, told)
+}
+
+/// The window starts listening; what it is told from then on.
+fn listen(window: &Window) -> Arc<Mutex<Vec<String>>> {
+    let told = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&told);
     window.watch(Channel::new(move |body| {
         if let InvokeResponseBody::Json(json) = body {
@@ -34,7 +40,20 @@ fn window() -> (Arc<Window>, Arc<Mutex<Vec<String>>>) {
         }
         Ok(())
     }));
-    (window, told)
+    told
+}
+
+#[test]
+fn a_change_before_the_window_listens_is_told_when_it_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let window = Arc::new(Window::default());
+    let backend = ApiBackend::new(shared_in(&dir), Arc::clone(&window));
+    // Kata's server answers before the page has asked to hear.
+    backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).unwrap();
+    let told = listen(&window);
+    assert_eq!(*told.lock().unwrap(), [r#"{"kind":"changed"}"#], "read again once");
+    let again = listen(&window);
+    assert_eq!(*again.lock().unwrap(), Vec::<String>::new(), "told once only");
 }
 
 fn decks(backend: &dyn Backend) -> usize {
@@ -201,6 +220,18 @@ fn an_import_into_a_library_that_didnt_open_says_so_as_every_request_does() {
     let other = backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).unwrap_err();
     assert_eq!(import.to_string(), other.to_string());
     assert_eq!(import.to_string(), "Kata couldn't open its library; its window says why.");
+}
+
+#[test]
+fn an_assistant_cant_import_through_kata() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = ApiBackend::new(shared_in(&dir), Arc::new(Window::default()));
+    let file = dir.path().join("words.csv");
+    std::fs::write(&file, "word,meaning\n").unwrap();
+    let assistant = Caller::Assistant { name: "Claude Desktop".into() };
+    let refused = backend.call(&assistant, Request::Import { path: file, how: None }).unwrap_err();
+    assert!(refused.to_string().contains("for the person"), "{refused}");
+    assert_eq!(decks(&backend), 0, "nothing imported");
 }
 
 #[test]

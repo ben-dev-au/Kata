@@ -71,7 +71,13 @@ impl Decks {
         let Response::Decks(lines) = ctx.call(Request::Decks)? else {
             return Err("Kata gave an answer it shouldn't have.".into());
         };
-        Ok(Self(lines.into_iter().map(|d| (d.path.to_lowercase(), (d.path, d.id))).collect()))
+        // Two decks can share a path; the first, in tree order, is the one
+        // cards are added to and moved into, so it is the one named.
+        let mut decks = HashMap::new();
+        for d in lines {
+            decks.entry(d.path.to_lowercase()).or_insert((d.path, d.id));
+        }
+        Ok(Self(decks))
     }
 
     /// The deck's path as Kata writes it, and its id.
@@ -159,7 +165,8 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
         scope_options.get("deckName").and_then(Value::as_str).map_or_else(|| deck.clone(), str::to_owned);
     let scope = Scope {
         deck: in_deck.then_some(scope_deck),
-        children: scope_options.get("checkChildren").and_then(Value::as_bool).unwrap_or(false),
+        // Across the whole library, children mean nothing (as in the core).
+        children: in_deck && scope_options.get("checkChildren").and_then(Value::as_bool).unwrap_or(false),
     };
     let check = !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
     let card = CardInput { kind, front: first, back, extra, choices: Vec::new(), tags };
@@ -224,6 +231,7 @@ pub(super) fn add(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<i64>, String> {
     if notes.len() > crate::MAX_CARDS {
         return Err(format!("at most {} notes in one addNotes; send the rest in another", crate::MAX_CARDS));
     }
+    let _turn = ctx.door.adding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let checked = checked(ctx, notes, Among::LibraryAndEachOther)?;
     let refused: Vec<&str> = checked.iter().filter_map(|n| n.as_ref().err()).map(String::as_str).collect();
     if !refused.is_empty() {

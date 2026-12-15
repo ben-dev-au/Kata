@@ -217,3 +217,18 @@ fn a_cards_nice_mark_is_an_edit() {
     commands::edit_card(&mut lib, &id, &seen, CardEdit { nice: Some(true), ..edit() }).unwrap();
     assert!(commands::card_for_edit(&lib, &id).unwrap().unwrap().nice);
 }
+
+#[test]
+fn the_editor_doesnt_save_tags_it_cant_check() {
+    // Tags aren't in an edit's stamps, so a save from an old read would
+    // overwrite newer ones; the editor sends none, and none are taken.
+    let (mut lib, deck) = library();
+    let id = commands::add_cards(&mut lib, &deck, vec![input(CardKind::Basic, "France", "Paris")])
+        .unwrap()
+        .remove(0);
+    let read = commands::card_for_edit(&lib, &id).unwrap().unwrap();
+    let mut tags = edit();
+    tags.tags = Some(vec!["europe".into()]);
+    let refused = commands::edit_card(&mut lib, &id, &read.seen, tags);
+    assert!(matches!(refused, Err(CommandError::BadInput { .. })), "{refused:?}");
+}
