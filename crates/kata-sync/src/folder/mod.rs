@@ -8,21 +8,21 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::time::Duration;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod at;
 mod path;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use at::AtFolder;
 pub use path::PathFolder;
 
 /// The sync folder on this system: on Apple's, reached through one handle
 /// on its root (decision 38); elsewhere, by checked paths.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub type LocalFolder = AtFolder;
 /// The sync folder on this system: on Apple's, reached through one handle
 /// on its root (decision 38); elsewhere, by checked paths.
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub type LocalFolder = PathFolder;
 
 /// How old a temporary file must be before it counts as left by a crash.

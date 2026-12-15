@@ -110,8 +110,10 @@ impl AtFolder {
         let root = self.by_path.root();
         let now = rustix::fs::lstat(root).map_err(errno)?;
         if FileType::from_raw_mode(now.st_mode) == FileType::Symlink {
+            // Refused as a folder that isn't there, as the path folder does,
+            // so the person is told the folder is gone.
             return Err(io::Error::new(
-                ErrorKind::InvalidInput,
+                ErrorKind::NotFound,
                 format!("{} is a link, not a folder", root.display()),
             ));
         }

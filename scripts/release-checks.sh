@@ -83,14 +83,15 @@ for where in "$mac" "$work/ipa" "$page"; do
   # Every file's text, binaries included. Made-up names tests use aren't shipped,
   # so any home folder here is a real one, but for GitHub's CI machines'
   # `runner`: a library built there keeps its paths, which name no one.
-  # A home folder starts a path (not mid-way through a web address's path,
-  # but after `file://` or a flag like `-I`). Only a Mac's names hold spaces.
-  start='(^|[^A-Za-z0-9._~/-]|//|-[A-Za-z])'
+  # A home folder anywhere, even packed against another string in a
+  # binary, once web addresses are set aside (their paths are no folder).
+  # Exact case, as the compiler writes them; only a Mac's names hold spaces.
   # A name ends at a slash, or at the end of its string (a HOME setting).
   find "$where" -type f -exec strings -a {} + > "$work/strings" 2>"$work/strings.err" || unread "$where"
   rm -f "$work/strings.err"
-  homes="$(grep -oE -e "$start/[Uu][Ss][Ee][Rr][Ss]/[A-Za-z0-9._-]+(/|$)" -e "$start/[Hh][Oo][Mm][Ee]/[A-Za-z0-9._-]+(/|$)" -e "$start/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)" "$work/strings" \
-    | grep -oiE '/(users|home)/.*' | grep -viE '^/(users/shared|users/runner|home/runner)(/|$)' | sort -u | head -3)"
+  homes="$(sed -E 's#https?://[^[:space:]"'"'"'`]*##g' "$work/strings" \
+    | grep -oE -e '/(Users|home)/[A-Za-z0-9._-]+(/|$)' -e '/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)' \
+    | grep -vE '^/(Users/Shared|Users/runner|home/runner)(/|$)' | sort -u | head -3)"
   [ -z "$homes" ] && pass "$name holds no home folder's path" || fail "$name holds a home folder's path: $(echo $homes)"
   if holds 'kata-made-up-core' "$where"; then fail "$name holds the made-up core"; else pass "$name holds no made-up core"; fi
 done

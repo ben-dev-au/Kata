@@ -512,6 +512,9 @@ impl Worker {
 
     fn round(&mut self, now: i64) {
         let Some(transport) = self.transport.as_mut() else { return };
+        // The round, its format check included, reads the folder the path
+        // names now (one replaced since the last round is used, not refused).
+        transport.folder().round_begins();
         // A folder that has held a format and no longer does was emptied
         // or swapped: write nothing until the person says to use it. Right
         // after starting, a provider may list nothing yet, and a listing

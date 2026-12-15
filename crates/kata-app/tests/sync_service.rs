@@ -340,6 +340,54 @@ fn a_folder_that_cant_be_listed_for_now_is_waited_for_not_missing() {
     assert_eq!(a.sync.status().state, SyncState::Synced);
 }
 
+/// Copies the folder `from` to `to`, files and folders alike.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A Kata folder replaced between rounds by a copy of itself (restored, or
+/// made again by its provider) is the same folder to sync: it syncs on.
+#[test]
+fn a_folder_replaced_by_its_copy_syncs_on() {
+    let (keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert!(root.join("format.json").exists());
+    let copy = keep.path().join("copy");
+    copy_tree(&root, &copy);
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&copy, &root).unwrap();
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::Synced);
+}
+
+/// A Kata folder that is a link is refused as a folder that isn't there,
+/// as the sync format says, not retried as a passing failure.
+#[test]
+fn a_kata_folder_that_is_a_link_says_the_folder_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(dir.path().join("made-up-provider")).unwrap();
+    let root = dir.path().join("made-up-provider").join("Kata");
+    std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::FolderGone);
+    assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none(), "nothing written through the link");
+}
+
 #[test]
 fn the_folder_gone_says_so_and_sync_resumes() {
     let (keep, root) = shared_root("made-up-provider");

@@ -50,7 +50,7 @@ page
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a clean build failed: $out"; fail=1; }
 # A web address's path, or prose after a path, is no home folder; nor is a
 # CI machine's (a library built on GitHub's runners keeps its paths).
-printf 'fetch("https://api.example/users/octocat/repos"); see /home/x and/or /home/runner/.cargo/x /Users/runner/work/x\n' >> "$dir/page/assets/index.js"
+printf 'fetch("https://api.example/users/octocat/repos"); fetch("https://api.example/home/feed/"); fetch("/users/1/"); see /home/x and/or /home/runner/.cargo/x /Users/runner/work/x\n' >> "$dir/page/assets/index.js"
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a web address or prose failed the build: $out"; fail=1; }
 
 expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa" 0.1.0; page; }
@@ -58,7 +58,7 @@ expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>
 app "$dir/Kata.app" 0.0.9 && codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "the wrong version" "version"
 expect_ok_again; rm -rf "$dir/Kata.app/Contents/_CodeSignature"; codesign --remove-signature "$dir/Kata.app/Contents/MacOS/kata" 2>/dev/null; expect_fail "no signature" "ad-hoc"
 expect_ok_again; printf '{}' > "$dir/Kata.app/Contents/Resources/app.js.map"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a source map" ".map"
-expect_ok_again; printf 'at /Users/maker/src/kata\n' >> "$dir/Kata.app/Contents/Resources/app.js"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a home folder" "home folder"
+expect_ok_again; printf 'at /Users/maker/src/kata\n' >> "$dir/Kata.app/Contents/Resources/app.js"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a home folder" "the Mac app holds a home folder"
 expect_ok_again; printf 'kata-made-up-core\n' >> "$dir/Kata.app/Contents/Resources/app.js"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "the made-up core" "made-up core"
 expect_ok_again; ipa "$dir/Kata.ipa" 0.1.0 embedded.mobileprovision; expect_fail "a provisioning profile" "provisioning"
 expect_ok_again; ipa "$dir/Kata.ipa" 0.1.0 Settings.plist "<key>DEVELOPMENT_TEAM</key><string>ABCDE12345</string>"; expect_fail "a team id" "team id"
@@ -67,7 +67,9 @@ expect_ok_again; printf 'const m = "kata-made-up-core";\n' >> "$dir/page/assets/
 expect_ok_again; printf '{}' > "$dir/page/assets/index.js.map"; expect_fail "a source map in the page" "the page holds a .map"
 expect_ok_again; printf 'at /Users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in the page" "the page holds a home folder"
 expect_ok_again; printf 'at /Users/Some Maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with a space in its name" "the page holds a home folder"
-expect_ok_again; printf 'at /users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder spelt in lower case" "the page holds a home folder"
+expect_ok_again; printf '\0\1value/Users/maker/src/lib.rs\0' > "$dir/Kata.app/Contents/Resources/core.bin"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a home folder packed against another string in a binary" "the Mac app holds a home folder"
+expect_ok_again; printf 'at /System/Volumes/Data/Users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder under the data volume" "the page holds a home folder"
+expect_ok_again; printf 'src: "file://localhost/Users/maker/x" -isystem/home/maker/inc\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after localhost or -isystem" "the page holds a home folder"
 expect_ok_again; printf 'src: "file:///Users/maker/src/x"\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in a file URL" "the page holds a home folder"
 expect_ok_again; printf 'cc -I/home/maker/include\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after a flag" "the page holds a home folder"
 expect_ok_again; printf 'HOME=/Users/maker\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with nothing after it" "the page holds a home folder"
