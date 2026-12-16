@@ -165,14 +165,18 @@ fn add(args: &Args, input: &mut Input, deck: &str) -> Result<Vec<Request>, Failu
             tags: input.flag(args, "tags")?.as_deref().map_or_else(Vec::new, tags),
         }]
     };
-    Ok(batches(deck, cards))
+    batches(deck, cards)
 }
 
 /// Adds of at most [`MAX_CARDS`] cards each, and each small enough for
 /// one request: a thousand long cards would be past what Kata takes.
-fn batches(deck: &str, cards: Vec<CardInput>) -> Vec<Request> {
+fn batches(deck: &str, cards: Vec<CardInput>) -> Result<Vec<Request>, Failure> {
     // Room for the deck's name and the rest of the request around the cards.
-    let room = kata_api::server::Limits::DEFAULT.body_bytes - 64 * 1024 - deck.len() * 6;
+    // Written out, each byte of the name may take up to six.
+    let room = (kata_api::server::Limits::DEFAULT.body_bytes - 64 * 1024)
+        .checked_sub(deck.len().saturating_mul(6))
+        .filter(|room| *room > 0)
+        .ok_or_else(|| Failure::Usage("The deck's name is too long to send.".into()))?;
     let mut sent = Vec::new();
     let (mut batch, mut size) = (Vec::new(), 0);
     for card in cards {
@@ -188,7 +192,10 @@ fn batches(deck: &str, cards: Vec<CardInput>) -> Vec<Request> {
     if !batch.is_empty() {
         sent.push(batch);
     }
-    sent.into_iter().map(|cards| Request::AddCards { deck: deck.to_owned(), cards, draft: None }).collect()
+    Ok(sent
+        .into_iter()
+        .map(|cards| Request::AddCards { deck: deck.to_owned(), cards, draft: None })
+        .collect())
 }
 
 fn edit(args: &Args, input: &mut Input) -> Result<CardEdit, Failure> {
@@ -333,7 +340,7 @@ mod tests {
     fn long_cards_are_sent_in_adds_kata_takes_whole_and_in_order() {
         let most = kata_api::server::Limits::DEFAULT.body_bytes;
         let cards: Vec<CardInput> = (0..300).map(long).collect();
-        let sent = batches("Biology", cards.clone());
+        let Ok(sent) = batches("Biology", cards.clone()) else { panic!("refused") };
         assert!(sent.len() > 1);
         let mut again = Vec::new();
         for request in sent {
@@ -344,6 +351,16 @@ mod tests {
         }
         assert_eq!(again, cards);
         let short = vec![CardInput { front: "Short".into(), ..long(0) }; MAX_CARDS + 1];
-        assert_eq!(batches("Biology", short).len(), 2, "and at most a thousand at once");
+        assert_eq!(
+            batches("Biology", short).map(|sent| sent.len()).ok(),
+            Some(2),
+            "and at most a thousand at once"
+        );
+    }
+
+    #[test]
+    fn a_deck_name_too_long_to_send_is_refused_not_a_crash() {
+        let deck = "D".repeat(kata_api::server::Limits::DEFAULT.body_bytes / 6 + 1);
+        assert!(matches!(batches(&deck, vec![long(0)]), Err(Failure::Usage(_))));
     }
 }

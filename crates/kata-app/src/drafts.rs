@@ -9,7 +9,7 @@ use std::hash::BuildHasher;
 use kata_core::event::DraftNote;
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::CardKind;
-use kata_core::store::{BrowseQuery, DraftCounts, KeepCounts, Library, MAX_PAGE};
+use kata_core::store::{BrowseQuery, DraftCounts, KeepCounts, Library, MAX_PAGE, waiting_mark};
 use serde::Serialize;
 
 use crate::commands::{CommandError, card_id};
@@ -87,10 +87,12 @@ pub fn draft_cards(lib: &Library, ids: &[String]) -> Result<Vec<DraftCard>, Comm
     let mut shown = Vec::with_capacity(ids.len());
     for id in ids {
         let id = card_id(id)?;
-        let (Some(card), Some(version)) = (lib.card(id)?, lib.waiting_version(id)?) else { continue };
+        let Some(card) = lib.card(id)? else { continue };
         if card.draft.is_none() && card.suggestion.is_none() {
             continue;
         }
+        // Marked from this very read, so Keep and Discard take only what showed.
+        let version = waiting_mark(&card)?;
         let suggestion = card.suggestion.map(|s| {
             // Rendered as the card would be with the change kept.
             let after = lib.preview_card(

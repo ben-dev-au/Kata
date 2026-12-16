@@ -50,7 +50,7 @@ use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
-pub use self::drafts::{DraftCounts, KeepCounts};
+pub use self::drafts::{DraftCounts, KeepCounts, waiting_mark};
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::import::{

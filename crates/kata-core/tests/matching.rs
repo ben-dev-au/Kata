@@ -116,6 +116,21 @@ fn named_fields_and_tags_ignore_case_beyond_ascii() {
     );
 }
 
+/// Greek's final sigma is the same letter as σ and Σ, wherever a
+/// wildcard leaves it in a pattern.
+#[test]
+fn a_final_sigma_matches_whatever_its_case_and_place() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![note("ΛΟΓΟΣ", "λόγος", &["ΚΟΣΜΟΣ"])]).unwrap();
+    for pattern in ["*Σ", "*σ", "*ς", "λογος", "ΛΟΓΟς"] {
+        assert_eq!(found(&lib, &CardMatch::Field(MatchField::Front, pattern.into())), ids, "front {pattern}");
+    }
+    assert_eq!(found(&lib, &CardMatch::Field(MatchField::Back, "*Σ".into())), ids, "back");
+    assert_eq!(found(&lib, &CardMatch::Tag("*Σ".into())), ids, "tag");
+    assert_eq!(found(&lib, &CardMatch::Tag("κοσμος".into())), ids, "tag, whole");
+}
+
 #[test]
 fn an_id_start_of_any_length_finds_its_cards() {
     let (mut lib, _) = device_at(T0);

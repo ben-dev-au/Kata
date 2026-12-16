@@ -961,7 +961,7 @@ export class FakeCore implements CoreApi {
       parsedId(deckId);
       const deck = this.#liveDeck(deckId, true);
       const decks = subtree(this.#places(), deck.id);
-      return { decks: decks.length, cards: decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), 0) };
+      return { decks: decks.length, cards: this.#cardsIn(decks) };
     });
   }
 
@@ -977,16 +977,15 @@ export class FakeCore implements CoreApi {
   archived(): Promise<Archived[]> {
     return this.#answer(() => {
       const places = this.#places();
-      const cardsIn = (decks: readonly string[]) => decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), 0);
       const rows: Archived[] = this.#decks
         .filter((d) => d.archived)
         .map((d) => {
           const held = subtree(places, d.id);
-          return { what: { kind: "deck", id: d.id }, name: d.name, decks: held.length, cards: cardsIn(held) };
+          return { what: { kind: "deck", id: d.id }, name: d.name, decks: held.length, cards: this.#cardsIn(held) };
         });
       for (const c of this.#collections.filter((c) => this.#archivedCollections.has(c.id))) {
         const held = this.#decks.filter((d) => places.get(d.id)?.collection === c.id).map((d) => d.id);
-        rows.push({ what: { kind: "collection", id: c.id }, name: c.name, decks: held.length, cards: cardsIn(held) });
+        rows.push({ what: { kind: "collection", id: c.id }, name: c.name, decks: held.length, cards: this.#cardsIn(held) });
       }
       return rows.sort((a, b) => compare(sortKey(a.name), sortKey(b.name)) || compare(`${a.what.kind}${a.what.id}`, `${b.what.kind}${b.what.id}`));
     });
@@ -1043,6 +1042,14 @@ export class FakeCore implements CoreApi {
   }
 
   /** Delete these decks (each before what it holds) and their cards, as one delete. */
+  /** The live cards in `decks`, drafts included, as the core counts them. */
+  #cardsIn(decks: readonly string[]): number {
+    const held = new Set(decks);
+    let drafts = 0;
+    for (const draft of this.#drafts.values()) if (held.has(draft.deck)) drafts += 1;
+    return decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), drafts);
+  }
+
   #take(decks: readonly string[], what: EntityRef, name: string): Binned<FakeDeck, FakeCard> {
     const binned: Binned<FakeDeck, FakeCard> = { what, at: Date.now(), name, decks: [], cards: [], members: [] };
     for (const deckId of decks) {
@@ -1745,6 +1752,8 @@ export class FakeCore implements CoreApi {
         counts.gone += 1;
         continue;
       }
+      // Nothing waits on it now (kept or discarded meanwhile): passed over.
+      if (!draft && !card.suggestion) continue;
       if (changedSince(card, shown)) {
         counts.changed = (counts.changed ?? 0) + 1;
         continue;
@@ -1783,7 +1792,9 @@ export class FakeCore implements CoreApi {
       const draft = this.#drafts.get(cardId);
       const card = this.#cardsById.get(cardId);
       const either = draft ?? card;
-      if (either && changedSince(either, shown)) {
+      if (card && !draft && !card.suggestion) {
+        // Nothing waits on it now (kept or discarded meanwhile): passed over.
+      } else if (either && changedSince(either, shown)) {
         counts.changed = (counts.changed ?? 0) + 1;
       } else if (draft) {
         counts.drafts += 1;

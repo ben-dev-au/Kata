@@ -70,6 +70,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.moveDeck(text("id"), maybe("parent"), maybe("collection"));
         case "set_archived":
           return await fake.setArchived(text("kind") as "deck" | "collection", text("id"), a["archived"] as boolean);
+        case "delete_counts":
+          return await fake.deleteCounts(text("id"));
         case "delete_tree":
           return await fake.deleteTree(text("id"));
         case "archived":
@@ -1149,6 +1151,30 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     // The kept tags show once something waits on the card again.
     fake.suggestChange(card, { front: "Mitochondrion", back: null, extra: null, tags: null, note });
     expect((await core.draftCards([card]))[0]?.tags).toEqual(["organelle"]);
+  });
+
+  test("Keep and Discard pass over a card that no longer waits, rather than call it changed", async () => {
+    const fake = new FakeCore({ decks: 0, cards: 0 });
+    const core = over(fake);
+    const deck = await core.createDeck("Cells", null);
+    const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
+    fake.suggestChange(card, { front: null, back: null, extra: null, tags: ["organelle"], note });
+    const shown = Object.fromEntries((await core.draftCards([card])).map((c) => [c.id, c.version]));
+    // Another window keeps it first.
+    expect(await core.keepCards([card], shown)).toEqual({ drafts: 0, suggestions: 1, gone: 0 });
+    expect(await core.keepCards([card], shown)).toEqual({ drafts: 0, suggestions: 0, gone: 0 });
+    expect(await core.discardCards([card], shown)).toEqual({ drafts: 0, suggestions: 0, gone: 0 });
+  });
+
+  test("an archived deck and what deleting it would take count its drafts, as deleting it does", async () => {
+    const fake = new FakeCore({ decks: 0, cards: 0 });
+    const core = over(fake);
+    const deck = await core.createDeck("Cells", null);
+    fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
+    await core.setArchived("deck", deck, true);
+    expect((await core.archived())[0]?.cards).toBe(1);
+    expect(await core.deleteCounts(deck)).toEqual({ decks: 1, cards: 1 });
+    expect(await core.deleteTree(deck)).toEqual({ decks: 1, cards: 1 });
   });
 
   test("a draft goes with its deck, and comes back with it", async () => {

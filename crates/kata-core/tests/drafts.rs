@@ -11,7 +11,7 @@ use kata_core::day::Day;
 use kata_core::event::{CardField, DraftNote, EntityRef, Suggestion};
 use kata_core::ids::{ApiTable, CardId, DeckId, api_id};
 use kata_core::model::{CardKind, NewCard, StudyMode};
-use kata_core::store::{Ask, BrowseQuery, DeckSummary, KeepCounts, Library, Scope, StudyQuery};
+use kata_core::store::{Ask, BrowseQuery, DeckSummary, KeepCounts, Library, Scope, StudyQuery, waiting_mark};
 use proptest::prelude::*;
 use uuid::Uuid;
 
@@ -215,6 +215,35 @@ fn keep_and_discard_leave_a_card_that_changed_since_it_showed() {
     // Without what was seen (an assistant's own Keep): as before.
     assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { suggestions: 1, ..KeepCounts::default() });
     assert_eq!(lib.card(kept).unwrap().unwrap().front, "B");
+}
+
+/// Drafts marks the card it read, so its Keep can't take a change made
+/// after the read that never showed; while unchanged, the library's own
+/// mark of the card is the same.
+#[test]
+fn a_mark_of_the_card_shown_refuses_a_change_made_after_the_read() {
+    let (mut lib, _, kept, _) = with_drafts();
+    lib.suggest(kept, suggestion("A")).unwrap();
+    let read = lib.card(kept).unwrap().unwrap();
+    let mark = waiting_mark(&read).unwrap();
+    assert_eq!(lib.waiting_version(kept).unwrap(), Some(mark.clone()), "the same while unchanged");
+    lib.suggest(kept, suggestion("B")).unwrap();
+    let seen = [(kept, mark)].into_iter().collect();
+    let counts = lib.keep_drafts_seen(&[kept], &seen).unwrap();
+    assert_eq!(counts, KeepCounts { changed: 1, ..KeepCounts::default() });
+}
+
+/// A card kept or discarded in another window meanwhile no longer waits:
+/// passed over, not called changed.
+#[test]
+fn keep_and_discard_pass_over_a_card_that_no_longer_waits() {
+    let (mut lib, _, kept, _) = with_drafts();
+    lib.suggest(kept, suggestion("A")).unwrap();
+    let seen = [(kept, lib.waiting_version(kept).unwrap().unwrap())].into_iter().collect();
+    let first = lib.keep_drafts_seen(&[kept], &seen).unwrap();
+    assert_eq!(first, KeepCounts { suggestions: 1, ..KeepCounts::default() });
+    assert_eq!(lib.keep_drafts_seen(&[kept], &seen).unwrap(), KeepCounts::default());
+    assert_eq!(lib.discard_drafts_seen(&[kept], &seen).unwrap(), KeepCounts::default());
 }
 
 #[test]

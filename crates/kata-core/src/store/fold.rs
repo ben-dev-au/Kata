@@ -211,10 +211,18 @@ pub(crate) fn sort_key(text: &str) -> String {
     text.nfd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
 }
 
+/// `text` in lower case letter by letter, the same wherever a letter
+/// stands: Greek's final sigma is σ, as `Σ` lowers alone. Field and tag
+/// matching put both the text and the pattern through it, so a wildcard
+/// beside a letter can't change how it lowers.
+pub(super) fn lower_text(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
+}
+
 /// Adds `kata_has(word, front, back, extra)` to `conn`: whether any of the
 /// three fields holds `word`, which must already be folded;
 /// `kata_sort_key(name)`, [`sort_key`]; and `kata_lower(text)`, its
-/// lower case in full Unicode, which SQLite's own `lower` and `LIKE` keep
+/// [`lower_text`] case in full Unicode, which SQLite's own `lower` and `LIKE` keep
 /// to A to Z (NULL stays NULL in both).
 pub(super) fn register(conn: &Connection) -> rusqlite::Result<()> {
     let flags =
@@ -227,7 +235,7 @@ pub(super) fn register(conn: &Connection) -> rusqlite::Result<()> {
     })?;
     conn.create_scalar_function("kata_lower", 1, flags, |ctx| {
         Ok(match ctx.get_raw(0) {
-            ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).to_lowercase()),
+            ValueRef::Text(bytes) => Some(lower_text(&String::from_utf8_lossy(bytes))),
             _ => None,
         })
     })?;

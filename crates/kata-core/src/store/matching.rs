@@ -81,7 +81,7 @@ impl Sql {
             }
             CardMatch::Field(field, pattern) => {
                 // Both sides in lower case: `LIKE` itself ignores A to Z only.
-                let pattern = self.value(Value::Text(like(pattern).to_lowercase()));
+                let pattern = self.value(Value::Text(super::fold::lower_text(&like(pattern))));
                 format!("kata_lower({}) LIKE {pattern} ESCAPE '\\'", field.column())
             }
             CardMatch::Decks(decks) if decks.is_empty() => "0".into(),
@@ -96,8 +96,9 @@ impl Sql {
                 format!("k.deck IN ({})", super::tree::subtree_of_sql(&seeds))
             }
             CardMatch::Tag(pattern) => {
-                let exact = self.value(Value::Text(like(pattern).to_lowercase()));
-                let under = self.value(Value::Text(format!("{}::%", like(pattern).to_lowercase())));
+                let exact = self.value(Value::Text(super::fold::lower_text(&like(pattern))));
+                let under =
+                    self.value(Value::Text(format!("{}::%", super::fold::lower_text(&like(pattern)))));
                 format!(
                     "EXISTS (SELECT 1 FROM json_each(k.tags) t WHERE kata_lower(t.value) LIKE {exact} ESCAPE '\\' OR kata_lower(t.value) LIKE {under} ESCAPE '\\')"
                 )
